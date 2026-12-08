@@ -1,13 +1,19 @@
 //! Workspace-owned relationships and decisions for the requirement, manager and worker view.
 #[path = "nmk_agent_config.rs"]
 mod nmk_agent_config;
+#[path = "nmk_defaults.rs"]
+mod nmk_defaults;
 use super::agent::AgentKind;
 use super::data::WorkflowAgentTargetKind;
 use super::workflow::{
     WorkflowStepNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
     workflow_tasks_for_display, workflow_trees_for_display,
 };
-pub use nmk_agent_config::{NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels};
+pub use nmk_agent_config::{
+    NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels, default_effort, default_model,
+    nmk_effort_levels,
+};
+pub use nmk_defaults::{NmkDefaults, RoleDefaults};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -28,10 +34,30 @@ pub struct NmkRequirement {
     pub path: String,
     /// Workspace-relative Markdown document containing this node.
     pub document: PathBuf,
+    /// Original Workflow selection path, e.g. the first Step is [0] even after display sorting.
+    #[serde(skip)]
+    pub step_path: Option<Vec<usize>>,
     /// True when the underlying workflow node has children.
     pub has_children: bool,
     /// True when this non-repo node has checkbox work and every checkbox in its subtree is checked.
     pub completed: bool,
+}
+
+impl NmkRequirement {
+    /// Open the Markdown behind a navigation label, e.g. Task -> task description, Step -> fragment.
+    pub fn markdown_target(&self) -> Option<crate::workflow::WorkflowSelectionTarget> {
+        use crate::workflow::WorkflowSelectionTarget as Target;
+        let path = self.document.clone();
+        Some(match self.kind {
+            WorkflowAgentTargetKind::Repo => Target::WorkspaceRoot { root_path: path },
+            WorkflowAgentTargetKind::Project => Target::Project { root_path: path },
+            WorkflowAgentTargetKind::Task => Target::Task { task_path: path },
+            WorkflowAgentTargetKind::Step => Target::Step {
+                task_path: path,
+                step_path: self.step_path.clone()?,
+            },
+        })
+    }
 }
 
 /// Checkbox counts for one projected subtree, e.g. an empty task contributes zero to its project.
@@ -90,6 +116,7 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
             parent: None,
             path: repo_name.clone(),
             document: repo.root_path.clone(),
+            step_path: None,
             has_children: !repo.projects.is_empty(),
             completed: false,
         });
@@ -105,6 +132,7 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                 parent: Some(repo_id.clone()),
                 path: project_path.clone(),
                 document: project.root_path.clone(),
+                step_path: None,
                 has_children: !project.tasks.is_empty(),
                 completed: false,
             });
@@ -119,6 +147,7 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                     parent: Some(project_id.clone()),
                     path: task_path.clone(),
                     document: task.path.clone(),
+                    step_path: None,
                     has_children: !task.steps.is_empty(),
                     completed: false,
                 });
@@ -151,6 +180,7 @@ fn append_steps(
             parent: Some(task_id.to_owned()),
             path: format!("{task_path} / {}", step.title),
             document: document.to_owned(),
+            step_path: Some(step.path.clone()),
             has_children: false,
             completed: progress.complete(),
         });
@@ -537,6 +567,8 @@ pub enum NmkDecisionKind {
     /// A question about the N's own change (escalate, ask-n).
     #[default]
     Question,
+    /// A question N already asked in its own conversation; the UI tracks the reply.
+    LocalQuestion,
     /// A defect in the N's step found while M worked on another step's change (`report`).
     Report,
 }
@@ -576,6 +608,15 @@ pub struct NmkDecision {
 }
 
 impl NmkDecision {
+    /// Identify the author shown in the ledger, e.g. a local question -> its source N.
+    pub fn asked_by(&self) -> &str {
+        if self.kind == NmkDecisionKind::LocalQuestion {
+            &self.source_n
+        } else {
+            self.worker.as_deref().unwrap_or(&self.manager)
+        }
+    }
+
     /// Check whether N still needs a user answer, e.g. a withdrawn question is closed.
     pub fn pending(&self) -> bool {
         self.answer.is_none() && self.withdrawal_reason.is_none()
@@ -765,6 +806,7 @@ pub struct NmkState {
     /// Whether the workspace currently uses this view.
     pub enabled: bool,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
+    #[serde(deserialize_with = "nmk_agent_config::read_models")]
     pub models: NmkWorkspaceModels,
     /// Explicit manager IDs and user-visible names.
     pub managers: BTreeMap<String, String>,
@@ -836,6 +878,9 @@ pub struct NmkState {
     /// Model provider each saved session was created on ("" = the CLI default), e.g. k2/codex -> "example-provider".
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     session_providers: BTreeMap<String, BTreeMap<AgentKind, String>>,
+    /// Global provider inherited at the last Codex launch, e.g. clearing it restores the workspace backend.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    global_codex_providers: BTreeMap<String, String>,
     /// Codex sessions kept with the backend that created them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     inactive_codex_sessions: BTreeMap<String, BTreeMap<String, String>>,
@@ -871,6 +916,7 @@ impl Default for NmkState {
             providers: Default::default(),
             sessions: Default::default(),
             session_providers: Default::default(),
+            global_codex_providers: Default::default(),
             inactive_codex_sessions: Default::default(),
         }
     }
@@ -1064,11 +1110,15 @@ impl NmkState {
     }
 
     /// Resolve a node's launch model. Example: a K without an override uses the workspace K model.
-    pub fn agent_model(&self, id: &str, kind: AgentKind) -> &str {
+    pub fn agent_model<'a>(
+        &'a self,
+        id: &str,
+        kind: AgentKind,
+        defaults: &'a NmkDefaults,
+    ) -> &'a str {
         self.agent_config(id)
-            .model
-            .as_deref()
-            .unwrap_or_else(|| self.models.model(id, kind))
+            .model_override(kind)
+            .unwrap_or_else(|| self.models.model(id, kind, defaults))
     }
 
     /// Resolve the provider at launch. Example: K2's example-provider overrides the inherited backend.
@@ -1101,7 +1151,11 @@ impl NmkState {
         let current = self
             .agent_codex_model_provider(id, inherited)
             .unwrap_or_default();
-        if previous != current {
+        if previous != current
+            && (self.session_provider(id, AgentKind::Codex).is_some()
+                || current.is_empty()
+                || self.session(id, AgentKind::Codex).is_none())
+        {
             self.swap_codex_session(id, previous, &current);
         }
         true
@@ -1130,6 +1184,59 @@ impl NmkState {
             self.set_session(id, AgentKind::Codex, session);
             self.record_session_provider(id, AgentKind::Codex, current);
         }
+    }
+
+    /// Select the thread owned by an explicitly requested backend, e.g. A → B leaves A resumable.
+    pub fn select_codex_session(&mut self, id: &str, target: &str) -> bool {
+        let owner = self.session_provider(id, AgentKind::Codex);
+        if owner == Some(target) {
+            return false;
+        }
+        let saved = self
+            .inactive_codex_sessions
+            .get(target)
+            .is_some_and(|sessions| sessions.contains_key(id));
+        if self.session(id, AgentKind::Codex).is_none() && !saved {
+            return false;
+        }
+        self.swap_codex_session(id, owner.unwrap_or_default().to_owned(), target);
+        true
+    }
+
+    /// On the next launch select the inherited backend's own thread, e.g. global A → B → A.
+    pub fn prepare_global_codex_provider(
+        &mut self,
+        id: &str,
+        global: &str,
+        workspace: &str,
+    ) -> bool {
+        if self.agent_codex_model_provider(id, None).is_some() {
+            return self.global_codex_providers.remove(id).is_some();
+        }
+        let previous = self
+            .global_codex_providers
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("");
+        if previous == global {
+            return false;
+        }
+        let next = if global.is_empty() { workspace } else { global };
+        if self.session_provider(id, AgentKind::Codex) != Some(next) {
+            let previous = if previous.is_empty() {
+                workspace
+            } else {
+                previous
+            };
+            self.swap_codex_session(id, previous.to_owned(), next);
+        }
+        if global.is_empty() {
+            self.global_codex_providers.remove(id);
+        } else {
+            self.global_codex_providers
+                .insert(id.to_owned(), global.to_owned());
+        }
+        true
     }
 
     /// Save workbench defaults and swap Codex session IDs when its backend changes.
@@ -1266,6 +1373,7 @@ impl NmkState {
         self.providers.remove(id);
         self.sessions.remove(id);
         self.session_providers.remove(id);
+        self.global_codex_providers.remove(id);
         self.delivered.remove(id);
         self.unhealthy.remove(id);
         self.digest_seen.remove(id);
@@ -1827,7 +1935,36 @@ impl NmkState {
         if actor != change.manager {
             return Err("Only the assigned manager can open a user decision".into());
         }
-        Ok(self.record_decision(change_id, question, None))
+        Ok(self.record_decision(change_id, question, NmkDecisionKind::Question, None))
+    }
+
+    /// Track a question already shown by its N, e.g. repeating an open c4 question -> same d1.
+    pub fn ask_local(
+        &mut self,
+        actor: &str,
+        change_id: &str,
+        question: &str,
+    ) -> Result<(String, bool), String> {
+        require_text(question)?;
+        let change = self.changes.get(change_id).ok_or("Unknown change")?;
+        if change.source_n != actor {
+            return Err(
+                "Only the source N may register its own question; K must supply --plan PLAN".into(),
+            );
+        }
+        if let Some((id, _)) = self.decisions.iter().find(|(_, d)| {
+            d.kind == NmkDecisionKind::LocalQuestion
+                && d.change_id == change_id
+                && d.source_n == actor
+                && d.question == question
+                && d.pending()
+        }) {
+            return Ok((id.clone(), false));
+        }
+        Ok((
+            self.record_decision(change_id, question, NmkDecisionKind::LocalQuestion, None),
+            true,
+        ))
     }
 
     /// Keep a worker's execution question before notifying M. Example: retrying the same question returns q1.
@@ -1931,7 +2068,12 @@ impl NmkState {
             return Ok((id.clone(), false));
         }
         Ok((
-            self.record_decision(change_id, question, Some((worker, plan))),
+            self.record_decision(
+                change_id,
+                question,
+                NmkDecisionKind::Question,
+                Some((worker, plan)),
+            ),
             true,
         ))
     }
@@ -1941,6 +2083,7 @@ impl NmkState {
         &mut self,
         change_id: &str,
         question: &str,
+        kind: NmkDecisionKind,
         worker: Option<(&str, u64)>,
     ) -> String {
         let change = &self.changes[change_id];
@@ -1956,7 +2099,7 @@ impl NmkState {
                 question: question.to_owned(),
                 answer: None,
                 withdrawal_reason: None,
-                kind: NmkDecisionKind::Question,
+                kind,
             },
         );
         id
@@ -2069,7 +2212,11 @@ impl NmkState {
             .decisions
             .get_mut(decision_id)
             .ok_or("Unknown decision")?;
-        if decision.manager != manager
+        if decision.kind == NmkDecisionKind::LocalQuestion {
+            if decision.source_n != manager {
+                return Err("Only its source N may withdraw a local question".into());
+            }
+        } else if decision.manager != manager
             && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(manager))
         {
             return Err("Only the decision's manager or asking worker may withdraw".into());

@@ -22,10 +22,187 @@ pub fn text_with_arg(
 /// 返回简体中文静态文案。
 fn chinese_text(source: &'static str) -> &'static str {
     match source {
+        "Blocked" => "已阻塞",
+        "Merge recheck" => "合入复验中",
         "Initialize a Git repository in {dir} (git init)." => {
             "请在 {dir} 运行 git init，初始化当前目录。"
         }
         "Create the first Git commit in {dir}." => "请在 {dir} 创建首次 Git 提交。",
+        "Add Agent" => "添加 Agent",
+        "Add a project directory to start an agent session or browse Markdown." => {
+            "添加项目目录，即可启动 Agent 会话或浏览 Markdown。"
+        }
+        "Add agent tab..." => "添加 Agent 标签页…",
+        "Add column + agent..." => "添加列和 Agent…",
+        "Add row + agent..." => "添加行和 Agent…",
+        "Add project..." => "新增项目…",
+        "Add task..." => "新增任务…",
+        "Add step..." => "新增步骤…",
+        "Additional no_proxy" => "额外的 no_proxy 地址",
+        "Agent / Provider" => "Agent / 提供方",
+        "Agent type" => "Agent 类型",
+        "Agent..." => "Agent…",
+        "Agents" => "Agent 列表",
+        "Apply" => "应用",
+        "Assign scheduler" => "指派调度",
+        "Browse" => "浏览",
+        "Change directory..." => "切换目录…",
+        "Changes to project overrides restart this project’s NMK sessions." => {
+            "修改项目设置会重启本项目的 NMK 会话。"
+        }
+        "Close and delete this subagent?" => "关闭并删除这个子 Agent？",
+        "Close column" => "关闭列",
+        "Close this column and all subagents inside it?" => "关闭这一列及其中的所有子 Agent？",
+        "Close this row and all subagents inside it?" => "关闭这一行及其中的所有子 Agent？",
+        "Close workspace '{name}'?" => "关闭工作区“{name}”？",
+        "Codex CLI default" => "Codex CLI 默认值",
+        "Codex provider" => "Codex 提供方",
+        "Collapse column" => "折叠此列",
+        "Collapse other columns" => "折叠其他列",
+        "Default" => "默认",
+        "Delete folder" => "删除文件夹",
+        "Delete scheduler" => "删除调度",
+        "Delete this workflow step and its children?" => "删除此步骤及其子步骤？",
+        "Delete workflow project '{name}' and all tasks?" => "删除工作流项目“{name}”及其全部任务？",
+        "Delete workflow task '{name}'?" => "删除工作流任务“{name}”？",
+        "Destroy Agent" => "移除 Agent",
+        "Destroy this Workflow Agent association?" => "移除这个工作流 Agent 的关联？",
+        "Discard pending item" => "放弃待发出项",
+        "Equalize cols" => "等分列宽",
+        "Equalize columns" => "等分列宽",
+        "Equalize rows" => "等分行高",
+        "Expand all Agent panes" => "展开所有 Agent 面板",
+        "Font size" => "字号",
+        "Suite concurrency (global)" => "Suite 并发数（全局）",
+        "Suite concurrency must be a positive integer" => "Suite 并发数必须是正整数",
+        "Global defaults · D inherits · next agent launch" => {
+            "全局默认值 · D 表示继承 · 下次启动 Agent 生效"
+        }
+        "Layout" => "布局",
+        "Mirror protocol" => "同步代理协议",
+        "Model" => "模型",
+        "Model provider" => "模型提供方",
+        "Move agent" => "移动 Agent",
+        "Move tab left" => "标签页左移",
+        "Move tab right" => "标签页右移",
+        "Move tab to head" => "标签页移至最前",
+        "Move tab to tail" => "标签页移至最后",
+        "Move to left column" => "移到左列",
+        "Move to right column" => "移到右列",
+        "NMK Settings" => "NMK 设置",
+        "NMK Settings…" => "NMK 设置…",
+        "Network Proxy" => "网络代理",
+        "New scheduler" => "新建调度",
+        "New session" => "新会话",
+        "No recent Helix targets" => "暂无最近的 Helix 目标",
+        "Off" => "关",
+        "On" => "开",
+        "Open" => "打开",
+        "Pending · type done to send {count} items" => "待发出 · 输入 done 发出 {count} 项",
+        "Pomodoro Settings" => "番茄钟设置",
+        "Proxy URL" => "代理地址",
+        "Remove registration" => "取消登记",
+        "Rename agent..." => "重命名 Agent…",
+        "Rename subagent..." => "重命名子 Agent…",
+        "Restart this Agent and resume its session?" => "重启此 Agent 并继续会话？",
+        "Restart this Agent with a new session?" => "重启此 Agent 并开始新会话？",
+        "Resume session" => "继续会话",
+        "Scan sub-workflows" => "扫描子工作流",
+        "Session ID" => "会话 ID",
+        "Set Code work-dir..." => "设置代码目录…",
+        "Set model provider..." => "设置模型提供方…",
+        "Set model..." => "设置模型…",
+        "Set work-dir..." => "设置工作目录…",
+        "Shared Codex provider" => "共用 Codex 提供方",
+        "Switch agent and resume its previous session if available?" => {
+            "切换 Agent，并在已有会话可用时继续？"
+        }
+        "Switching Agent type starts a new session." => "切换 Agent 类型将开始新会话。",
+        "TITLE" => "标题",
+        "Value" => "值",
+        "Warning %" => "提醒阈值（%）",
+        "Work-dir" => "工作目录",
+        "[Save]  [Cancel]    Tab: Next    Space: Choose    Click a heading to set all" => {
+            "[保存]  [取消]    Tab 下一项    空格选择    点击列头批量设置"
+        }
+        "model/effort" => "模型/推理强度",
+        "subagent name" => "子 Agent 名称",
+        "Provider" => "提供方",
+        "Exit Markdown" => "退出 Markdown",
+        "Repo" => "仓库",
+        "Quick actions" => "快捷操作",
+        "Sidebar" => "侧栏",
+        "Focus" => "专注",
+        "Project" => "项目",
+        "Task" => "任务",
+        "Step" => "步骤",
+        "[Exit]" => "[退出]",
+        "[x] Rank" => "[x] 等级",
+        "[ ] Rank" => "[ ] 等级",
+        "[F2 Focus]" => "[F2 聚焦]",
+        "[+ Workspace]" => "[+ 工作区]",
+        "[Dir]" => "[目录]",
+        "[Workflow]" => "[工作流]",
+        "[Terminal]" => "[终端]",
+        "[Settings]" => "[设置]",
+        "[F8 Agents]" => "[F8 Agent 列表]",
+        "POMODORO" => "番茄钟",
+        "STATUS" => "状态",
+        "DISABLED" => "已禁用",
+        "REMAIN" => "剩余",
+        "Warn at remaining" => "剩余提醒",
+        "[Disable]" => "[禁用]",
+        "[Enable] " => "[启用]",
+        "[Work W]" => "[工作 W]",
+        "[Rest R]" => "[休息 R]",
+        "[Settings S]" => "[设置 S]",
+        "Esc close · Alt+P fallback" => "Esc 关闭 · 也可按 Alt+P",
+        "REST COMPLETE" => "休息结束",
+        "Esc · return to work" => "Esc · 返回工作",
+        "[Pomodoro off]" => "[番茄钟已关]",
+        "WORK" => "工作",
+        "QUIET" => "等待空闲",
+        "REST" => "休息",
+        "READY" => "就绪",
+        "RETURN" => "返回工作",
+        "Version {version}" => "版本 {version}",
+        "egui desktop" => "egui 桌面版",
+        "Single-process egui workspace for Markdown projects, embedded agents, and terminal surfaces." => {
+            "使用 egui 开发的单进程桌面工作区，支持 Markdown 项目、嵌入式 Agent 和终端。"
+        }
+        "Rail, outline tree, Markdown editor, rendered preview, embedded Agent, and workspace terminal." => {
+            "工作区侧栏、大纲树、Markdown 编辑与预览、嵌入式 Agent 和终端。"
+        }
+        "Runtime" => "运行环境",
+        "Single-process eframe app with direct alacritty_terminal embedded child processes." => {
+            "单进程 eframe 应用，通过 alacritty_terminal 嵌入子进程。"
+        }
+        "Graphics" => "图形",
+        "adapter not selected yet" => "尚未选择显卡",
+        "Storage" => "存储",
+        "Workspace metadata and UI state are persisted under ~/.gsdv/store." => {
+            "工作区元数据和界面状态保存在 ~/.gsdv/store。"
+        }
+        "Design" => "设计",
+        "Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing." => {
+            "浅色桌面工作区，提供紧凑导航、细边框和键盘操作。"
+        }
+        "Image Gallery" => "图片库",
+        "Project key" => "项目标识",
+        "Task key" => "任务标识",
+        "Step title" => "步骤标题",
+        "Description" => "描述",
+        "Change Workspace Directory" => "切换工作区目录",
+        "Starting Agent..." => "正在启动 Agent…",
+        "Path" => "路径",
+        "[Confirm]" => "[确认]",
+        "[Cancel]" => "[取消]",
+        "[Submit]" => "[提交]",
+        "Tab: Next  ↑↓: Choose" => "Tab 下一项  ↑↓ 选择",
+        "Unsaved Markdown" => "Markdown 尚未保存",
+        "Save changes before switching?" => "切换前保存修改？",
+        "[Save]" => "[保存]",
+        "[Discard]" => "[放弃]",
         "No file" => "无文件",
         "no workspace" => "无工作区",
         "[md]-Unsaved" => "[md]-未保存",
@@ -409,6 +586,14 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Copy session ID" => "复制 session ID",
         "Copy session ID (after chat)" => "复制 session ID（对话后）",
         "Start agent" => "开启 Agent",
+        "Start scheduling" => "开始调度",
+        "Schedule all unfinished steps" => "开始调度所有未完成步骤",
+        "Stop completed Step agents" => "停止已完成 Step 的 Agent",
+        "Step agents stopped" => "已停止 Step Agent 数",
+        "Development request queued" => "调度请求已排队",
+        "Development already requested" => "此步骤已有调度请求",
+        "Already active" => "进行中",
+        "Queued" => "已排队",
         "Stop agent" => "停止 Agent",
         "Spotlight registration" => "专注登记",
         "Spotlight level 1" => "等级 1",
@@ -560,10 +745,203 @@ fn chinese_text(source: &'static str) -> &'static str {
 /// 返回日文静态文案。
 fn japanese_text(source: &'static str) -> &'static str {
     match source {
+        "Blocked" => "ブロック中",
+        "Merge recheck" => "マージ再検証中",
         "Initialize a Git repository in {dir} (git init)." => {
             "{dir} で git init を実行してください。"
         }
         "Create the first Git commit in {dir}." => "{dir} で最初のコミットを作成してください。",
+        "Add Agent" => "Agent を追加",
+        "Add a project directory to start an agent session or browse Markdown." => {
+            "プロジェクトディレクトリを追加すると、Agent セッションの開始や Markdown の閲覧ができます。"
+        }
+        "Add agent tab..." => "Agent タブを追加…",
+        "Add column + agent..." => "列と Agent を追加…",
+        "Add row + agent..." => "行と Agent を追加…",
+        "Add project..." => "プロジェクトを追加…",
+        "Add task..." => "タスクを追加…",
+        "Add step..." => "ステップを追加…",
+        "Additional no_proxy" => "追加の no_proxy アドレス",
+        "Agent / Provider" => "Agent / プロバイダ",
+        "Agent type" => "Agent の種類",
+        "Agent..." => "Agent…",
+        "Agents" => "Agent 一覧",
+        "Apply" => "適用",
+        "Assign scheduler" => "スケジューラを割り当て",
+        "Browse" => "参照",
+        "Change directory..." => "ディレクトリを変更…",
+        "Changes to project overrides restart this project’s NMK sessions." => {
+            "プロジェクト設定を変更すると、このプロジェクトの NMK セッションが再起動します。"
+        }
+        "Close and delete this subagent?" => "このサブ Agent を閉じて削除しますか？",
+        "Close column" => "列を閉じる",
+        "Close this column and all subagents inside it?" => {
+            "この列と列内のすべてのサブ Agent を閉じますか？"
+        }
+        "Close this row and all subagents inside it?" => {
+            "この行と行内のすべてのサブ Agent を閉じますか？"
+        }
+        "Close workspace '{name}'?" => "ワークスペース「{name}」を閉じますか？",
+        "Codex CLI default" => "Codex CLI の既定値",
+        "Codex provider" => "Codex プロバイダ",
+        "Collapse column" => "列を折りたたむ",
+        "Collapse other columns" => "ほかの列を折りたたむ",
+        "Default" => "既定",
+        "Delete folder" => "フォルダを削除",
+        "Delete scheduler" => "スケジューラを削除",
+        "Delete this workflow step and its children?" => "このステップと子ステップを削除しますか？",
+        "Delete workflow project '{name}' and all tasks?" => {
+            "プロジェクト「{name}」とすべてのタスクを削除しますか？"
+        }
+        "Delete workflow task '{name}'?" => "タスク「{name}」を削除しますか？",
+        "Destroy Agent" => "Agent を削除",
+        "Destroy this Workflow Agent association?" => {
+            "このワークフローの Agent の関連付けを削除しますか？"
+        }
+        "Discard pending item" => "送信待ちの項目を破棄",
+        "Equalize cols" => "列幅を均等に",
+        "Equalize columns" => "列幅を均等に",
+        "Equalize rows" => "行の高さを均等に",
+        "Expand all Agent panes" => "すべての Agent ペインを展開",
+        "Font size" => "フォントサイズ",
+        "Suite concurrency (global)" => "Suite 並列数（グローバル）",
+        "Suite concurrency must be a positive integer" => "Suite 並列数には正の整数を入力してください",
+        "Global defaults · D inherits · next agent launch" => {
+            "グローバル既定値 · D は継承 · 次回の Agent 起動時に適用"
+        }
+        "Layout" => "レイアウト",
+        "Mirror protocol" => "プロキシプロトコルを統一",
+        "Model" => "モデル",
+        "Model provider" => "モデルプロバイダ",
+        "Move agent" => "Agent を移動",
+        "Move tab left" => "タブを左へ",
+        "Move tab right" => "タブを右へ",
+        "Move tab to head" => "タブを先頭へ",
+        "Move tab to tail" => "タブを末尾へ",
+        "Move to left column" => "左の列へ移動",
+        "Move to right column" => "右の列へ移動",
+        "NMK Settings" => "NMK 設定",
+        "NMK Settings…" => "NMK 設定…",
+        "Network Proxy" => "ネットワークプロキシ",
+        "New scheduler" => "スケジューラを追加",
+        "New session" => "新しいセッション",
+        "No recent Helix targets" => "最近の Helix ターゲットはありません",
+        "Off" => "オフ",
+        "On" => "オン",
+        "Open" => "開く",
+        "Pending · type done to send {count} items" => {
+            "送信待ち · done を入力して {count} 件を送信"
+        }
+        "Pomodoro Settings" => "ポモドーロ設定",
+        "Proxy URL" => "プロキシ URL",
+        "Remove registration" => "登録を解除",
+        "Rename agent..." => "Agent の名前を変更…",
+        "Rename subagent..." => "サブ Agent の名前を変更…",
+        "Restart this Agent and resume its session?" => {
+            "この Agent を再起動してセッションを再開しますか？"
+        }
+        "Restart this Agent with a new session?" => {
+            "この Agent を新しいセッションで再起動しますか？"
+        }
+        "Resume session" => "セッションを再開",
+        "Scan sub-workflows" => "サブワークフローを検索",
+        "Session ID" => "セッション ID",
+        "Set Code work-dir..." => "コードの作業ディレクトリを設定…",
+        "Set model provider..." => "モデルプロバイダを設定…",
+        "Set model..." => "モデルを設定…",
+        "Set work-dir..." => "作業ディレクトリを設定…",
+        "Shared Codex provider" => "共通の Codex プロバイダ",
+        "Switch agent and resume its previous session if available?" => {
+            "Agent を切り替えて、以前のセッションがあれば再開しますか？"
+        }
+        "Switching Agent type starts a new session." => {
+            "Agent の種類を切り替えると新しいセッションが始まります。"
+        }
+        "TITLE" => "タイトル",
+        "Value" => "値",
+        "Warning %" => "通知しきい値（%）",
+        "Work-dir" => "作業ディレクトリ",
+        "[Save]  [Cancel]    Tab: Next    Space: Choose    Click a heading to set all" => {
+            "[保存]  [取消]    Tab 次へ    Space 選択    見出しで一括設定"
+        }
+        "model/effort" => "モデル/推論レベル",
+        "subagent name" => "サブ Agent 名",
+        "Provider" => "プロバイダ",
+        "Exit Markdown" => "Markdown を閉じる",
+        "Repo" => "リポジトリ",
+        "Quick actions" => "クイック操作",
+        "Sidebar" => "サイドバー",
+        "Focus" => "集中",
+        "Project" => "プロジェクト",
+        "Task" => "タスク",
+        "Step" => "ステップ",
+        "[Exit]" => "[終了]",
+        "[x] Rank" => "[x] 順位",
+        "[ ] Rank" => "[ ] 順位",
+        "[F2 Focus]" => "[F2 集中]",
+        "[+ Workspace]" => "[+ 作業領域]",
+        "[Dir]" => "[目次]",
+        "[Workflow]" => "[ワークフロー]",
+        "[Terminal]" => "[端末]",
+        "[Settings]" => "[設定]",
+        "[F8 Agents]" => "[F8 Agent 一覧]",
+        "POMODORO" => "ポモドーロ",
+        "STATUS" => "状態",
+        "DISABLED" => "無効",
+        "REMAIN" => "残り",
+        "Warn at remaining" => "残量通知",
+        "[Disable]" => "[無効]",
+        "[Enable] " => "[有効]",
+        "[Work W]" => "[作業 W]",
+        "[Rest R]" => "[休憩 R]",
+        "[Settings S]" => "[設定 S]",
+        "Esc close · Alt+P fallback" => "Esc で閉じる · Alt+P でも可",
+        "REST COMPLETE" => "休憩終了",
+        "Esc · return to work" => "Esc · 作業に戻る",
+        "[Pomodoro off]" => "[ポモドーロ無効]",
+        "WORK" => "作業",
+        "QUIET" => "待機",
+        "REST" => "休憩",
+        "READY" => "準備完了",
+        "RETURN" => "作業再開",
+        "Version {version}" => "バージョン {version}",
+        "egui desktop" => "egui デスクトップ",
+        "Single-process egui workspace for Markdown projects, embedded agents, and terminal surfaces." => {
+            "Markdown プロジェクト、組み込み Agent、ターミナルに対応した単一プロセスの egui ワークスペース。"
+        }
+        "Rail, outline tree, Markdown editor, rendered preview, embedded Agent, and workspace terminal." => {
+            "ワークスペース一覧、アウトライン、Markdown 編集・プレビュー、組み込み Agent、ターミナル。"
+        }
+        "Runtime" => "実行環境",
+        "Single-process eframe app with direct alacritty_terminal embedded child processes." => {
+            "単一プロセスの eframe アプリ。alacritty_terminal で子プロセスを組み込みます。"
+        }
+        "Graphics" => "グラフィックス",
+        "adapter not selected yet" => "アダプター未選択",
+        "Storage" => "ストレージ",
+        "Workspace metadata and UI state are persisted under ~/.gsdv/store." => {
+            "ワークスペース情報と画面状態を ~/.gsdv/store に保存します。"
+        }
+        "Design" => "デザイン",
+        "Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing." => {
+            "明るいデスクトップ、コンパクトなナビゲーション、細い境界線、キーボード中心の操作。"
+        }
+        "Image Gallery" => "画像ギャラリー",
+        "Project key" => "プロジェクトキー",
+        "Task key" => "タスクキー",
+        "Step title" => "ステップ名",
+        "Description" => "説明",
+        "Change Workspace Directory" => "ワークスペースのディレクトリを変更",
+        "Starting Agent..." => "Agent を起動中…",
+        "Path" => "パス",
+        "[Confirm]" => "[確認]",
+        "[Cancel]" => "[取消]",
+        "[Submit]" => "[送信]",
+        "Tab: Next  ↑↓: Choose" => "Tab 次へ  ↑↓ 選択",
+        "Unsaved Markdown" => "未保存の Markdown",
+        "Save changes before switching?" => "切り替える前に変更を保存しますか？",
+        "[Save]" => "[保存]",
+        "[Discard]" => "[破棄]",
         "No file" => "ファイルなし",
         "no workspace" => "ワークスペースなし",
         "[md]-Unsaved" => "[md]-未保存",
@@ -961,6 +1339,14 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Copy session ID" => "session ID をコピー",
         "Copy session ID (after chat)" => "session ID をコピー（チャット後）",
         "Start agent" => "Agent を起動",
+        "Start scheduling" => "スケジューリングを開始",
+        "Schedule all unfinished steps" => "未完了のステップをすべてスケジュール",
+        "Stop completed Step agents" => "完了した Step の Agent を停止",
+        "Step agents stopped" => "停止した Step Agent 数",
+        "Development request queued" => "開発依頼をキューに追加しました",
+        "Development already requested" => "この Step はすでに開発依頼を受けています",
+        "Already active" => "進行中",
+        "Queued" => "キューに追加",
         "Stop agent" => "Agent を停止",
         "Spotlight registration" => "集中登録",
         "Spotlight level 1" => "レベル 1",

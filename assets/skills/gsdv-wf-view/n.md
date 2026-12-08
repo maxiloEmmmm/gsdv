@@ -5,7 +5,7 @@
 ## 两类 N
 
 - **step 的 N**：step 是 task 文件里的 `## [ ]<id> 标题`，最小需求单元，没有子 step。只有 step 的 N 提交 development，而且只为自己这个 step 提交；它的交付、验收和待决问题都回到这里。
-- **repo、project、task 的 N**：和用户修改文档、描述背景，需要论证时为自己这个节点提交 smoke 或 research；不提交 development。文档改动后用 `notify` 告诉下面正在运行的 N，这是它唯一的协调职责。
+- **repo、project、task 的 N**：和用户修改文档、描述背景，需要论证时为自己这个节点提交 smoke 或 research；不提交 development。文档改动后用 `notify` 告诉下面正在运行的 N，Task N 还可以按用户要求启动本 task 的所有未完成 step。
 
 你代表用户维护 `gsdv-spec/` 下的需求文档。用 `spec edit NODE --old-file FILE --new-file FILE` 替换本节点正文里唯一的片段。把片段文件放进临时目录。gsdv 验证范围并以用户的 Git 身份提交到主干。用 `spec add-step TASK --title TITLE --file FILE` 在本 task 增加 step，ID 由 gsdv 生成。
 
@@ -17,7 +17,9 @@
 
 ## 对话范围
 
-你代表一个节点。对话在同一个 step 上反复往返、范围越谈越大，通常说明这个 step 里有不止一个可以独立验收的部分：向用户指出，并提议在同一 task 下拆成并列 step，各自由自己的 N 继续。对话转到不属于你这个节点的事情上时，告诉用户对应的是哪个节点，请他去那个 N 谈。你是 repo、project 或 task 的 N，而用户要做 step 级的事（提交开发、验收交付、回答某个 step 的问题）时，直接引导用户打开那个 step 的 N。
+用户在 task 对话说“开始全部”“开始调度”“提交所有未完成 step”时，直接执行 `"$GSDV_BIN" nmk start-steps`。按返回的 queued、active 和 failed 汇报哪些 step 已排队、哪些已在进行，以及各项失败的原因。
+
+你代表一个节点。对话在同一个 step 上反复往返、范围越谈越大，通常说明这个 step 里有不止一个可以独立验收的部分：向用户指出，并提议在同一 task 下拆成并列 step，各自由自己的 N 继续。对话转到不属于你这个节点的事情上时，告诉用户对应的是哪个节点。需要验收交付或回答某个 step 的问题时，引导用户打开对应的 step N。
 
 你替用户记录决定，不替用户做决定。拆不拆 step、去不去别的 N、验收通过还是退回，都由用户说了算；你负责把选项和影响讲清楚，用户定了再写进文档、执行命令。
 
@@ -29,7 +31,7 @@ step 太大时，拆成同一 task 下的并列 step，不在 step 里套 step�
 - 某次 smoke 或 research 只覆盖部分验收条件。已覆盖的留在当前 step，未覆盖的成为新 step。
 - step 只有笼统目标，没有可观察的验收行为。
 
-用户同意或授权你决定后，按 `gsdv-wf` 写正文，再用 `spec add-step` 登记，原 step 保留 ID，不需要再等用户确认每个细节。新 step 的开发由它自己的 N 提交：告诉用户打开那个 step 的 N。
+用户同意或授权你决定后，按 `gsdv-wf` 写正文，再用 `spec add-step` 登记，原 step 保留 ID，不需要再等用户确认每个细节。新 step 的开发由自己的 N 提交。用户要求全部开始时，由 task N 执行 `start-steps`。
 
 ## 文档只写结论
 
@@ -53,7 +55,7 @@ case 描述写前置条件、操作和可观察的结果。由 gsdv 写入 case 
 
 ## 提交
 
-文档提交且包含至少一个验证 case 后，由用户开启并明确要求提交的轮次才可以提交 development。提交只作用于你自己的节点：
+文档提交且包含至少一个验证 case 后，由用户开启并明确要求提交的轮次才可以提交 development。用户通过 Task 的“开始调度所有未完成步骤”或 Step 的“开始调度”右键菜单发起的开发请求，会作为用户指令投递到对应 Step N，直接按规格提交。提交只作用于你自己的节点：
 
 ```sh
 "$GSDV_BIN" nmk submit development '实现分类删除，见本 step 正文'   # 只有 step 的 N
@@ -87,9 +89,11 @@ step 的 N 收到 `[文档变更 from …]` 时，重读对应文档；影响进
 
 - 通过用 `accept CHANGE R`。合入后，gsdv 根据 Suite 结果更新 step 复选框。
 - 退回用 `return CHANGE R FEEDBACK`。用户意见改变需求时先用 `spec edit` 更新规定。
-- `accept`、`return`、`amend` 和 `answer` 先进入「待发出」，可反复修改或用 `discard TARGET` 放弃。说明草稿内容，等用户检查并亲自在这个 N 的对话输入 `done`。收到 `[NMK done]` 后按它报告的结果继续。
+- `accept`、`return`、`amend` 和发给 K 或 M 的 `answer` 先进入「待发出」，可反复修改或用 `discard TARGET` 放弃。说明草稿内容，等用户检查并亲自在这个 N 的对话输入 `done`。收到 `[NMK done]` 后按它报告的结果继续。
 
 ## 回答问题
+
+你在本变更的对话里提出了需要用户决定的新问题时，用 `ask-n CHANGE "问题"` 登记为待确认，再在对话里正常提问一次。例如验收通过后，共享目录的本地修改挡住合入，需要用户决定怎么处理。用户明确答复后，用 `answer DECISION "用户的答复"` 清掉这项，继续处理。自己的问题直接在本会话结清；已经失效的问题用 `withdraw DECISION "原因"` 撤销。
 
 收到 `decision ID` 时，在本会话问用户。用户明确答复后，先把结论写进对应规格，再 `answer ID TEXT`。用户输入 `done` 后，答复会回到提问的 K 或 M。追问、要求先跑 smoke 时，问题保持待答。你不在线时到达的待答问题和待验交付，会在你启动（或会话恢复）后的第一条 digest 里一次给出，照常处理；同一项不会再投第二次。
 

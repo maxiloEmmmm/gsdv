@@ -2,6 +2,7 @@
 # Verifies that every TUI Workflow column sorts by visible names, not stable IDs.
 # Example: bash tests/e2e/third_party/tui_workflow_column_sort.sh
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
@@ -77,19 +78,18 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Workflow]' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Workflow]' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
 
 # Open Workflow, then select the first visible Project and Task rows.
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;36;40M'
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;36;40m'
+tui_quick_action "$socket_name" "$target" Workflow
 for _ in $(seq 1 300); do
   pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
   if rg -F 'a-repo' <<<"$pane" >/dev/null && rg -F 'alpha' <<<"$pane" >/dev/null; then

@@ -6,11 +6,12 @@ use super::*;
 ///
 /// 适用场景：Alt 面板 Settings。示例：25/5/20 -> 保存同一份全局设置。
 pub(super) fn pomodoro_settings_form(app: &WorkspaceApp) -> FormDialog {
+    let tr = |key| i18n::text(app.common.app_language, key);
     FormDialog {
-        title: "Pomodoro Settings".to_string(),
+        title: tr("Pomodoro Settings").to_string(),
         fields: vec![
             FormField::Text {
-                label: "Work minutes".to_string(),
+                label: tr("Work minutes").to_string(),
                 value: app
                     .common
                     .runtime_settings
@@ -18,7 +19,7 @@ pub(super) fn pomodoro_settings_form(app: &WorkspaceApp) -> FormDialog {
                     .to_string(),
             },
             FormField::Text {
-                label: "Rest minutes".to_string(),
+                label: tr("Rest minutes").to_string(),
                 value: app
                     .common
                     .runtime_settings
@@ -26,7 +27,7 @@ pub(super) fn pomodoro_settings_form(app: &WorkspaceApp) -> FormDialog {
                     .to_string(),
             },
             FormField::Text {
-                label: "Warning %".to_string(),
+                label: tr("Warning %").to_string(),
                 value: app
                     .common
                     .runtime_settings
@@ -59,9 +60,13 @@ pub(super) fn pomodoro_panel_rect(size: (u16, u16)) -> (u16, u16, u16, u16) {
 /// 适用场景：TuiLayer::Pomodoro。示例：Working -> 蓝色状态、黄色倒计时。
 pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), app: &WorkspaceApp) {
     let (x, y, width, height) = pomodoro_panel_rect(size);
-    draw_box(frame, x, y, width, height, "POMODORO");
+    let tr = |key| i18n::text(app.common.app_language, key);
+    draw_box(frame, x, y, width, height, tr("POMODORO"));
     let enabled = app.common.runtime_settings.pomodoro_enabled;
-    let phase = pomodoro_phase_label(app.common.pomodoro.phase);
+    let phase = i18n::text(
+        app.common.app_language,
+        pomodoro_phase_label(app.common.pomodoro.phase),
+    );
     let remaining_minutes = pomodoro_remaining_minutes(app).unwrap_or_default();
     let warning = app.common.pomodoro.phase == PomodoroPhase::Working
         && pomodoro_work_progress(
@@ -72,7 +77,11 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 2,
         x + 2,
-        &format!("STATUS  {}", if enabled { phase } else { "DISABLED" }),
+        &format!(
+            "{}  {}",
+            tr("STATUS"),
+            if enabled { phase } else { tr("DISABLED") }
+        ),
         if enabled {
             (96, 165, 250)
         } else {
@@ -85,7 +94,7 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 3,
         x + 2,
-        &format!("REMAIN  {remaining_minutes}m"),
+        &format!("{}  {remaining_minutes}m", tr("REMAIN")),
         if warning {
             (250, 204, 21)
         } else {
@@ -99,9 +108,12 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         y + 5,
         x + 2,
         &format!(
-            "Work {}m   Rest {}m   Warn at {}% remaining",
+            "{} {}m   {} {}m   {} {}%",
+            tr("Work"),
             app.common.runtime_settings.pomodoro_work_minutes,
+            tr("Rest"),
             app.common.runtime_settings.pomodoro_rest_minutes,
+            tr("Warn at remaining"),
             app.common
                 .runtime_settings
                 .pomodoro_warning_remaining_percent
@@ -111,7 +123,11 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 7,
         x + 2,
-        if enabled { "[Disable]" } else { "[Enable] " },
+        if enabled {
+            tr("[Disable]")
+        } else {
+            tr("[Enable] ")
+        },
         (255, 255, 255),
         if enabled {
             (71, 85, 105)
@@ -124,7 +140,7 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 7,
         x + 15,
-        "[Work W]",
+        tr("[Work W]"),
         (255, 255, 255),
         (37, 99, 235),
         true,
@@ -133,7 +149,7 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 7,
         x + 30,
-        "[Rest R]",
+        tr("[Rest R]"),
         (255, 255, 255),
         (220, 38, 38),
         true,
@@ -142,12 +158,17 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         frame,
         y + 7,
         x + 43,
-        "[Settings S]",
+        tr("[Settings S]"),
         (15, 23, 42),
         (250, 204, 21),
         true,
     );
-    overlay_text(frame, y + height - 2, x + 2, "Esc close · Alt+P fallback");
+    overlay_text(
+        frame,
+        y + height - 2,
+        x + 2,
+        tr("Esc close · Alt+P fallback"),
+    );
 }
 
 /// 绘制工作到点后持续到 Esc 的全屏休息提示。
@@ -198,9 +219,12 @@ pub(super) fn draw_pomodoro_rest_screen(
     }
     let remaining_minutes = pomodoro_remaining_minutes(app).unwrap_or_default();
     let status = if app.common.pomodoro.phase == PomodoroPhase::ReadyToWork {
-        "REST COMPLETE".to_string()
+        i18n::text(app.common.app_language, "REST COMPLETE").to_string()
     } else {
-        format!("REST {remaining_minutes}m")
+        format!(
+            "{} {remaining_minutes}m",
+            i18n::text(app.common.app_language, "REST")
+        )
     };
     let status_x = size.0.saturating_sub(display_width(&status) as u16) / 2;
     styled_overlay_text(
@@ -212,7 +236,7 @@ pub(super) fn draw_pomodoro_rest_screen(
         (28, 8, 14),
         true,
     );
-    let hint = "Esc · return to work";
+    let hint = i18n::text(app.common.app_language, "Esc · return to work");
     overlay_text(
         frame,
         size.1.saturating_sub(2),
@@ -267,9 +291,12 @@ pub(super) fn pomodoro_remaining_minutes(app: &WorkspaceApp) -> Option<u64> {
 /// 适用场景：每个实际 frame。示例：Working -> `WORK 25m`。
 pub(super) fn pomodoro_status(app: &WorkspaceApp) -> String {
     if !app.common.runtime_settings.pomodoro_enabled {
-        return "[Pomodoro off]".to_string();
+        return i18n::text(app.common.app_language, "[Pomodoro off]").to_string();
     }
-    let label = pomodoro_phase_label(app.common.pomodoro.phase);
+    let label = i18n::text(
+        app.common.app_language,
+        pomodoro_phase_label(app.common.pomodoro.phase),
+    );
     let remaining_minutes = pomodoro_remaining_minutes(app).unwrap_or_default();
     format!("[{label} {remaining_minutes}m]")
 }

@@ -53,6 +53,26 @@ def shown(text)
   until_true("missing #{text}") { tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?(text) }
 end
 
+# Save a positive limit through the real NMK settings form, e.g. 1 -> 3 while a run is queued.
+def suite_limit(old_value, value)
+  target = 'nmk:0.0'
+  click_text = lambda do |pattern|
+    line, y = until_true("visible #{pattern.inspect}") do
+      tmux('capture-pane', '-p', '-t', target).lines.each_with_index.find { |row, _| row.match?(pattern) }
+    end
+    x = line.match(pattern).end(0)
+    tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+  end
+  click_text.call(/NMK Settings/)
+  click_text.call(/Suite concurrency[^\d]*?#{old_value}\b/)
+  tmux('send-keys', '-t', target, 'BSpace')
+  tmux('send-keys', '-l', '-t', target, value.to_s)
+  tmux('send-keys', '-t', target, 'Enter')
+  until_true("Suite concurrency saved as #{value}") do
+    JSON.parse(File.read(@store)).dig('nmk_defaults', 'suite_concurrency') == value
+  end
+end
+
 # Read the private ledger. Example: registry['changes']['c1'].
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -143,7 +163,7 @@ def node_menu(label, item)
 end
 
 # Type a user instruction in a particular N's actual terminal before submit.
-def user_submit_turn(label, id, reply_tab: false)
+def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
   screen = until_true("visible N #{label}") do
     frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
     frame if frame.lines.any? { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
@@ -155,10 +175,10 @@ def user_submit_turn(label, id, reply_tab: false)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Submit the change')
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', prompt)
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
   until_true("#{id} did not receive a user prompt") do
-    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("Submit the change\r")
+    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?((prompt + "\r").b)
   end
 end
 
@@ -177,7 +197,7 @@ end
 def confirm_drafts(label, id)
   until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
-  shown('待发出')
+  shown('Pending · type done to send')
   receipts = count(id, '[NMK done]')
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
@@ -273,6 +293,9 @@ def round7(tmp, binary)
   doc = desktop + '/t001.task-navigation.md'
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
   File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\n\n### [ ]dddddd Nested heading"))
+  if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
+    File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n## [x]ffffff Shipped\n") }
+  end
   File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
     .PHONY: qa-catalog qa-run lease-acquire lease-hold lease-release
     qa-catalog:
@@ -299,6 +322,7 @@ def round7(tmp, binary)
       puts JSON.generate(lease_id: 'fixture-desktop')
       exit
     when 'hold'
+      File.write(File.join(evidence, 'hold.pid'), Process.pid.to_s)
       sleep
     when 'release'
       abort 'release without lease' unless File.read(lease).strip == ENV.fetch('LEASE')
@@ -317,6 +341,12 @@ def round7(tmp, binary)
     end
     benchmark = ENV.fetch('QA_SUITE') == 'keyboard-benchmark'
     abort 'Suite started without its lease' unless benchmark || File.read(lease).strip == ENV.fetch('LEASE')
+    pause = File.join(File.dirname(lease), 'pause-fixture-probe')
+    if !benchmark && File.exist?(pause)
+      warn "live case #{feature} pid=#{Process.pid}"
+      require 'timeout'
+      Timeout.timeout(25) { sleep 0.05 while File.exist?(pause) }
+    end
     if File.exist?('invalid-suite')
       warn 'simulated unavailable Suite runner'
       exit 2
@@ -370,7 +400,7 @@ def round7(tmp, binary)
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
-  shown('Workflow')
+  shown('[Alt]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
   # Migration: c1 and its open question d1 belong to the keyboard step's N now, once.
@@ -388,6 +418,49 @@ def round7(tmp, binary)
   moved = until_true('source_moved not journaled') { journal.find { |row| row['ev'] == 'source_moved' } }['moved']
   abort "source_moved #{moved}" unless moved == [{'change' => 'c1', 'from' => project_n, 'to' => keyboard, 'decisions' => ['d1']}]
 
+  if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
+    touch = "#{task_n}-eeeeee"
+    shipped = "#{task_n}-ffffff"
+    request = '用户指令：提交开发'
+    tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
+    node_menu('Mouse', 'Start scheduling')
+    received(mouse, request)
+    mn = identity(mouse)
+    rejected(mn, '不是由用户开启', 'submit', 'smoke', 'Different request')
+    change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
+    received('m1', "submit #{change} development")
+    rejected(mn, '不是由用户开启', 'submit', 'development', 'Duplicate')
+    node_menu('navigation', 'Start agent')
+    tn = identity(task_n)
+    rejected(tn, '用户', 'start-steps')
+    user_submit_turn('navigation', task_n, prompt: '开始全部')
+    result = cli(tn, 'start-steps')
+    abort "wrong Task start result #{result}" unless result.fetch('queued') == [touch] &&
+      result.fetch('active').sort == [keyboard, mouse].sort && result.fetch('failed').empty?
+    received(touch, request)
+    repeated = cli(tn, 'start-steps')
+    abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
+      repeated.fetch('active').sort == [touch, keyboard, mouse].sort
+    abort 'started a completed sibling' if File.exist?(prefix(shipped) + '.json')
+    abort 'started a different Task' if File.exist?(prefix("#{server_n}-t002-cccccc") + '.json')
+
+    node_menu('Touch', 'Stop agent')
+    until_true('Touch stopped') { registry.dig('agent_configs', touch, 'stopped') }
+    node_menu('navigation', 'Schedule all unfinished steps')
+    until_true('Task menu resumed Touch and sent again') { count(touch, request) == 2 }
+    abort 'duplicate start of Mouse' unless count(mouse, request) == 1
+    node_menu('Shipped', 'Start agent')
+    identity(shipped)
+    node_menu('navigation', 'Stop completed Step agents')
+    until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
+    [task_n, touch, mouse, keyboard].each { |id| cli(identity(id), 'show') }
+    node_menu('Mouse', 'Start scheduling')
+    until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
+    puts 'PASS Step context submit, Task chat and context start, completed-only stop'
+    tmux('kill-session', '-t', 'nmk')
+    return
+  end
+
   # Start the non-descendants first (they move the selection), then the desktop chain.
   node_menu('Root', 'Start agent')
   identity(repo_n)
@@ -399,6 +472,22 @@ def round7(tmp, binary)
   node_menu('Keyboard', 'Start agent')
   kb = identity(keyboard)
   digest = received(keyboard, 'delivery c1 round 1')
+  hold_n = prefix(keyboard) + '.hold-before-ready'
+  File.write(hold_n, '')
+  begin
+    long_turn(keyboard, 0.1)
+    until_true('Step N animates its own title, Task and Project in the terminal') do
+      rows = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
+      row = rows.find { |r| r.gsub(/\e\[[0-9;:]*m/, '').match?(/desktop.*navigation.*Keyboard/) }
+      row && %w[desktop navigation Keyboard].all? { |label| !row.split('>_').first.include?(label) } &&
+        rows.any? { |r| r.include?('Mouse') }
+    end
+  ensure
+    FileUtils.rm_f(hold_n)
+  end
+  until_true('Step N titles return to their normal color') do
+    tmux('capture-pane','-p','-e','-t','nmk:0.0').lines.any? { |r| %w[desktop navigation Keyboard].all? { |word| r.include?(word) } }
+  end
   abort "step N lacks the moved question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
   node_menu('navigation', 'Start agent')
   tn = identity(task_n)
@@ -482,14 +571,64 @@ def round7(tmp, binary)
     git(worktree, 'commit', '-m', "Clear #{flag}")
   end
 
-  2.times do
-    probe = cli(k, 'run', change, '--plan', '0')
-    abort "probe was not queued: #{probe}" unless probe['probe'] == 'queued'
+  # Wait at a real recipe boundary so early progress is required for the test to proceed.
+  pause = File.join(@nmk_dir, 'pause-fixture-probe')
+  File.write(pause, '')
+  args = [k.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
+          @binary, 'nmk', 'run', change, '--plan', '0']
+  progress_line = lambda do |pipe, pattern|
+    Timeout.timeout(20) do
+      loop do
+        line = pipe.gets or raise "probe exited before #{pattern}"
+        break line if pattern.match?(line)
+      end
+    end
   end
-  until_true('the exclusive probes did not both pass') do
-    evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-    evidence.count { |item| item['purpose'] == 'probe' && item.dig('assessment', 'verdict') == 'passed' } == 2
+  suite_limit(2, 1)
+  # Capture PIDs before Ctrl-C and verify both the recipe and the lease heartbeat exit.
+  begin
+    Open3.popen3(*args) do |_, _, first_log, first|
+      evidence = progress_line.call(first_log, /Checking out/)[/\(evidence (.+)\)/, 1]
+      runner = progress_line.call(first_log, /live case/)[/pid=(\d+)/, 1].to_i
+      heartbeat = until_true('missing heartbeat PID') do
+        pid_file = File.join(evidence, 'hold.pid')
+        File.read(pid_file).to_i if File.size?(pid_file)
+      end
+      Open3.popen3(*args) do |_, second_out, second_log, second|
+        progress_line.call(second_log, /Waiting for a Suite worktree slot/)
+        abort 'queued run started above limit 1' if IO.select([second_log], nil, nil, 0.3)
+        suite_limit(1, 3)
+        progress_line.call(second_log, /Waiting for exclusive resource desktop/)
+        suite_limit(3, 1)
+        Open3.popen3(*args) do |_, _, queued_log, queued|
+          progress_line.call(queued_log, /Waiting for a Suite worktree slot/)
+          abort 'new run started above the lowered limit' if IO.select([queued_log], nil, nil, 0.3)
+          abort 'shrink killed running probes' unless first.alive? && second.alive?
+          Process.kill('INT', queued.pid)
+          abort 'queued probe survived Ctrl-C' if queued.value.success?
+        end
+        Process.kill('INT', first.pid)
+        abort 'active probe survived Ctrl-C' if first.value.success?
+        progress_line.call(second_log, /live case/)
+        until_true('cancelled probe retained a process') { !alive?(runner) && !alive?(heartbeat) }
+        abort 'partial probe diagnostics were lost' unless File.read(File.join(evidence, 'keyboard.stderr.log')).include?("pid=#{runner}")
+        File.delete(pause)
+        reply = JSON.parse(Timeout.timeout(20) { second_out.read })
+        abort "waiting probe did not finish: #{reply}" unless second.value.success? && reply['probe'] == 'passed' &&
+          File.file?(File.join(reply.fetch('evidence'), 'meta.json'))
+      end
+    end
+  ensure
+    FileUtils.rm_f(pause)
   end
+  probe = cli(k, 'run', change, '--plan', '0')
+  abort "reused probe slot did not pass: #{probe}" unless probe['probe'] == 'passed' &&
+    probe['candidate'] == git(worktree, 'rev-parse', 'HEAD').strip
+  probe_reports = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+  statuses = probe_reports.select { |item| item['purpose'] == 'probe' }.map { |item| item.dig('assessment', 'verdict') }
+  abort "unexpected probe attempts: #{statuses}" unless statuses.sort == %w[cancelled passed passed]
+  abort 'probe completion woke K again' if digests(worker).any? { |digest| digest.include?("Suite probe #{change}") }
+  puts 'PASS streamed probe progress, queue cancellation, lease handoff and evidence'
   abort 'the second run slot was unused' unless File.exist?(File.join(@nmk_dir, 'runs', 'r2', '.git'))
   abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
   result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
@@ -497,7 +636,7 @@ def round7(tmp, binary)
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 8 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 2
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 8 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 3
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
@@ -641,8 +780,16 @@ def round7(tmp, binary)
   git(@workspace, 'rm', '--', 'invalid-suite')
   git(@workspace, 'commit', '--only', '-m', 'Restore Suite environment', '--', 'invalid-suite')
   before = git(@workspace, 'rev-parse', 'HEAD').strip
+  File.write(pause, '')
   resumed = cli(m1, 'run', change, '--plan', '0')
   abort "landing did not resume: #{resumed}" unless resumed['land'] == 'queued'
+  begin
+    # Show the Step column in the running terminal while the landing recipe holds its lease.
+    tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
+    until_true('Step landing badge') { tmux('capture-pane','-p','-t','nmk:0.0').lines.any? { |row| row.include?('Keyboard') && row.match?(/Merge recheck|⟳/) } }
+  ensure
+    FileUtils.rm_f(pause)
+  end
   until_true('accepted change was not squashed') do
     git(@workspace, 'log', '-1', '--format=%s').start_with?("spec(aaaaaa):")
   end
@@ -652,6 +799,7 @@ def round7(tmp, binary)
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
+  until_true('landing badge did not clear') { tmux('capture-pane','-p','-t','nmk:0.0').lines.none? { |row| row.include?('Keyboard') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
@@ -696,7 +844,7 @@ def round7(tmp, binary)
   File.write(File.join(live_dir, 'meta.json'), '{}')
   File.write(@store, JSON.generate(data))
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
-  shown('Workflow')
+  shown('[Alt]')
   # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
   until_true('restarted gsdv did not load the workflow') do
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
@@ -717,7 +865,7 @@ dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
   round7(tmp, binary)
-  exit if ENV['NMK_PROTOCOL_ONLY'] == 'round7'
+  exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')
@@ -828,7 +976,7 @@ begin
   integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
   # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
   entries = -> { (registry.dig('integration', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
-  shown('Workflow')
+  shown('[Alt]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
   # 1. Restart: one summary per agent, provider backlog dropped, user input kept.

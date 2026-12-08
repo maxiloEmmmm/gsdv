@@ -34,7 +34,7 @@ pub use select_render::{
     SelectAffix, SelectLabelPainter, SelectLabelRender, SelectOptionPainter, SelectOptionRender,
     SelectPopupRenderer, SelectStyles,
 };
-pub use tree_item::{TreeItemOptions, tree_item};
+pub use tree_item::{TreeItemOptions, tree_item, tree_item_with_title};
 
 /// Make an Ant Design surface for popups. Example: a Select dropdown uses an 8-point radius.
 pub(crate) fn picker_popup_frame(ui: &Ui) -> Frame {

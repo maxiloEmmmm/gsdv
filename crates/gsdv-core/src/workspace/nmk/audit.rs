@@ -19,7 +19,7 @@ impl WorkspaceRuntime {
         }
         let ws = &self.workspaces[index];
         let path = ws.path.clone();
-        let kind = ws.nmk.provider(actor, ws.agent_kind);
+        let kind = self.nmk_agent_kind(ws, actor);
         let Some(session) = ws.nmk.session(actor, kind).map(str::to_owned) else {
             return;
         };

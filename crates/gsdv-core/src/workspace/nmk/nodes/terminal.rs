@@ -88,44 +88,48 @@ impl WorkspaceRuntime {
             .is_some_and(|node| node.host.as_ref().is_none_or(|h| !h.has_exited()))
     }
 
-    /// Adopt the provider read from a legacy Codex session's rollout: record it with the
-    /// session and say so when it differs from the configuration.
-    /// Example: k3's thread was created on example-provider, nothing configured -> journal + toast.
+    /// Resolve an older thread before the PTY opens, e.g. pin B while the rollout belongs to A.
     pub(in crate::workspace::nmk) fn nmk_session_provider(
         &mut self,
         path: &Path,
         id: &str,
         generation: u128,
-        found: &str,
-        configured: &str,
-    ) {
-        let Some(node) = self
+        found: Option<String>,
+        configured: String,
+    ) -> Option<(String, Option<String>)> {
+        let node = self
             .nmk_views
-            .get_mut(path)
-            .and_then(|view| view.live.get_mut(id))
-            .filter(|node| node.generation == generation)
-        else {
-            return;
+            .get_mut(path)?
+            .live
+            .get_mut(id)
+            .filter(|node| node.generation == generation)?;
+        let ws = self.workspaces.iter_mut().find(|ws| ws.path == path)?;
+        if let Some(owner) = found.as_deref() {
+            ws.nmk.record_session_provider(id, node.kind, owner);
+        }
+        let pinned = ws.nmk.agent_config(id).model_provider.is_some();
+        let provider = if pinned {
+            ws.nmk.select_codex_session(id, &configured);
+            configured.clone()
+        } else {
+            found.unwrap_or_else(|| configured.clone())
         };
-        node.provider = found.to_owned();
-        let kind = node.kind;
-        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.path == path) {
-            ws.nmk.record_session_provider(id, kind, found);
-            self.mark_workspace_store_dirty();
+        node.provider.clone_from(&provider);
+        let session = ws.nmk.session(id, node.kind).map(str::to_owned);
+        self.mark_workspace_store_dirty();
+        if provider != configured && !(configured.is_empty() && provider == CODEX_DEFAULT_PROVIDER)
+        {
+            crate::nmk_journal::record(
+                path,
+                NmkEvent::SessionProvider,
+                serde_json::json!({"agent": id,"session_provider":provider,"configured":configured,"source":"rollout"}),
+            );
+            self.push_toast(
+                super::session_provider_notice(id, &provider, &configured),
+                theme::warning(),
+            );
         }
-        if found == configured || (configured.is_empty() && found == CODEX_DEFAULT_PROVIDER) {
-            return;
-        }
-        crate::nmk_journal::record(
-            path,
-            NmkEvent::SessionProvider,
-            serde_json::json!({"agent": id, "session_provider": found,
-                "configured": configured, "source": "rollout"}),
-        );
-        self.push_toast(
-            super::session_provider_notice(id, found, configured),
-            theme::warning(),
-        );
+        Some((provider, session))
     }
 
     /// Revoke a capability before its host is dropped. Example: an old hook cannot bind a restarted node.
@@ -135,6 +139,9 @@ impl WorkspaceRuntime {
             .get(index)
             .and_then(|w| self.nmk_views.get_mut(&w.path))
         {
+            if let Some(mailbox) = view.mailboxes.get_mut(id) {
+                mailbox.cancel_development_request();
+            }
             if view.live.remove(id).is_some() {
                 let path = &self.workspaces[index].path;
                 crate::nmk_journal::record(path, NmkEvent::Stop, serde_json::json!({"agent": id}));

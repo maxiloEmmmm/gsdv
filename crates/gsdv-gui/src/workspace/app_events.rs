@@ -375,6 +375,30 @@ impl GsdvGuiApp {
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
         if let AppEvent::Workspace(event) = event {
+            if let WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+                path,
+                gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+            )) = &event
+            {
+                if self
+                    .current_workspace()
+                    .is_some_and(|ws| ws.nmk.enabled && ws.path == *path)
+                    && let Some(target) = self
+                        .common
+                        .workspace
+                        .nmk_views
+                        .get(path)
+                        .and_then(|view| view.requirements.iter().find(|row| row.id == *id))
+                        .and_then(|row| row.markdown_target())
+                {
+                    self.request_workflow_target_with_mode(
+                        ctx,
+                        target,
+                        WorkflowTargetOpenMode::NmkStep,
+                    );
+                }
+                return;
+            }
             self.handle_workspace_event(ctx, event);
             return;
         }

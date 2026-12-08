@@ -1,5 +1,6 @@
 //! Shared presentation of the NMK workflow tree and its manager tabs.
 
+use crate::data::AppLanguage;
 use crate::nmk_model::{NmkRequirement, NmkState};
 use std::{
     cell::OnceCell,
@@ -7,6 +8,32 @@ use std::{
     ops::Range,
     sync::Arc,
 };
+
+/// Commands specific to Workflow node kinds, e.g. a Step offers Start scheduling in both frontends.
+pub fn step_menu(
+    node: &NmkRequirement,
+    language: AppLanguage,
+) -> Vec<(&'static str, NmkCanvasAction)> {
+    use crate::data::WorkflowAgentTargetKind;
+    let label = |key| crate::i18n::text(language, key);
+    match node.kind {
+        WorkflowAgentTargetKind::Step => vec![(
+            label("Start scheduling"),
+            NmkCanvasAction::SubmitStep(node.id.clone(), language),
+        )],
+        WorkflowAgentTargetKind::Task => vec![
+            (
+                label("Schedule all unfinished steps"),
+                NmkCanvasAction::StartSteps(node.id.clone(), language),
+            ),
+            (
+                label("Stop completed Step agents"),
+                NmkCanvasAction::StopDoneSteps(node.id.clone(), language),
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
 
 /// Label of the root repository row, as the TUI columns also show it.
 pub const ROOT_FILE: &str = "root.md";
@@ -18,9 +45,22 @@ pub struct CanvasCache {
     graph: OnceCell<Graph>,
     /// All rows for the terminal's column browser.
     columns: OnceCell<Graph>,
+    /// Full requirement ID of the Step whose accepted candidate is being rechecked.
+    pub(crate) landing_step: Option<String>,
 }
 
 impl CanvasCache {
+    /// Update both trees at Suite boundaries, e.g. finishing c2 removes its recheck label.
+    pub(crate) fn set_landing_recheck(&mut self, step: Option<String>) {
+        self.landing_step = step;
+        self.invalidate();
+    }
+
+    /// Keep the visible workflow animating during a recheck, e.g. after all agent turns end.
+    pub fn rechecking(&self) -> bool {
+        self.landing_step.is_some()
+    }
+
     /// Prepare a view from the loaded workflow and active change data. Example: folded task -> one row.
     pub fn projection(
         &self,
@@ -28,14 +68,20 @@ impl CanvasCache {
         requirements: &[NmkRequirement],
         expanded: &BTreeSet<String>,
     ) -> &Graph {
-        self.graph
-            .get_or_init(|| graph(state, requirements, Some(expanded)))
+        self.graph.get_or_init(|| {
+            graph(
+                state,
+                requirements,
+                Some(expanded),
+                self.landing_step.as_deref(),
+            )
+        })
     }
 
     /// Reuse the unfiltered Workflow hierarchy. Example: a folded GUI project still has TUI columns.
     pub fn columns(&self, state: &NmkState, requirements: &[NmkRequirement]) -> &Graph {
         self.columns
-            .get_or_init(|| graph(state, requirements, None))
+            .get_or_init(|| graph(state, requirements, None, self.landing_step.as_deref()))
     }
 
     /// Ignore the previous projection after a topology change. Example: expanding a task reveals its steps.
@@ -56,6 +102,14 @@ pub enum NmkCanvasAction {
     ResumeEnvironment(String),
     /// The user pauses the whole workspace from a node menu.
     PauseWorkspace,
+    /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
+    PreviewStep(Option<String>),
+    /// Send the clicked Step a user request to submit development.
+    SubmitStep(String, AppLanguage),
+    /// Start the unfinished Steps belonging to a Task.
+    StartSteps(String, AppLanguage),
+    /// Stop running agents belonging to completed Steps of a Task.
+    StopDoneSteps(String, AppLanguage),
     /// Open the selected agent by its stable ID.
     Select(String),
     /// Expand or collapse a requirement branch.
@@ -80,6 +134,8 @@ pub struct Node {
     pub id: String,
     /// Visible workflow name, manager label or K identity.
     pub label: String,
+    /// Whether this row has a Markdown preview and separate Agent button.
+    pub is_step: bool,
     /// Indentation within the workflow tree.
     pub depth: usize,
     /// Index of the parent requirement in this projection.
@@ -96,6 +152,10 @@ pub struct Node {
     pub questions: usize,
     /// Pending delivery reviews addressed to this row.
     pub reviews: usize,
+    /// Active prerequisites for this workflow row, e.g. "c4" while c4 waits to land.
+    pub blocked_by: String,
+    /// This Step's landing Suite is running.
+    pub rechecking: bool,
     /// Decisions on descendants, surfaced by the column browser on unopened branches.
     pub descendant_questions: usize,
     /// Reviews on descendants, surfaced by the column browser on unopened branches.
@@ -128,6 +188,7 @@ fn graph(
     state: &NmkState,
     requirements: &[NmkRequirement],
     expanded: Option<&BTreeSet<String>>,
+    landing_step: Option<&str>,
 ) -> Graph {
     let mut nodes: Vec<Node> = Vec::new();
     let mut questions = BTreeMap::<&str, usize>::new();
@@ -139,8 +200,18 @@ fn graph(
         *questions.entry(&decision.source_n).or_default() += 1;
     }
     let mut reviews = BTreeMap::<&str, usize>::new();
+    let mut blockers = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut assignments = BTreeMap::<&str, &str>::new();
     for change in state.changes.values() {
+        if !change.accepted() {
+            for blocker in change
+                .dependencies
+                .keys()
+                .filter_map(|agent| state.blocking_change(change, agent))
+            {
+                blockers.entry(change.target()).or_default().insert(blocker);
+            }
+        }
         if change.pending_review().is_some() {
             *reviews.entry(&change.source_n).or_default() += 1;
         }
@@ -188,13 +259,19 @@ fn graph(
             id: id.to_owned(),
             label,
             depth,
+            is_step: requirement.step_path.is_some(),
             parent,
             description: description.to_owned(),
             manager: state.manager_for(id).to_owned(),
             branch: requirement.has_children,
             completed: requirement.completed,
+            rechecking: landing_step == Some(id),
             questions: own_questions,
             reviews: own_reviews,
+            blocked_by: blockers
+                .remove(id)
+                .map(|ids| ids.into_iter().collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
             descendant_questions: 0,
             descendant_reviews: 0,
             hidden: 0,
@@ -264,13 +341,16 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         id: id.to_owned(),
         label,
         depth: 0,
+        is_step: false,
         parent: None,
         description,
         manager,
         branch: false,
         completed: false,
+        rechecking: false,
         questions: 0,
         reviews: 0,
+        blocked_by: String::new(),
         descendant_questions: 0,
         descendant_reviews: 0,
         hidden: 0,

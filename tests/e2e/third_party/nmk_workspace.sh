@@ -50,7 +50,7 @@ end
 def rendered_text(file)
   @ocr_cache ||= {}
   @ocr_cache[file] ||= begin
-    output, error, status = Open3.capture3(@ocr, file)
+    output, error, status = Open3.capture3(@ocr, file, *@ocr_flags)
     abort error unless status.success?
     JSON.parse(output)
   end
@@ -112,9 +112,25 @@ def provider_events(id, extension)
   File.file?(path) ? File.readlines(path) : []
 end
 
+# Sample colored ink inside a title from the actual window, e.g. a neutral label -> [].
+def title_ink(shot, row)
+  left, y = row[1] + 3, row[4] - 7
+  pixels, status = Open3.capture2('magick', shot, '-resize', '1560x980!', '-crop',
+    "22x14+#{left}+#{y}", '+repage', '-depth', '8', 'rgb:-', binmode: true)
+  abort 'could not sample title' unless status.success?
+  pixels.bytes.each_slice(3).select { |rgb| rgb.max - rgb.min > 30 }
+end
+
 original = File.realpath(ARGV.fetch(0))
 images = ARGV[1] && File.expand_path(ARGV[1])
 git_entry = ARGV[2] == 'git-entry'
+agent_menu = ARGV[2] == 'agent-menu'
+step_editor = ARGV[2] == 'step-editor'
+step_starts = ARGV[2] == 'step-starts'
+compact = ARGV[2] == 'compact'
+attention = ARGV[2] == 'attention'
+activity = ARGV[2] == 'activity'
+recheck = ARGV[2] == 'land-recheck'
 focused = %w[tabs cards].include?(ARGV[2])
 FileUtils.mkdir_p(images) if images
 abort 'requires a macOS GUI session and ImageMagick' unless RUBY_PLATFORM.include?('darwin') && system('magick -version >/dev/null')
@@ -140,15 +156,20 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     let ratio = CGFloat(image.width) / 1560
     var rows: [[Any]] = []
     let agentID = try NSRegularExpression(pattern: "[MK][0-9]+")
-    for (left, width, height) in [(153, 177, 180), (330, 67, 180), (0, 1560, 980)] {
-      let inset = CGRect(x: CGFloat(left) * ratio, y: 0, width: CGFloat(width) * ratio, height: CGFloat(height) * ratio).integral
+    let menuLeft = CommandLine.arguments.dropFirst(2).first.flatMap(Int.init)
+    var regions = menuLeft.map { [($0, 0, 290, 240)] } ?? [(153, 0, 177, 180), (330, 0, 67, 180), (0, 0, 1560, 980)]
+    if CommandLine.arguments.dropFirst(2).first == "compact" {
+      regions.insert((153, 480, 360, 150), at: 0)
+    }
+    for (left, top, width, height) in regions {
+      let inset = CGRect(x: CGFloat(left) * ratio, y: CGFloat(top) * ratio, width: CGFloat(width) * ratio, height: CGFloat(height) * ratio).integral
       let request = VNRecognizeTextRequest()
       request.recognitionLevel = .accurate
       request.usesLanguageCorrection = false
       try VNImageRequestHandler(cgImage: image.cropping(to: inset)!).perform([request])
       func item(_ string: String, _ rect: CGRect) -> [Any] {
           [string, left + Int(rect.minX * CGFloat(width)), left + Int(rect.maxX * CGFloat(width)),
-           left + Int(rect.midX * CGFloat(width)), Int((1 - rect.midY) * CGFloat(height))]
+           left + Int(rect.midX * CGFloat(width)), top + Int((1 - rect.midY) * CGFloat(height))]
       }
       for observation in request.results ?? [] {
         guard let candidate = observation.topCandidates(1).first else { continue }
@@ -161,9 +182,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
                 rows.append(item(String(string[range]), rect))
             }
         }
-        if left > 0 || observation.boundingBox.minX * 1560 > 397 {
-            rows.append(item(string, observation.boundingBox))
-        }
+        rows.append(item(string, observation.boundingBox))
       }
     }
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: rows))
@@ -179,11 +198,57 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin,name)) }
   File.write(File.join(workspace,'gsdv-spec','r001.root.md'), "# Requirements\n")
   File.write(File.join(project,'root.md'), "# Desktop\n")
+  if compact
+    mobile = File.join(workspace,'gsdv-spec','ps','p002.mobile')
+    FileUtils.mkdir_p(mobile)
+    File.write(File.join(mobile,'root.md'), "# Mobile workspace\n")
+  end
   File.write(File.join(project,'t001.task-navigation.md'), "# Navigation\n\n## [ ]aaaaaa Review\n\n### [x]bbbbbb Inspect navigation\n")
+  if compact || step_editor || step_starts || attention || activity || recheck
+    task_file = File.join(project, 't001.task-navigation.md')
+    original_task = "# Navigation\n\n## [ ]aaaaaa Review\nEditable body\n\n## [ ]cccccc Sibling\nKeep this text\n"
+    File.write(task_file, original_task)
+  end
+  if recheck
+    File.write(task_file, original_task.sub('Editable body', "### 需要验证如下\n#### Visible case {#abcd}"))
+    # Hold the real landing Suite at catalog lookup until the visible state has been sampled.
+    latch = File.join(tmp, 'hold-recheck')
+    File.write(latch, '')
+    File.write(File.join(workspace, 'Makefile'), "qa-catalog:\n\t@touch '#{latch}.started'\n\t@while test -f '#{latch}'; do sleep 0.1; done\n\t@false\n")
+  end
+  unless git_entry
+    [%w[init -q -b main], %w[config user.name Fixture], %w[config user.email fixture@example.invalid],
+      %w[add -A], %w[commit -qm base]].each do |args|
+      abort "fixture git #{args.first} failed" unless system('git','-C',workspace,*args)
+    end
+  end
   other_workspace = File.join(tmp,'other-workspace')
   FileUtils.mkdir_p(other_workspace)
+  nmk = {enabled:!git_entry, managers:{m1:'M1',m2:'M2'}}
+  if recheck
+    rev = -> { Open3.capture2('git','-C',workspace,'rev-parse','HEAD').first.strip }
+    verified = rev.call
+    abort 'trunk did not advance' unless system('git','-C',workspace,'commit','-q','--allow-empty','-m','Advance after delivery')
+    result = {k1:'Delivered'}
+    nmk.merge!(git_native:true, trunk:{branch:'main',head:rev.call}, land_queue:['c1'],
+      changes:{c1:{source_n:'n-root-r001-p001-t001-aaaaaa',manager:'m1',kind:'development',text:'Work',
+        workers:['k1'],results:result, reviews:[{round:1,summary:'Done',results:result,status:'accepted'}],
+        merges:{k1:{integrated:{files:[]}}}, deliveries:{k1:{plan:0,head:verified,gate_trunk:verified}},land_waiting_for_qa:true}})
+  end
+  if attention || activity || compact
+    source = 'n-root-r001-p001-t001-aaaaaa'
+    change = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
+    nmk[:changes] = {c4:change.merge(source_n:source), c1:change.merge(source_n:'n-root-r001-p001-t001-cccccc')}
+    nmk[:decisions] = {d1:{kind:'local_question', source_n:source, manager:'m1', change_id:'c4', question:'Keep local edits?'}} if attention || compact
+  end
+  if agent_menu
+    # Existing installations can have both a pinned backend and a thread from another backend.
+    old_thread = '00000000-0000-4000-8000-000000000001'
+    nmk.merge!(agent_configs:{m1:{work_dir:other_workspace, model_provider:'chosen'}},
+      sessions:{m1:{codex:old_thread}}, session_providers:{m1:{codex:''}})
+  end
   File.write(store, JSON.generate(active:0,rail_collapsed:false,theme_mode:'light',language:'english',
-    workspaces:[{path:workspace,agent_kind:'codex',nmk:{enabled:!git_entry,managers:{m1:'M1',m2:'M2'}}},
+    workspaces:[{path:workspace,agent_kind:'codex',nmk:nmk},
                 {path:other_workspace,agent_kind:'codex'}]))
   env = {'PATH'=>bin + File::PATH_SEPARATOR + ENV.fetch('PATH'),'HOME'=>home,'TMPDIR'=>tmp,
          'NMK_FIXTURE_DIR'=>@log,'GSDV_SCREENSHOT_REQUEST_POLL'=>'1','GSDV_STORE_PATH'=>store,
@@ -222,13 +287,261 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       puts 'PASS GUI NMK Git entry'
       next
     end
+    if compact
+      @ocr_flags = ['compact']
+      find_text = lambda { |pattern, lower|
+        wait_for(pattern.inspect) do
+          image = request('capture')
+          row = rendered_text(image).find { |label, left, _, _, y| label.match?(pattern) && left < 540 && (lower ? y > 430 : y < 300) }
+          [image,row] if row
+        end
+      }
+      image, item = find_text.call(/Keep local edits/i, true)
+      FileUtils.cp(image,File.join(images,'compact-pending.png')) if images
+      abort 'M visible during pending confirmation' if rendered_text(image).any? { |r| r.first == 'M1' }
+      # Open the actual arrow, select the other project and confirm its document in the right pane.
+      click(313,24)
+      menu, mobile = find_text.call(/^mobile$/i,false)
+      FileUtils.cp(menu,File.join(images,'compact-project-menu.png')) if images
+      click(mobile[3],mobile[4])
+      wait_for('selected Mobile project Markdown') do
+        rendered_text(request('capture')).any? { |r| r[1] > 510 && r.first.match?(/Mobile workspace/i) }
+      end
+      _, mobile = find_text.call(/^mobile\b/i,false)
+      arrow_x = mobile[3] + 32
+      click(arrow_x,mobile[4])
+      click(arrow_x + 8,mobile[4] + 34)
+      find_text.call(/navigation/i,false)
+      _,item = find_text.call(/Keep local edits/i,true)
+      click(item[3],item[4])
+      n = identity(source)
+      cli(n,'answer','d1','Keep the changes.')
+      image,_ = find_text.call(/M1/i,true)
+      FileUtils.cp(image,File.join(images,'compact-managers.png')) if images
+      _,row = find_text.call(/navigation/i,false)
+      click(row[3],row[4])
+      _,row = find_text.call(/^Review(?:$|\s)/i,false)
+      click(row[1]+4,row[4])
+      @ocr_flags = ['520']
+      wait_for('Step Markdown in the right viewer') do
+        shot = request('capture')
+        FileUtils.cp(shot,File.join(images,'compact-step.png')) if images
+        rendered_text(shot).any? { |r| r[1]>480 && r.first.downcase.include?('editable body') }
+      end
+      puts 'PASS GUI left-side question, native N, manager restoration, workflow Markdown'
+      next
+    end
     initial = wait_for('NMK graph') do
       shot = request('capture')
       shot if nodes(shot,'n').size.positive? && nodes(shot,'m').size == 2
     end
+    if ARGV[2] == 'suite-limit'
+      # Deliver down/up together so slow debug frames do not turn clicks into long presses.
+      settings = rendered_text(initial).find { |r| r.first.include?('NMK Settings') } or abort 'missing settings entry'
+      request("double-click:#{settings[3]},#{settings[4]}")
+      shot, label = wait_for('GUI global Suite concurrency') do
+        image = request('capture')
+        row = rendered_text(image).find { |r| r.first.include?('Suite concurrency') }
+        [image, row] if row
+      end
+      FileUtils.cp(shot, File.join(images, 'suite-concurrency.png')) if images
+      request("double-click:#{label[2] + 30},#{label[4]}")
+      2.times { request('key:ArrowUp') }
+      save = rendered_text(request('capture')).find { |r| r.first == 'Save' } or abort 'missing Save'
+      request("double-click:#{save[3]},#{save[4]}")
+      wait_for('GUI persisted the new Suite concurrency') { JSON.parse(File.read(store)).dig('nmk_defaults','suite_concurrency') == 2 }
+      puts 'PASS GUI global Suite concurrency edit and save'
+      next
+    end
+    if step_editor || step_starts || attention || activity || recheck
+      @ocr_flags = ['153'] if recheck
+      # Open the visible tree through its actual caret hit areas.
+      %w[desktop navigation Review].each_with_index do |title, depth|
+        previous = %w[root.md desktop navigation][depth]
+        wait_for("visible #{title} row", recheck ? 90 : 30) do
+          rows = rendered_text(request('capture'))
+          next true if rows.any? { |row| row[1] < 350 && row.first.downcase.include?(title.downcase) }
+          parent = rows.find { |row| row[1] < 350 && row.first.downcase.include?(previous) }
+          if parent
+            request("double-click:#{181 + depth * 12},#{parent[4]}")
+            request('pointer:500,325')
+          end
+          false
+        end
+      end
+      review = wait_for('Step row') { rendered_text(request('capture')).find { |row| row[1] < 350 && row.first.match?(/Review/i) } }
+      if recheck
+        labels = rendered_text(request('capture'))
+        rows = %w[desktop navigation Review Sibling].map { |title| labels.find { |r| r[1] < 340 && r.first.match?(/\b#{title}\b/i) } || abort("missing #{title}") }
+        # A Task N has its own busy signal even with both children idle.
+        task_n = 'n-root-r001-p001-t001'
+        request("double-click:#{rows[1][3]},#{rows[1][4]}")
+        identity(task_n)
+        prefix = File.join(@log, Digest::SHA256.hexdigest(task_n))
+        File.write(prefix + '.hold-before-ready','')
+        File.write(prefix + '.busy','0.1')
+        wait_for('active Task N lights its Task and Project only', 90) do
+          image = request('capture')
+          rows.map { |r| title_ink(image,r).size >= 5 } == [true,true,false,false]
+        end
+        FileUtils.rm_f(prefix + '.hold-before-ready')
+        abort 'landing retry was refused' unless cli(identity('m1'),'run','c1','--plan','0')['land'] == 'queued'
+        wait_for('landing Suite entered the catalog') do
+          meta = Dir[File.join(tmp,'**','evidence','c1','*','meta.json')].first
+          abort File.read(meta) if meta && !File.exist?(latch + '.started')
+          File.exist?(latch + '.started')
+        end
+        shot = wait_for('Step, Task and Project rechecking while sibling is idle') do
+          image = request('capture')
+          image if rows.map { |row| title_ink(image, row).size >= 5 } == [true,true,true,false]
+        end
+        FileUtils.cp(shot, File.join(images,'land-recheck.png')) if images
+        # Read the entire trailing badge in a single OCR region.
+        abort 'missing recheck badge on Step' unless rendered_text(request('capture')).any? { |r| r.first.match?(/recheck/i) && (r[4]-review[4]).abs < 6 }
+        File.delete(latch)
+        wait_for('invalid landing clears its title activity and badge') do
+          image = request('capture')
+          rows.all? { |row| title_ink(image,row).size < 5 } && rendered_text(image).none? { |r| r.first.match?(/recheck/i) }
+        end
+        puts 'PASS real landing Suite activity, Step badge, ancestors and cleanup'
+        next
+      end
+      if activity
+        labels = rendered_text(request('capture'))
+        rows = %w[desktop navigation Review Sibling].map do |title|
+          labels.find { |r| r[1] < 340 && r[0].match?(/\b#{title}\b/i) } or abort "missing #{title}"
+        end
+        manager = identity('m1')
+        controls = %w[c4 c1].map do |change|
+          worker = cli(manager, 'dispatch', change, 'Work on this step', '--plan', '0', '--new').fetch('worker_id')
+          identity(worker)
+          File.join(@log, Digest::SHA256.hexdigest(worker))
+        end
+        # Hold actual provider turns open independently, so the two Ks can go idle in either order.
+        start = lambda do |prefix|
+          File.write(prefix + '.hold-before-ready', '')
+          File.write(prefix + '.busy', '0.1')
+          wait_for('worker inside its turn') { File.exist?(prefix + '.busy-done') }
+        end
+        check = lambda do |name, expected|
+          wait_for(name) do
+            shot = request('capture')
+            samples = expected.map.with_index { |_, i| title_ink(shot, rows[i]) }
+            next unless samples.map { |ink| ink.size >= 5 } == expected
+            FileUtils.cp(shot, File.join(images, name + '.png')) if images
+            samples
+          end
+        end
+        check.call('idle', [false, false, false, false])
+        start.call(controls[0])
+        ink = check.call('one-worker', [true, true, true, false])
+        wait_for('title colors move between frames') { title_ink(request('capture'), rows[2]) != ink[2] }
+        start.call(controls[1])
+        check.call('two-workers', [true, true, true, true])
+        File.unlink(controls[0] + '.hold-before-ready')
+        check.call('one-worker-left', [true, true, false, true])
+        request("double-click:#{181 + 2 * 12},#{rows[1][4]}")
+        wait_for('collapsed Task hides both Steps') do
+          rendered_text(request('capture')).none? { |r| r[1] < 340 && r[0].match?(/Review|Sibling/) }
+        end
+        check.call('folded-task', [true, true])
+        request("double-click:#{181 + 12},#{rows[0][4]}")
+        wait_for('collapsed Project hides Task') do
+          rendered_text(request('capture')).none? { |r| r[1] < 340 && r[0].match?(/navigation/i) }
+        end
+        check.call('folded-project', [true])
+        File.unlink(controls[1] + '.hold-before-ready')
+        check.call('idle-project', [false])
+        puts 'PASS GUI moving Step titles, sibling isolation and folded Task/Project activity'
+        next
+      end
+      if attention
+        cli(identity('m1'),'block','c1','c4')
+        icon_x, icon_y = wait_for('decision and compact blocker on their own Step rows') do
+          shot = request('capture')
+          rows = rendered_text(shot)
+          sibling = rows.find { |text, left, *_| left < 350 && text.include?('Sibling') }
+          decision = rows.any? { |text, _, _, _, y| text.include?('Decision') && (y-review[4]).abs < 5 }
+          next unless decision && sibling
+          line = rows.select { |_, left, _, _, y| left < 395 && (y-sibling[4]).abs < 5 }.map(&:first).join(' ')
+          next unless line.match?(/c4/i) && !line.include?('Blocked')
+          # Locate the amber glyph beside the prerequisite ID in the actual frame.
+          left, top = sibling[1], sibling[4]-9
+          mask, ok = Open3.capture2('magick',shot,'-resize','1560x980!','-crop',"180x18+#{left}+#{top}",'+repage',
+            '-fx','r>0.8 && g>0.35 && b<0.35 ? 1 : 0','-format','%@','info:')
+          bounds = mask.match(/\A(\d+)x(\d+)\+(\d+)\+(\d+)\z/) if ok.success?
+          next unless bounds && bounds[1].to_i >= 18 && bounds[2].to_i >= 10
+          FileUtils.cp(shot, File.join(images,'attention.png')) if images
+          [left+bounds[3].to_i+6, top+bounds[4].to_i+6]
+        end
+        request("pointer:#{icon_x},#{icon_y}")
+        wait_for('blocked icon tooltip names its prerequisite') do
+          shot = request('capture')
+          if rendered_text(shot).any? { |text,*_| text.match?(/Blocked.*c4/i) }
+            FileUtils.cp(shot,File.join(images,'attention-hover.png')) if images
+            true
+          end
+        end
+        puts 'PASS GUI decision and active prerequisite on their workflow rows'
+        next
+      end
+      if step_starts
+        task = rendered_text(request('capture')).find { |row| row[1] < 350 && row.first.match?(/navigation/i) } or abort 'missing Task'
+        %w[step task].each do |kind|
+          row = kind == 'step' ? review : task
+          @ocr_flags = [row[3].to_s]
+          request("right-click:#{row[3]},#{row[4]}")
+          label = kind == 'step' ? 'Start scheduling' : 'Schedule all unfinished steps'
+          action = wait_for("#{kind} menu: #{label}") do
+            labels = rendered_text(request('capture'))
+            next if kind == 'task' && labels.none? { |entry| entry.first.include?('Stop completed Step agents') }
+            labels.find { |entry| entry.first.include?(label) }
+          end
+          click(action[3], action[4])
+          id = 'n-root-r001-p001-t001-' + (kind == 'step' ? 'aaaaaa' : 'cccccc')
+          received(id, '用户指令：提交开发')
+        end
+        puts 'PASS GUI Step and Task context menus deliver development requests'
+        next
+      end
+      click(review[3], review[4])
+      body = wait_for('editable Step body') { rendered_text(request('capture')).find { |row| row[1] > 390 && row.first.include?('Editable body') } }
+      edit = rendered_text(request('capture')).find { |row| row[1] > 390 && row.first == 'Edit' }
+      click(edit[3],edit[4]) if edit
+      click(body[3],body[4])
+      request('key:Home')
+      request('key:Delete')
+      save = rendered_text(request('capture')).find { |row| row[1] > 390 && row.first.include?('Save') } or abort 'missing Save'
+      click(save[3],save[4])
+      updated = wait_for('edited Step on disk') { text = File.read(task_file); text if text != original_task }
+      prefix, _, remaining = original_task.partition('Editable body')
+      sibling = remaining[remaining.index('## [ ]cccccc')..]
+      abort "unexpected saved fragment: #{updated.inspect}" unless updated.start_with?(prefix + 'ditable body' + "\n") && updated.end_with?(sibling)
+      puts 'PASS GUI Step fragment edit and save'
+      next
+    end
     managers = %w[m1 m2]
     managers.each { |id| wait_for("initial manager reconciliation #{id}") { provider_events(id,'messages').size == 1 } }
     abort 'browsing the graph started an N or K' unless Dir[File.join(@log,'*.pids')].size == managers.size
+    if agent_menu
+      launched = identity('m1')
+      abort 'NMK used the obsolete process directory' unless File.realpath(launched.fetch('cwd')) == File.realpath(workspace)
+      args = JSON.parse(launched.fetch('argv'))
+      abort 'restored a thread from another backend' if args.include?(old_thread)
+      abort 'node provider did not reach the Codex CLI' unless args.include?('model_provider="chosen"')
+      x,y = nodes(initial,'m').first
+      request("right-click:#{x},#{y}")
+      frame = wait_for('rendered NMK agent context menu') do
+        shot = request('capture')
+        labels = rendered_text(shot).map(&:first)
+        shot if labels.any? { |label| label.match?(/set code work-dir/i) } && labels.any? { |label| label.match?(/model provider/i) }
+      end
+      labels = rendered_text(frame).map(&:first)
+      abort 'NMK process work-dir still editable' if labels.any? { |label| label.match?(/set work-dir/i) }
+      FileUtils.cp(frame,File.join(images,'agent-menu.png')) if images
+      puts 'PASS native agent menu, NMK directory ownership and right-click provider precedence after restore'
+      next
+    end
     if focused
       m1, m2 = managers.map { |id| identity(id) }
       first = cli(m1,'create-k','--label','Keyboard smoke').fetch('worker_id')
@@ -282,9 +595,9 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       frame = wait_for('visible GUI role defaults') do
         image = request('capture')
         labels = rendered_text(image).map(&:first).join(' ')
-        if labels.include?('Default Agent') && labels.include?('Codex') && labels.include?('Claude')
+        if labels.include?('Shared Codex provider') && labels.include?('Codex') && labels.include?('Claude')
           image
-        elsif !labels.include?('Default Agent')
+        elsif !labels.include?('Shared Codex provider')
           request('click:1012,23')
           nil
         end

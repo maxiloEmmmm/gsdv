@@ -14,6 +14,7 @@ require 'open3'
 require 'shellwords'
 require 'timeout'
 require 'digest'
+require 'socket'
 
 # Run only against the private tmux server. Example: capture the pane.
 def tmux(*args)
@@ -91,7 +92,43 @@ begin
     File.symlink(RbConfig.ruby, File.join(bin, 'ruby'))
     abort 'parent Git fixture' unless system('git', 'init', '-q', tmp)
   end
-  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+  attention = ARGV[1] == 'attention'
+  if attention
+    task = File.join(project,'t001.task-navigation.md')
+    File.open(task,'a') { |f| f.puts "\n## [ ]bbbbbb Alpha\n\n## [ ]cccccc Beta\n\n## [ ]dddddd Gamma" }
+    lockfile = File.join(workspace,'Cargo.lock')
+    git = lambda do |*args|
+      output, status = Open3.capture2e('git','-C',workspace,*args)
+      abort "fixture git #{args.first}: #{output}" unless status.success?
+      output.strip
+    end
+    File.write(lockfile,"base\n")
+    [%w[init -q -b main], %w[config core.autocrlf false], %w[config user.name Fixture], %w[config user.email fixture@example.test],
+     %w[add -Af], %w[commit -qm base], %w[switch -qc nmk/c4]].each { |args| git.call(*args) }
+    trunk = git.call('rev-parse','HEAD')
+    File.write(lockfile,"delivery\n")
+    git.call('commit','-qam','delivery')
+    head = git.call('rev-parse','HEAD')
+    git.call('switch','-q','main')
+    File.write(lockfile,"user edit\n")
+    nmk.delete(:environment_pause)
+    nmk[:git_native] = true
+    base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
+    nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
+      branches:{k1:'nmk/c4'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
+      deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, gate_trunk:trunk}},
+      reviews:[{round:1,summary:'Ready',results:{k1:'Ready'},status:'pending'}])
+    %w[bbbbbb cccccc dddddd].each_with_index do |step,i|
+      nmk[:changes]["c#{i+1}"] = base.merge(source_n:"n-root-r001-p001-t001-#{step}")
+    end
+  end
+  locale = ARGV[1] == 'i18n' ? ARGV.fetch(2) : 'english'
+  runtime = {remote_server_enabled: false}
+  if ARGV[1] == 'i18n'
+    port = TCPServer.open('127.0.0.1', 0) { |listener| listener.addr[1] }
+    runtime = {remote_server_enabled: true, remote_server_host: '127.0.0.1', remote_server_port: port}
+  end
+  File.write(@store, {active: 0, language: locale, runtime_settings: runtime,
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{tmp}/providers", 'LANG=en_US.UTF-8',
@@ -99,6 +136,79 @@ begin
   env[env.index { |item| item.start_with?('PATH=') }] = "PATH=#{bin}" if git_entry
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '240', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
+  if attention
+    at('Root')
+    tmux('send-keys','-t','menu:0.0','Home','Right','Right','Right')
+    at('Gamma')
+    invoke = lambda do |agent, *args|
+      path = File.join(tmp,'providers',Digest::SHA256.hexdigest(agent)+'.json')
+      scope = JSON.parse(until_true("scope for #{agent}") { File.read(path) if File.size?(path) })
+      out, err, ok = Open3.capture3(scope, binary, 'nmk', *args)
+      abort "#{args.first} failed: #{err}" unless ok.success?
+      JSON.parse(out)
+    end
+    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'c4') }
+    until_true('three blocked steps') { screen.scan('Blocked c4').size == 3 }
+    frame = screen
+    row = frame.lines.rindex { |line| line.include?('Keyboard') }
+    click(frame.lines[row].index('Keyboard')+2,row+1,0)
+    at('Review  c4/1')
+    invoke.call(KEYBOARD_N,'accept','c4','1')
+    until_true('acceptance draft displayed') { screen.include?('type done') }
+    tmux('send-keys','-l','-t','menu:0.0','done')
+    tmux('send-keys','-t','menu:0.0','Enter')
+    until_true('accepted but not landed') { registry.dig('changes','c4','blocked_paths') == ['Cargo.lock'] && screen.scan('Blocked c4').size == 3 }
+    tmux('send-keys','-t','menu:0.0','Escape')
+    question = 'Keep the local Cargo.lock edits?'
+    id = invoke.call(KEYBOARD_N,'ask-n','c4',question).fetch('decision_id')
+    duplicate = invoke.call(KEYBOARD_N,'ask-n','c4',question)
+    abort 'duplicated local question' unless duplicate['duplicate'] && duplicate['decision_id'] == id
+    frame = until_true('reply tab reappeared') { text=screen; text if text.include?('Awaiting reply') }
+    row = frame.lines.rindex { |line| line.include?('Keyboard') }
+    click(frame.lines[row].index('Keyboard')+2,row+1,0)
+    at("#{id}  #{question}")
+    tmux('send-keys','-t','menu:0.0','F7')
+    until_true('question survives switching away') { screen.include?('Awaiting reply') && !screen.include?(question) }
+    frame = screen
+    row = frame.lines.rindex { |line| line.include?('Keyboard') }
+    click(frame.lines[row].index('Keyboard')+2,row+1,0)
+    at("#{id}  #{question}")
+    invoke.call(KEYBOARD_N,'answer',id,'Restore the fixture file.')
+    until_true('only the question clears') { text=screen; !text.include?('Awaiting reply') && text.scan('Blocked c4').size == 3 && registry.dig('decisions',id,'answer') }
+    messages = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
+    abort 'local decision generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
+    git.call('restore','Cargo.lock')
+    until_true('landed prerequisite clears all three rows') { text=screen; text.include?('Gamma') && !text.include?('Blocked c4') && registry.dig('changes','c4','landed_at') }
+    abort 'delivery missing from trunk' unless git.call('show','HEAD:Cargo.lock') == 'delivery'
+    puts 'PASS local confirmation, silent answer and three dependent steps in the TUI'
+    exit
+  end
+  if ARGV[1] == 'i18n'
+    until_true("global #{locale} in real workspace API") do
+      body, status = Open3.capture2('curl', '-fs', '--max-time', '2', "http://127.0.0.1:#{port}/api/workspace")
+      status.success? && JSON.parse(body)['language'] == locale
+    end
+    step, start, scheduler, model = {
+      'chinese' => ['步骤','开始调度','指派调度','设置模型…'],
+      'japanese' => ['ステップ','スケジューリングを開始','スケジューラを割り当て','モデルを設定…']
+    }.fetch(locale)
+    until_true('workflow loaded') { screen.include?('Root') }
+    tmux('send-keys', '-t', 'menu:0.0', 'Home','Right','Right','Right')
+    until_true('localized Step heading') { screen.include?(step) }
+    click(*at('Keyboard'), 2)
+    until_true('localized Step context menu') { [start, scheduler, model].all? { |item| screen.include?(item) } }
+    # Select the form by keyboard so CJK display width cannot alter the test input coordinate.
+    until_true('selected localized model action') do
+      next true if screen.include?("› #{model}")
+      tmux('send-keys', '-t', 'menu:0.0', 'Down')
+      false
+    end
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    submit = locale == 'chinese' ? '[提交]' : '[送信]'
+    until_true('localized form controls') { screen.include?(submit) && screen.include?('[取消]') }
+    puts "PASS #{locale} TUI Step and Agent actions"
+    exit
+  end
   if git_entry
     %w[missing old supported].each do |version|
       fake = File.join(bin, 'git')
@@ -111,7 +221,7 @@ begin
         File.write(fake, "#!/bin/sh\necho 'git version 2.39.5'\n")
         File.chmod(0755, fake)
       end
-      until_true('ordinary workspace before entry') { screen.include?('Workflow') }
+      until_true('ordinary workspace before entry') { screen.include?('[Alt]') }
       tmux('send-keys', '-t', 'menu:0.0', 'F8')
       if version == 'supported'
         until_true('NMK graph after supported Git') { screen.include?('NMK Settings') && registry['enabled'] }

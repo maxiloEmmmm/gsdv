@@ -93,7 +93,7 @@ impl GsdvGuiApp {
             | AppDialog::SetAgentWorkDir { .. }
             | AppDialog::SetAgentHelixWorkDir { .. } => Vec2::new(520.0, 260.0),
             AppDialog::ConfirmThemeSwitch { .. } => Vec2::new(460.0, 250.0),
-            AppDialog::NmkWorkspaceModels { .. } => Vec2::new(620.0, 535.0),
+            AppDialog::NmkWorkspaceModels { .. } => Vec2::new(750.0, 490.0),
             AppDialog::AgentExitedAbnormally { .. } => Vec2::new(620.0, 340.0),
             AppDialog::Help => Vec2::new(760.0, 640.0),
             AppDialog::Settings => Vec2::new(620.0, 600.0),
@@ -101,53 +101,14 @@ impl GsdvGuiApp {
             _ => Vec2::new(440.0, 250.0),
         };
         modal.show(ctx, title, size, app_overlay::AppModal::actions_only(), |ui| match dialog.clone() {
-                AppDialog::NmkWorkspaceModels { path, mut models } => {
+                AppDialog::NmkWorkspaceModels { path, mut models, mut defaults, mut column_text } => {
                     let language = self.common.app_language;
-                    ui.columns(4, |columns| {
-                        let fields = [
-                            ("Codex Provider", &mut models.model_provider, "Workspace default"),
-                            ("N Provider", &mut models.codex_n_provider, "Inherit"),
-                            ("M Provider", &mut models.codex_m_provider, "Inherit"),
-                            ("K Provider", &mut models.codex_k_provider, "Inherit"),
-                        ];
-                        for (column, (label, value, hint)) in columns.iter_mut().zip(fields) {
-                            typography(column, TextKind::Body, label);
-                            column.add(egui_antd::Input::new(value)
-                                .placeholder(i18n::text(language, hint)).width(column.available_width()));
-                        }
-                    });
-                    ui.columns(3, |columns| {
-                        let [agents, codex, claude] = columns else { return; };
-                        typography(agents, TextKind::Body, i18n::text(language, "Default Agent"));
-                        for (role, value) in [("N", &mut models.agent_n), ("M", &mut models.agent_m), ("K", &mut models.agent_k)] {
-                            typography(agents, TextKind::Body, role);
-                            settings_select(agents, role, "Inherit", value, &[None, Some(AgentKind::Codex), Some(AgentKind::Claude)], |kind| {
-                                kind.map(AgentKind::title).unwrap_or("Inherit")
-                            });
-                        }
-                        for (column, name, fields) in [
-                            (codex, "Codex", [("N", &mut models.codex_n), ("M", &mut models.codex_m), ("K", &mut models.codex_k)]),
-                            (claude, "Claude", [("N", &mut models.claude_n), ("M", &mut models.claude_m), ("K", &mut models.claude_k)]),
-                        ] {
-                            typography(column, TextKind::Body, name);
-                            for (role, value) in fields {
-                                typography(column, TextKind::Body, role);
-                                column.add(egui_antd::Input::new(value).width(column.available_width()));
-                            }
-                        }
-                    });
-                    ui.columns(2, |columns| {
-                        let [codex, claude] = columns else { return; };
-                        for (label, effort, default) in [
-                            ("Codex N Effort", &mut models.codex_n_effort, "Default (xhigh)"),
-                            ("Codex M Effort", &mut models.codex_m_effort, "Default (xhigh)"),
-                            ("Codex K Effort", &mut models.codex_k_effort, "Default (high)"),
-                        ] {
-                            nmk_effort_select(codex, label, AgentKind::Codex, effort, default);
-                        }
-                        nmk_effort_select(claude, "Claude Effort", AgentKind::Claude, &mut models.claude_effort, "Default (high)");
-                    });
-                    typography(ui, TextKind::Secondary, i18n::text(language, "Saving changes restarts NMK sessions and resumes unfinished work."));
+                    if let Some(ws) = self.current_workspace() {
+                        let provider = self.nmk_workspace_provider(ws, AgentKind::Codex);
+                        nmk_model_table(ui, language, &mut models, defaults.agent.unwrap_or(ws.agent_kind), &mut column_text);
+                        nmk_global_defaults(ui, language, &mut defaults, ws.agent_kind, provider.as_deref());
+                    }
+                    typography(ui, TextKind::Secondary, i18n::text(language, "Changes to project overrides restart this project’s NMK sessions."));
                     let mut save = false;
                     let mut cancel = false;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -155,12 +116,12 @@ impl GsdvGuiApp {
                         cancel = secondary_action(ui, i18n::text(language, "Cancel")).clicked();
                     });
                     next_dialog = if save {
-                        command = Some(DialogCommand::NmkWorkspaceModels(path, models));
+                        command = Some(DialogCommand::NmkWorkspaceModels(path, models, defaults));
                         None
                     } else if cancel {
                         None
                     } else {
-                        Some(AppDialog::NmkWorkspaceModels { path, models })
+                        Some(AppDialog::NmkWorkspaceModels { path, models, defaults, column_text })
                     };
                 }
                 AppDialog::NmkAgentSetting { path, id, field, mut value } => {
@@ -174,7 +135,7 @@ impl GsdvGuiApp {
                         if input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             save = Some(false);
                         }
-                        if matches!(field, NmkField::WorkDir | NmkField::HelixDir)
+                        if field == NmkField::HelixDir
                             && secondary_action(ui, i18n::text(language, "Browse")).clicked() {
                             let mut picker = rfd::FileDialog::new();
                             if let Some(dir) = work_dir_dialog_start_dir(&value, Some(&path)) {
@@ -1978,7 +1939,7 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::About => {
-                    about_dialog_content(ui);
+                    about_dialog_content(ui, self.common.app_language);
                     ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
                         if primary_action(ui, i18n::text(self.common.app_language, "Close")).clicked() {
                             next_dialog = None;
@@ -2152,9 +2113,9 @@ impl GsdvGuiApp {
             DialogCommand::NmkAgent(path, id, action) => self.queue_app_event(AppEvent::Workspace(
                 WorkspaceEvent::Nmk(RuntimeEvent::AgentAction(path, id, action)),
             )),
-            DialogCommand::NmkWorkspaceModels(path, models) => {
+            DialogCommand::NmkWorkspaceModels(path, models, defaults) => {
                 self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                    RuntimeEvent::WorkspaceModels(path, models),
+                    RuntimeEvent::WorkspaceModels(path, models, defaults),
                 )));
             }
             DialogCommand::Outline(action) => {
@@ -2792,25 +2753,310 @@ fn settings_select<T: Copy + PartialEq>(
     false
 }
 
-/// Select an effort override, e.g. Default (xhigh) clears a Codex N override.
+/// A clickable settings heading, e.g. Provider applies only to Codex rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoleColumn {
+    /// Agent for all three roles.
+    Agent,
+    /// Model for each row's effective agent.
+    Model,
+    /// Reasoning effort supported by the effective agent.
+    Effort,
+    /// Codex backend override.
+    Provider,
+}
+
+/// Edit one column of the current draft, e.g. setting xhigh skips Claude rows.
+fn role_column_header(
+    ui: &mut Ui,
+    title: &str,
+    column: RoleColumn,
+    language: AppLanguage,
+    models: &mut gsdv_core::nmk_model::NmkWorkspaceModels,
+    inherited: AgentKind,
+    text: &mut String,
+) {
+    use gsdv_core::nmk_model::{NmkRole, nmk_effort_levels};
+    let roles = [NmkRole::N, NmkRole::M, NmkRole::K];
+    let any_codex = roles
+        .iter()
+        .any(|&role| models.role_agent_mut(role).unwrap_or(inherited) == AgentKind::Codex);
+    let header = ui.add_enabled(
+        column != RoleColumn::Provider || any_codex,
+        egui::Button::new(title),
+    );
+    if header.clicked() {
+        text.clear();
+    }
+    egui::Popup::from_toggle_button_response(&header)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| match column {
+            RoleColumn::Agent => {
+                for agent in [None, Some(AgentKind::Codex), Some(AgentKind::Claude)] {
+                    if ui
+                        .button(agent.map(AgentKind::title).unwrap_or("D"))
+                        .clicked()
+                    {
+                        for role in roles {
+                            *models.role_agent_mut(role) = agent;
+                        }
+                        ui.close();
+                    }
+                }
+            }
+            RoleColumn::Effort => {
+                let kind = if any_codex {
+                    AgentKind::Codex
+                } else {
+                    AgentKind::Claude
+                };
+                for value in
+                    std::iter::once(None).chain(nmk_effort_levels(kind).iter().copied().map(Some))
+                {
+                    if ui.button(value.unwrap_or("D")).clicked() {
+                        for role in roles {
+                            let kind = models.role_agent_mut(role).unwrap_or(inherited);
+                            if value.is_none_or(|level| nmk_effort_levels(kind).contains(&level)) {
+                                *models.role_fields(role, kind).effort = value.map(str::to_owned);
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            }
+            RoleColumn::Model | RoleColumn::Provider => {
+                let field = ui.add(egui_antd::Input::new(text).placeholder("D").width(180.0));
+                if header.clicked() {
+                    field.request_focus();
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(i18n::text(language, "Apply")).clicked() || enter {
+                    for role in roles {
+                        let kind = models.role_agent_mut(role).unwrap_or(inherited);
+                        let fields = models.role_fields(role, kind);
+                        if column == RoleColumn::Model {
+                            fields.model.clone_from(text);
+                        } else if let Some(provider) = fields.provider {
+                            provider.clone_from(text);
+                        }
+                    }
+                    ui.close();
+                }
+            }
+        });
+}
+
+/// Arrange role defaults in one table, e.g. switching M to Claude shows its Claude model and effort.
+fn nmk_model_table(
+    ui: &mut Ui,
+    language: AppLanguage,
+    models: &mut gsdv_core::nmk_model::NmkWorkspaceModels,
+    inherited: AgentKind,
+    column_text: &mut String,
+) {
+    use gsdv_core::nmk_model::NmkRole;
+    let text_width = ((ui.available_width() - 430.0) / 2.0).clamp(70.0, 160.0);
+    egui::Grid::new("nmk_role_defaults")
+        .num_columns(5)
+        .spacing([10.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("");
+            for (title, column) in [
+                ("Agent", RoleColumn::Agent),
+                ("Model", RoleColumn::Model),
+                ("Effort", RoleColumn::Effort),
+                ("Provider", RoleColumn::Provider),
+            ] {
+                role_column_header(
+                    ui,
+                    i18n::text(language, title),
+                    column,
+                    language,
+                    models,
+                    inherited,
+                    column_text,
+                );
+            }
+            ui.end_row();
+            for (role, name) in [(NmkRole::N, "N"), (NmkRole::M, "M"), (NmkRole::K, "K")] {
+                ui.label(name);
+                let agent = models.role_agent_mut(role);
+                settings_select(
+                    ui,
+                    name,
+                    "Agent",
+                    agent,
+                    &[None, Some(AgentKind::Codex), Some(AgentKind::Claude)],
+                    |value| value.map(AgentKind::title).unwrap_or("D"),
+                );
+                let kind = agent.unwrap_or(inherited);
+                let fields = models.role_fields(role, kind);
+                ui.add(
+                    egui_antd::Input::new(fields.model)
+                        .placeholder("D")
+                        .width(text_width),
+                );
+                ui.push_id(name, |ui| nmk_effort_select(ui, kind, fields.effort, "D"));
+                if let Some(provider) = fields.provider {
+                    ui.add(
+                        egui_antd::Input::new(provider)
+                            .placeholder("D")
+                            .width(text_width),
+                    );
+                } else {
+                    ui.label("-");
+                }
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label(i18n::text(language, "Shared Codex provider"));
+        ui.add(
+            egui_antd::Input::new(&mut models.model_provider)
+                .placeholder("D")
+                .width(180.0),
+        );
+    });
+}
+
+/// Edit the store-wide values inherited at launch, e.g. a blank Codex K effort shows high.
+fn nmk_global_defaults(
+    ui: &mut Ui,
+    language: AppLanguage,
+    defaults: &mut gsdv_core::nmk_model::NmkDefaults,
+    workspace: AgentKind,
+    provider: Option<&str>,
+) {
+    use gsdv_core::nmk_model::{NmkRole, default_effort, default_model};
+    ui.separator();
+    ui.label(i18n::text(
+        language,
+        "Global defaults · D inherits · next agent launch",
+    ));
+    ui.horizontal(|ui| {
+        ui.label(i18n::text(language, "Agent"));
+        settings_select(
+            ui,
+            "global-nmk-agent",
+            "Agent",
+            &mut defaults.agent,
+            &[None, Some(AgentKind::Codex), Some(AgentKind::Claude)],
+            |v| {
+                v.map(AgentKind::title).unwrap_or(match workspace {
+                    AgentKind::Codex => "D (Codex)",
+                    AgentKind::Claude => "D (Claude)",
+                })
+            },
+        );
+        ui.label(i18n::text(language, "Codex provider"));
+        ui.add(
+            egui_antd::Input::new(&mut defaults.provider)
+                .placeholder(provider.unwrap_or(i18n::text(language, "Codex CLI default")))
+                .width(180.0),
+        );
+    });
+    egui::Grid::new("nmk_global_groups")
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label(i18n::text(language, "Model"));
+            ui.label(i18n::text(language, "Effort"));
+            ui.end_row();
+            for (name, kind, role, group) in [
+                (
+                    "Codex N/M",
+                    AgentKind::Codex,
+                    NmkRole::N,
+                    &mut defaults.codex_nm,
+                ),
+                (
+                    "Codex K",
+                    AgentKind::Codex,
+                    NmkRole::K,
+                    &mut defaults.codex_k,
+                ),
+                (
+                    "Claude N/M/K",
+                    AgentKind::Claude,
+                    NmkRole::N,
+                    &mut defaults.claude,
+                ),
+            ] {
+                ui.label(name);
+                ui.add(
+                    egui_antd::Input::new(&mut group.model)
+                        .placeholder(default_model(role, kind))
+                        .width(180.0),
+                );
+                let mut effort = (!group.effort.is_empty()).then(|| group.effort.clone());
+                ui.push_id(name, |ui| {
+                    nmk_effort_select(
+                        ui,
+                        kind,
+                        &mut effort,
+                        if default_effort(role, kind) == "xhigh" {
+                            "D (xhigh)"
+                        } else {
+                            "D (high)"
+                        },
+                    )
+                });
+                group.effort = effort.unwrap_or_default();
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        let label = i18n::text(language, "Suite concurrency (global)");
+        ui.label(label);
+        let mut value = defaults.suite_concurrency.map(|n| n.get() as f64);
+        let fallback = gsdv_core::nmk_run_slots::default_limit().to_string();
+        if egui_antd::input_number_optional(
+            ui,
+            label,
+            &mut value,
+            1.0..=usize::MAX as f64,
+            egui_antd::InputNumberFieldOptions {
+                number: egui_antd::InputNumberOptions {
+                    precision: Some(0),
+                    step: 1.0,
+                    ..Default::default()
+                },
+                hide_label: true,
+                placeholder: &fallback,
+                width: 100.0,
+                ..Default::default()
+            },
+        )
+        .changed()
+        {
+            defaults.suite_concurrency =
+                value.and_then(|n| std::num::NonZeroUsize::new(n as usize));
+        }
+    });
+}
+
+/// Select the effort in one role's row, e.g. Default (xhigh) clears the Codex N override.
 fn nmk_effort_select(
     ui: &mut Ui,
-    label: &str,
     kind: AgentKind,
     value: &mut Option<String>,
-    default: &'static str,
+    fallback: &'static str,
 ) {
-    typography(ui, TextKind::Body, label);
     let levels: Vec<_> = std::iter::once(None)
-        .chain(kind.effort_levels().iter().copied().map(Some))
+        .chain(
+            gsdv_core::nmk_model::nmk_effort_levels(kind)
+                .iter()
+                .copied()
+                .map(Some),
+        )
         .collect();
     let mut selected = levels
         .iter()
         .copied()
         .find(|level| *level == value.as_deref())
         .flatten();
-    if settings_select(ui, label, default, &mut selected, &levels, |level| {
-        level.unwrap_or(default)
+    if settings_select(ui, "effort", "Effort", &mut selected, &levels, |level| {
+        level.unwrap_or(fallback)
     }) {
         *value = selected.map(str::to_owned);
     }
@@ -3648,23 +3894,28 @@ fn font_surface_label(settings: &data::FontSurfaceSettings) -> String {
     }
 }
 
-fn about_dialog_content(ui: &mut Ui) {
+fn about_dialog_content(ui: &mut Ui, language: AppLanguage) {
+    let tr = |key| i18n::text(language, key);
     ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
     settings_card(ui, |ui| {
         ui.horizontal_top(|ui| {
             pill_icon(ui, "g", theme::primary());
             ui.vertical(|ui| {
                 typography(ui, TextKind::Title, APP_NAME);
-                typography(ui, TextKind::Secondary, format!("Version {APP_VERSION}"));
+                typography(
+                    ui,
+                    TextKind::Secondary,
+                    i18n::text_with_arg(language, "Version {version}", "{version}", APP_VERSION),
+                );
             });
             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                badge(ui, "egui desktop", theme::primary());
+                badge(ui, tr("egui desktop"), theme::primary());
             });
         });
     });
 
     ui.add_space(2.0);
-    typography(ui, TextKind::Body, APP_DESCRIPTION);
+    typography(ui, TextKind::Body, tr(APP_DESCRIPTION));
     ui.add_space(6.0);
 
     egui_antd::AntScrollArea::vertical()
@@ -3672,28 +3923,28 @@ fn about_dialog_content(ui: &mut Ui) {
         .show(ui, |ui| {
             about_row(
                 ui,
-                "Workspace",
-                "Rail, outline tree, Markdown editor, rendered preview, embedded Agent, and workspace terminal.",
+                tr("Workspace"),
+                tr("Rail, outline tree, Markdown editor, rendered preview, embedded Agent, and workspace terminal."),
             );
             about_row(
                 ui,
-                "Runtime",
-                "Single-process eframe app with direct alacritty_terminal embedded child processes.",
+                tr("Runtime"),
+                tr("Single-process eframe app with direct alacritty_terminal embedded child processes."),
             );
             let graphics = format!(
                 "wgpu · {}",
-                crate::workspace::gpu::selected_adapter().unwrap_or("adapter not selected yet")
+                crate::workspace::gpu::selected_adapter().unwrap_or(tr("adapter not selected yet"))
             );
-            about_row(ui, "Graphics", &graphics);
+            about_row(ui, tr("Graphics"), &graphics);
             about_row(
                 ui,
-                "Storage",
-                "Workspace metadata and UI state are persisted under ~/.gsdv/store.",
+                tr("Storage"),
+                tr("Workspace metadata and UI state are persisted under ~/.gsdv/store."),
             );
             about_row(
                 ui,
-                "Design",
-                "Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing.",
+                tr("Design"),
+                tr("Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing."),
             );
             ui.add_space(8.0);
             typography(ui, TextKind::Secondary, APP_COPYRIGHT);

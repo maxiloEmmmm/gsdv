@@ -48,14 +48,7 @@ impl WorkspaceApp {
                     });
                 }
             }
-            Presentation::Models(path) => {
-                if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
-                    self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
-                        path,
-                        models: ws.nmk.models.clone(),
-                    }));
-                }
-            }
+            Presentation::Models(path) => self.open_nmk_settings_table(&path),
             Presentation::Refresh(path) => {
                 if let Some(i) = self
                     .common

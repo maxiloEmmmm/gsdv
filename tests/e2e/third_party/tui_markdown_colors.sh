@@ -2,6 +2,7 @@
 # Verifies that TUI Markdown preview uses the shared low-luminance dark palette.
 # Example: bash tests/e2e/third_party/tui_markdown_colors.sh target/release/gsdv
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
@@ -63,19 +64,18 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Dir]' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Dir]' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
 
 # SGR mouse coordinates are one-based: open Dir, workspace root, then README.md.
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;30;40M'
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;30;40m'
+tui_quick_action "$socket_name" "$target" Dir
 for _ in $(seq 1 200); do
   if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Root' >/dev/null; then
     break

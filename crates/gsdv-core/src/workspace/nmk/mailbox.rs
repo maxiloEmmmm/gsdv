@@ -190,6 +190,7 @@ impl WorkspaceRuntime {
                 return;
             }
         };
+        live.development_requested = entries.iter().any(|entry| entry.request_development);
         live.delivered_at = Some(Instant::now());
         live.show_calls = 0;
         live.turns_without_input = 0;
@@ -273,6 +274,9 @@ impl WorkspaceRuntime {
                 }
             }
             Err(error) => {
+                if let Some(live) = view.live.get_mut(agent) {
+                    live.development_requested = false;
+                }
                 mailbox.failures += 1;
                 let failures = mailbox.failures;
                 mailbox.requeue(entries);
@@ -365,6 +369,7 @@ impl WorkspaceRuntime {
                 trip = Some(live.turns_without_input);
             }
         } else if !busy && was {
+            live.development_requested = false;
             live.show_calls = 0;
             view.idle_since.insert(id.to_owned(), Instant::now());
         }

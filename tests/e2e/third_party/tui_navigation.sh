@@ -2,6 +2,7 @@
 # Drive the workspace router and overlay stack through a real terminal.
 # Example: bash tests/e2e/third_party/tui_navigation.sh target/debug/gsdv
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 binary=$(realpath "${1:?pass the gsdv binary to exercise}")
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -39,7 +40,7 @@ wait_label() {
   return 1
 }
 
-# Send SGR mouse press/release at a painted button, e.g. click_label '[Terminal]'.
+# Send SGR mouse press/release at a painted button, e.g. tui_quick_action "$socket" "$pane" Terminal.
 click_label() {
   local label=$1 button=${2:-0} row col
   read -r row col < <(screen | LC_ALL=C awk -v text="$label" 'index($0,text) && !row {row=NR;col=index($0,text)} END{if(row) print row,col+1}')
@@ -78,20 +79,38 @@ tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s navigate \
   "$binary" tui --fps 60
 wait_label yes 'FIXTURE_AGENT_READY'
 
+# The key-down and chord are processed by the live app before the standalone release opens the panel.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u'
+sleep 0.12
+wait_label no 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[120;3:1u\033[120;3:3u\033[57443;1:3u'
+sleep 0.12
+wait_label no 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57449;3:1u\033[57449;1:3u'
+wait_label yes 'Quick actions'
+wait_label yes 'Sidebar'
+if [[ -n "${GSDV_QUICK_CAPTURE:-}" ]]; then
+  tmux -L "$socket" capture-pane -e -p -t "$pane" > "$GSDV_QUICK_CAPTURE"
+fi
+tmux -L "$socket" send-keys -t "$pane" Enter
+wait_label no 'Quick actions'
+tui_quick_action "$socket" "$pane" Sidebar
+wait_label yes '[Alt]'
+
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label yes 'Rank'
-click_label '[Dir]'
+tui_quick_action "$socket" "$pane" Dir
 wait_label yes 'Root'
-click_label '[Workflow]'
+tui_quick_action "$socket" "$pane" Workflow
 wait_label yes 'route-project'
-click_label '[Terminal]'
+tui_quick_action "$socket" "$pane" Terminal
 wait_label yes 'FIXTURE_TERMINAL_READY'
 tmux -L "$socket" send-keys -t "$pane" -l 'routing-ok'
 tmux -L "$socket" send-keys -t "$pane" Enter
 wait_label yes 'terminal-received:routing-ok'
-click_label '[Helix]'
+tui_quick_action "$socket" "$pane" Helix
 wait_label yes 'FIXTURE_HELIX_READY'
-click_label '[Exit]'
+tui_quick_action "$socket" "$pane" Back
 wait_label yes 'Rank'
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label no 'Rank'
@@ -102,6 +121,12 @@ wait_label yes 'Change directory...'
 click_label 'Change directory...'
 wait_label yes 'Change Workspace Directory'
 tmux -L "$socket" send-keys -t "$pane" -l 'cancel-me'
+wait_label yes 'cancel-me'
+# A palette above a form captures keys and restores exactly the same draft.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u'
+wait_label yes 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no 'Quick actions'
 wait_label yes 'cancel-me'
 # The gallery arrives asynchronously while a form already owns an editable draft.
 pane_pid=$(tmux -L "$socket" display-message -p -t "$pane" '#{pane_pid}')
@@ -122,4 +147,24 @@ tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no "Close workspace '"
 wait_label yes 'FIXTURE_AGENT_READY'
 jq -e --arg path "$workspace" '.workspaces | length == 1 and .[0].path == $path' "$scratch/store.json" >/dev/null
+# Isolate a recognized Mac terminal and verify its two physical Command keys, Option and a chord.
+pane=mac:0.0
+mkdir "$scratch/mac-runtime"
+cp "$scratch/store.json" "$scratch/mac-store.json"
+tmux -L "$socket" new-session -d -x 120 -y 40 -s mac \
+  env -u GSDV_HOOK_ENDPOINT -u WT_SESSION TERM_PROGRAM=iTerm.app HOME="$fixture_home" \
+  XDG_RUNTIME_DIR="$scratch/mac-runtime" TMPDIR="$scratch/mac-runtime" \
+  GSDV_STORE_PATH="$scratch/mac-store.json" PATH="$fixture_home/bin:$PATH" "$binary" tui --fps 60
+wait_label yes '[⌘]'
+wait_label no '[Alt]'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u\033[57444;9:1u\033[120;9:1u\033[120;9:3u\033[57444;1:3u'
+sleep 0.12
+wait_label no 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57444;9:1u'
+sleep 0.12
+wait_label no 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57444;1:3u'
+wait_label yes 'Quick actions'
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57450;9:1u\033[57450;1:3u'
+wait_label no 'Quick actions'
 printf 'PASS: workspace routes, terminal input, Spotlight restoration and both overlay cancellations\n'

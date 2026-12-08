@@ -368,6 +368,8 @@ struct RemoteAgentImageHttpRequest {
 /// workspace 列表响应。
 #[derive(Debug, Clone, Serialize)]
 pub struct WebWorkspaceResponse {
+    /// Global UI language shared by the native and remote clients.
+    pub language: crate::data::AppLanguage,
     /// Whether spotlight follows the first Agent whenever ordering changes.
     pub spotlight_rank_mode: bool,
     /// 所有已打开 workspace。

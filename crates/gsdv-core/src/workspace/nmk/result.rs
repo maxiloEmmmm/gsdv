@@ -63,6 +63,8 @@ impl std::fmt::Debug for ResultCheck {
 pub enum Handled {
     /// The reply is ready.
     Now(Reply),
+    /// Run a self-check of this branch for the waiting K.
+    Probe(nmk_runs::Job, String),
     /// A K's branch in this workspace is checked first; [`WorkspaceRuntime::nmk_result_checked`]
     /// answers.
     Check(PathBuf, ResultBegin),
@@ -116,11 +118,31 @@ async fn run_development_gate(
                     anyhow::bail!("candidate conflicts: {}", files.join(", "))
                 }
             };
-        let finished = nmk_runs::execute(&repo, &candidate, job).await;
+        let finished = nmk_runs::execute(&repo, &candidate, job, &Default::default()).await?;
         Ok::<_, anyhow::Error>((old, finished))
     };
     run.await.map_err(|error| format!("{error:#}"))
 }
+/// Resolve the committed branch and answer the original K once, e.g. c4 -> verdict and evidence.
+pub(super) async fn run_probe(
+    job: &nmk_runs::Job,
+    branch: &str,
+    progress: &crate::nmk_socket::Progress,
+) -> Reply {
+    let run = async {
+        let repo = nmk_worktree::repo_root(&job.workspace)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
+        let head = nmk_trunk::branch_head(&repo, branch)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("assignment branch is missing"))?;
+        let finished = nmk_runs::execute(&repo, &head, job, progress).await?;
+        Ok::<_, anyhow::Error>(json!({"change_id": job.change, "candidate": head,
+            "probe": finished.report.verdict, "assessment": finished.report, "evidence": finished.evidence}))
+    };
+    run.await.map_err(|error| format!("{error:#}"))
+}
+
 impl ResultOutcome {
     /// `merge` row value, e.g. Refused -> "refused".
     fn as_str(self) -> &'static str {
@@ -227,14 +249,14 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// Queue a K self-check on its current branch head, e.g. k3 runs c84 plan 0.
+    /// Authorize a K self-check on its current branch head, e.g. k3 runs c84 plan 0.
     pub(super) fn nmk_probe_suite(
         &self,
         index: usize,
         actor: &str,
         change_id: &str,
         plan: u64,
-    ) -> Reply {
+    ) -> Result<Handled, String> {
         let state = &self.workspaces[index].nmk;
         let change = state.changes.get(change_id).ok_or("unknown change")?;
         if change.kind != NmkTaskKind::Development
@@ -251,29 +273,7 @@ impl WorkspaceRuntime {
             .cloned()
             .ok_or("assignment has no branch")?;
         let job = self.nmk_suite_job(index, change_id, "probe")?;
-        let actor = actor.to_owned();
-        let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
-            let outcome = async {
-                let repo = nmk_worktree::repo_root(&job.workspace)
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
-                let head = nmk_trunk::branch_head(&repo, &branch)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("assignment branch is missing"))?;
-                Ok::<_, anyhow::Error>(nmk_runs::execute(&repo, &head, &job).await.summary())
-            }
-            .await;
-            let summary = outcome.unwrap_or_else(|error| format!("{error:#}"));
-            (tx)(RuntimeEvent::SuiteProbe(
-                job.workspace,
-                actor,
-                job.change,
-                plan,
-                summary,
-            ));
-        });
-        Ok(json!({"change_id": change_id, "probe": "queued"}))
+        Ok(Handled::Probe(job, branch))
     }
 
     /// Retry a held landing after its Suite environment was repaired.
@@ -303,32 +303,6 @@ impl WorkspaceRuntime {
         self.mark_nmk_topology_dirty(index);
         self.nmk_run_merge(index);
         Ok(true)
-    }
-
-    /// Send one probe outcome to its K, e.g. a failed case and its evidence directory.
-    pub(super) fn nmk_suite_probe_finished(
-        &mut self,
-        path: &Path,
-        actor: &str,
-        change: &str,
-        plan: u64,
-        summary: String,
-    ) {
-        if let Some(index) = self
-            .workspaces
-            .iter()
-            .position(|workspace| workspace.path == path)
-        {
-            self.nmk_notify(
-                index,
-                actor,
-                None,
-                crate::nmk_mailbox::MailEntry::new(
-                    Some((change, plan)),
-                    format!("Suite probe {change}\n{summary}"),
-                ),
-            );
-        }
     }
 
     /// Run the git check of a `result` in the background; the reply waits for it.

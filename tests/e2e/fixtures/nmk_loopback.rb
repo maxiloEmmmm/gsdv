@@ -55,7 +55,9 @@ server.mount_proc('/') do |req,res|
   File.open(File.join(root,'requests.log'),'a') { |f| f.puts client if is_probe }
   sleep 2.5 if client == 'codex' && user_text.include?('Check local workspace animation')
   res['Content-Type']='text/event-stream'
-  res.body=reply_stream(client,is_probe ? 'Workspace verified locally.' : 'Ready.')
+  receipt = is_probe ? 'Workspace verified locally.' : 'Ready.'
+  receipt = 'Resumed workspace verified.' if client == 'codex' && user_text.include?('Check local workspace after resume')
+  res.body=reply_stream(client,receipt)
 end
 File.write(File.join(root,'port'),server.config[:Port].to_s)
 trap('TERM') { server.shutdown }

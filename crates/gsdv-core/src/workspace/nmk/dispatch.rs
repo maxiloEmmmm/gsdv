@@ -7,6 +7,7 @@ mod agent_settings;
 mod notify;
 mod report;
 mod show;
+mod steps;
 
 use super::draft::Action;
 use super::result::Handled;
@@ -30,6 +31,7 @@ impl WorkspaceRuntime {
         &mut self,
         request: Request,
         reply: tokio::sync::oneshot::Sender<Reply>,
+        progress: crate::nmk_socket::Progress,
     ) {
         // The K portrait is built in the background; its reply follows from NmkProfiled.
         if let Command::Show {
@@ -55,6 +57,23 @@ impl WorkspaceRuntime {
         });
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
+            Handled::Probe(job, branch) => {
+                self.background_runtime.spawn(async move {
+                    let result = super::result::run_probe(&job, &branch, &progress).await;
+                    if let Some((path, agent, command)) = journal {
+                        crate::nmk_journal::record(
+                            &path,
+                            NmkEvent::Cmd,
+                            json!({
+                                "agent": agent, "command": command, "ok": result.is_ok(),
+                                "reply": result.as_ref().ok(), "error": result.as_ref().err(),
+                            }),
+                        );
+                    }
+                    let _ = reply.send(result);
+                });
+                return;
+            }
             Handled::Submit(job) => {
                 self.nmk_check_submission(job, reply);
                 return;
@@ -165,6 +184,13 @@ impl WorkspaceRuntime {
                 }
                 self.nmk_submit(index, actor, kind, &text)
             }
+            Command::StartSteps => {
+                if !self.nmk_user_turn(index, actor) {
+                    return Err("开始全部需要用户在 Task 对话中发起".into());
+                }
+                self.nmk_start_task_steps(index, actor)
+                    .map(|result| json!(result))
+            }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
             Command::SpecEdit { node, old, new } => {
                 return self
@@ -232,6 +258,14 @@ impl WorkspaceRuntime {
                     .contains_key(&id)
                 {
                     self.nmk_answer(index, actor, &id, &text)
+                } else if self.workspaces[index]
+                    .nmk
+                    .decisions
+                    .get(&id)
+                    .is_some_and(|d| d.kind == NmkDecisionKind::LocalQuestion)
+                {
+                    self.answer_nmk_decision(index, actor, &id, &text)?;
+                    Ok(json!({"decision_id":id, "answered":true}))
                 } else {
                     self.nmk_draft(index, actor, Action::Answer { decision: id, text })
                 }
@@ -278,7 +312,10 @@ impl WorkspaceRuntime {
                         .withdraw_decision(actor, &decision_id, &reason)?;
                 if let Some(source) = source {
                     self.mark_nmk_topology_dirty(index);
-                    self.nmk_notify(
+                    if self.workspaces[index].nmk.decisions[&decision_id].kind
+                        != NmkDecisionKind::LocalQuestion
+                    {
+                        self.nmk_notify(
                         index,
                         &source,
                         None,
@@ -290,6 +327,7 @@ impl WorkspaceRuntime {
                             decision_id.clone(),
                         )),
                     );
+                    }
                 }
                 Ok(json!({"decision_id":decision_id, "withdrawn":true}))
             }
@@ -353,7 +391,7 @@ impl WorkspaceRuntime {
                 if self.nmk_retry_landing(index, actor, &change_id, plan)? {
                     Ok(json!({"change_id": change_id, "land": "queued"}))
                 } else {
-                    self.nmk_probe_suite(index, actor, &change_id, plan)
+                    return self.nmk_probe_suite(index, actor, &change_id, plan);
                 }
             }
             Command::Result {
@@ -381,7 +419,10 @@ impl WorkspaceRuntime {
                 plan,
             } => {
                 let state = &mut self.workspaces[index].nmk;
-                let (id, created) = state.ask_source(actor, &change_id, &question, plan)?;
+                let (id, created) = match plan {
+                    Some(plan) => state.ask_source(actor, &change_id, &question, plan)?,
+                    None => state.ask_local(actor, &change_id, &question)?,
+                };
                 if created {
                     Ok(self.notify_nmk_decision(index, actor, &id))
                 } else {
@@ -427,6 +468,20 @@ impl WorkspaceRuntime {
             "next":"Recorded. End this turn now; gsdv stops your session when the turn ends. The user resumes the workspace; you will be told when that happens. Do not run halt again for this failure."}))
     }
 
+    /// Detect a user-started turn, e.g. typing “开始全部” in the Task N.
+    fn nmk_user_turn(&self, index: usize, actor: &str) -> bool {
+        let workspace = &self.workspaces[index];
+        self.nmk_views
+            .get(&workspace.path)
+            .and_then(|view| view.live.get(actor))
+            .is_some_and(|live| {
+                live.user_enter_at.is_some_and(|entered| {
+                    live.delivered_at
+                        .is_none_or(|delivered| entered > delivered)
+                })
+            })
+    }
+
     /// Validate the source and user-started turn, e.g. development from a project is refused.
     fn nmk_check_submitter(
         &self,
@@ -443,18 +498,13 @@ impl WorkspaceRuntime {
         if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
             return Err("开发变更由 step 的 N 提交".into());
         }
-        let workspace = &self.workspaces[index];
-        let user_turn = self
-            .nmk_views
-            .get(&workspace.path)
-            .and_then(|view| view.live.get(actor))
-            .is_some_and(|live| {
-                live.user_enter_at.is_some_and(|entered| {
-                    live.delivered_at
-                        .is_none_or(|delivered| entered > delivered)
-                })
-            });
-        if !user_turn {
+        let delegated = kind == NmkTaskKind::Development
+            && self
+                .nmk_views
+                .get(&self.workspaces[index].path)
+                .and_then(|view| view.live.get(actor))
+                .is_some_and(|live| live.development_requested);
+        if !delegated && !self.nmk_user_turn(index, actor) {
             return Err("这一轮不是由用户开启，请先等用户明确要求再提交".into());
         }
         Ok(source)
@@ -472,6 +522,14 @@ impl WorkspaceRuntime {
         let state = &mut self.workspaces[index].nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();
+        if kind == NmkTaskKind::Development
+            && let Some(live) = self
+                .nmk_views
+                .get_mut(&self.workspaces[index].path)
+                .and_then(|view| view.live.get_mut(actor))
+        {
+            live.development_requested = false;
+        }
         self.mark_nmk_topology_dirty(index);
         if kind != NmkTaskKind::Development {
             // Smoke and research have one obvious owner; dispatch without an M turn.
@@ -993,8 +1051,9 @@ impl WorkspaceRuntime {
         let decision = &self.workspaces[index].nmk.decisions[id];
         let source = decision.source_n.clone();
         // Same text as N's catch-up digest, so a question reaches N exactly once.
-        let entry = crate::nmk_digest::decision_entry(id, decision);
-        self.nmk_notify(index, &source, Some(actor), entry);
+        if let Some(entry) = crate::nmk_digest::decision_entry(id, decision) {
+            self.nmk_notify(index, &source, Some(actor), entry);
+        }
         self.mark_nmk_topology_dirty(index);
         json!({"decision_id":id, "source_n":source})
     }
@@ -1105,16 +1164,22 @@ impl WorkspaceRuntime {
     ) -> Result<(), String> {
         let state = &mut self.workspaces[index].nmk;
         let decision = state.decisions.get(id).ok_or("unknown decision")?;
-        if decision.answer.as_deref() == Some(text) {
+        if decision.source_n == origin && decision.answer.as_deref() == Some(text) {
+            return Ok(());
+        }
+        if decision.kind == NmkDecisionKind::LocalQuestion {
+            state.answer(origin, id, text)?;
+            self.mark_nmk_topology_dirty(index);
             return Ok(());
         }
         let recipient = decision.recipient().to_owned();
         let scope = decision
             .worker_plan
             .map(|plan| (decision.change_id.clone(), plan));
-        let asked = match decision.kind {
-            NmkDecisionKind::Question => "Question",
-            NmkDecisionKind::Report => "Report",
+        let asked = if decision.kind == NmkDecisionKind::Report {
+            "Report"
+        } else {
+            "Question"
         };
         let message = format!(
             "answer {id} about {} from {origin}\n{asked}: {}\nAnswer: {text}",

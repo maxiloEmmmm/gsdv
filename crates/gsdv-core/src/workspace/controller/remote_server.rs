@@ -121,6 +121,7 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// 构造 Remote Web 的 workspace 元数据响应。
     fn web_workspace_response(&self) -> WebWorkspaceResponse {
         WebWorkspaceResponse {
+            language: self.app_language,
             spotlight_rank_mode: self.spotlight_rank_mode,
             workspaces: self
                 .workspace

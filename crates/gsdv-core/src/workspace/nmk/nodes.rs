@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     nmk_canvas::{self, NmkCanvasAction},
     nmk_journal::NmkEvent,
-    nmk_model::{NmkRequirement, NmkRole, NmkWorkspaceModels},
+    nmk_model::{NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels},
     nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
 };
 mod environment;
@@ -18,7 +18,7 @@ pub struct WorkspaceNodes {
     /// Identifies the pending mode switch; a closed workspace discards its result.
     entry: crate::workspace::nmk_entry::NmkEntry,
     /// Latest pending directory edit for each node and menu field.
-    pub(super) directory_requests: BTreeMap<(String, bool), u64>,
+    pub(super) directory_requests: BTreeMap<String, u64>,
     /// Geometry shared by paint passes until graph data changes.
     pub canvas: nmk_canvas::CanvasCache,
     /// Latest workflow projection prepared outside the render loop.
@@ -27,6 +27,10 @@ pub struct WorkspaceNodes {
     pub expanded: BTreeSet<String>,
     /// The one node whose conversation is currently visible.
     pub selected: Option<String>,
+    /// Step displayed in the work pane, independent of its running process.
+    pub preview_step: Option<String>,
+    /// Last workflow row visited, e.g. preserve its Task column while talking to K1.
+    pub workflow_node: Option<String>,
     /// Manager whose workers are shown. An unopened view uses M1.
     pub active_manager: Option<String>,
     /// At most one running provider per business node.
@@ -97,6 +101,10 @@ pub struct LiveNode {
     pub(super) generation: u128,
     /// Provider for this instance's transcript.
     kind: AgentKind,
+    /// Model and effort passed to this generation, e.g. an active M keeps its launch settings.
+    model: String,
+    /// Reasoning level passed to this generation.
+    effort: String,
     /// Model provider this generation was launched on ("" = the CLI default), recorded with
     /// the session it registers, e.g. "example-provider".
     pub(super) provider: String,
@@ -112,6 +120,8 @@ pub struct LiveNode {
     pub(super) delivered_at: Option<Instant>,
     /// Latest Enter considered user input for submit authorization.
     pub(super) user_enter_at: Option<Instant>,
+    /// The current delivery authorizes one development submission for this Step.
+    pub(super) development_requested: bool,
     /// Shared checkout snapshot for the current N turn.
     pub(super) audit: Option<super::audit::Turn>,
     /// Cancel asynchronous queue cleanup when this node is stopped.
@@ -142,6 +152,58 @@ fn session_provider_notice(id: &str, recorded: &str, configured: &str) -> String
     )
 }
 impl WorkspaceNodes {
+    /// Collect animated titles for both frontends, e.g. a busy Step N lights its Task and Project.
+    pub fn active_workflow_titles<'a>(
+        &'a self,
+        state: &'a crate::nmk_model::NmkState,
+    ) -> BTreeSet<&'a str> {
+        use crate::data::WorkflowAgentTargetKind::{Step, Task};
+        let mut titles: BTreeSet<_> = self.canvas.landing_step.as_deref().into_iter().collect();
+        for (id, node) in &self.live {
+            if !node.busy {
+                continue;
+            }
+            match NmkRole::of(id) {
+                Some(NmkRole::N) => {
+                    titles.insert(id.as_str());
+                }
+                Some(NmkRole::K) => {
+                    let Some(worker) = state.workers.get(id).filter(|w| !w.parked) else {
+                        continue;
+                    };
+                    let change = worker
+                        .active
+                        .as_ref()
+                        .map(|a| a.change.as_str())
+                        .or_else(|| state.active_assignment(id))
+                        .and_then(|key| state.changes.get(key));
+                    if let Some(change) = change.filter(|c| c.worker_has_open_assignment(id)) {
+                        titles.insert(change.target());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !titles.is_empty() {
+            // The full tree includes folded children. Visit each child before its parent.
+            for node in self.requirements.iter().rev() {
+                if matches!(node.kind, Step | Task)
+                    && titles.contains(node.id.as_str())
+                    && let Some(parent) = node.parent.as_deref()
+                {
+                    titles.insert(parent);
+                }
+            }
+        }
+        titles
+    }
+
+    /// Read the latest workflow projection, e.g. a file refresh updates the open Step body.
+    pub fn previewed_step(&self) -> Option<&NmkRequirement> {
+        let id = self.preview_step.as_deref()?;
+        self.requirements.iter().find(|step| step.id == id)
+    }
+
     /// Whether a K must not run yet because its tree is preparing or queued, e.g. k4 queued -> true.
     pub(super) fn awaiting_tree(&self, id: &str) -> bool {
         self.worktree_pending.contains(id) || self.worktree_queue.iter().any(|queued| queued == id)
@@ -219,6 +281,20 @@ impl WorkspaceRuntime {
                 (self.present)(Presentation::EntryError(path.to_owned(), message));
                 self.mark_workspace_store_dirty();
             }
+        }
+    }
+
+    /// Save defaults used by future launches, e.g. an active K finishes on its original model.
+    pub fn apply_nmk_defaults(&mut self, defaults: NmkDefaults) {
+        let defaults = defaults.normalized();
+        if self.nmk_defaults.suite_concurrency != defaults.suite_concurrency {
+            crate::nmk_run_slots::set_limit(defaults.suite_concurrency);
+        }
+        if self.nmk_defaults != defaults {
+            self.nmk_defaults = defaults;
+            self.nmk_defaults_dirty = true;
+            self.mark_workspace_store_dirty();
+            self.mark_render_dirty();
         }
     }
 
@@ -300,6 +376,13 @@ impl WorkspaceRuntime {
             .is_some_and(|id| NmkRole::of(id) == Some(NmkRole::N) && !ids.contains(id.as_str()))
         {
             view.selected = None;
+        }
+        if view
+            .preview_step
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id.as_str()))
+        {
+            view.preview_step = None;
         }
         view.requirements = requirements;
         view.canvas.invalidate();
@@ -383,22 +466,68 @@ impl WorkspaceRuntime {
             }
             NmkCanvasAction::ActivateManager(id) => {
                 if self.workspaces[index].nmk.managers.contains_key(&id) {
-                    self.nmk_views
-                        .entry(path.to_owned())
-                        .or_default()
-                        .active_manager = Some(id);
+                    let view = self.nmk_views.entry(path.to_owned()).or_default();
+                    view.active_manager = Some(id);
+                    view.preview_step = None;
                 }
                 Ok(())
             }
             NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
             NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
+            NmkCanvasAction::PreviewStep(step) => {
+                let view = self.nmk_views.entry(path.to_owned()).or_default();
+                if let Some(id) = step.as_ref() {
+                    if !view.requirements.iter().any(|row| row.id == *id) {
+                        return;
+                    }
+                    view.workflow_node = Some(id.clone());
+                    if let Some(selected) = view.selected.take()
+                        && let Some(host) =
+                            view.live.get(&selected).and_then(|node| node.host.as_ref())
+                    {
+                        host.set_event_repaint_enabled(false);
+                    }
+                }
+                view.preview_step = step;
+                Ok(())
+            }
             NmkCanvasAction::Select(id) => {
                 let view = self.nmk_views.entry(path.to_owned()).or_default();
                 if self.workspaces[index].nmk.managers.contains_key(&id) {
                     view.active_manager = Some(id.clone());
                 }
+                view.preview_step = None;
+                if NmkRole::of(&id) == Some(NmkRole::N) {
+                    view.workflow_node = Some(id.clone());
+                }
                 view.selected = Some(id.clone());
                 self.start_nmk_node(index, &id)
+            }
+            NmkCanvasAction::SubmitStep(id, language) => {
+                self.nmk_request_step(index, &id, false).map(|queued| {
+                    self.push_toast(
+                        crate::i18n::text(
+                            language,
+                            if queued {
+                                "Development request queued"
+                            } else {
+                                "Development already requested"
+                            },
+                        ),
+                        theme::success(),
+                    );
+                })
+            }
+            NmkCanvasAction::StartSteps(id, language) => {
+                self.nmk_start_task_steps(index, &id).map(|result| {
+                    self.push_toast(result.summary(language), theme::text());
+                })
+            }
+            NmkCanvasAction::StopDoneSteps(id, language) => {
+                self.nmk_stop_done_steps(index, &id).map(|count| {
+                    let label = crate::i18n::text(language, "Step agents stopped");
+                    self.push_toast(format!("{label} {count}"), theme::success());
+                })
             }
             NmkCanvasAction::Toggle(id) => {
                 let view = self.nmk_views.entry(path.to_owned()).or_default();
@@ -496,6 +625,16 @@ impl WorkspaceRuntime {
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog.
     pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
+        self.launch_nmk_node(index, id, true)
+    }
+
+    /// Launch on the selected backend, e.g. a fresh restart clears that backend’s own session slot.
+    pub(super) fn launch_nmk_node(
+        &mut self,
+        index: usize,
+        id: &str,
+        resume: bool,
+    ) -> Result<(), String> {
         // M and K work on branches the git check (and migration) may still rebuild; they
         // start afterwards.
         if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {
@@ -521,8 +660,13 @@ impl WorkspaceRuntime {
             ));
         }
         let path = ws.path.clone();
-        let kind = ws.nmk.provider(id, ws.agent_kind);
-        let inherited = self.nmk_inherited_provider(ws, kind);
+        let kind = ws
+            .nmk
+            .provider(id, self.nmk_defaults.agent.unwrap_or(ws.agent_kind));
+        let workspace_provider = self.nmk_workspace_provider(ws, kind);
+        let inherited = self
+            .nmk_defaults
+            .inherited_provider(kind, workspace_provider.as_deref());
         let view = self.nmk_views.entry(path.clone()).or_default();
         if ws.nmk.agent_config(id).stopped {
             return Err("Agent is stopped".into());
@@ -548,6 +692,33 @@ impl WorkspaceRuntime {
         } else {
             return Err("Unknown NMK node".into());
         };
+        let scope = scope.to_owned();
+        let ctx = self
+            .terminal_wake
+            .clone()
+            .ok_or("Terminal context is not attached")?;
+        let global_provider_changed = kind == AgentKind::Codex
+            && self.workspaces[index].nmk.prepare_global_codex_provider(
+                id,
+                &self.nmk_defaults.provider,
+                workspace_provider.as_deref().unwrap_or_default(),
+            );
+        let state = &mut self.workspaces[index].nmk;
+        let pinned = state
+            .agent_config(id)
+            .model_provider
+            .clone()
+            .filter(|_| kind == AgentKind::Codex);
+        // Older stores may need a rollout lookup before we can file the existing thread.
+        let unknown_owner =
+            state.session(id, kind).is_some() && state.session_provider(id, kind).is_none();
+        let session_switched = pinned
+            .as_deref()
+            .is_some_and(|target| !unknown_owner && state.select_codex_session(id, target));
+        if !resume {
+            state.clear_session(id, kind);
+        }
+        let ws = &self.workspaces[index];
         let generation = rand::random::<u128>();
         let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
@@ -601,16 +772,21 @@ impl WorkspaceRuntime {
         backlog.splice(0..0, pause_note);
         let mut metadata = TerminalWorkspaceMetadata::from_workspace(ws);
         let config = ws.nmk.agent_config(id);
-        metadata.name = scope.to_owned();
+        metadata.name = scope;
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = ws.nmk.session(id, kind).map(str::to_owned);
-        metadata.agent_model = Some(ws.nmk.agent_model(id, kind).to_owned());
+        let model = ws.nmk.agent_model(id, kind, &self.nmk_defaults).to_owned();
+        metadata.agent_model = Some(model.clone());
         // Codex: node > role > shared NMK > workspace/launch provider. Claude has no NMK
         // override; it uses the workspace's Claude provider profile like the main Agent.
         let configured = match kind {
-            AgentKind::Codex => ws.nmk.agent_codex_model_provider(id, inherited.as_deref()),
-            AgentKind::Claude => inherited,
+            AgentKind::Codex => ws.nmk.agent_codex_model_provider(id, inherited),
+            AgentKind::Claude => config
+                .claude_provider
+                .as_deref()
+                .or(inherited)
+                .map(str::to_owned),
         }
         .unwrap_or_default();
         // A saved session continues on the provider it was created on; a new one follows the
@@ -618,6 +794,7 @@ impl WorkspaceRuntime {
         let recorded = metadata
             .session_id
             .as_ref()
+            .filter(|_| kind == AgentKind::Codex)
             .and_then(|_| ws.nmk.session_provider(id, kind))
             .map(str::to_owned);
         let provider = recorded.clone().unwrap_or_else(|| configured.clone());
@@ -639,9 +816,14 @@ impl WorkspaceRuntime {
             && metadata.session_id.is_some()
             && ws.nmk.session_provider(id, kind).is_none();
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
-        metadata.agent_effort = Some(ws.nmk.models.effort(id, kind).to_owned());
+        let effort = ws
+            .nmk
+            .models
+            .effort(id, kind, &self.nmk_defaults)
+            .to_owned();
+        metadata.agent_effort = Some(effort.clone());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
-        metadata.agent_work_dir = config.work_dir.clone();
+        metadata.agent_work_dir = None;
         metadata.helix_work_dir = config.helix_work_dir.clone();
         if let Some(tree) = ws.nmk.worktrees.get(id) {
             metadata.agent_work_dir = Some(tree.cwd.clone());
@@ -651,10 +833,6 @@ impl WorkspaceRuntime {
             NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
             NmkRole::N => None,
         };
-        let ctx = self
-            .terminal_wake
-            .clone()
-            .ok_or("Terminal context is not attached")?;
         let tx = self.app_event_tx.clone();
         let error_path = path.clone();
         let node = id.to_owned();
@@ -714,19 +892,23 @@ impl WorkspaceRuntime {
                     tmp.display()
                 );
             }
-            if probe_provider
-                && let Some(session) = metadata.session_id.clone()
-                && let Some(found) = crate::session_stream::codex_session_provider(&session).await
-            {
-                // Resume on the provider the thread was created on, named explicitly.
-                metadata.agent_model_provider = (!found.is_empty()).then(|| found.clone());
+            if probe_provider && let Some(session) = metadata.session_id.as_deref() {
+                let found = crate::session_stream::codex_session_provider(session).await;
+                let (reply, selected) = tokio::sync::oneshot::channel();
                 (probe_tx)(RuntimeEvent::SessionProvider(
                     launch_path.clone(),
                     launch_id.clone(),
                     generation,
                     found,
                     probe_configured,
+                    reply,
                 ));
+                // A superseded generation drops the response and never opens a PTY.
+                let Ok((provider, session)) = selected.await else {
+                    return;
+                };
+                metadata.agent_model_provider = (!provider.is_empty()).then_some(provider);
+                metadata.session_id = session;
             }
             // Journaled here, after the rollout probe, so a resumed session's first start
             // records the provider it really runs on ("" = the CLI default).
@@ -784,6 +966,8 @@ impl WorkspaceRuntime {
                 token,
                 generation,
                 kind,
+                model,
+                effort,
                 provider,
                 busy: false,
                 registered: false,
@@ -791,6 +975,7 @@ impl WorkspaceRuntime {
                 turns_without_input: 0,
                 delivered_at: None,
                 user_enter_at: None,
+                development_requested: false,
                 audit: None,
                 launch,
             },
@@ -852,6 +1037,9 @@ impl WorkspaceRuntime {
             }
             self.mark_workspace_store_dirty();
         }
+        if global_provider_changed || session_switched {
+            self.mark_workspace_store_dirty();
+        }
         if let Some(notice) = provider_warning {
             self.push_toast(notice, theme::warning());
         }
@@ -863,10 +1051,69 @@ impl WorkspaceRuntime {
         Ok(())
     }
 
+    /// Keep displays and input attached to the launched generation, e.g. a live Claude N after a default change.
+    fn nmk_live_node(&self, ws: &WorkspaceViewData, id: &str) -> Option<&LiveNode> {
+        self.nmk_views
+            .get(&ws.path)?
+            .live
+            .get(id)
+            .filter(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
+    }
+
+    /// CLI for the current generation or its next launch, e.g. an offline K inherits the global agent.
+    pub fn nmk_agent_kind(&self, ws: &WorkspaceViewData, id: &str) -> AgentKind {
+        self.nmk_live_node(ws, id)
+            .map(|node| node.kind)
+            .unwrap_or_else(|| {
+                ws.nmk
+                    .provider(id, self.nmk_defaults.agent.unwrap_or(ws.agent_kind))
+            })
+    }
+
+    /// Report the running generation’s model and effort, e.g. an idle K shows its next launch values.
+    pub fn nmk_model_effort<'a>(
+        &'a self,
+        ws: &'a WorkspaceViewData,
+        id: &str,
+        kind: AgentKind,
+    ) -> (&'a str, &'a str) {
+        if let Some(live) = self.nmk_live_node(ws, id) {
+            (&live.model, &live.effort)
+        } else {
+            (
+                ws.nmk.agent_model(id, kind, &self.nmk_defaults),
+                ws.nmk.models.effort(id, kind, &self.nmk_defaults),
+            )
+        }
+    }
+
+    /// Display the running Codex backend, e.g. an active thread stays on A after a global switch to B.
+    pub fn nmk_node_codex_provider(&self, ws: &WorkspaceViewData, id: &str) -> Option<String> {
+        if let Some(node) = self.nmk_live_node(ws, id) {
+            return (node.kind == AgentKind::Codex && !node.provider.is_empty())
+                .then(|| node.provider.clone());
+        }
+        ws.nmk.agent_codex_model_provider(
+            id,
+            self.nmk_inherited_provider(ws, AgentKind::Codex).as_deref(),
+        )
+    }
+
+    /// Include the global Codex provider in the launch fallback, e.g. global A overrides workspace B.
+    pub fn nmk_inherited_provider(
+        &self,
+        ws: &WorkspaceViewData,
+        kind: AgentKind,
+    ) -> Option<String> {
+        self.nmk_defaults
+            .inherited_provider(kind, self.nmk_workspace_provider(ws, kind).as_deref())
+            .map(str::to_owned)
+    }
+
     /// Provider a node inherits without its own override: the workspace's saved Agent
     /// provider when it belongs to the same CLI, else (Codex) the gsdv launch flag.
     /// Example: workspace Codex Agent on example-provider -> Some("example-provider") for every Codex N/M/K.
-    pub fn nmk_inherited_provider(
+    pub fn nmk_workspace_provider(
         &self,
         workspace: &WorkspaceViewData,
         kind: AgentKind,
@@ -886,7 +1133,7 @@ impl WorkspaceRuntime {
     /// Close only the view that emitted the event, e.g. closing K1 cannot hide K2 after switching.
     pub fn nmk_close(&mut self, path: &Path, id: &str, kind: AgentKind) {
         if let Some(workspace) = self.workspaces.iter().find(|w| w.path == path)
-            && workspace.nmk.provider(id, workspace.agent_kind) == kind
+            && self.nmk_agent_kind(workspace, id) == kind
             && let Some(view) = self.nmk_views.get_mut(path)
             && view.selected.as_deref() == Some(id)
         {

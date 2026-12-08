@@ -23,6 +23,7 @@ pub mod nmk_procs;
 pub mod nmk_profile;
 pub mod nmk_profile_facts;
 pub mod nmk_qa;
+pub mod nmk_replies;
 pub mod nmk_run_slots;
 pub mod nmk_runs;
 pub mod nmk_scheduler;

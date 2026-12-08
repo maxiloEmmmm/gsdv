@@ -36,6 +36,9 @@ pub trait StoreActions: WorkspaceHost {
         self.workspace_store_save_pending = false;
         match result {
             Ok(()) => {
+                if self.workspace.workspace_store_dirty_at.is_none() {
+                    self.workspace.nmk_defaults_dirty = false;
+                }
                 self.workspace_store_retry_at = None;
                 if self.workspace.workspace_store_dirty_at.is_none() {
                     self.nmk_finalize_saved_migrations();
@@ -69,11 +72,15 @@ pub trait StoreActions: WorkspaceHost {
         let spotlight_agents = self.spotlight_agents.clone();
         let spotlight_rank_mode = self.spotlight_rank_mode;
         let closed = self.pending_closed_nmk.clone();
+        let defaults = self
+            .workspace
+            .nmk_defaults_dirty
+            .then(|| self.workspace.nmk_defaults.clone());
         let events = self.events.clone();
 
         self.workspace_store_writer =
             Some(self.workspace.background_runtime.spawn_blocking(move || {
-                let saved = data::save_workspace_store_with_nmk(
+                let saved = data::save_workspace_store_and_defaults(
                     &workspaces,
                     active_workspace,
                     rail_collapsed,
@@ -81,6 +88,7 @@ pub trait StoreActions: WorkspaceHost {
                     &spotlight_agents,
                     spotlight_rank_mode,
                     &closed,
+                    defaults.as_ref(),
                 );
                 if let Some(ctx) = repaint {
                     let result = saved.as_ref().map(|_| ()).map_err(ToString::to_string);

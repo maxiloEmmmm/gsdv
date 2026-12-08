@@ -158,6 +158,7 @@ async fn land(
     branches: &[String],
     message: &str,
     gate: Option<&(Option<String>, crate::nmk_runs::Job)>,
+    events: &EventSink,
 ) -> Result<Landed, anyhow::Error> {
     let current = nmk_trunk::current_branch(repo).await?;
     if current.as_deref() != Some(trunk) {
@@ -178,7 +179,13 @@ async fn land(
     if let Some((tested_trunk, job)) = gate
         && tested_trunk.as_ref().is_some_and(|tested| tested != &old)
     {
-        let finished = crate::nmk_runs::execute(repo, &commit, job).await;
+        events(RuntimeEvent::LandingRecheck(
+            job.workspace.clone(),
+            Some(job.change.clone()),
+        ));
+        let outcome = crate::nmk_runs::execute(repo, &commit, job, &Default::default()).await;
+        events(RuntimeEvent::LandingRecheck(job.workspace.clone(), None));
+        let finished = outcome?;
         use crate::nmk_qa::Verdict;
         match finished.report.verdict {
             Verdict::Passed => {}
@@ -460,6 +467,7 @@ impl WorkspaceRuntime {
                         &branches,
                         &message,
                         gate.as_ref(),
+                        &tx,
                     )
                     .await?;
                     let done = matches!(landed, Landed::Done { .. });
@@ -835,7 +843,7 @@ impl WorkspaceRuntime {
                     MailEntry::new(
                         None,
                         format!(
-                            "accepted {change_id} waits: uncommitted edits in the shared directory touch {}. Ask the user to commit or revert them; gsdv then puts {change_id} into the trunk by itself.",
+                            "accepted {change_id} waits: uncommitted edits in the shared directory touch {}. Ask the user how to handle those edits and register that question with `gsdv nmk ask-n {change_id} QUESTION`. After the user replies, clear it with `gsdv nmk answer DECISION TEXT`. Once the overlap is resolved, gsdv puts {change_id} into the trunk by itself.",
                             nmk_branch::sample(&paths)
                         ),
                     ),

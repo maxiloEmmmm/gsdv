@@ -2,6 +2,7 @@
 # Verifies that TUI proxy settings persist and restart open Agent PTYs with the new environment.
 # Example: bash tests/e2e/third_party/tui_proxy_settings.sh target/release/gsdv
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
@@ -57,7 +58,7 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' E2E_ENV_LOG='$env_log' all_proxy= http_proxy= https_proxy= no_proxy= '$binary' tui --fps 60"
 
 for _ in $(seq 1 300); do
-  if [[ -s "$env_log" ]] && tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Settings]' >/dev/null; then
+  if [[ -s "$env_log" ]] && tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -66,14 +67,13 @@ done
   echo 'FAIL: fake Agent did not start' >&2
   exit 1
 }
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Settings]' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Alt]' >/dev/null || {
   echo 'FAIL: Settings button was not rendered' >&2
   exit 1
 }
 
-# Click Settings in the main bottom bar and verify the first settings surface.
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;66;40M'
-tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;66;40m'
+# Open Settings in the quick-action palette and verify the first settings surface.
+tui_quick_action "$socket_name" "$target" Settings
 for _ in $(seq 1 200); do
   pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
   if rg -F 'Network Proxy' <<<"$pane" >/dev/null && rg -F 'Additional no_proxy' <<<"$pane" >/dev/null; then

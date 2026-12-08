@@ -687,6 +687,9 @@ fn replace_proxy_scheme(proxy: &str, schemes: &[&str], replacement: &str) -> Opt
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct StoreFile {
+    /// Shared next-launch defaults for every NMK workspace in this store.
+    #[serde(default)]
+    nmk_defaults: super::nmk_model::NmkDefaults,
     /// Agent relationships for workspace paths removed from the rail.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     closed_nmk: BTreeMap<PathBuf, super::nmk_model::NmkState>,
@@ -893,6 +896,11 @@ pub fn load_app_language() -> AppLanguage {
 /// 读取全局 outline 收藏，适用于 Home Root 下的 Markdown。
 pub fn load_global_outline_favorites() -> BTreeSet<PathBuf> {
     load_store().outline_global_favorites
+}
+
+/// Load NMK defaults for all workspaces, e.g. a store without this field uses built-ins.
+pub fn load_nmk_defaults() -> super::nmk_model::NmkDefaults {
+    load_store().nmk_defaults
 }
 
 /// Loads runtime behavior knobs that affect the app shell itself.
@@ -1334,6 +1342,29 @@ pub fn save_workspace_store_with_nmk(
     spotlight_rank_mode: bool,
     pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
 ) -> std::io::Result<()> {
+    save_workspace_store_and_defaults(
+        workspaces,
+        active,
+        rail_collapsed,
+        focus_filter_enabled,
+        spotlight_agents,
+        spotlight_rank_mode,
+        pending_closed_nmk,
+        None,
+    )
+}
+
+/// Save global edits with the same atomic snapshot as the local draft, e.g. one Save writes both.
+pub(crate) fn save_workspace_store_and_defaults(
+    workspaces: &[WorkspaceViewData],
+    active: usize,
+    rail_collapsed: bool,
+    focus_filter_enabled: bool,
+    spotlight_agents: &BTreeMap<String, u8>,
+    spotlight_rank_mode: bool,
+    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
+    defaults: Option<&super::nmk_model::NmkDefaults>,
+) -> std::io::Result<()> {
     let _guard = store_write_guard();
     let path = gsdv_store_path()
         .ok_or_else(|| std::io::Error::other("workspace store path unavailable"))?;
@@ -1356,6 +1387,7 @@ pub fn save_workspace_store_with_nmk(
         closed_nmk.remove(&workspace.path);
     }
     let store = StoreFile {
+        nmk_defaults: defaults.cloned().unwrap_or(existing_store.nmk_defaults),
         closed_nmk,
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
         rail_collapsed: Some(rail_collapsed),

@@ -32,9 +32,13 @@ pub enum RuntimeEvent {
     /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
     AgentAction(PathBuf, String, crate::nmk_model::NmkAgentAction),
     /// Save the workspace's NMK defaults and restart its live sessions if needed.
-    WorkspaceModels(PathBuf, crate::nmk_model::NmkWorkspaceModels),
+    WorkspaceModels(
+        PathBuf,
+        crate::nmk_model::NmkWorkspaceModels,
+        crate::nmk_model::NmkDefaults,
+    ),
     /// Directory lookup result tagged with the field and its edit generation.
-    AgentDirectoryValidated(PathBuf, String, bool, u64, Result<PathBuf, String>),
+    AgentDirectoryValidated(PathBuf, String, u64, Result<PathBuf, String>),
     /// Local listener is accepting agent requests, e.g. a restored workspace can start its managers.
     SocketReady,
     /// Apply a relationship graph click to its workspace.
@@ -45,7 +49,14 @@ pub enum RuntimeEvent {
     TerminalSpawned(PathBuf, String, u128, Result<WorkspaceTerminalHost, String>),
     /// A legacy Codex session's provider read from its rollout before launch:
     /// (workspace, node, generation, session provider, configured provider).
-    SessionProvider(PathBuf, String, u128, String, String),
+    SessionProvider(
+        PathBuf,
+        String,
+        u128,
+        Option<String>,
+        String,
+        tokio::sync::oneshot::Sender<(String, Option<String>)>,
+    ),
     /// Coalesced output or exit signal from the node's alacritty runtime.
     TerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
     /// One routed peer message failed for this live provider.
@@ -66,6 +77,8 @@ pub enum RuntimeEvent {
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
     /// One lane job (landing or trial rebuild) finished.
     Merged(PathBuf, lane::LaneJob, lane::LaneDone),
+    /// The single merge lane entered or left its Suite recheck, e.g. Some(c2) -> None.
+    LandingRecheck(PathBuf, Option<String>),
     /// The git check of a workspace (and its one-time migration) finished.
     GitChecked(PathBuf, Box<migrate::GitChecked>),
     /// Background cleanup of legacy Git data after persisting the migrated ledger.
@@ -76,8 +89,6 @@ pub enum RuntimeEvent {
     ResultChecked(Box<result::ResultCheck>),
     /// Finished reading the step requirements for a development submission.
     SubmitChecked(Box<spec::SubmitChecked>),
-    /// A K self-check finished off the UI thread.
-    SuiteProbe(PathBuf, String, String, u64, String),
     /// First provider user message after a local N submission.
     DraftPrompt(
         PathBuf,
@@ -103,6 +114,7 @@ pub enum RuntimeEvent {
     Request(
         crate::nmk_socket::Request,
         tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+        crate::nmk_socket::Progress,
     ),
 }
 
@@ -127,6 +139,10 @@ pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;
 
 /// Process and ledger state for all open workspaces.
 pub struct WorkspaceRuntime {
+    /// Store-wide NMK settings used when a new generation starts.
+    pub nmk_defaults: crate::nmk_model::NmkDefaults,
+    /// Include global overrides in the next atomic store write.
+    pub(crate) nmk_defaults_dirty: bool,
     /// Workspace records in tab order.
     pub workspaces: Vec<WorkspaceViewData>,
     /// Live nodes, keyed by workspace path.
@@ -166,6 +182,8 @@ impl WorkspaceRuntime {
         app_event_tx: EventSink,
         present: Arc<dyn Fn(Presentation) + Send + Sync>,
     ) -> Self {
+        let nmk_defaults = crate::data::load_nmk_defaults();
+        crate::nmk_run_slots::set_limit(nmk_defaults.suite_concurrency);
         Self {
             workspaces,
             agent_launch,
@@ -174,6 +192,8 @@ impl WorkspaceRuntime {
             app_event_tx,
             present,
             nmk_views: Default::default(),
+            nmk_defaults,
+            nmk_defaults_dirty: false,
             nmk_socket_ready: false,
             workspace_store_dirty_at: None,
             workspace_store_paused: tokio::sync::watch::channel(false).0,
@@ -206,11 +226,12 @@ impl WorkspaceRuntime {
             RuntimeEvent::AgentAction(path, id, action) => {
                 self.apply_nmk_agent_action(&path, &id, action);
             }
-            RuntimeEvent::WorkspaceModels(path, models) => {
+            RuntimeEvent::WorkspaceModels(path, models, defaults) => {
+                self.apply_nmk_defaults(defaults);
                 self.apply_nmk_workspace_models(&path, models);
             }
-            RuntimeEvent::AgentDirectoryValidated(path, id, helix, generation, result) => {
-                self.nmk_directory_validated(&path, &id, helix, generation, result);
+            RuntimeEvent::AgentDirectoryValidated(path, id, generation, result) => {
+                self.nmk_directory_validated(&path, &id, generation, result);
             }
             RuntimeEvent::SocketReady => {
                 self.nmk_socket_ready = true;
@@ -224,8 +245,12 @@ impl WorkspaceRuntime {
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)
             }
-            RuntimeEvent::SessionProvider(path, id, generation, found, configured) => {
-                self.nmk_session_provider(&path, &id, generation, &found, &configured)
+            RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
+                if let Some(selection) =
+                    self.nmk_session_provider(&path, &id, generation, found, configured)
+                {
+                    let _ = reply.send(selection);
+                }
             }
             RuntimeEvent::TerminalEvent(path, id, generation, event) => {
                 if event.kind == TerminalRuntimeEventKind::StateChanged {
@@ -244,6 +269,21 @@ impl WorkspaceRuntime {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
             RuntimeEvent::Merged(path, job, result) => self.nmk_merged(&path, job, result),
+            RuntimeEvent::LandingRecheck(path, change) => {
+                if let Some(view) = self.nmk_views.get_mut(&path) {
+                    let step = change.and_then(|id| {
+                        self.workspaces
+                            .iter()
+                            .find(|ws| ws.path == path)?
+                            .nmk
+                            .changes
+                            .get(&id)
+                            .map(|change| change.target().to_owned())
+                    });
+                    view.canvas.set_landing_recheck(step);
+                    self.mark_render_dirty();
+                }
+            }
             RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, *checked),
             RuntimeEvent::MigrationCleaned(path, outcome) => {
                 self.nmk_migration_cleaned(&path, outcome)
@@ -260,15 +300,12 @@ impl WorkspaceRuntime {
             RuntimeEvent::DraftPrompt(path, actor, time, prompt) => {
                 self.nmk_confirm_drafts(&path, &actor, time, &prompt)
             }
-            RuntimeEvent::SuiteProbe(path, actor, change, plan, result) => {
-                self.nmk_suite_probe_finished(&path, &actor, &change, plan, result);
-            }
             RuntimeEvent::Profiled(path, change, purpose, took, result) => {
                 self.nmk_profiled(&path, &change, purpose, took, result)
             }
             RuntimeEvent::Startup(path, task) => self.nmk_startup_progress(&path, task),
-            RuntimeEvent::Request(request, reply) => {
-                self.reply_to_nmk_request(request, reply);
+            RuntimeEvent::Request(request, reply, progress) => {
+                self.reply_to_nmk_request(request, reply, progress);
             }
         }
     }

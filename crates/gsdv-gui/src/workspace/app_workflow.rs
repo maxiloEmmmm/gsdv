@@ -26,7 +26,7 @@ impl GsdvGuiApp {
         else {
             return;
         };
-        if egui_antd::menu_action(ui, "Agent").clicked() {
+        if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Agent")).clicked() {
             *action = Some(WorkflowAgentUiAction::Open(selection.clone()));
             ui.close();
         }
@@ -41,7 +41,10 @@ impl GsdvGuiApp {
                     .iter()
                     .any(|agent| agent.workflow_target.as_ref() == Some(&binding.target))
             });
-        if exists && egui_antd::menu_action(ui, "Destroy Agent").clicked() {
+        if exists
+            && egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Destroy Agent"))
+                .clicked()
+        {
             *action = Some(WorkflowAgentUiAction::Destroy(selection.clone()));
             ui.close();
         }
@@ -156,7 +159,9 @@ impl GsdvGuiApp {
                     ..Default::default()
                 },
             );
-            if egui_antd::menu_action(ui, "Destroy Agent").clicked() {
+            if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Destroy Agent"))
+                .clicked()
+            {
                 destroy = true;
                 ui.close();
             }
@@ -322,6 +327,17 @@ impl GsdvGuiApp {
 
     /// 当前 workspace 是否正在显示 workflow task 工作台。
     pub(super) fn workflow_task_surface_visible(&self) -> bool {
+        if self.current_workspace().is_some_and(|ws| {
+            ws.nmk.enabled
+                && self
+                    .common
+                    .workspace
+                    .nmk_views
+                    .get(&ws.path)
+                    .is_some_and(|view| view.preview_step.is_some())
+        }) {
+            return true;
+        }
         self.common
             .outline_panel_tabs
             .get(self.active_workspace())
@@ -445,7 +461,7 @@ impl GsdvGuiApp {
     }
 
     /// 按指定 UI 影响范围请求打开 workflow 目标。
-    fn request_workflow_target_with_mode(
+    pub(super) fn request_workflow_target_with_mode(
         &mut self,
         ctx: &egui::Context,
         target: WorkflowSelectionTarget,

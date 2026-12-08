@@ -1,3 +1,4 @@
+import { setLanguage, t } from "../i18n.js";
 import Button from "ant-design-vue/es/button";
 import Drawer from "ant-design-vue/es/drawer";
 import { useVirtualizer } from "@tanstack/vue-virtual";
@@ -65,6 +66,7 @@ export default defineComponent({
     const scrollFrame = ref(0);
     let visualViewportHandler = null;
     let visualViewportSyncTimers = [];
+    let receivedWorkspaceStream = false;
     let workspaceSocket = null;
     let workspaceReconnectTimer = 0;
     let workspaceReconnectAttempt = 0;
@@ -130,10 +132,10 @@ export default defineComponent({
       try {
         const response = await fetch("/api/workspace");
         if (!response.ok) {
-          throw new Error(`workspace api failed: ${response.status}`);
+          throw new Error(t("workspace api failed: {status}", { status: response.status }));
         }
         const payload = await response.json();
-        applyWorkspaceSnapshot(payload);
+        if (!receivedWorkspaceStream) applyWorkspaceSnapshot(payload);
       } catch (error) {
         workspaceError.value =
           error instanceof Error ? error.message : String(error);
@@ -154,6 +156,7 @@ export default defineComponent({
      * Applies one server workspace snapshot and repairs spotlight selection.
      */
     function applyWorkspaceSnapshot(payload) {
+      setLanguage(payload?.language);
       const nextRankMode = payload?.spotlight_rank_mode === true;
       if (spotlightRankMode.value !== nextRankMode) {
         spotlightLeaderId = null;
@@ -192,6 +195,7 @@ export default defineComponent({
         }
         try {
           applyWorkspaceSnapshot(JSON.parse(event.data));
+          receivedWorkspaceStream = true;
         } catch (_error) {
           workspaceError.value = "Received invalid workspace metadata.";
         }
@@ -500,7 +504,7 @@ export default defineComponent({
           body: JSON.stringify({ enabled }),
         });
         if (!response.ok) {
-          throw new Error(`spotlight rank mode failed: ${response.status}`);
+          throw new Error(t("spotlight rank mode failed: {status}", { status: response.status }));
         }
       } catch (error) {
         spotlightRankMode.value = previous;
@@ -1349,7 +1353,7 @@ export default defineComponent({
       );
       tab.reconnectAttempt += 1;
       tab.status = "Reconnecting to agent session...";
-      tab.error = `${reason} Retrying...`;
+      tab.error = reason;
       tab.reconnectTimer = window.setTimeout(() => {
         tab.reconnectTimer = 0;
         if (!tab.closing && tabStillOpen(tab)) {
@@ -1882,7 +1886,7 @@ export default defineComponent({
           body: JSON.stringify(body),
         });
         if (!response.ok) {
-          throw new Error(`input api failed: ${response.status}`);
+          throw new Error(t("input api failed: {status}", { status: response.status }));
         }
         // A successful response now means the complete text + submit sequence
         // reached the PTY channel. Reflect that before JSONL catches up.
@@ -2109,7 +2113,7 @@ export default defineComponent({
           }),
         });
         if (!response.ok) {
-          throw new Error(`image api failed: ${response.status}`);
+          throw new Error(t("image api failed: {status}", { status: response.status }));
         }
       } catch (error) {
         tab.error = error instanceof Error ? error.message : String(error);
@@ -2431,7 +2435,7 @@ export default defineComponent({
 
       const node = document.createElement("div");
       node.className = "remote-shell__terminal-empty";
-      node.textContent = message;
+      node.textContent = t(message);
       output.replaceChildren(node);
     }
 
@@ -2553,8 +2557,8 @@ export default defineComponent({
                   ? "remote-shell__session-history-button--error"
                   : "",
               ]}
-              aria-label="Load 100 earlier records"
-              title={event.error || "Load 100 earlier records"}
+              aria-label={t("Load 100 earlier records")}
+              title={t(event.error || "Load 100 earlier records")}
               disabled={event.loading}
               onClick={() => loadEarlierSession()}
             >
@@ -2588,7 +2592,7 @@ export default defineComponent({
             <div
               class="remote-shell__questionnaire-tabs"
               role="tablist"
-              aria-label="Questions"
+              aria-label={t("Questions")}
             >
               {event.questions.map((item, index) => (
                 <button
@@ -2621,14 +2625,14 @@ export default defineComponent({
                 aria-selected={activeIndex === submitIndex}
                 onClick={() => selectQuestionnaireTab(event, submitIndex)}
               >
-                Submit
+                {t("Submit")}
               </button>
             </div>
             {question ? (
               <div class="remote-shell__questionnaire-panel" role="tabpanel">
                 <div class="remote-shell__questionnaire-heading">
                   <span>{question.header}</span>
-                  {question.multiSelect ? <small>Multiple</small> : null}
+                  {question.multiSelect ? <small>{t("Multiple")}</small> : null}
                 </div>
                 <p class="remote-shell__questionnaire-question">
                   {question.question}
@@ -2667,7 +2671,7 @@ export default defineComponent({
                         </button>
                         {option.preview ? (
                           <details class="remote-shell__questionnaire-preview">
-                            <summary>Preview</summary>
+                            <summary>{t("Preview")}</summary>
                             <pre>{option.preview}</pre>
                           </details>
                         ) : null}
@@ -2679,8 +2683,8 @@ export default defineComponent({
                   class="remote-shell__questionnaire-answer"
                   value={event.answers[activeIndex] ?? ""}
                   rows="3"
-                  aria-label={`Answer ${question.header}`}
-                  placeholder="Answer"
+                  aria-label={t("Answer {name}", { name: question.header })}
+                  placeholder={t("Answer")}
                   disabled={event.answered || event.submitting}
                   onInput={(inputEvent) =>
                     setQuestionnaireAnswer(
@@ -2710,13 +2714,13 @@ export default defineComponent({
                   disabled={!complete || event.answered || event.submitting}
                   onClick={() => submitQuestionnaire(event)}
                 >
-                  {event.submitting
+                  {t(event.submitting
                     ? event.submissionStage === "canceling"
                       ? "Preparing..."
                       : "Sending..."
                     : event.answered
                       ? "Submitted"
-                      : "Submit"}
+                      : "Submit")}
                 </button>
               </div>
             )}
@@ -2730,7 +2734,7 @@ export default defineComponent({
             key={event.id}
             open={event.expanded}
           >
-            <summary>Tools ({event.events.length})</summary>
+            <summary>{t("Tools ({count})", { count: event.events.length })}</summary>
             <div class="remote-shell__session-tool-group-items">
               {event.events.map(renderSessionEvent)}
             </div>
@@ -2747,7 +2751,7 @@ export default defineComponent({
             key={event.id}
             open={event.expanded}
           >
-            <summary>{event.title}</summary>
+            <summary>{event.kind === "tool_result" ? t(event.title) : event.title}</summary>
             <pre>{event.text}</pre>
           </details>
         );
@@ -2766,7 +2770,7 @@ export default defineComponent({
       if (event.kind === "reasoning") {
         return (
           <details class="remote-shell__session-reasoning" key={event.id}>
-            <summary>{event.title}</summary>
+            <summary>{t(event.title)}</summary>
             <div
               class="remote-shell__session-text remote-shell__session-markdown"
               innerHTML={event.html}
@@ -2777,7 +2781,7 @@ export default defineComponent({
       if (event.kind === "compacted") {
         return (
           <div class="remote-shell__session-compacted" key={event.id}>
-            <span>{event.text}</span>
+            <span>{t(event.text)}</span>
           </div>
         );
       }
@@ -2790,7 +2794,7 @@ export default defineComponent({
           key={event.id}
         >
           <div class="remote-shell__session-content">
-            <div class="remote-shell__session-label">{event.title}</div>
+            <div class="remote-shell__session-label">{t(event.title)}</div>
             <div
               class="remote-shell__session-text remote-shell__session-markdown"
               innerHTML={event.html}
@@ -2932,7 +2936,7 @@ export default defineComponent({
       );
       return (
         <div class="remote-shell__drawer-branch" key={id}>
-          {renderTreeToggle(`col ${col.col_index}`, id, 2)}
+          {renderTreeToggle(t("col {index}", { index: col.col_index }), id, 2)}
           {treeNodeExpanded(id) ? renderAgents(workspace, row, col) : null}
         </div>
       );
@@ -2946,7 +2950,7 @@ export default defineComponent({
       const cols = Array.isArray(row.cols) ? row.cols : [];
       return (
         <div class="remote-shell__drawer-branch" key={id}>
-          {renderTreeToggle(`row ${row.row_index}`, id, 1)}
+          {renderTreeToggle(t("row {index}", { index: row.row_index }), id, 1)}
           {treeNodeExpanded(id)
             ? cols.map((col) => renderColumn(workspace, row, col))
             : null}
@@ -3019,8 +3023,8 @@ export default defineComponent({
                 <button
                   class="remote-shell__spotlight-exit"
                   type="button"
-                  aria-label="退出专注模式"
-                  title="退出专注模式"
+                  aria-label={t("Exit spotlight mode")}
+                  title={t("Exit spotlight mode")}
                   onClick={exitSpotlightMode}
                 >
                   <span aria-hidden="true" />
@@ -3033,8 +3037,8 @@ export default defineComponent({
                     spotlightSidebarCollapsed.value,
                 }}
                 type="button"
-                aria-label={spotlightSidebarCollapsed.value ? "展开专注侧栏" : "收起专注侧栏"}
-                title={spotlightSidebarCollapsed.value ? "展开专注侧栏" : "收起专注侧栏"}
+                aria-label={t(spotlightSidebarCollapsed.value ? "Expand spotlight sidebar" : "Collapse spotlight sidebar")}
+                title={t(spotlightSidebarCollapsed.value ? "Expand spotlight sidebar" : "Collapse spotlight sidebar")}
                 onClick={() => {
                   spotlightSidebarCollapsed.value = !spotlightSidebarCollapsed.value;
                 }}
@@ -3044,18 +3048,18 @@ export default defineComponent({
               {!spotlightSidebarCollapsed.value ? (
                 <label
                   class="remote-shell__spotlight-rank-mode"
-                  title="等级模式"
+                  title={t("Spotlight rank mode")}
                 >
                   <input
                     type="checkbox"
-                    aria-label="等级模式"
+                    aria-label={t("Spotlight rank mode")}
                     checked={spotlightRankMode.value}
                     onChange={updateSpotlightRankMode}
                   />
                 </label>
               ) : null}
             </div>
-            <nav class="remote-shell__spotlight-list" aria-label="Spotlight agents">
+            <nav class="remote-shell__spotlight-list" aria-label={t("Spotlight agents")}>
               {spotlightAgentBindings().map((item) => (
                 <button
                   class={{
@@ -3084,7 +3088,7 @@ export default defineComponent({
                       "remote-shell__spotlight-status",
                       `remote-shell__spotlight-status--${agentDisplayActivity(item.agent)}`,
                     ]}
-                    aria-label={agentDisplayActivity(item.agent)}
+                    aria-label={t(agentDisplayActivity(item.agent))}
                   />
                 </button>
               ))}
@@ -3095,7 +3099,7 @@ export default defineComponent({
         {!spotlightMode.value ? <header class="remote-shell__header">
           <Button
             class="remote-shell__menu-button"
-            aria-label="Open workspaces"
+            aria-label={t("Open workspaces")}
             onClick={openDrawer}
           >
             <span class="remote-shell__menu-icon" aria-hidden="true">
@@ -3110,13 +3114,13 @@ export default defineComponent({
             <div class="remote-shell__subtitle">
               {binding
                 ? `${binding.workspace.name} / ${binding.agent.title}`
-                : "No agent selected"}
+                : t("No agent selected")}
             </div>
           </div>
         </header> : null}
 
         {!spotlightMode.value && tabs.value.length > 0 ? (
-          <div class="remote-shell__tabs" aria-label="Open agents">
+          <div class="remote-shell__tabs" aria-label={t("Open agents")}>
             {tabs.value.map((item) => (
               <button
                 class={{
@@ -3137,14 +3141,14 @@ export default defineComponent({
                 />
                 <span class="remote-shell__tab-label">{item.title}</span>
                 <span class="remote-shell__tab-state">
-                  {item.status === "dis"
+                  {t(item.status === "dis"
                     ? "dis"
-                    : tabDisplayActivity(item)}
+                    : tabDisplayActivity(item))}
                 </span>
                 <span
                   class="remote-shell__tab-close"
                   role="button"
-                  aria-label={`Close ${item.title}`}
+                  aria-label={t("Close {name}", { name: item.title })}
                   onClick={(event) => closeAgentTab(item, event)}
                 >
                   x
@@ -3154,14 +3158,14 @@ export default defineComponent({
           </div>
         ) : null}
 
-        <main class="remote-shell__terminal" aria-label="Agent session output">
+        <main class="remote-shell__terminal" aria-label={t("Agent session output")}>
           <div
             class="remote-shell__terminal-output remote-shell__session"
             ref={terminalOutputElement}
             onScroll={handleTerminalScroll}
           >
             {tab?.initialLoading ? (
-              <div class="remote-shell__terminal-empty">{tab.status}</div>
+              <div class="remote-shell__terminal-empty">{t(tab.status)}</div>
             ) : sessionRows.value.length ? (
               <div
                 class="remote-shell__session-virtual-space"
@@ -3188,13 +3192,13 @@ export default defineComponent({
               </div>
             ) : (
               <div class="remote-shell__terminal-empty">
-                {tab?.status ?? "Select an agent from the workspace drawer."}
+                {t(tab?.status ?? "Select an agent from the workspace drawer.")}
               </div>
             )}
           </div>
           {terminalBanner ? (
             <div class="remote-shell__terminal-banner">
-              {terminalBanner}
+              {t(terminalBanner)}{tab.reconnectTimer ? " " + t("Retrying...") : ""}
             </div>
           ) : null}
         </main>
@@ -3217,7 +3221,7 @@ export default defineComponent({
             />
             {tabDisplayActivity(tab) === "busy" ? (
               <>
-                <span>Agent is responding</span>
+                <span>{t("Agent is responding")}</span>
                 <span class="remote-shell__activity-dots" aria-hidden="true">
                   <i />
                   <i />
@@ -3225,7 +3229,7 @@ export default defineComponent({
                 </span>
               </>
             ) : (
-              <span>{tabDisplayActivity(tab)}</span>
+              <span>{t(tabDisplayActivity(tab))}</span>
             )}
           </div>
         ) : null}
@@ -3234,7 +3238,7 @@ export default defineComponent({
           <div class="remote-shell__key-control">
             <Button
               class="remote-shell__action-button"
-              aria-label="Terminal keys"
+              aria-label={t("Terminal keys")}
               aria-expanded={keyMenuOpen.value}
               disabled={!binding}
               onClick={toggleKeyMenu}
@@ -3242,7 +3246,7 @@ export default defineComponent({
               ESC
             </Button>
             {keyMenuOpen.value ? (
-              <div class="remote-shell__key-menu" role="menu" aria-label="Terminal keys">
+              <div class="remote-shell__key-menu" role="menu" aria-label={t("Terminal keys")}>
                 {[
                   ["up", "↑", "Up"],
                   ["down", "↓", "Down"],
@@ -3255,7 +3259,7 @@ export default defineComponent({
                     class="remote-shell__key-menu-button"
                     type="button"
                     role="menuitem"
-                    aria-label={ariaLabel}
+                    aria-label={t(ariaLabel)}
                     key={key}
                     onClick={() => sendAgentKey(key)}
                   >
@@ -3267,18 +3271,18 @@ export default defineComponent({
           </div>
           <Button
             class="remote-shell__action-button"
-            aria-label="Select image"
+            aria-label={t("Select image")}
             disabled={!binding}
             onClick={openImagePicker}
           >
-            IMG
+            {t("Image")}
           </Button>
           <textarea
             class="remote-shell__input"
-            aria-label="Agent input"
+            aria-label={t("Agent input")}
             ref={draftInputElement}
             disabled={!binding}
-            placeholder="Send input to the selected agent"
+            placeholder={t("Send input to the selected agent")}
             rows="1"
             value={tab?.draft ?? ""}
             onInput={handleDraftInput}
@@ -3288,7 +3292,7 @@ export default defineComponent({
           />
           <Button
             class="remote-shell__send-button"
-            aria-label="Send input"
+            aria-label={t("Send input")}
             type="primary"
             disabled={!binding}
             onClick={submitDraft}
@@ -3305,7 +3309,7 @@ export default defineComponent({
         </footer>
 
         <Drawer
-          title="Workspaces"
+          title={t("Workspaces")}
           rootClassName="remote-shell__drawer"
           placement="left"
           open={drawerOpen.value}
@@ -3313,25 +3317,25 @@ export default defineComponent({
           onClose={closeDrawer}
           {...{ "onUpdate:open": updateDrawerOpen }}
         >
-          <nav class="remote-shell__drawer-tree" aria-label="Workspace tree">
+          <nav class="remote-shell__drawer-tree" aria-label={t("Workspace tree")}>
             {workspaceLoading.value ? (
-              <div class="remote-shell__drawer-state">Loading workspaces...</div>
+              <div class="remote-shell__drawer-state">{t("Loading workspaces...")}</div>
             ) : null}
             {workspaceError.value ? (
               <div class="remote-shell__drawer-state remote-shell__drawer-state--error">
-                {workspaceError.value}
+                {t(workspaceError.value)}
               </div>
             ) : null}
             {!workspaceLoading.value &&
             !workspaceError.value &&
             workspaces.value.length === 0 ? (
-              <div class="remote-shell__drawer-state">No workspaces</div>
+              <div class="remote-shell__drawer-state">{t("No workspaces")}</div>
             ) : null}
             {workspaces.value.map(renderWorkspace)}
           </nav>
           <div class="remote-shell__drawer-footer">
             <Button block onClick={enterSpotlightMode}>
-              ★ 专注模式
+              ★ {t("Spotlight mode")}
             </Button>
           </div>
         </Drawer>

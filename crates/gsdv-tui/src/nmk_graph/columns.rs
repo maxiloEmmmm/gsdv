@@ -1,9 +1,21 @@
 //! Finder-style Workflow navigation for NMK.
 
 use super::*;
-use crate::render::draw_column_chrome;
+
 use gsdv_core::nmk_canvas::Graph;
 use std::collections::BTreeMap;
+
+/// Maximum width of a workflow column, including its divider.
+const MAX_COLUMN_WIDTH: u16 = 26;
+
+/// Sibling rows and the width of the longest entry, e.g. a column of short project names.
+#[derive(Default)]
+struct Siblings {
+    /// Row indices in workflow order.
+    rows: Vec<usize>,
+    /// Natural width in terminal cells before applying the window budget.
+    width: usize,
+}
 
 /// The selected path and scroll positions in the Workflow columns.
 #[derive(Default)]
@@ -13,7 +25,9 @@ pub(super) struct Columns {
     /// Independent scroll positions for sibling lists.
     offsets: Vec<usize>,
     /// Children indexed by parent, with None representing repositories.
-    children: BTreeMap<Option<usize>, Vec<usize>>,
+    children: BTreeMap<Option<usize>, Siblings>,
+    /// Open hierarchy selector, e.g. 1 for the Project dropdown.
+    pub(super) picker: Option<usize>,
     /// Column hit regions from the last frame, including empty space.
     painted: Vec<(TuiRect, usize)>,
 }
@@ -21,7 +35,7 @@ pub(super) struct Columns {
 impl Columns {
     /// Index the loaded hierarchy and restore the most specific surviving selection.
     /// Example: if a selected step is removed, select its task.
-    pub(super) fn sync(&mut self, previous: &[Node], graph: &Graph) {
+    pub(super) fn sync(&mut self, previous: &[Node], graph: &Graph, active: &str) {
         let saved = self
             .path
             .iter()
@@ -33,10 +47,22 @@ impl Columns {
             .or_else(|| graph.demands.clone().next());
         self.children.clear();
         for index in graph.demands.clone() {
-            self.children
-                .entry(graph.nodes[index].parent)
-                .or_default()
-                .push(index);
+            let node = &graph.nodes[index];
+            let siblings = self.children.entry(node.parent).or_default();
+            siblings.rows.push(index);
+            let badges = row_badges(node, false).iter().filter(|b| b.0).count();
+            let manager = if node.manager == active {
+                0
+            } else {
+                display_width(&node.manager) + 3
+            };
+            let width = 1 + display_width(row_label(node)) + 2;
+            // Use the column's existing width budget when a prerequisite needs a visible label.
+            if !node.blocked_by.is_empty() || node.is_step && node.rechecking {
+                siblings.width = usize::from(MAX_COLUMN_WIDTH - 1);
+            } else {
+                siblings.width = siblings.width.max(width + manager + 2 * badges);
+            }
         }
         self.path.clear();
         if let Some(index) = next {
@@ -67,7 +93,7 @@ impl Columns {
     pub(super) fn rows(&self, parent: Option<usize>) -> &[usize] {
         self.children
             .get(&parent)
-            .map(Vec::as_slice)
+            .map(|siblings| siblings.rows.as_slice())
             .unwrap_or_default()
     }
 
@@ -96,52 +122,86 @@ impl Columns {
         frame: &mut [RenderLine],
         area: TuiRect,
         nodes: &[Node],
+        language: AppLanguage,
         active_manager: &str,
         active_agent: Option<&str>,
         cursor: usize,
         follow_cursor: bool,
-        activity: &impl Fn(&str) -> Activity,
+        busy_frame: usize,
+        active_titles: &std::collections::BTreeSet<&str>,
         hits: &mut Vec<(TuiRect, Hit)>,
     ) -> TuiRect {
         self.painted.clear();
-        let count = self.path.len()
-            + usize::from(
-                self.path
-                    .last()
-                    .is_none_or(|&index| !self.rows(Some(index)).is_empty()),
-            );
-        let budget = (area.width / 2).min(area.width.saturating_sub(if active_agent.is_some() {
-            60
-        } else {
-            30
-        }));
-        let shown = count.min(usize::from(budget / 12)).min(4);
-        if shown == 0 {
+        if area.is_empty() {
             return area;
         }
-        let first_level = count - shown;
-        let column_width = (budget / shown as u16).clamp(12, 26) - 1;
-        let page = usize::from(area.height.saturating_sub(1));
+        let mut path = self.path.clone();
+        while path.len() < 3 {
+            let Some(&child) = self.rows(path.last().copied()).first() else {
+                break;
+            };
+            path.push(child);
+        }
+        let count = path.len().max(4);
         self.offsets.resize(count, 0);
-        for (slot, level) in (first_level..count).enumerate() {
-            let x = area.x + slot as u16 * (column_width + 1);
-            let column = TuiRect::new(x, area.y, column_width, area.height);
-            let title = ["Repo", "Project", "Task"]
-                .get(level)
-                .copied()
-                .unwrap_or("Step");
-            draw_column_chrome(frame, x, column.width, column.bottom(), title);
+        let mut top = TuiRect::new(area.x, area.y, area.width, 1);
+        for level in 0..2 {
+            let Some(&index) = path.get(level) else { break };
+            let text = if level == 0 {
+                "[ ▤ ]"
+            } else {
+                row_label(&nodes[index])
+            };
+            let title_area = TuiRect::new(top.x, top.y, top.width.saturating_sub(5), 1);
+            let width = if active_titles.contains(nodes[index].id.as_str()) {
+                active_title(frame, title_area, text, ACTIVE, false, busy_frame)
+            } else {
+                print(frame, title_area, text, TEXT, ACTIVE, false)
+            };
+            hits.push((TuiRect::new(top.x, top.y, width, 1), Hit::Preview(index)));
+            top = after(top, width);
+            if level == 1 || self.rows(None).len() > 1 {
+                let w = print(frame, top, "▾", MUTED, ACTIVE, false);
+                hits.push((TuiRect::new(top.x, top.y, w, 1), Hit::Picker(level)));
+                top = after(top, w);
+            }
+            top = after(top, 1);
+            let w = print(frame, top, ">_", CYAN, ACTIVE, false);
+            hits.push((TuiRect::new(top.x, top.y, w, 1), Hit::Open(index)));
+            top = after(top, w + 1);
+        }
+        let page = usize::from(area.height.saturating_sub(2));
+        let mut x = area.x;
+        for level in 2..count {
+            let title = gsdv_core::i18n::text(language, if level == 2 { "Task" } else { "Step" });
+            let parent = path.get(level - 1).copied();
+            if parent.is_none() {
+                break;
+            }
+            let siblings = self.children.get(&parent);
+            let width = siblings
+                .map_or(0, |siblings| siblings.width)
+                .max(display_width(title))
+                .min(usize::from(
+                    (area.width / (count - 2) as u16)
+                        .saturating_sub(1)
+                        .min(MAX_COLUMN_WIDTH),
+                )) as u16;
+            let column = TuiRect::new(x, area.y, width, area.height);
+            print(
+                frame,
+                TuiRect::new(x, area.y + 1, width, u16::from(area.height > 1)),
+                title,
+                MUTED,
+                SURFACE,
+                true,
+            );
             self.painted.push((column, level));
-            let parent = level
-                .checked_sub(1)
-                .and_then(|level| self.path.get(level))
-                .copied();
-            let rows = self
-                .children
-                .get(&parent)
-                .map(Vec::as_slice)
+            x = column.right() + 1;
+            let rows = siblings
+                .map(|siblings| siblings.rows.as_slice())
                 .unwrap_or_default();
-            let selected = self.path.get(level).copied();
+            let selected = path.get(level).copied();
             let offset = &mut self.offsets[level];
             *offset = (*offset).min(rows.len().saturating_sub(page));
             if follow_cursor
@@ -153,32 +213,81 @@ impl Columns {
             }
             for (row, &index) in rows.iter().skip(*offset).take(page).enumerate() {
                 let node = &nodes[index];
-                let rect = TuiRect::new(x, area.y + row as u16 + 1, column.width, 1);
+                let rect = TuiRect::new(column.x, area.y + row as u16 + 2, column.width, 1);
                 let chosen = Some(index) == selected;
                 let focused = active_agent == Some(node.id.as_str()) || (chosen && index == cursor);
-                draw_row(
+                let open = draw_row(
                     frame,
                     rect,
                     node,
                     chosen,
                     focused,
                     active_manager,
-                    activity(&node.id),
+                    language,
+                    busy_frame,
+                    active_titles.contains(node.id.as_str()),
                 );
-                hits.push((rect, Hit::Browse(index)));
-                if chosen && rect.width > 2 {
-                    hits.push((
-                        TuiRect::new(rect.right() - 1, rect.y, 1, 1),
-                        Hit::Open(index),
-                    ));
+                hits.push((rect, Hit::Preview(index)));
+                if let Some(button) = open {
+                    hits.push((button, Hit::Open(index)));
                 }
             }
         }
-        after(area, shown as u16 * (column_width + 1))
+        if let Some(level) = self.picker {
+            let parent = level.checked_sub(1).and_then(|l| path.get(l)).copied();
+            let options = self.rows(parent);
+            let height = area.height.saturating_sub(1);
+            let offset = self.offsets[level].min(options.len().saturating_sub(usize::from(height)));
+            let popup = TuiRect::new(
+                area.x,
+                area.y + 1,
+                area.width,
+                height.min(options.len() as u16),
+            );
+            for (row, &idx) in options
+                .iter()
+                .skip(offset)
+                .take(usize::from(height))
+                .enumerate()
+            {
+                let line = TuiRect::new(popup.x, popup.y + row as u16, popup.width, 1);
+                termframe::frame::fill(frame, line, termframe::Style::new().bg(ACTIVE));
+                print(frame, line, row_label(&nodes[idx]), TEXT, ACTIVE, false);
+                hits.push((line, Hit::Preview(idx)));
+            }
+            self.painted.insert(0, (popup, level));
+        }
+        after(area, x - area.x)
     }
 }
 
-/// Paint an N with its live state, completion, review and manager marker in separate cells.
+/// Resolve the visible row title, e.g. root.md -> Root.
+fn row_label(node: &Node) -> &str {
+    if node.label == gsdv_core::nmk_canvas::ROOT_FILE {
+        gsdv_core::nmk_model::ROOT_LABEL
+    } else {
+        &node.label
+    }
+}
+
+/// Choose visible badges, e.g. a collapsed task shows a descendant's pending review.
+fn row_badges(node: &Node, chosen: bool) -> [(bool, &'static str, (u8, u8, u8)); 3] {
+    [
+        (
+            node.questions > 0 || !chosen && node.descendant_questions > 0,
+            " !",
+            GOLD,
+        ),
+        (
+            node.reviews > 0 || !chosen && node.descendant_reviews > 0,
+            " ↺",
+            CYAN,
+        ),
+        (node.completed, " ✓", GOLD),
+    ]
+}
+
+/// Paint the row and return its Agent hit target, e.g. `Review >_`.
 fn draw_row(
     frame: &mut [RenderLine],
     rect: TuiRect,
@@ -186,8 +295,10 @@ fn draw_row(
     chosen: bool,
     focused: bool,
     active: &str,
-    activity: Activity,
-) {
+    language: AppLanguage,
+    busy_frame: usize,
+    title_active: bool,
+) -> Option<TuiRect> {
     let bg = if focused {
         ACTIVE
     } else if chosen {
@@ -196,61 +307,123 @@ fn draw_row(
         SURFACE
     };
     termframe::frame::fill(frame, rect, termframe::Style::new().bg(bg));
-    let (marker, color) = activity;
-    print(frame, rect, marker, color, bg, false);
-    let manager = (node.manager != active).then(|| node.manager.to_ascii_uppercase());
-    let badges = [
-        (
-            node.questions > 0 || !chosen && node.descendant_questions > 0,
-            "!",
-            GOLD,
-        ),
-        (
-            node.reviews > 0 || !chosen && node.descendant_reviews > 0,
-            "↺",
-            CYAN,
-        ),
-        (node.completed, "✓", GOLD),
-    ];
-    let mut right = rect.right();
-    let mut trailing = |text: &str, ink| {
-        let width = display_width(text) as u16;
-        if right.saturating_sub(rect.x) >= width + 6 {
-            right -= width;
-            print(
-                frame,
-                TuiRect::new(right, rect.y, width, 1),
-                text,
-                ink,
-                bg,
-                false,
-            );
+    let content = rect;
+    let action = ">_";
+    let action_width = display_width(action) as u16;
+    let badges = row_badges(node, chosen);
+    let manager =
+        (node.manager != active).then(|| format!(" [{}]", node.manager.to_ascii_uppercase()));
+    // Leave room for the action and at least the first wide title character before assigning badges.
+    let mut title_area = content;
+    title_area.width = title_area.width.saturating_sub(action_width + 1);
+    let mut suffix_budget = title_area
+        .width
+        .saturating_sub(display_width(row_label(node)).min(4) as u16);
+    let mut reserve = |text: &str| {
+        let width = display_width(text);
+        if width > usize::from(suffix_budget) {
+            return false;
+        }
+        suffix_budget -= width as u16;
+        title_area.width -= width as u16;
+        true
+    };
+    let recheck = (node.is_step && node.rechecking)
+        .then(|| {
+            let text = format!(" {}", gsdv_core::i18n::text(language, "Merge recheck"));
+            if reserve(&text) {
+                Some(text)
+            } else {
+                reserve(" ⟳").then(|| " ⟳".to_owned())
+            }
+        })
+        .flatten();
+    let blocked = if node.blocked_by.is_empty() {
+        None
+    } else {
+        let full = format!(
+            " {} {}",
+            gsdv_core::i18n::text(language, "Blocked"),
+            node.blocked_by
+        );
+        if reserve(&full) {
+            Some(full)
+        } else {
+            let short = format!(" ×{}", node.blocked_by);
+            if reserve(&short) {
+                Some(short)
+            } else {
+                reserve(" ×").then(|| " ×".to_owned())
+            }
         }
     };
-    if chosen {
-        trailing("↵", CYAN);
-    } else if node.branch {
-        trailing("›", MUTED);
+    let manager = manager.filter(|text| reserve(text));
+    let badges = badges.map(|(show, text, ink)| (show && reserve(text), text, ink));
+    let width = if title_active {
+        active_title(frame, title_area, row_label(node), bg, focused, busy_frame)
+    } else {
+        print(frame, title_area, row_label(node), TEXT, bg, focused)
+    };
+    let action_area = after(content, width + u16::from(width > 0));
+    let width = print(frame, action_area, action, CYAN, bg, node.is_step);
+    let button = (width > 0).then(|| TuiRect::new(action_area.x, action_area.y, width, 1));
+    let mut next = after(action_area, width);
+    if let Some(recheck) = recheck {
+        let width = print(frame, next, &recheck, CYAN, bg, true);
+        next = after(next, width);
+    }
+    if let Some(blocked) = blocked {
+        let width = print(frame, next, &blocked, GOLD, bg, true);
+        next = after(next, width);
+    }
+    for (show, text, ink) in badges {
+        if show {
+            let width = print(frame, next, text, ink, bg, false);
+            next = after(next, width);
+        }
     }
     if let Some(manager) = manager {
-        trailing(&format!(" [{manager}] "), MUTED);
+        print(frame, next, &manager, MUTED, bg, false);
     }
-    for (visible, badge, ink) in badges {
-        if visible {
-            trailing(&format!(" {badge}"), ink);
-        }
+    button
+}
+
+/// Paint a moving color wave across visible title cells, e.g. a folded Task during its Step's recheck.
+fn active_title(
+    frame: &mut [RenderLine],
+    area: TuiRect,
+    title: &str,
+    bg: (u8, u8, u8),
+    bold: bool,
+    tick: usize,
+) -> u16 {
+    let title = clip_text_to(title, usize::from(area.width));
+    let mut start = 0;
+    let mut offset = 0;
+    // Keep zero-width marks attached to the preceding character when applying color.
+    for end in title
+        .char_indices()
+        .skip(1)
+        .filter_map(|(i, ch)| {
+            (unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) > 0).then_some(i)
+        })
+        .chain(std::iter::once(title.len()))
+    {
+        let phase = (usize::from(offset) + 24 - tick % 24) % 24;
+        let palette = [CYAN, (160, 148, 255), (255, 155, 192), GOLD];
+        let a = palette[phase / 6];
+        let b = palette[(phase / 6 + 1) % palette.len()];
+        let blend =
+            |x, y| ((usize::from(x) * (6 - phase % 6) + usize::from(y) * (phase % 6)) / 6) as u8;
+        offset += print(
+            frame,
+            after(area, offset),
+            &title[start..end],
+            (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2)),
+            bg,
+            bold,
+        );
+        start = end;
     }
-    let label = if node.label == gsdv_core::nmk_canvas::ROOT_FILE {
-        gsdv_core::nmk_model::ROOT_LABEL
-    } else {
-        &node.label
-    };
-    print(
-        frame,
-        TuiRect::new(rect.x + 2, rect.y, right.saturating_sub(rect.x + 2), 1),
-        label,
-        TEXT,
-        bg,
-        focused,
-    );
+    offset
 }

@@ -93,7 +93,11 @@ impl WorkspaceRuntime {
         let decisions: BTreeMap<_, _> = state
             .decisions
             .iter()
-            .filter(|(_, d)| d.manager == manager && state.decision_pending(d))
+            .filter(|(_, d)| {
+                d.kind != NmkDecisionKind::LocalQuestion
+                    && d.manager == manager
+                    && state.decision_pending(d)
+            })
             .collect();
         json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
         "pending_questions":questions,"pending_decisions":decisions,
@@ -175,7 +179,7 @@ impl WorkspaceRuntime {
             .decisions
             .iter()
             .filter(|(_, d)| d.source_n == requirement && state.decision_pending(d))
-            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.worker.as_deref().unwrap_or(&d.manager)})))
+            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()})))
             .collect();
         // This node and every node below it, e.g. a task N sees its steps (notify reaches the
         // running ones).

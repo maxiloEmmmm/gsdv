@@ -18,6 +18,8 @@ pub struct MailEntry {
     pub text: String,
     /// False for recovery summaries, which legitimately repeat across restarts.
     pub dedupe: bool,
+    /// This event carries the user’s instruction for one Step to submit development.
+    pub request_development: bool,
     /// The question to N this entry asks or withdraws, if any, e.g. Asked("d14").
     pub question: Option<Question>,
 }
@@ -80,6 +82,16 @@ impl MailEntry {
             text,
             dedupe: true,
             question: None,
+            request_development: false,
+        }
+    }
+
+    /// Make an explicit Step request that the user can send again after the turn, e.g. from a Task menu.
+    pub fn development_request() -> Self {
+        Self {
+            dedupe: false,
+            request_development: true,
+            ..Self::new(None, "用户指令：提交开发。".to_owned())
         }
     }
 
@@ -91,6 +103,7 @@ impl MailEntry {
             text,
             dedupe: false,
             question: None,
+            request_development: false,
         }
     }
 }
@@ -162,6 +175,11 @@ impl Mailbox {
     /// Check for waiting work, e.g. an empty inbox -> false.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Cancel an outstanding user start when stopping its recipient, e.g. a completed Step.
+    pub fn cancel_development_request(&mut self) {
+        self.pending.retain(|entry| !entry.request_development);
     }
 
     /// Forget everything, e.g. when a K is parked or the workspace pauses.

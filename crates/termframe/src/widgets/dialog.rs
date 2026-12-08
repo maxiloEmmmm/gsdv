@@ -148,6 +148,26 @@ impl<S> Form<S> {
 
     /// 绘制。
     pub fn draw(&self, lines: &mut [Line], screen: (u16, u16), style: Style) {
+        self.draw_localized(
+            lines,
+            screen,
+            style,
+            "[Submit]",
+            "[Cancel]",
+            "Tab: Next  ↑↓: Choose",
+        );
+    }
+
+    /// Draw the form with caller-supplied captions, e.g. "[保存]" at the submit hit area.
+    pub fn draw_localized(
+        &self,
+        lines: &mut [Line],
+        screen: (u16, u16),
+        style: Style,
+        submit: &str,
+        cancel: &str,
+        hint: &str,
+    ) {
         let rect = self.rect(screen);
         draw_box(lines, rect, &self.title, style);
         let inner = usize::from(rect.width - 4);
@@ -184,11 +204,13 @@ impl<S> Form<S> {
                 style,
             );
         }
+        styled_text(lines, rect.bottom() - 2, rect.x + 2, submit, style);
+        styled_text(lines, rect.bottom() - 2, rect.x + 14, cancel, style);
         styled_text(
             lines,
             rect.bottom() - 2,
-            rect.x + 2,
-            "[Submit]    [Cancel]   Tab: Next  ↑↓: Choose",
+            rect.x + 25,
+            clip_text_to(hint, usize::from(rect.width.saturating_sub(27))),
             style,
         );
     }
@@ -269,8 +291,21 @@ impl<A> Confirm<A> {
 
     /// 绘制。
     pub fn draw(&self, lines: &mut [Line], screen: (u16, u16), style: Style) {
+        self.draw_localized(lines, screen, style, "Confirm", "[Confirm]", "[Cancel]");
+    }
+
+    /// Draw translated confirmation controls, e.g. "[確認]" at the original button location.
+    pub fn draw_localized(
+        &self,
+        lines: &mut [Line],
+        screen: (u16, u16),
+        style: Style,
+        title: &str,
+        confirm: &str,
+        cancel: &str,
+    ) {
         let rect = self.rect(screen);
-        draw_box(lines, rect, "Confirm", style);
+        draw_box(lines, rect, title, style);
         styled_text(
             lines,
             rect.y + 2,
@@ -278,13 +313,8 @@ impl<A> Confirm<A> {
             clip_text_to(&self.message, usize::from(rect.width - 4)),
             style,
         );
-        styled_text(
-            lines,
-            rect.y + 3,
-            rect.x + 2,
-            "[Confirm]    [Cancel]",
-            style,
-        );
+        styled_text(lines, rect.y + 3, rect.x + 2, confirm, style);
+        styled_text(lines, rect.y + 3, rect.x + 15, cancel, style);
     }
 }
 

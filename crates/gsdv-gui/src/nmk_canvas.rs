@@ -1,5 +1,8 @@
 //! Desktop controls for the NMK workflow tree, manager tabs and worker cards.
 
+mod navigation;
+mod title_activity;
+
 use egui::{
     Align, Align2, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
@@ -20,6 +23,8 @@ fn caption<'a>(language: AppLanguage, en: &'a str, zh: &'a str, ja: &'a str) -> 
 
 /// The inputs from the workspace for one GUI render. Example: active M2 exposes only its K slots.
 pub struct DesktopView<'a> {
+    /// Rows with direct or descendant activity, e.g. a Task with an active Step N.
+    pub active_titles: BTreeSet<&'a str>,
     /// Tree and grouping cache for this workspace.
     pub cache: &'a CanvasCache,
     /// Authoritative NMK domain state.
@@ -28,8 +33,8 @@ pub struct DesktopView<'a> {
     pub startup: Option<&'a gsdv_core::nmk_startup::StartupTask>,
     /// Requirement tree read from Workflow.
     pub requirements: &'a [NmkRequirement],
-    /// Expanded branches keyed by their requirement ID.
-    pub expanded: &'a BTreeSet<String>,
+    /// Last workflow node selected, e.g. keep its project visible when switching to a K.
+    pub navigation: Option<&'a str>,
     /// Currently presented conversation.
     pub selected: Option<&'a str>,
     /// Active manager tab.
@@ -45,29 +50,72 @@ pub fn show(
     busy: impl Fn(&str) -> bool,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
-    let graph = view
-        .cache
-        .projection(view.state, view.requirements, view.expanded);
+    let graph = view.cache.columns(view.state, view.requirements);
     let mut action = None;
-    let tree_width = (ui.available_width() * 0.29).clamp(136.0, 240.0);
+    let side = (ui.available_width() * 0.30)
+        .clamp(220.0, 360.0)
+        .min(ui.available_width() * 0.55);
     egui::Panel::left("nmk-workflow")
-        .exact_size(tree_width)
+        .exact_size(side)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let row_height = ant::ThemeMetrics::current(ui).height(ant::Size::Small);
-            ant::AntScrollArea::vertical()
-                .id_salt("nmk-workflow-rows")
-                .auto_shrink([false, false])
-                .show_rows(ui, row_height, graph.demands.len(), |ui, rows| {
-                    for index in rows {
-                        if let Some(next) =
-                            tree_row(ui, &view, &graph.nodes[index], &busy, &mut node_menu)
-                        {
-                            action = Some(next);
+            let upper = (ui.available_height() * 0.5).floor();
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), upper),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_height(upper);
+                    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                    action = navigation::show(ui, &view, graph, &busy, &mut node_menu);
+                },
+            );
+            ui.separator();
+            let replies = gsdv_core::nmk_replies::pending_tabs(view.state, view.requirements);
+            if replies.is_empty() {
+                if let Some(next) = manager_group(ui, &view, graph, &busy, &mut node_menu) {
+                    action = Some(next);
+                }
+            } else {
+                ui.strong(caption(
+                    view.language,
+                    "Awaiting reply",
+                    "待确认",
+                    "返信待ち",
+                ));
+                ant::AntScrollArea::vertical()
+                    .id_salt("nmk-replies")
+                    .show(ui, |ui| {
+                        for reply in replies {
+                            let description = reply.description(view.language);
+                            let text = format!(
+                                "{}  ({})\n{}",
+                                reply.requirement.path, reply.count, description
+                            );
+                            if ui
+                                .selectable_label(
+                                    view.selected == Some(&reply.requirement.id),
+                                    text,
+                                )
+                                .clicked()
+                            {
+                                action =
+                                    Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
+                            }
                         }
-                    }
-                });
+                    });
+            }
         });
+    action
+}
+
+/// Draw the manager and worker group when its pane has no pending replies, e.g. M1 -> K1.
+fn manager_group(
+    ui: &mut Ui,
+    view: &DesktopView<'_>,
+    graph: &Graph,
+    busy: &impl Fn(&str) -> bool,
+    mut node_menu: impl FnMut(&mut Ui, &str),
+) -> Option<NmkCanvasAction> {
+    let mut action = None;
     ui.spacing_mut().item_spacing.y = 4.0;
     if let Some(next) = manager_bar(ui, &view, graph, &busy, &mut node_menu) {
         action = Some(next);
@@ -152,9 +200,13 @@ fn tree_row(
     view: &DesktopView<'_>,
     node: &Node,
     busy: &impl Fn(&str) -> bool,
+    title_active: bool,
     node_menu: &mut impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
-    const INDENT: f32 = 12.0;
+    const INDENT: f32 = 0.0;
+    let document_row = node.depth >= 2;
+    const BLOCK_ICON: f32 = 14.0;
+    const ICON_GAP: f32 = 2.0;
     let other = node.manager != view.active_manager;
     let fallback_label = (!node.description.is_empty()).then_some(node.description.as_str());
     let pending = if node.questions > 0 {
@@ -172,33 +224,159 @@ fn tree_row(
         None
     };
     let manager = other.then(|| format!("◇ {}", node.manager.to_uppercase()));
-    let trailing = match (pending, manager.as_deref()) {
-        (Some(pending), Some(manager)) => Some(format!("{pending}  {manager}")),
-        (pending, manager) => pending.or(manager).or(fallback_label).map(str::to_owned),
+    let blocked = !node.blocked_by.is_empty();
+    let recheck = (node.is_step && node.rechecking)
+        .then(|| gsdv_core::i18n::text(view.language, "Merge recheck"));
+    let parts = [recheck, pending, manager.as_deref()];
+    let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
+    let trailing = if trailing.is_empty() {
+        fallback_label.map(str::to_owned)
+    } else {
+        Some(trailing)
     };
     let theme = ant::Theme::current(ui);
-    let opened = view.expanded.contains(&node.id);
-    let response = ui
-        .push_id(&node.id, |ui| {
-            ant::tree_item(
+    let label = |ui: &mut Ui| {
+        ui.push_id(&node.id, |ui| {
+            let ctx = ui.ctx().clone();
+            ant::tree_item_with_title(
                 ui,
                 &node.label,
                 ant::TreeItemOptions {
                     depth: node.depth,
                     indent: Some(INDENT),
                     selected: view.selected == Some(&node.id),
-                    expanded: node.branch.then_some(opened),
+                    expanded: None,
                     icon: node
                         .completed
                         .then(|| ant::OfficialIcon::find("check", ant::IconStyle::Outlined))
                         .flatten(),
                     color: (node.completed && !node.branch).then_some(theme.warning.normal),
-                    trailing: trailing.as_deref(),
+                    trailing: if document_row || blocked {
+                        None
+                    } else {
+                        trailing.as_deref()
+                    },
+                },
+                |title| {
+                    if title_active {
+                        title_activity::paint(&ctx, title, theme.is_dark());
+                    }
                 },
             )
         })
-        .inner;
-    if busy(&node.id) {
+        .inner
+    };
+    let (response, open_agent) = if document_row || blocked {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let metrics = ant::ThemeMetrics::current(ui);
+            let height = metrics.height(ant::Size::Small);
+            let title = ui.painter().layout_no_wrap(
+                node.label.clone(),
+                metrics.font(ant::Size::Middle),
+                theme.text,
+            );
+            let blocker_ids = blocked.then(|| {
+                ui.painter().layout_no_wrap(
+                    node.blocked_by.clone(),
+                    metrics.font(ant::Size::Small),
+                    theme.warning.normal,
+                )
+            });
+            let blocked_width = blocker_ids
+                .as_ref()
+                .map_or(0.0, |ids| BLOCK_ICON + ICON_GAP + ids.size().x);
+            let badge = trailing.as_ref().map(|text| {
+                ui.painter().layout_no_wrap(
+                    text.clone(),
+                    metrics.font(ant::Size::Small),
+                    theme.muted,
+                )
+            });
+            let badge_width = badge.as_ref().map_or(0.0, |text| text.size().x);
+            // Match the tree item's side padding, indentation and optional leading icon.
+            let indent =
+                8.0 + node.depth as f32 * INDENT + if node.completed { height } else { 0.0 };
+            let width = (indent + title.size().x.ceil())
+                .min(
+                    ui.available_width()
+                        - if document_row { height } else { 0.0 }
+                        - blocked_width
+                        - badge_width,
+                )
+                .max(1.0);
+            let row = ui
+                .allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), label)
+                .inner;
+            let open_agent = document_row && {
+                let hint = caption(view.language, "Open Agent", "打开 Agent", "Agent を開く");
+                let icon = ant::OfficialIcon::find("code", ant::IconStyle::Outlined)
+                    .expect("bundled code icon");
+                let button = ui.add(
+                    ant::Button::icon_only(hint, icon)
+                        .size(ant::Size::Small)
+                        .color(ant::ButtonColor::Primary)
+                        .variant(ant::ButtonVariant::Text),
+                );
+                ant::tooltip(button, hint).clicked()
+            };
+            if let Some(ids) = blocker_ids {
+                let width = blocked_width.min(ui.available_width()).max(0.0);
+                let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                let size = BLOCK_ICON.min(width);
+                let icon_rect = Rect::from_center_size(
+                    rect.left_center() + vec2(size / 2.0, 0.0),
+                    Vec2::splat(size),
+                );
+                let hint = format!(
+                    "{} · {}",
+                    gsdv_core::i18n::text(view.language, "Blocked"),
+                    node.blocked_by
+                );
+                let icon = ant::OfficialIcon::find("stop", ant::IconStyle::Outlined)
+                    .expect("bundled stop icon");
+                icon.paint(
+                    ui,
+                    icon_rect,
+                    ant::IconColors {
+                        primary: theme.warning.normal,
+                        secondary: egui::Color32::TRANSPARENT,
+                    },
+                );
+                ui.painter_at(rect).galley(
+                    pos2(
+                        icon_rect.right() + ICON_GAP,
+                        rect.center().y - ids.size().y / 2.0,
+                    ),
+                    ids,
+                    theme.warning.normal,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), &hint)
+                });
+                ant::tooltip(response, &hint);
+                if badge.is_some() {
+                    ui.add_space(ICON_GAP);
+                }
+            }
+            if let Some(badge) = badge {
+                let bounds = ui.available_rect_before_wrap();
+                ui.painter_at(bounds).galley(
+                    pos2(bounds.left(), row.rect.center().y - badge.size().y / 2.0),
+                    badge,
+                    theme.muted,
+                );
+            }
+            (row, open_agent)
+        })
+        .inner
+    } else {
+        (label(ui), false)
+    };
+    if open_agent {
+        return Some(NmkCanvasAction::Select(node.id.clone()));
+    }
+    if !document_row && busy(&node.id) {
         paint_activity(
             ui,
             response.rect.left_center() + vec2(5.0, 0.0),
@@ -208,6 +386,14 @@ fn tree_row(
     }
     let mut action = None;
     ant::context_menu(ui, &response, |ui| {
+        if let Some(row) = view.requirements.iter().find(|row| row.id == node.id) {
+            for (label, command) in gsdv_core::nmk_canvas::step_menu(row, view.language) {
+                if ant::menu_action(ui, label).clicked() {
+                    action = Some(command);
+                    ui.close();
+                }
+            }
+        }
         ant::submenu(
             ui,
             caption(
@@ -231,36 +417,12 @@ fn tree_row(
         ant::divider(ui, None);
         node_menu(ui, &node.id);
     });
-    let height = response.rect.height();
-    if node.branch {
-        let marker = Rect::from_min_size(
-            response.rect.min + vec2(4.0 + node.depth as f32 * INDENT, 0.0),
-            Vec2::splat(height),
-        )
-        .intersect(response.rect);
-        let caret = ui.interact(marker, response.id.with("expand"), Sense::click());
-        caret.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::Role::Button,
-                true,
-                format!("{} {}", if opened { "−" } else { "+" }, node.label),
-            )
-        });
-        if caret.clicked() {
-            return Some(NmkCanvasAction::Toggle(node.id.clone()));
-        }
-        if node.completed {
-            ui.painter().text(
-                pos2(marker.right() + 2.0, marker.center().y),
-                Align2::RIGHT_CENTER,
-                "✓",
-                ant::ThemeMetrics::current(ui).font(ant::Size::Small),
-                theme.warning.normal,
-            );
-        }
-    }
     if response.clicked() {
-        Some(NmkCanvasAction::Select(node.id.clone()))
+        Some(if document_row {
+            NmkCanvasAction::PreviewStep(Some(node.id.clone()))
+        } else {
+            NmkCanvasAction::Select(node.id.clone())
+        })
     } else {
         action
     }

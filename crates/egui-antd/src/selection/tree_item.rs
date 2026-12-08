@@ -21,6 +21,16 @@ pub struct TreeItemOptions<'a> {
 
 /// Render one externally managed Tree row. Example: a click on a folder toggles the caller's bool.
 pub fn tree_item(ui: &mut Ui, label: &str, options: TreeItemOptions<'_>) -> Response {
+    tree_item_with_title(ui, label, options, |_| {})
+}
+
+/// Style the laid-out title before painting, e.g. apply per-glyph colors while retaining the Tree hit target.
+pub fn tree_item_with_title(
+    ui: &mut Ui,
+    label: &str,
+    options: TreeItemOptions<'_>,
+    style_title: impl Fn(&mut std::sync::Arc<egui::Galley>),
+) -> Response {
     let theme = Theme::current(ui);
     let metrics = ThemeMetrics::current(ui);
     let height = metrics.height(Size::Small);
@@ -68,13 +78,16 @@ pub fn tree_item(ui: &mut Ui, label: &str, options: TreeItemOptions<'_>) -> Resp
         }
         if right > left {
             let bounds = Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom()));
-            let text_bounds = painter.with_clip_rect(bounds).text(
-                pos2(left, rect.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                metrics.font(Size::Middle),
-                color,
-            );
+            let mut title =
+                painter.layout_no_wrap(label.to_owned(), metrics.font(Size::Middle), color);
+            let text_bounds =
+                Align2::LEFT_CENTER.anchor_size(pos2(left, rect.center().y), title.size());
+            if enabled {
+                style_title(&mut title);
+            }
+            painter
+                .with_clip_rect(bounds)
+                .galley(text_bounds.min, title, color);
             truncated.set(text_bounds.right() > right);
         } else {
             truncated.set(!label.is_empty());

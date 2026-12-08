@@ -9,10 +9,11 @@ screenshot_path="${3-}"
 target="$(curl --fail --silent --show-error -X PUT "$debug_url/json/new?about:blank")"
 target_id="$(jq -er .id <<<"$target")"
 target_ws="$(jq -er .webSocketDebuggerUrl <<<"$target")"
-coproc SPOTLIGHT_CDP { websocat -t -B 4194304 "$target_ws"; }
-cdp_pid="$SPOTLIGHT_CDP_PID"
-exec {cdp_read}<&"${SPOTLIGHT_CDP[0]}"
-exec {cdp_write}>&"${SPOTLIGHT_CDP[1]}"
+cdp_dir="$(mktemp -d)"
+mkfifo "$cdp_dir/send" "$cdp_dir/receive"
+websocat -t -B 4194304 "$target_ws" <"$cdp_dir/send" >"$cdp_dir/receive" &
+cdp_pid=$!
+exec 3>"$cdp_dir/send" 4<"$cdp_dir/receive"
 request_id=0
 cdp_response='{}'
 
@@ -21,6 +22,7 @@ cleanup() {
   curl --silent --max-time 2 "$debug_url/json/close/$target_id" >/dev/null || true
   kill "$cdp_pid" 2>/dev/null || true
   wait "$cdp_pid" 2>/dev/null || true
+  rm -rf "$cdp_dir"
 }
 trap cleanup EXIT
 
@@ -31,8 +33,8 @@ cdp() {
   if [ -z "$params" ]; then params='{}'; fi
   request="$(jq -cn --argjson id "$request_id" --arg method "$1" \
     --argjson params "$params" '{id:$id,method:$method,params:$params}')"
-  printf '%s\n' "$request" >&"$cdp_write"
-  while IFS= read -r -t 10 response <&"$cdp_read"; do
+  printf '%s\n' "$request" >&3
+  while IFS= read -r -t 10 response <&4; do
     if jq -e --argjson id "$request_id" '.id == $id' <<<"$response" >/dev/null; then
       cdp_response="$response"
       if jq -e 'has("error") or (.result | has("exceptionDetails"))' <<<"$response" >/dev/null; then
@@ -58,6 +60,7 @@ fixture="$(jq -Rs . <<'JS'
     agent_id:id,title,activity,in_spotlight:inSpotlight,manually_stopped:false
   });
   window.spotlightFixture = {
+    language:"english",
     spotlightRankMode:false,
     workspaceConnections:0,
     workspaceSocket:null,
@@ -74,7 +77,7 @@ fixture="$(jq -Rs . <<'JS'
     }],
     emitWorkspace() {
       this.workspaceSocket?.onmessage?.({data:JSON.stringify({
-        spotlight_rank_mode:this.spotlightRankMode,
+        language:this.language, spotlight_rank_mode:this.spotlightRankMode,
         workspaces:this.workspaces
       })});
     },
@@ -114,7 +117,7 @@ fixture="$(jq -Rs . <<'JS'
       return new Response(JSON.stringify({ok:true}));
     }
     return new Response(JSON.stringify({
-      spotlight_rank_mode:spotlightFixture.spotlightRankMode,
+      language:spotlightFixture.language, spotlight_rank_mode:spotlightFixture.spotlightRankMode,
       workspaces:spotlightFixture.workspaces
     }));
   };
@@ -154,6 +157,23 @@ cdp Page.enable
 cdp Emulation.setDeviceMetricsOverride '{"width":390,"height":844,"deviceScaleFactor":1,"mobile":true,"screenWidth":390,"screenHeight":844}'
 cdp Page.addScriptToEvaluateOnNewDocument "$(jq -cn --argjson source "$fixture" '{source:$source}')"
 cdp Page.navigate "$(jq -cn --arg url "$page_url" '{url:$url}')"
+if [[ "${4-}" == "i18n" ]]; then
+  evaluate '(async()=>{
+    for(let i=0;i<100&&!window.spotlightFixture?.workspaceSocket?.onmessage;i++) await new Promise(r=>setTimeout(r,50));
+    const input=document.querySelector(".remote-shell__input");
+    for(const [lang,tag,placeholder,menu] of [
+      ["chinese","zh-CN","向选中的 Agent 发送消息","打开工作区"],
+      ["japanese","ja","選択した Agent に入力を送信","ワークスペースを開く"],
+      ["english","en","Send input to the selected agent","Open workspaces"]]){
+      spotlightFixture.language=lang; spotlightFixture.emitWorkspace(); await new Promise(requestAnimationFrame);
+      if(document.documentElement.lang!==tag || input.placeholder!==placeholder ||
+        document.querySelector(".remote-shell__menu-button").getAttribute("aria-label")!==menu)
+        throw new Error("locale switch failed: "+lang);
+    }
+  })()'
+  echo 'PASS remote global language changes on the open page'
+  exit 0
+fi
 evaluate '(async()=>{
   for(let i=0;i<100&&!document.querySelector(".remote-shell__menu-button");i++) await new Promise(r=>setTimeout(r,50));
   document.querySelector(".remote-shell__menu-button").click();

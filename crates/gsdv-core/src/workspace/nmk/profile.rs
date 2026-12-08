@@ -154,7 +154,7 @@ impl WorkspaceRuntime {
                 } else {
                     WorkerStatus::Idle
                 };
-                let kind = state.provider(id, workspace.agent_kind);
+                let kind = self.nmk_agent_kind(workspace, id);
                 let mine: Vec<(&String, &NmkChange)> = ordered
                     .iter()
                     .filter(|(cid, c)| *cid != change_id && c.workers.contains(id))
@@ -169,7 +169,7 @@ impl WorkspaceRuntime {
                 WorkerInput {
                     id: id.clone(),
                     label: k.label.clone(),
-                    agent: format!("{kind}/{}", state.agent_model(id, kind)),
+                    agent: format!("{kind}/{}", self.nmk_model_effort(workspace, id, kind).0),
                     status,
                     free: nmk_scheduler::worker_free(state, id),
                     active: worker_work(state, id),
@@ -265,7 +265,7 @@ impl WorkspaceRuntime {
             .workers
             .iter()
             .filter_map(|worker| {
-                let kind = workspace.nmk.provider(&worker.id, workspace.agent_kind);
+                let kind = self.nmk_agent_kind(workspace, &worker.id);
                 workspace
                     .nmk
                     .session(&worker.id, kind)

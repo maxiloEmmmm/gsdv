@@ -14,7 +14,7 @@
 ## 汇报
 
 - `progress CHANGE TEXT --plan P` 保存阶段进展，不唤醒其他节点。
-- 用 `run CHANGE --plan P` 在分支头自测当前 step 的 Suite。gsdv 执行测试、代持资源租约并回报结果。
+- 用 `run CHANGE --plan P` 在分支头自测当前 step 的 Suite。只启动一次，持续读同一个命令会话的 stderr，直到拿到最终 JSON 中的 `probe` 判定和 `evidence` 路径。工具返回运行中的 session ID 时，本回合继续读取它（Codex 用 `write_stdin`），包括排队和暂时没有新输出时。拿到最终判定后再汇报。发现异常需要中断时，在该会话按 Ctrl-C 或终止这次命令。gsdv 负责归还租约。
 - 提交分支改动后，用 `result CHANGE TEXT --plan P` 交付，正文说明行为和取舍。gsdv 在主干与交付组成的候选上跑验收门槛。通过的交付进入试用目录，用户验收后压成一个提交合入主干。
 - Suite 证据由 gsdv 保存到仓库外。项目代码和 Suite 定义照常进 Git。
 - 分支与主干冲突时，按消息解决标记并提交。仅与其他待验变更重叠时，gsdv 等待对方的裁定。

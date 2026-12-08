@@ -71,6 +71,28 @@ impl NodeTerminal {
         }
     }
 
+    /// Match a reference in the displayed scrollback row, e.g. `src/lib.rs:8` → a file click.
+    pub(super) fn output_at(
+        &self,
+        area: TuiRect,
+        event: MouseEvent,
+    ) -> Option<TerminalOutputClick> {
+        if event.kind != MouseEventKind::Down(MouseButton::Left) {
+            return None;
+        }
+        let cache = self.cache.as_ref()?;
+        let row = cache
+            .frame
+            .rows
+            .get(usize::from(event.row.checked_sub(area.y)?))?;
+        Some(
+            cache
+                .source
+                .output_match_in_row(row, usize::from(event.column.checked_sub(area.x)?))?
+                .click,
+        )
+    }
+
     /// Forward a pointer using the pane's cell origin, or scroll local history if the CLI leaves scrolling to us.
     pub(super) fn mouse(
         &mut self,

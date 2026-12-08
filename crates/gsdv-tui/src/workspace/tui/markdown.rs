@@ -311,6 +311,7 @@ impl MarkdownWorkbenches {
 ///
 /// 适用场景：Dir 右侧、Workflow task/step 工作台。示例：Edit 时绘制原文和光标。
 pub(super) fn draw_markdown_workbench(
+    language: AppLanguage,
     workbenches: &mut MarkdownWorkbenches,
     key: &str,
     frame: &mut [RenderLine],
@@ -355,7 +356,7 @@ pub(super) fn draw_markdown_workbench(
     ];
     let mut x = rect.x;
     for (label, action, active) in toolbar {
-        let text = format!("[{label}]");
+        let text = format!("[{}]", i18n::text(language, label));
         let width = display_width(&text) as u16;
         styled_overlay_text(
             frame,

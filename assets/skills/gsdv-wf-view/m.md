@@ -25,7 +25,7 @@
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
 - 多 K 汇总、证据有缺口、合并失败：补派或 `review CHANGE SUMMARY --plan P`。
 - 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
-- 依赖另一个 N 的变更：`block CHANGE BLOCKER [--worker K]`；对方验收后你会收到通知。
+- 工作需要等待另一个 N 的变更时，用 `block CHANGE BLOCKER [--worker K]` 登记，界面会在对应步骤显示阻塞和前置变更。前置变更可用后，gsdv 通知你继续调度；有代码要合入时需等它进入主干。
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A c90`。问题属于 A 自己的 step 时照常在 A 里处理。
 
 ## 为 development 挑 K

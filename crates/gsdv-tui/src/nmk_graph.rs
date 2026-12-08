@@ -75,8 +75,12 @@ enum Hit {
     Open(usize),
     /// Select this requirement and reveal its children.
     Browse(usize),
+    /// Read the Step without opening its terminal.
+    Preview(usize),
     /// Activate the manager tab without opening its terminal.
     Activate(usize),
+    /// Open a scope selector, e.g. Project -> available projects.
+    Picker(usize),
     /// Open the NMK settings.
     Settings,
     /// Open other workspace controls.
@@ -106,6 +110,10 @@ pub struct NmkGraph {
     active_manager: String,
     /// Cell bounds of the last paint, used to reject pointer events outside the graph.
     rect: TuiRect,
+    /// Right-hand Markdown viewport, empty when the manager group or a PTY is visible.
+    pub preview_area: TuiRect,
+    /// Left lower half for either pending items or the active manager, e.g. d1 replaces M1.
+    pub lower_area: TuiRect,
     /// Visible interactive portions, ordered from least to most specific.
     hits: Vec<(TuiRect, Hit)>,
 }
@@ -164,8 +172,11 @@ impl NmkGraph {
     pub fn sync(&mut self, graph: &gsdv_core::nmk_canvas::Graph, active: &str) {
         let nodes = &graph.nodes;
         let changed = !Arc::ptr_eq(nodes, &self.nodes);
+        if !changed && self.active_manager == active {
+            return;
+        }
+        self.columns.sync(&self.nodes, graph, active);
         if changed {
-            self.columns.sync(&self.nodes, graph);
             // Keep stable identities across async submissions, expansion, deletion and manager creation.
             let next = self
                 .nodes
@@ -174,9 +185,6 @@ impl NmkGraph {
                 .and_then(|previous| nodes.iter().position(|node| node.id == previous.id));
             self.cursor = next.unwrap_or(self.cursor.min(nodes.len().saturating_sub(1)));
             self.nodes = Arc::clone(nodes);
-        }
-        if !changed && self.active_manager == active {
-            return;
         }
         if self.active_manager != active {
             active.clone_into(&mut self.active_manager);
@@ -211,81 +219,106 @@ impl NmkGraph {
         requirements: &[NmkRequirement],
         active_manager: &str,
         selected: Option<&str>,
+        previewing: bool,
+        pending: bool,
         language: AppLanguage,
+        busy_frame: usize,
+        active_titles: &std::collections::BTreeSet<&str>,
         activity: impl Fn(&str) -> Activity,
     ) -> TuiRect {
         let graph = cache.columns(state, requirements);
         self.sync(graph, active_manager);
         self.rect = rect;
         self.hits.clear();
+        self.preview_area = TuiRect::default();
         if rect.is_empty() {
             return rect;
         }
         termframe::frame::fill(frame, rect, termframe::Style::new().bg(SURFACE));
-        let body = TuiRect::new(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height.saturating_sub(u16::from(selected.is_none())),
-        );
-        let work = self.columns.draw(
+        let width = (rect.width * 3 / 10).clamp(28, 45).min(rect.width / 2);
+        let top = TuiRect::new(rect.x, rect.y, width, rect.height / 2);
+        self.lower_area = TuiRect::new(rect.x, top.bottom(), width, rect.height - top.height);
+        let work = after(rect, width + 1);
+        for y in rect.y..rect.bottom() {
+            print(
+                frame,
+                TuiRect::new(rect.x + width, y, 1, 1),
+                "│",
+                MUTED,
+                SURFACE,
+                false,
+            );
+        }
+        self.columns.draw(
             frame,
-            body,
+            top,
             &self.nodes,
+            language,
             active_manager,
             selected,
             self.cursor,
             self.follow_cursor,
-            &activity,
+            busy_frame,
+            active_titles,
             &mut self.hits,
         );
-        if selected.is_none() {
+        if !pending {
             layout::draw(
                 self,
                 frame,
-                work,
+                self.lower_area,
                 graph,
                 layout::Notices {
                     pause: state.environment_pause.as_ref(),
                     startup,
                 },
                 active_manager,
+                false,
                 language,
                 &activity,
             );
-            if rect.height > 2 {
-                let bottom = TuiRect::new(rect.x, rect.bottom() - 1, rect.width, 1);
-                let hint = print(
-                    frame,
-                    bottom,
-                    label(
-                        language,
-                        "↑↓ Select  ←→ Columns  Enter Open  Tab Switch pane",
-                        "↑↓ 选择  ←→ 切列  Enter 打开  Tab 切区",
-                        "↑↓ 選択  ←→ 列移動  Enter 開く  Tab 切替",
-                    ),
-                    MUTED,
-                    SURFACE,
-                    false,
-                );
-                // Settings is a click target, not a letter key: typed text never opens it.
-                let settings = label(language, "[NMK Settings]", "[NMK 设置]", "[NMK 設定]");
-                let width = display_width(settings) as u16;
-                if bottom.width >= hint + width + 2 {
-                    let area = TuiRect::new(bottom.right() - width, bottom.y, width, 1);
-                    print(frame, area, settings, TEXT, SURFACE, false);
-                    self.hits.push((area, Hit::Settings));
-                }
-            }
         } else {
-            let controls = layout::draw_controls(self, frame, work, language);
-            // The row left of the controls is free while a terminal is open.
-            if let Some(task) = startup
-                && controls > work.x + 1
-            {
-                let free = TuiRect::new(work.x, work.y, controls - work.x - 1, 1);
-                print(frame, free, &task.text(language), GOLD, SURFACE, false);
-            }
+            layout::draw_controls(self, frame, work, language);
+        }
+        let tab_node = self
+            .columns
+            .selected()
+            .or_else(|| graph.demands.clone().next());
+        if let Some(index) = selected
+            .and_then(|id| graph.nodes.iter().position(|n| n.id == id))
+            .filter(|&i| graph.demands.contains(&i))
+            .or(tab_node)
+        {
+            let header = TuiRect::new(work.x, work.y, work.width, 1);
+            let w = print(
+                frame,
+                header,
+                " MD ",
+                if previewing { CYAN } else { MUTED },
+                SURFACE,
+                previewing,
+            );
+            self.hits
+                .push((TuiRect::new(header.x, header.y, w, 1), Hit::Preview(index)));
+            let slot = after(header, w);
+            let w = print(
+                frame,
+                slot,
+                " Agent ",
+                if selected.is_some() { CYAN } else { MUTED },
+                SURFACE,
+                selected.is_some(),
+            );
+            self.hits
+                .push((TuiRect::new(slot.x, slot.y, w, 1), Hit::Open(index)));
+        }
+        if previewing {
+            self.preview_area = TuiRect::new(
+                work.x,
+                work.y + 1,
+                work.width,
+                work.height.saturating_sub(1),
+            );
         }
         self.follow_cursor = false;
         work
@@ -306,7 +339,7 @@ impl NmkGraph {
         }
         let found = self.hits.iter().rev().find(|(rect, _)| rect.contains(x, y));
         match found.map(|(_, hit)| hit) {
-            Some(Hit::Open(i) | Hit::Browse(i) | Hit::Activate(i)) => {
+            Some(Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) | Hit::Activate(i)) => {
                 self.nodes.get(*i).map(|n| ContextTarget::Node(&n.id))
             }
             _ => Some(ContextTarget::Canvas),
@@ -331,14 +364,29 @@ impl NmkGraph {
     /// Activate a painted control, e.g. clicking a requirement row browses its children.
     fn activate(&mut self, hit: Hit) -> Option<NmkCanvasAction> {
         match hit {
-            Hit::Open(i) | Hit::Browse(i) | Hit::Activate(i) | Hit::Recover(i) => {
+            Hit::Picker(level) => {
+                self.columns.picker = (self.columns.picker != Some(level)).then_some(level);
+                None
+            }
+            Hit::Open(i)
+            | Hit::Browse(i)
+            | Hit::Preview(i)
+            | Hit::Activate(i)
+            | Hit::Recover(i) => {
+                self.columns.picker = None;
                 self.navigated = true;
                 self.cursor = i;
                 let id = self.nodes.get(i)?.id.clone();
-                if matches!(hit, Hit::Browse(_)) {
+                if matches!(hit, Hit::Browse(_) | Hit::Preview(_)) {
                     self.columns.select(&self.nodes, i);
                     self.follow_cursor = true;
+                    if matches!(hit, Hit::Preview(_)) || !self.preview_area.is_empty() {
+                        return Some(NmkCanvasAction::PreviewStep(Some(id)));
+                    }
                     return None;
+                }
+                if matches!(hit, Hit::Open(_)) && NmkRole::of(&id) == Some(NmkRole::N) {
+                    self.columns.select(&self.nodes, i);
                 }
                 Some(if matches!(hit, Hit::Activate(_)) {
                     NmkCanvasAction::ActivateManager(id)

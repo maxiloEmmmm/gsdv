@@ -181,16 +181,22 @@ pub async fn run_external_hook_server(
                 }
                 match hook::parse_hook_payload(&payload) {
                     Ok(event) if event.key == crate::nmk_socket::KEY => {
-                        crate::nmk_socket::serve(stream, &event.data, |request, reply| {
-                            if tx
-                                .send(AppEvent::Nmk(RuntimeEvent::Request(request, reply)))
-                                .is_err()
-                            {
-                                return false;
-                            }
-                            repaint_ctx.request_repaint();
-                            true
-                        })
+                        crate::nmk_socket::serve(
+                            stream,
+                            &event.data,
+                            |request, reply, progress| {
+                                if tx
+                                    .send(AppEvent::Nmk(RuntimeEvent::Request(
+                                        request, reply, progress,
+                                    )))
+                                    .is_err()
+                                {
+                                    return false;
+                                }
+                                repaint_ctx.request_repaint();
+                                true
+                            },
+                        )
                         .await;
                     }
                     Ok(event) if event.key == crate::panel::client::PANEL_KEY => {

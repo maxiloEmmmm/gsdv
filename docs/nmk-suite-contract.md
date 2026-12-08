@@ -10,7 +10,11 @@
 
 `qa-run` 在 `$QA_OUTPUT_DIR/archive/$QA_SUITE/$QA_RUN_ID/` 发布 `manifest.json`、`result.json` 和 `report.json`。gsdv 匹配带 `nmk:<step>` 标签的本机 `controlled` Suite，使用 `<step>/<case>` 匹配 Feature。所需 Feature 必须在每次 measured round 通过。Benchmark 的 `nmk-target` 断言必须通过，消息必须包含 step 中约定的目标原文。
 
-K 用 `gsdv nmk run CHANGE --plan PLAN` 自测分支头。`result` 会在包含主干和交付的候选提交上运行 gate。用户验收后，如果主干已前移，gsdv 会在新的合入候选上复跑。无效运行重试一次，缺用例和用例失败会阻塞交付。声明 exclusive claim 的 Suite 通过项目的 `lease-acquire`、`lease-hold` 和 `lease-release` 持有资源。
+K 用 `gsdv nmk run CHANGE --plan PLAN` 自测分支头。一次调用覆盖排队、执行和归档。项目可通过 `qa-run` 的 stderr 实时报告阶段或诊断。K 持续读取同一命令会话，stdout 最终返回一个 JSON，其中 `probe` 为用例判定，`candidate` 和 `evidence` 分别给出提交和证据目录。Ctrl-C 或结束调用进程会取消本次自测，并释放已取得的资源。切换界面时命令继续运行。
+
+`result` 会在包含主干和交付的候选提交上运行 gate。用户验收后，如果主干已前移，gsdv 会在新的合入候选上复跑。无效运行重试一次，缺用例和用例失败会阻塞交付。声明 exclusive claim 的 Suite 通过项目的 `lease-acquire`、`lease-hold` 和 `lease-release` 持有资源。
+
+GUI 和 TUI 的「NMK 设置」可设置全局 Suite 并发数。留空时使用启动环境中的 `GSDV_NMK_RUN_DIRS`，未设置时为 3。保存立即作用于排队的运行，调低上限时已开始的 Suite 正常完成。独占资源仍由项目租约控制。
 
 ## 项目 Makefile 示例
 

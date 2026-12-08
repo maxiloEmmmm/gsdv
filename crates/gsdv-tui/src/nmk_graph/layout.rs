@@ -19,11 +19,12 @@ pub(super) fn draw(
     graph: &Graph,
     notices: Notices<'_>,
     active: &str,
+    previewing: bool,
     language: AppLanguage,
     activity: &impl Fn(&str) -> Activity,
-) {
+) -> TuiRect {
     if body.is_empty() {
-        return;
+        return TuiRect::default();
     }
     let pause = notices.pause;
     draw_tabs(ui, frame, body, graph, active, pause, language, activity);
@@ -71,7 +72,17 @@ pub(super) fn draw(
     } else {
         body
     };
-    draw_workers(ui, frame, cards, graph, active, activity);
+    if previewing {
+        TuiRect::new(
+            cards.x,
+            cards.y + 1,
+            cards.width,
+            cards.height.saturating_sub(1),
+        )
+    } else {
+        draw_workers(ui, frame, cards, graph, active, activity);
+        TuiRect::default()
+    }
 }
 
 /// Paint NMK settings and overflow. Example: when the pane is narrow, keep the overflow menu.

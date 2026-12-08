@@ -215,7 +215,9 @@ pub(super) fn agent_slot_context_menu(
         });
         ui.close();
     }
-    if egui_antd::menu_action(ui, i18n::text(language, "Set work-dir")).clicked() {
+    if !shared_launch_settings
+        && egui_antd::menu_action(ui, i18n::text(language, "Set work-dir")).clicked()
+    {
         *action = Some(AgentTabAction::SetWorkDir {
             slot: slot.clone(),
             work_dir: current_agent_work_dir
@@ -245,12 +247,13 @@ pub(super) fn agent_slot_context_menu(
         ui.close();
     }
     if shared_launch_settings {
+        let effort = current_agent_effort.unwrap_or("D");
         let label = if current_agent_kind.supports_fast_mode() {
-            "Effort · high     Fast · on"
+            format!("Effort · {effort}     Fast · on")
         } else {
-            "Effort · high"
+            format!("Effort · {effort}")
         };
-        ui.add_enabled_ui(false, |ui| egui_antd::menu_action(ui, label));
+        ui.add_enabled_ui(false, |ui| egui_antd::menu_action(ui, &label));
     } else {
         egui_antd::submenu(ui, i18n::text(language, "Effort"), |ui| {
             let current = current_agent_effort.unwrap_or_default();

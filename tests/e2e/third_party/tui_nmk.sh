@@ -58,28 +58,51 @@ def reply(*args)
     'GSDV_AGENT_ID'=>@reply_node, 'GSDV_NMK_TOKEN'=>token}
   out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
   abort "#{args.join(' ')}: #{err}" unless status.success?
-  JSON.parse(out)
+  result = JSON.parse(out)
+  if result['pending'] && result['draft']
+    shown('Pending · type done')
+    tmux('send-keys','-l','-t',@target,'done')
+    shown('› done')
+    sleep 0.5
+    key('Enter')
+  end
+  result
 end
 
 # Drive the lower panel and verify questions stay attached to the same native session.
 def verify_reply_panel
   first = shown('search / Search project')
-  split = first.lines.index { |row| row.count('─') >= 100 }
+  split = first.lines.index { |row| row.match?(/─{20,}│/) }
   tab = first.lines.index { |row| row.include?('search / Search project') }
-  abort 'reply divider does not span the entire workspace' unless split && tab > split
+  abort 'reply list must occupy the lower left half' unless split && tab > split && (split - first.lines.length / 2).abs <= 2 && first.lines[split].count('─') < 70
   abort 'reply source started before the tab was opened' if registry.dig('sessions', @reply_node)
   until_true('fixture managers did not initialize their provider store') do
     path = File.join(@tmp, 'manager-recoveries')
     File.file?(path) && (%w[m1 m2] - File.readlines(path,chomp:true)).empty?
   end
-  click('›]')
-  shown('M1  ·  codex')
+  abort 'pending list must replace managers' if first.include?('K1 Verify 1')
+  # Both edges of the five-cell document button must open the root Markdown.
+  scope = '[ ▤ ] >_'
+  line, y = shown(scope).lines.each_with_index.find { |row, _| row.include?(scope) }
+  [0, 4].each do |offset|
+    click('desktop')
+    shown('Desktop')
+    x = line.index(scope) + offset + 1
+    tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+    shown('Requirements')
+  end
   click('search / Search project')
   shown('d9  Keep the search order?')
   shown('Search project  ·  codex')
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
-  abort 'upper M terminal was replaced by the reply tab' unless screen.include?('M1  ·  codex')
+  abort 'reply opened a second viewer' if screen.include?('M1  ·  codex')
   capture('tui-replies-open')
+  tmux('send-keys','-l','-t',@target,"\e[57449;3:1u\e[57449;1:3u")
+  palette = shown('Quick actions')
+  abort 'single-workspace NMK offered the hidden rail' if palette.include?('Sidebar')
+  abort 'the active NMK terminal has no close action' unless palette.lines.any? { |row| row.match?(/\bClose\b/) && !row.include?('F7') }
+  key('Escape')
+  until_true('return to the NMK reply terminal') { !screen.include?('Quick actions') }
 
   tmux('send-keys','-l','-t',@target,'Check local workspace before deciding')
   shown('Check local workspace before deciding')
@@ -115,7 +138,7 @@ def verify_reply_panel
   reply('return','c3','1','Keep focus after returning.')
   until_true('the last reply should restore the full-height workspace') do
     frame = screen
-    !frame.include?('Awaiting reply') && frame.include?('M1  ·  codex') &&
+    !frame.include?('Awaiting reply') && frame.include?('K1 Verify 1') &&
       !frame.include?('Search project  ·  codex')
   end
   abort 'one of the decisions was not recorded' unless %w[d9 d10 d11].all? { |id| registry.dig('decisions',id,'answer') }
@@ -128,7 +151,23 @@ end
 # Open role defaults from the visible settings entry.
 def open_models
   click('NMK Settings')
-  shown('N Default Agent')
+  shown('Shared Codex provider')
+end
+
+# Focus the global provider value, e.g. "next" also occurs in the settings heading.
+def click_global_provider(value)
+  line, y = shown('Agent / Provider').lines.each_with_index.find { |row, _| row.include?('Agent / Provider') }
+  x = line.index(value, line.index('Agent / Provider') + 'Agent / Provider'.length) + 1
+  tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
+end
+
+# Click the effort cell under its column heading, e.g. M selects the second role row.
+def click_role_effort(role)
+  lines = shown('Shared Codex provider').lines
+  header = lines.index { |line| line.match?(/Agent\s+Model\s+Effort\s+Provider/) }
+  x = lines.fetch(header).index('Effort') + 1
+  y = header + %w[N M K].index(role) + 2
+  tmux('send-keys', '-l', '-t', @target, "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
 end
 
 # Choose one Agent's provider through its own right-click menu.
@@ -175,7 +214,7 @@ def capture(name)
   File.write(cast,[{version:2,width:width,height:height}.to_json,[0.1,'o',ansi].to_json].join("\n")+"\n")
   font_dir = ENV['GSDV_TUI_CAPTURE_FONT_DIR']
   fonts = font_dir ? ['--font-dir',font_dir] : []
-  raise 'terminal frame render failed' unless system('agg','-q',*fonts,'--font-family','DejaVuSansM Nerd Font Mono,DejaVu Sans Mono','--font-size','14','--last-frame-duration','0.1',cast,gif) &&
+  raise 'terminal frame render failed' unless system('agg','-q',*fonts,'--font-family','DejaVuSansM Nerd Font Mono,DejaVu Sans Mono,Menlo,Hiragino Sans GB','--font-size','14','--last-frame-duration','0.1',cast,gif) &&
     system('magick',gif+'[-1]',File.join(@images,name+'.png'))
 end
 
@@ -293,14 +332,14 @@ begin
   File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1',m2:'M2'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
   begin
     start_tui
-    shown('Workflow')
+    shown('[Alt]')
     key('F8')
-    graph=shown('Repo')
-    abort 'the worker name renders twice' unless shown('K1 Verify 1').scan('Verify 1').size == 1
+    graph=shown('Task')
+    abort 'the worker name renders twice' if graph.scan('Verify 1').size > 1
     abort 'management shortcuts still in graph header' if graph.include?('[m] New scheduler') || graph.include?('[a] Assign')
     if reply_panel
       verify_reply_panel
-      puts 'PASS full-width native replies, draft restore, decisions and reviews in one N session'
+      puts 'PASS lower-left replies, full-height native terminal, drafts and manager restoration'
       exit
     end
     click('[…]')
@@ -308,8 +347,8 @@ begin
     shown('NMK Settings')
     capture('tui-graph-menu')
     key('Escape')
-    root_line,root_y=shown('Root').lines.each_with_index.find { |line,_| line.include?('Root') }
-    root_x=root_line.index('Root')+3
+    root_line,root_y=shown('[ ▤ ]').lines.each_with_index.find { |line,_| line.include?('[ ▤ ]') }
+    root_x=root_line.index('[ ▤ ]')+3
     tmux('send-keys','-l','-t',@target,"\e[<2;#{root_x};#{root_y+1}M\e[<2;#{root_x};#{root_y+1}m")
     shown('Assign scheduler')
     capture('tui-node-menu')
@@ -382,23 +421,37 @@ begin
     abort 'saving identical settings restarted the nodes' unless (pids_before - codex_children).empty?
     open_models
     defaults=screen
-    abort 'wrong Codex N default' unless defaults.match?(/Codex N Effort.*Default \(xhigh\)/)
-    abort 'wrong Codex M default' unless defaults.match?(/Codex M Effort.*Default \(xhigh\)/)
-    abort 'wrong Codex K default' unless defaults.match?(/Codex K Effort.*Default \(high\)/)
-    abort 'wrong Claude default' unless defaults.match?(/Claude Effort.*Default \(high\)/)
-    click('Codex M Effort')
+    abort 'wrong Codex N/M default' unless defaults.match?(%r{Codex N/M model/effort\s+gpt-6\.2-astra\s+xhigh})
+    abort 'wrong Codex K default' unless defaults.match?(%r{Codex K model/effort\s+gpt-6\.2-sol\s+high})
+    abort 'wrong Claude default' unless defaults.match?(%r{Claude N/M/K model/effort\s+opus-5\.5\s+high})
+    click_role_effort('M')
+    shown('medium')
+    key('Down')
     key('Enter')
-    until_true('Codex M effort override was not saved') { registry.dig('models','codex_m_effort') == 'low' }
+    key('Enter')
+    until_true('Codex M effort override was not saved') { registry.dig('models','codex_m_effort') == 'medium' }
     shown('Keyboard')
     open_models
-    click('Codex M Effort')
-    key('Left')
-    key('Left')
+    click_role_effort('M')
+    shown('medium')
+    key('Up')
+    key('Enter')
     key('Enter')
     until_true('Codex M effort did not return to the default') { registry.dig('models','codex_m_effort').nil? }
     shown('Keyboard')
+    # The inherited name can already be the new backend while the old generation still runs.
+    open_models
+    click_global_provider('fixture')
+    tmux('send-keys','-l','-t',@target,'next')
+    key('Enter')
+    until_true('next-launch default was not saved') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == 'next' }
+    running_before_pin = codex_children
     open_model_provider('M1')
-    7.times { key('BSpace') }
+    key('Enter')
+    shown('Keyboard')
+    abort 'unchanged empty override pinned a provider' if registry.dig('agent_configs','m1','model_provider')
+    abort 'unchanged empty override restarted M1' unless (running_before_pin - codex_children).empty?
+    open_model_provider('M1')
     tmux('send-keys','-l','-t',@target,'next')
     key('Enter')
     until_true('M1 provider was not persisted') do
@@ -420,6 +473,11 @@ begin
     _, queue_error, queued = Open3.capture3(queue_env, 'codex', 'queue', '--thread', old_manager,
       '--message', "[NMK message from k2]\nOutdated manager queue sentinel", chdir:@workspace)
     abort "cannot seed the old manager queue: #{queue_error}" unless queued.success?
+    open_models
+    click_global_provider('next')
+    4.times { key('BSpace') }
+    key('Enter')
+    until_true('global provider did not clear') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == '' }
     File.write(File.join(@tmp, 'delay-manager-resume'), '')
     open_model_provider('M1')
     4.times { key('BSpace') }
@@ -434,13 +492,13 @@ begin
     abort 'stale input reached the manager before the audit' if File.exist?(File.join(@tmp,'stale-manager-message'))
     key('Enter')
     shown('Ask Codex to do anything')
-    probe='Check local workspace'
+    probe='Check local workspace after resume'
 
     tmux('send-keys','-l','-t',@target,probe)
     shown(probe)
     sleep 0.5 # The native paste detector finishes its burst before accepting Enter.
     key('Enter')
-    shown('Workspace verified locally.')
+    shown('Resumed workspace verified.')
     tmux('send-keys','-l','-t',@target,'/')
     shown('/model')
     capture('tui-codex')
@@ -474,7 +532,7 @@ begin
     shown('Restart')
     click('Switch agent')
     click('claude')
-    shown('Switching Agent type')
+    shown('Switch agent and resume its previous session')
     key('Enter')
     until_true('Claude initialization') { frame=screen; frame if frame.include?('Yes, I accept') || frame.include?('Claude Code v') }
     if screen.include?('Yes, I accept')

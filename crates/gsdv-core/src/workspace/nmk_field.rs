@@ -7,8 +7,6 @@ pub enum NmkField {
     Model,
     /// Codex provider for the addressed Agent.
     ModelProvider,
-    /// Process working directory.
-    WorkDir,
     /// Directory used for opening code references.
     HelixDir,
     /// User-visible name of a manager or worker.
@@ -22,7 +20,6 @@ impl NmkField {
         match self {
             Self::Model => "Agent model",
             Self::ModelProvider => "Agent model provider",
-            Self::WorkDir => "Agent work-dir",
             Self::HelixDir => "Code work-dir",
             Self::Name => "Rename",
             Self::Restart => "Restart Agent",
@@ -36,7 +33,6 @@ impl NmkField {
         match self {
             Self::Model => NmkAgentAction::Model(optional()),
             Self::ModelProvider => NmkAgentAction::ModelProvider(optional()),
-            Self::WorkDir => NmkAgentAction::WorkDir(optional().map(PathBuf::from)),
             Self::HelixDir => NmkAgentAction::HelixWorkDir(optional().map(PathBuf::from)),
             Self::Name => NmkAgentAction::Rename(value.to_owned()),
             Self::Restart => NmkAgentAction::Restart { resume },

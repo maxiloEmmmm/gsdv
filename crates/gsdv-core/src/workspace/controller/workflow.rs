@@ -755,6 +755,26 @@ pub trait WorkflowActions: WorkspaceHost {
         if open_mode == WorkflowTargetOpenMode::QuickModal {
             self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
         }
+        if open_mode == WorkflowTargetOpenMode::NmkStep {
+            let workspace = self.workspace.workspaces[active_index].path.clone();
+            let Some(id) = self
+                .workspace
+                .nmk_views
+                .get(&workspace)
+                .and_then(|view| {
+                    view.requirements
+                        .iter()
+                        .find(|row| row.markdown_target().as_ref() == Some(&target))
+                })
+                .map(|row| row.id.clone())
+            else {
+                return;
+            };
+            self.workspace.nmk_canvas_action(
+                &workspace,
+                crate::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+            );
+        }
         match target.clone() {
             WorkflowSelectionTarget::WorkspaceRoot { root_path } => {
                 if let Some(state) = self.workflow_states.get_mut(active_index) {
@@ -806,6 +826,17 @@ pub trait WorkflowActions: WorkspaceHost {
                 task_path,
                 step_path,
             } => {
+                if open_mode == WorkflowTargetOpenMode::NmkStep {
+                    // Reopening the same fragment keeps any edits still in progress.
+                    if self
+                        .workflow_states
+                        .get(active_index)
+                        .and_then(|state| state.editor.as_ref())
+                        .is_some_and(|editor| editor.target == target)
+                    {
+                        return;
+                    }
+                }
                 let task_editor = self.reusable_or_fresh_workflow_task_editor(&task_path);
                 let Some(editor) = self.workflow_editor_for_step(&task_path, &step_path) else {
                     self.push_toast(

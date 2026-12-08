@@ -1,5 +1,8 @@
 //! Agent RPC over the workspace's existing authenticated Unix hook socket.
 
+mod progress;
+pub use progress::Progress;
+
 use crate::{agent::AgentKind, hook, nmk_model::NmkTaskKind};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -77,6 +80,8 @@ pub enum Command {
         /// What to do, referring to the already-written document.
         text: String,
     },
+    /// Task N: start development for its unfinished Steps after a user request.
+    StartSteps,
     /// Repo, project or task N: tell the running Ns below it that its documents changed.
     Notify {
         /// What changed in which document.
@@ -253,14 +258,14 @@ pub enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// K: ask the source N a requirement-only question (see the ask-n condition).
+    /// N: mark a local question pending; K: ask the source N about its requirement.
     AskN {
         /// Assignment's change.
         change_id: String,
-        /// Question with current behavior, options and recommendation.
+        /// Question visible in the source N's reply list.
         question: String,
-        /// Current plan.
-        plan: u64,
+        /// Required for K's assignment; omitted for N's own question.
+        plan: Option<u64>,
     },
 }
 
@@ -272,7 +277,10 @@ Any role:
   gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
   gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
 N (requirement):
+  gsdv nmk ask-n CHANGE QUESTION               mark your own spoken question as awaiting reply
+  gsdv nmk withdraw DECISION REASON            clear your obsolete local question
   gsdv nmk submit development|smoke|research TEXT   development: step N only
+  gsdv nmk start-steps                         task N: start all unfinished Steps
   gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
   gsdv nmk amend CHANGE TEXT
   gsdv nmk accept CHANGE ROUND
@@ -292,7 +300,7 @@ M (manager):
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk depend FIX --change CHANGE --plan PLAN
-  gsdv nmk run CHANGE --plan PLAN
+  gsdv nmk run CHANGE --plan PLAN             follow Suite progress until its verdict (Ctrl-C cancels)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE
   gsdv nmk discard TARGET
@@ -430,6 +438,7 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["discard", target] => Command::Discard {
             target: text(target),
         },
+        ["start-steps"] => Command::StartSteps,
         ["notify", body] => Command::Notify { text: text(body) },
         ["spec", "edit", node, rest @ ..] => {
             let options = flags(rest, &["--old-file", "--new-file"])?;
@@ -557,10 +566,15 @@ fn parse(args: &[&str]) -> Result<Command> {
             question: text(question),
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
+        ["ask-n", change, question] => Command::AskN {
+            change_id: text(change),
+            question: text(question),
+            plan: None,
+        },
         ["ask-n", change, question, rest @ ..] => Command::AskN {
             change_id: text(change),
             question: text(question),
-            plan: plan(&flags(rest, &["--plan"])?)?,
+            plan: Some(plan(&flags(rest, &["--plan"])?)?),
         },
         _ => bail!("{HELP}"),
     })
@@ -583,6 +597,7 @@ pub fn call(command: Command) -> Result<Value> {
         token: required(TOKEN_ENV)?,
         command,
     };
+    let follow = matches!(request.command, Command::Run { .. });
     let frame = hook::encode_hook_frame(KEY, &serde_json::to_string(&request)?)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -592,6 +607,11 @@ pub fn call(command: Command) -> Result<Value> {
                 .await
                 .context("connect to gsdv")?;
             stream.write_all(&frame).await.context("send command")?;
+            if follow {
+                return progress::read_reply(stream)
+                    .await?
+                    .map_err(anyhow::Error::msg);
+            }
             let mut bytes = Vec::new();
             stream
                 .read_to_end(&mut bytes)
@@ -615,7 +635,7 @@ pub fn call(_: Command) -> Result<Value> {
 pub async fn serve(
     mut stream: tokio::net::UnixStream,
     data: &str,
-    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>) -> bool,
+    enqueue: impl FnOnce(Request, tokio::sync::oneshot::Sender<Reply>, Progress) -> bool,
 ) {
     use tokio::io::AsyncWriteExt;
     let reply = match serde_json::from_str::<Request>(data) {
@@ -627,11 +647,22 @@ pub async fn serve(
                 Command::RegisterSession { .. } | Command::ClaudeActivity { .. }
             );
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            if !enqueue(request, sender) {
+            let (progress, diagnostics) = if matches!(request.command, Command::Run { .. }) {
+                let (progress, diagnostics) = Progress::channel();
+                (progress, Some(diagnostics))
+            } else {
+                (Progress::default(), None)
+            };
+            if !enqueue(request, sender, progress) {
                 Err("gsdv event loop is closed".into())
             } else if signal {
                 Ok(Value::Object(Default::default()))
             } else {
+                if let Some(diagnostics) = diagnostics
+                    && progress::forward(&mut stream, diagnostics).await.is_err()
+                {
+                    return;
+                }
                 receiver
                     .await
                     .unwrap_or_else(|_| Err("workspace closed before completion".into()))

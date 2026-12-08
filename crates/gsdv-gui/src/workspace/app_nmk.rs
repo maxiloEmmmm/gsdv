@@ -1,5 +1,6 @@
 //! Workspace ownership of the N:M:K canvas and the selected structured conversation.
 use super::*;
+use gsdv_core::nmk_canvas::NmkCanvasAction;
 use gsdv_core::nmk_model::NmkRole;
 pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl GsdvGuiApp {
@@ -19,16 +20,6 @@ impl GsdvGuiApp {
             .nmk_views
             .get(&path)
             .and_then(|view| view.selected.clone());
-        if let Some(id) = selected.as_deref() {
-            let side = (ui.available_width() * 0.38)
-                .clamp(270.0, 460.0)
-                .min(ui.available_width());
-            Panel::right(("nmk-sidebar", &path))
-                .exact_size(side)
-                .show(ui, |ui| {
-                    self.nmk_terminal_surface(ui, &path, id);
-                });
-        }
         let empty = WorkspaceNodes::default();
         let view = self.common.workspace.nmk_views.get(&path).unwrap_or(&empty);
         let workspace = &self.common.workspace.workspaces[index];
@@ -40,17 +31,21 @@ impl GsdvGuiApp {
         {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
+        let step_target = view
+            .previewed_step()
+            .and_then(|step| step.markdown_target());
         let mut node_action = None;
         let mut pause_action = None;
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
+                active_titles: view.active_workflow_titles(&workspace.nmk),
                 cache: &view.canvas,
                 state: &workspace.nmk,
                 startup: view.startup.as_ref(),
                 requirements: &view.requirements,
-                expanded: &view.expanded,
-                selected: selected.as_deref(),
+                navigation: view.workflow_node.as_deref(),
+                selected: selected.as_deref().or(view.preview_step.as_deref()),
                 active_manager: view
                     .active_manager
                     .as_deref()
@@ -70,6 +65,79 @@ impl GsdvGuiApp {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Canvas(path.clone(), action),
             )));
+        }
+        let owner = self
+            .common
+            .workspace
+            .nmk_views
+            .get(&path)
+            .and_then(|v| v.workflow_node.clone())
+            .or_else(|| {
+                self.common
+                    .workspace
+                    .nmk_views
+                    .get(&path)?
+                    .requirements
+                    .first()
+                    .map(|r| r.id.clone())
+            });
+        let mut tab_action = None;
+        ui.horizontal(|ui| {
+            if ui.selectable_label(step_target.is_some(), "MD").clicked() {
+                tab_action = owner
+                    .clone()
+                    .map(|id| NmkCanvasAction::PreviewStep(Some(id)));
+            }
+            if ui
+                .selectable_label(
+                    selected.is_some(),
+                    i18n::text(self.common.app_language, "Agent"),
+                )
+                .clicked()
+            {
+                tab_action = selected.clone().or(owner).map(NmkCanvasAction::Select);
+            }
+        });
+        if let Some(action) = tab_action {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Canvas(path.clone(), action),
+            )));
+        }
+        if let Some(id) = selected.as_deref() {
+            self.nmk_terminal_surface(ui, &path, id);
+        }
+        if let Some(target) = step_target.as_ref() {
+            match target {
+                WorkflowSelectionTarget::Task { .. } => {
+                    self.workflow_task_desc_editor_surface_inner(ui, true)
+                }
+                WorkflowSelectionTarget::WorkspaceRoot { .. }
+                | WorkflowSelectionTarget::Project { .. } => self.nmk_document_preview(ui, target),
+                WorkflowSelectionTarget::Step { .. } => {}
+            }
+        }
+        if let Some(target) = step_target
+            && self
+                .common
+                .workflow_states
+                .get(index)
+                .and_then(|state| state.editor.as_ref())
+                .is_some_and(|editor| editor.target == target)
+        {
+            let preview = self.common.workflow_states[index].preview_fragments;
+            ui.horizontal(|ui| {
+                let language = self.common.app_language;
+                let toggle = if preview { "Edit" } else { "Preview" };
+                if secondary_action(ui, i18n::text(language, toggle)).clicked() {
+                    self.queue_app_event(AppEvent::InputUiCommand(
+                        UiCommand::ToggleMarkdownEditorPreview,
+                    ));
+                }
+                if primary_action(ui, i18n::text(language, "Save")).clicked() {
+                    self.queue_app_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
+                }
+            });
+            self.workflow_step_editor_surface_inner(ui, true);
         }
         if let Some(action) = pause_action {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
@@ -122,6 +190,8 @@ impl GsdvGuiApp {
                     self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
                         path,
                         models: ws.nmk.models.clone(),
+                        defaults: self.nmk_defaults.clone(),
+                        column_text: String::new(),
                     }));
                 }
             }

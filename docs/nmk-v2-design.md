@@ -105,7 +105,7 @@
 ### 2.6 R4 租约
 
 - 门槛运行由 gsdv 执行（第 3 节），gsdv 是正确的租约客户端：catalog 里 `exclusive` 的 `resource_claims`，按资源名字典序逐个阻塞 `make lease-acquire KIND=<resource>`，每拿到一个立即由 gsdv 自己的子进程 `lease-hold`，运行结束后结束 hold 进程。证据只来自这些运行，K 不按协议用桌面也污染不了验收证据。
-- K 开发期跑 suite 用 `gsdv nmk run`（E8）：gsdv 在运行目录里替它跑、替它拿租约，结果作为 digest 回来。
+- K 开发期跑 suite 用 `gsdv nmk run`（E8）：gsdv 在运行目录执行 Suite 并持有租约。K 在同一次命令会话读取进度、取消自测或取得最终判定。
 - K 临时手动操作桌面仍按 [lease-protocol.md](lease-protocol.md) 用 Makefile 的 `lease-*`。这一段 gsdv 无法察觉是否合规；项目可以让桌面驱动要求有效租约才工作，这属于项目侧的强制。
 
 ### 2.7 R5 跨 step 修复不进当前变更
@@ -357,7 +357,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 ### 3.5 在哪跑
 
-- **运行目录**（D4）：`<store 目录>/nmk/<ws>/runs/rN`，detached worktree，按提交切换（只改内容变了的文件）。构建由项目的 Makefile 负责。上限 `GSDV_NMK_RUN_DIRS`。集成目录装着所有待验变更，一个变更失败会被算到别的变更头上，所以门槛不在集成目录跑，集成目录只给用户试用。
+- **运行目录**（D4）：`<store 目录>/nmk/<ws>/runs/rN`，detached worktree，按提交切换（只改内容变了的文件）。构建由项目的 Makefile 负责。NMK 设置中的「Suite 并发数（全局）」控制同一进程所有工作区的运行目录上限，保存立即生效。留空时取 `GSDV_NMK_RUN_DIRS`，未指定有效正整数时取 3。集成目录装着所有待验变更，一个变更失败会被算到别的变更头上，所以门槛不在集成目录跑，集成目录只给用户试用。
 - **调度**：suite 队列 FIFO；队首的 exclusive claims 与正在运行的冲突时，后面不冲突的可以先跑。
 - **超时**：一次运行的总时限 `GSDV_NMK_RUN_TIMEOUT_SECS`；到时结束进程树（`GSDV_NMK_PROC` 标记），判 `invalid`。
 

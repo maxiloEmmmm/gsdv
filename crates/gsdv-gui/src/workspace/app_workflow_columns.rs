@@ -40,6 +40,23 @@ impl WorkflowColumnProgress {
 }
 
 impl GsdvGuiApp {
+    /// Render the loaded repository or project Markdown in NMK, e.g. the root document.
+    pub(super) fn nmk_document_preview(&mut self, ui: &mut Ui, target: &WorkflowSelectionTarget) {
+        let Some(tree) = self
+            .common
+            .workflow_states
+            .get(self.active_workspace())
+            .and_then(|s| s.tree.as_ref())
+        else {
+            return;
+        };
+        let tree = workflow_column_selected_tree(tree, Some(target)).unwrap_or(tree);
+        let Some((path, text)) = workflow_column_selected_document(tree, Some(target)) else {
+            return;
+        };
+        let blocks = self.workflow_preview_blocks(text, path);
+        workflow_column_markdown_preview(ui, &blocks, self.common.workspace.theme_mode);
+    }
     /// 绘制 Repo|Project|Task|Step|工作台 Workflow modal。
     ///
     /// 适用场景：底栏 Workflow 按钮。示例：选择 step -> 右侧 task/step 上下工作台。
@@ -289,6 +306,7 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
+                        self.common.app_language,
                         repo,
                         &repo_target,
                         workflow_agent_targets,
@@ -370,6 +388,7 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
+                        self.common.app_language,
                         tree,
                         &project_target,
                         workflow_agent_targets,
@@ -471,6 +490,7 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
+                        self.common.app_language,
                         tree,
                         &task_target,
                         workflow_agent_targets,
@@ -765,6 +785,7 @@ fn workflow_column_step_rows(
         egui_antd::context_menu(ui, &response, |ui| {
             workflow_agent_menu_items(
                 ui,
+                language,
                 tree,
                 &step_target,
                 workflow_agent_targets,
@@ -869,6 +890,7 @@ fn workflow_target_is_busy(
 /// 适用场景：Repo、Project、Task、Step 右键菜单。例：已有 target -> 同时显示销毁项。
 fn workflow_agent_menu_items(
     ui: &mut Ui,
+    language: AppLanguage,
     tree: &WorkflowTree,
     selection: &WorkflowSelectionTarget,
     existing: &BTreeSet<data::WorkflowAgentTarget>,
@@ -878,11 +900,13 @@ fn workflow_agent_menu_items(
     let Some(binding) = crate::workspace::workflow::workflow_agent_binding(tree, selection) else {
         return;
     };
-    if egui_antd::menu_action(ui, "Agent").clicked() {
+    if egui_antd::menu_action(ui, i18n::text(language, "Agent")).clicked() {
         *open_target = Some(selection.clone());
         ui.close();
     }
-    if existing.contains(&binding.target) && egui_antd::menu_action(ui, "Destroy Agent").clicked() {
+    if existing.contains(&binding.target)
+        && egui_antd::menu_action(ui, i18n::text(language, "Destroy Agent")).clicked()
+    {
         *destroy_target = Some(selection.clone());
         ui.close();
     }

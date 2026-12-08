@@ -38,22 +38,14 @@ pub(super) fn sync_workflow_workbenches(
             Some(workspace_root.join(&task.path)),
             task_editor.and_then(|editor| editor.save_error.as_deref()),
         );
-        if let WorkflowSelectionTarget::Step { step_path, .. } = target
-            && let Some(step) = workflow::workflow_step_at_path(&task.steps, step_path)
-        {
-            let step_editor = state
-                .and_then(|state| state.editor.as_ref())
-                .filter(|editor| editor.task_path == task.path && editor.step_path == *step_path);
-            changed |= workbenches.sync(
-                "workflow-step".to_string(),
-                MarkdownWorkbenchTarget::Workflow(target.clone()),
-                step_editor.map_or(step.desc.as_str(), |editor| editor.step_text.as_str()),
-                step_editor.map_or(step.desc.as_str(), |editor| editor.saved_step_text.as_str()),
-                editable,
-                Some(workspace_root.join(&task.path)),
-                step_editor.and_then(|editor| editor.save_error.as_deref()),
-            );
-        }
+        changed |= sync_step_workbench(
+            "workflow-step",
+            target,
+            state,
+            workbenches,
+            editable,
+            workspace_root,
+        );
         return changed;
     }
     let path = match target {
@@ -74,6 +66,77 @@ pub(super) fn sync_workflow_workbenches(
         None,
     );
     changed
+}
+
+/// Bind the existing Markdown workbench to a Workflow fragment, e.g. an NMK Step in a nested repo.
+pub(super) fn sync_step_workbench(
+    key: &str,
+    target: &WorkflowSelectionTarget,
+    state: Option<&WorkflowUiState>,
+    workbenches: &mut MarkdownWorkbenches,
+    editable: bool,
+    workspace_root: &Path,
+) -> bool {
+    let Some(state) = state else { return false };
+    let Some(tree) = state.tree.as_ref() else {
+        return false;
+    };
+    let tree = selected_workflow_tree(tree, Some(target)).unwrap_or(tree);
+    let (task_path, step_path) = match target {
+        WorkflowSelectionTarget::Task { task_path } => {
+            let Some(task) = selected_workflow_task(tree, Some(target)) else {
+                return false;
+            };
+            let editor = state
+                .task_editor
+                .as_ref()
+                .filter(|e| e.task_path == *task_path);
+            return workbenches.sync(
+                key.to_owned(),
+                MarkdownWorkbenchTarget::Workflow(target.clone()),
+                editor.map_or(task.desc.as_str(), |e| &e.task_text),
+                editor.map_or(task.desc.as_str(), |e| &e.saved_task_text),
+                editable,
+                Some(workspace_root.join(task_path)),
+                editor.and_then(|e| e.save_error.as_deref()),
+            );
+        }
+        WorkflowSelectionTarget::WorkspaceRoot { root_path }
+        | WorkflowSelectionTarget::Project { root_path } => {
+            let text = workflow::selected_markdown(tree, Some(target)).unwrap_or_default();
+            return workbenches.sync(
+                key.to_owned(),
+                MarkdownWorkbenchTarget::Document(root_path.clone()),
+                &text,
+                &text,
+                editable,
+                Some(workspace_root.join(root_path)),
+                None,
+            );
+        }
+        WorkflowSelectionTarget::Step {
+            task_path,
+            step_path,
+        } => (task_path, step_path),
+    };
+    let Some(step) = selected_workflow_task(tree, Some(target))
+        .and_then(|task| workflow::workflow_step_at_path(&task.steps, step_path))
+    else {
+        return false;
+    };
+    let editor = state
+        .editor
+        .as_ref()
+        .filter(|editor| editor.target == *target);
+    workbenches.sync(
+        key.to_owned(),
+        MarkdownWorkbenchTarget::Workflow(target.clone()),
+        editor.map_or(&*step.desc, |editor| &editor.step_text),
+        editor.map_or(&*step.desc, |editor| &editor.saved_step_text),
+        editable,
+        Some(workspace_root.join(task_path)),
+        editor.and_then(|editor| editor.save_error.as_deref()),
+    )
 }
 
 /// 同步 Dir 当前文件的 Markdown 工作台。
@@ -154,6 +217,7 @@ impl Progress {
 ///
 /// 适用场景：TUI Workflow 一级视图。示例：点击 task 后右侧显示上下工作台。
 pub(super) fn draw_workflow_columns(
+    language: AppLanguage,
     browser: &mut WorkflowBrowser,
     workbenches: &mut MarkdownWorkbenches,
     frame: &mut [RenderLine],
@@ -167,7 +231,7 @@ pub(super) fn draw_workflow_columns(
     let Some(tree) = state.and_then(|state| state.tree.as_ref()) else {
         let message = state
             .and_then(|state| state.load_error.as_deref())
-            .unwrap_or("Loading workflow...");
+            .unwrap_or(i18n::text(language, "Loading workflow..."));
         set_base_text(frame, 0, 1, message, size.0.saturating_sub(2));
         return;
     };
@@ -284,6 +348,7 @@ pub(super) fn draw_workflow_columns(
     }
     x = x.saturating_add(column_width).saturating_add(1);
     draw_workflow_workbench(
+        language,
         browser,
         workbenches,
         frame,
@@ -314,6 +379,7 @@ pub(super) fn workflow_workbench_rect(size: (u16, u16)) -> TuiRect {
 ///
 /// 适用场景：TUI Dir 一级视图。示例：点击目录产生右侧下一列。
 pub(super) fn draw_directory_columns(
+    language: AppLanguage,
     browser: &mut DirectoryBrowser,
     workbenches: &mut MarkdownWorkbenches,
     frame: &mut [RenderLine],
@@ -377,6 +443,7 @@ pub(super) fn draw_directory_columns(
         .saturating_mul(column_width.saturating_add(1));
     let _ = document;
     draw_markdown_workbench(
+        language,
         workbenches,
         "directory",
         frame,
@@ -551,6 +618,7 @@ fn append_step_rows(
 ///
 /// 适用场景：root/project 全屏预览；task 保持上下 task/step 布局。
 fn draw_workflow_workbench(
+    language: AppLanguage,
     browser: &mut WorkflowBrowser,
     workbenches: &mut MarkdownWorkbenches,
     frame: &mut [RenderLine],
@@ -565,6 +633,7 @@ fn draw_workflow_workbench(
     if let Some(task) = task {
         let top_height = height.saturating_mul(45) / 100;
         draw_markdown_workbench(
+            language,
             workbenches,
             "workflow-task",
             frame,
@@ -589,6 +658,7 @@ fn draw_workflow_workbench(
         };
         if step.is_some() {
             draw_markdown_workbench(
+                language,
                 workbenches,
                 "workflow-step",
                 frame,
@@ -604,6 +674,7 @@ fn draw_workflow_workbench(
         }
     } else {
         draw_markdown_workbench(
+            language,
             workbenches,
             "workflow-primary",
             frame,

@@ -3,6 +3,7 @@
 # click-to-focus + wheel zoom, preview scrolling/clipping, enter animation and inline spec errors.
 # Example: bash tests/e2e/third_party/tui_markdown_charts.sh [binary] [capture-dir]
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
@@ -91,11 +92,10 @@ jq -n \
 
 tmux -L "$socket_name" new-session -d -x 140 -y 48 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
-wait_for '[Dir]'
+wait_for '[Alt]'
 
 # Open Dir, select the workspace root, then charts.md.
-read -r dir_col dir_row < <(capture | locate '[Dir]' 1)
-click "$dir_col" "$dir_row"
+tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
 click 1 2
 wait_for 'charts.md'

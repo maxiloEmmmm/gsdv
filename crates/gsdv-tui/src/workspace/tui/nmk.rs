@@ -126,10 +126,7 @@ impl NativePane {
         }
         let ws = app.current_workspace()?;
         let provider = (*kind == AgentKind::Codex)
-            .then(|| {
-                let inherited = app.nmk_inherited_provider(ws, AgentKind::Codex);
-                ws.nmk.agent_codex_model_provider(id, inherited.as_deref())
-            })
+            .then(|| app.nmk_node_codex_provider(ws, id))
             .flatten();
         self.close = draw_terminal_header(
             frame,
@@ -167,9 +164,16 @@ impl NativePane {
 
     /// Forward native mouse cells, e.g. wheel scroll in the PTY without scrolling the reply list.
     fn mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp, workspace: &Path) {
-        if let Some((id, _)) = &self.target
-            && let Some(host) = app.nmk_host_mut(workspace, id)
-        {
+        let Some((id, _)) = &self.target else {
+            return;
+        };
+        if let Some(click) = self.terminal.output_at(self.rect, event) {
+            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenNmkOutput(
+                workspace.to_owned(),
+                id.clone(),
+                click,
+            )));
+        } else if let Some(host) = app.nmk_host_mut(workspace, id) {
             self.terminal.mouse(host, self.rect, event);
         }
     }
@@ -201,7 +205,7 @@ impl NmkTui {
             }
             self.reply = None;
         }
-        let owner = |id| (id, ws.nmk.provider(id, ws.agent_kind));
+        let owner = |id| (id, app.nmk_agent_kind(ws, id));
         let main = view
             .selected
             .as_deref()
@@ -241,40 +245,8 @@ impl NmkTui {
         let view = app.common.workspace.nmk_views.get(&ws.path)?;
         let requirements = app.nmk_requirements(app.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
-        let mut reply_area = TuiRect::default();
         self.graph_rect = area;
-        if !tabs.is_empty() && area.height >= 8 {
-            self.graph_rect.height /= 2;
-            let lower = TuiRect::new(
-                area.x,
-                self.graph_rect.bottom(),
-                area.width,
-                area.height - self.graph_rect.height,
-            );
-            reply_area = self.tabs.draw(
-                frame,
-                lower,
-                &tabs,
-                self.reply.as_deref(),
-                app.common.app_language,
-            );
-            if let Some(id) = &self.reply {
-                nmk_replies::current_item(
-                    frame,
-                    TuiRect::new(
-                        reply_area.x,
-                        reply_area.y + 1,
-                        reply_area.width,
-                        u16::from(reply_area.height >= 2),
-                    ),
-                    &tabs,
-                    id,
-                    app.common.app_language,
-                );
-            }
-        } else {
-            self.tabs = ReplyTabs::default();
-        }
+        let preview = view.previewed_step();
         let main_area = self.graph.draw(
             frame,
             self.graph_rect,
@@ -285,13 +257,50 @@ impl NmkTui {
             view.active_manager
                 .as_deref()
                 .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
-            self.main_terminal
-                .target
-                .as_ref()
-                .map(|(id, _)| id.as_str()),
+            self.reply.as_deref().or_else(|| {
+                self.main_terminal
+                    .target
+                    .as_ref()
+                    .map(|(id, _)| id.as_str())
+            }),
+            preview.is_some() && self.reply.is_none(),
+            !tabs.is_empty(),
             app.common.app_language,
+            busy_frame,
+            &view.active_workflow_titles(&ws.nmk),
             |id| node_activity(app, id, busy_frame),
         );
+        if tabs.is_empty() {
+            self.tabs = ReplyTabs::default();
+        } else {
+            self.tabs.draw(
+                frame,
+                self.graph.lower_area,
+                &tabs,
+                self.reply.as_deref(),
+                app.common.app_language,
+            );
+        }
+        let (main_area, reply_area) = if let Some(id) = self.reply.as_deref() {
+            nmk_replies::current_item(
+                frame,
+                pane_row(main_area, 2),
+                &tabs,
+                id,
+                app.common.app_language,
+            );
+            (
+                TuiRect::default(),
+                TuiRect::new(
+                    main_area.x,
+                    main_area.y + 1,
+                    main_area.width,
+                    main_area.height.saturating_sub(1),
+                ),
+            )
+        } else {
+            (main_area, TuiRect::default())
+        };
         let main_name = self
             .main_terminal
             .target
@@ -304,7 +313,13 @@ impl NmkTui {
         self.draft_discard.clear();
         let mut reply_body = pane_body(reply_area);
         if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
-            let rows = nmk_replies::draw_drafts(frame, reply_body, drafts, &mut self.draft_discard);
+            let rows = nmk_replies::draw_drafts(
+                app.common.app_language,
+                frame,
+                reply_body,
+                drafts,
+                &mut self.draft_discard,
+            );
             reply_body.y += rows;
             reply_body.height -= rows;
         }
@@ -389,6 +404,17 @@ impl NmkTui {
         self.graph
             .toolbar_at(x, y)
             .map(|target| (self.workspace.as_path(), target))
+    }
+
+    /// Locate the Step workbench for rendering and pointer routing, e.g. beside the Step column.
+    pub(super) fn markdown_area(&self) -> TuiRect {
+        self.graph.preview_area
+    }
+
+    /// Focus the editor above a reply terminal, e.g. clicking Edit transfers keyboard input.
+    pub(super) fn focus_markdown(&mut self) {
+        self.focus = Focus::Graph;
+        self.notice = None;
     }
 
     /// Check live input ownership, e.g. an answered decision cannot capture the next queued shortcut.
@@ -499,12 +525,14 @@ impl NmkTui {
             self.main_terminal.mouse(event, app, &self.workspace);
         } else if click && let Some(id) = self.tabs.node_at(x, y).map(str::to_owned) {
             self.open_reply(id, app);
+        } else if self.tabs.scroll(event) {
+            return true;
         } else if self.graph_rect.contains(x, y) {
             if let Some(action) = self.graph.mouse(event) {
                 self.graph_action(action, app);
             }
         } else {
-            return self.tabs.scroll(event);
+            return false;
         }
         true
     }
@@ -520,6 +548,13 @@ impl NmkTui {
 
     /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its reply tab.
     fn graph_action(&mut self, action: NmkCanvasAction, app: &mut WorkspaceApp) {
+        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Canvas(self.workspace.clone(), action),
+        )));
+    }
+
+    /// Apply a graph selection after draft navigation is resolved, e.g. open its reply terminal.
+    pub(super) fn apply_graph_action(&mut self, action: NmkCanvasAction, app: &mut WorkspaceApp) {
         match action {
             NmkCanvasAction::Select(id) => {
                 if app
@@ -528,9 +563,15 @@ impl NmkTui {
                 {
                     self.open_reply(id, app);
                 } else {
+                    self.reply = None;
                     self.focus = Focus::MainTerminal;
                     app.nmk_canvas_action(&self.workspace, NmkCanvasAction::Select(id));
                 }
+            }
+            action @ NmkCanvasAction::PreviewStep(_) => {
+                self.reply = None;
+                self.focus = Focus::Graph;
+                app.nmk_canvas_action(&self.workspace, action);
             }
             action => app.nmk_canvas_action(&self.workspace, action),
         }
@@ -544,7 +585,7 @@ impl NmkTui {
         else {
             return;
         };
-        let kind = ws.nmk.provider(&id, ws.agent_kind);
+        let kind = app.nmk_agent_kind(ws, &id);
         let index = app.active_workspace();
         if let Err(error) = app.common.workspace.start_nmk_node(index, &id) {
             app.push_toast(error, Color32::RED);

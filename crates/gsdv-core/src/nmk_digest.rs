@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 /// Closing instruction for a manager digest, e.g. appended after the ledger delta.
 const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue and branch, trial worktree, single-K review, return redispatch, squashing accepted changes into the trunk, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
 /// Closing instruction for a worker digest.
-const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. Report with `gsdv nmk progress|result|ask|ask-n` and end the turn when waiting.";
+const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. While a Suite probe is running or queued, keep this turn open and read the same command session until its verdict or cancellation. End the turn when waiting for a person or another change.";
 /// Closing instruction for a requirement digest.
 const REQUIREMENT_TAIL: &str = "Present these to the user in this conversation and record their verdicts with `gsdv nmk accept|return|answer`.";
 
@@ -102,6 +102,9 @@ pub fn digest(
     text.push_str(match role {
         NmkRole::M => MANAGER_TAIL,
         NmkRole::K => WORKER_TAIL,
+        NmkRole::N if entries.iter().any(|entry| entry.request_development) => {
+            "The user requested development for this Step. Read its specification and run `\"$GSDV_BIN\" nmk submit development TEXT` with the scope of the work. Present any separate questions or reviews to the user."
+        }
         NmkRole::N => REQUIREMENT_TAIL,
     });
     text
@@ -273,9 +276,10 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
 
 /// The event N receives for an open question, shared by the online and catch-up paths.
 /// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …".
-pub fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
-    let from = decision.worker.as_deref().unwrap_or(&decision.manager);
+pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
+    let from = decision.asked_by();
     let text = match decision.kind {
+        NmkDecisionKind::LocalQuestion => return None,
         NmkDecisionKind::Question => format!(
             "decision {id} about {} from {from}; reply_to={}\n{}\nAsk the user in this conversation, write the conclusion into the document, then run `gsdv nmk answer {id} TEXT`.",
             decision.change_id,
@@ -290,7 +294,7 @@ pub fn decision_entry(id: &str, decision: &NmkDecision) -> MailEntry {
             decision.change_id
         ),
     };
-    MailEntry::new(None, text).about(Question::Asked(id.to_owned()))
+    Some(MailEntry::new(None, text).about(Question::Asked(id.to_owned())))
 }
 
 /// Everything a requirement still owes the user, as the events it would have received
@@ -307,7 +311,7 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
     decisions.sort_by_key(|(id, _)| serial(id));
     let mut entries: Vec<MailEntry> = decisions
         .into_iter()
-        .map(|(id, decision)| decision_entry(id, decision))
+        .filter_map(|(id, decision)| decision_entry(id, decision))
         .collect();
     let mut reviews: Vec<(&String, &NmkChange)> = state
         .changes

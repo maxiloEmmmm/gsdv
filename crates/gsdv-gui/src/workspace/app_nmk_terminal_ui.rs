@@ -5,6 +5,7 @@ use crate::workspace::nmk_model::NmkAgentAction;
 impl GsdvGuiApp {
     /// Render only the selected node's PTY. Example: reopening k1 uses its own process and selection buffer.
     pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
+        let language = self.common.app_language;
         let mut discard = None;
         if let Some(rows) = self
             .common
@@ -16,11 +17,20 @@ impl GsdvGuiApp {
             .filter(|rows| !rows.is_empty())
         {
             ui.collapsing(
-                format!("待发出 · 输入 done 发出 {} 项", rows.len()),
+                i18n::text_with_arg(
+                    language,
+                    "Pending · type done to send {count} items",
+                    "{count}",
+                    rows.len().to_string(),
+                ),
                 |ui| {
                     for draft in rows {
                         ui.horizontal(|ui| {
-                            if ui.small_button("×").on_hover_text("放弃待发出项").clicked() {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text(i18n::text(language, "Discard pending item"))
+                                .clicked()
+                            {
                                 discard = Some(draft.id());
                             }
                             ui.label(draft.label());
@@ -38,7 +48,6 @@ impl GsdvGuiApp {
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
-        let language = self.common.app_language;
         let output = self.nmk_host_mut(path, id).and_then(|host| {
             host.ui(
                 ui,
@@ -68,7 +77,7 @@ impl GsdvGuiApp {
         let workspace = &self.common.workspace.workspaces[self.active_workspace()];
 
         let state = &workspace.nmk;
-        let kind = state.provider(id, workspace.agent_kind);
+        let kind = self.nmk_agent_kind(workspace, id);
         let config = state.agent_config(id);
         let mut slot_action = None;
         let mut pause_action = None;
@@ -128,10 +137,9 @@ impl GsdvGuiApp {
         let workspace = &self.common.workspace.workspaces[index];
         let state = &workspace.nmk;
         let config = state.agent_config(id);
-        let kind = state.provider(id, workspace.agent_kind);
+        let kind = self.nmk_agent_kind(workspace, id);
         let language = self.common.app_language;
-        let inherited = self.nmk_inherited_provider(workspace, AgentKind::Codex);
-        let provider = state.agent_codex_model_provider(id, inherited.as_deref());
+        let (_, effort) = self.nmk_model_effort(workspace, id, kind);
         let mut action = None;
         let name = state
             .managers
@@ -143,11 +151,11 @@ impl GsdvGuiApp {
             AgentSlotId::Subagent(id.to_owned()),
             !self.nmk_host_running(index, id),
             kind,
-            Some(state.agent_model(id, kind)),
-            provider.as_deref(),
-            Some("high"),
+            config.model_override(kind),
+            config.provider_override(kind),
+            Some(effort),
             (kind == AgentKind::Codex).then_some(true),
-            config.work_dir.as_deref(),
+            None,
             config.helix_work_dir.as_deref(),
             name,
             state.session(id, kind),
@@ -213,7 +221,6 @@ impl GsdvGuiApp {
                     A::SetModelProvider { model_provider, .. } => {
                         edit(NmkField::ModelProvider, model_provider)
                     }
-                    A::SetWorkDir { work_dir, .. } => edit(NmkField::WorkDir, work_dir),
                     A::SetHelixWorkDir { work_dir, .. } => edit(NmkField::HelixDir, work_dir),
                     A::RenameSubagent { name, .. } => edit(NmkField::Name, name),
                     _ => return,

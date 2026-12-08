@@ -4,6 +4,7 @@
 # after a data / spec file changes, and inline errors for a missing file and a path escape.
 # Example: bash tests/e2e/third_party/tui_chart_files.sh [binary] [capture-dir]
 set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
@@ -98,10 +99,9 @@ jq -n \
 
 tmux -L "$socket_name" new-session -d -x 150 -y 60 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
-wait_for '[Dir]'
+wait_for '[Alt]'
 
-read -r dir_col dir_row < <(capture | locate '[Dir]' 1)
-click "$dir_col" "$dir_row"
+tui_quick_action "$socket_name" "$target" Dir
 wait_for 'Root'
 click 1 2
 wait_for 'report.md'
