@@ -11,8 +11,8 @@ use crate::workspace::terminal_host::{
 };
 use anyhow::{Context, Result};
 use crossterm::event::{
-    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode,
-    MouseButton, MouseEvent, MouseEventKind,
+    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+    MouseEvent, MouseEventKind,
 };
 use crossterm::queue;
 use crossterm::style::Print;
@@ -51,6 +51,7 @@ mod nmk_terminal;
 mod pomodoro;
 #[path = "tui/quick_actions.rs"]
 mod quick_actions;
+use quick_actions::icons as quick_icons;
 #[path = "tui/render.rs"]
 mod render;
 #[path = "tui/settings.rs"]
@@ -1840,7 +1841,7 @@ impl termframe::widgets::MenuEntry for MenuItem {
 
     fn submenu(&self) -> Option<Vec<Self>> {
         match &self.action {
-            Some(MenuAction::Submenu(items)) => Some(items.clone()),
+            Some(MenuAction::Submenu { items, .. }) => Some(items.clone()),
             _ => None,
         }
     }
@@ -1864,8 +1865,13 @@ enum MenuAction {
         message: String,
         action: TuiAppAction,
     },
-    /// 打开保持父菜单可见的二级菜单。
-    Submenu(Vec<MenuItem>),
+    /// Open child actions under their own title, e.g. Layout -> Split column.
+    Submenu {
+        /// Glyph used when the entry is shown in Quick actions.
+        icon: quick_icons::Icon,
+        /// Entries presented in the child menu.
+        items: Vec<MenuItem>,
+    },
     /// 在 Workflow 浏览器打开节点。
     SelectWorkflow(WorkflowSelectionTarget),
     /// 通过终端 OSC 52 复制文本。
@@ -2017,8 +2023,6 @@ struct TuiState {
     terminal_output_pending: bool,
     /// 终端输出通知：合并成一个待处理的 `AppEvent::TuiTerminalOutput`。
     terminal_output_notify: Option<(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
-    /// Tracks physical launcher-key presses before routing keys to overlays and PTYs.
-    launcher_tap: quick_actions::ModifierTap,
     /// 当前终端尺寸。
     size: (u16, u16),
     /// TUI 已观察到的等级模式 leader。
@@ -2097,7 +2101,6 @@ impl TuiState {
         Self {
             fps,
             nmk: Default::default(),
-            launcher_tap: quick_actions::ModifierTap::new(capabilities.kitty_keyboard),
             terminal_output_pending: false,
             terminal_output_notify: None,
             size,
@@ -3267,19 +3270,24 @@ impl TuiState {
         if self.native_selection.observe(&event) {
             self.dirty = true;
         }
-        if self.launcher_tap.observe(&event) {
-            self.toggle_quick_actions(app);
-        }
         match event {
-            TerminalEvent::Key(key) if self.launcher_tap.owns(key.code) => {}
+            TerminalEvent::Key(key)
+                if key.code == KeyCode::Esc
+                    && key.kind == KeyEventKind::Repeat
+                    && app.tui_input_layer().is_some() => {}
             TerminalEvent::Mouse(mouse)
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                     && mouse.row + 1 == self.size.1
-                    && usize::from(mouse.column) < display_width(self.launcher_tap.label())
+                    && usize::from(mouse.column) < display_width(quick_actions::LAUNCHER_LABEL)
                     && self.size.0 >= TUI_MIN_WIDTH
                     && self.size.1 >= TUI_MIN_HEIGHT =>
             {
-                self.toggle_quick_actions(app);
+                if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) {
+                    app.close_tui_layer();
+                    self.dirty = true;
+                } else {
+                    self.open_quick_actions(app, Vec::new());
+                }
             }
             TerminalEvent::Key(_) | TerminalEvent::Mouse(_) | TerminalEvent::Paste(_)
                 if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) =>
@@ -3777,10 +3785,14 @@ impl TuiState {
         app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
     }
 
-    /// 处理鼠标选择、右键菜单和滚轮。
-    ///
-    /// 适用场景：EnableMouseCapture 后。示例：右键 tab -> Agent menu。
+    /// Route clicks and scrolls, e.g. a plain right click opens Quick actions.
     fn handle_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
+        let right = event.kind == MouseEventKind::Down(MouseButton::Right);
+        // The front overlay owns its surface, including clicks outside its dialog.
+        if right && app.tui_input_layer().is_some() {
+            self.open_quick_actions(app, Vec::new());
+            return;
+        }
         if event.kind == MouseEventKind::Moved {
             if app.tui_input_layer().is_none()
                 && matches!(app.tui_page(), TuiMainView::Agents | TuiMainView::Workflow)
@@ -3838,10 +3850,17 @@ impl TuiState {
             return;
         }
         if self.handle_live_panel_mouse(&event, app) {
+            if right {
+                self.open_quick_actions(app, Vec::new());
+            }
             return;
         }
         if app.tui_nmk_active() {
             if self.nmk.markdown_area().contains(event.column, event.row) {
+                if right {
+                    self.handle_right_click(event, app);
+                    return;
+                }
                 if event.kind == MouseEventKind::Down(MouseButton::Left) {
                     self.nmk.focus_markdown();
                 }
@@ -3937,7 +3956,10 @@ impl TuiState {
                             })
                             .collect();
                         items.insert(0, menu_separator());
-                        items.insert(0, menu_submenu(tr("Assign scheduler"), managers));
+                        items.insert(
+                            0,
+                            menu_submenu(tr("Assign scheduler"), quick_icons::NMK, managers),
+                        );
                         if let Some(row) =
                             app.nmk_requirements(index).iter().find(|row| row.id == id)
                         {
@@ -3970,6 +3992,10 @@ impl TuiState {
                 }
             };
             self.open_menu(event.column, event.row, items, app);
+            return;
+        }
+        if right {
+            self.handle_right_click(event, app);
             return;
         }
         if app.tui_nmk_active() && self.nmk.mouse(event, app) {
@@ -4037,22 +4063,11 @@ impl TuiState {
             return;
         }
         match event.kind {
-            MouseEventKind::Down(button) => {
-                if button == MouseButton::Left
-                    && self.open_agent_output_at(event.column, event.row, app)
-                {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.open_agent_output_at(event.column, event.row, app) {
                     return;
                 }
-                let action = self.hit_regions.iter().rev().find_map(|region| {
-                    region
-                        .rect
-                        .contains(event.column, event.row)
-                        .then(|| match button {
-                            MouseButton::Left => region.left.clone(),
-                            MouseButton::Right => region.right.clone(),
-                            _ => None,
-                        })?
-                });
+                let action = self.hit_regions.left_at(event.column, event.row).cloned();
                 if let Some(action) = action {
                     self.apply_hit_action(action, event.column, event.row, app);
                 }
@@ -4109,6 +4124,15 @@ impl TuiState {
         }
     }
 
+    /// Pick the right-click action at this cell or open Quick actions, e.g. a workspace keeps its own menu.
+    fn handle_right_click(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
+        if let Some(action) = self.hit_regions.right_at(event.column, event.row).cloned() {
+            self.apply_hit_action(action, event.column, event.row, app);
+        } else {
+            self.open_quick_actions(app, Vec::new());
+        }
+    }
+
     /// 处理 Workflow tree 选择、菜单与分区滚轮。
     ///
     /// 适用场景：主 tree、task、step tree 和 step Markdown 分别滚动。
@@ -4116,22 +4140,11 @@ impl TuiState {
         if self.route_chart_mouse(&event) {
             return;
         }
-        if let MouseEventKind::Down(button) = event.kind {
-            if button == MouseButton::Left
-                && self.open_agent_output_at(event.column, event.row, app)
-            {
+        if let MouseEventKind::Down(MouseButton::Left) = event.kind {
+            if self.open_agent_output_at(event.column, event.row, app) {
                 return;
             }
-            let action = self.hit_regions.iter().rev().find_map(|region| {
-                region
-                    .rect
-                    .contains(event.column, event.row)
-                    .then(|| match button {
-                        MouseButton::Left => region.left.clone(),
-                        MouseButton::Right => region.right.clone(),
-                        _ => None,
-                    })?
-            });
+            let action = self.hit_regions.left_at(event.column, event.row).cloned();
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
@@ -4217,17 +4230,8 @@ impl TuiState {
     ///
     /// 适用场景：shell scrollback 或鼠标模式程序。示例：滚轮向上 -> ScrollWorkspace(+3)。
     fn handle_workspace_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
-        if let MouseEventKind::Down(button) = event.kind {
-            let action = self.hit_regions.iter().rev().find_map(|region| {
-                region
-                    .rect
-                    .contains(event.column, event.row)
-                    .then(|| match button {
-                        MouseButton::Left => region.left.clone(),
-                        MouseButton::Right => region.right.clone(),
-                        _ => None,
-                    })?
-            });
+        if let MouseEventKind::Down(MouseButton::Left) = event.kind {
+            let action = self.hit_regions.left_at(event.column, event.row).cloned();
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
@@ -4266,23 +4270,14 @@ impl TuiState {
     ///
     /// 适用场景：Helix 鼠标模式。示例：左键点击第 8 行 -> 光标定位到第 8 行。
     fn handle_helix_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
-        if let MouseEventKind::Down(button) = event.kind {
-            let action = self.hit_regions.iter().rev().find_map(|region| {
-                region
-                    .rect
-                    .contains(event.column, event.row)
-                    .then(|| match button {
-                        MouseButton::Left => region.left.clone(),
-                        MouseButton::Right => region.right.clone(),
-                        _ => None,
-                    })?
-            });
+        if let MouseEventKind::Down(MouseButton::Left) = event.kind {
+            let action = self.hit_regions.left_at(event.column, event.row).cloned();
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
                 self.helix_primary_mouse_down = false;
                 return;
             }
-            if button == MouseButton::Left && event.row < self.size.1.saturating_sub(1) {
+            if event.row < self.size.1.saturating_sub(1) {
                 self.helix_primary_mouse_down = true;
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
                     index: app.active_workspace(),
@@ -4661,8 +4656,8 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::WorkspaceMenu(index) => self.open_workspace_menu(x, y, app, index),
-            HitAction::AgentMenu(context) => self.open_agent_menu(x, y, app, context),
-            HitAction::PaneMenu(context) => self.open_pane_menu(x, y, app, context),
+            HitAction::AgentMenu(context) => self.open_agent_actions(app, context),
+            HitAction::PaneMenu(context) => self.open_pane_actions(app, context),
             HitAction::ExpandAgentRow {
                 workspace_index,
                 row_index,
@@ -5120,16 +5115,8 @@ impl TuiState {
         self.open_menu(x, y, items, app);
     }
 
-    /// 打开 Agent tab 的完整常用动作菜单。
-    ///
-    /// 适用场景：pane tab 或专注列表右键。示例：Stop、等级、模型、目录。
-    fn open_agent_menu(
-        &mut self,
-        x: u16,
-        y: u16,
-        app: &mut WorkspaceApp,
-        context: AgentMenuContext,
-    ) {
+    /// Open Quick actions for the clicked Agent, e.g. a stopped tab offers Start agent.
+    fn open_agent_actions(&mut self, app: &mut WorkspaceApp, context: AgentMenuContext) {
         let tr = |key| i18n::text(app.common.app_language, key);
         let target = &context.target;
         let workflow_target = match &target.slot {
@@ -5186,7 +5173,11 @@ impl TuiState {
             }
             items.insert(
                 1,
-                menu_submenu(tr("Spotlight registration"), spotlight_items),
+                menu_submenu(
+                    tr("Spotlight registration"),
+                    quick_icons::STAR,
+                    spotlight_items,
+                ),
             );
         }
         if let AgentSlotId::Subagent(id) = &target.slot {
@@ -5234,12 +5225,19 @@ impl TuiState {
             if let AgentSlotId::Subagent(id) = &target.slot {
                 let move_items = Self::subagent_layout_move_items(app, &context, id);
                 if !move_items.is_empty() {
-                    layout_items.insert(3, menu_submenu(tr("Move agent"), move_items));
+                    layout_items.insert(
+                        3,
+                        menu_submenu(tr("Move agent"), quick_icons::MOVE, move_items),
+                    );
                 }
             }
-            items.push(menu_submenu(tr("Layout"), layout_items));
+            items.push(menu_submenu(
+                tr("Layout"),
+                quick_icons::LAYOUT,
+                layout_items,
+            ));
         }
-        self.open_menu(x, y, items, app);
+        self.open_quick_actions(app, items);
     }
 
     /// 构造与 GUI 对齐的 Agent row/column 结构菜单。
@@ -5512,15 +5510,17 @@ impl TuiState {
             })
             .collect::<Vec<_>>();
         if !workspace_items.is_empty() {
-            items.push(menu_submenu(tr("Move to workspace"), workspace_items));
+            items.push(menu_submenu(
+                tr("Move to workspace"),
+                quick_icons::ADD_WORKSPACE,
+                workspace_items,
+            ));
         }
         items
     }
 
-    /// 打开 row/column 结构菜单。
-    ///
-    /// 适用场景：pane header 空白处右键。示例：新增 row/col、等分和关闭。
-    fn open_pane_menu(&mut self, x: u16, y: u16, app: &mut WorkspaceApp, context: PaneMenuContext) {
+    /// Open Quick actions for a pane header, e.g. Add column targets the clicked column.
+    fn open_pane_actions(&mut self, app: &mut WorkspaceApp, context: PaneMenuContext) {
         let items = Self::agent_layout_structure_items(
             app,
             context.workspace_index,
@@ -5528,7 +5528,7 @@ impl TuiState {
             context.column_index,
             &context.column_id,
         );
-        self.open_menu(x, y, items, app);
+        self.open_quick_actions(app, items);
     }
 
     /// 打开番茄控制层。
@@ -5579,36 +5579,41 @@ impl TuiState {
             }
             MenuKey::Activated(item) => {
                 app.common.overlays.remove(id);
-                match item.action {
-                    Some(MenuAction::NmkGraph(path, action)) => {
-                        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                            RuntimeEvent::Canvas(path, action),
-                        )))
-                    }
-                    Some(MenuAction::SetNmkMode(path, enabled)) => {
-                        self.apply_hit_action(HitAction::SetNmkMode(path, enabled), 0, 0, app);
-                    }
-                    Some(MenuAction::Queue(action)) => {
-                        app.queue_app_event(AppEvent::TuiAction(action));
-                    }
-                    Some(MenuAction::Form(form)) => app.open_tui_layer(TuiLayer::Form(form)),
-                    Some(MenuAction::Confirm { message, action }) => {
-                        app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
-                            message, action,
-                        )));
-                    }
-                    Some(MenuAction::SelectWorkflow(target)) => {
-                        self.select_workflow_target(app, target);
-                    }
-                    Some(MenuAction::CopyText(text)) => {
-                        self.pending_clipboard_text = Some(text);
-                    }
-                    // 二级菜单由 Menu 自己展开，不会作为叶子项返回。
-                    Some(MenuAction::Submenu(_)) | None => {}
+                if let Some(action) = item.action {
+                    self.apply_menu_action(action, app);
                 }
             }
         }
         self.dirty = true;
+    }
+
+    /// Execute the same leaf from either menu surface, e.g. open an Agent model form.
+    fn apply_menu_action(&mut self, action: MenuAction, app: &mut WorkspaceApp) {
+        match action {
+            MenuAction::NmkGraph(path, action) => app.queue_app_event(AppEvent::Workspace(
+                WorkspaceEvent::Nmk(RuntimeEvent::Canvas(path, action)),
+            )),
+            MenuAction::SetNmkMode(path, enabled) => {
+                self.apply_hit_action(HitAction::SetNmkMode(path, enabled), 0, 0, app);
+            }
+            MenuAction::Queue(action) => {
+                app.queue_app_event(AppEvent::TuiAction(action));
+            }
+            MenuAction::Form(form) => app.open_tui_layer(TuiLayer::Form(form)),
+            MenuAction::Confirm { message, action } => {
+                app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
+                    message, action,
+                )));
+            }
+            MenuAction::SelectWorkflow(target) => {
+                self.select_workflow_target(app, target);
+            }
+            MenuAction::CopyText(text) => {
+                self.pending_clipboard_text = Some(text);
+            }
+            // Each surface decides how to present its own child menu.
+            MenuAction::Submenu { .. } => {}
+        }
     }
 
     /// 滚轮移动菜单选择。
@@ -5640,6 +5645,7 @@ impl TuiState {
                 match action {
                     Ok(action) => {
                         app.common.overlays.remove(id);
+                        app.close_quick_layers();
                         app.queue_app_event(AppEvent::TuiAction(action));
                     }
                     Err(error) => {
@@ -5816,7 +5822,12 @@ impl TuiState {
             }
             self.draw_live_panel(&mut frame, app);
             self.draw_layer(&mut frame, app);
-            overlay_text(&mut frame, self.size.1 - 1, 0, self.launcher_tap.label());
+            overlay_text(
+                &mut frame,
+                self.size.1 - 1,
+                0,
+                quick_actions::LAUNCHER_LABEL,
+            );
         }
         let cursor = app
             .tui_input_layer()
@@ -6026,7 +6037,7 @@ impl TuiState {
                 &app.common.runtime_settings,
                 app.common.pomodoro.phase_started_at,
             ) >= pomodoro_warning_progress(&app.common.runtime_settings);
-        if display_width(self.launcher_tap.label()) < usize::from(pomodoro_x) {
+        if display_width(quick_actions::LAUNCHER_LABEL) < usize::from(pomodoro_x) {
             set_base_text(
                 frame,
                 bottom,
@@ -6084,7 +6095,7 @@ impl TuiState {
     /// 适用场景：辅助视图返回或互相切换。示例：Workflow -> Terminal。
     fn draw_auxiliary_bottom(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
         let bottom = self.size.1.saturating_sub(1);
-        let x = display_width(self.launcher_tap.label()) as u16 + 1;
+        let x = display_width(quick_actions::LAUNCHER_LABEL) as u16 + 1;
         let workspace_name = app
             .common
             .workspace
@@ -6607,7 +6618,7 @@ impl TuiState {
                 continue;
             };
             match layer {
-                TuiLayer::Quick(actions) => actions.draw(frame, self.size, language),
+                TuiLayer::Quick(actions) => actions.draw(frame, self.size),
                 TuiLayer::Menu(menu) => {
                     menu.draw(frame, self.size, &termframe::widgets::MenuTheme::default());
                 }
@@ -7100,6 +7111,7 @@ fn claude_provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner) -> MenuItem 
         .collect();
     menu_submenu(
         i18n::text(app.common.app_language, "Set model provider"),
+        quick_icons::PROVIDER,
         providers,
     )
 }
@@ -7156,7 +7168,11 @@ fn agent_controls(
         menu_confirm(label, prompt, action)
     })
     .collect();
-    items.push(menu_submenu(tr("Restart agent"), restarts));
+    items.push(menu_submenu(
+        tr("Restart agent"),
+        quick_icons::RESTART,
+        restarts,
+    ));
     items.push(menu_separator());
     items.push(agent_text_menu(
         tr("Set model..."),
@@ -7212,7 +7228,7 @@ fn agent_controls(
                 menu_queue(&name, action)
             })
             .collect();
-        items.push(menu_submenu(tr("Effort"), choices));
+        items.push(menu_submenu(tr("Effort"), quick_icons::EFFORT, choices));
         if current.supports_fast_mode() {
             let choices = [
                 (tr("Default"), None),
@@ -7232,7 +7248,7 @@ fn agent_controls(
                 )
             })
             .collect();
-            items.push(menu_submenu(tr("Fast mode"), choices));
+            items.push(menu_submenu(tr("Fast mode"), quick_icons::FAST, choices));
         }
     }
     let switch = AgentKind::all()
@@ -7253,7 +7269,11 @@ fn agent_controls(
             )
         })
         .collect();
-    items.push(menu_submenu(tr("Switch agent"), switch));
+    items.push(menu_submenu(
+        tr("Switch agent"),
+        quick_icons::SWITCH,
+        switch,
+    ));
     items
 }
 

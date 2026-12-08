@@ -1,165 +1,37 @@
-//! Terminal-native quick actions triggered by a standalone modifier tap.
+//! Terminal-native quick actions and their stacked child panels.
 use super::*;
 
-/// Which physical modifier the terminal's keyboard uses, e.g. Command on macOS.
-#[derive(Clone, Copy)]
-enum LauncherKey {
-    /// Windows and Linux Alt (either side).
-    Alt,
-    /// macOS Command, encoded by the terminal as Super.
-    Command,
-    /// An SSH or multiplexer connection can carry keys from different client platforms.
-    Remote,
-}
+#[path = "quick_actions/icons.rs"]
+pub(super) mod icons;
 
-impl LauncherKey {
-    /// Prefer the identified terminal over the server OS, e.g. Windows SSH into a Mac.
-    fn detect() -> Self {
-        let has_env = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        if has_env("WT_SESSION") {
-            Self::Alt
-        } else if matches!(
-            std::env::var("TERM_PROGRAM").as_deref(),
-            Ok("Apple_Terminal" | "iTerm.app")
-        ) || std::env::var("LC_TERMINAL").as_deref() == Ok("iTerm2")
-        {
-            Self::Command
-        } else if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX", "STY"]
-            .into_iter()
-            .any(has_env)
-        {
-            Self::Remote
-        } else if cfg!(target_os = "macos") {
-            Self::Command
-        } else {
-            Self::Alt
-        }
-    }
+/// Compact footer shortcut, e.g. click [⋯] to open the same palette as a right click.
+pub(super) const LAUNCHER_LABEL: &str = "[⋯]";
 
-    /// Map a candidate to its held-key bit and allowed modifier, e.g. right Command -> Super.
-    fn binding(self, code: KeyCode) -> Option<(u8, KeyModifiers)> {
-        use ModifierKeyCode::{LeftAlt, LeftSuper, RightAlt, RightSuper};
-        match (self, code) {
-            (Self::Alt | Self::Remote, KeyCode::Modifier(LeftAlt)) => Some((1, KeyModifiers::ALT)),
-            (Self::Alt | Self::Remote, KeyCode::Modifier(RightAlt)) => Some((2, KeyModifiers::ALT)),
-            (Self::Command | Self::Remote, KeyCode::Modifier(LeftSuper)) => {
-                Some((4, KeyModifiers::SUPER))
-            }
-            (Self::Command | Self::Remote, KeyCode::Modifier(RightSuper)) => {
-                Some((8, KeyModifiers::SUPER))
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Follow one physical modifier through presses, repeats and the matching release.
-pub(super) struct ModifierTap {
-    /// Shortcut appropriate for the client terminal.
-    launcher: LauncherKey,
-    /// Key currently eligible to open the palette on release.
-    candidate: Option<KeyCode>,
-    /// Depressed launcher modifiers, including keys from a canceled chord.
-    held: u8,
-    /// Depressed ordinary keys when the terminal reports releases.
-    held_keys: Option<std::collections::HashSet<KeyCode>>,
-}
-
-impl ModifierTap {
-    /// Track ordinary keys on a release-reporting terminal, e.g. Kitty.
-    pub(super) fn new(releases: bool) -> Self {
-        Self {
-            launcher: LauncherKey::detect(),
-            candidate: None,
-            held: 0,
-            held_keys: releases.then(Default::default),
-        }
-    }
-
-    /// Caption for the clickable status-bar launcher, e.g. Command -> [⌘].
-    pub(super) fn label(&self) -> &'static str {
-        match self.launcher {
-            LauncherKey::Alt => "[Alt]",
-            LauncherKey::Command => "[⌘]",
-            LauncherKey::Remote => "[Alt]/[⌘]",
-        }
-    }
-
-    /// Consume only the chosen modifiers themselves, e.g. Option remains available on macOS.
-    pub(super) fn owns(&self, code: KeyCode) -> bool {
-        self.launcher.binding(code).is_some()
-    }
-
-    /// Recognize only an uninterrupted press and matching release, e.g. Alt+A then Alt-up -> false.
-    pub(super) fn observe(&mut self, event: &TerminalEvent) -> bool {
-        match event {
-            TerminalEvent::Key(key)
-                if let Some((bit, modifier)) = self.launcher.binding(key.code) =>
-            {
-                if !(key.modifiers - modifier).is_empty() {
-                    self.candidate = None;
-                }
-                match key.kind {
-                    KeyEventKind::Press if self.held & bit == 0 => {
-                        let alone = self.held == 0
-                            && (key.modifiers - modifier).is_empty()
-                            && self.held_keys.as_ref().is_none_or(|keys| keys.is_empty());
-                        self.candidate = alone.then_some(key.code);
-                        self.held |= bit;
-                    }
-                    KeyEventKind::Release => {
-                        self.held &= !bit;
-                        return self.candidate.take() == Some(key.code);
-                    }
-                    _ => {}
-                }
-            }
-            TerminalEvent::Key(key) => {
-                self.candidate = None;
-                if let Some(keys) = &mut self.held_keys {
-                    if key.kind == KeyEventKind::Release {
-                        keys.remove(&key.code);
-                    } else {
-                        keys.insert(key.code);
-                    }
-                }
-            }
-            TerminalEvent::FocusLost => {
-                self.held = 0;
-                self.candidate = None;
-                if let Some(keys) = &mut self.held_keys {
-                    keys.clear();
-                }
-            }
-            TerminalEvent::Paste(_)
-            | TerminalEvent::Mouse(MouseEvent {
-                kind:
-                    MouseEventKind::Down(_)
-                    | MouseEventKind::Drag(_)
-                    | MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown,
-                ..
-            }) => self.candidate = None,
-            _ => {}
-        }
-        false
-    }
+/// An existing workspace or context-menu action, e.g. Open Directory or Restart agent.
+#[derive(Clone, Debug)]
+enum Action {
+    /// Route through the standard workspace hit action.
+    Hit(HitAction),
+    /// Reuse an Agent or pane menu action, including its submenus and forms.
+    Menu(MenuAction),
 }
 
 /// A labeled, clickable character tile, e.g. the split-window glyph toggles the rail.
 #[derive(Clone, Debug)]
 struct Tile {
     /// Short translatable caption.
-    label: &'static str,
-    /// Three lines of terminal art.
-    icon: [&'static str; 3],
+    label: String,
+    /// Two rows of terminal art, at most three columns wide.
+    icon: icons::Icon,
     /// Existing workspace operation; Back simply uncovers the underlying modal.
-    action: Option<HitAction>,
+    action: Option<Action>,
 }
 
 /// Current context and common shortcuts, retaining focus while the terminal resizes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct QuickActions {
+    /// Panel title, e.g. Quick actions or Restart agent.
+    title: String,
     /// Context actions first, followed by shared shortcuts.
     tiles: Vec<Tile>,
     /// Index of the first footer shortcut.
@@ -172,52 +44,43 @@ pub(super) struct QuickActions {
 struct Grid {
     /// Centered frame.
     area: TuiRect,
-    /// Tile rectangles in keyboard order.
-    cells: Vec<TuiRect>,
-    /// Horizontal separator above the footer.
-    divider: u16,
+    /// Number of logical columns used by keyboard navigation.
+    columns: usize,
+    /// Visible tile indexes and their rectangles.
+    cells: Vec<(usize, TuiRect)>,
+    /// Horizontal separator above the footer, when visible.
+    divider: Option<u16>,
 }
 
 impl QuickActions {
     /// Build actions for the current route, e.g. a single-workspace NMK graph omits the hidden rail.
-    fn new(app: &WorkspaceApp, state: &TuiState) -> Self {
-        let mut palette = Self::default();
+    fn new(app: &WorkspaceApp, state: &TuiState, items: Vec<MenuItem>) -> Self {
+        let tr = |key| i18n::text(app.common.app_language, key);
+        let mut palette = Self::from_menu(tr("Quick actions").into(), items);
         let covered = app.tui_input_layer().is_some();
         let agents = app.tui_page() == TuiMainView::Agents;
         if covered {
-            palette.add("Back", ["    │", "←───┘", "     "], None);
+            palette.add(tr("Back"), icons::BACK, None);
         } else {
             if agents && (!app.tui_nmk_active() || app.common.workspace.workspaces.len() != 1) {
                 palette.add(
-                    "Sidebar",
-                    ["┌─┬─┐", "│ │ │", "└─┴─┘"],
+                    tr("Sidebar"),
+                    icons::SIDEBAR,
                     Some(HitAction::ToggleSidebar),
                 );
             }
             if agents {
-                palette.add(
-                    "Focus",
-                    ["┌   ┐", "  ◆  ", "└   ┘"],
-                    Some(HitAction::ToggleSpotlight),
-                );
+                palette.add(tr("Focus"), icons::FOCUS, Some(HitAction::ToggleSpotlight));
             } else {
-                palette.add(
-                    "Back",
-                    ["    │", "←───┘", "     "],
-                    Some(HitAction::ExitAuxiliaryView),
-                );
+                palette.add(tr("Back"), icons::BACK, Some(HitAction::ExitAuxiliaryView));
             }
             if state.nmk.terminal_selected(app) {
-                palette.add(
-                    "Close",
-                    ["┌───┐", "│ × │", "└───┘"],
-                    Some(HitAction::CloseNmkTerminal),
-                );
+                palette.add(tr("Close"), icons::CLOSE, Some(HitAction::CloseNmkTerminal));
             }
             if let Some(ws) = app.current_workspace() {
                 palette.add(
-                    if ws.nmk.enabled { "Agents" } else { "N:M:K" },
-                    ["  □  ", "┌─┴─┐", "□   □"],
+                    tr(if ws.nmk.enabled { "Agents" } else { "N:M:K" }),
+                    icons::NMK,
                     Some(HitAction::SetNmkMode(ws.path.clone(), !ws.nmk.enabled)),
                 );
             }
@@ -228,117 +91,151 @@ impl QuickActions {
                 (
                     TuiMainView::Directory,
                     "[Dir]",
-                    ["┌─┐  ", "│ └─┐", "└───┘"],
+                    icons::DIRECTORY,
                     HitAction::OpenDirectory,
                 ),
                 (
                     TuiMainView::Workflow,
                     "Workflow",
-                    ["□──┐ ", "   □ ", "   └□"],
+                    icons::WORKFLOW,
                     HitAction::OpenWorkflow,
                 ),
                 (
                     TuiMainView::Terminal,
                     "Terminal",
-                    ["┌───┐", "│>_ │", "└───┘"],
+                    icons::TERMINAL,
                     HitAction::OpenWorkspaceTerminal,
                 ),
                 (
                     TuiMainView::Helix,
                     "Helix",
-                    ["╲   ╱", " ╳─╳ ", "╱   ╲"],
+                    icons::HELIX,
                     HitAction::OpenWorkspaceHelix,
                 ),
             ] {
                 if app.tui_page() != page {
-                    palette.add(label, icon, Some(action));
+                    palette.add(tr(label).trim_matches(['[', ']']), icon, Some(action));
                 }
             }
         }
         palette.add(
-            "New workspace",
-            ["┌───┐", "│ + │", "└───┘"],
+            tr("New workspace"),
+            icons::ADD_WORKSPACE,
             Some(HitAction::NewWorkspace),
         );
         palette.add(
-            "Settings",
-            ["─●───", "───●─", "─●───"],
+            tr("Settings"),
+            icons::SETTINGS,
             Some(HitAction::OpenSettings),
         );
-        palette.add(
-            "Pomodoro",
-            ["  ┬  ", "╭─┴─╮", "╰─┴─╯"],
-            Some(HitAction::PomodoroMenu),
-        );
+        palette.add(tr("Pomodoro"), icons::TIMER, Some(HitAction::PomodoroMenu));
         palette
     }
 
-    /// Add one existing command to the visible grid, e.g. Settings opens its usual form.
-    fn add(&mut self, label: &'static str, icon: [&'static str; 3], action: Option<HitAction>) {
+    /// Turn existing menu entries into tiles, e.g. Layout opens another palette.
+    fn from_menu(title: String, items: Vec<MenuItem>) -> Self {
+        let tiles: Vec<_> = items
+            .into_iter()
+            .filter_map(|item| {
+                let action = item.action?;
+                let icon = icons::for_menu(&action);
+                Some(Tile {
+                    label: item.label,
+                    icon,
+                    action: Some(Action::Menu(action)),
+                })
+            })
+            .collect();
+        Self {
+            title,
+            footer: tiles.len(),
+            tiles,
+            selected: 0,
+        }
+    }
+
+    /// Add a workspace action, e.g. Terminal is available from the directory browser.
+    fn add(&mut self, label: &str, icon: icons::Icon, action: Option<HitAction>) {
         self.tiles.push(Tile {
-            label,
+            label: label.into(),
             icon,
-            action,
+            action: action.map(Action::Hit),
         });
     }
 
-    /// Fit both sections to the viewport, e.g. a short window keeps all captions clickable.
+    /// Find a tile's logical row and column, e.g. the first footer tile begins a new row.
+    fn tile_position(&self, index: usize, columns: usize) -> (usize, usize) {
+        if index < self.footer {
+            (index / columns, index % columns)
+        } else {
+            let offset = index - self.footer;
+            (
+                self.footer.div_ceil(columns) + offset / columns,
+                offset % columns,
+            )
+        }
+    }
+
+    /// Fit the grid and keep the selection visible, e.g. on a 12-line terminal.
     fn layout(&self, (w, h): (u16, u16)) -> Grid {
-        let columns = usize::from((w.saturating_sub(4) / 13).clamp(1, 5));
-        let tile_width = (w.saturating_sub(4) / columns as u16).min(14);
+        let available_width = w.saturating_sub(4);
+        let columns = usize::from((available_width / 22).clamp(1, 5))
+            .min(self.footer.max(self.tiles.len() - self.footer).max(1));
+        let tile_width = (available_width / columns as u16).min(24);
         let body_rows = self.footer.div_ceil(columns);
-        let rows = body_rows + (self.tiles.len() - self.footer).div_ceil(columns);
-        let tile_height = (h.saturating_sub(3) / rows as u16).clamp(1, 5);
+        let rows = (body_rows + (self.tiles.len() - self.footer).div_ceil(columns)).max(1);
+        let separated = self.footer > 0 && self.footer < self.tiles.len();
+        let available_rows = usize::from(h.saturating_sub(2 + u16::from(separated))).max(1);
+        let shown_rows = rows.min(available_rows);
+        let tile_height = (available_rows / shown_rows).min(4) as u16;
+        let (selected_row, _) = self.tile_position(self.selected, columns);
+        let first_row = selected_row.saturating_sub(shown_rows - 1);
+        let last_row = first_row + shown_rows;
+        let divider_visible = separated && first_row < body_rows && body_rows < last_row;
         let width = columns as u16 * tile_width + 2;
-        let height = rows as u16 * tile_height + 3;
+        let height = shown_rows as u16 * tile_height + 2 + u16::from(divider_visible);
         let area = TuiRect::new(
             w.saturating_sub(width) / 2,
             h.saturating_sub(height) / 2,
             width,
             height,
         );
-        let divider = area.y + 1 + body_rows as u16 * tile_height;
+        let divider =
+            divider_visible.then(|| area.y + 1 + (body_rows - first_row) as u16 * tile_height);
         let cells = (0..self.tiles.len())
-            .map(|i| {
-                let (n, top) = if i < self.footer {
-                    (i, area.y + 1)
-                } else {
-                    (i - self.footer, divider + 1)
-                };
-                TuiRect::new(
-                    area.x + 1 + (n % columns) as u16 * tile_width,
-                    top + (n / columns) as u16 * tile_height,
-                    tile_width,
-                    tile_height,
-                )
+            .filter_map(|index| {
+                let (row, column) = self.tile_position(index, columns);
+                (first_row..last_row).contains(&row).then(|| {
+                    let y = area.y + 1 + (row - first_row) as u16 * tile_height;
+                    let y = y + u16::from(divider_visible && row >= body_rows);
+                    let x = area.x + 1 + column as u16 * tile_width;
+                    (index, TuiRect::new(x, y, tile_width, tile_height))
+                })
             })
             .collect();
         Grid {
             area,
+            columns,
             cells,
             divider,
         }
     }
 
     /// Draw native icons and short captions, e.g. the focused tile has a blue background.
-    pub(super) fn draw(&self, frame: &mut [RenderLine], size: (u16, u16), lang: AppLanguage) {
+    pub(super) fn draw(&self, frame: &mut [RenderLine], size: (u16, u16)) {
         let grid = self.layout(size);
         let a = grid.area;
-        draw_box(
-            frame,
-            a.x,
-            a.y,
-            a.width,
-            a.height,
-            i18n::text(lang, "Quick actions"),
-        );
-        overlay_text(
-            frame,
-            grid.divider,
-            a.x,
-            &format!("├{}┤", "─".repeat(usize::from(a.width - 2))),
-        );
-        for (i, (tile, rect)) in self.tiles.iter().zip(&grid.cells).enumerate() {
+        draw_box(frame, a.x, a.y, a.width, a.height, &self.title);
+        if let Some(divider) = grid.divider {
+            overlay_text(
+                frame,
+                divider,
+                a.x,
+                &format!("├{}┤", "─".repeat(usize::from(a.width - 2))),
+            );
+        }
+        for &(i, rect) in &grid.cells {
+            let tile = &self.tiles[i];
             let selected = self.selected == i;
             let bg = if selected {
                 (31, 75, 120)
@@ -350,47 +247,49 @@ impl QuickActions {
             } else {
                 (179, 177, 240)
             };
-            termframe::frame::fill(frame, *rect, termframe::Style::new().bg(bg));
+            termframe::frame::fill(frame, rect, termframe::Style::new().bg(bg));
             let text = |frame: &mut [RenderLine], y, raw: &str, color| {
                 let line = clip_text(raw, rect.width);
                 let x = rect.x + (rect.width - display_width(&line) as u16) / 2;
                 styled_overlay_text(frame, y, x, &line, color, bg, selected);
             };
-            if rect.height >= 4 {
+            if rect.height >= 3 {
                 for (row, line) in tile.icon.iter().enumerate() {
                     text(frame, rect.y + row as u16, line, ink);
                 }
             }
-            let label = i18n::text(lang, tile.label).trim_matches(['[', ']']);
+            let label = &tile.label;
             text(
                 frame,
-                rect.y + rect.height.saturating_sub(1).min(3),
+                rect.y + rect.height.saturating_sub(1).min(2),
                 label,
                 (230, 237, 243),
             );
         }
     }
 
-    /// Move by actual rows, including across the divider, e.g. Down from Sidebar selects Dir.
+    /// Move across logical rows, e.g. Down reveals the next row in a short terminal.
     fn move_key(&mut self, key: KeyCode, size: (u16, u16)) {
         let count = self.tiles.len();
+        if count == 0 {
+            return;
+        }
         match key {
             KeyCode::Tab | KeyCode::Right => self.selected = (self.selected + 1) % count,
             KeyCode::BackTab | KeyCode::Left => self.selected = (self.selected + count - 1) % count,
             KeyCode::Up | KeyCode::Down => {
-                let cells = self.layout(size).cells;
-                let from = cells[self.selected];
-                let next = cells
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, to)| {
+                let columns = self.layout(size).columns;
+                let (row, column) = self.tile_position(self.selected, columns);
+                let next = (0..count)
+                    .map(|i| (i, self.tile_position(i, columns)))
+                    .filter(|(_, (target_row, _))| {
                         if key == KeyCode::Up {
-                            to.y < from.y
+                            *target_row < row
                         } else {
-                            to.y > from.y
+                            *target_row > row
                         }
                     })
-                    .min_by_key(|(_, to)| (from.y.abs_diff(to.y), from.x.abs_diff(to.x)));
+                    .min_by_key(|(_, (y, x))| (row.abs_diff(*y), column.abs_diff(*x)));
                 if let Some((i, _)) = next {
                     self.selected = i;
                 }
@@ -401,17 +300,13 @@ impl QuickActions {
 }
 
 impl TuiState {
-    /// Open above the focused surface or dismiss the top palette, e.g. Alt inside Helix.
-    pub(super) fn toggle_quick_actions(&mut self, app: &mut WorkspaceApp) {
-        if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) {
-            app.close_tui_layer();
-        } else {
-            app.open_tui_layer(TuiLayer::Quick(QuickActions::new(app, self)));
-        }
+    /// Open a palette above the active surface, e.g. a blank right click inside Helix.
+    pub(super) fn open_quick_actions(&mut self, app: &mut WorkspaceApp, items: Vec<MenuItem>) {
+        app.open_tui_layer(TuiLayer::Quick(QuickActions::new(app, self, items)));
         self.dirty = true;
     }
 
-    /// Consume palette input and reuse the normal action dispatch, e.g. Enter opens the selected page.
+    /// Route a click or key to the front palette, e.g. Esc closes only that instance.
     pub(super) fn quick_input(&mut self, event: TerminalEvent, app: &mut WorkspaceApp) {
         let Some((id, _)) = app.tui_input_layer() else {
             return;
@@ -419,11 +314,15 @@ impl TuiState {
         let Some(TuiLayer::Quick(palette)) = app.tui_layer_mut(id) else {
             return;
         };
-        let choice = match event {
+        let index = match event {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Esc => None,
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    palette.tiles[palette.selected].action.clone()
+                KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                    app.close_tui_layer();
+                    self.dirty = true;
+                    return;
+                }
+                KeyCode::Enter | KeyCode::Char(' ') if key.kind == KeyEventKind::Press => {
+                    palette.selected
                 }
                 code => {
                     palette.move_key(code, self.size);
@@ -431,27 +330,62 @@ impl TuiState {
                     return;
                 }
             },
-            TerminalEvent::Mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column,
-                row,
-                ..
-            }) => {
-                let grid = palette.layout(self.size);
-                if let Some(i) = grid.cells.iter().position(|r| r.contains(column, row)) {
-                    palette.tiles[i].action.clone()
-                } else if grid.area.contains(column, row) {
-                    return;
-                } else {
-                    None
+            TerminalEvent::Mouse(event) => match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let grid = palette.layout(self.size);
+                    let Some((index, _)) = grid
+                        .cells
+                        .iter()
+                        .find(|(_, rect)| rect.contains(event.column, event.row))
+                    else {
+                        if !grid.area.contains(event.column, event.row) {
+                            app.close_tui_layer();
+                            self.dirty = true;
+                        }
+                        return;
+                    };
+                    *index
                 }
-            }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let key = if event.kind == MouseEventKind::ScrollUp {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    };
+                    palette.move_key(key, self.size);
+                    self.dirty = true;
+                    return;
+                }
+                _ => return,
+            },
             _ => return,
         };
-        app.close_tui_layer();
-        if let Some(action) = choice {
-            self.apply_hit_action(action, 0, 0, app);
+        palette.selected = index;
+        if let Some(tile) = palette.tiles.get(index).cloned() {
+            self.apply_quick_tile(tile, app);
         }
         self.dirty = true;
+    }
+
+    /// Stack submenus and dialogs, or execute an action and dismiss its palette chain.
+    /// Example: Restart agent -> Resume session -> confirmation.
+    fn apply_quick_tile(&mut self, tile: Tile, app: &mut WorkspaceApp) {
+        match tile.action {
+            Some(Action::Menu(MenuAction::Submenu { items, .. })) => {
+                app.open_tui_layer(TuiLayer::Quick(QuickActions::from_menu(tile.label, items)));
+            }
+            Some(Action::Menu(action @ (MenuAction::Form(_) | MenuAction::Confirm { .. }))) => {
+                self.apply_menu_action(action, app);
+            }
+            Some(Action::Menu(action)) => {
+                app.close_quick_layers();
+                self.apply_menu_action(action, app);
+            }
+            Some(Action::Hit(action)) => {
+                app.close_quick_layers();
+                self.apply_hit_action(action, 0, 0, app);
+            }
+            None => app.close_tui_layer(),
+        }
     }
 }

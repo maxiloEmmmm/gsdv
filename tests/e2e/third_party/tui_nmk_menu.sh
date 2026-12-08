@@ -221,7 +221,7 @@ begin
         File.write(fake, "#!/bin/sh\necho 'git version 2.39.5'\n")
         File.chmod(0755, fake)
       end
-      until_true('ordinary workspace before entry') { screen.include?('[Alt]') }
+      until_true('ordinary workspace before entry') { screen.include?('[⋯]') }
       tmux('send-keys', '-t', 'menu:0.0', 'F8')
       if version == 'supported'
         until_true('NMK graph after supported Git') { screen.include?('NMK Settings') && registry['enabled'] }

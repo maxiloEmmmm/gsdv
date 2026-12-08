@@ -81,6 +81,13 @@ impl WorkspaceApp {
         });
     }
 
+    /// Dismiss the quick panels left by a completed action, e.g. after confirming a restart.
+    pub(super) fn close_quick_layers(&mut self) {
+        while matches!(self.tui_layer(), Some(TuiLayer::Quick(_))) {
+            self.close_tui_layer();
+        }
+    }
+
     /// Dismiss only the currently focused native instance, e.g. Esc on Pomodoro controls.
     pub(super) fn close_tui_layer(&mut self) {
         if let Some((id, LayerKind::Native)) = self.tui_input_layer() {
@@ -96,7 +103,7 @@ impl TuiOverlay {
         let target = match &mut self.0 {
             // Menus capture many actions, including moves across workspaces. A structure change
             // invalidates their choices; reopening rebuilds them from the surviving tabs.
-            TuiLayer::Menu(_) => return false,
+            TuiLayer::Menu(_) | TuiLayer::Quick(_) => return false,
             TuiLayer::Form(form) => match &mut form.submit {
                 FormSubmit::AgentText { target, .. } => &mut target.workspace_index,
                 FormSubmit::AddAgent { index, .. }

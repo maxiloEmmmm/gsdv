@@ -80,7 +80,7 @@ Useful controls:
 | `Alt+Up` / `Alt+Down` | Cycle agents |
 | `Ctrl+Q` | Exit the TUI |
 | Left click | Focus panes, follow recognized output, or activate controls |
-| Right click | Open workspace, agent, and pane menus |
+| Right click | Open Quick actions or the menu assigned to that location |
 | Mouse wheel | Scroll the pane under the pointer |
 
 ### Follow Agent Output

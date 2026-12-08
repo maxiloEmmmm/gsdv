@@ -79,23 +79,21 @@ tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s navigate \
   "$binary" tui --fps 60
 wait_label yes 'FIXTURE_AGENT_READY'
 
-# The key-down and chord are processed by the live app before the standalone release opens the panel.
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u'
+# A blank footer right-click opens the generic palette. Modifier taps now stay with the PTY.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u'
 sleep 0.12
 wait_label no 'Quick actions'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[120;3:1u\033[120;3:3u\033[57443;1:3u'
-sleep 0.12
-wait_label no 'Quick actions'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57449;3:1u\033[57449;1:3u'
+tui_open_quick_actions "$socket" "$pane"
 wait_label yes 'Quick actions'
 wait_label yes 'Sidebar'
+wait_label no 'Stop agent'
 if [[ -n "${GSDV_QUICK_CAPTURE:-}" ]]; then
   tmux -L "$socket" capture-pane -e -p -t "$pane" > "$GSDV_QUICK_CAPTURE"
 fi
 tmux -L "$socket" send-keys -t "$pane" Enter
 wait_label no 'Quick actions'
 tui_quick_action "$socket" "$pane" Sidebar
-wait_label yes '[Alt]'
+wait_label yes '[⋯]'
 
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label yes 'Rank'
@@ -105,6 +103,11 @@ tui_quick_action "$socket" "$pane" Workflow
 wait_label yes 'route-project'
 tui_quick_action "$socket" "$pane" Terminal
 wait_label yes 'FIXTURE_TERMINAL_READY'
+click_label 'FIXTURE_TERMINAL_READY' 2
+wait_label yes '┌ Quick actions'
+wait_label no 'Stop agent'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no '┌ Quick actions'
 tmux -L "$socket" send-keys -t "$pane" -l 'routing-ok'
 tmux -L "$socket" send-keys -t "$pane" Enter
 wait_label yes 'terminal-received:routing-ok'
@@ -115,15 +118,69 @@ wait_label yes 'Rank'
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label no 'Rank'
 
+# The clicked Agent owns the palette. Each confirmation and child closes one level per Esc.
+click_label 'FIXTURE_AGENT_READY' 2
+wait_label yes '┌ Quick actions'
+wait_label yes 'Stop agent'
+# Each common Agent action renders its own glyph directly above its caption.
+screen | python3 -c '
+import sys
+rows = sys.stdin.read().splitlines()
+for caption, glyph in {
+    "Stop agent": "■",
+    "Spotlight registration": "★",
+    "Restart agent": "↻",
+    "Set model...": "┤M├",
+    "Set model provider...": "●─●",
+    "Set work-dir...": "└─┘",
+    "Set Code work-dir...": "└#┘",
+    "Effort": "▂▄▆",
+    "Fast mode": "»»",
+    "Switch agent": "→",
+    "Layout": "┌┬┐",
+}.items():
+    row = next(i for i, line in enumerate(rows) if caption in line)
+    center = rows[row].index(caption) + len(caption) // 2
+    if not any(glyph in line[center - 3:center + 4] for line in rows[row - 2:row]):
+        sys.exit(f"Missing glyph {glyph} above {caption}")
+'
+tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Restart agent'
+wait_label yes '┌ Restart agent'
+tui_click_palette_tile "$socket" "$pane" 'Restart agent' 'Resume session'
+wait_label yes 'Restart this Agent and resume its session?'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no 'Restart this Agent and resume its session?'
+wait_label yes '┌ Restart agent'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no '┌ Restart agent'
+wait_label yes '┌ Quick actions'
+# Clicking the parent tile selected it before opening its child. Enter opens the same child again.
+tmux -L "$socket" send-keys -t "$pane" Enter
+wait_label yes '┌ Restart agent'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no '┌ Restart agent'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no '┌ Quick actions'
+wait_label yes 'FIXTURE_AGENT_READY'
+
+# The empty portion of the pane header exposes pane operations through the same grid.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[<2;118;1M\033[<2;118;1m'
+wait_label yes '┌ Quick actions'
+wait_label yes 'Add agent tab...'
+wait_label no 'Stop agent'
+tmux -L "$socket" send-keys -t "$pane" Escape
+wait_label no '┌ Quick actions'
+
 # A right click on the first workspace opens its actions. Cancel both draft and confirmation.
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[<2;2;1M\033[<2;2;1m'
 wait_label yes 'Change directory...'
+wait_label no 'Quick actions'
 click_label 'Change directory...'
 wait_label yes 'Change Workspace Directory'
 tmux -L "$socket" send-keys -t "$pane" -l 'cancel-me'
 wait_label yes 'cancel-me'
 # A palette above a form captures keys and restores exactly the same draft.
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u'
+tui_open_quick_actions "$socket" "$pane"
 wait_label yes 'Quick actions'
 tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no 'Quick actions'
@@ -147,24 +204,4 @@ tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no "Close workspace '"
 wait_label yes 'FIXTURE_AGENT_READY'
 jq -e --arg path "$workspace" '.workspaces | length == 1 and .[0].path == $path' "$scratch/store.json" >/dev/null
-# Isolate a recognized Mac terminal and verify its two physical Command keys, Option and a chord.
-pane=mac:0.0
-mkdir "$scratch/mac-runtime"
-cp "$scratch/store.json" "$scratch/mac-store.json"
-tmux -L "$socket" new-session -d -x 120 -y 40 -s mac \
-  env -u GSDV_HOOK_ENDPOINT -u WT_SESSION TERM_PROGRAM=iTerm.app HOME="$fixture_home" \
-  XDG_RUNTIME_DIR="$scratch/mac-runtime" TMPDIR="$scratch/mac-runtime" \
-  GSDV_STORE_PATH="$scratch/mac-store.json" PATH="$fixture_home/bin:$PATH" "$binary" tui --fps 60
-wait_label yes '[⌘]'
-wait_label no '[Alt]'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u\033[57444;9:1u\033[120;9:1u\033[120;9:3u\033[57444;1:3u'
-sleep 0.12
-wait_label no 'Quick actions'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57444;9:1u'
-sleep 0.12
-wait_label no 'Quick actions'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57444;1:3u'
-wait_label yes 'Quick actions'
-tmux -L "$socket" send-keys -t "$pane" -l $'\033[57450;9:1u\033[57450;1:3u'
-wait_label no 'Quick actions'
-printf 'PASS: workspace routes, terminal input, Spotlight restoration and both overlay cancellations\n'
+printf 'PASS: right-click precedence, stacked Agent actions, workspace routes and overlay cancellation\n'

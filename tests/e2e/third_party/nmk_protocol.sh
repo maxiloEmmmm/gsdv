@@ -400,7 +400,7 @@ def round7(tmp, binary)
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_RUN_DIRS=2']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
-  shown('[Alt]')
+  shown('[⋯]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
   # Migration: c1 and its open question d1 belong to the keyboard step's N now, once.
@@ -844,7 +844,7 @@ def round7(tmp, binary)
   File.write(File.join(live_dir, 'meta.json'), '{}')
   File.write(@store, JSON.generate(data))
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
-  shown('[Alt]')
+  shown('[⋯]')
   # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
   until_true('restarted gsdv did not load the workflow') do
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
@@ -976,7 +976,7 @@ begin
   integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
   # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
   entries = -> { (registry.dig('integration', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
-  shown('[Alt]')
+  shown('[⋯]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
   # 1. Restart: one summary per agent, provider backlog dropped, user input kept.

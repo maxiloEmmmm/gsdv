@@ -28,10 +28,10 @@ pub(super) fn menu_confirm(label: &str, message: &str, action: TuiAppAction) -> 
 /// 构造一个保持父菜单可见的二级菜单入口。
 ///
 /// 适用场景：专注等级、Effort、Fast mode 等分类。示例：`Effort -> [low, high]`。
-pub(super) fn menu_submenu(label: &str, items: Vec<MenuItem>) -> MenuItem {
+pub(super) fn menu_submenu(label: &str, icon: quick_icons::Icon, items: Vec<MenuItem>) -> MenuItem {
     MenuItem {
         label: label.to_string(),
-        action: Some(MenuAction::Submenu(items)),
+        action: Some(MenuAction::Submenu { icon, items }),
     }
 }
 

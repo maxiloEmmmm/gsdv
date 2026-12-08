@@ -97,7 +97,7 @@ def verify_reply_panel
   n_session = until_true('source N did not register') { registry.dig('sessions', @reply_node, 'codex') }
   abort 'reply opened a second viewer' if screen.include?('M1  ·  codex')
   capture('tui-replies-open')
-  tmux('send-keys','-l','-t',@target,"\e[57449;3:1u\e[57449;1:3u")
+  click('[⋯]')
   palette = shown('Quick actions')
   abort 'single-workspace NMK offered the hidden rail' if palette.include?('Sidebar')
   abort 'the active NMK terminal has no close action' unless palette.lines.any? { |row| row.match?(/\bClose\b/) && !row.include?('F7') }
@@ -332,7 +332,7 @@ begin
   File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1',m2:'M2'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
   begin
     start_tui
-    shown('[Alt]')
+    shown('[⋯]')
     key('F8')
     graph=shown('Task')
     abort 'the worker name renders twice' if graph.scan('Verify 1').size > 1
