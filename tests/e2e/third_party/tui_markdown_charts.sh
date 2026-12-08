@@ -92,7 +92,7 @@ jq -n \
 
 tmux -L "$socket_name" new-session -d -x 140 -y 48 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
-wait_for '[⋯]'
+wait_for '[Ctrl+Q]'
 
 # Open Dir, select the workspace root, then charts.md.
 tui_quick_action "$socket_name" "$target" Dir

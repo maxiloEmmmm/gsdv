@@ -4,9 +4,6 @@ use super::*;
 #[path = "quick_actions/icons.rs"]
 pub(super) mod icons;
 
-/// Compact footer shortcut, e.g. click [⋯] to open the same palette as a right click.
-pub(super) const LAUNCHER_LABEL: &str = "[⋯]";
-
 /// An existing workspace or context-menu action, e.g. Open Directory or Restart agent.
 #[derive(Clone, Debug)]
 enum Action {
@@ -62,13 +59,6 @@ impl QuickActions {
         if covered {
             palette.add(tr("Back"), icons::BACK, None);
         } else {
-            if agents && (!app.tui_nmk_active() || app.common.workspace.workspaces.len() != 1) {
-                palette.add(
-                    tr("Sidebar"),
-                    icons::SIDEBAR,
-                    Some(HitAction::ToggleSidebar),
-                );
-            }
             if agents {
                 palette.add(tr("Focus"), icons::FOCUS, Some(HitAction::ToggleSpotlight));
             } else {
@@ -86,6 +76,14 @@ impl QuickActions {
             }
         }
         palette.footer = palette.tiles.len();
+        if !covered && agents && TuiState::workspace_sidebar_available(app) {
+            let label = if state.sidebar_collapsed {
+                tr("Expand sidebar")
+            } else {
+                tr("Collapse sidebar")
+            };
+            palette.add(label, icons::SIDEBAR, Some(HitAction::ToggleSidebar));
+        }
         if !covered {
             for (page, label, icon, action) in [
                 (

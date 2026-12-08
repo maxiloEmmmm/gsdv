@@ -79,21 +79,36 @@ tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s navigate \
   "$binary" tui --fps 60
 wait_label yes 'FIXTURE_AGENT_READY'
 
+wait_label no '[⋯]'
+wait_label no '[<]'
+wait_label no '[>]'
+
 # A blank footer right-click opens the generic palette. Modifier taps now stay with the PTY.
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[57443;3:1u\033[57443;1:3u'
 sleep 0.12
 wait_label no 'Quick actions'
 tui_open_quick_actions "$socket" "$pane"
 wait_label yes 'Quick actions'
-wait_label yes 'Sidebar'
+wait_label yes 'Collapse sidebar'
+# The sidebar caption sits in the first footer tile under the divider.
+screen | python3 -c '
+import sys
+rows = sys.stdin.read().splitlines()
+row = next(i for i, line in enumerate(rows) if "Collapse sidebar" in line)
+assert "├─" in rows[row - 3]
+assert rows[row].index("Collapse sidebar") < rows[row].index("Dir")
+'
 wait_label no 'Stop agent'
 if [[ -n "${GSDV_QUICK_CAPTURE:-}" ]]; then
   tmux -L "$socket" capture-pane -e -p -t "$pane" > "$GSDV_QUICK_CAPTURE"
 fi
-tmux -L "$socket" send-keys -t "$pane" Enter
+tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Collapse sidebar'
 wait_label no 'Quick actions'
-tui_quick_action "$socket" "$pane" Sidebar
-wait_label yes '[⋯]'
+tui_open_quick_actions "$socket" "$pane"
+wait_label yes 'Expand sidebar'
+tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Expand sidebar'
+wait_label no 'Quick actions'
+wait_label no '[⋯]'
 
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label yes 'Rank'
@@ -106,6 +121,8 @@ wait_label yes 'FIXTURE_TERMINAL_READY'
 click_label 'FIXTURE_TERMINAL_READY' 2
 wait_label yes '┌ Quick actions'
 wait_label no 'Stop agent'
+wait_label no 'Collapse sidebar'
+wait_label no 'Expand sidebar'
 tmux -L "$socket" send-keys -t "$pane" Escape
 wait_label no '┌ Quick actions'
 tmux -L "$socket" send-keys -t "$pane" -l 'routing-ok'

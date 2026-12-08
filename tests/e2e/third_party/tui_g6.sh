@@ -244,7 +244,7 @@ jq -n \
 mkdir -p "$tmp_dir/t"
 tmux -L "$socket_name" new-session -d -x 150 -y 60 -s "$session_name" \
   "cd '$workspace' && exec env -u XDG_RUNTIME_DIR HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
-wait_for '[⋯]'
+wait_for '[Ctrl+Q]'
 pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
 endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
 gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }

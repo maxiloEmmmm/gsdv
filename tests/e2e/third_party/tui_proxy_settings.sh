@@ -58,7 +58,7 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' E2E_ENV_LOG='$env_log' all_proxy= http_proxy= https_proxy= no_proxy= '$binary' tui --fps 60"
 
 for _ in $(seq 1 300); do
-  if [[ -s "$env_log" ]] && tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[⋯]' >/dev/null; then
+  if [[ -s "$env_log" ]] && tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -67,8 +67,8 @@ done
   echo 'FAIL: fake Agent did not start' >&2
   exit 1
 }
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[⋯]' >/dev/null || {
-  echo 'FAIL: Settings button was not rendered' >&2
+tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null || {
+  echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
 

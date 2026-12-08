@@ -3275,20 +3275,6 @@ impl TuiState {
                 if key.code == KeyCode::Esc
                     && key.kind == KeyEventKind::Repeat
                     && app.tui_input_layer().is_some() => {}
-            TerminalEvent::Mouse(mouse)
-                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                    && mouse.row + 1 == self.size.1
-                    && usize::from(mouse.column) < display_width(quick_actions::LAUNCHER_LABEL)
-                    && self.size.0 >= TUI_MIN_WIDTH
-                    && self.size.1 >= TUI_MIN_HEIGHT =>
-            {
-                if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) {
-                    app.close_tui_layer();
-                    self.dirty = true;
-                } else {
-                    self.open_quick_actions(app, Vec::new());
-                }
-            }
             TerminalEvent::Key(_) | TerminalEvent::Mouse(_) | TerminalEvent::Paste(_)
                 if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) =>
             {
@@ -5822,12 +5808,6 @@ impl TuiState {
             }
             self.draw_live_panel(&mut frame, app);
             self.draw_layer(&mut frame, app);
-            overlay_text(
-                &mut frame,
-                self.size.1 - 1,
-                0,
-                quick_actions::LAUNCHER_LABEL,
-            );
         }
         let cursor = app
             .tui_input_layer()
@@ -5849,12 +5829,17 @@ impl TuiState {
         Ok(())
     }
 
-    /// Keep the workspace rail for switching. Example: a single NMK workspace gives its columns the full width.
+    /// Report whether the current workspace can display a rail, e.g. a lone NMK canvas cannot.
+    fn workspace_sidebar_available(app: &WorkspaceApp) -> bool {
+        !app.tui_nmk_active() || app.common.workspace.workspaces.len() != 1
+    }
+
+    /// Allocate the rail when visible, e.g. collapsing it returns its columns to the Agent view.
     fn workspace_sidebar_width(&self, app: &WorkspaceApp) -> u16 {
-        if app.tui_nmk_active() && app.common.workspace.workspaces.len() == 1 {
-            0
-        } else {
+        if Self::workspace_sidebar_available(app) {
             sidebar_width(self.size.0, self.sidebar_collapsed)
+        } else {
+            0
         }
     }
 
@@ -6037,7 +6022,7 @@ impl TuiState {
                 &app.common.runtime_settings,
                 app.common.pomodoro.phase_started_at,
             ) >= pomodoro_warning_progress(&app.common.runtime_settings);
-        if display_width(quick_actions::LAUNCHER_LABEL) < usize::from(pomodoro_x) {
+        if pomodoro_x > 0 {
             set_base_text(
                 frame,
                 bottom,
@@ -6095,7 +6080,7 @@ impl TuiState {
     /// 适用场景：辅助视图返回或互相切换。示例：Workflow -> Terminal。
     fn draw_auxiliary_bottom(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
         let bottom = self.size.1.saturating_sub(1);
-        let x = display_width(quick_actions::LAUNCHER_LABEL) as u16 + 1;
+        let x = 0;
         let workspace_name = app
             .common
             .workspace
