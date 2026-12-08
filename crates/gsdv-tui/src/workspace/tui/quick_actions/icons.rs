@@ -53,6 +53,20 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
             _ => EDIT,
         },
         MenuAction::Queue(action) | MenuAction::Confirm { action, .. } => for_action(action),
+        MenuAction::NmkGraph(_, action) => {
+            use crate::workspace::nmk_canvas::NmkCanvasAction as Canvas;
+            match action {
+                Canvas::Models => SETTINGS,
+                Canvas::ResumeEnvironment(_) | Canvas::StartSteps(..) => START,
+                Canvas::PauseWorkspace => [" ▌▌", " ─ "],
+                Canvas::StopDoneSteps(..) => STOP,
+                Canvas::SubmitStep(..) => [" ↑ ", "─┴─"],
+                Canvas::CreateManager => ADD_TAB,
+                Canvas::DeleteManager(_) => CLOSE,
+                Canvas::AssignManager { .. } => NMK,
+                _ => COMMAND,
+            }
+        }
         _ => COMMAND,
     }
 }
@@ -60,12 +74,20 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
 /// Distinguish related controls, e.g. restart with an existing session uses a history arrow.
 fn for_action(action: &TuiAppAction) -> Icon {
     match action {
-        TuiAppAction::StartAgent { .. } => START,
-        TuiAppAction::StopAgent { .. } => STOP,
-        TuiAppAction::RestartAgent { resume: true, .. } => [" ↶ ", " ─ "],
-        TuiAppAction::RestartAgent { resume: false, .. } => ADD_TAB,
-        TuiAppAction::SwitchAgentKind { .. } => SWITCH,
-        TuiAppAction::SetAgentModelProvider { .. } => PROVIDER,
+        TuiAppAction::StartAgent { .. } | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Start) => {
+            START
+        }
+        TuiAppAction::StopAgent { .. } | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Stop) => {
+            STOP
+        }
+        TuiAppAction::RestartAgent { resume: true, .. }
+        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Restart { resume: true }) => [" ↶ ", " ─ "],
+        TuiAppAction::RestartAgent { resume: false, .. }
+        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Restart { resume: false }) => ADD_TAB,
+        TuiAppAction::SwitchAgentKind { .. }
+        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::Switch(_)) => SWITCH,
+        TuiAppAction::SetAgentModelProvider { .. }
+        | TuiAppAction::ManageNmk(_, _, NmkAgentAction::ModelProvider(_)) => PROVIDER,
         TuiAppAction::SetAgentEffort { .. } => EFFORT,
         TuiAppAction::SetAgentFastMode { value, .. } => match value {
             Some(true) => FAST,

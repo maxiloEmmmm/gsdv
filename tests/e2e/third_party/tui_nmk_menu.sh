@@ -1,8 +1,7 @@
 #!/bin/sh
-# Drive NMK context menus in the terminal UI on a private tmux server: every K row answers
-# left and right clicks, a click beside an open menu closes it without running the item on that
-# row, text typed on the Workflow writes nothing to the ledger, an unused extra scheduler can be
-# deleted from its menu, and a reply pane that closes under the user holds keys with a notice.
+# Drive NMK context actions in a private tmux server: a canvas gap offers general Quick actions,
+# nodes and terminals offer their own actions, and each Escape dismisses one modal.
+# Also check safe outside clicks, Workflow input, scheduler deletion and reply focus.
 # Example: tui_nmk_menu.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -45,6 +44,20 @@ end
 # One SGR press and release at the same cell. Example: click(10, 3, 2) is a right click.
 def click(x, y, button)
   tmux('send-keys', '-l', '-t', 'menu:0.0', "\e[<#{button};#{x};#{y}M\e[<#{button};#{x};#{y}m")
+end
+
+# Click a rendered modal caption using terminal columns, e.g. モデルを設定… after CJK text.
+def click_caption(caption)
+  frame = until_true("missing #{caption}") { text = screen; text if text.include?(caption) }
+  row = frame.lines.index { |line| line.include?(caption) }
+  prefix = frame.lines[row].split(caption, 2).first
+  width, status = Open3.capture2('python3', '-c', <<~PYTHON, prefix)
+    import sys, unicodedata as ud
+    print(sum(0 if ud.combining(ch) else 2 if ud.east_asian_width(ch) in ("W", "F") else 1
+              for ch in sys.argv[1]))
+  PYTHON
+  raise 'could not locate caption in terminal cells' unless status.success?
+  click(width.to_i + 1, row + 1, 0)
 end
 
 # Read the private ledger. Example: registry['managers'].
@@ -192,20 +205,23 @@ begin
       'chinese' => ['步骤','开始调度','指派调度','设置模型…'],
       'japanese' => ['ステップ','スケジューリングを開始','スケジューラを割り当て','モデルを設定…']
     }.fetch(locale)
-    until_true('workflow loaded') { screen.include?('Root') }
-    tmux('send-keys', '-t', 'menu:0.0', 'Home','Right','Right','Right')
-    until_true('localized Step heading') { screen.include?(step) }
-    click(*at('Keyboard'), 2)
-    until_true('localized Step context menu') { [start, scheduler, model].all? { |item| screen.include?(item) } }
-    # Select the form by keyboard so CJK display width cannot alter the test input coordinate.
-    until_true('selected localized model action') do
-      next true if screen.include?("› #{model}")
-      tmux('send-keys', '-t', 'menu:0.0', 'Down')
-      false
+    until_true('localized Step was loaded') do
+      frame = screen
+      frame.include?(step) && frame.include?('Keyboard')
     end
-    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    click(*at('Keyboard'), 2)
+    title = locale == 'chinese' ? '快捷操作' : 'クイック操作'
+    until_true('localized Step Quick actions') do
+      frame = screen
+      ["┌ #{title}", start, scheduler, model].all? { |item| frame.include?(item) }
+    end
+    click_caption(model)
     submit = locale == 'chinese' ? '[提交]' : '[送信]'
     until_true('localized form controls') { screen.include?(submit) && screen.include?('[取消]') }
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('localized parent restored') { screen.include?("┌ #{title}") && !screen.include?(submit) }
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('localized palette closed') { !screen.include?("┌ #{title}") }
     puts "PASS #{locale} TUI Step and Agent actions"
     exit
   end
@@ -275,29 +291,57 @@ begin
   until_true('NMK view') { screen.include?('Worker14') }
 
   # 1. A K on the second and third row answers a right click with its own menu.
-  %w[Worker9 Worker8].each do |worker|
+  %w[Worker10 Worker11].each do |worker|
     x, y = at(worker)
     abort "#{worker} is not below the first K row" unless y > at('Worker1')[1]
     click(x, y, 2)
-    until_true("#{worker} menu did not open") { screen.include?('Rename agent...') }
+    until_true("#{worker} palette did not open") do
+      frame = screen
+      frame.include?('┌ Quick actions') && frame.include?('Rename agent...')
+    end
     tmux('send-keys', '-t', 'menu:0.0', 'Escape')
     until_true('menu did not close') { !screen.include?('Rename agent...') }
   end
   puts 'PASS right click on every K row opens its menu'
 
   # 2. A left click on a lower K opens its pane.
-  x, y = at('Worker9')
+  x, y = at('Worker10')
   click(x, y, 0)
-  until_true('Worker9 pane did not open') { screen.match?(/Worker9\s+·\s+codex/) }
+  frame = until_true('Worker10 pane did not open') { text = screen; text if text.match?(/Worker10\s+·\s+codex/) }
+  header = frame.lines.index { |line| line.match?(/Worker10\s+·\s+codex/) }
+  click(frame.lines[header].index('codex') + 2, header + 2, 2)
+  until_true('Worker10 terminal palette') do
+    current = screen
+    current.include?('┌ Quick actions') && current.include?('Restart agent')
+  end
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('Worker10 terminal restored') { !screen.include?('┌ Quick actions') }
   tmux('send-keys', '-t', 'menu:0.0', 'F7')
-  until_true('pane did not close') { !screen.match?(/Worker9\s+·\s+codex/) }
+  until_true('pane did not close') { !screen.match?(/Worker10\s+·\s+codex/) }
   puts 'PASS left click on a lower K row opens it'
 
   # 3. Right-click M1: press and release open the menu and run nothing. A click beside the menu,
   # on the row of its first item (Start agent), closes it and runs nothing either.
   x, y = at('M1!')
   click(x, y, 2)
-  frame = until_true('M1 menu did not open') { text = screen; text if text.include?('Start agent') }
+  frame = until_true('M1 palette did not open') do
+    current = screen
+    current if current.include?('┌ Quick actions') && current.include?('Start agent')
+  end
+  click_caption('Restart agent')
+  until_true('restart child over M1 palette') { screen.include?('┌ Restart agent') }
+  click_caption('Resume session')
+  until_true('confirm restart over its child') { screen.include?('Restart this Agent and resume its session?') }
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('restart child restored') do
+    current = screen
+    current.include?('┌ Restart agent') && !current.include?('Restart this Agent and resume its session?')
+  end
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  frame = until_true('M1 palette restored') do
+    current = screen
+    current if current.include?('┌ Quick actions') && !current.include?('┌ Restart agent')
+  end
   sleep 0.5
   abort "the opening click started an agent: #{starts}" unless starts.empty?
   abort 'M1 offers to delete the default scheduler' if frame.include?('Delete scheduler')
@@ -309,17 +353,23 @@ begin
   abort "a click beside the menu ran Start agent: #{starts}" unless starts.empty?
   puts 'PASS opening a menu or clicking beside it runs no item'
 
-  # 4. The same on the canvas menu: a click beside "New scheduler" creates no scheduler.
-  x, y = at('Worker8')
-  click(x, y + 6, 2)
-  frame = until_true('canvas menu did not open') { text = screen; text if text.include?('New scheduler') }
-  row = frame.lines.index { |line| line.include?('New scheduler') }
-  right = frame.lines[row].index('│', frame.lines[row].index('New scheduler')) + 1
-  click(right + 20, row + 1, 0)
-  until_true('canvas menu stayed open') { !screen.include?('New scheduler') }
-  sleep 1
-  abort "a click beside the menu created a scheduler: #{registry['managers']}" unless registry['managers'].keys.sort == %w[m1 m2]
-  puts 'PASS clicking beside the canvas menu creates nothing'
+  # 4. A blank canvas cell falls back to the generic palette. The overflow button owns New scheduler.
+  x, y = at('Worker11')
+  click(x, y + 2, 2)
+  frame = until_true('blank canvas did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
+  %w[Settings Terminal].each { |label| abort "missing generic action #{label}" unless frame.include?(label) }
+  abort 'blank canvas offered scheduler actions' if frame.include?('New scheduler')
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('blank canvas palette stayed open') { !screen.include?('┌ Quick actions') }
+  click(*at('[…]'), 2)
+  until_true('overflow context did not open Quick actions') do
+    current = screen
+    current.include?('┌ Quick actions') && current.include?('New scheduler')
+  end
+  click(2, 1, 0)
+  until_true('overflow palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
+  abort 'merely opening the actions created a scheduler' unless registry['managers'].keys.sort == %w[m1 m2]
+  puts 'PASS blank canvas falls back to Quick actions and overflow keeps its commands'
 
   # 5. Text typed while the Workflow has focus only navigates. With the cursor on the repo N,
   # "Remember marjie and macOS" + Enter once meant: R confirm recovery, m new scheduler,
@@ -372,9 +422,8 @@ begin
          'TERM=xterm-256color', 'GSDV_NMK_WORKTREES=0']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
-  frame = until_true('repo row missing') { text = screen; text if text.include?('↵') }
-  row = frame.lines.index { |line| line.include?('Root') && line.include?('↵') }
-  click(frame.lines[row].index('↵') + 1, row + 1, 0)
+  repo_control = '[ ▤ ] >_'
+  click(*at(repo_control, repo_control.index('>_')), 0)
   until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
   frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') || text.include?('Keyboard') }
   row = frame.lines.rindex { |line| line.include?('Keyboard') }

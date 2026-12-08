@@ -17,9 +17,9 @@ mod columns;
 #[path = "nmk_graph/layout.rs"]
 mod layout;
 
-/// Object under a secondary click, e.g. an empty canvas opens workspace graph actions.
+/// Target for contextual actions, e.g. a worker card opens that Agent's actions.
 pub enum ContextTarget<'a> {
-    /// Empty graph background.
+    /// Workspace actions attached to the graph's overflow control.
     Canvas,
     /// Open the workspace NMK settings directly.
     Settings,
@@ -332,7 +332,7 @@ impl NmkGraph {
             .map(|node| node.label.as_str())
     }
 
-    /// Resolve a secondary click on this graph without opening the agent. Example: a node's name opens its menu.
+    /// Find a context action on the graph, e.g. an empty cell falls through to Quick actions.
     pub fn menu_at(&self, x: u16, y: u16) -> Option<ContextTarget<'_>> {
         if !self.rect.contains(x, y) || y == self.rect.bottom().saturating_sub(1) {
             return None;
@@ -342,7 +342,8 @@ impl NmkGraph {
             Some(Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) | Hit::Activate(i)) => {
                 self.nodes.get(*i).map(|n| ContextTarget::Node(&n.id))
             }
-            _ => Some(ContextTarget::Canvas),
+            Some(Hit::Overflow) => Some(ContextTarget::Canvas),
+            _ => None,
         }
     }
 

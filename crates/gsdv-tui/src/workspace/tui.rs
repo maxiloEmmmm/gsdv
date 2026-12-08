@@ -3977,7 +3977,11 @@ impl TuiState {
                     items
                 }
             };
-            self.open_menu(event.column, event.row, items, app);
+            if right {
+                self.open_quick_actions(app, items);
+            } else {
+                self.open_menu(event.column, event.row, items, app);
+            }
             return;
         }
         if right {

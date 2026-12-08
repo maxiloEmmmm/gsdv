@@ -382,7 +382,7 @@ impl NmkTui {
         self.reply_terminal.terminal = Default::default();
     }
 
-    /// Hit-test existing menus, e.g. a pending N tab has the same agent menu as its tree row.
+    /// Resolve NMK context for a right click, e.g. a pending N tab offers its Agent actions.
     pub(super) fn menu_at(&self, x: u16, y: u16) -> Option<(&Path, ContextTarget<'_>)> {
         let target = if self.reply_terminal.rect.contains(x, y) {
             ContextTarget::Terminal(&self.reply_terminal.target.as_ref()?.0)
