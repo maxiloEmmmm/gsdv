@@ -1,5 +1,5 @@
 #!/bin/sh
-# Drive NMK context actions in a private tmux server: a canvas gap offers general Quick actions,
+# Drive NMK context actions in a private tmux server: the canvas offers workspace actions,
 # nodes and terminals offer their own actions, and each Escape dismisses one modal.
 # Also check safe outside clicks, Workflow input, scheduler deletion and reply focus.
 # Example: tui_nmk_menu.sh target/debug/gsdv
@@ -353,23 +353,37 @@ begin
   abort "a click beside the menu ran Start agent: #{starts}" unless starts.empty?
   puts 'PASS opening a menu or clicking beside it runs no item'
 
-  # 4. A blank canvas cell falls back to the generic palette. The overflow button owns New scheduler.
+  # 4. Canvas gaps and the overflow control show NMK actions above the standard footer.
   x, y = at('Worker11')
-  click(x, y + 2, 2)
-  frame = until_true('blank canvas did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
-  %w[Settings Terminal].each { |label| abort "missing generic action #{label}" unless frame.include?(label) }
-  abort 'blank canvas offered scheduler actions' if frame.include?('New scheduler')
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('blank canvas palette stayed open') { !screen.include?('┌ Quick actions') }
-  click(*at('[…]'), 2)
-  until_true('overflow context did not open Quick actions') do
-    current = screen
-    current.include?('┌ Quick actions') && current.include?('New scheduler')
+  [[x, y + 2], at('[…]')].each do |column, row|
+    click(column, row, 2)
+    frame = until_true('canvas Quick actions did not open') do
+      text = screen
+      text if text.include?('┌ Quick actions') && text.include?('New scheduler')
+    end
+    lines = frame.lines
+    heading = lines.index { |line| line.include?('┌ Quick actions') }
+    left = lines[heading].index('┌ Quick actions')
+    divider = lines.each_index.find { |i| i > heading && lines[i][left, 2] == '├─' }
+    abort 'missing Quick actions footer divider' unless divider
+    context = lines[(heading + 1)...divider].join
+    %w[NMK\ Settings New\ scheduler Resume\ workspace].each do |label|
+      abort "missing canvas action above the divider: #{label}" unless context.include?(label)
+    end
+    abort 'missing Terminal action below the divider' unless lines.drop(divider + 1).join.include?('Terminal')
+    tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+    until_true('canvas palette stayed open') { !screen.include?('┌ Quick actions') }
   end
+
+  # Blank chrome outside the canvas still uses generic Quick actions.
+  height = tmux('display-message', '-p', '-t', 'menu:0.0', '#{pane_height}').to_i
+  click(2, height, 2)
+  frame = until_true('blank footer did not open Quick actions') { text = screen; text if text.include?('┌ Quick actions') }
+  abort 'blank footer offered scheduler actions' if frame.include?('New scheduler')
   click(2, 1, 0)
-  until_true('overflow palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
+  until_true('generic palette stayed open after an outside click') { !screen.include?('┌ Quick actions') }
   abort 'merely opening the actions created a scheduler' unless registry['managers'].keys.sort == %w[m1 m2]
-  puts 'PASS blank canvas falls back to Quick actions and overflow keeps its commands'
+  puts 'PASS canvas actions above the footer and generic actions outside the canvas'
 
   # 5. Text typed while the Workflow has focus only navigates. With the cursor on the repo N,
   # "Remember marjie and macOS" + Enter once meant: R confirm recovery, m new scheduler,

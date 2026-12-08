@@ -19,7 +19,7 @@ mod layout;
 
 /// Target for contextual actions, e.g. a worker card opens that Agent's actions.
 pub enum ContextTarget<'a> {
-    /// Workspace actions attached to the graph's overflow control.
+    /// Workspace actions available from the canvas background and its overflow control.
     Canvas,
     /// Open the workspace NMK settings directly.
     Settings,
@@ -332,7 +332,7 @@ impl NmkGraph {
             .map(|node| node.label.as_str())
     }
 
-    /// Find a context action on the graph, e.g. an empty cell falls through to Quick actions.
+    /// Resolve the canvas or node context, e.g. a blank canvas cell offers workspace actions.
     pub fn menu_at(&self, x: u16, y: u16) -> Option<ContextTarget<'_>> {
         if !self.rect.contains(x, y) || y == self.rect.bottom().saturating_sub(1) {
             return None;
@@ -342,8 +342,7 @@ impl NmkGraph {
             Some(Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) | Hit::Activate(i)) => {
                 self.nodes.get(*i).map(|n| ContextTarget::Node(&n.id))
             }
-            Some(Hit::Overflow) => Some(ContextTarget::Canvas),
-            _ => None,
+            _ => Some(ContextTarget::Canvas),
         }
     }
 
