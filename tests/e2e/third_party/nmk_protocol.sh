@@ -1214,7 +1214,7 @@ def round_blocks(tmp, binary)
   abort 'the user edit was overwritten' unless File.read(File.join(@workspace, 'e.txt')) == "user edit\n"
   # The gate ran again after the restart and recorded the result; a passing gate keeps the
   # count of earlier failures (only a landing or a withdrawal clears it).
-  until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2') == 'Gate ready' }
+  until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2').to_s.start_with?("Gate ready\n\nSuite gate:\n") }
   abort 'the gate kept its ledger record' if registry.dig('changes', 'c7', 'suite')
   abort 'a passing gate cleared the failure count' unless registry.dig('changes', 'c7', 'suite_failures') == ['an earlier gate failure']
   puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'

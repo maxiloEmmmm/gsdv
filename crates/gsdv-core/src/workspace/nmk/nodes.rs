@@ -72,6 +72,8 @@ pub struct WorkspaceNodes {
     /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
     /// landing, a continue, an N turn end and the start, cleared by the try.
     pub(super) tick_retry: bool,
+    /// The last lane error toasted; the 30 s retries of the same error stay quiet.
+    pub(super) lane_error: Option<String>,
     /// Latest scheduling of the workspace evidence sweep.
     pub(super) evidence_swept: Option<Instant>,
     /// Uncommitted paths of the shared checkout at the last probe, e.g. ["notes.md"]; Ks do

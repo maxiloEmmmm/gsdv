@@ -661,6 +661,10 @@ impl WorkspaceRuntime {
                     .entry(path.to_owned())
                     .or_default()
                     .lane_retry_at = None;
+                self.nmk_views
+                    .entry(path.to_owned())
+                    .or_default()
+                    .lane_error = None;
                 if let LaneJob::Land(change) = &job
                     && let Some(landed) = out.landed.take()
                 {
@@ -726,7 +730,12 @@ impl WorkspaceRuntime {
         } else {
             self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);
         }
-        self.push_toast(format!("NMK lane: {error}"), ToastLevel::Error);
+        // A retry that fails the same way every 30 s is not news; a new error is.
+        let view = self.nmk_views.entry(path).or_default();
+        if view.lane_error.as_deref() != Some(error) {
+            view.lane_error = Some(error.to_owned());
+            self.push_toast(format!("NMK lane: {error}"), ToastLevel::Error);
+        }
     }
 
     /// Install a rebuilt trial worktree. Checked or waiting deliveries that got in route now;
