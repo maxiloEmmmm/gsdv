@@ -269,7 +269,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent model override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Updates one agent slot model provider override and restarts that slot.
@@ -321,7 +321,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent model provider override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Updates one agent slot working directory override and restarts that slot.
@@ -337,7 +337,7 @@ pub trait AgentActions: WorkspaceHost {
         if !trimmed_work_dir.is_empty() && next_work_dir.is_none() {
             self.push_toast(
                 i18n::text(self.app_language, "Directory not found"),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }
@@ -373,7 +373,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent work-dir override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Updates one Agent slot Helix lookup directory without changing its Agent cwd.
@@ -383,7 +383,7 @@ pub trait AgentActions: WorkspaceHost {
         if !trimmed_work_dir.is_empty() && next_work_dir.is_none() {
             self.push_toast(
                 i18n::text(self.app_language, "Directory not found"),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }
@@ -413,7 +413,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Code work-dir override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Updates one agent slot effort override without clearing its session id.
@@ -460,7 +460,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent effort override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Updates one agent slot fast-mode override without touching other slots.
@@ -507,7 +507,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent fast mode override cleared")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Returns the configured model override for one agent slot.
@@ -678,7 +678,7 @@ pub trait AgentActions: WorkspaceHost {
                     "{count}",
                     restart_count.to_string(),
                 ),
-                theme::success(),
+                ToastLevel::Success,
             );
         }
     }
@@ -703,7 +703,7 @@ pub trait AgentActions: WorkspaceHost {
             } else {
                 i18n::text(self.app_language, "Agent restarted with a new session")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Switches a specific agent slot kind and starts a fresh session for it.
@@ -730,7 +730,7 @@ pub trait AgentActions: WorkspaceHost {
                 "{kind}",
                 next_kind.title(),
             ),
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     fn finish_pending_agent_theme_restarts(&mut self, ctx: &Self::Context) {
@@ -759,7 +759,7 @@ pub trait AgentActions: WorkspaceHost {
             }
             self.push_toast(
                 i18n::text(self.app_language, "Agent resumed after theme switch"),
-                theme::success(),
+                ToastLevel::Success,
             );
         }
     }

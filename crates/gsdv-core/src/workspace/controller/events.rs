@@ -230,7 +230,7 @@ pub enum AppEvent {
     /// 派发外置工具扫描、刷新和 action 后续工作。
     ProcessExtraTools,
     /// 提示在 drain 时创建，例如保存操作完成后显示消息。
-    ShowToast(String, Color32),
+    ShowToast(String, ToastLevel),
     /// 到期后按实例移除提示，例如先打开的保存提示先消失。
     ExpireToast(uiloop::OverlayId),
     /// 外部 hook 通过 socket/pipe 投递的数据。

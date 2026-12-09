@@ -90,7 +90,7 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
         title: "Local message".into(),
         message: "Overlay test dialog".into(),
     }));
-    app.push_toast("Overlay test toast", Color32::GREEN);
+    app.push_toast("Overlay test toast", ToastLevel::Success);
     // egui measures newly opened windows on their first pass before showing them.
     overlay_frame(&mut app, &ctx, vec![]);
     let labels = overlay_frame(&mut app, &ctx, vec![]);
@@ -160,12 +160,12 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
 
     let old_id = app.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
-        color: gsdv_core::workspace::palette::Color32::from_rgb(0, 255, 0),
+        level: gsdv_core::workspace::model::ToastLevel::Success,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
     }));
     let new_id = app.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
-        color: gsdv_core::workspace::palette::Color32::from_rgb(0, 255, 0),
+        level: gsdv_core::workspace::model::ToastLevel::Success,
         created_at: Instant::now(),
     }));
     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(old_id)));

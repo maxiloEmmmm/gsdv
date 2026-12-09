@@ -35,7 +35,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                     "{error}",
                     error.to_string(),
                 ),
-                theme::warning(),
+                ToastLevel::Warning,
             );
         }
     }

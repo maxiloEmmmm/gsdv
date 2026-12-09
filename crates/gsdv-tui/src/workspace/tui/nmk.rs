@@ -639,7 +639,7 @@ impl NmkTui {
         let kind = app.nmk_agent_kind(ws, &id);
         let index = app.active_workspace();
         if let Err(error) = app.common.workspace.start_nmk_node(index, &id) {
-            app.push_toast(error, Color32::RED);
+            app.push_toast(error, ToastLevel::Error);
             return;
         }
         // A question can arrive while this same N is open above. Move its view to the reply pane.

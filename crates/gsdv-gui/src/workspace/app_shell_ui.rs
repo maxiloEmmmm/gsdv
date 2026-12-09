@@ -876,7 +876,7 @@ impl GsdvGuiApp {
             ui.ctx().copy_text(path);
             self.push_toast(
                 i18n::text(self.common.app_language, "Workflow path copied"),
-                theme::success(),
+                ToastLevel::Success,
             );
         } else if let Some(key) = toggled_project_key {
             if let Some(state) = self
@@ -2332,7 +2332,7 @@ impl GsdvGuiApp {
             ui.ctx().copy_text(path);
             self.push_toast(
                 i18n::text(self.common.app_language, "Workflow path copied"),
-                theme::success(),
+                ToastLevel::Success,
             );
         } else if let Some(target) = target {
             self.request_workflow_target(ui.ctx(), target);
@@ -2502,7 +2502,7 @@ impl GsdvGuiApp {
             ui.ctx().copy_text(path);
             self.push_toast(
                 i18n::text(self.common.app_language, "Workflow path copied"),
-                theme::success(),
+                ToastLevel::Success,
             );
         } else if scan_sub_workflows {
             self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());

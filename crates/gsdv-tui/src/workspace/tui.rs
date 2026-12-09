@@ -1211,12 +1211,7 @@ pub fn run_tui(fps: u16) -> Result<()> {
         });
     }
     let data = data::load_initial_gui_data(agent_launch.kind);
-    let mut app = WorkspaceApp::new_with_font_settings(
-        data,
-        agent_launch,
-        data::load_font_settings(),
-        Vec::new(),
-    );
+    let mut app = WorkspaceApp::new(data, agent_launch);
     let ctx = FrontendWake::new(
         app.app_event_tx.coalescer(|| AppEvent::FrontendWake),
         app.common.workspace.background_runtime.handle().clone(),

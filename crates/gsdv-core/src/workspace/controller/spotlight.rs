@@ -230,7 +230,7 @@ pub trait SpotlightActions: WorkspaceHost {
         let mode = if self.router.current().spotlight {
             let current = self.workspace.theme_mode;
             self.spotlight_return_theme.get_or_insert(current);
-            theme::ThemeMode::Dark
+            ThemeMode::Dark
         } else if let Some(mode) = self.spotlight_return_theme.take() {
             mode
         } else {

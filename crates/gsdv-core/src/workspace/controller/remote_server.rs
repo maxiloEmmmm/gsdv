@@ -15,7 +15,7 @@ pub trait RemoteServerActions: WorkspaceHost {
             if announce_stopped && had_task {
                 self.push_toast(
                     i18n::text(self.app_language, "Remote server stopped"),
-                    theme::warning(),
+                    ToastLevel::Warning,
                 );
             }
             return;
@@ -64,7 +64,7 @@ pub trait RemoteServerActions: WorkspaceHost {
                 "{address}",
                 address,
             ),
-            theme::success(),
+            ToastLevel::Success,
         );
     }
     /// Applies a remote server listener failure event to visible UI state.
@@ -80,7 +80,7 @@ pub trait RemoteServerActions: WorkspaceHost {
                 "{error}",
                 error,
             ),
-            theme::danger(),
+            ToastLevel::Error,
         );
     }
     /// 处理 remote HTTP API 通过 AppEvent 投递的请求。
