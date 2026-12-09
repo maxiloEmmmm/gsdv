@@ -130,6 +130,12 @@ def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
 end
 
+# The root repository's lane on main in the ledger (the old `trunk` and `integration`).
+# Example: lane['head'] -> "1b42…"; lane['trial'] -> the trial worktree record or nil.
+def lane(branch = 'main')
+  (registry['lanes'] || []).find { |item| item['key'] == {'repo' => '', 'branch' => branch} } || {}
+end
+
 # Fixture-recorded scope of a running agent. Example: identity('m1') -> its env.
 def identity(id)
   path = File.join(@log, Digest::SHA256.hexdigest(id) + '.json')
@@ -799,7 +805,7 @@ def round7(tmp, binary)
   rejected(kb, 'only a manager may report', 'report', change, 'bbbbbb', defect)
   rejected(m1, 'is the step of', 'report', change, 'aaaaaa', defect)
   rejected(m1, 'no node p001', 'report', change, 'p001', defect)
-  rejected(m1, 'no step', 'report', change, task_n, defect)
+  # A task N is a valid report target now (a companion change for its N to turn into a step).
   reported = cli(m1, 'report', change, 'bbbbbb', defect)
   report_id = reported.fetch('decision_id')
   abort "report #{reported}" unless reported['source_n'] == mouse && reported['running'] == false
@@ -810,7 +816,7 @@ def round7(tmp, binary)
                                         saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil?
   abort "the change took on the fix: #{registry.dig('changes', change, 'workers')}" unless registry.dig('changes', change, 'workers') == [worker]
   row = until_true('report not journaled') { journal.drop(rows).find { |r| r['ev'] == 'report' } }
-  abort "report row #{row}" unless row['agent'] == 'm1' && row['step'] == mouse && row['decision'] == report_id && row['change'] == change
+  abort "report row #{row}" unless row['agent'] == 'm1' && row['node'] == mouse && row['decision'] == report_id && row['change'] == change
   sleep 1
   abort 'the report reached the keyboard N' if digests(keyboard).any? { |d| d.include?("report #{report_id}") }
   puts 'PASS round 8: M reports a defect to another step N by step ID; duplicates and wrong targets are refused'
@@ -891,10 +897,12 @@ def round7(tmp, binary)
   abort "overlap order: #{portrait}" unless rows[1].start_with?('- k2 ') && rows[1].include?('相关：keys.txt 1') &&
                                             rows[2].start_with?('- k3 ') && rows[2].include?('相关：src/keys/ 1')
   abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
-  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：落后')
+  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：. 落后')
   conflicts = portrait[portrait.index('在途冲突：')..]
-  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
-                                                  conflicts.include?("- #{change}（k1）：keys.txt 1")
+  # Each overlap names its lane (repository `.`, branch main).
+  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix} · . · main · k2：keys.txt 1") &&
+                                                  conflicts.include?("- #{fixes[1]} · . · main · k3：src/keys/ 1") &&
+                                                  conflicts.include?("- #{change} · . · main · k1：keys.txt 1")
   abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：2/2 已实现') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
   abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
@@ -1147,6 +1155,11 @@ def round_blocks(tmp, binary)
   nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
          changes: changes, trunk: {branch: 'main', head: base}, land_queue: %w[c1 c2 c3 c4 c5 c6]}
+  # The old single trial worktree (`integration`): the conversion to lanes removes it, and
+  # each lane rebuilds its own under trial/<repo-key>/<branch>-<hash>.
+  old_trial = File.join(root, 'store', 'old-integration')
+  git(@workspace, 'worktree', 'add', '-q', '--detach', old_trial, base)
+  nmk[:integration] = {path: old_trial, cwd: old_trial, base: base, head: base, entries: []}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
                                    {path: other, agent_kind: 'codex'}]}.to_json)
@@ -1164,6 +1177,29 @@ def round_blocks(tmp, binary)
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
+
+  # Single-repo migration changes nothing for the user: the ledger with `trunk` and
+  # `integration` becomes lanes once (the root repo on its old trunk branch, which stays its
+  # default branch although root.md declares none), open changes get that lane as their base,
+  # branch names stay nmk/<change> and the old trial worktree is gone.
+  until_true('the old ledger was not converted to lanes') { registry['multi_repo'] }
+  ledger = registry
+  abort "legacy_trunks #{ledger['legacy_trunks']}" unless ledger['legacy_trunks'] == {'' => 'main'}
+  abort "lanes #{ledger['lanes']}" unless ledger['lanes'].map { |item| item['key'] } == [{'repo' => '', 'branch' => 'main'}]
+  abort 'the ledger kept trunk/integration' if ledger.key?('trunk') || ledger.key?('integration')
+  %w[c1 c2 c3 c4 c5 c6 c7 c8].each do |id|
+    abort "#{id} base #{ledger.dig('changes', id, 'base')}" unless ledger.dig('changes', id, 'base') == {'repo' => '', 'branch' => 'main'}
+  end
+  %w[c1 c2 c3 c4 c5 c6].each do |id|
+    abort "#{id} branch renamed" unless ledger.dig('changes', id, 'branches', 'k1') == "nmk/#{id}"
+  end
+  migrated = until_true('the conversion was not journaled') { journal.find { |row| row['ev'] == 'migrated' } }
+  abort "migrated row #{migrated}" unless migrated['multi_repo'] && migrated['lanes'] == ['. · main'] &&
+                                         migrated['legacy_trunks'] == {'' => 'main'}
+  until_true('the old trial worktree was not removed') do
+    !File.exist?(old_trial) && !git(@workspace, 'worktree', 'list', '--porcelain').include?(old_trial)
+  end
+  puts 'PASS round blocks: the single-repo ledger converts to lanes once (legacy trunk, bases, branch names, old trial removed)'
   # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
   open_tab = lambda do |tab|
     frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
@@ -1233,6 +1269,12 @@ def round_blocks(tmp, binary)
   until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2').to_s.start_with?("Gate ready\n\nSuite gate:\n") }
   abort 'the gate kept its ledger record' if registry.dig('changes', 'c7', 'suite')
   abort 'a passing gate cleared the failure count' unless registry.dig('changes', 'c7', 'suite_failures') == ['an earlier gate failure']
+  # c7's delivery awaits a verdict: the lane rebuilt its trial worktree at the new path.
+  trial = until_true('the lane did not rebuild its trial worktree') do
+    lane['trial'] if lane.dig('trial', 'entries').to_a.any? { |entry| entry['change_id'] == 'c7' }
+  end
+  abort "trial path #{trial['path']}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'ws-*', 'main-*'), trial['path']) &&
+                                             File.exist?(File.join(trial['path'], 'g.txt'))
   puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
 
   # The canvas and the rail show the held work: the steps, their task, the workspace entry.
@@ -1259,14 +1301,14 @@ def round_blocks(tmp, binary)
   # landing of c6 allowed one check-off try; it found the document edited and waits.
   until_true('the check-off of c6 was not tried') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c6' && row['outcome'] == 'check_waits' } }
   until_true('the ledger did not settle on the trunk head') do
-    registry.dig('trunk', 'head') == git(@workspace, 'rev-parse', 'HEAD').strip
+    lane['head'] == git(@workspace, 'rev-parse', 'HEAD').strip
   end
   git(@workspace, 'add', '--', t003)
   git(@workspace, 'commit', '-q', '-m', 'User note')
   user_head = git(@workspace, 'rev-parse', 'HEAD').strip
-  seen = registry.dig('trunk', 'head')
+  seen = lane['head']
   sleep 3
-  abort 'something polled the shared checkout' unless registry.dig('trunk', 'head') == seen && seen != user_head
+  abort 'something polled the shared checkout' unless lane['head'] == seen && seen != user_head
 
   # [Continue] on c1: its Suite runs once more, still without valid evidence: same item,
   # new reason. The continue also looks at the shared checkout (the user commit) and lets the
@@ -1280,7 +1322,7 @@ def round_blocks(tmp, binary)
       journal.drop(rows).any? { |row| row['ev'] == 'block' && row['change'] == 'c1' && row['new'] == false }
   end
   abort 'continue ran more than one Suite' unless journal.drop(rows).count { |row| row['ev'] == 'suite' && row['change'] == 'c1' && row['state'] == 'running' } == 1
-  until_true('the continue did not look at the shared checkout') { registry.dig('trunk', 'head') != seen }
+  until_true('the continue did not look at the shared checkout') { lane['head'] != seen }
 
   # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
   git(@workspace, 'checkout', '--', 'e.txt')
@@ -1432,7 +1474,7 @@ begin
   # Integration status of one delivery, e.g. integrated.(c5, 'k3') -> {"files" => ["b.txt"]}.
   integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
   # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
-  entries = -> { (registry.dig('integration', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
+  entries = -> { (lane.dig('trial', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
@@ -1543,7 +1585,7 @@ begin
   received('m1', "result #{c2} plan 0")
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
-  @integration = registry.dig('integration', 'cwd')
+  @integration = lane.dig('trial', 'cwd')
   abort "integration worktree at #{@integration}" unless @integration == File.join(@nmk_dir, 'integration')
   abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))

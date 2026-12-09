@@ -1158,6 +1158,20 @@ impl NmkState {
         &mut self.lanes[at]
     }
 
+    /// Old trunk branches that rank as default branches, including the root repo's `trunk` of a
+    /// ledger not converted yet: a workflow load before the git check resolves the same spec
+    /// branch as one after [`Self::convert_to_lanes`].
+    /// Example: unconverted trunk main -> {"": "main"}; converted -> `legacy_trunks`.
+    pub fn legacy_defaults(&self) -> BTreeMap<PathBuf, String> {
+        let mut legacy = self.legacy_trunks.clone();
+        if let Some(trunk) = &self.legacy_trunk {
+            legacy
+                .entry(PathBuf::new())
+                .or_insert_with(|| trunk.branch.clone());
+        }
+        legacy
+    }
+
     /// One-time conversion of an older single-repo ledger to lanes (migration 4.3): the trunk
     /// becomes the root repo's lane and its legacy default branch, open changes get that lane
     /// as their base, the old trial worktree is dropped (rebuilt per lane). Returns the old

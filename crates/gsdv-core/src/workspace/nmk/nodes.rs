@@ -445,6 +445,8 @@ impl<D: Default> WorkspaceRuntime<D> {
                 if resume {
                     // Ks that waited for the first load to learn their repository start now.
                     self.nmk_resume_workers(index);
+                    // So do recorded Suite runs (they read the step document and spec branch).
+                    self.nmk_suite_resume(index);
                 }
             }
         }

@@ -664,7 +664,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .enabled
             .then(|| crate::workflow_load::NmkLoad {
                 dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
-                legacy: slot.data.nmk.legacy_trunks.clone(),
+                legacy: slot.data.nmk.legacy_defaults(),
             });
         let request = crate::workflow_load::LoadRequest {
             workspace: slot.data.path.clone(),

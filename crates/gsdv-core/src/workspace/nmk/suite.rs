@@ -105,12 +105,17 @@ impl<D: Default> WorkspaceRuntime<D> {
     }
 
     /// Start a change's recorded run in the background unless it already runs here, is held
-    /// by a block item the user did not continue, or the workspace waits (pause, git check).
-    /// Example: c84 gate queued -> running.
+    /// by a block item the user did not continue, or the workspace waits (pause, git check,
+    /// first workflow load). Example: c84 gate queued -> running.
     pub(super) fn nmk_suite_dispatch(&mut self, index: usize, change_id: &str) {
         let path = self.slots[index].data.path.clone();
         if self.slots[index].data.nmk.environment_pause.is_some() || !self.nmk_git_ready(index) {
             // Resumed with the workspace or after the git check.
+            return;
+        }
+        if !self.nmk_facts(index).loaded {
+            // The step document, repository and spec branch come from the first workflow load,
+            // which resumes the recorded runs.
             return;
         }
         let slot = &mut self.slots[index];
