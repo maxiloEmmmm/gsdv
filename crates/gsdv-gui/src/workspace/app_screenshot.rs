@@ -118,6 +118,10 @@ impl GsdvGuiApp {
             self.request_app_repaint();
             return "focus-file";
         }
+        if apply_debug_anim_pin_command(command) {
+            self.request_app_repaint();
+            return "anim-file";
+        }
         if let Some(batches) = debug_input_batches(command) {
             self.debug_input.extend(batches);
             return "input-file";

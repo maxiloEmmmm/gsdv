@@ -6,6 +6,7 @@
 //! 示例：过渡进行中 -> `next_frame(now, Some(&tr), false, true) == Some(now + TWEEN_INTERVAL)`；
 //! 没有过渡、有流动但不可见 -> `None`。
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// 过渡的帧间隔（60 fps；实际出帧受 uiloop `max_frame_rate` / 终端 `--fps` 限制）。
@@ -24,6 +25,32 @@ pub fn loop_ms(now: Instant) -> f32 {
     (now.saturating_duration_since(epoch).as_secs_f64() * 1000.0 % LOOP_WRAP_MS) as f32
 }
 
+/// [`PINNED_PROGRESS`] 没有钉住时的值（`f32` 的一个 NaN 位型，[`pin_progress`] 存的进度不会是它）。
+const UNPINNED: u32 = u32::MAX;
+
+/// 进程级的动画进度钉（`f32` 位型，0..=1；[`UNPINNED`] = 按真实时间）。
+static PINNED_PROGRESS: AtomicU32 = AtomicU32::new(UNPINNED);
+
+/// 测试 / 调试：把进程里所有动画（示意图过渡、eguichart 图表动画）的进度钉在 `progress`（0..=1，按各自
+/// 总时长换算）；`None` 恢复真实时间。只给调试通道用（例如 gsdv 截图命令 `anim:pin 0.5`），正常运行从不调用。
+/// 循环动效（流动、呼吸）的相位不受影响。
+///
+/// 示例：`pin_progress(Some(0.5))` -> 总时长 800 ms 的过渡停在 400 ms；`pin_progress(Some(7.0))` -> 钉在 1.0。
+pub fn pin_progress(progress: Option<f32>) {
+    let bits = progress
+        .filter(|p| p.is_finite())
+        .map_or(UNPINNED, |p| p.clamp(0.0, 1.0).to_bits());
+    PINNED_PROGRESS.store(bits, Ordering::Relaxed);
+}
+
+/// 当前钉住的进度（[`pin_progress`]）；没有钉住时为 `None`。
+///
+/// 示例：`pin_progress(Some(0.25))` 之后 -> `Some(0.25)`；`pin_progress(None)` 之后 -> `None`。
+pub fn pinned_progress() -> Option<f32> {
+    let bits = PINNED_PROGRESS.load(Ordering::Relaxed);
+    (bits != UNPINNED).then(|| f32::from_bits(bits))
+}
+
 /// 一次进行中的过渡。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transition {
@@ -39,10 +66,14 @@ impl Transition {
         Transition { start, total_ms }
     }
 
-    /// 已经过的毫秒数（传给 [`vizshape::tween::Tween::frame_into`] / GPU 插值）。
+    /// 已经过的毫秒数（传给 [`vizshape::tween::Tween::frame_into`] / GPU 插值）；进度被 [`pin_progress`]
+    /// 钉住时是钉住的那一刻。
     ///
-    /// 示例：开始后 250 ms -> `250.0`。
+    /// 示例：开始后 250 ms -> `250.0`；`total 800`、钉在 0.5 -> `400.0`。
     pub fn elapsed_ms(&self, now: Instant) -> f32 {
+        if let Some(progress) = pinned_progress() {
+            return progress * self.total_ms;
+        }
         (now.saturating_duration_since(self.start).as_secs_f64() * 1000.0) as f32
     }
 

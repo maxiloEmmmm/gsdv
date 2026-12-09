@@ -7,8 +7,9 @@
 # (e) once the figures scroll out of view or the window loses focus, frames stop (frame counter from
 # GSDV_PERF_LOG) and a focused-out figure stays still between two captures.
 # Window focus comes from the debug channel (`focus:on|off`, written into egui's RawInput like winit's
-# Focused event) so unattended runs work; transitions use a slow `animation` (12 s) so the debug
-# build's capture rate (a few seconds per frame) still lands frames mid-way.
+# Focused event) so unattended runs work. Tweens are checked with the animation clock pinned half-way
+# through the same channel (`anim:pin 0.5`, then `anim:unpin`), so the mid-way frame does not depend on
+# how fast the debug build captures (a few seconds per frame, more on a loaded machine).
 # Example: sh tests/e2e/third_party/gui_diagram_anim.sh target/debug/gsdv ~/.cache/gsdv-work/anim/e2e-gui
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -124,30 +125,42 @@ def frames(name, seconds)
   out
 end
 
-# Capture `name-NN` frames for `seconds` after a change (no analysis in between, so frames come as fast
-# as the debug capture allows), then check the figure in `rect` changed from `start` and the last two
-# frames agree (the tween ended). Returns the frames; the last is the end.
-# Example: rewrite on disk -> [rewrite-00 (old), rewrite-03 (moving), ..., rewrite-12 (new)].
-def tween_frames(name, start, rect, seconds)
-  out = frames(name, seconds)
-  abort "#{name}: the figure never changed" unless diff(out.last, start, rect) > 0.0005
-  settled = diff(out[-2], out[-1], rect)
-  abort "#{name}: still moving after #{seconds}s (#{settled})" unless settled < 0.0002
-  out
+# Capture `name-NN` frames until two in a row agree in `rect` (a pinned tween holds still, a free one
+# ends) and the block accepts the frame, up to `seconds`. Example: settle('c-mid', area) { true } -> PNG.
+def settle(name, rect, seconds = 90)
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+  previous = nil
+  index = 0
+  loop do
+    abort "#{name}: did not settle within #{seconds}s" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    frame = shot(format('%s-%02d', name, index))
+    index += 1
+    return frame if previous && diff(previous, frame, rect) < 0.0002 && yield(frame)
+    previous = frame
+  end
 end
 
-# A frame mid-way through a tween: differs from both the start and the end in `rect`.
-# Example: rewrite frames -> 'rewrite-03.png' (0.02 from start, 0.03 from end).
-def midway(name, list, start, finish, rect)
+# A tween with the clock pinned half-way: pin, make the change (block), wait for the pinned frame (the
+# figure in `rect` changed from `start`), unpin and wait for the end. The pinned frame differs from both
+# ends. Returns the end frame. Example: rewrite on disk -> c-rewrite-mid (0.02 / 0.03) -> c-rewrite-end.
+def pinned_tween(name, start, rect)
+  request("anim:pin #{MID}")
+  yield
+  mid = settle("#{name}-mid", rect) { |f| diff(f, start, rect) > 0.0005 }
+  request('anim:unpin')
+  finish = settle("#{name}-end", rect) { |f| diff(f, mid, rect) > 0.0005 }
   ends = diff(start, finish, rect)
+  from_start = diff(mid, start, rect)
+  from_end = diff(mid, finish, rect)
+  puts "#{name}: start/end #{ends.round(4)}; pinned at #{MID}: #{from_start.round(4)} from start, #{from_end.round(4)} from end"
   abort "#{name}: start and end look the same (#{ends})" if ends < 0.002
-  scored = list.map { |f| [f, diff(f, start, rect), diff(f, finish, rect)] }
-  puts "#{name}: start/end #{ends.round(4)}; frames " + scored.map { |f, a, b| "#{File.basename(f, '.png')}=#{a.round(4)}/#{b.round(4)}" }.join(' ')
-  mid = scored.max_by { |_, a, b| [a, b].min }
-  abort "#{name}: no frame between start and end" unless mid && [mid[1], mid[2]].min > [0.15 * ends, 0.001].max
-  FileUtils.cp(mid[0], File.join(@images, "#{name}-midway.png"))
-  mid
+  abort "#{name}: pinned frame is not between start and end" unless [from_start, from_end].min > [0.15 * ends, 0.001].max
+  FileUtils.cp(mid, File.join(@images, "#{name}-midway.png"))
+  finish
 end
+
+# Progress the clock is pinned at to catch a tween mid-way (debug command `anim:pin`).
+MID = 0.5
 
 # Wheel over the preview's text column (no figure there) far enough to reach the top.
 TOP = 'wheel:600,700,0,100000'
@@ -234,7 +247,7 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     File.chmod(0o755, File.join(bin, name))
   end
   fence = '```'
-  slow = '"animation": {"duration": 12000, "easing": "linear"}'
+  slow = '"animation": {"duration": 2000, "easing": "linear"}'
   label = '"node": {"style": {"labelText": {"expr": "d.id"}, "size": 24}}'
   rewrite = lambda do |nodes, edges|
     <<~G6
@@ -324,8 +337,8 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     pulse = [rx - 60, ry - 75, 184 + 120, 110]
     still = union(region(first, %w[delta echo foxtrot]), region(first, %w[delta], up: 10))
     tree = region(first, %w[trunk soil leaf], pad: 30)
-    # g6 plays its enter (12 s for the slow blocks) on first display: let it finish.
-    sleep 13
+    # g6 plays its enter (2 s for the slow blocks) on first display: let it finish.
+    sleep 3
 
     # (a) flowing edges and (b) pulsing nodes move between two moments; a still figure does not.
     # Three moments at uneven gaps: a loop period (ant-line: 20 px dash cycle at 40 px/s = 0.5 s) can
@@ -347,13 +360,12 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     # (c) Rewrite the block on disk (adds `golf`): the figure tweens from the old layout.
     # The area spans the block from its top to the tree below it (the new node goes right / down).
     area = [still[0] - 120, still[1] - 10, still[2] + 240, tree[1] - still[1]]
-    File.write(md, doc.call(true))
-    # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
-    request('focus:on')
-    rewrite_frames = tween_frames('c-rewrite', a2, area, 32)
-    rewritten = rewrite_frames.last
+    rewritten = pinned_tween('c-rewrite', a2, area) do
+      File.write(md, doc.call(true))
+      # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
+      request('focus:on')
+    end
     abort "rewrite did not land: #{@last_text.inspect}" unless has?(rewritten, 'golf')
-    midway('c-rewrite', rewrite_frames, a2, rewritten, area)
 
     # (3) Drag `delta` down 60 pt: after release it stays at the drop point (no snap back) until the
     # background relayout tweens the edges to it.
@@ -371,11 +383,8 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     t0 = shot('d-tree-open')
     tree = region(t0, %w[trunk soil twig], pad: 30)
     tx, ty = node_left_of(t0, 'trunk', 9) || abort("trunk not found: #{@last_text.inspect}")
-    request("double-click:#{tx},#{ty}")
-    fold_frames = tween_frames('d-fold', t0, tree, 30)
-    t1 = fold_frames.last
+    t1 = pinned_tween('d-fold', t0, tree) { request("double-click:#{tx},#{ty}") }
     abort "tree did not fold: #{@last_text.inspect}" if has?(t1, 'soil') || has?(t1, 'twig') || !has?(t1, 'runk') # OCR may read the node glyph into the T
-    midway('d-fold', fold_frames, t0, t1, tree)
 
     # (c, Live Panel) The agent updates the panel's md block: its figure tweens too.
     endpoint = File.join(tmp, "gsdv-#{Process.uid}", "#{gui}.sock")
@@ -389,7 +398,7 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     open_panel.call(%w[Inventory Shipping])
     request('agent')
     # The right-hand panel's body (window points). Vision reads the panel's small labels unreliably, so the
-    # panel is checked by pixels; the figure's enter (12 s) has to finish first.
+    # panel is checked by pixels; the figure's enter (2 s) has to finish first.
     panel_area = [1050, 80, 490, 420]
     p0 = wait_for('panel figure at rest', 60) do
       sleep 2
@@ -398,10 +407,7 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
       b = shot('p-panel-rest')
       b if diff(a, b, panel_area) < 0.0002 && diff(b, first, panel_area).positive?
     end
-    open_panel.call(%w[Inventory Shipping Billing Returns])
-    panel_frames = tween_frames('p-panel', p0, panel_area, 28)
-    p1 = panel_frames.last
-    midway('p-panel', panel_frames, p0, p1, panel_area)
+    pinned_tween('p-panel', p0, panel_area) { open_panel.call(%w[Inventory Shipping Billing Returns]) }
 
     # (e) Frames stop when the figures leave the screen or the window loses focus.
     request('preview')

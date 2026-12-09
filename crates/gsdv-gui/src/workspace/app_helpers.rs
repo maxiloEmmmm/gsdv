@@ -791,6 +791,33 @@ pub(super) fn apply_debug_window_focus(raw: &mut egui::RawInput) {
     }
 }
 
+/// 截图调试命令：把动画进度钉住，例如 `anim:pin 0.5`。
+const DEBUG_ANIM_PIN_PREFIX: &str = "anim:pin";
+/// 截图调试命令：恢复按真实时间播放动画。
+const DEBUG_ANIM_UNPIN: &str = "anim:unpin";
+
+/// 解析并应用 `anim:pin <0..=1>` / `anim:unpin`（进程级动画进度钉，`vizcomp::anim_clock::pin_progress`）。为什么
+/// 需要：动画类 E2E 要截到"中途"一帧，靠截图速度去碰运气在机器负载高时会误报；钉住进度后截图与时序无关。
+/// 返回是否是这个命令（进度不是 0..=1 的数时不算）。
+///
+/// 示例：`anim:pin 0.5` -> `true`，之后所有过渡 / 图表动画停在一半；`anim:unpin` -> `true`；`anim:pin x` -> `false`。
+pub(super) fn apply_debug_anim_pin_command(command: &str) -> bool {
+    let command = command.trim();
+    if command == DEBUG_ANIM_UNPIN {
+        vizcomp::anim_clock::pin_progress(None);
+        return true;
+    }
+    let Some(progress) = command
+        .strip_prefix(DEBUG_ANIM_PIN_PREFIX)
+        .and_then(|rest| rest.trim().parse::<f32>().ok())
+        .filter(|p| (0.0..=1.0).contains(p))
+    else {
+        return false;
+    };
+    vizcomp::anim_clock::pin_progress(Some(progress));
+    true
+}
+
 /// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击，`double-click:x,y` 双击（同一帧里
 /// 两次按下 / 松开），`right-click:x,y` 打开上下文菜单；
 /// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。

@@ -3,8 +3,9 @@
 # preview plays `animate.enter` and morphs a block whose file is rewritten; a Live Panel plays the
 # enter animation, morphs a `chart` block on `panel set` and a ```chart inside an `md` block when its
 # text is replaced, keeps a `timingKeyframe` loop running, and reveals bars one after another with
-# per-element `enterDelay`. "Ink" = saturated pixels (chart marks) in the chart area of a frame;
-# `EGUICHART_ANIM_SLOW=5` stretches the animations so the (slow) full-window captures land mid-way.
+# per-element `enterDelay`. "Ink" = saturated pixels (chart marks) in the chart area of a frame.
+# Transitions are checked with the animation clock pinned through the debug channel (`anim:pin 0.5`,
+# then `anim:unpin`), so a mid-way frame is captured however slow the (full-window) captures are.
 # Example: sh tests/e2e/third_party/gui_chart_animation.sh target/debug/gsdv ~/.cache/gsdv-work/anim/gui
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -45,43 +46,45 @@ def ink(frame)
   out.to_i
 end
 
-# Capture frames until the ink differs from `baseline` (up to 30 s), then for `seconds` more, and
-# return the ink values from the last unchanged frame on; frames are kept under `name`.
-# Example: series('enter', 4, 0) -> [0, 5120, ..., 20480, 20480, 20480].
-def series(name, seconds, baseline, verb = 'capture')
-  out = []
-  index = 0
-  started = nil
-  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
-  loop do
-    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    break if started && now - started > seconds
-    abort "#{name}: nothing changed from #{baseline}" if !started && now > deadline
-    frame = request(verb)
-    index += 1
-    FileUtils.cp(frame, File.join(@images, format('%s-%02d.png', name, index))) if @images
-    value = ink(frame)
-    if !started && value != baseline
-      started = now
-      out = [baseline]
-    end
-    out << value if started
-    @times << (Process.clock_gettime(Process::CLOCK_MONOTONIC) - now).round(2)
-  end
-  puts "#{name}: #{out.join(' ')} (capture s: #{@times.last(4).join(' ')})"
-  out
+# Capture one frame, keep it as `name-NN` and return its ink. Example: capture_ink('enter') -> 10240.
+def capture_ink(name)
+  started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  frame = request('capture')
+  @shots[name] += 1
+  FileUtils.cp(frame, File.join(@images, format('%s-%02d.png', name, @shots[name]))) if @images
+  @times << (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(2)
+  ink(frame)
 end
 
-# A transition: the ink settles at `to`-side value, and at least `steps` intermediate values lie
-# strictly between the value before the change and the settled value. Example: 0 -> ... -> 20480.
-def assert_transition(name, values, steps = 2)
-  before = values.first
-  after = values.last
-  abort "#{name}: did not settle (#{values.last(3)})" unless values.last(2).uniq.size == 1
+# Capture frames until two in a row have the same ink and the block accepts it (a pinned animation
+# holds still, a free one ends), up to `seconds`. Example: settle('enter-mid') { |v| v != 0 } -> 10240.
+def settle(name, seconds = 90)
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+  values = []
+  loop do
+    abort "#{name}: did not settle within #{seconds}s (#{values.last(4)})" if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    values << capture_ink(name)
+    if values.size >= 2 && values[-1] == values[-2] && yield(values[-1])
+      puts "#{name}: #{values.join(' ')} (capture s: #{@times.last(4).join(' ')})"
+      return values[-1]
+    end
+  end
+end
+
+# A transition with the clock pinned half-way: pin, make the change (block), wait for the pinned frame
+# (ink changed from `before`), unpin and wait for the end. The pinned ink lies strictly between the
+# ink before the change and the settled ink. Example: 0 -> 10240 (pinned) -> 20480.
+def pinned_transition(name, before)
+  request("anim:pin #{MID}")
+  yield
+  mid = settle("#{name}-mid") { |v| v != before }
+  request('anim:unpin')
+  after = settle("#{name}-end") { |v| v != mid }
   abort "#{name}: nothing changed (#{before})" if before == after
   low, high = [before, after].minmax
-  between = values.select { |v| v > low && v < high }.uniq
-  abort "#{name}: jumped without intermediate frames #{values}" if between.size < steps
+  abort "#{name}: pinned frame #{mid} is not between #{before} and #{after}" unless mid > low && mid < high
+  puts "#{name}: #{before} -> #{mid} (pinned at #{MID}) -> #{after}"
+  after
 end
 
 # Run `gsdv panel ...` against the GUI. Example: ['send', '--id', 'p', '-'] with a layout on stdin.
@@ -105,7 +108,13 @@ def fence(spec)
   "```chart\n#{JSON.generate(spec)}\n```\n"
 end
 
+# Progress the clock is pinned at to catch a transition mid-way (debug command `anim:pin`).
+MID = 0.5
+# Ink below this counts as "no chart marks": the panel chrome and a blue heading give ~1000.
+NOISE = 5000
+
 @times = []
+@shots = Hash.new(0)
 @binary = File.realpath(ARGV.fetch(0))
 @images = ARGV[1] && File.expand_path(ARGV[1])
 FileUtils.mkdir_p(@images) if @images
@@ -158,7 +167,7 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     runtime_settings: {remote_server_enabled: false},
     workspaces: [{path: @workspace, agent_kind: 'codex', agent_id: 'anim-gui', selected_file: 'anim.md', center_mode: 'preview'}]))
   env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'HOME' => home, 'TMPDIR' => tmp,
-         'GSDV_SCREENSHOT_REQUEST_POLL' => '1', 'GSDV_STORE_PATH' => store, 'EGUICHART_ANIM_SLOW' => '5',
+         'GSDV_SCREENSHOT_REQUEST_POLL' => '1', 'GSDV_STORE_PATH' => store,
          'LANG' => 'en_US.UTF-8', 'TERM' => 'xterm-256color'}
   log = File.join(tmp, 'gui.log')
   gui = Process.spawn(env, @binary, chdir: tmp, out: log, err: [:child, :out], unsetenv_others: true)
@@ -170,36 +179,36 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     # 1. Markdown preview: a chart block added to the open file grows its bars from nothing.
     @area = [420, 100, 1560, 980]
     baseline = ink(request('preview'))
-    File.write(doc, "# Animation\n\n#{fence(bars([3, 7, 5, 9]))}")
-    # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
-    request('focus:on')
-    enter = series('preview-enter', 30, baseline)
-    assert_transition('preview enter', enter)
+    enter = pinned_transition('preview-enter', baseline) do
+      File.write(doc, "# Animation\n\n#{fence(bars([3, 7, 5, 9]))}")
+      # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
+      request('focus:on')
+    end
     # Rewriting the same block's data morphs the bars (same keys) instead of redrawing them.
-    File.write(doc, "# Animation\n\n#{fence(bars([9, 2, 8, 1]))}")
-    request('focus:on')
-    morph = series('preview-morph', 30, enter.last)
-    assert_transition('preview rewrite morph', morph)
+    morph = pinned_transition('preview-morph', enter) do
+      File.write(doc, "# Animation\n\n#{fence(bars([9, 2, 8, 1]))}")
+      request('focus:on')
+    end
 
     # 2. Live Panel beside the Agent view: enter, then `panel set` with new rows morphs.
     @area = [1000, 100, 1560, 980]
     baseline = ink(request('agent'))
     spec = bars([3, 7, 5, 9]).reject { |k, _| %i[data height].include?(k) }
-    panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
-      blocks: [{id: 'c', type: 'chart', height: 14, spec: spec, data: bars([3, 7, 5, 9])[:data]}]))
-    enter = series('panel-enter', 30, baseline)
-    assert_transition('panel enter', enter)
-    panel('set', '--id', 'anim', '--block', 'c', '--json', JSON.generate(data: bars([9, 2, 8, 1])[:data]))
-    morph = series('panel-set-morph', 30, enter.last)
-    assert_transition('panel set morph', morph)
+    enter = pinned_transition('panel-enter', baseline) do
+      panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
+        blocks: [{id: 'c', type: 'chart', height: 14, spec: spec, data: bars([3, 7, 5, 9])[:data]}]))
+    end
+    morph = pinned_transition('panel-set-morph', enter) do
+      panel('set', '--id', 'anim', '--block', 'c', '--json', JSON.generate(data: bars([9, 2, 8, 1])[:data]))
+    end
 
     # 3. A ```chart inside an md block morphs when the block's text is replaced.
     panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
       blocks: [{id: 'm', type: 'md', text: "### Queue\n\n#{fence(bars([3, 7, 5, 9]))}"}]))
-    shown = series('panel-md-enter', 30, morph.last)
-    panel('set', '--id', 'anim', '--block', 'm', '--md', "### Queue\n\n#{fence(bars([9, 2, 8, 1]))}")
-    morph = series('panel-md-morph', 30, shown.last)
-    assert_transition('panel md rewrite morph', morph)
+    shown = settle('panel-md-enter') { |v| v > NOISE && v != morph }
+    morph = pinned_transition('panel-md-morph', shown) do
+      panel('set', '--id', 'anim', '--block', 'm', '--md', "### Queue\n\n#{fence(bars([9, 2, 8, 1]))}")
+    end
 
     # 4. timingKeyframe with an infinite alternate loop keeps changing long after it started; the
     #    frames differ in bar count (3 <-> 4), so a mark enters and leaves between keyframes.
@@ -207,22 +216,38 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
       blocks: [{id: 'kf', type: 'chart', height: 14, spec: {type: 'timingKeyframe', duration: 1200,
         iterationCount: 'infinite', direction: 'alternate', children: frames}}]))
-    looping = series('panel-keyframe', 25, morph.last)
+    # Real time on purpose (the loop itself is the subject): sample it at least 6 times over >= 20 s.
+    looping = []
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    looping << capture_ink('panel-keyframe') until looping.size >= 6 && Process.clock_gettime(Process::CLOCK_MONOTONIC) - started > 20
+    puts "panel-keyframe: #{looping.join(' ')}"
     abort "keyframe loop stopped: #{looping}" if looping.last(6).uniq.size < 3
 
-    # 5. Per-element enterDelay reveals the bars one after another.
+    # 5. Per-element enterDelay reveals the bars one after another: with the clock pinned at growing
+    #    progress, the ink holds a level inside each delay gap and steps up between gaps.
     stagger = bars([3, 7, 5, 9])
     stagger[:data] = stagger[:data].each_with_index.map { |row, i| row.merge(t: i * 3000) }
     stagger[:encode] = stagger[:encode].merge(enterDelay: 't', enterDuration: {type: 'constant', value: 500})
     stagger[:scale] = stagger[:scale].merge(enterDelay: {type: 'identity'}, enterDuration: {type: 'identity'})
     stagger[:animate] = {enter: {type: 'growInY'}}
+    # Pinned at 0 the new chart shows no marks (the keyframe chart always has some): the swap happened.
+    request('anim:pin 0')
     panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
       blocks: [{id: 's', type: 'md', text: "### One by one\n\n#{fence(stagger)}"}]))
-    values = series('panel-stagger', 70, looping.last).drop(1)
-    values.shift while values.size > 1 && values[0] > values[1]
-    # Plateaus: the ink holds still between reveals, so several distinct levels each last > 1 frame.
-    levels = values.chunk_while { |x, y| x == y }.select { |run| run.size >= 2 }.map(&:first).uniq
-    abort "stagger did not reveal step by step: #{values}" if levels.size < 4 || values != values.sort
+    settle('panel-stagger-0') { |v| v < NOISE }
+    # Bars enter at 0, 3, 6, 9 s for 0.5 s (end 9.5 s): each pair of progress values lies in one gap.
+    pairs = [[0.15, 0.2], [0.45, 0.5], [0.75, 0.8]].map do |pair|
+      pair.map do |at|
+        request("anim:pin #{at}")
+        settle("panel-stagger-#{at}") { |v| v > NOISE }
+      end
+    end
+    request('anim:unpin')
+    full = settle('panel-stagger-end') { |v| v > pairs.last.last }
+    puts "panel-stagger: #{pairs.map { |p| p.join('=') }.join(' < ')} < #{full}"
+    levels = pairs.map(&:first) + [full]
+    abort "stagger did not hold between reveals: #{pairs}" unless pairs.all? { |a, b| a == b }
+    abort "stagger did not reveal step by step: #{levels}" unless levels.each_cons(2).all? { |a, b| a < b }
     puts 'gui_chart_animation: ok'
   ensure
     Process.kill('TERM', gui) rescue nil

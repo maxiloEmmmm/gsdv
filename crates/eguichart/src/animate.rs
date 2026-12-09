@@ -684,11 +684,17 @@ impl Anim {
             .filter(|f| now.saturating_duration_since(*f) < FREEZE_LIMIT)
     }
 
-    /// 此刻播放到的毫秒数（冻结时停在冻结时刻）；没有动画或已播完时为 `None`。
+    /// 此刻播放到的毫秒数（冻结时停在冻结时刻）；没有动画或已播完时为 `None`。钉住的顺序：本图的
+    /// [`Anim::pin`]（毫秒）→ 进程级进度钉（`vizcomp::anim_clock::pin_progress`，按总时长换算）→ 真实时间。
+    ///
+    /// 示例：总时长 2500 ms、进程级钉在 0.5 -> `Some(1250.0)`；钉在 1.0 -> `None`（已播完）。
     pub fn ms(&self, now: Instant) -> Option<f32> {
         let p = self.playing.as_ref()?;
         let at = self.frozen(now).map_or(now, |f| f.min(now));
-        let ms = self.pin.unwrap_or_else(|| p.ms(at) / self.slow);
+        let ms = self
+            .pin
+            .or_else(|| vizcomp::anim_clock::pinned_progress().map(|k| k * p.ir.end_ms))
+            .unwrap_or_else(|| p.ms(at) / self.slow);
         (ms < p.ir.end_ms).then_some(ms)
     }
 
