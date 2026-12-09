@@ -107,6 +107,7 @@ const USED: &[&str] = &[
     "controlPoint",
     "radius",
     "router",
+    "flow",
 ];
 
 /// 箭头类型 → 线端标记。示例：`"vee"` -> `Arrow`；`"simple"` -> `OpenArrow`；`"rect"` -> `Square`。
@@ -203,7 +204,8 @@ pub fn edge(
     let ty = ctx.element_type(Kind::Edge, datum);
     let m: Map<String, Value> = ctx.style(Kind::Edge, datum, palette);
     let kind = match ty.as_str() {
-        "line" => EdgeKind::Line,
+        // `ant-line`（G6 官方示例的流动边）：直线，流动见 [`crate::flow`]。
+        "line" | crate::flow::ANT_LINE => EdgeKind::Line,
         "polyline" => EdgeKind::Polyline {
             radius: m.get("radius").and_then(num).unwrap_or(0.0).max(0.0),
             orth: router(ctx, m.get("router")),
@@ -241,6 +243,7 @@ pub fn edge(
         m.get("targetPort").and_then(id),
     ];
     warn_unknown(ctx, Kind::Edge, &m, USED, SILENT);
+    let flow = crate::flow::flow(ctx, &ty, &m);
     let width = m
         .get("lineWidth")
         .and_then(num)
@@ -249,7 +252,7 @@ pub fn edge(
     let stroke = Stroke {
         kind: if width <= 0.0 {
             LineKind::Invisible
-        } else if m.get("lineDash").is_some_and(dashed) {
+        } else if m.get("lineDash").is_some_and(dashed) || ty == crate::flow::ANT_LINE {
             LineKind::Dotted
         } else {
             LineKind::Solid
@@ -267,6 +270,7 @@ pub fn edge(
         _ => Vec::new(),
     };
     let e = NetEdge {
+        id: String::new(),
         source: End::Node(0),
         target: End::Node(0),
         source_port: None,
@@ -278,6 +282,7 @@ pub fn edge(
         label: label(ctx, &m, Kind::Edge, 200.0, max_chars),
         control_points,
         halo: halo(ctx, &m, "stroke"),
+        flow,
     };
     (e, ports)
 }

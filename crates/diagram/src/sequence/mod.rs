@@ -222,6 +222,8 @@ pub struct Sequence {
     pub blocks: Vec<Block>,
     /// 事件。
     pub events: Vec<Event>,
+    /// 过渡配置（前端填，mermaid 是 `Motion::mermaid_default()`）；布局原样放到 `Geometry::motion`。
+    pub motion: Option<std::sync::Arc<vizshape::motion::Motion>>,
 }
 
 /// 布局。
@@ -231,5 +233,7 @@ pub fn layout(
     options: &LayoutOptions,
     config: &crate::config::Config,
 ) -> Result<Geometry, Error> {
-    Ok(layout::layout(seq, metrics, options, config))
+    let mut geom = layout::layout(seq, metrics, options, config);
+    geom.motion = seq.motion.clone();
+    Ok(geom)
 }

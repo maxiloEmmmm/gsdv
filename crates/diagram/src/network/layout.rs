@@ -900,6 +900,8 @@ fn build(
             geom.height = geom.height.ceil();
         }
     }
+    // 8. 动画：id、流动、循环动效、过渡配置（字符格按这一档的每列像素换算）。
+    super::animate::animate(&mut geom, net, u.cells.then(|| 1.0 / u.sx));
     Ok(geom)
 }
 

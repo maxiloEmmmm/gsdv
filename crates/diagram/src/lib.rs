@@ -9,6 +9,8 @@
 //!   数据驱动节点-边图：布局用 graphlayout 的网格 / 环形 / 同心圆 / 径向 / 分层）。
 //! - 布局：flowchart 经 [`graphlayout`] 的分层布局得到层坐标，再在这里放标签、子图标题与正交走线；
 //!   序列图不是图布局，按列 / 按事件排，也在这里。
+//! - 动画：模型带前端解析好的过渡配置、边流动与节点循环动效，布局把它们与元素 id（`Geometry::keys`）
+//!   一起放进几何；字符格几何里的长度、速度按 [`motion`] 换算到格。
 //! - [`metrics::Metrics`] 决定单位：[`metrics::CellMetrics`] 按字符格排（终端），
 //!   [`metrics::PixelMetrics`]（或 GUI 自己的实现）按像素排。
 //! - [`geom`]：后端只认识的几何 IR；[`style`] / [`config::Config`]：颜色、样式与解释过的配置；
@@ -21,6 +23,7 @@ pub mod flowchart;
 pub use vizshape::geom;
 pub mod markdown;
 pub mod metrics;
+pub mod motion;
 pub mod network;
 pub mod sequence;
 pub use vizshape::style;

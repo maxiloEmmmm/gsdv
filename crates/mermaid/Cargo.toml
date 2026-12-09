@@ -14,6 +14,8 @@ validate = ["diagram/term"]
 
 [dependencies]
 diagram = { path = "../diagram" }
+# 动画 IR（边流动、过渡配置，`vizshape::motion`）。
+vizshape = { path = "../vizshape" }
 
 [dev-dependencies]
 # 端到端测试与工具：终端排版（diagram::term）与字符格度量（termdiagram::CellMetrics）。

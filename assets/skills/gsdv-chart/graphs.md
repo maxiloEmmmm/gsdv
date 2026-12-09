@@ -100,6 +100,52 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
   the graph focused Tab / Shift+Tab walk the nodes, Space selects, `c` folds, Esc clears and
   leaves. Elements are not dragged in a terminal.
 
+## Animation
+
+````markdown
+```g6
+{
+  "data": {
+    "nodes": [
+      {"id": "api", "style": {"x": 0, "y": 0}},
+      {"id": "queue", "type": "breathing-circle", "style": {"x": 160, "y": 0}},
+      {"id": "worker", "type": "ripple-circle", "style": {"x": 320, "y": 0}}
+    ],
+    "edges": [
+      {"source": "api", "target": "queue", "type": "ant-line"},
+      {"source": "queue", "target": "worker", "style": {"flow": {"speed": 20, "dash": [6, 4]}}}
+    ]
+  },
+  "animation": {"duration": 400, "easing": "ease-out-cubic"},
+  "node": {
+    "style": {"labelText": {"expr": "d.id"}, "size": 28},
+    "animation": {"enter": "zoom-in", "update": [{"fields": ["x", "y", "fill"], "duration": 300}]}
+  },
+  "edge": {"style": {"endArrow": true}, "animation": {"exit": false}}
+}
+```
+````
+
+- Transitions run when the block is rewritten, folded or relaid out, and on first display.
+  `"animation": false` turns them all off; a timing object (`duration`, `delay` in ms, `easing`,
+  `iterations`, `direction`) is the base of every element effect.
+- `node` / `edge` / `combo` `animation` overrides stages: `enter`, `exit`, `update`, `show`,
+  `hide`, `collapse`, `expand`, `translate`. A stage is `false`, a name (`fade`, `translate`,
+  `path-in`, `path-out`, `node-collapse`, `node-expand`, `combo-collapse`, `combo-expand`,
+  `zoom-in`, `zoom-out`) or effects `[{"fields": [...], "shape": "key", "duration": 300}]`.
+  Fields: `opacity`, `x`, `y`, `size`, `fill`, `stroke`, `lineWidth`, `sourceNode`, `targetNode`,
+  `labelFill`; `shape` is `key` or `label`. Unnamed stages keep G6's defaults;
+  `"edge": {"animation": false}` turns one kind off. Easing: `linear`, `ease-in-out`,
+  `ease-out-cubic`, `cubic-bezier(…)`, ….
+- Flowing edge: `"type": "ant-line"` (dashes from `lineDash`, default `[10, 10]`, 40 px/s from
+  source to target), or the style key `"flow"` on any edge type: `true`, a speed in px/s
+  (negative flows target → source), `{"speed": …, "dash": [on, off]}`, `false`.
+- Looping node: `"type": "breathing-circle"` (halo 0 ↔ 20 px every second), `"type":
+  "ripple-circle"` (5 rings, 5 s, 25 px out), or the style keys `"breathe": true | {"period",
+  "width", "color"}` and `"ripple": true | {"period", "rings", "spread", "color"}` on any node type.
+- `flow`, `breathe` and `ripple` work in `data` styles, `node.style` / `edge.style` and `state`
+  styles, and may be expressions.
+
 ## Size and readability
 
 - `width` / `height` (px) are the layout viewport (default 640×480); the figure itself is cropped

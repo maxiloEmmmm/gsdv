@@ -8,6 +8,9 @@
 //! `diagram::egui::layout` + `eguidiagram`（GUI）画。Markdown 是不可信输入，解析时按
 //! [`diagram::diag::Limits`] 设上限，超出返回带行列与建议的错误。
 //!
+//! 动画：flowchart 与序列图都带 gsdv 的默认过渡（`Motion::mermaid_default()`，块重写时平移 / 淡入淡出，
+//! 首次显示不播）；flowchart 的 `e1@{ animate: true }` / `animation: fast | slow` 是边流动。
+//!
 //! 示例：`mermaid::parse("flowchart LR\nA-->B")` -> 两个节点、一条边的 `Parsed`；
 //! `mermaid::parse("flowchart LR\nA[x")` -> 带行列的错误。
 
@@ -21,6 +24,8 @@ pub mod validate;
 
 use diagram::diag::{Error, Limits};
 use diagram::{Diagram, DiagramKind, Parsed};
+use std::sync::Arc;
+use vizshape::motion::Motion;
 
 /// 用默认上限解析。示例：`parse("sequenceDiagram\nA->>B: hi")` -> 两个参与者、一条消息。
 pub fn parse(src: &str) -> Result<Parsed, Error> {
@@ -36,12 +41,14 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Parsed, Error> {
         DiagramKind::Network => {
             return Err(diagram::diag::Error::at(1, 1, "not a mermaid diagram type"));
         }
-        DiagramKind::Flowchart => (
-            Diagram::Flowchart(flowchart::parse(&prepared, limits, &mut warnings)?),
-            prepared.title.clone(),
-        ),
+        DiagramKind::Flowchart => {
+            let mut chart = flowchart::parse(&prepared, limits, &mut warnings)?;
+            chart.motion = Some(Arc::new(Motion::mermaid_default()));
+            (Diagram::Flowchart(chart), prepared.title.clone())
+        }
         DiagramKind::Sequence => {
-            let seq = sequence::parse(&prepared, limits, &mut warnings)?;
+            let mut seq = sequence::parse(&prepared, limits, &mut warnings)?;
+            seq.motion = Some(Arc::new(Motion::mermaid_default()));
             let title = seq.title.clone().or(prepared.title.clone());
             (Diagram::Sequence(seq), title)
         }
