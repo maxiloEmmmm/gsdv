@@ -91,7 +91,8 @@ begin
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   unless git_entry
     FileUtils.mkdir_p(project)
-    File.write(workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
+    # The repository's default (spec) branch is declared in its root.md.
+    File.write(workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
     File.write(project + '/root.md', "# Desktop\n")
     File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
   end
@@ -131,7 +132,7 @@ begin
     nmk[:git_native] = true
     base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
     nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
-      branches:{k1:'nmk/c4'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
+      branches:{k1:'nmk/c4'}, base:{repo:'', branch:'main'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
       deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, tested_tree:tested}},
       reviews:[{round:1,summary:'Ready',results:{k1:'Ready'},status:'pending'}])
     %w[bbbbbb cccccc dddddd].each_with_index do |step,i|
@@ -139,6 +140,14 @@ begin
     end
   end
   locale = ARGV[1] == 'i18n' ? ARGV.fetch(2) : 'english'
+  if ARGV[1] == 'i18n'
+    # NMK reads specs from repositories (a top-level spec of a plain directory stays outside):
+    # the workspace is a repository with its spec committed on main.
+    [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+     %w[add -A], %w[commit -qm base]].each do |args|
+      abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args, out: File::NULL)
+    end
+  end
   runtime = {remote_server_enabled: false}
   if ARGV[1] == 'i18n'
     port = TCPServer.open('127.0.0.1', 0) { |listener| listener.addr[1] }
@@ -270,10 +279,13 @@ begin
       tmux('send-keys', '-t', 'menu:0.0', 'F8')
       if version == 'supported'
         until_true('NMK graph after supported Git') { screen.include?('NMK Settings') && registry['enabled'] }
-        until_true('check only the workspace') { screen.include?("Initialize a Git repository in #{workspace}") }
-        abort 'workspace Git fixture' unless system('git', 'init', '-q', workspace)
-        click(*at('Confirm recovery'), 0)
-        until_true('local repository has no commits') { screen.include?("Create the first Git commit in #{workspace}") }
+        # The git check covers only Git itself and the commit identity (design 2.4): a workspace
+        # that is no repository (inside a parent repository here) pauses only for the missing
+        # identity, never for a repository to initialize or a first commit.
+        reason = until_true('identity pause') { registry.dig('environment_pause', 'reason') }
+        frame = screen
+        abort "unexpected pause #{reason}:\n#{frame}" unless reason.include?('user.name and user.email') &&
+                                                            !frame.include?('Initialize a Git repository') && !frame.include?('Create the first Git commit')
       else
         detail = version == 'missing' ? 'Install Git' : '2.39.5'
         until_true("Git entry notice #{detail}") { screen.include?(detail) }
@@ -283,37 +295,49 @@ begin
         File.unlink(fake) if File.exist?(fake)
       end
     end
-    [%w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+    # The workspace becomes a repository with an identity, one commit and no spec; the
+    # repository stays out of the tree until it has a spec (G6).
+    [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
      %w[commit --allow-empty -qm base]].each do |args|
       abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
     end
     click(*at('Confirm recovery'), 0)
-    until_true('recovered empty workspace') { registry['trunk'] && !registry['environment_pause'] }
-    click(*at('Root'), 0)
-    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-    id = until_true('open empty repo N with Enter') { screen[/native session (n-root-[a-z0-9]{4})/, 1] }
-    provider = File.join(tmp, 'providers', Digest::SHA256.hexdigest(id))
-    tmux('send-keys', '-l', '-t', 'menu:0.0', 'Discuss the first workflow')
-    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-    until_true('first prompt reached repo N') { File.exist?(provider + '.stdin') && File.binread(provider + '.stdin').include?("Discuss the first workflow\r") }
-    abort 'chat created a spec directory' if File.exist?(File.join(workspace, 'gsdv-spec'))
-    old = File.join(tmp, 'old')
+    until_true('recovered with an identity') { !registry['environment_pause'] }
+    # The workspace N writes the repository's first root.md on its spec branch.
+    label = 'Workspace workspace >_'
+    click(*at(label, cells(label) - 2), 0)
+    provider = File.join(tmp, 'providers', Digest::SHA256.hexdigest('n-ws'))
+    scope = JSON.parse(until_true('workspace N did not start') { File.size?(provider + '.json') && File.read(provider + '.json') })
+    scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
     body = File.join(tmp, 'body')
-    File.write(old, '')
-    File.write(body, "# First workflow\n")
-    scope = JSON.parse(File.read(provider + '.json')).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
-    out, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
-    abort "first spec edit: #{err}" unless status.success?
-    path = "gsdv-spec/#{id.split('-').last}.root.md"
-    committed, git_status = Open3.capture2('git', '-C', workspace, 'show', "HEAD:#{path}")
-    abort 'first workflow not saved' unless JSON.parse(out)['commit'] && git_status.success? && committed == File.read(body) && File.read(File.join(workspace, path)) == committed
-    # A second command from the original terminal must still pass scope validation after the UI reload.
-    until_true('workflow loaded after first save') { File.exist?(File.join(workspace, 'gsdv-spec', '.gitignore')) }
+    File.write(body, "# First workflow\n\n目标分支：main\n")
+    # The repository is newer than the last scan: the first try rescans and asks to retry.
+    out = until_true('first spec') do
+      reply, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'init', 'workspace', '--file', body)
+      abort "first spec: #{err}" unless status.success? || err.include?('已重新扫描仓库')
+      reply if status.success?
+    end
+    listed, = Open3.capture2('git', '-C', workspace, 'ls-tree', '--name-only', 'main', 'gsdv-spec/')
+    path = listed.lines.map(&:strip).find { |line| line.end_with?('.root.md') }
+    committed, git_status = Open3.capture2('git', '-C', workspace, 'show', "main:#{path}") if path
+    abort "first workflow not on main: #{out} #{listed}" unless path && git_status.success? && committed == File.read(body)
+    # The repository joins the tree with its own N, which edits the document it now owns.
+    until_true('repository row after the first spec') { screen.include?('[ ▤ ]') }
+    click(*at('[ ▤ ]'), 0)
+    tmux('send-keys', '-t', 'menu:0.0', 'Enter')
+    id = until_true('open the repo N with Enter') { screen[/native session (n-root-[a-z0-9]{4})/, 1] }
+    abort "repo N #{id} does not own #{path}" unless path.end_with?("#{id.split('-').last}.root.md")
+    repo_scope = JSON.parse(until_true('repo N did not start') do
+      file = File.join(tmp, 'providers', Digest::SHA256.hexdigest(id) + '.json')
+      File.size?(file) && File.read(file)
+    end).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    old = File.join(tmp, 'old')
     File.write(old, File.read(body))
-    File.write(body, "# Updated workflow\n")
-    _, err, status = Open3.capture3(scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
-    abort "same N could not update its workflow: #{err}" unless status.success? && File.read(File.join(workspace, path)) == File.read(body)
-    puts 'PASS empty repo opens a chat and saves the first workflow in that session'
+    File.write(body, "# Updated workflow\n\n目标分支：main\n")
+    _, err, status = Open3.capture3(repo_scope, binary, 'nmk', 'spec', 'edit', id, '--old-file', old, '--new-file', body)
+    committed, = Open3.capture2('git', '-C', workspace, 'show', "main:#{path}")
+    abort "the repo N could not update its workflow: #{err}" unless status.success? && committed == File.read(body)
+    puts 'PASS a new repository gets its first workflow from the workspace N and its own N edits it'
     puts 'PASS terminal NMK Git entry'
     exit
   end
@@ -445,7 +469,7 @@ begin
   # terminal is open above: keys are held with a visible notice, reach neither that terminal
   # nor the Workflow, and Esc hands them back.
   # A runnable NMK workspace needs a committed branch and a local commit identity.
-  [%w[init -q], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+  [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
    %w[add -A], %w[commit -qm base]].each do |args|
     abort "fixture git #{args.first} failed" unless system('git', '-C', workspace, *args)
   end
