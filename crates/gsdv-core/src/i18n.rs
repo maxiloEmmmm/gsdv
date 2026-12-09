@@ -23,6 +23,33 @@ pub fn text_with_arg(
 fn chinese_text(source: &'static str) -> &'static str {
     match source {
         "Blocked" => "已阻塞",
+        "NMK requires Git 2.40 or newer. Install Git and retry." => {
+            "NMK 需要 Git 2.40 或更高版本。请安装 Git 后重试。"
+        }
+        "NMK requires Git 2.40 or newer. Found {found}." => {
+            "NMK 需要 Git 2.40 或更高版本，当前为 {found}。"
+        }
+        "Git did not answer within 10 s. Check the Git installation and retry." => {
+            "Git 在 10 秒内没有响应。请检查 Git 安装后重试。"
+        }
+        "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
+            "gsdv 以你的身份提交已验收的变更：请先在 git 中设置 user.name 和 user.email（git config --global user.name …），再在 M 中确认恢复。"
+        }
+        "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M." => {
+            "共享目录处于 detached HEAD。请检出 NMK 要使用的分支，再在 M 中确认恢复。"
+        }
+        "Awaiting reply" => "待确认",
+        "Confirm recovery" => "确认恢复",
+        "Workspace paused" => "工作区已暂停",
+        "Decision" => "待确认",
+        "Review" => "待验收",
+        "Pending below" => "子树待办",
+        "Open Agent" => "打开 Agent",
+        "Needs confirmation" => "待确认",
+        "Open Agent terminal" => "打开 Agent 终端",
+        "Edit" => "编辑",
+        "Preview" => "预览",
+        "Enter a single file or folder name." => "请输入单个文件或文件夹名。",
         "Merge recheck" => "合入复验中",
         "Initialize a Git repository in {dir} (git init)." => {
             "请在 {dir} 运行 git init，初始化当前目录。"
@@ -755,6 +782,35 @@ fn chinese_text(source: &'static str) -> &'static str {
 fn japanese_text(source: &'static str) -> &'static str {
     match source {
         "Blocked" => "ブロック中",
+        "NMK requires Git 2.40 or newer. Install Git and retry." => {
+            "NMK には Git 2.40 以降が必要です。Git をインストールして再試行してください。"
+        }
+        "NMK requires Git 2.40 or newer. Found {found}." => {
+            "NMK には Git 2.40 以降が必要です。現在は {found} です。"
+        }
+        "Git did not answer within 10 s. Check the Git installation and retry." => {
+            "Git が 10 秒以内に応答しませんでした。Git のインストールを確認して再試行してください。"
+        }
+        "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
+            "gsdv は検収済みの変更をあなたとしてコミットします。git で user.name と user.email を設定し（git config --global user.name …）、M で復旧を確認してください。"
+        }
+        "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M." => {
+            "共有ディレクトリが detached HEAD です。NMK が使うブランチをチェックアウトし、M で復旧を確認してください。"
+        }
+        "Awaiting reply" => "返信待ち",
+        "Confirm recovery" => "復旧を確認",
+        "Workspace paused" => "作業領域を一時停止中",
+        "Decision" => "確認待ち",
+        "Review" => "検収待ち",
+        "Pending below" => "配下の未処理",
+        "Open Agent" => "Agent を開く",
+        "Needs confirmation" => "要確認",
+        "Open Agent terminal" => "Agent ターミナルを開く",
+        "Edit" => "編集",
+        "Preview" => "プレビュー",
+        "Enter a single file or folder name." => {
+            "ファイル名またはフォルダ名を 1 つ入力してください。"
+        }
         "Merge recheck" => "マージ再検証中",
         "Initialize a Git repository in {dir} (git init)." => {
             "{dir} で git init を実行してください。"

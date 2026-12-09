@@ -7533,7 +7533,8 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             owner,
             kind,
         } => {
-            let name = directory_picker::entry_name(&form_text(form, 0), *kind)?;
+            let name = directory_picker::entry_name(&form_text(form, 0), *kind)
+                .map_err(|error| i18n::text(app.common.app_language, error).to_owned())?;
             Ok(TuiAppAction::CreateDirectoryEntry {
                 path: parent.join(name),
                 owner: owner.clone(),

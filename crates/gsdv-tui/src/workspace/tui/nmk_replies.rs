@@ -137,11 +137,7 @@ impl ReplyTabs {
             MUTED,
             SURFACE,
         );
-        let title = match language {
-            AppLanguage::English => "Awaiting reply",
-            AppLanguage::Chinese => "待确认",
-            AppLanguage::Japanese => "返信待ち",
-        };
+        let title = gsdv_core::i18n::text(language, "Awaiting reply");
         draw_text(frame, self.rect, title, MUTED, SURFACE);
         for (row, tab) in tabs.iter().skip(self.offset).take(page).enumerate() {
             let mut path = tab.requirement.path.rsplitn(3, " / ");

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    nmk_canvas::{self, NmkCanvasAction},
+    nmk_canvas::{self, NmkCanvasAction, StepsOutcome},
     nmk_journal::NmkEvent,
     nmk_model::{Effort, NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels},
     nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
@@ -262,7 +262,7 @@ impl WorkspaceRuntime {
         &mut self,
         path: &Path,
         generation: u128,
-        result: Result<(), String>,
+        result: Result<(), crate::nmk_git::GitProblem>,
     ) {
         let Some(view) = self.nmk_views.get_mut(path) else {
             return;
@@ -504,32 +504,15 @@ impl WorkspaceRuntime {
                 view.selected = Some(id.clone());
                 self.start_nmk_node(index, &id)
             }
-            NmkCanvasAction::SubmitStep(id, language) => {
-                self.nmk_request_step(index, &id, false).map(|queued| {
-                    self.push_toast(
-                        crate::i18n::text(
-                            language,
-                            if queued {
-                                "Development request queued"
-                            } else {
-                                "Development already requested"
-                            },
-                        ),
-                        theme::success(),
-                    );
-                })
-            }
-            NmkCanvasAction::StartSteps(id, language) => {
-                self.nmk_start_task_steps(index, &id).map(|result| {
-                    self.push_toast(result.summary(language), theme::text());
-                })
-            }
-            NmkCanvasAction::StopDoneSteps(id, language) => {
-                self.nmk_stop_done_steps(index, &id).map(|count| {
-                    let label = crate::i18n::text(language, "Step agents stopped");
-                    self.push_toast(format!("{label} {count}"), theme::success());
-                })
-            }
+            NmkCanvasAction::SubmitStep(id) => self
+                .nmk_request_step(index, &id, false)
+                .map(|queued| (self.present)(Presentation::Steps(StepsOutcome::Requested(queued)))),
+            NmkCanvasAction::StartSteps(id) => self
+                .nmk_start_task_steps(index, &id)
+                .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Started(result)))),
+            NmkCanvasAction::StopDoneSteps(id) => self
+                .nmk_stop_done_steps(index, &id)
+                .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Stopped(result)))),
             NmkCanvasAction::Toggle(id) => {
                 let view = self.nmk_views.entry(path.to_owned()).or_default();
                 view.canvas.invalidate();

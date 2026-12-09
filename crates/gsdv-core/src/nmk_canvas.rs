@@ -19,19 +19,88 @@ pub fn step_menu(
     match node.kind {
         WorkflowAgentTargetKind::Step => vec![(
             label("Start scheduling"),
-            NmkCanvasAction::SubmitStep(node.id.clone(), language),
+            NmkCanvasAction::SubmitStep(node.id.clone()),
         )],
         WorkflowAgentTargetKind::Task => vec![
             (
                 label("Schedule all unfinished steps"),
-                NmkCanvasAction::StartSteps(node.id.clone(), language),
+                NmkCanvasAction::StartSteps(node.id.clone()),
             ),
             (
                 label("Stop completed Step agents"),
-                NmkCanvasAction::StopDoneSteps(node.id.clone(), language),
+                NmkCanvasAction::StopDoneSteps(node.id.clone()),
             ),
         ],
         _ => Vec::new(),
+    }
+}
+
+/// Result of a Task-wide start, e.g. two new requests and one Step already developing.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct StepStarts {
+    /// Steps whose N received a new request in its mailbox.
+    pub queued: Vec<String>,
+    /// Steps with an outstanding request or an existing development change.
+    pub active: Vec<String>,
+    /// Per-Step launch errors; other Steps still proceed.
+    pub failed: BTreeMap<String, String>,
+}
+
+/// Result of stopping a Task's completed Steps, e.g. two stopped and one error.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct StepStops {
+    /// Step agents stopped.
+    pub stopped: usize,
+    /// Per-Step stop errors; other Steps still stop.
+    pub failed: BTreeMap<String, String>,
+}
+
+/// Outcome of a Step menu command, formatted by the frontend in its language.
+#[derive(Debug)]
+pub enum StepsOutcome {
+    /// One Step's request: true when newly queued, false when one was already pending.
+    Requested(bool),
+    /// A Task-wide start.
+    Started(StepStarts),
+    /// A Task-wide stop of completed Steps.
+    Stopped(StepStops),
+}
+
+impl StepsOutcome {
+    /// Toast text, e.g. Started -> "Queued 2 · Already active 1".
+    pub fn message(&self, language: AppLanguage) -> String {
+        let tr = |key| crate::i18n::text(language, key);
+        let (mut text, failed) = match self {
+            Self::Requested(true) => (tr("Development request queued").to_owned(), None),
+            Self::Requested(false) => (tr("Development already requested").to_owned(), None),
+            Self::Started(starts) => (
+                format!(
+                    "{} {} · {} {}",
+                    tr("Queued"),
+                    starts.queued.len(),
+                    tr("Already active"),
+                    starts.active.len()
+                ),
+                Some(&starts.failed),
+            ),
+            Self::Stopped(stops) => (
+                format!("{} {}", tr("Step agents stopped"), stops.stopped),
+                Some(&stops.failed),
+            ),
+        };
+        for (id, reason) in failed.into_iter().flatten() {
+            text.push_str(&format!("\n{id}: {reason}"));
+        }
+        text
+    }
+
+    /// Whether any Step failed, e.g. a provider that cannot start.
+    pub fn has_failures(&self) -> bool {
+        match self {
+            Self::Requested(_) => false,
+            Self::Started(starts) => !starts.failed.is_empty(),
+            Self::Stopped(stops) => !stops.failed.is_empty(),
+        }
     }
 }
 
@@ -105,11 +174,11 @@ pub enum NmkCanvasAction {
     /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
     PreviewStep(Option<String>),
     /// Send the clicked Step a user request to submit development.
-    SubmitStep(String, AppLanguage),
+    SubmitStep(String),
     /// Start the unfinished Steps belonging to a Task.
-    StartSteps(String, AppLanguage),
+    StartSteps(String),
     /// Stop running agents belonging to completed Steps of a Task.
-    StopDoneSteps(String, AppLanguage),
+    StopDoneSteps(String),
     /// Open the selected agent by its stable ID.
     Select(String),
     /// Expand or collapse a requirement branch.

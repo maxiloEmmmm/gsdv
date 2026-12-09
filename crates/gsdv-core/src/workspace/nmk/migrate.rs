@@ -221,8 +221,61 @@ fn uncommitted_reason(dirty: &[String]) -> Option<String> {
     ))
 }
 
-/// The whole check in the background: git version, repository with a commit, identity, the
-/// trunk branch, then the migration when the ledger is from v1.
+/// The quick part of the check: git version, repository with a commit, identity and the
+/// current branch, each bounded by [`nmk_git::CHECK_TIMEOUT`]. Example: no commit -> Err(reason).
+async fn preflight(workspace: &Path) -> anyhow::Result<Result<(PathBuf, String), String>> {
+    use nmk_git::{CHECK_TIMEOUT, GitProblem};
+    let language = crate::data::load_app_language();
+    let tr = |key| crate::i18n::text(language, key).to_owned();
+    let in_dir =
+        |key| crate::i18n::text_with_arg(language, key, "{dir}", workspace.display().to_string());
+    let timed_out = || GitProblem::Timeout.message(language);
+    if let Err(problem) = nmk_git::require_version().await {
+        return Ok(Err(problem.message(language)));
+    }
+    let Ok(repo) = tokio::time::timeout(CHECK_TIMEOUT, nmk_worktree::repo_root(workspace)).await
+    else {
+        return Ok(Err(timed_out()));
+    };
+    let Some(repo) = repo else {
+        return Ok(Err(in_dir(
+            "Initialize a Git repository in {dir} (git init).",
+        )));
+    };
+    let Ok(head) = tokio::time::timeout(
+        CHECK_TIMEOUT,
+        nmk_git::git_exit(&repo, &["rev-parse", "--verify", "-q", "HEAD"], &[]),
+    )
+    .await
+    else {
+        return Ok(Err(timed_out()));
+    };
+    if !head?.0 {
+        return Ok(Err(in_dir("Create the first Git commit in {dir}.")));
+    }
+    match nmk_git::has_identity(&repo).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(Err(tr(
+                "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M.",
+            )));
+        }
+        Err(problem) => return Ok(Err(problem.message(language))),
+    }
+    let Ok(branch) = tokio::time::timeout(CHECK_TIMEOUT, nmk_trunk::current_branch(&repo)).await
+    else {
+        return Ok(Err(timed_out()));
+    };
+    let Some(branch) = branch? else {
+        return Ok(Err(tr(
+            "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M.",
+        )));
+    };
+    Ok(Ok((repo, branch)))
+}
+
+/// The whole check in the background: [`preflight`], then the migration when the ledger is
+/// from v1.
 async fn check(
     workspace: PathBuf,
     dir: PathBuf,
@@ -230,36 +283,9 @@ async fn check(
     migrate: Option<Vec<LegacyItem>>,
     progress: &(dyn Fn(StartupStep, usize, usize, &str) + Send + Sync),
 ) -> anyhow::Result<GitChecked> {
-    if let Err(reason) = nmk_git::require_version().await {
-        return Ok(GitChecked::Blocked(reason));
-    }
-    let Some(repo) = nmk_worktree::repo_root(&workspace).await else {
-        return Ok(GitChecked::Blocked(crate::i18n::text_with_arg(
-            crate::data::load_app_language(),
-            "Initialize a Git repository in {dir} (git init).",
-            "{dir}",
-            workspace.display().to_string(),
-        )));
-    };
-    let (has_head, _, _) =
-        nmk_git::git_exit(&repo, &["rev-parse", "--verify", "-q", "HEAD"], &[]).await?;
-    if !has_head {
-        return Ok(GitChecked::Blocked(crate::i18n::text_with_arg(
-            crate::data::load_app_language(),
-            "Create the first Git commit in {dir}.",
-            "{dir}",
-            workspace.display().to_string(),
-        )));
-    }
-    if !nmk_git::has_identity(&repo).await {
-        return Ok(GitChecked::Blocked(
-            "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M.".into(),
-        ));
-    }
-    let Some(branch) = nmk_trunk::current_branch(&repo).await? else {
-        return Ok(GitChecked::Blocked(
-            "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M.".into(),
-        ));
+    let (repo, branch) = match preflight(&workspace).await? {
+        Ok(found) => found,
+        Err(reason) => return Ok(GitChecked::Blocked(reason)),
     };
     if let Some(trunk) = &trunk
         && trunk.branch != branch

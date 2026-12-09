@@ -34,7 +34,16 @@ impl WorkspaceApp {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
             Presentation::Toast(message, color) => self.push_toast(message, color),
-            Presentation::EntryError(path, message) => {
+            Presentation::Steps(outcome) => {
+                let color = if outcome.has_failures() {
+                    gsdv_core::workspace::palette::warning()
+                } else {
+                    gsdv_core::workspace::palette::success()
+                };
+                self.push_toast(outcome.message(self.common.app_language), color)
+            }
+            Presentation::EntryError(path, problem) => {
+                let message = problem.message(self.common.app_language);
                 if self
                     .common
                     .workspace

@@ -102,11 +102,7 @@ impl ReplyTab<'_> {
                 format!("{id}  {first_line}")
             }
             ReplyItem::Review(id, review) => {
-                let label = match language {
-                    AppLanguage::English => "Review",
-                    AppLanguage::Chinese => "待验收",
-                    AppLanguage::Japanese => "検収待ち",
-                };
+                let label = crate::i18n::text(language, "Review");
                 let first_line = review.summary.lines().next().unwrap_or_default();
                 format!("{label}  {id}/{}  {first_line}", review.round)
             }

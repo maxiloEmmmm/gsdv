@@ -28,7 +28,7 @@ pub enum RuntimeEvent {
     /// Change mode for the workspace that produced the rail click.
     Mode(PathBuf, bool),
     /// Environment check completed for one workspace entry request. Example: Git 2.39 -> show a message.
-    ModeChecked(PathBuf, u128, Result<(), String>),
+    ModeChecked(PathBuf, u128, Result<(), crate::nmk_git::GitProblem>),
     /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
     AgentAction(PathBuf, String, crate::nmk_model::NmkAgentAction),
     /// Save the workspace's NMK defaults and restart its live sessions if needed.
@@ -122,8 +122,8 @@ pub enum RuntimeEvent {
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
 pub enum Presentation {
-    /// Entry check failed for this workspace.
-    EntryError(PathBuf, String),
+    /// Entry check failed for this workspace; the frontend words the problem.
+    EntryError(PathBuf, crate::nmk_git::GitProblem),
     /// Open the model settings for the active workspace.
     Models(PathBuf),
     /// Refresh the workflow of the addressed workspace.
@@ -132,6 +132,8 @@ pub enum Presentation {
     Resume(PathBuf, Option<String>),
     /// Show a transient notification.
     Toast(String, Color32),
+    /// Show the outcome of a Step menu command in the frontend's language.
+    Steps(crate::nmk_canvas::StepsOutcome),
     /// Invalidate the current frame.
     Repaint,
 }
