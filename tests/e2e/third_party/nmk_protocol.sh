@@ -26,7 +26,7 @@
 # migrated effort; M's `dispatch --provider` does not override the user's menu choice; spec
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
-# and blocks to run only the round of block items.
+# blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -1336,8 +1336,11 @@ def round_blocks(tmp, binary)
   until_true('the deferred check-off did not go in') { !registry.dig('changes', 'c6', 'tick_pending') }
   abort 'c6 was not checked off' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [x]ffffff Foxtrot')
 
-  # `done` in the Echo N continues its block items with its drafts.
+  # `done` in the Echo N continues its block items with its drafts. The user has meanwhile
+  # switched the repository directory to a branch of their own: the directory no longer holds
+  # main, so the landing only moves main (one CAS) and leaves the directory as it is.
   git(@workspace, 'checkout', '--', 'e2.txt')
+  git(@workspace, 'switch', '-q', '-c', 'user-topic')
   echo = "#{second}-eeeeee"
   identity(echo)
   receipts = count(echo, '[NMK done]')
@@ -1348,8 +1351,15 @@ def round_blocks(tmp, binary)
   until_true('the Echo N did not receive done') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r") }
   until_true('done did not continue the landing') { landed.('c5') }
   until_true('done did not report the continue') { count(echo, '[NMK done]') > receipts }
-  abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
+  abort 'c5 did not land on main' unless git(@workspace, 'show', 'main:e.txt') == "echo\n"
+  abort 'c5 was not checked off on main' unless git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/t002.task-second.md').include?('## [x]eeeeee Echo')
+  abort 'the landing moved the directory off its branch' unless git(@workspace, 'branch', '--show-current').strip == 'user-topic'
+  abort 'the landing wrote into the directory on another branch' unless File.read(File.join(@workspace, 'e.txt')) == "base\n" &&
+                                                                       git(@workspace, 'status', '--porcelain').empty?
+  abort 'the landing was not a single ref move' unless lane['head'] == git(@workspace, 'rev-parse', 'main').strip
   abort "c5 kept its item: #{registry.dig('changes', 'c5', 'blocks')}" if registry.dig('changes', 'c5', 'blocks')&.any?
+  git(@workspace, 'switch', '-q', 'main')
+  abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
   done = journal.reverse.find { |row| row['ev'] == 'done' && row['agent'] == echo }
   abort "done row #{done}" unless done && done['items'].any? { |item| item.include?('已继续') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
@@ -1362,7 +1372,7 @@ def round_blocks(tmp, binary)
   until_true('the rail does not count the remaining item') do
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
   end
-  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues; a hold is released'
+  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues (only moving main while the directory is on another branch); a hold is released'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1373,10 +1383,13 @@ binary = File.realpath(ARGV.fetch(0))
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
-  round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
-  exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
-  round_blocks(tmp, binary)
-  exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+  # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
+  unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
+    round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+    exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
+    round_blocks(tmp, binary)
+    exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+  end
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')
@@ -1586,7 +1599,7 @@ begin
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
   @integration = lane.dig('trial', 'cwd')
-  abort "integration worktree at #{@integration}" unless @integration == File.join(@nmk_dir, 'integration')
+  abort "integration worktree at #{@integration}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'workspace-*', 'main-*'), @integration)
   abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
@@ -2042,11 +2055,11 @@ k6 work
   git(@workspace, 'add', '--', 'e.txt')
   git(@workspace, 'commit', '-qm', 'Add e.txt on trunk while delivery is under review')
   verdict(n, 'accept', c8, 1)
-  received(leaf, "accepted #{c8} round 1 could not be squashed into the trunk")
+  received(leaf, "accepted #{c8} round 1 could not be squashed into main")
   until_true('the failed landing did not return the round') { registry.dig('changes', c8, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
   abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e
 "
-  received('k6', 'Accepted, but gsdv could not squash it into the trunk')
+  received('k6', 'Accepted, but gsdv could not squash it into main')
   until_true("k6's tree not back on c8 with conflict markers") do
     registry.dig('worktrees', 'k6', 'change') == c8 && File.read(tree_file.('k6', 'e.txt')).include?('<<<<<<<')
   end
