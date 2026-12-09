@@ -585,7 +585,7 @@ and schedule frames with `chart.next_frame(now)`. See `crates/termchart/docs/rec
 
 ### 21b. A sequence of states (`timingKeyframe`)
 
-When the subject is a process (a sort, a rolling update, a window that grows and halves), put one
+When the subject is a process whose states each hold several marks (a sort, a rolling update), put one
 complete view per state into a `timingKeyframe` composition. gsdv plays the children in order and
 morphs each into the next, matching marks by `encode.key` (G2 semantics: `duration` per step in ms,
 `iterationCount` a number or `"infinite"`, `direction` `normal` / `reverse` / `alternate` /

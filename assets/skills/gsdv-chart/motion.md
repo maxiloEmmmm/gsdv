@@ -3,28 +3,34 @@
 A chart in gsdv can move from one state to another, in the Markdown preview and in Live Panels,
 in the GUI and in the TUI (the terminal moves in cells at its frame rate). Motion keeps each mark's
 identity across states, so the reader sees *which* thing grew, shrank, moved, appeared or vanished
-instead of matching labels between two pictures. That is worth something when the change is what
-the reader is trying to understand. When the reader needs to compare states, or only the result
-matters, a still figure serves better.
+instead of matching labels between two pictures. That is worth something when each state holds
+several marks and the reader must follow which one went where: items trading places, a load
+spreading over servers, pods switching version one by one. When the change is in one or two
+numbers, there is nothing to follow. Their sequence drawn on an axis lets the reader see every
+state at once, while an animation shows them one at a time.
 
 | What the reader is trying to see | Mechanism |
 |---|---|
 | how one situation turns into another: traffic shifting after a node fails, ranks reordering, a distribution after a policy change | **update morph**: the same chart receives new rows; marks are matched by `encode.key` |
-| a process running through several states: an array being sorted, replicas moving from v1 to v2, a window growing and halving | **`timingKeyframe`**: one child view per state, played in order |
+| a process running through several states: an array being sorted, replicas moving from v1 to v2, tasks moving between queues | **`timingKeyframe`**: one child view per state, played in order |
 | the order in which parts come into play: the stages a request passes, the terms that add up to a total | **staggered entrance**: a per-row `enterDelay` |
 
 ## When motion gets in the way
 
-- A value over time already shows change along its x axis. Playing it as an animation leaves
-  the reader one moment at a time, with nothing to compare against.
+- One quantity, or two, changing over steps or time (a window size, a balance, a temperature)
+  reads better as a line or step chart, with the events labeled on the x axis. The reader then
+  compares every state at once. Animating a lone bar or the points of that line shows one moment at
+  a time and leaves nothing to compare against.
 - Charts already have a short default entrance. A longer or fancier one adds waiting without
   adding information. `"animate": false` keeps a chart completely still.
 - A loop that never stops competes with the text beside it. Loop a cyclic process, or a short
   sequence that is meant to be watched more than once, and give each state time to be read.
 - A reader who needs exact before-and-after values needs both states visible at once: side by
   side, or as two series on shared axes. Motion can accompany that view, not replace it.
-- A transition plays when it happens. A reader who arrives later sees only the final state, so
-  that state has to answer the question by itself, and the text must say what changed.
+- A transition plays when it happens, and a finite sequence stops on its last state. A reader who
+  arrives later sees only that state, so it has to answer the question by itself, and the text must
+  say what changed. When the lesson lives in an intermediate state, loop the sequence or show
+  that state in a still figure.
 
 ## Making a change legible
 
