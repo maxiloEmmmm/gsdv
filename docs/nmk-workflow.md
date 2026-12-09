@@ -166,8 +166,8 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 - **任何暂停都不停 N**（halt、磁盘护栏、写盘失败、用户暂停）。N 只在用户输入时行动、在共享目录里写文档，停它保护不了什么，却会截断用户正在进行的对话（第五轮 I-28：k14 的 halt 截断了正在按用户指令改文档的 N，而那条指令正是处理该故障的）。在线的 N 在当前轮次结束后收到一条 `[NMK workspace paused]`（时间、发起者、原因；暂停期间 submit、amend、accept、return、answer 会被拒）；暂停期间打开的 N 启动时收到同一条。这些 N 记在暂停的 `informed` 里，恢复时各收到一次 `[NMK workspace resumed]`（不含 halt 劝告）。N 的进程和它启动的进程不被结束。
 - 结束进程分两步：先 SIGTERM，3s 后只对第一步选中的进程（同一 PID 和标记）及它们期间派生的子进程 SIGKILL。3s 是租约协议要求的宽限，让 `lease-hold` 来得及释放租约。这 3s 内因恢复而启动的新一代 agent 不受影响。
 - 用户也可以随时暂停：任一节点的右键菜单（GUI 和 TUI，TUI 画布空白处的菜单也有）里有「暂停工作区」，暂停后同一位置变为「恢复工作区」，等同于在 M 标签确认恢复。
-- 没有变更也没有 K 的多余调度器（如误建的 M2）在 TUI 的 M 节点菜单里有「Delete scheduler」；它的需求指派回到 m1。M1 不能删。TUI 菜单只响应菜单框内的左键：点在菜单外（包括菜单右侧同一行）只关闭菜单。
-- TUI 画布的键盘只做导航：方向键、Tab、PageUp/PageDown、Home/End、Enter 打开，M 标签上的空格切换标签，没有单字母热键。新建调度器、指派调度、确认恢复和 NMK 设置只在菜单或可点击的控件里（底部提示行右侧的「[NMK Settings]」、暂停时的「[Confirm recovery]」），误打进画布的文字因此不会写台账。画布有焦点时键入文字，底行提示文字被忽略。
+- 一个工作区只有一个 M（`m1`），调度所有仓库的 K（设计 2.13）；新建 / 删除调度器与需求指派已删除，旧台账里其他 M 名下的变更、K、会话一次性归入 m1（journal `manager_deleted`）。每个工作区另有一个没有文档的工作区 N（`n-ws`）：只能在任意仓库新建 project / task / step（`spec init / add-project / add-task / add-step`）并 `handoff` 给对应的 N，交接不在线时随该 N 下次启动的第一条 digest 补投。TUI 菜单只响应菜单框内的左键：点在菜单外（包括菜单右侧同一行）只关闭菜单。
+- TUI 画布的键盘只做导航：方向键、Tab、PageUp/PageDown、Home/End、Enter 打开，M 标签上的空格切换标签，没有单字母热键。确认恢复和 NMK 设置只在菜单或可点击的控件里（底部提示行右侧的「[NMK Settings]」、暂停时的「[Confirm recovery]」），误打进画布的文字因此不会写台账。画布有焦点时键入文字，底行提示文字被忽略。
 - 回复面板在用户输入时自己收起（该 N 的最后一项已登记）后，按键暂停：底行提示面板已收起，之后的按键和粘贴既不进画布也不进上方终端，按 Esc 或点击后恢复。用户自己按 F7 收起时不暂停。
 - 每个 agent 进程的环境里有 `GSDV_NMK_PROC=<工作区哈希>/<节点>/<代>`，子进程经 fork/exec、`nohup`、`setsid`、双重 fork 都会继承。停放、熔断、暂停和回收 worktree 时，gsdv 扫描本用户的进程表（macOS 用 libproc + `KERN_PROCARGS2`，Linux 用 `/proc`），结束带该标记的进程及其仍存活的后代（覆盖清空了环境的子进程）：先 SIGTERM，3s 后对仍在的再 SIGKILL。进程组和会话都会被 `setsid` 改掉，环境标记不会，所以选它。gsdv 不管理资源，这就是[资源租约协议](lease-protocol.md)依赖的“gsdv 只杀进程树”。
 - 任一 NMK agent 忙时 gsdv 持有一个 `caffeinate -d -i -s -w <gsdv pid>`，全部空闲时释放。桌面、设备等独占资源不归 gsdv：没有桌面队列，agent 用项目 Makefile 的租约入口。
