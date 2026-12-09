@@ -108,13 +108,13 @@ impl WorkspaceRuntime {
             NmkEvent::Continue,
             json!({"change": change_id, "action": block.action}),
         );
+        // A continue is one of the moments the shared checkout is looked at (the user may have
+        // committed or switched back) and a deferred check-off is tried.
+        self.nmk_views.entry(path.clone()).or_default().tick_retry = true;
+        self.nmk_probe_trunk(index);
         match &block.action {
             BlockedAction::Land => {
-                let view = self.nmk_views.entry(path).or_default();
-                view.continuing.insert(id);
-                // A check-off that waited for the same edits may go in with it.
-                view.tick_retry = true;
-                self.nmk_probe_trunk(index);
+                self.nmk_views.entry(path).or_default().continuing.insert(id);
                 self.nmk_run_merge(index);
             }
             BlockedAction::Suite => {
@@ -155,12 +155,12 @@ impl WorkspaceRuntime {
         {
             self.push_toast(
                 "NMK is paused; resume it before continuing",
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }
         if let Err(error) = self.nmk_continue(index, change_id, id) {
-            self.push_toast(error, theme::warning());
+            self.push_toast(error, ToastLevel::Warning);
         }
         self.mark_render_dirty();
     }

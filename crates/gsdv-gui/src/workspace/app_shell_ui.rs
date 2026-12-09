@@ -371,10 +371,30 @@ impl GsdvGuiApp {
                         continue;
                     }
                     let active = index == self.active_workspace();
-                    let response = if compact {
-                        compact_workspace_rail_row(ui, workspace, active, &self.repaint_controller)
+                    let held = if workspace.nmk.enabled {
+                        gsdv_core::nmk_replies::block_count(&workspace.nmk)
                     } else {
-                        workspace_rail_row(ui, workspace, active, &self.repaint_controller)
+                        0
+                    };
+                    let blocked = (held > 0).then(|| {
+                        format!("{} {held}", i18n::text(self.common.app_language, "Blocked"))
+                    });
+                    let response = if compact {
+                        compact_workspace_rail_row(
+                            ui,
+                            workspace,
+                            active,
+                            blocked.as_deref(),
+                            &self.repaint_controller,
+                        )
+                    } else {
+                        workspace_rail_row(
+                            ui,
+                            workspace,
+                            active,
+                            blocked.as_deref(),
+                            &self.repaint_controller,
+                        )
                     };
                     egui_antd::context_menu(ui, &response, |ui| {
                         if egui_antd::menu_action(

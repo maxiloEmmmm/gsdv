@@ -99,6 +99,11 @@ fn chinese_text(source: &'static str) -> &'static str {
         "On" => "开",
         "Open" => "打开",
         "Pending · type done to send {count} items" => "待发出 · 输入 done 发出 {count} 项",
+        "Blocked · Continue or type done to retry {count} items" => {
+            "已阻塞 · 点继续或输入 done 重试 {count} 项"
+        }
+        "Continue" => "继续",
+        "Retry the blocked action once" => "重做一次被挡的动作",
         "Pomodoro Settings" => "番茄钟设置",
         "Proxy URL" => "代理地址",
         "Remove registration" => "取消登记",
@@ -793,6 +798,13 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Open" => "開く",
         "Pending · type done to send {count} items" => {
             "送信待ち · done を入力して {count} 件を送信"
+        }
+        "Blocked · Continue or type done to retry {count} items" => {
+            "ブロック中 · 続行か done で {count} 件を再試行"
+        }
+        "Continue" => "続行",
+        "Retry the blocked action once" => {
+            "ブロックされた操作を一度やり直す"
         }
         "Pomodoro Settings" => "ポモドーロ設定",
         "Proxy URL" => "プロキシ URL",

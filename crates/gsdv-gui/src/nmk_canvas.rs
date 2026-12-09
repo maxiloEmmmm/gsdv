@@ -100,6 +100,23 @@ pub fn show(
                                 action =
                                     Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
                             }
+                            // A block item shown first is continued right here.
+                            if let Some((change, id)) = reply.block() {
+                                let label = gsdv_core::i18n::text(view.language, "Continue");
+                                let hint = gsdv_core::i18n::text(
+                                    view.language,
+                                    "Retry the blocked action once",
+                                );
+                                let button = ui.add(
+                                    ant::Button::new(label)
+                                        .size(ant::Size::Small)
+                                        .color(ant::ButtonColor::Primary),
+                                );
+                                if ant::tooltip(button, hint).clicked() {
+                                    action =
+                                        Some(NmkCanvasAction::Continue(change.to_owned(), id));
+                                }
+                            }
                         }
                     });
             }

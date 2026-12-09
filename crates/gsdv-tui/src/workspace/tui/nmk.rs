@@ -65,6 +65,8 @@ pub(super) struct NmkTui {
     tabs: ReplyTabs,
     /// Click targets for the painted draft discard controls.
     draft_discard: Vec<(TuiRect, u64)>,
+    /// Click targets for the painted [Continue] controls of block items.
+    block_resume: Vec<(TuiRect, String, u64)>,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
     /// Upper native terminal viewport.
@@ -311,7 +313,20 @@ impl NmkTui {
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
         self.draft_discard.clear();
+        self.block_resume.clear();
         let mut reply_body = pane_body(reply_area);
+        if let Some(id) = self.reply.as_deref() {
+            let blocks = gsdv_core::nmk_replies::blocks_for(&ws.nmk, id);
+            let rows = nmk_replies::draw_blocks(
+                app.common.app_language,
+                frame,
+                reply_body,
+                &blocks,
+                &mut self.block_resume,
+            );
+            reply_body.y += rows;
+            reply_body.height -= rows;
+        }
         if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
             let rows = nmk_replies::draw_drafts(
                 app.common.app_language,
@@ -499,7 +514,17 @@ impl NmkTui {
             // A click names the input owner again, e.g. on the upper terminal.
             self.notice = None;
         }
-        if click
+        let resume = self
+            .block_resume
+            .iter()
+            .chain(&self.tabs.resume)
+            .find(|(rect, _, _)| rect.contains(x, y))
+            .map(|(_, change, id)| (change.clone(), *id));
+        if click && let Some((change, id)) = resume {
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::ContinueBlock(self.workspace.clone(), change, id),
+            )));
+        } else if click
             && let Some(id) = &self.reply
             && let Some((_, draft)) = self
                 .draft_discard

@@ -20,6 +20,8 @@ pub(super) struct ReplyTabs {
     count: usize,
     /// Last painted item IDs for pointer input.
     hits: Vec<String>,
+    /// Painted [Continue] controls of tabs led by a block item: (rect, change, item ID).
+    pub(super) resume: Vec<(TuiRect, String, u64)>,
 }
 
 /// Draw the current reply above the native PTY, e.g. answering the final question can reveal a review.
@@ -34,6 +36,47 @@ pub(super) fn current_item(
         let title = tab.description(language);
         draw_text(frame, area, &title, GOLD, SURFACE);
     }
+}
+
+/// Show this N's block items above its terminal, each with a [Continue] control, and reserve
+/// the painted rows. Example: "c84 合入被挡：…  [Continue]".
+pub(super) fn draw_blocks(
+    language: AppLanguage,
+    frame: &mut [RenderLine],
+    area: TuiRect,
+    blocks: &[(&str, &gsdv_core::nmk_block::NmkBlock)],
+    resume: &mut Vec<(TuiRect, String, u64)>,
+) -> u16 {
+    if blocks.is_empty() || area.height < 3 {
+        return 0;
+    }
+    let rows = area.height.saturating_sub(2).min(blocks.len() as u16 + 1);
+    draw_text(
+        frame,
+        TuiRect::new(area.x, area.y, area.width, 1),
+        &gsdv_core::i18n::text_with_arg(
+            language,
+            "Blocked · Continue or type done to retry {count} items",
+            "{count}",
+            blocks.len().to_string(),
+        ),
+        GOLD,
+        SURFACE,
+    );
+    let button = format!("[{}]", gsdv_core::i18n::text(language, "Continue"));
+    let width = termframe::text::display_width(&button) as u16;
+    for (offset, (change, block)) in blocks.iter().take(usize::from(rows - 1)).enumerate() {
+        let y = area.y + 1 + offset as u16;
+        let label = block.label(change);
+        let body = TuiRect::new(area.x, y, area.width.saturating_sub(width + 1), 1);
+        draw_text(frame, body, label.lines().next().unwrap_or_default(), TEXT, SURFACE);
+        if area.width > width {
+            let hit = TuiRect::new(area.right() - width, y, width, 1);
+            draw_text(frame, hit, &button, GOLD, SURFACE);
+            resume.push((hit, (*change).to_owned(), block.id));
+        }
+    }
+    rows
 }
 
 /// Show current draft details above the N terminal and reserve the painted rows.
@@ -94,6 +137,7 @@ impl ReplyTabs {
         self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(1));
         self.count = tabs.len();
         self.hits.clear();
+        self.resume.clear();
         let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
         self.offset = self.offset.min(self.count.saturating_sub(page));
         termframe::frame::fill(frame, area, termframe::Style::new().bg(SURFACE));
@@ -145,13 +189,28 @@ impl ReplyTabs {
                 GOLD,
                 bg,
             );
+            let detail = TuiRect::new(line.x, line.y + 1, width, 1);
+            // A block item shown first is continued from its row.
+            let button = tab.block().map(|(change, id)| {
+                let text = format!("[{}]", gsdv_core::i18n::text(language, "Continue"));
+                let size = termframe::text::display_width(&text) as u16;
+                (text, size, change.to_owned(), id)
+            });
+            let reserved = button.as_ref().map_or(0, |(_, size, _, _)| size + 1);
             draw_text(
                 frame,
-                TuiRect::new(line.x, line.y + 1, width, 1),
+                TuiRect::new(detail.x, detail.y, width.saturating_sub(reserved), 1),
                 &tab.description(language),
                 MUTED,
                 bg,
             );
+            if let Some((text, size, change, id)) = button
+                && width > size
+            {
+                let hit = TuiRect::new(detail.right() - size, detail.y, size, 1);
+                draw_text(frame, hit, &text, GOLD, bg);
+                self.resume.push((hit, change, id));
+            }
             self.hits.push(tab.requirement.id.clone());
         }
     }

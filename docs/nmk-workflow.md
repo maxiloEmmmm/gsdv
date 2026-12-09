@@ -6,8 +6,11 @@
 
 - N 在用户开启的轮次提交变更。开发变更绑定该 step 和已提交的验证用例。N 用 `spec edit` 改自己的节点，用 `spec add-step` 新建同一 task 的 step。gsdv 分配 case ID，并在用例变更时取消旧勾选。
 - M 为开发变更选一个 K。派工从主干切出 `nmk/<变更>`。改派会把同一分支交给目标 K。K 在分支里正常提交，交付时 gsdv 校验分支和提交内容。
-- `gsdv nmk run CHANGE --plan PLAN` 在 K 分支头自测。`result` 在主干与交付的合并候选上运行 Suite，通过后才能送验。主干前移时合入前复跑。K 用 `depend FIX --change CHANGE --plan PLAN` 声明其他 step 的前置修复。[Suite 契约](nmk-suite-contract.md)
-- N 的验收、退回、修订和回答先保存在「待发出」。用户在该 N 的终端输入 `done` 后，gsdv 确认 provider 收到原文，并按输入当刻的快照执行。验收通过后，一个变更压成一个提交合入主干。该 step 的全部用例通过时追加勾选提交。
+- `gsdv nmk run CHANGE --plan PLAN` 在 K 分支头自测（只做自测）。development 的 `result` 先把门槛记进台账（`change.suite`），立即回复 `gate: queued`，再在后台对「主干 + 交付」的候选跑 Suite；通过后才记录 result 并送验，失败作为 digest 回到 K。重启后台账里的门槛重新排队跑一次；同一 result 重发按重复处理，门槛在途时换文本重交被拒。K 用 `depend FIX --change CHANGE --plan PLAN` 声明其他 step 的前置修复（生成一条阻塞项）。[Suite 契约](nmk-suite-contract.md)
+- N 的验收、退回、修订和回答先保存在「待发出」。用户在该 N 的终端输入 `done` 后，gsdv 确认 provider 收到原文，并按输入当刻的快照执行。验收通过后，变更进合入队列：压成一个提交，勾选提交叠在它上面，一次 CAS 推进主干。候选树与通过的门槛树不同、且差异不只在其他 step 的文档里时，先跑合入 Suite。step 文档本身有未提交改动时只合代码，勾选延后到下一次合入、继续或启动时补。连续三次 Suite 失败（门槛和合入一起算，只在合入或撤回时清零）唤醒 M。
+- 合入队列严格按验收顺序：队首在跑合入 Suite 时后面的等它；被挡住的变更（阻塞项）跳过，不挡后面的。
+- **阻塞项**：gsdv 不理解阻塞原因，只记「哪个变更的哪个动作、原因文本、解除后重做的动作」。来源：合入被共享目录的未提交改动或别的分支挡住、Suite 环境故障（自动重试一次后仍无有效证据）、M 的 `block`、K 的 `depend`。阻塞项进该变更来源 N 的待确认区（与待验收、待答问题同一列表，带 [继续]），画布上被挡的 step 和它所在的 task 显示阻塞，左侧工作区栏在名字后显示阻塞数量。解除只有一种方式：用户点 [继续] 或在该 N 里输入 `done`，gsdv 把被挡的动作重做一次；仍被挡就保留并更新原因，成功就消失。M / K 的工作被挡时，[继续] 直接解除并通知它们。gsdv 不检测、不轮询、不自动解除。
+- 共享目录不定时探测：启动、N 的一轮结束、[继续] 时看一次分支、主干头和未提交路径（用于提示和让集成跟上用户的提交）。共享目录切到别的分支不暂停 NMK：只有写共享目录的动作需要它在主干上，各自在写之前检查（合入生成阻塞项，spec 修改直接报错）。
 - 从旧版本升级时，先提交共享目录，再迁移开放变更。旧改动应用失败时保留补丁并退回。新台账保存后才清理旧引用。
 
 下文的快照和补丁流程记录 v1 行为，v2 的设计与验收项见 [NMK v2](nmk-v2-design.md)。
@@ -223,7 +226,7 @@ NMK 的快照、K worktree 和集成目录的检出、合并、提交、补丁�
 | `resume-work` | — | 重启时 gsdv 自动接续 |
 | `ready-for-review` | `review CHANGE SUMMARY --plan P` | 单 K 证据结果自动送验 |
 | M 的 `ask` | `escalate CHANGE QUESTION` | K 的 `ask` 仍是问 M，plan 必填 |
-| `wait-for-change` | `block CHANGE BLOCKER [--worker K]` | |
+| `wait-for-change` | `block CHANGE REASON [--worker K]` | 生成一条阻塞项，只有用户能解除（[继续] 或 `done`）；原来的 `block CHANGE BLOCKER` 在启动时转成阻塞项 |
 | `reserve-resource`、`release-resource RES GRANT`；第一轮的 `dispatch --needs RES`、`release RES` | — | 第四轮删除：资源走项目 Makefile 的租约协议，见 [lease-protocol.md](lease-protocol.md) |
 | `report-environment-failure` | `halt REASON` | |
 | — | `await CHANGE` | M 登记后结束本轮，结果到达时唤醒 |

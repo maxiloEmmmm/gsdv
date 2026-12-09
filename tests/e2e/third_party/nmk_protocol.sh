@@ -4,7 +4,10 @@
 # worktree cap, repeat breaker, process cleanup, user pause and the disk guard, halt keeping
 # its caller until the turn ends, every resume restarting open work, the offline N catch-up
 # digest, session providers, project-owned build settings, and holding a K's worktree until a verdict.
-# Each change has a branch. Delivery runs its Suite gate before joining the trial worktree.
+# Each change has a branch. Delivery runs its Suite gate before joining the trial worktree;
+# the gate is in the ledger before it runs and a repeated result is a duplicate. Held work
+# (landing, Suite environment, M's block) becomes a block item the user continues once.
+# Round blocks (a separate gsdv; NMK_PROTOCOL_ONLY=blocks) covers the lane with block items.
 # A confirmed acceptance squashes that branch into trunk. Returns remove only their own
 # delivery. Overlaps with a pending delivery wait, while conflicts with trunk go back to K.
 # Worktrees, trial and landing preserve bytes under hostile Git config and attributes.
@@ -18,7 +21,8 @@
 # Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
 # (Ks of the step first, in-flight overlaps, paths named in the step body); development
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
-# NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases.
+# NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
+# and blocks to run only the round of block items.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -71,6 +75,24 @@ def suite_limit(old_value, value)
   until_true("Suite concurrency saved as #{value}") do
     JSON.parse(File.read(@store)).dig('nmk_defaults', 'suite_concurrency') == value
   end
+end
+
+# Terminal column of a text in a captured line; CJK and full-width characters take two cells.
+# Example: column("│c1 合入：x [Continue]", '[Continue]') -> 11.
+def column(line, text)
+  line[0, line.index(text)].each_char.sum do |char|
+    code = char.ord
+    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
+      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
+  end
+end
+
+# Click the first visible occurrence of a text, e.g. click_on('[Continue]').
+def click_on(text, target = 'nmk:0.0')
+  frame = until_true("visible #{text}") { screen = tmux('capture-pane', '-p', '-t', target); screen if screen.include?(text) }
+  row = frame.lines.index { |line| line.include?(text) }
+  x = column(frame.lines[row], text) + 2
+  tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
 # Read the private ledger. Example: registry['changes']['c1'].
@@ -329,6 +351,13 @@ def round7(tmp, binary)
       File.delete(lease)
       exit
     end
+    # A run held before its lease, while this file exists: the test inspects the ledger meanwhile.
+    hold = File.join(File.dirname(lease), 'hold-catalog')
+    if ARGV.fetch(0) == 'catalog' && File.exist?(hold)
+      warn "catalog held pid=#{Process.pid}"
+      require 'timeout'
+      Timeout.timeout(40) { sleep 0.05 while File.exist?(hold) }
+    end
     if ARGV.fetch(0) == 'catalog'
       puts JSON.generate(schema_version: 1, project: 'nmk-fixture', suites: [
         {name: 'keyboard', kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
@@ -532,9 +561,9 @@ def round7(tmp, binary)
     abort "failed gate did not queue: #{failed}" unless failed['gate'] == 'queued'
     until_true("gate failure #{attempt + 1} was not persisted") do
       if attempt < 2
-        registry.dig('changes', change, 'gate_failures')&.size == attempt + 1
+        registry.dig('changes', change, 'suite_failures')&.size == attempt + 1
       else
-        digests('m1').any? { |digest| digest.include?("#{change} failed three consecutive Suite gates") }
+        digests('m1').any? { |digest| digest.include?("#{change} failed three consecutive Suite runs") }
       end
     end
   end
@@ -545,7 +574,23 @@ def round7(tmp, binary)
   git(worktree, 'commit', '-m', 'Temporarily invalidate the fixture runner')
   invalid = cli(k, 'result', change, 'Suite infrastructure unavailable', '--plan', '0')
   abort "invalid gate did not queue: #{invalid}" unless invalid['gate'] == 'queued'
-  received('m1', "#{change} could not run its Suite after a retry")
+  received('m1', "#{change} plan 0 gate Suite is held")
+  held = until_true('the invalid gate was not held as a block item') do
+    registry.dig('changes', change, 'blocks')&.find { |block| block['action'] == 'suite' }
+  end
+  abort "held gate left the ledger: #{registry.dig('changes', change, 'suite')}" unless registry.dig('changes', change, 'suite', 'state') == 'queued'
+  abort 'a held gate recorded the result' if registry.dig('changes', change, 'results', worker)
+  # The user continues it: one more run, still without valid evidence, so the item stays
+  # with its reason updated (a new evidence directory) and its identity kept.
+  rows = journal.size
+  click_on('[Continue]')
+  until_true('continue did not run the gate once more') do
+    block = registry.dig('changes', change, 'blocks')&.find { |item| item['action'] == 'suite' }
+    journal.drop(rows).any? { |row| row['ev'] == 'continue' && row['change'] == change } &&
+      journal.drop(rows).any? { |row| row['ev'] == 'block' && row['change'] == change && row['new'] == false } &&
+      block && block['id'] == held['id'] && block['reason'] != held['reason']
+  end
+  abort 'continue ran the gate more than once' unless journal.drop(rows).count { |row| row['ev'] == 'suite' && row['state'] == 'running' } == 1
   git(worktree, 'rm', '--', 'invalid-suite')
   git(worktree, 'commit', '-m', 'Restore the fixture runner')
   File.write(File.join(worktree, 'keys.txt'), "keys\n")
@@ -631,12 +676,29 @@ def round7(tmp, binary)
   puts 'PASS streamed probe progress, queue cancellation, lease handoff and evidence'
   abort 'the second run slot was unused' unless File.exist?(File.join(@nmk_dir, 'runs', 'r2', '.git'))
   abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
-  result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
-  abort "gate was not queued: #{result}" unless result['gate'] == 'queued'
+  # The gate is in the ledger before it runs: hold it before its lease, then check the
+  # record, a repeat (duplicate) and another text (refused while the gate is in flight).
+  hold = File.join(@nmk_dir, 'hold-catalog')
+  File.write(hold, '')
+  begin
+    result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
+    abort "gate was not queued: #{result}" unless result['gate'] == 'queued'
+    run = until_true('the gate was not recorded before it ran') do
+      suite = registry.dig('changes', change, 'suite')
+      suite if suite && suite['state'] == 'running'
+    end
+    abort "gate record #{run}" unless run['purpose'] == 'gate' && run['worker'] == worker && run['text'] == 'Shortcuts done' &&
+                                   run['head'] == git(worktree, 'rev-parse', 'HEAD').strip
+    repeat = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
+    abort "a repeated result was not a duplicate: #{repeat}" unless repeat['duplicate']
+    rejected(k, 'still running', 'result', change, 'Shortcuts done differently', '--plan', '0')
+  ensure
+    FileUtils.rm_f(hold)
+  end
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 8 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 2 && evidence.count { |item| item['purpose'] == 'probe' } == 3
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 10 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 3
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
@@ -775,14 +837,20 @@ def round7(tmp, binary)
   abort 'accept skipped draft confirmation' unless drafted['pending']
   abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
   confirm_drafts('navigation / Keyboard', keyboard)
-  until_true('invalid landing did not hold the change') { registry.dig('changes', change, 'land_waiting_for_qa') }
+  until_true('invalid landing did not hold the change') do
+    registry.dig('changes', change, 'blocks')&.any? { |block| block['action'] == 'suite' } &&
+      registry.dig('changes', change, 'suite', 'purpose') == 'land'
+  end
   abort 'invalid landing advanced the worktree' if File.exist?(File.join(@workspace, 'keys.txt'))
+  # `run` is the K's self-check only; it no longer resumes a held landing.
+  rejected(m1, 'active development assignment', 'run', change, '--plan', '0')
   git(@workspace, 'rm', '--', 'invalid-suite')
   git(@workspace, 'commit', '--only', '-m', 'Restore Suite environment', '--', 'invalid-suite')
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(pause, '')
-  resumed = cli(m1, 'run', change, '--plan', '0')
-  abort "landing did not resume: #{resumed}" unless resumed['land'] == 'queued'
+  advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
+  focus_reply_tab('navigation / Keyboard')
+  click_on('[Continue]')
   begin
     # Show the Step column in the running terminal while the landing recipe holds its lease.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
@@ -795,6 +863,11 @@ def round7(tmp, binary)
   end
   commits = git(@workspace, 'log', '--format=%s', "#{before}..HEAD").lines
   abort "expected a squash and a checkbox commit: #{commits}" unless commits.length == 2 && commits.last.start_with?("#{change} ")
+  # Squash and check-off moved the trunk in one advance (one CAS).
+  landed = journal.select { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
+  abort "expected one trunk advance: #{landed}" unless landed.size == advances + 1 && landed.last['new'] == git(@workspace, 'rev-parse', 'HEAD').strip
+  abort "the landed change kept its block item: #{registry.dig('changes', change, 'blocks')}" if registry.dig('changes', change, 'blocks')&.any?
+  abort 'the landing reset nothing' unless registry.dig('changes', change, 'suite_failures').to_a.empty?
   abort 'accepted step was not checked' unless File.read(doc).include?('## [x]aaaaaa Keyboard')
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
@@ -857,6 +930,305 @@ def round7(tmp, binary)
   tmux('kill-session', '-t', 'nmk')
 end
 
+# Round blocks: a separate gsdv whose ledger starts with accepted changes in the land queue,
+# a gate recorded as running and an M hold from an older store. The landing Suite of the
+# queue head is held before its lease, so the next change waits (strict FIFO); without
+# valid evidence it becomes a block item and the changes behind it land: a smoke change, a
+# development change whose candidate changed in code (its landing Suite runs, squash and
+# check-off in one advance), one whose candidate changed only in another step's document
+# (no Suite), one refused by an uncommitted edit (a block item) and one whose step document
+# is edited (lands without its check-off). The gate runs again after the restart and records
+# its result. No timer looks at the shared checkout: a user commit stays unseen until a
+# continue. [Continue] redoes an action once (still held: same item, new reason), `done` in
+# the N continues its items, M's hold is released and its K told; the rail counts the items.
+# Example: round_blocks(tmp, binary) in the tmux session "blocks".
+def round_blocks(tmp, binary)
+  root = File.join(tmp, 'b')
+  @workspace = File.join(root, 'ws')
+  other = File.join(root, 'other')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  hold = File.join(root, 'hold-catalog')
+  bin = File.join(root, 'bin')
+  desktop = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
+  FileUtils.mkdir_p([desktop, other, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  step = ->(id, title) { "## [ ]#{id} #{title}\n\n### 需要验证如下\n#### #{title} works case {##{id[0, 1]}001}\n\n" }
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+  File.write(File.join(desktop, 'root.md'), "# Desktop\n")
+  t001 = File.join(desktop, 't001.task-first.md')
+  t002 = File.join(desktop, 't002.task-second.md')
+  t003 = File.join(desktop, 't003.task-third.md')
+  File.write(t001, "# First\n\n" + step.('aaaaaa', 'Alpha') + step.('bbbbbb', 'Beta') + "## [ ]cccccc Gamma\n\n" +
+                   step.('gggggg', 'Gate') + step.('hhhhhh', 'Hotel'))
+  File.write(t002, "# Second\n\n" + step.('dddddd', 'Delta') + step.('eeeeee', 'Echo'))
+  File.write(t003, "# Third\n\n" + step.('ffffff', 'Foxtrot'))
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: qa-catalog qa-run\nqa-catalog:\n\t@ruby qa.rb catalog\nqa-run:\n\t@ruby qa.rb run\n")
+  # One Suite per step; a candidate holding `invalid-suite` gives no valid evidence, and a
+  # catalog waits while the hold file exists (before any lease or run).
+  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+    require 'json'
+    require 'fileutils'
+    steps = %w[aaaaaa bbbbbb dddddd eeeeee ffffff gggggg hhhhhh]
+    if ARGV.first == 'catalog'
+      hold = ENV.fetch('NMK_HOLD')
+      require 'timeout'
+      Timeout.timeout(60) { sleep 0.05 while File.exist?(hold) }
+      puts JSON.generate(schema_version: 1, project: 'nmk-blocks', suites: steps.map { |id|
+        {name: "s#{id}", kind: 'business', mode: 'controlled', tags: ["nmk:#{id}"],
+         features: ["#{id}/#{id[0]}001"], warmup_rounds: 0, measured_rounds: 1}
+      })
+      exit
+    end
+    if File.exist?('invalid-suite')
+      warn 'simulated unavailable Suite runner'
+      exit 2
+    end
+    suite = ENV.fetch('QA_SUITE')
+    id = suite.delete_prefix('s')
+    run = ENV.fetch('QA_RUN_ID')
+    root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', suite, run)
+    FileUtils.mkdir_p(root)
+    result = {schema_version: 1, run_id: run, status: 'passed',
+              rounds: [{index: 0, measured: true, status: 'passed',
+                        features: [{name: "#{id}/#{id[0]}001", status: 'passed'}]}]}
+    %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
+    File.write(File.join(root, 'result.json'), JSON.generate(result))
+  QA
+  %w[e.txt e2.txt].each { |name| File.write(File.join(@workspace, name), "base\n") }
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'config', 'user.name', 'NMK Fixture')
+  git(@workspace, 'config', 'user.email', 'nmk@example.test')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  base = git(@workspace, 'rev-parse', 'HEAD').strip
+  branch = lambda do |name, files|
+    git(@workspace, 'switch', '-q', '-c', name, 'main')
+    files.each { |path, text| File.write(File.join(@workspace, path), text) }
+    git(@workspace, 'add', '-A')
+    git(@workspace, 'commit', '-q', '-m', name)
+    head = git(@workspace, 'rev-parse', 'HEAD').strip
+    git(@workspace, 'switch', '-q', 'main')
+    head
+  end
+  files = {
+    'c1' => {'a.txt' => "alpha\n", 'invalid-suite' => "invalid\n"},
+    'c2' => {'b.txt' => "beta\n"},
+    'c3' => {'c.txt' => "gamma\n"},
+    'c4' => {'d.txt' => "delta\n"},
+    'c5' => {'e.txt' => "echo\n", 'e2.txt' => "echo two\n"},
+    'c6' => {'f.txt' => "foxtrot\n"},
+    'c7' => {'g.txt' => "gate\n"},
+  }
+  heads = files.to_h { |id, paths| [id, branch.("nmk/#{id}", paths)] }
+  # c4 passed its gate on a trunk that had c2 and c3 but not c3's check-off: at landing the
+  # candidate differs only in t001 (another step's document), so its Suite is skipped.
+  tested = branch.('scratch', files['c2'].merge(files['c3'], files['c4']))
+  tested_tree = git(@workspace, 'rev-parse', "#{tested}^{tree}").strip
+  git(@workspace, 'branch', '-D', 'scratch')
+  task = 'n-root-r001-p001-t001'
+  second = 'n-root-r001-p001-t002'
+  third = 'n-root-r001-p001-t003'
+  accepted = lambda do |id, source, kind, tree = nil|
+    {source_n: source, manager: 'm1', kind: kind, text: "#{id} work", workers: ['k1'],
+     dispatch_rounds: {k1: 0}, results: {k1: 'done'}, branches: {k1: "nmk/#{id}"},
+     merges: {k1: {integrated: {files: files.fetch(id).keys}}},
+     deliveries: {k1: {plan: 0, branch: "nmk/#{id}", head: heads.fetch(id), tested_tree: tree}.compact},
+     reviews: [{round: 1, summary: 'done', results: {k1: 'done'}, status: 'accepted'}]}
+  end
+  changes = {
+    c1: accepted.('c1', "#{task}-aaaaaa", 'development'),
+    c2: accepted.('c2', "#{task}-cccccc", 'smoke'),
+    c3: accepted.('c3', "#{task}-bbbbbb", 'development').merge(suite_failures: ['an older failure']),
+    c4: accepted.('c4', "#{second}-dddddd", 'development', tested_tree),
+    c5: accepted.('c5', "#{second}-eeeeee", 'development'),
+    c6: accepted.('c6', "#{third}-ffffff", 'development'),
+    # A gate recorded as running when gsdv stopped: it runs again from the start.
+    c7: {source_n: "#{task}-gggggg", manager: 'm1', kind: 'development', text: 'c7 work', workers: ['k2'],
+         dispatch_rounds: {k2: 0}, dispatch_seq: {k2: 1}, results: {}, branches: {k2: 'nmk/c7'},
+         suite_failures: ['an earlier gate failure'],
+         suite: {purpose: 'gate', worker: 'k2', plan: 0, head: heads.fetch('c7'), branch: 'nmk/c7',
+                 text: 'Gate ready', state: 'running', attempt: 7}},
+    # An older store's `block c8 c1 --worker k3`: a block item from the next start on.
+    c8: {source_n: "#{task}-hhhhhh", manager: 'm1', kind: 'development', text: 'c8 work', workers: ['k3'],
+         dispatch_rounds: {k3: 0}, dispatch_seq: {k3: 2}, results: {},
+         dependencies: {k3: {blocker: 'c1', plan: 0}}},
+  }
+  nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
+         workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
+         changes: changes, trunk: {branch: 'main', head: base}, land_queue: %w[c1 c2 c3 c4 c5 c6]}
+  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
+                                   {path: other, agent_kind: 'codex'}]}.to_json)
+  # The user's uncommitted edits: c5's e.txt, and c6's step document.
+  File.write(File.join(@workspace, 'e.txt'), "user edit\n")
+  File.write(t003, File.read(t003) + "User note on Foxtrot.\n")
+  File.write(hold, '')
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
+         'GSDV_NMK_PARK_AFTER_SECS=600', "NMK_HOLD=#{hold}"]
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  @nmk_dir = until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  end
+  landed = ->(id) { registry.dig('changes', id, 'landed_at') }
+  # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
+  open_tab = lambda do |tab|
+    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
+    row = frame.lines.index { |line| line.include?(tab) }
+    x = column(frame.lines[row], tab) + 2
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  end
+  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('first / Alpha').
+  continue_tab = lambda do |tab|
+    frame = until_true("[Continue] for #{tab}") do
+      text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+      row = text.lines.index { |line| line.include?(tab) }
+      text if row && text.lines[row + 1].to_s.include?('[Continue]')
+    end
+    row = frame.lines.index { |line| line.include?(tab) } + 1
+    x = column(frame.lines[row], '[Continue]') + 2
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  end
+  suite_rows = ->(id) { journal.select { |row| row['ev'] == 'suite' && row['change'] == id } }
+
+  # The recorded gate starts again (a new attempt); the queue head's landing Suite runs and
+  # the change behind it waits for it.
+  until_true('the recorded gate did not run again') { suite_rows.('c7').any? { |row| row['state'] == 'running' && row['attempt'] != 7 } }
+  until_true('the queue head landing Suite did not start') { suite_rows.('c1').any? { |row| row['state'] == 'running' && row['purpose'] == 'land' } }
+  sleep 1.5
+  abort 'c2 landed while the queue head was in its Suite' if landed.('c2') || File.exist?(File.join(@workspace, 'b.txt'))
+  upgraded = registry.dig('changes', 'c8', 'blocks')
+  abort "the older hold was not turned into a block item: #{upgraded}" unless upgraded&.size == 1 &&
+    upgraded[0]['action'] == {'work' => {'agent' => 'k3'}} && upgraded[0]['reason'] == 'waits for c1' &&
+    !registry.dig('changes', 'c8').key?('dependencies')
+  File.delete(hold)
+
+  # c1 has no valid evidence: a block item; the rest of the queue lands behind it.
+  until_true('the invalid landing Suite was not held') { registry.dig('changes', 'c1', 'blocks')&.any? { |b| b['action'] == 'suite' } }
+  until_true('changes behind the held head did not land') { %w[c2 c3 c4 c6].all? { |id| landed.(id) } }
+  abort 'the held change landed' if landed.('c1') || File.exist?(File.join(@workspace, 'a.txt'))
+  abort 'c2 did not land' unless File.read(File.join(@workspace, 'b.txt')) == "beta\n"
+  t001_head = git(@workspace, 'show', "HEAD:gsdv-spec/ps/p001.desktop/t001.task-first.md")
+  abort 'c3 was not checked off' unless t001_head.include?('## [x]bbbbbb Beta')
+  land_runs = Dir.glob(File.join(@nmk_dir, 'evidence', '*', '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }.select { |m| m['purpose'] == 'land' }
+  abort "c3's candidate changed in code but skipped its Suite" unless land_runs.any? { |m| m['change'] == 'c3' }
+  abort "c4's candidate changed only in another step's document but ran its Suite" if land_runs.any? { |m| m['change'] == 'c4' }
+  %w[c3 c4].each do |id|
+    advances = journal.select { |row| row['ev'] == 'trunk_advance' && row['change'] == id }
+    abort "#{id} moved the trunk #{advances.size} times" unless advances.size == 1
+  end
+  abort 'c3 kept its failure count after landing' unless registry.dig('changes', 'c3', 'suite_failures').to_a.empty?
+  t002_head = git(@workspace, 'show', "HEAD:gsdv-spec/ps/p001.desktop/t002.task-second.md")
+  abort 'c4 was not checked off' unless t002_head.include?('## [x]dddddd Delta')
+  # c6's step document has the user's edit: the code lands, the check-off waits.
+  abort 'c6 code did not land' unless File.read(File.join(@workspace, 'f.txt')) == "foxtrot\n"
+  abort 'c6 check-off did not wait' unless registry.dig('changes', 'c6', 'tick_pending')
+  abort 'c6 overwrote the edited document' unless File.read(t003).include?('User note on Foxtrot.')
+  abort 'c6 was checked off over the edit' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [ ]ffffff')
+  # c5 is refused by the uncommitted e.txt: a block item, and it does not hold c6.
+  c5 = until_true('the refused landing was not held') { registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' } }
+  abort "c5 reason #{c5}" unless c5['reason'].include?('e.txt')
+  abort 'the user edit was overwritten' unless File.read(File.join(@workspace, 'e.txt')) == "user edit\n"
+  # The gate ran again after the restart and recorded the result; a passing gate keeps the
+  # count of earlier failures (only a landing or a withdrawal clears it).
+  until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2') == 'Gate ready' }
+  abort 'the gate kept its ledger record' if registry.dig('changes', 'c7', 'suite')
+  abort 'a passing gate cleared the failure count' unless registry.dig('changes', 'c7', 'suite_failures') == ['an earlier gate failure']
+  puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
+
+  # The canvas and the rail show the held work: the steps, their task, the workspace entry.
+  until_true('the rail does not count the block items') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 3') }
+  end
+  tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right')
+  until_true('the task does not show its held changes') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('first >_') && line.match?(/(Blocked |×)c1, c8/) }
+  end
+  tmux('send-keys', '-t', 'nmk:0.0', 'Right')
+  until_true('the held steps are not marked') do
+    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame.lines.any? { |line| line.include?('Alpha') && line.include?('Blocked c1') } &&
+      frame.lines.any? { |line| line.include?('Hotel') && line.include?('Blocked c8') }
+  end
+  until_true('the pending list lacks the block item') do
+    frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    frame.include?('first / Alpha') && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
+  end
+  puts 'PASS round blocks: steps, task, pending list and rail show the block items'
+
+  # Nothing polls the shared checkout: a user commit stays unseen without a trigger.
+  until_true('the ledger did not settle on the trunk head') do
+    registry.dig('trunk', 'head') == git(@workspace, 'rev-parse', 'HEAD').strip
+  end
+  git(@workspace, 'add', '--', t003)
+  git(@workspace, 'commit', '-q', '-m', 'User note')
+  user_head = git(@workspace, 'rev-parse', 'HEAD').strip
+  seen = registry.dig('trunk', 'head')
+  sleep 3
+  abort 'something polled the shared checkout' unless registry.dig('trunk', 'head') == seen && seen != user_head
+
+  # [Continue] on c1: its Suite runs once more, still without valid evidence: same item,
+  # new reason. The continue also looks at the shared checkout (the user commit) and lets the
+  # deferred check-off of c6 go in now that its document is committed.
+  first = registry.dig('changes', 'c1', 'blocks').find { |b| b['action'] == 'suite' }
+  rows = journal.size
+  continue_tab.('first / Alpha')
+  until_true('continue did not redo the Suite once') do
+    now = registry.dig('changes', 'c1', 'blocks')&.find { |b| b['action'] == 'suite' }
+    now && now['id'] == first['id'] && now['reason'] != first['reason'] &&
+      journal.drop(rows).any? { |row| row['ev'] == 'block' && row['change'] == 'c1' && row['new'] == false }
+  end
+  abort 'continue ran more than one Suite' unless journal.drop(rows).count { |row| row['ev'] == 'suite' && row['change'] == 'c1' && row['state'] == 'running' } == 1
+  until_true('the continue did not look at the shared checkout') { registry.dig('trunk', 'head') != seen }
+
+  # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
+  git(@workspace, 'checkout', '--', 'e.txt')
+  File.write(File.join(@workspace, 'e2.txt'), "another user edit\n")
+  open_tab.('second / Echo')
+  continue_tab.('second / Echo')
+  until_true('the still-refused landing kept its old reason') do
+    now = registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' }
+    now && now['id'] == c5['id'] && now['reason'].include?('e2.txt') && now['reason'] != c5['reason']
+  end
+  until_true('the deferred check-off did not go in') { !registry.dig('changes', 'c6', 'tick_pending') }
+  abort 'c6 was not checked off' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [x]ffffff Foxtrot')
+
+  # `done` in the Echo N continues its block items with its drafts.
+  git(@workspace, 'checkout', '--', 'e2.txt')
+  echo = "#{second}-eeeeee"
+  identity(echo)
+  receipts = count(echo, '[NMK done]')
+  input = prefix(echo) + '.stdin'
+  prior = File.size?(input).to_i
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true('the Echo N did not receive done') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r") }
+  until_true('done did not continue the landing') { landed.('c5') }
+  until_true('done did not report the continue') { count(echo, '[NMK done]') > receipts }
+  abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
+  abort "c5 kept its item: #{registry.dig('changes', 'c5', 'blocks')}" if registry.dig('changes', 'c5', 'blocks')&.any?
+  done = journal.reverse.find { |row| row['ev'] == 'done' && row['agent'] == echo }
+  abort "done row #{done}" unless done && done['items'].any? { |item| item.include?('已继续') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+
+  # M's hold on c8: [Continue] releases it (gsdv cannot tell what it waited for).
+  continue_tab.('first / Hotel')
+  until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
+  until_true('the rail does not count the remaining item') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
+  end
+  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues; a hold is released'
+  tmux('kill-session', '-t', 'nmk')
+end
+
 binary = File.realpath(ARGV.fetch(0))
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
 # Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
@@ -864,8 +1236,10 @@ binary = File.realpath(ARGV.fetch(0))
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
-  round7(tmp, binary)
+  round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
   exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
+  round_blocks(tmp, binary)
+  exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')

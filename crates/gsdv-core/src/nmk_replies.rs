@@ -102,6 +102,14 @@ pub fn has_pending(state: &NmkState, id: &str) -> bool {
 }
 
 impl ReplyTab<'_> {
+    /// The block item shown first, for a [Continue] on the row, e.g. Some(("c84", 7313)).
+    pub fn block(&self) -> Option<(&str, u64)> {
+        match self.first {
+            ReplyItem::Block(change, block) => Some((change, block.id)),
+            _ => None,
+        }
+    }
+
     /// Describe the current item in its original words, e.g. d1 and its question.
     pub fn description(&self, language: AppLanguage) -> String {
         match &self.first {

@@ -112,7 +112,7 @@
 
 - 收口：一个 development 变更只有一个 K（D8），M 不能再给 c86 加派 k1，I-40 的那条路径不存在了。
 - 缺陷只由 M `report` 给那个 step 的 N（D16），N 和用户决定是否提交修复变更。
-- 依赖由 K 声明：K 确认自己的工作离不开某个修复时，执行 `depend FIX --change C --plan P`，gsdv 记下依赖，它的 `result` 要等 FIX 合入主干才进入门槛（被拒时说明在等谁）；FIX 合入后 K 收到通知。K 不声明就不阻塞。
+- 依赖由 K 声明：K 确认自己的工作离不开某个修复时，执行 `depend FIX --change C --plan P`，gsdv 为 K 的这份工作生成一条阻塞项（4.10），它的 `result` 在解除前被拒（说明原因）。gsdv 不判断 FIX 是否已合入：用户确认修复已在主干后点 [继续]，K 收到通知继续。K 不声明就不阻塞。
 - 剩余：M 在 `tell` 或 `answer` 里口头让 K 顺手修（D10 保留了 `tell`），gsdv 不理解自然语言，挡不住。m.md 说明原因：顺手修的内容会以 c86 的名义合入，lpsjl1 的 N 和它的 case 都不知道。
 
 ### 2.8 R6 证据不进仓库，agent 不写共享目录
@@ -380,7 +380,9 @@ stdout.log / stderr.log
 ### 3.7 失败回到 K
 
 - gate 或 land 为 `failed` / `missing`：变更回到该 K 的活动工作（不开新 plan，`gate_round` 加 1），K 收到一条 digest：失败的 case、首条信息、证据目录。不唤醒 M。同一变更连续失败 3 次唤醒 M（D6），附三次的摘要。
-- `invalid`：自动重跑一次；仍然 `invalid` 时 K 和 M 各收到一条环境说明，变更停在门槛前，K 或 M 处理后用 `run` 或再次 `result` 触发（E6）。
+- `invalid`：自动重跑一次；仍然 `invalid` 时生成一条阻塞项（4.10），K 和 M 各收到一条说明。环境修好后用户点 [继续]（或在 N 里 `done`），gsdv 重跑一次。`run` 只做 K 的自测，不再用来恢复。
+- 门槛先进台账：`result` 校验通过后先写 `change.suite`（gate、K、plan、分支头、result 原文），再回复 `gate: queued` 并在后台跑；重启时 `Running` 的运行重新排队整次重跑。同一 result 重发按重复处理；门槛在途时 K 换文本重交被拒，提示等 digest。迟到的结果按尝试编号丢弃（期间被改派、修订、退回）。
+- 连续失败计数门槛与合入共用，只在合入主干或撤回待验交付时清零；第三次唤醒 M。
 - 合并冲突（候选算不出来）：gsdv 在 K 的 worktree 里 `git merge` 主干，留下冲突标记，K 解决、提交后再 `result`。
 
 ### 3.8 伪代码
@@ -502,7 +504,8 @@ func nmk_suite_done(path, job{change:"c84", worker:"k3", purpose}, verdict)
 - 与用户未提交改动重叠的路径会被 git 拒绝覆盖；不重叠的改动和暂存区保留。
 - `update-ref` 带旧值，用户恰好在此时提交时会失败，gsdv 在新的主干头上重算。
 - 文档提交（R1）、勾选提交（R2）、变更合入都走这一个原语。
-- 共享目录当前分支不是台账里的主干时，NMK 暂停（同 environment pause：M、K 停，N 照常），M 标签提示“共享目录已切到 X，切回 master 后恢复”。
+- 共享目录当前分支不是台账里的主干时，NMK 不暂停：K、试用树只用分支引用，不受影响。只有写共享目录的动作（合入、勾选、spec 修改）需要它在主干上，各自在写之前检查：合入生成一条阻塞项（「共享目录在 X 上，不在主干」），spec 修改直接报错。升级迁移需要写共享目录，此时才暂停并提示切回后在 M 确认恢复。
+- 共享目录不定时探测（不轮询）：启动、N 的一轮结束、用户点 [继续] 时在后台看一次分支、主干头和未提交路径。主干头变了就让集成在新头上重建；未提交路径只用于 E9 的提示。
 
 ### 4.3 共享目录有未提交改动
 
@@ -510,7 +513,7 @@ v2 里 K 只看得到提交：用户没提交的东西对 K、门槛、试用树
 
 - **迁移时一次全量提交**（A）：gsdv 列出共享目录全部未提交和未跟踪文件，先核对 `.gitignore`，`target/`、证据目录（如 `acceptance/`）以及其他构建产物没有被忽略的，提示用户补进 `.gitignore`；然后由用户确认，以用户身份提交一次（或由协调者代做）。提交前 NMK 不派 development。
 - **日常**（E9）：N 提交 development、M 派工时，共享目录有未提交改动就在回复和 N 标签上列出文件数和前几个路径，说明“K 基于主干头工作，看不到这些改动”。
-- **合入时重叠**：用户未提交的改动与要合入的路径重叠时，不退回 K，变更停在“等用户”：N 收到一条说明（列出路径，请用户提交或还原），用户处理后 gsdv 自动重试。用户提交后主干变了，合并若冲突，按冲突规则回 K。
+- **合入时重叠**：用户未提交的改动与要合入的路径重叠时，不退回 K，生成一条阻塞项（4.10）：原因列出路径。用户提交或还原后点 [继续]（或在 N 里输入 `done`），gsdv 重做一次合入。用户提交后主干变了，合并若冲突，按冲突规则回 K。只有本 step 文档自己被改着时不挡：代码照常合入，勾选延后到下一次合入、[继续] 或启动时补（台账 `tick_pending`），同样不轮询。
 
 ### 4.4 语义对照
 
@@ -532,16 +535,16 @@ v2 里 K 只看得到提交：用户没提交的东西对 K、门槛、试用树
 活动 ─result─▶ 校验（已提交、无外来提交、无强制加入的忽略文件、依赖已合入）─ 不过 ─▶ 活动（命令被拒）
               └ 过 ─▶ gate 排队 ─▶ 候选冲突 ─▶ 活动（合入主干留标记）
                                  └ 跑 suite ─ failed/missing ─▶ 活动（gate_round+1，第 3 次唤醒 M）
-                                            └ invalid ─▶ 重跑一次 ─ 仍 invalid ─▶ 停在门槛前
+                                            └ invalid ─▶ 重跑一次 ─ 仍 invalid ─▶ 阻塞项（用户 [继续] 重跑一次）
                                             └ passed ─▶ 待验（进试用树）
 待验 ─done 发出 return / amend─▶ 活动（新 plan，合入主干）
 待验 ─done 发出 accept─▶ 合并队列 ─▶ 压成提交 ─ 冲突 ─▶ 活动（退回 K）
-                            └ 主干自 gate 后变过 ─▶ land suite ─ 失败 ─▶ 活动（退回 K）
-                            └ 推进主干 ─ 与未提交改动重叠 ─▶ 等用户（重试）
-                                       └ 成功 ─▶ 已合入（勾选、删分支、通知依赖方）
+                            └ 候选树与通过的门槛树差异不只在其他 step 文档里 ─▶ land suite ─ 失败 ─▶ 活动（退回 K）
+                            └ 压成提交 + 勾选提交，一次 CAS 推进主干 ─ 与未提交改动重叠 ─▶ 阻塞项（用户 [继续] 重做一次）
+                                       └ 成功 ─▶ 已合入（勾选、删分支）
 ```
 
-合并队列按验收顺序逐个合入；一个变更在跑合入门槛时，后面的排队。
+合并队列严格按验收顺序：队首在跑合入 Suite 时后面的等它；被阻塞项挡住的变更跳过，不挡后面的。
 
 ### 4.6 删除 / 保留 / 新增
 
@@ -549,7 +552,7 @@ v2 里 K 只看得到提交：用户没提交的东西对 K、门槛、试用树
 |---|---|
 | 删除 | `nmk_own_work.rs`（strip_foreign、tainted、备份引用）；`nmk_repair.rs`、`app_nmk_repair.rs` 的 CRLF 修复（启动状态行 `startup_progress` 移到 `nmk_startup.rs`）；`nmk_worktree.rs` 的 `snapshot`、`snapshot_indexed`、`work_ref` / `save_work` / `work_head` / `drop_work`、`write_patch`、`merged_base`、`rebase`；`nmk_integration::land`；`LaneJob::Result` 与 `merge_queue`；`GSDV_NMK_WORKTREES=0` 与“没有私有 worktree 的 K 在共享目录工作”的分支；台账 `NmkDelivery.base`、`NmkMergeStatus::Merged` 的旧语义、`trees_byte_exact`；引用 `refs/gsdv-nmk/snapshot`、`refs/gsdv-nmk/work/*`、`refs/gsdv-nmk/backup/*`；事件 `strip_foreign`、`eol_repair` |
 | 保留 | 每 K 一个 worktree、上限与回收、`TMPDIR`、K 单活动变更队列、试用树（改用 `merge-tree` 重建）、`nmk_git.rs` 的配置隔离（D15）、两树写工作树（作为 `advance` 的实现） |
-| 新增 | `nmk_trunk.rs`（`merge_tree`、`squash_commit`、`commit_paths`、`advance`、`status`、`restore_paths`）、`nmk_branch.rs`（`switch`、`check_result`、分支与归档 tag 清理）、`app_nmk_migrate.rs`（一次性迁移）；台账 `trunk`（分支名与上次推进的头）、`land_queue`、`NmkDelivery{branch, head}`；事件 `trunk_advance`、`land_blocked`、`trunk_switched`、`migrated` |
+| 新增 | `nmk_trunk.rs`（`merge_tree`、`squash_commit`、`commit_paths`、`advance`、`status`、`restore_paths`）、`nmk_branch.rs`（`switch`、`check_result`、分支与归档 tag 清理）、`app_nmk_migrate.rs`（一次性迁移）；台账 `trunk`（分支名与上次推进的头）、`land_queue`、`NmkDelivery{branch, head}`；事件 `trunk_advance`、`block` / `unblock` / `continue`、`suite`、`migrated`（原 `land_blocked`、`trunk_switched` 的暂停已删除） |
 | 要求 | git ≥ 2.40（`merge-tree --write-tree` 需要 2.38，配置隔离的 `GIT_ATTR_SOURCE` 需要 2.40） |
 
 ### 4.7 伪代码
@@ -637,6 +640,21 @@ func nmk_migrate(index)
 ### 4.9 迁移
 
 见上面的 `nmk_migrate`。顺序：停派工 → 等合并车道清空 → 核对 `.gitignore` 并全量提交 → 开放变更转分支（E10）→ 重建 worktree 和试用树 → 删除旧引用、打 `git_native` 标记。旧台账字段读取时忽略。
+
+### 4.10 阻塞项
+
+gsdv 不理解阻塞原因，只提供一种通用阻塞项，记在变更上（`change.blocks`）：
+
+| 字段 | 含义 |
+|---|---|
+| `action` | 被挡的动作：`land`（合入）、`suite`（台账里的门槛或合入 Suite）、`work{agent}`（某个 K 或 M 在该变更上的工作） |
+| `reason` | 原因文本，原样展示 |
+| `id` | 点击和 `done` 用的标识；更新原因时不变 |
+
+- **来源**：合入被未提交改动或别的分支挡住（`land`）；Suite 自动重试一次后仍无有效证据（`suite`）；M 的 `block CHANGE REASON [--worker K]` 和 K 的 `depend`（`work`）。以后的新情况也只是生成一条阻塞项。gsdv 不为任何原因写检测或自动解除，不轮询。
+- **解除只有一种方式**：用户在阻塞项上点 [继续]，或在该变更的 N 里输入 `done`（与待发出项一起确认）。gsdv 把被挡的动作重做一次：`land` 让车道再试这个变更，`suite` 重跑这次运行；仍被挡就保留并更新原因，成功就消失。`work` 无从重试，[继续] 直接解除并通知该 K / M。
+- **呈现**：阻塞项进来源 N 的待确认区（与待验收、待答问题同一列表，排在最前，带 [继续] 和计数）；N 终端上方列出该 N 的全部阻塞项；画布上被挡的 step 和它所在的 task 显示「阻塞 cNN」；左侧工作区栏在名字后显示阻塞数量。GUI 与 TUI 一致。
+- **台账与事件**：`block`（生成或更新原因）、`unblock`（动作成功）、`continue`（用户继续）。旧台账的 `dependencies`（M 的 `block CHANGE BLOCKER`）在启动时转成阻塞项一次；`blocked_paths`、`land_waiting_for_qa`、`gate_trunk` 读取时忽略（在途的已验收变更会多跑一次合入 Suite）。
 
 ---
 

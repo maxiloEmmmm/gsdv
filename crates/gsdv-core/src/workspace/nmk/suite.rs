@@ -84,6 +84,8 @@ impl WorkspaceRuntime {
                 "plan": run.plan, "head": run.head, "state": "queued"}),
         );
         change.suite = Some(run);
+        // A held run of the change is replaced, and so is its block item.
+        self.nmk_unhold(index, change_id, &BlockedAction::Suite);
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
         self.nmk_suite_dispatch(index, change_id);
@@ -134,6 +136,12 @@ impl WorkspaceRuntime {
             run.state = NmkSuiteState::Running;
             run.attempt = attempt;
         }
+        nmk_journal::record(
+            &path,
+            NmkEvent::Suite,
+            json!({"change": change_id, "purpose": run.purpose.as_str(), "agent": run.worker,
+                "plan": run.plan, "state": "running", "attempt": attempt}),
+        );
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
         let tx = self.app_event_tx.clone();

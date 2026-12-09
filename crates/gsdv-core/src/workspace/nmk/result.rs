@@ -10,6 +10,7 @@ use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
 use crate::nmk_socket::Reply;
+use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
 use crate::{nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::{Value, json};
@@ -155,15 +156,15 @@ impl WorkspaceRuntime {
         if duplicate {
             return Ok(None);
         }
-        // The gate of this result is recorded and runs (or is held): a repeat is the same
-        // result, another text waits for the gate's verdict (G7).
-        if let Some(run) = state
-            .changes
-            .get(change_id)
-            .and_then(|change| change.suite.as_ref())
-            .filter(|run| {
+        // The gate of this result is recorded and queued or running: a repeat is the same
+        // result, another text waits for its verdict (G7). A held gate (block item) is not
+        // in flight; a new result replaces it.
+        if let Some((change, run)) = state.changes.get(change_id).and_then(|change| {
+            let run = change.suite.as_ref().filter(|run| {
                 run.purpose == SuitePurpose::Gate && run.worker == actor && run.plan == plan
-            })
+            })?;
+            Some((change, run))
+        }) && change.blocks.held(&BlockedAction::Suite).is_none()
         {
             if run.text == text {
                 return Ok(None);

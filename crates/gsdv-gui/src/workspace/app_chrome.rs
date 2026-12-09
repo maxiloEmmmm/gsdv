@@ -572,6 +572,7 @@ pub(super) fn compact_workspace_rail_row(
     ui: &mut Ui,
     workspace: &WorkspaceViewData,
     active: bool,
+    blocked: Option<&str>,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let initial = workspace_initial(&workspace.name);
@@ -588,6 +589,14 @@ pub(super) fn compact_workspace_rail_row(
         true,
         repaint_controller,
     );
+    if let Some(blocked) = blocked {
+        // A warning corner marks held NMK work even when the rail is collapsed.
+        let corner = response.rect.right_top() + Vec2::new(-3.0, 3.0);
+        ui.painter()
+            .circle_filled(corner, 3.0, egui_antd::Theme::current(ui).warning.normal);
+        let tip = format!("{}\n{}\n{blocked}", workspace.name, status);
+        return egui_antd::tooltip(response, &tip);
+    }
     egui_antd::tooltip(response, &format!("{}\n{}", workspace.name, status))
 }
 
@@ -596,6 +605,7 @@ pub(super) fn workspace_rail_row(
     ui: &mut Ui,
     workspace: &WorkspaceViewData,
     active: bool,
+    blocked: Option<&str>,
     repaint_controller: &repaint_gate::RepaintController,
 ) -> egui::Response {
     let activity = workspace_effective_activity(workspace);
@@ -608,8 +618,10 @@ pub(super) fn workspace_rail_row(
             .unwrap_or(&workspace.name),
         egui_antd::TreeItemOptions {
             selected: active,
-
             icon: Some(shell_icon("folder")),
+            // Held NMK work after the name, e.g. "Blocked 2".
+            trailing: blocked,
+            color: None,
             ..Default::default()
         },
     );

@@ -103,6 +103,8 @@ pub enum NmkCanvasAction {
     ResumeEnvironment(String),
     /// The user pauses the whole workspace from a node menu.
     PauseWorkspace,
+    /// The user continues a block item in the pending list: (change, item ID).
+    Continue(String, u64),
     /// Read one Step in the work pane, e.g. clicking its title; None returns to workers.
     PreviewStep(Option<String>),
     /// Send the clicked Step a user request to submit development.

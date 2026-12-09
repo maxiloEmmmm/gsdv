@@ -44,6 +44,48 @@ impl GsdvGuiApp {
                 RuntimeEvent::DiscardDraft(path.to_owned(), id.to_owned(), draft),
             )));
         }
+        // Block items of this N's changes: [Continue] redoes the held action once.
+        let mut resume = None;
+        if let Some(workspace) = self
+            .common
+            .workspace
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.path == path)
+        {
+            let blocks = gsdv_core::nmk_replies::blocks_for(&workspace.nmk, id);
+            if !blocks.is_empty() {
+                egui::CollapsingHeader::new(i18n::text_with_arg(
+                    language,
+                    "Blocked · Continue or type done to retry {count} items",
+                    "{count}",
+                    blocks.len().to_string(),
+                ))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (change, block) in &blocks {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button(i18n::text(language, "Continue"))
+                                .on_hover_text(i18n::text(
+                                    language,
+                                    "Retry the blocked action once",
+                                ))
+                                .clicked()
+                            {
+                                resume = Some((change.to_string(), block.id));
+                            }
+                            ui.label(block.label(change));
+                        });
+                    }
+                });
+            }
+        }
+        if let Some((change, block)) = resume {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::ContinueBlock(path.to_owned(), change, block),
+            )));
+        }
         let theme = self.common.workspace.theme_mode;
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =

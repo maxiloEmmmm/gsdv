@@ -1371,6 +1371,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                         )
                         | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Request(..)))
                         | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::DiscardDraft(..)))
+                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::ContinueBlock(..)))
+                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::SuiteDone(..)))
                         | AppEvent::Workspace(WorkspaceEvent::WorkspaceStoreSaved(..))
                         | AppEvent::Workspace(WorkspaceEvent::WorkflowTreeLoaded { .. })
                 ) || matches!(&event, AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::TerminalEvent(path, _, _, state)))
@@ -5997,12 +5999,26 @@ impl TuiState {
                 let selected = *index == app.active_workspace();
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
+                // Held NMK work after the name, e.g. "demo Blocked 2".
+                let held = if workspace.nmk.enabled {
+                    gsdv_core::nmk_replies::block_count(&workspace.nmk)
+                } else {
+                    0
+                };
+                let blocked = if held > 0 {
+                    format!(
+                        " {} {held}",
+                        gsdv_core::i18n::text(app.common.app_language, "Blocked")
+                    )
+                } else {
+                    String::new()
+                };
                 draw_navigation_row(
                     frame,
                     y,
                     sidebar,
                     &format!(
-                        "{prefix}{} {}{}",
+                        "{prefix}{} {}{blocked}{}",
                         status_marker(activity, false, self.busy_frame),
                         workspace.name,
                         if workspace.focused { " ★" } else { "" }

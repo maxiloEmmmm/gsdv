@@ -985,8 +985,8 @@ impl WorkspaceRuntime {
                     state: NmkSuiteState::Queued,
                     attempt: 0,
                 };
-                // The landing went on as far as its Suite; a later refusal makes a new item.
-                self.nmk_unhold(index, change_id, &BlockedAction::Land);
+                // A continued landing keeps its item through the Suite: the one redo is the
+                // whole landing, so a refusal after it refreshes the same item.
                 self.nmk_suite_queue(index, change_id, run);
             }
             Landed::Blocked(paths) => {

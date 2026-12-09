@@ -478,6 +478,10 @@ impl WorkspaceRuntime {
             }
             NmkCanvasAction::ResumeEnvironment(id) => self.resume_nmk_environment(index, &id),
             NmkCanvasAction::PauseWorkspace => self.pause_nmk_by_user(index),
+            NmkCanvasAction::Continue(change, id) => {
+                self.nmk_continue_clicked(path, &change, id);
+                Ok(())
+            }
             NmkCanvasAction::PreviewStep(step) => {
                 let view = self.nmk_views.entry(path.to_owned()).or_default();
                 if let Some(id) = step.as_ref() {
