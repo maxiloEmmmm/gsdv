@@ -139,14 +139,16 @@ tui_capture "$socket_name" "$target"
 tui_locate anim.md || fail "anim.md not listed"
 click $((TUI_COL + 1)) "$TUI_ROW"
 wait_for 'Bars appear below'
-# Opening the file re-registers the file watches; a write in that instant can be lost (macOS FSEvents
-# restarts its stream), so let the watch settle as a user's next edit would.
+# Let the preview settle before taking the ink baseline. Nothing watches the disk: each write
+# below is followed by a focus-in report, the moment gsdv checks visible files.
 sleep 2
 baseline="$(ink)"
 printf '# Animation\n\n```chart\n%s\n```\n' "$(bars 3 7 5 9)" >"$workspace/anim.md"
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 enter="$(series preview-enter "$baseline" 4)"
 assert_transition preview-enter "$enter"
 printf '# Animation\n\n```chart\n%s\n```\n' "$(bars 9 2 8 1)" >"$workspace/anim.md"
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 morph="$(series preview-morph "${enter##* }" 4)"
 assert_transition preview-morph "$morph"
 

@@ -348,6 +348,8 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     # The area spans the block from its top to the tree below it (the new node goes right / down).
     area = [still[0] - 120, still[1] - 10, still[2] + 240, tree[1] - still[1]]
     File.write(md, doc.call(true))
+    # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
+    request('focus:on')
     rewrite_frames = tween_frames('c-rewrite', a2, area, 32)
     rewritten = rewrite_frames.last
     abort "rewrite did not land: #{@last_text.inspect}" unless has?(rewritten, 'golf')

@@ -254,8 +254,9 @@ if capture | grep -E '\[(Copy|Source)\]|^ *mermaid *$|flowchart TD' >/dev/null; 
   exit 1
 fi
 
-# Live reload: a new node appears after the file changes on disk.
+# Live reload: a new node appears after the file changes on disk and the terminal regains focus.
 printf '\n%smermaid\nflowchart LR\n  x[Reloaded node] --> y[Done]\n%s\n' "$fence" "$fence" >>"$workspace/flow.md"
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 wait_for 'Reloaded node'
 snapshot 02-flow-reloaded
 
@@ -354,6 +355,7 @@ wait_for 'Original source'
 expect 'remote data is not supported' 'mermaid error'
 snapshot 11-file
 printf 'flowchart LR\n  A[Edited source] --> B[Second node] --> C[Third node]\n' >"$workspace/diagrams/x.mmd"
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 wait_for 'Edited source'
 expect 'Third node'
 snapshot 12-file-reloaded

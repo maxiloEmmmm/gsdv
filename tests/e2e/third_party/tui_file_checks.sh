@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# gsdv never watches or polls the disk: it stats what is visible at explicit moments only.
+# Drives the real TUI through each moment and proves the idle silence:
+#   1. an external edit stays invisible until the terminal regains focus (focus-in report);
+#   2. a new Markdown file shows in the Dir view after switching views (the M2 Dir bug);
+#   3. a project added on disk shows in the Workflow view after the Refresh quick action;
+#   4. Claude's PostToolUse hook (real `gsdv agent-status-hook`, stub agent) reloads the preview;
+#   5. a Codex turn end (Stop hook) reloads the preview;
+#   6. a chart's `file=` spec changes on focus;
+#   7. with nothing happening for several seconds no stat pass runs (GSDV_PERF_LOG notes).
+# Example: bash tests/e2e/third_party/tui_file_checks.sh target/debug/gsdv
+set -euo pipefail
+source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+
+binary=$(realpath "${1:?pass the gsdv binary to exercise}")
+# Keep the isolated Unix socket path within the native sockaddr limit on macOS.
+scratch=$(mktemp -d "/tmp/gsdv-tui-file-checks.XXXXXXXX")
+fixture_home="$scratch/home"
+workspace="$scratch/ws"
+socket="gsdv-tui-file-checks-$$"
+pane=filechecks:0.0
+notes=/tmp/gsdv-repaint-causes.log
+
+# Stop only the test's isolated terminal and remove its temporary workspace.
+cleanup() {
+  tmux -L "$socket" kill-server 2>/dev/null || true
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+# Read the current rendered cells.
+screen() {
+  tmux -L "$socket" capture-pane -p -t "$pane"
+}
+
+# Await presence or disappearance of a rendered label, e.g. wait_label yes 'Version two'.
+wait_label() {
+  local expected=$1 label=$2 cells
+  for _ in $(seq 1 250); do
+    cells=$(screen) || break
+    case "$cells" in
+      *"$label"*) [[ "$expected" == yes ]] && return 0 ;;
+      *) [[ "$expected" == no ]] && return 0 ;;
+    esac
+    sleep 0.04
+  done
+  printf 'Expected %s = %s\n%s\n' "$label" "$expected" "${cells:-TUI closed}" >&2
+  return 1
+}
+
+# Assert a label stays absent for 1.5 s: no watcher or poller picks the change up on its own.
+stays_absent() {
+  local label=$1
+  for _ in $(seq 1 30); do
+    if screen | grep -qF -- "$label"; then
+      printf 'Unexpected %s before a check moment\n%s\n' "$label" "$(screen)" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+}
+
+# Left-click the first cell showing `label`, e.g. click_label 'README.md'.
+click_label() {
+  local label=$1 row col
+  tui_capture "$socket" "$pane"
+  tui_locate "$label"
+  row=$TUI_ROW
+  col=$((TUI_COL + 1))
+  tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' "$col" "$row" "$col" "$row")"
+}
+
+# Expand the workspace root (second row of the Dir view's Root column).
+expand_root() {
+  tmux -L "$socket" send-keys -t "$pane" -l $'\033[<0;1;2M\033[<0;1;2m'
+}
+
+# The terminal reports that it regained focus (what a real terminal sends on window switch).
+focus_in() {
+  tmux -L "$socket" send-keys -t "$pane" -l $'\033[I'
+}
+
+# Run the installed agent hook exactly as Claude / Codex would, with the agent terminal's env.
+# Example: agent_hook '{"hook_event_name":"Stop"}'.
+agent_hook() {
+  (
+    set -a
+    # shellcheck disable=SC1091
+    source "$scratch/agent.env"
+    set +a
+    printf '%s' "$1" | "$binary" agent-status-hook
+  )
+}
+
+# Lines this gsdv logged for a stat pass after `since` (ms), e.g. stat_notes 1765000000000.
+stat_notes() {
+  awk -v since="$1" -v pid="pid=$gsdv_pid" '$1 > since && $2 ~ /^fs\.check/ && $3 == pid' "$notes" 2>/dev/null || true
+}
+
+now_ms() {
+  python3 -c 'import time; print(int(time.time() * 1000))'
+}
+
+mkdir -p "$fixture_home/bin" "$workspace/gsdv-spec/ps/a111.first-project" "$workspace/charts" "$scratch/runtime"
+printf '# Checks\n' >"$workspace/gsdv-spec/r001.root.md"
+printf '# Project\n' >"$workspace/gsdv-spec/ps/a111.first-project/root.md"
+cat >"$workspace/charts/spec.json" <<'JSON'
+{"type": "interval", "title": "Spec Alpha", "data": [{"k": "a", "v": 3}, {"k": "b", "v": 5}],
+ "encode": {"x": "k", "y": "v"}}
+JSON
+fence='```'
+write_readme() {
+  printf '# Readme\n\n%s\n\n%schart file=charts/spec.json\n%s\n' "$1" "$fence" "$fence" >"$workspace/README.md"
+}
+write_readme 'Version one'
+# The stub agent records the env gsdv gives every agent terminal (hook endpoint, agent id).
+cat >"$fixture_home/bin/codex" <<STUB
+#!/bin/sh
+env | grep '^GSDV_' | sed "s/=\\(.*\\)/='\\1'/" >"$scratch/agent.env"
+printf 'FIXTURE_AGENT_READY\n'
+exec cat
+STUB
+chmod +x "$fixture_home/bin/codex"
+jq -n --arg path "$workspace" '{active:0, default_agent_kind:"codex",
+  runtime_settings:{remote_server_enabled:false},
+  workspaces:[{path:$path,agent_kind:"codex",agent_id:"checks-agent"}]}' >"$scratch/store.json"
+
+tmux -L "$socket" -f /dev/null new-session -d -x 150 -y 50 -s filechecks \
+  env -u GSDV_HOOK_ENDPOINT HOME="$fixture_home" XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch/runtime" \
+  GSDV_STORE_PATH="$scratch/store.json" GSDV_PERF_LOG=1 PATH="$fixture_home/bin:$PATH" \
+  "$binary" tui --fps 30
+wait_label yes 'FIXTURE_AGENT_READY'
+gsdv_pid=$(tmux -L "$socket" list-panes -t "$pane" -F '#{pane_pid}')
+[[ -s "$scratch/agent.env" ]] || { echo 'FAIL: agent env not recorded' >&2; exit 1; }
+
+# 1. External editor + focus: the preview keeps the old text until the terminal regains focus.
+tui_quick_action "$socket" "$pane" Dir
+wait_label yes 'Root'
+expand_root
+wait_label yes 'README.md'
+click_label 'README.md'
+wait_label yes 'Version one'
+wait_label yes 'Spec Alpha'
+write_readme 'Version two'
+stays_absent 'Version two'
+focus_in
+wait_label yes 'Version two'
+echo 'ok 1: external edit shows when the terminal regains focus'
+
+# 2. Dir view: a Markdown file created on disk shows after switching views. The Folder column
+#    beside the preview lists the root and must not pick the file up on its own.
+printf '# Late\n' >"$workspace/late-note.md"
+wait_label yes 'gsdv-spec'
+stays_absent 'late-note.md'
+tui_quick_action "$socket" "$pane" Workflow
+wait_label yes 'first-project'
+tui_quick_action "$socket" "$pane" Dir
+wait_label yes 'Root'
+expand_root
+wait_label yes 'late-note.md'
+echo 'ok 2: new Markdown file shows in the Dir view after switching views'
+
+# 3. Workflow view: a project added on disk shows after the Refresh quick action.
+tui_quick_action "$socket" "$pane" Workflow
+wait_label yes 'first-project'
+mkdir -p "$workspace/gsdv-spec/ps/b222.second-project"
+printf '# Project\n' >"$workspace/gsdv-spec/ps/b222.second-project/root.md"
+stays_absent 'second-project'
+tui_quick_action "$socket" "$pane" Refresh
+wait_label yes 'second-project'
+echo 'ok 3: Refresh quick action re-reads the workflow tree'
+
+# 4. Claude Write hook: PostToolUse names the file and the open preview reloads.
+tui_quick_action "$socket" "$pane" Dir
+wait_label yes 'Root'
+expand_root
+wait_label yes 'README.md'
+click_label 'README.md'
+wait_label yes 'Version two'
+write_readme 'Version three'
+stays_absent 'Version three'
+agent_hook "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$workspace/README.md\"}}"
+wait_label yes 'Version three'
+echo 'ok 4: Claude PostToolUse hook reloads the written file'
+
+# 5. Codex has no per-file hook: its turn end (Stop) checks the visible files once.
+write_readme 'Version four'
+stays_absent 'Version four'
+agent_hook '{"hook_event_name":"Stop"}'
+wait_label yes 'Version four'
+echo 'ok 5: agent turn end (Stop hook) reloads the visible file'
+
+# 6. A chart's `file=` spec is checked at the same moments.
+sed -i '' 's/Spec Alpha/Spec Bravo/' "$workspace/charts/spec.json"
+stays_absent 'Spec Bravo'
+focus_in
+wait_label yes 'Spec Bravo'
+echo 'ok 6: file= chart spec reloads on focus'
+
+# 7. Idle: no stat pass at all while nothing happens; a focus-in logs one right away.
+sleep 1
+idle_from=$(now_ms)
+sleep 6
+if [[ -n "$(stat_notes "$idle_from")" ]]; then
+  printf 'FAIL: stat passes while idle\n%s\n' "$(stat_notes "$idle_from")" >&2
+  exit 1
+fi
+[[ -n "$(stat_notes 0)" ]] || { echo 'FAIL: stat passes are not logged at all' >&2; exit 1; }
+focus_in
+for _ in $(seq 1 100); do
+  [[ -n "$(stat_notes "$idle_from")" ]] && break
+  sleep 0.05
+done
+[[ -n "$(stat_notes "$idle_from")" ]] || { echo 'FAIL: focus-in logged no stat pass' >&2; exit 1; }
+echo 'ok 7: no stat pass in 6 s of idle; focus-in runs one'
+printf 'PASS: tui file checks run only at explicit moments\n'
