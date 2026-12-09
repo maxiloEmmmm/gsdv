@@ -443,3 +443,36 @@ pub async fn commit_files(
     let _ = tokio::fs::remove_file(&index).await;
     result
 }
+
+/// Files whose change means a repository's spec branch may have moved outside gsdv: the
+/// loose ref of `branch` and `packed-refs` in the repository's common git dir (a linked
+/// worktree's `.git` file is followed). The explicit file checks stat them, so a user commit
+/// on the spec branch reloads the tree and with it the checkout; nothing watches or polls.
+///
+/// Example: (/w/svc/a, "main") -> [/w/svc/a/.git/refs/heads/main, /w/svc/a/.git/packed-refs].
+pub fn branch_ref_files(repo: &Path, branch: &str) -> Vec<PathBuf> {
+    let marker = repo.join(".git");
+    let git_dir = if marker.is_dir() {
+        marker
+    } else {
+        let Ok(text) = std::fs::read_to_string(&marker) else {
+            return Vec::new();
+        };
+        let Some(dir) = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("gitdir:"))
+            .map(|dir| repo.join(dir.trim()))
+        else {
+            return Vec::new();
+        };
+        // A linked worktree keeps branch refs in the common dir it names.
+        match std::fs::read_to_string(dir.join("commondir")) {
+            Ok(common) => dir.join(common.trim()),
+            Err(_) => dir,
+        }
+    };
+    vec![
+        git_dir.join("refs").join("heads").join(branch),
+        git_dir.join("packed-refs"),
+    ]
+}

@@ -284,6 +284,16 @@ pub fn visible_file_scope<D: Default>(slot: &WorkspaceSlot<D>) -> FileCheckScope
                     .map(|tree| resolve_workspace_path(&workspace.path, &tree.spec_path)),
             );
         }
+        // A tree read from a gsdv spec checkout follows its spec branch: the branch ref and
+        // the repository's own `gsdv-spec` (where `目标分支：` may be bootstrapped) say when
+        // the checkout should be synced again (multi-repo G1).
+        for (rel, source) in workflow.sources.iter() {
+            if let crate::workflow_load::SpecSource::Checkout { branch, .. } = source {
+                let repo = resolve_workspace_path(&workspace.path, rel);
+                dirs.insert(repo.join(crate::workflow::GSDV_SPEC_DIR));
+                dirs.extend(crate::spec_source::branch_ref_files(&repo, branch));
+            }
+        }
         dirs
     });
     // 正在打开的文件优先：打开时的检查要给新文件建立基线，而不是给即将被替换的旧文件。
@@ -364,16 +374,23 @@ pub trait FsActions: WorkspaceHost {
             return;
         }
         let workflow_loaded = slot.workflow.tree.is_some();
-        let check = &mut slot.file_check;
-        check.running = false;
+        slot.file_check.running = false;
         let changes = match mode {
-            FileCheckMode::Stat => file_changes(check.stamps.as_ref(), &stamps, workflow_loaded),
-            FileCheckMode::Force => FileChanges {
-                outline: true,
-                workflow: stamps.workflow.is_some(),
-                document: true,
-            },
+            FileCheckMode::Stat => {
+                file_changes(slot.file_check.stamps.as_ref(), &stamps, workflow_loaded)
+            }
+            FileCheckMode::Force => {
+                // The refresh icon is also the user's "rescan": repositories cloned or removed
+                // since the last scan join the tree (multi-repo 2.1).
+                slot.workflow.repos = None;
+                FileChanges {
+                    outline: true,
+                    workflow: stamps.workflow.is_some(),
+                    document: true,
+                }
+            }
         };
+        let check = &mut slot.file_check;
         check.stamps = Some(stamps);
         let pending = check.pending.take();
         self.apply_file_changes(ctx, index, changes);
