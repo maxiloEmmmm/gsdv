@@ -109,6 +109,10 @@ impl GsdvGuiApp {
         ctx: &egui::Context,
         command: &str,
     ) -> &'static str {
+        if apply_debug_window_focus_command(command) {
+            self.request_app_repaint();
+            return "focus-file";
+        }
         if let Some(batches) = debug_input_batches(command) {
             self.debug_input.extend(batches);
             return "input-file";

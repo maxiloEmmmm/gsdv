@@ -753,6 +753,44 @@ pub(super) fn text_edit_undo_modifiers(modifiers: egui::Modifiers) -> bool {
     (modifiers.command || modifiers.mac_cmd || modifiers.ctrl) && !modifiers.alt
 }
 
+/// 截图调试命令覆盖的窗口焦点：跟随真实焦点。
+const DEBUG_FOCUS_REAL: u8 = 0;
+/// 截图调试命令覆盖的窗口焦点：当作有焦点。
+const DEBUG_FOCUS_ON: u8 = 1;
+/// 截图调试命令覆盖的窗口焦点：当作失焦。
+const DEBUG_FOCUS_OFF: u8 = 2;
+
+/// 截图调试命令 `focus:on|off|real` 设的窗口焦点覆盖（进程内一个窗口）。为什么需要：无人值守的 E2E（锁屏、别的
+/// 应用在前台）里窗口拿不到真实焦点，而示意图动画只在窗口有焦点时推进；覆盖写进每帧的 `RawInput::focused`，
+/// 与真实焦点变化走同一条 egui 输入路径。
+static DEBUG_WINDOW_FOCUS: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(DEBUG_FOCUS_REAL);
+
+/// 解析并应用 `focus:on|off|real`。返回是否是这个命令。
+///
+/// 示例：`focus:off` -> `true`，之后每帧 `RawInput::focused = false`；`focus:real` -> 恢复真实焦点；`click:1,2` -> `false`。
+pub(super) fn apply_debug_window_focus_command(command: &str) -> bool {
+    let value = match command.trim().strip_prefix("focus:").map(str::trim) {
+        Some("on") => DEBUG_FOCUS_ON,
+        Some("off") => DEBUG_FOCUS_OFF,
+        Some("real") => DEBUG_FOCUS_REAL,
+        _ => return false,
+    };
+    DEBUG_WINDOW_FOCUS.store(value, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// 把调试焦点覆盖写进这一帧的输入（`raw_input_hook` 调用；没有覆盖时不动）。
+///
+/// 示例：`focus:on` 之后 -> `raw.focused = true`（即使窗口在后台）。
+pub(super) fn apply_debug_window_focus(raw: &mut egui::RawInput) {
+    match DEBUG_WINDOW_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
+        DEBUG_FOCUS_ON => raw.focused = true,
+        DEBUG_FOCUS_OFF => raw.focused = false,
+        _ => {}
+    }
+}
+
 /// 截图调试命令里的输入（逻辑像素）：`pointer:x,y` 移动指针；`click:x,y` 单击，`double-click:x,y` 双击（同一帧里
 /// 两次按下 / 松开），`right-click:x,y` 打开上下文菜单；
 /// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。

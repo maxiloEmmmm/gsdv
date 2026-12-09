@@ -894,6 +894,7 @@ impl eframe::App for GsdvGuiApp {
 
     /// 截图调试命令注入的输入：每帧并入一批（与真实指针事件走同一条 egui 输入路径）。
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        apply_debug_window_focus(raw_input);
         if let Some(batch) = self.debug_input.pop_front() {
             raw_input.events.extend(batch);
             ctx.request_repaint();
