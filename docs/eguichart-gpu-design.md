@@ -1,9 +1,9 @@
 # eguichart GPU 优先设计
 
 状态：设计（2026-11-23）；P0～P7 已实施，见 §2.6～§2.17。范围：`crates/eguichart`、`crates/termchart` 的共享核心、gsdv 宿主
-（`src/gui/markdown_chart.rs`、`src/gui/live_panel.rs`、`src/gui/app.rs` 的渲染器选择、`src/gui/gpu.rs`、`src/gui/gravity_lens.rs`）。
+（`crates/gsdv-gui/src/workspace/markdown_chart.rs`、`crates/gsdv-gui/src/workspace/live_panel.rs`、`crates/gsdv-gui/src/workspace/app.rs` 的渲染器选择、`crates/gsdv-gui/src/workspace/gpu.rs`、`crates/gsdv-gui/src/workspace/gravity_lens.rs`）。
 前置文档：[`eguichart-design.md`](eguichart-design.md)、[`gui-event-architecture.md`](gui-event-architecture.md)、
-`src/gui/AGENTS.md`。
+`crates/gsdv-gui/src/workspace/AGENTS.md`。
 
 ## 0. 结论
 
@@ -51,7 +51,7 @@ egui_glow paint_primitives → 每个 mesh 每帧 buffer_data(STREAM_DRAW) 重�
 - `crates/eguichart/src/animate.rs` `Anim::frame`：动画期间每帧都克隆全部 `Element`、建 `HashMap`，然后整图重新细分。
   `next_frame` 写死为 8 ms，和显示器刷新率无关。
 - `crates/eguichart/src/interact.rs`：命中测试是对元素逆序线性扫描。
-- `src/gui/live_panel.rs`：流式追加原来在 `sync_chart` 里、UI 线程上做 `push_rows` + `core.prepare()`。现在（e2b37f5）用 `termchart::Chart::fork` 取一个副本，在后台追加并 prepare，结果经 `AppEvent::LivePanelView` 回来，事件处理只做 `adopt_prepared` 换入。实测事件阶段 p50 从 462 µs 降到 23 µs，后台 prepare 约 442 µs。layout / 细分仍在 UI 线程（P1 处理）。
+- `crates/gsdv-gui/src/workspace/live_panel.rs`：流式追加原来在 `sync_chart` 里、UI 线程上做 `push_rows` + `core.prepare()`。现在（e2b37f5）用 `termchart::Chart::fork` 取一个副本，在后台追加并 prepare，结果经 `AppEvent::LivePanelView` 回来，事件处理只做 `adopt_prepared` 换入。实测事件阶段 p50 从 462 µs 降到 23 µs，后台 prepare 约 442 µs。layout / 细分仍在 UI 线程（P1 处理）。
 
 ### 1.2 探针
 
@@ -99,7 +99,7 @@ egui_glow paint_primitives → 每个 mesh 每帧 buffer_data(STREAM_DRAW) 重�
 1. **小图的静止帧不贵**（UI 线程 40～220 µs），**但不是零**。每帧还要重新上传 0.4～1.7 MB，而 gsdv 的 Markdown 预览
    一屏可能同时有多张图。
 2. **首帧和任何重新布局都会超出帧预算**：300 根柱子 25 ms，1 万点面积图 117 ms，100 万点折线 22 ms，
-   1000 万点折线 149 ms。这些都发生在 UI 线程上，违反 `src/gui/AGENTS.md` 里"派生渲染必须有界"的要求。
+   1000 万点折线 149 ms。这些都发生在 UI 线程上，违反 `crates/gsdv-gui/src/workspace/AGENTS.md` 里"派生渲染必须有界"的要求。
 3. **散点图没有 LOD**。10 万点时每帧 113 ms、上传 259 MB，100 万点时每帧 1.65 s。
    这正是用户说的"CPU 让其他东西都卡"。
 4. **动画成本和数据量成正比**，每帧要整图重新细分（0.6～0.9 ms，元素越多越贵），还按 8 ms 固定节拍唤醒。
@@ -134,8 +134,8 @@ device 创建 286 ms；3 条 render pipeline 编译 136 ms；max_buffer_size 204
 ### 2.1 现状
 
 `Cargo.toml` 里是 `eframe = { version = "0.37", default-features = false, features = [..., "glow", ...] }`，
-`src/gui/app.rs` 的 `NativeOptions` 用的是 `renderer: eframe::Renderer::Glow`。全仓库唯一的 GL 代码是
-`src/gui/glow_gravity_lens.rs`（番茄钟哈基米的黑洞透镜后处理，在 `app_pomodoro.rs` 的
+`crates/gsdv-gui/src/workspace/app.rs` 的 `NativeOptions` 用的是 `renderer: eframe::Renderer::Glow`。全仓库唯一的 GL 代码是
+`glow_gravity_lens.rs`（已删除；番茄钟哈基米的黑洞透镜后处理，在 `app_pomodoro.rs` 的
 `paint_pomodoro_gravity_lens` 里用 `egui::Shape::Callback` + `egui_glow::CallbackFn::new` 挂进去）。
 这个透镜**读取当前 framebuffer**：先用 `gl.copy_tex_sub_image_2d` 把已经画好的整屏 UI 拷进纹理，再画扭曲后的全屏四边形。
 
@@ -214,7 +214,7 @@ egui-wgpu 的 `paint` 回调执行在绘制 surface 的那个 render pass 里面
 ### 2.6 P0 实施记录（2026-11-23）
 
 **渲染器**：`eframe::Renderer::Wgpu`，glow / egui_glow 已删除（`glow` 只剩 wgpu-hal 在 Linux / Windows 上的 GLES 后端，
-那是 llvmpipe 等软件 GL 的兜底，macOS 上不编译）。选卡在 `src/gui/gpu.rs`：`native_adapter_selector` 拿到 eframe
+那是 llvmpipe 等软件 GL 的兜底，macOS 上不编译）。选卡在 `crates/gsdv-gui/src/workspace/gpu.rs`：`native_adapter_selector` 拿到 eframe
 枚举的全部 adapter，只保留能呈现到窗口 surface 的，按 设备类型（独显 → 集显 → 虚拟 / 其他 → CPU 软件）→ 后端（Metal /
 Vulkan / DX12 优先于 GL）→ 枚举顺序 排序，`PowerPreference::HighPerformance`，不看电池。一个都没有时 `run_native`
 返回 `WgpuError::CustomNativeAdapterSelectionError`，gsdv 写 stderr 并弹原生错误框（`rfd`）后退出。选中的 adapter
@@ -241,16 +241,18 @@ Vulkan / DX12 优先于 GL）→ 枚举顺序 排序，`PowerPreference::HighPer
 
 所以透镜扭曲的是它之前画好的整屏真实 UI（同一帧、无延迟），之后画的哈基米和喵喵气泡不被扭曲，和 glow 版一样。
 截图（`ViewportCommand::Screenshot`）走同一条路径，截到的图里也有透镜。MSAA / 深度缓冲两个 pass 都按原配置处理。
-透镜本体在 `src/gui/gravity_lens.rs`：WGSL 与原 GLSL 逐行对应；坐标改成 y 向下（wgpu 纹理左上原点），
+透镜本体在 `crates/gsdv-gui/src/workspace/gravity_lens.rs`：WGSL 与原 GLSL 逐行对应；坐标改成 y 向下（wgpu 纹理左上原点），
 所以不再需要 glow 版的 y 翻转，切向量相应写成 `(r.y, -r.x)`，屏幕上的旋转方向不变。pipeline 在第一次进入休息时
 懒创建（和 glow 版一样）。升级 egui 时要把补丁搬到新版本（`vendor/egui-wgpu/README.md` 写了步骤；
 `git log -p -- vendor/egui-wgpu` 里紧跟 "pristine" 导入之后的那个提交就是全部改动）。
+
+> 历史说明：以上 vendored egui-wgpu 补丁与 `[patch.crates-io]` 已在升级 egui / eframe 0.38 时删除。透镜现在由根窗口的官方 `App::output_hook`（`crates/gsdv-gui/src/workspace/app.rs`）把透镜之前的图形画进 GPU 纹理，再由 eframe 同帧合成（`crates/gsdv-gui/src/workspace/gravity_lens.rs`）；MSAA 采样数由宿主传入（`crates/vizgpu/src/context.rs` 的 `from_render_state(render_state, samples)`）。下文提到 vendor 补丁、`reads_backdrop`、`BackdropTexture`、`msaa_samples()` 的地方均为历史记录。
 
 **触发透镜**：番茄钟进入休息（`PomodoroPhase::WaitingForRestQuiet` / `Resting`）时 `app_pomodoro.rs` 的
 `pomodoro_cat_overlay` 调 `paint_pomodoro_gravity_lens`。最快的办法：store 里 `runtime_settings.pomodoro_enabled = true`、
 `pomodoro_work_minutes = 1`，启动后等 60 秒；或者点右上角的 "Rest"（休息）按钮手动进入休息。
 
-**帧时间**（`GSDV_FRAME_STATS=<文件>` 诊断，`src/gui/frame_stats.rs`）：
+**帧时间**（`GSDV_FRAME_STATS=<文件>` 诊断，`crates/gsdv-gui/src/workspace/frame_stats.rs`）：
 
 测量方法：release 构建，这台机器（i7-1068NG7 + Intel Iris Plus，Metal，macOS 15，ppp 2，窗口 1560×980 pt），
 隔离的 HOME / store，诊断模式下每帧请求重绘（帧率被 gsdv 的帧上限限制在约 25 fps）。glow 与 wgpu 交替各跑 3 次，
@@ -285,7 +287,7 @@ wgpu 的 Metal device 创建没有让启动变慢；GL context 的创建本来�
   打开 `egui/bytemuck` 让 egui 的 `Vertex` 可以直接 `cast_slice`）。gsdv 依赖 eguichart 时打开它，所以
   `cargo test --workspace` / `clippy --workspace` 覆盖 GPU 代码。
 - `crates/eguichart/src/gpu/mod.rs` 的 `ChartGpu`：device / queue（与 egui-wgpu 共用：`from_render_state`，O(1)；
-  或 `headless()`：枚举 adapter，独显 → 集显 → 虚拟 / 其他 → 软件，Metal / Vulkan / DX12 优先于 GL，与 `src/gui/gpu.rs`
+  或 `headless()`：枚举 adapter，独显 → 集显 → 虚拟 / 其他 → 软件，Metal / Vulkan / DX12 优先于 GL，与 `crates/gsdv-gui/src/workspace/gpu.rs`
   同一规则）、`AdapterInfo`、目标格式、MSAA 采样数、pipeline 缓存（第一次用到时编译，之后取缓存；`warm_up` 供后台预编译）、
   `upload_mesh`、`render_meshes`（离屏画 + 读回 RGBA，headless 测试和以后的 gpu_parity 用）。P0 只有一条顶点色三角形
   pipeline（egui 顶点格式、逻辑像素坐标、与 egui-wgpu 相同的预乘 alpha 混合，gamma 空间输出），点 / 线等 SDF pipeline 从 P2 起加。
@@ -1424,7 +1426,7 @@ trail 与文字的渐变 / 图案没有做（见末尾）。
    - `eguichart::gpu::adapter_rank` 是 headless 与 gsdv 选卡共用的排序键（原来两份 `device_rank` / `backend_rank`）：
      硬件原生后端（按独显 → 集显 → 虚拟 / 其他）→ 硬件 GL → 软件 adapter。gsdv 测试
      `integrated_native_backend_wins_over_discrete_gl`、`hardware_gl_still_wins_over_software_adapter`。
-   - `ChartGpu::from_render_state` 的采样数取 egui 渲染器的（vendor 加 `Renderer::msaa_samples()`），不再写死 1。
+   - `ChartGpu::from_render_state` 的采样数取 egui 渲染器的（当时由 vendor 加 `Renderer::msaa_samples()`；现在由宿主传入 samples），不再写死 1。
 4. **GPU buffer 没有大小上限。** 600 万格的 heatmap 要 288 MB 的矩形 buffer（> 256 MiB 的 `max_buffer_size`），280 万实例以上的
    动画超过 128 MiB 的 storage 绑定。现在编译完先 `GpuSceneData::check_limits(device.limits())`：静止场景超限时这张图退回
    CPU 路径（超大网格在那里光栅化，§2.15），`ChartScene::gpu_fallback` 记下原因，图表记住、之后不再试 GPU（换数据 / 后端时
@@ -2053,7 +2055,7 @@ UI 线程每帧：写 t_global（16 B）+ 录制同样的 draw → O(1)，与数
 UI 线程：收到 AppEvent → 换 Arc / 更新实例范围 → 画（O(1)）
 ```
 
-`src/gui/live_panel.rs` 现在 `push_rows + prepare` 发生在 UI 线程上，P1 起改成派发到后台，结果用 AppEvent 送回。
+`crates/gsdv-gui/src/workspace/live_panel.rs` 现在 `push_rows + prepare` 发生在 UI 线程上，P1 起改成派发到后台，结果用 AppEvent 送回。
 iperf 一类的每次追加只上传 5 行 × 16 B。M4 管理的折线系列例外：新数据只影响尾部若干像素列，所以只重算并上传最后几个桶。
 
 ### 3.10 超大数据（1000 万点）
@@ -2254,7 +2256,7 @@ G2 v5 默认通过 `@antv/g` 的 canvas 渲染器画图：每个元素一个 `Di
 
 | 阶段 | 内容 | 能单独发布的理由 | 验收 |
 |---|---|---|---|
-| **P0 基础设施** | **已完成**（§2.6：渲染器切到 wgpu、删除 glow、选卡、关于页、透镜；§2.7：eguichart 的 `gpu` feature / `ChartGpu` / headless 骨架 / bench 分列 / 动画唤醒；面积带状三角化更早已完成）。原计划：eframe 加 `wgpu` feature，保留 `glow`；`src/gui/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
+| **P0 基础设施** | **已完成**（§2.6：渲染器切到 wgpu、删除 glow、选卡、关于页、透镜；§2.7：eguichart 的 `gpu` feature / `ChartGpu` / headless 骨架 / bench 分列 / 动画唤醒；面积带状三角化更早已完成）。原计划：eframe 加 `wgpu` feature，保留 `glow`；`crates/gsdv-gui/src/workspace/app.rs` 在 `run_native` 前探测 adapter、选渲染器（设置项 + `GSDV_GPU` 环境变量）；日志和关于页显示 adapter；黑洞透镜按 Q2 的结论迁移；eguichart 新 feature `gpu`（依赖 `egui-wgpu = "0.37"`、`wgpu = "30"`、`bytemuck`）、`ChartGpu`（device / queue / pipeline 缓存）、headless 测试骨架、bench 分列。顺带修两个 CPU 路径问题：面积带状三角化、动画唤醒改用 `max_frame_rate` | 图表仍走 CPU 路径，只是跑在 egui-wgpu 上 | 应用在 wgpu 上功能等价；终端、编辑器、预览的帧时间对比 glow 不劣化（P0 报告里列出数字）；透镜按决定实现；全部测试通过 |
 | **P1 场景 IR + 后台布局** | **已完成**（§2.7；出入见 §2.7 末）。`scene.rs`（`Sink`、`TessSink`、`SceneSink`）；`shape.rs` 等改成面向 `Sink`；`Chart::build_scene`（后台）/ `Chart::show_scene`（UI）；gsdv 的 `ChartSceneReady` 事件；Live Panel 追加的场景构建也放进已有的后台 prepare 任务（push + prepare 已在后台，e2b37f5） | 只有 CPU 后端，但 UI 线程上不再有 layout 和细分 | CPU 路径 PNG 逐字节不变；UI 线程关卡：首帧 / 重新布局 ≤ 200 µs |
 | **P2 点、线** | **已完成**（§2.8；列式快路径在 P3 开头补上，§2.11；金字塔接入留给 P7，出入见 §2.8 末）。点 SDF pipeline（全部 point shape）、线段 pipeline（连接、端头、虚线、trail）、轴 / 网格线；`ShaderScale` / `ShaderCoord`（直角坐标）；termchart 列式快路径（point / line）；M4 改到物理像素列 + 金字塔；CPU 空间索引（让悬停能用） | 点、线类图走 GPU，其余 mark 仍走 CPU（同一张图里混合：`Sink` 按图元能力分流） | gpu_parity（点、线）；100 万点散点静止帧 UI ≤ 80 µs；画廊两个后端分数 |
 | **P3 矩形、面积、多边形** | **已完成**（§2.9～§2.11：SDF 与 parity 见 §2.9，trail / 合并层见 §2.10，列式快路径与打开大文档见 §2.11；出入见各节）。圆角矩形 / 扇形 SDF；极坐标 uniform；面积带状 + 多边形 earcut（后台）；box、funnel、link、vector、sankey、chord、geo | 覆盖 G2 画廊的绝大多数 mark | gpu_parity 扩到全部 mark 族；画廊 GPU 容差分 ≤ CPU |
@@ -2309,10 +2311,10 @@ crates/eguichart/src/
 crates/termchart/src/
   scale.rs     ShaderScale；stat.rs  M4Pyramid；columns.rs  MarkColumns；index.rs（可选共享）
 gsdv：
-  src/gui/app.rs              渲染器探测与选择（run_native 之前）
-  src/gui/app_markdown_chart.rs  spawn_chart_scene_build；AppEvent::ChartSceneReady / ChartGpuReady
-  src/gui/live_panel.rs       追加搬到后台
-  src/gui/glow_gravity_lens.rs → gravity_lens（wgpu）
+  crates/gsdv-gui/src/workspace/app.rs  渲染器探测与选择（run_native 之前）
+  crates/gsdv-gui/src/workspace/app_markdown_chart.rs  spawn_chart_scene_build；AppEvent::ChartSceneReady / ChartGpuReady
+  crates/gsdv-gui/src/workspace/live_panel.rs  追加搬到后台
+  glow_gravity_lens.rs（已删除）→ crates/gsdv-gui/src/workspace/gravity_lens.rs（wgpu）
 ```
 
 ## 9. 用户已做的决定（2026-11-23）

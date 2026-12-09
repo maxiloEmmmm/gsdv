@@ -1,6 +1,6 @@
 # egui-kit
 
-面向 egui 0.37 的一个 Cargo 包。宿主按需启用以下 feature。
+面向 egui 0.38 的一个 Cargo 包。宿主按需启用以下 feature。
 
 | Feature | 入口 | 宿主用法 |
 | --- | --- | --- |

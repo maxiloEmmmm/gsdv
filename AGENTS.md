@@ -47,7 +47,6 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 - `crates/gsdv-gui/src/workspace/theme.rs`: egui style and design tokens.
 - `crates/gsdv-gui/src/scrolling.rs`: desktop scroll helpers.
 - `docs/`: UI and design notes.
-- `reset.md`: historical reset plan, not current source of truth.
 
 ## Build, Test, and Run
 
