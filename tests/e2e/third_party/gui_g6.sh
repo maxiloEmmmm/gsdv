@@ -189,6 +189,9 @@ Dir.mktmpdir('gsdv-g6-gui', '/tmp') do |tmp|
   log = File.join(tmp, 'gui.log')
   gui = Process.spawn(env, binary, chdir: tmp, out: log, err: [:child, :out], unsetenv_others: true)
   begin
+    # Keyboard steps (Tab + C) need egui to see a focused window; an unattended run (locked screen,
+    # another app in front) has none, so the debug channel sets it the way winit's Focused event does.
+    request('focus:on')
     # Preview: service map with title, subtitle, legend, hull label; the tree; the error box.
     first = wait_for('service map in the preview') do
       frame = shot('01-preview', 'preview')
