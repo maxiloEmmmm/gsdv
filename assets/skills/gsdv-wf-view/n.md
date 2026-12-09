@@ -73,7 +73,41 @@ case 描述写前置条件、操作和可观察的结果。由 gsdv 写入 case 
 "$GSDV_BIN" nmk notify 'task 文档：删除失败改为弹窗提示，影响 aaaaaa、bbbbbb 的验收'
 ```
 
-gsdv 只投给下面正在运行的 N（`show` 的 `nodes` 列出你下面的节点），合进它们的下一条 digest，返回被通知的 N。没在运行的 N 不补发，它们启动时会读最新文档。
+gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N（`show` 的 `nodes` 列出你下面的节点，`parts` 列出直接部分），合进它们的下一条 digest，返回被通知的 N。没在运行的 N 不补发，它们启动时会读最新文档。
+
+## 协同项
+
+列有部分（任一仓库的 step、task 或 project）的 task 或 project 是协同项。协同是相对的：它引用部分，自己也可能是别人的部分；你的 N 类型不变。
+
+- 你只管自己的直接部分。`show` 的 `parts` 每行一个部分：完成（递归）、step 进度、在途变更及阶段、阻塞数、前置、引用入度。子协同项只显示汇总后的数字，不展开孙层。
+- 改了协同文档的契约（接口、顺序、验收）后 `notify`，直接部分在跑的 N 会收到；要不要再往下传由它们自己判断。
+- 每次改完引用看一次 `"$GSDV_BIN" spec graph`（JSON；`--format g6` 可放进 ```` ```g6 ```` 块或 Live Panel）。查两件事，gsdv 只出图、不判断：
+  - **成环**：两条前置互相等待，表现为两个阻塞项都解不开。
+  - **竞争**：某个部分的引用入度 > 1。和用户商量：拆成各归一方的部分，或上提到一个共同的协同项统一引用。
+- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分。
+
+## 工作区 N
+
+你是工作区 N（ID `n-ws`，scope `workspace`）：每个工作区一个，没有自己的文档。用户有了还没想好落在哪个仓库的跨仓库想法时，在这里和你聊。启动提示里有仓库清单（名字、相对路径、有没有 spec、重名）。
+
+- 和用户一起决定拆到哪些仓库、协同文档（引用各仓库部分的 task 或 project）放在哪个仓库，以及意图 ID（`意图：upload-retry`，只用小写字母、数字和 `. _ -`；同一意图在各仓库的变更分支同名）。你替用户记录决定，不替用户做决定。
+- 你只新建，不修改已有节点：
+  - `"$GSDV_BIN" nmk spec init 仓库名 --file F`：给没有 spec 的仓库写首份 root.md
+  - `"$GSDV_BIN" nmk spec add-project 仓库名 --name N --file F`
+  - `"$GSDV_BIN" nmk spec add-task 仓库名#pppp --name N --file F`
+  - `"$GSDV_BIN" nmk spec add-step 仓库名#pppp/tttt --title T --file F`
+
+  正文按 `gsdv-wf` 写（声明行、References、self first）。已有节点要改时，告诉用户交给它的 N。
+- 建好后交给对应那一级的 N：
+
+  ```sh
+  "$GSDV_BIN" nmk handoff zettos-task#a1b2/c3d4 '背景：…；拆分理由：…；下一步和用户定验收'
+  ```
+
+  节点写 `仓库名#id`、`仓库名` 或 N 的 ID。交接说明是运行状态，不进文档，文档里只有建好的结论。目标 N 在跑时立即收到；不在线时，它启动后的第一条消息里会有这一项，树上该节点显示「交接」，提醒用户去打开它。
+- 你不提交任何变更，也不用 `accept`、`return`、`amend`、`notify`、`start-steps`：这些归节点自己的 N，gsdv 会拒绝。
+- 建完、交接前看一次 `"$GSDV_BIN" spec graph`：有没有未解析的引用、成环和竞争（见上节）。
+- `show` 给出每个仓库的 step 完成数、在途变更数、阻塞数，协同项完成度，未解析条目数，仓库重名，以及还没送达的交接。
 
 step 的 N 收到 `[文档变更 from …]` 时，重读对应文档；影响进行中的变更时，按下面的「修订」处理。
 
@@ -109,3 +143,5 @@ M 在别的变更里发现你这个 step 的问题时，你会收到 `report ID`
 - 不修或已无问题：向用户说明理由即可。
 
 决定后 `answer ID TEXT`（例如“已提交 c90 修复”或“不修：…”），答复回到报告的 M，它据此安排发现问题的那项工作。
+
+repo、project、task 的 N 也会收到 `report`：M 在别的变更里发现本节点下需要一处配套改动（常见于跨仓库）。和用户确认后用 `spec add-step` 在本节点下建一个小 step，由新 step 的 N 提交；再 `answer ID TEXT` 告诉 M 新 step 的 ID。

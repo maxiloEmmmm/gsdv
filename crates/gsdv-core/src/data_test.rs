@@ -1014,7 +1014,9 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     // A step has no child steps: `###` headings in its body are text, not nodes.
     let step = requirements.iter().find(|n| n.label == "Review").unwrap();
-    assert_eq!(requirements.len(), 4);
+    // The workspace N, then repo / project / task / step.
+    assert_eq!(requirements.len(), 5);
+    assert_eq!(requirements[0].id, crate::nmk_model::WORKSPACE_N);
     assert!(!step.has_children);
     assert!(
         requirements
@@ -1034,16 +1036,14 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
             .submit_change(task_node, NmkTaskKind::Development, "Implement")
             .is_err()
     );
-    let manager = state.create_manager("Second").unwrap();
-    state.assign_manager(&step.id, &manager).unwrap();
+    // One M per workspace (2.13).
+    let manager = crate::nmk_model::FIRST_MANAGER;
     let change = state
         .submit_change(step, NmkTaskKind::Development, "Implement")
         .unwrap();
-    let worker = state.create_worker(&manager, "Worker").unwrap();
-    assert!(state.dispatch("m1", &change, &worker, None).is_err());
-    state.dispatch(&manager, &change, &worker, None).unwrap();
-    state.assign_manager(&step.id, "m1").unwrap();
-    let decision = state.ask(&manager, &change, "Choose a route").unwrap();
+    let worker = state.create_worker(manager, "Worker").unwrap();
+    state.dispatch(manager, &change, &worker, None).unwrap();
+    let decision = state.ask(manager, &change, "Choose a route").unwrap();
     assert!(
         state
             .answer(&task_node.id, &decision, "Wrong origin")

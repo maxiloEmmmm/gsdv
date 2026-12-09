@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 mod audit;
 mod block;
+pub mod coord;
 mod dispatch;
 mod draft;
 mod guard;

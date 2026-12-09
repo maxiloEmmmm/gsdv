@@ -4063,7 +4063,6 @@ impl TuiState {
                 }
                 ContextTarget::Canvas => vec![
                     entry(tr("NMK Settings…").into(), NmkCanvasAction::Models),
-                    entry(tr("New scheduler").into(), NmkCanvasAction::CreateManager),
                     pause,
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
@@ -4081,39 +4080,16 @@ impl TuiState {
                     if matches!(target, ContextTarget::Node(_))
                         && crate::workspace::nmk_model::NmkRole::of(id)
                             == Some(crate::workspace::nmk_model::NmkRole::N)
-                    {
-                        let managers = ws
-                            .nmk
-                            .managers
-                            .iter()
-                            .map(|(manager, name)| {
-                                let current = ws.nmk.manager_for(id) == manager;
-                                let label = if name.eq_ignore_ascii_case(manager) {
-                                    manager.clone()
-                                } else {
-                                    format!("{manager} {name}")
-                                };
-                                entry(
-                                    format!("{}{label}", if current { "● " } else { "" }),
-                                    NmkCanvasAction::AssignManager {
-                                        requirement: id.to_owned(),
-                                        manager: manager.clone(),
-                                    },
-                                )
-                            })
-                            .collect();
-                        items.insert(0, menu_separator());
-                        items.insert(
-                            0,
-                            menu_submenu(tr("Assign scheduler"), quick_icons::NMK, managers),
-                        );
-                        if let Some(row) =
+                        && let Some(row) =
                             app.nmk_requirements(index).iter().find(|row| row.id == id)
-                        {
-                            let commands =
-                                gsdv_core::nmk_canvas::step_menu(row, app.common.app_language)
-                                    .into_iter()
-                                    .map(|(label, command)| entry(label.to_owned(), command));
+                    {
+                        let commands: Vec<_> =
+                            gsdv_core::nmk_canvas::step_menu(row, app.common.app_language)
+                                .into_iter()
+                                .map(|(label, command)| entry(label.to_owned(), command))
+                                .collect();
+                        if !commands.is_empty() {
+                            items.insert(0, menu_separator());
                             items.splice(0..0, commands);
                         }
                     }
@@ -4123,14 +4099,6 @@ impl TuiState {
                             &owner,
                             AgentTextField::Name,
                             app,
-                        ));
-                    }
-                    // Only an unused extra scheduler can go, e.g. an M2 created by mistake.
-                    if ws.nmk.managers.contains_key(id) && ws.nmk.manager_undeletable(id).is_none()
-                    {
-                        items.push(entry(
-                            tr("Delete scheduler").into(),
-                            NmkCanvasAction::DeleteManager(id.to_owned()),
                         ));
                     }
                     items.push(menu_separator());

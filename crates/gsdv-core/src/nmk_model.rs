@@ -59,10 +59,12 @@ pub struct NmkRequirement {
 
 impl NmkRequirement {
     /// Open the Markdown behind a navigation label, e.g. Task -> task description, Step -> fragment.
+    /// The workspace N has no document: None.
     pub fn markdown_target(&self) -> Option<crate::workflow::WorkflowSelectionTarget> {
         use crate::workflow::WorkflowSelectionTarget as Target;
         let path = self.document.clone();
         Some(match self.kind {
+            WorkflowAgentTargetKind::Workspace => return None,
             WorkflowAgentTargetKind::Repo => Target::WorkspaceRoot { root_path: path },
             WorkflowAgentTargetKind::Project => Target::Project { root_path: path },
             WorkflowAgentTargetKind::Task => Target::Task { task_path: path },
@@ -104,10 +106,25 @@ impl CheckboxProgress {
     }
 }
 
-/// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> four
-/// requirements. `repos` names each repository's graph prefix (`spec_id`).
+/// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
+/// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
+/// repository's graph prefix (`spec_id`). The workspace node's label (the directory name) is
+/// filled in when the projection is installed, which knows the workspace path.
 pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequirement> {
-    let mut out = Vec::new();
+    let mut out = vec![NmkRequirement {
+        id: WORKSPACE_N.to_owned(),
+        label: String::new(),
+        kind: WorkflowAgentTargetKind::Workspace,
+        parent: None,
+        path: WORKSPACE_SCOPE.to_owned(),
+        document: PathBuf::new(),
+        repo: PathBuf::new(),
+        repo_document: PathBuf::new(),
+        spec_id: String::new(),
+        step_path: None,
+        has_children: false,
+        completed: false,
+    }];
     for repo in workflow_trees_for_display(tree) {
         let prefix = repos
             .by_rel(&repo.repo_path)
@@ -132,7 +149,8 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             id: repo_id.clone(),
             label: repo_name.clone(),
             kind: WorkflowAgentTargetKind::Repo,
-            parent: None,
+            // Every repository sits under the workspace N (2.12).
+            parent: Some(WORKSPACE_N.to_owned()),
             path: repo_name.clone(),
             document: repo.root_path.clone(),
             repo: repo.repo_path.clone(),
@@ -187,6 +205,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             out[project_index].completed = project_progress.complete();
         }
     }
+    out[0].has_children = out.len() > 1;
     out
 }
 
@@ -727,6 +746,19 @@ impl NmkDecision {
     }
 }
 
+/// A handoff note from the workspace N to the N of a node it created (2.12): background, why
+/// the work was split this way, what to discuss with the user next. Runtime state, never in a
+/// document. Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkHandoff {
+    /// Sender, the workspace N.
+    pub from: String,
+    /// The note as written.
+    pub text: String,
+    /// Unix milliseconds when it was recorded.
+    pub at: u64,
+}
+
 /// An execution question from K to its manager, retained across provider restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NmkManagerQuestion {
@@ -899,6 +931,10 @@ pub const FIRST_MANAGER: &str = "m1";
 /// The workspace N (2.12): one per workspace, no document; creates nodes in any repository and
 /// hands them over.
 pub const WORKSPACE_N: &str = "n-ws";
+/// Refusal of the commands that need a node of one's own, for the workspace N.
+pub const WORKSPACE_N_NO_NODE: &str = "工作区 N 没有节点：在对应仓库建好文档后 handoff";
+/// Scope of the workspace N in its role prompt and `path`, e.g. "Scope: workspace".
+pub const WORKSPACE_SCOPE: &str = "workspace";
 /// Label of the workspace's own repository in the workflow tree.
 pub const ROOT_LABEL: &str = "Root";
 /// Actor name of gsdv itself, e.g. a delivery gsdv withdrew because it stopped applying.
@@ -928,8 +964,6 @@ pub struct NmkState {
     pub managers: BTreeMap<String, String>,
     /// Independent worker IDs and owners.
     pub workers: BTreeMap<String, NmkWorker>,
-    /// Requirement-to-manager overrides of the initial m1 relationship.
-    pub assignments: BTreeMap<String, String>,
     /// Instantiated changes, keyed by stable ID.
     pub changes: BTreeMap<String, NmkChange>,
     /// Questions and their correlated answers, keyed by stable ID.
@@ -946,6 +980,10 @@ pub struct NmkState {
     /// The last resumed pause, until every agent it stopped has been told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_note: Option<NmkResumeNote>,
+    /// Handoffs from the workspace N waiting for their target N, e.g. n-…-c3d4 -> [one note];
+    /// each goes away once delivered (2.12).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub delivered: BTreeMap<String, VecDeque<u64>>,
@@ -1025,13 +1063,13 @@ impl Default for NmkState {
             models: Default::default(),
             managers: BTreeMap::from([(FIRST_MANAGER.into(), FIRST_MANAGER.to_uppercase())]),
             workers: Default::default(),
-            assignments: Default::default(),
             changes: Default::default(),
             decisions: Default::default(),
             drafts: Default::default(),
             manager_questions: Default::default(),
             environment_pause: None,
             resume_note: None,
+            handoffs: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
             awaits: Default::default(),
@@ -1151,6 +1189,69 @@ impl NmkState {
             }
         }
         old_trial
+    }
+
+    /// One-time conversion to a single manager (2.13, migration 4.3): every change, K,
+    /// question, decision and pause of another M goes to m1, and the other Ms are removed with
+    /// their sessions and settings (m1 keeps its own session). Returns the removed IDs for the
+    /// `manager_deleted` journal rows; empty when only m1 exists.
+    /// Example: {m1, m2}, c4 and k3 under m2 -> c4 and k3 under m1, returns ["m2"].
+    pub fn merge_managers(&mut self) -> Vec<String> {
+        let removed: Vec<String> = self
+            .managers
+            .keys()
+            .filter(|id| id.as_str() != FIRST_MANAGER)
+            .cloned()
+            .collect();
+        self.managers
+            .entry(FIRST_MANAGER.to_owned())
+            .or_insert_with(|| FIRST_MANAGER.to_uppercase());
+        if removed.is_empty() {
+            return removed;
+        }
+        let first = || FIRST_MANAGER.to_owned();
+        for change in self.changes.values_mut() {
+            change.manager = first();
+            // A hold on another M's own work is now a hold on m1's.
+            for block in &mut change.blocks {
+                if let crate::nmk_block::BlockedAction::Work { agent } = &mut block.action
+                    && removed.contains(agent)
+                {
+                    *agent = first();
+                }
+            }
+        }
+        for worker in self.workers.values_mut() {
+            worker.manager = first();
+        }
+        for decision in self.decisions.values_mut() {
+            decision.manager = first();
+        }
+        for question in self.manager_questions.values_mut() {
+            question.manager = first();
+        }
+        if let Some(pause) = self.environment_pause.as_mut() {
+            pause.manager = first();
+        }
+        for id in &removed {
+            self.managers.remove(id);
+            self.agent_configs.remove(id);
+            self.providers.remove(id);
+            self.dispatch_providers.remove(id);
+            self.sessions.remove(id);
+            self.session_providers.remove(id);
+            self.global_codex_providers.remove(id);
+            self.delivered.remove(id);
+            self.unhealthy.remove(id);
+            self.digest_seen.remove(id);
+            for sessions in self.inactive_codex_sessions.values_mut() {
+                sessions.remove(id);
+            }
+            self.forget_resume_note(id);
+        }
+        self.inactive_codex_sessions
+            .retain(|_, sessions| !sessions.is_empty());
+        removed
     }
 
     /// Transfer a development branch between K assignments, e.g. c84/k3 -> c84/k5.
@@ -1516,35 +1617,9 @@ impl NmkState {
         self.forget_session_provider(id, kind);
     }
 
-    /// Resolve the active N→M assignment, e.g. a newly loaded N uses m1.
-    pub fn manager_for(&self, n: &str) -> &str {
-        self.assignments
-            .get(n)
-            .map(String::as_str)
-            .unwrap_or(FIRST_MANAGER)
-    }
-    /// Add a manager only on request, e.g. the second manager gets ID m2.
-    pub fn create_manager(&mut self, name: &str) -> Result<String, String> {
-        let id = next_id(&self.managers, NmkRole::M.prefix());
-        let label = if name.trim().is_empty() {
-            id.to_uppercase()
-        } else {
-            name.trim().to_owned()
-        };
-        self.managers.insert(id.clone(), label);
-        Ok(id)
-    }
-    /// Assign a requirement to an existing manager, e.g. N→m2 affects subsequent changes.
-    pub fn assign_manager(&mut self, n: &str, m: &str) -> Result<(), String> {
-        if NmkRole::of(n) != Some(NmkRole::N) || !self.managers.contains_key(m) {
-            return Err("Unknown requirement or manager".into());
-        }
-        if m == FIRST_MANAGER {
-            self.assignments.remove(n);
-        } else {
-            self.assignments.insert(n.to_owned(), m.to_owned());
-        }
-        Ok(())
+    /// The manager of every N: a workspace has exactly one M (2.13), e.g. any N -> m1.
+    pub fn manager_for(&self, _n: &str) -> &str {
+        FIRST_MANAGER
     }
     /// Mark the resume note as told to `agent`; the note goes once nobody is left.
     /// Example: pending {m1, k2}, m1 got its summary -> {k2}.
@@ -1556,51 +1631,7 @@ impl NmkState {
             }
         }
     }
-    /// Why a scheduler cannot be deleted, e.g. m1 -> the default; None for an unused M2.
-    pub fn manager_undeletable(&self, id: &str) -> Option<&'static str> {
-        if !self.managers.contains_key(id) {
-            Some("Unknown scheduler")
-        } else if id == FIRST_MANAGER {
-            Some("M1 is the default scheduler and cannot be deleted")
-        } else if self.changes.values().any(|change| change.manager == id)
-            || self.workers.values().any(|worker| worker.manager == id)
-        {
-            Some("Only a scheduler without changes or workers can be deleted")
-        } else if self
-            .environment_pause
-            .as_ref()
-            .is_some_and(|pause| pause.manager == id)
-        {
-            Some("Resume the workspace before deleting the scheduler that confirms it")
-        } else {
-            None
-        }
-    }
-    /// Delete a scheduler that never received work, e.g. an M2 created by mistake.
-    /// Its requirements fall back to m1. Example: m2 with no changes and no K -> removed.
-    pub fn delete_manager(&mut self, id: &str) -> Result<(), String> {
-        if let Some(reason) = self.manager_undeletable(id) {
-            return Err(reason.into());
-        }
-        self.managers.remove(id);
-        self.assignments.retain(|_, manager| manager != id);
-        self.agent_configs.remove(id);
-        self.providers.remove(id);
-        self.dispatch_providers.remove(id);
-        self.sessions.remove(id);
-        self.session_providers.remove(id);
-        self.global_codex_providers.remove(id);
-        self.delivered.remove(id);
-        self.unhealthy.remove(id);
-        self.digest_seen.remove(id);
-        for sessions in self.inactive_codex_sessions.values_mut() {
-            sessions.remove(id);
-        }
-        self.inactive_codex_sessions
-            .retain(|_, sessions| !sessions.is_empty());
-        Ok(())
-    }
-    /// Create an independent K owned by the calling manager, e.g. m2 -> k3.
+    /// Create an independent K owned by the calling manager, e.g. m1 -> k3.
     pub fn create_worker(&mut self, manager: &str, name: &str) -> Result<String, String> {
         if !self.managers.contains_key(manager) {
             return Err("Only a manager can create a worker".into());

@@ -889,6 +889,8 @@ fn workflow_target_is_busy(
                     && busy.task_id == binding.target.task_id
             }
             data::WorkflowAgentTargetKind::Step => busy == &binding.target,
+            // NMK-only kind; never bound to a Workflow Agent.
+            data::WorkflowAgentTargetKind::Workspace => false,
         }
     })
 }

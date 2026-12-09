@@ -9,6 +9,7 @@ mod environment;
 mod input;
 mod step_sources;
 mod terminal;
+mod workspace_n;
 pub use input::NmkInput;
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
@@ -243,6 +244,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         if !self.nmk_git_ready(index) {
             return;
         }
+        self.nmk_merge_managers(index);
         let workspace = &self.slots[index].data;
         let managers: Vec<_> = workspace
             .nmk
@@ -377,13 +379,31 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.nmk_view_mut(path)?.live.get_mut(id)
     }
 
-    /// Install an immutable workflow projection, e.g. after a file rename.
+    /// Install an immutable workflow projection, e.g. after a file rename. The workspace node
+    /// gets the directory name as its label, and coordination nodes their recursive completion
+    /// (in-memory graph walk, no IO).
     pub fn install_nmk_requirements(
         &mut self,
         path: &Path,
-        requirements: Vec<NmkRequirement>,
+        mut requirements: Vec<NmkRequirement>,
         facts: super::SpecFacts,
     ) {
+        if let Some(node) = requirements
+            .iter_mut()
+            .find(|node| node.kind == crate::data::WorkflowAgentTargetKind::Workspace)
+        {
+            node.label = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+        }
+        if let Some(slot) = self.slots.iter().find(|slot| slot.data.path == path) {
+            super::coord::apply_recursive_completion(
+                &mut requirements,
+                &slot.data.nmk,
+                &facts.graph,
+            );
+        }
         let Some(view) = self.nmk_view_entry(path) else {
             return;
         };
@@ -572,29 +592,6 @@ impl<D: Default> WorkspaceRuntime<D> {
                 }
                 Ok(())
             }
-            NmkCanvasAction::CreateManager => self.slots[index]
-                .data
-                .nmk
-                .create_manager("")
-                .map(|_| self.mark_nmk_topology_dirty(index)),
-            NmkCanvasAction::DeleteManager(id) => self.delete_nmk_manager(index, &id),
-            NmkCanvasAction::AssignManager {
-                requirement,
-                manager,
-            } => {
-                if !self
-                    .nmk_requirements(index)
-                    .iter()
-                    .any(|n| n.id == requirement)
-                {
-                    return;
-                }
-                self.slots[index]
-                    .data
-                    .nmk
-                    .assign_manager(&requirement, &manager)
-                    .map(|_| self.mark_nmk_topology_dirty(index))
-            }
         };
         if let Err(error) = result {
             self.push_toast(error, ToastLevel::Error);
@@ -602,33 +599,45 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_render_dirty();
     }
 
-    /// Remove an unused scheduler and its process, e.g. an M2 created by a stray click.
-    fn delete_nmk_manager(&mut self, index: usize, id: &str) -> Result<(), String> {
-        if let Some(reason) = self.slots[index].data.nmk.manager_undeletable(id) {
-            return Err(reason.into());
+    /// Apply the one-time single-M conversion (2.13) before any M or K starts: other Ms' work
+    /// goes to m1, they are removed and journaled as `manager_deleted`. No-op with only m1.
+    /// Example: a ledger with m2 owning c4 -> c4 under m1, one `manager_deleted` row.
+    pub(super) fn nmk_merge_managers(&mut self, index: usize) {
+        let removed = self.slots[index].data.nmk.merge_managers();
+        if removed.is_empty() {
+            return;
         }
-        self.stop_nmk_node(index, id);
-        self.nmk_reap(index, Some(id));
-        self.slots[index].data.nmk.delete_manager(id)?;
         let path = self.slots[index].data.path.clone();
         if let Some(view) = self.nmk_view_mut(&path) {
-            view.statuses.remove(id);
-            view.mailboxes.remove(id);
-            view.digest_lines.remove(id);
-            if view.active_manager.as_deref() == Some(id) {
+            for id in &removed {
+                view.live.remove(id);
+                view.statuses.remove(id);
+                view.mailboxes.remove(id);
+                view.digest_lines.remove(id);
+            }
+            if view
+                .active_manager
+                .as_ref()
+                .is_some_and(|id| removed.contains(id))
+            {
                 view.active_manager = None;
             }
-            if view.selected.as_deref() == Some(id) {
+            if view
+                .selected
+                .as_ref()
+                .is_some_and(|id| removed.contains(id))
+            {
                 view.selected = None;
             }
         }
-        crate::nmk_journal::record(
-            &path,
-            NmkEvent::ManagerDeleted,
-            serde_json::json!({"agent": id}),
-        );
+        for id in &removed {
+            crate::nmk_journal::record(
+                &path,
+                NmkEvent::ManagerDeleted,
+                serde_json::json!({"agent": id, "merged_into": crate::nmk_model::FIRST_MANAGER}),
+            );
+        }
         self.mark_nmk_topology_dirty(index);
-        Ok(())
     }
 
     /// Open the shared settings, e.g. from an individual Codex node's provider menu.
@@ -778,10 +787,23 @@ impl<D: Default> WorkspaceRuntime<D> {
         if let Some(tmp) = &tmp_dir {
             env.insert("TMPDIR".into(), tmp.display().to_string());
         }
-        // Progressive disclosure: the shared protocol plus only this role's rules.
-        let role_rules = role.rules();
+        // Progressive disclosure: the shared protocol plus only this role's rules. The
+        // workspace N gets its own section of n.md and the repository list instead.
+        let (role_rules, context) = if id == crate::nmk_model::WORKSPACE_N {
+            let view = self.nmk_view(&path);
+            (
+                workspace_n::rules(),
+                workspace_n::context(
+                    view.map(|view| view.requirements.as_slice())
+                        .unwrap_or_default(),
+                    view.map(|view| view.facts.repos.as_ref()),
+                ),
+            )
+        } else {
+            (role.rules(), String::new())
+        };
         let role_prompt = format!(
-            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{role_rules}",
+            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}",
             role.as_str(),
             include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md")
         );

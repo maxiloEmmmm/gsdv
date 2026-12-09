@@ -1,7 +1,9 @@
 //! Shared presentation of the NMK workflow tree and its manager tabs.
 
-use crate::data::AppLanguage;
+use crate::data::{AppLanguage, WorkflowAgentTargetKind};
 use crate::nmk_model::{NmkRequirement, NmkState};
+use crate::workspace::nmk::SpecFacts;
+use crate::workspace::nmk::coord::{Coord, Index, WorkspaceSummary};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +16,6 @@ pub fn step_menu(
     node: &NmkRequirement,
     language: AppLanguage,
 ) -> Vec<(&'static str, NmkCanvasAction)> {
-    use crate::data::WorkflowAgentTargetKind;
     let label = |key| crate::i18n::text(language, key);
     match node.kind {
         WorkflowAgentTargetKind::Step => vec![(
@@ -107,6 +108,17 @@ impl StepsOutcome {
     }
 }
 
+/// Coordination badge text in the app language, e.g. Coord{1, 2, 1} -> "协同 1/2 · 阻塞 1";
+/// without blocked parts -> "协同 1/2".
+pub fn coord_label(coord: Coord, language: AppLanguage) -> String {
+    let tr = |key| crate::i18n::text(language, key);
+    let mut text = format!("{} {}/{}", tr("Coordination"), coord.done, coord.total);
+    if coord.blocked > 0 {
+        text.push_str(&format!(" · {} {}", tr("Blocked parts"), coord.blocked));
+    }
+    text
+}
+
 /// Label of the root repository row, as the TUI columns also show it.
 pub const ROOT_FILE: &str = "root.md";
 
@@ -145,16 +157,22 @@ impl CanvasCache {
         &self,
         state: &NmkState,
         requirements: &[NmkRequirement],
+        facts: &SpecFacts,
         expanded: &BTreeSet<String>,
     ) -> &Graph {
         self.graph
-            .get_or_init(|| graph(state, requirements, Some(expanded)))
+            .get_or_init(|| graph(state, requirements, facts, Some(expanded)))
     }
 
     /// Reuse the unfiltered Workflow hierarchy. Example: a folded GUI project still has TUI columns.
-    pub fn columns(&self, state: &NmkState, requirements: &[NmkRequirement]) -> &Graph {
+    pub fn columns(
+        &self,
+        state: &NmkState,
+        requirements: &[NmkRequirement],
+        facts: &SpecFacts,
+    ) -> &Graph {
         self.columns
-            .get_or_init(|| graph(state, requirements, None))
+            .get_or_init(|| graph(state, requirements, facts, None))
     }
 
     /// Ignore the previous projection after a topology change. Example: expanding a task reveals its steps.
@@ -189,17 +207,6 @@ pub enum NmkCanvasAction {
     Select(String),
     /// Expand or collapse a requirement branch.
     Toggle(String),
-    /// Create a manually managed scheduler.
-    CreateManager,
-    /// Delete a scheduler that has no changes or workers, e.g. an M2 created by mistake.
-    DeleteManager(String),
-    /// Route a requirement to a scheduler.
-    AssignManager {
-        /// Requirement ID.
-        requirement: String,
-        /// Scheduler ID.
-        manager: String,
-    },
 }
 
 /// One workflow row or agent slot, identified by its stable NMK ID.
@@ -239,6 +246,10 @@ pub struct Node {
     pub descendant_reviews: usize,
     /// Pending items hidden under this collapsed requirement.
     pub hidden: usize,
+    /// Coordination badge of a node with direct parts, e.g. 协同 1/2 · 阻塞 1.
+    pub coord: Option<Coord>,
+    /// A handoff from the workspace N waits for this node's N (「交接」).
+    pub handoff: bool,
 }
 
 /// Workflow rows, manager tabs, and worker groups projected from one workspace.
@@ -251,6 +262,11 @@ pub struct Graph {
     pub managers: Range<usize>,
     /// The contiguous K slots for each manager.
     workers: BTreeMap<String, Range<usize>>,
+    /// The workspace node (`n-ws`), outside the repo hierarchy: frontends draw it as one row
+    /// above the Repo level, e.g. index 42 after the workers.
+    pub workspace: Option<usize>,
+    /// Aggregate the workspace node shows when opened.
+    pub summary: WorkspaceSummary,
 }
 
 impl Graph {
@@ -260,13 +276,17 @@ impl Graph {
     }
 }
 
-/// Project visible requirements and group K agents by their current manager.
+/// Project visible requirements and group K agents by their current manager. The workspace
+/// node stays out of the repo hierarchy (repos are roots at depth 0) and comes last.
 fn graph(
     state: &NmkState,
     requirements: &[NmkRequirement],
+    facts: &SpecFacts,
     expanded: Option<&BTreeSet<String>>,
 ) -> Graph {
+    let coord_index = Index::new(state, requirements, &facts.graph);
     let mut nodes: Vec<Node> = Vec::new();
+    let mut workspace_row = None;
     let mut questions = BTreeMap::<&str, usize>::new();
     for decision in state
         .decisions
@@ -308,6 +328,10 @@ fn graph(
     let mut hidden_under = BTreeMap::<&str, usize>::new();
     for requirement in requirements {
         let id = requirement.id.as_str();
+        if requirement.kind == WorkflowAgentTargetKind::Workspace {
+            workspace_row = Some(requirement);
+            continue;
+        }
         let own_questions = questions.get(id).copied().unwrap_or_default();
         let own_reviews = reviews.get(id).copied().unwrap_or_default();
         if let Some(&ancestor) = requirement
@@ -364,6 +388,13 @@ fn graph(
             descendant_questions: 0,
             descendant_reviews: 0,
             hidden: 0,
+            coord: matches!(
+                requirement.kind,
+                WorkflowAgentTargetKind::Task | WorkflowAgentTargetKind::Project
+            )
+            .then(|| coord_index.coord(id))
+            .flatten(),
+            handoff: state.handoffs.get(id).is_some_and(|list| !list.is_empty()),
         });
         index.insert(id, row);
     }
@@ -416,11 +447,29 @@ fn graph(
         }
         workers.insert(manager.to_owned(), first..nodes.len());
     }
+    let workspace = workspace_row.map(|requirement| {
+        let mut node = agent_node(
+            &requirement.id,
+            requirement.label.clone(),
+            String::new(),
+            String::new(),
+        );
+        node.questions = questions
+            .get(requirement.id.as_str())
+            .copied()
+            .unwrap_or_default();
+        nodes.push(node);
+        nodes.len() - 1
+    });
     Graph {
         nodes: nodes.into(),
         demands,
         managers,
         workers,
+        workspace,
+        summary: workspace
+            .map(|_| coord_index.summary(&facts.repos))
+            .unwrap_or_default(),
     }
 }
 
@@ -444,6 +493,8 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         descendant_questions: 0,
         descendant_reviews: 0,
         hidden: 0,
+        coord: None,
+        handoff: false,
     }
 }
 

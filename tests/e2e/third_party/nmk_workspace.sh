@@ -229,9 +229,9 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
   end
   other_workspace = File.join(tmp,'other-workspace')
   FileUtils.mkdir_p(other_workspace)
-  nmk = {enabled:!git_entry, managers:{m1:'M1',m2:'M2'}}
-  # Each manager tab lists only its own K.
-  nmk[:workers] = {k1:{manager:'m1',label:'Keyboard smoke'}, k2:{manager:'m2',label:'Routing smoke'}} if focused
+  nmk = {enabled:!git_entry, managers:{m1:'M1'}}
+  # The one manager tab lists its K.
+  nmk[:workers] = {k1:{manager:'m1',label:'Keyboard smoke'}} if focused
   if recheck
     rev = -> { Open3.capture2('git','-C',workspace,'rev-parse','HEAD').first.strip }
     verified = rev.call
@@ -310,7 +310,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       FileUtils.cp(image,File.join(images,'compact-pending.png')) if images
       abort 'M visible during pending confirmation' if rendered_text(image).any? { |r| r.first == 'M1' }
       # Open the actual arrow, select the other project and confirm its document in the right pane.
-      click(313,24)
+      click(313,65) # the project arrow, below the workspace row
       menu, mobile = find_text.call(/^mobile$/i,false)
       FileUtils.cp(menu,File.join(images,'compact-project-menu.png')) if images
       click(mobile[3],mobile[4])
@@ -386,7 +386,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     initial = wait_for('NMK graph') do
       shot = request('capture')
       # A pending list (e.g. a held landing) takes the manager tabs' place.
-      lower = nodes(shot,'m').size == 2 || rendered_text(shot).any? { |r| r.first.match?(/Awaiting reply|\AContinue/) }
+      lower = nodes(shot,'m').size == 1 || rendered_text(shot).any? { |r| r.first.match?(/Awaiting reply|\AContinue/) }
       shot if nodes(shot,'n').size.positive? && lower
     end
     if ARGV[2] == 'suite-limit'
@@ -545,7 +545,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       puts 'PASS GUI Step fragment edit and save'
       next
     end
-    managers = %w[m1 m2]
+    managers = %w[m1]
     managers.each { |id| wait_for("initial manager reconciliation #{id}") { provider_events(id,'messages').size == 1 } }
     abort 'browsing the graph started an N or K' unless Dir[File.join(@log,'*.pids')].size == managers.size
     if agent_menu
@@ -575,7 +575,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       frame = wait_for('M1 displays its own worker') do
         image = request('capture')
         labels = rendered_text(image).map(&:first)
-        image if labels.include?('K1') && !labels.include?('K2')
+        image if labels.include?('K1')
       end
       abort 'worker name is duplicated' unless rendered_text(frame).map(&:first).join(' ').scan('Keyboard smoke').size == 1
       FileUtils.cp(frame,File.join(images,'actual-gui-tabs.png')) if images
@@ -583,15 +583,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         puts 'PASS worker card title appears once in the native GUI'
         next
       end
-      x2, y2 = nodes(frame,'m').last
-      frame = wait_for('M2 displays its own worker') do
-        request("click:#{x2},#{y2}")
-        image = request('capture')
-        labels = rendered_text(image).map(&:first)
-        image if labels.include?('K2') && !labels.include?('K1')
-      end
-      FileUtils.cp(frame,File.join(images,'actual-gui-m2.png')) if images
-      abort 'selecting a manager tab started a K' if %w[k1 k2].any? { |id| !provider_events(id,'pids').empty? }
+      abort 'showing the manager tab started a K' unless provider_events('k1','pids').empty?
       @ocr_flags = []
       settings = rendered_text(request('capture')).find { |r| r.first.include?('NMK Settings') } or abort 'missing settings entry'
       request("double-click:#{settings[3]},#{settings[4]}")
@@ -601,7 +593,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         image if labels.include?('Shared Codex provider') && labels.include?('Codex') && labels.match?(/claude/i)
       end
       FileUtils.cp(frame,File.join(images,'actual-gui-settings.png')) if images
-      puts 'PASS native GUI manager tabs list their own workers; role settings render'
+      puts 'PASS native GUI manager tab lists its workers; role settings render'
       next
     end
 
@@ -624,15 +616,15 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     # Switching workspace or mode neither repeats reconciliation nor restarts an agent.
     before_nav = managers.map { |id| provider_events(id,'messages').size }
     wait_for('other workspace') { nodes(click(68, 92),'m').empty? }
-    wait_for('original workspace') { nodes(click(68, 69),'m').size == 2 }
+    wait_for('original workspace') { nodes(click(68, 69),'m').size == 1 }
     click(74, 844)
     wait_for('legacy Agents mode') { nodes(request('capture'),'m').empty? }
     click(74, 844)
-    graph = wait_for('restored NMK mode') { shot = request('capture'); shot if nodes(shot,'m').size == 2 }
+    graph = wait_for('restored NMK mode') { shot = request('capture'); shot if nodes(shot,'m').size == 1 }
     FileUtils.cp(graph,File.join(images,'graph.png')) if images
     abort 'workspace/mode switch duplicated reconciliation' unless before_nav == managers.map { |id| provider_events(id,'messages').size }
     pids = Dir[File.join(@log,'*.pids')].map { |f| [f, File.read(f)] }.to_h
-    abort 'mode switch restarted agents' unless pids.size == 3 && pids.values.all? { |v| v.lines.size == 1 }
+    abort 'mode switch restarted agents' unless pids.size == 2 && pids.values.all? { |v| v.lines.size == 1 }
     # A restart resumes the managers at once and the Task N only when it is opened again.
     before_restart = managers.map { |id| provider_events(id,'messages').size }
     Process.kill('TERM',gui)
@@ -641,7 +633,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     gui = Process.spawn(env,@binary,chdir:tmp,out:gui_log,err:[:child,:out],unsetenv_others:true)
     wait_for('reopened graph') do
       file=request('capture')
-      file if nodes(file,'n').any? && nodes(file,'m').size == 2
+      file if nodes(file,'n').any? && nodes(file,'m').size == 1
     end
     managers.each_with_index do |id,index|
       wait_for("boot manager #{id}") { provider_events(id,'pids').size == 2 && provider_events(id,'messages').size == before_restart[index]+1 }

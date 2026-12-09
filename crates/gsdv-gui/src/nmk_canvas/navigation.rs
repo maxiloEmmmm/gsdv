@@ -114,11 +114,15 @@ pub(super) fn show(
             .filter(|&index| graph.nodes[index].parent == parent)
             .collect::<Vec<_>>()
     };
+    let mut action = graph
+        .workspace
+        .and_then(|index| super::workspace::row(ui, view, graph, index, busy, node_menu));
     let roots = children(None);
-    let root = path[0].or_else(|| roots.first().copied())?;
+    let Some(root) = path[0].or_else(|| roots.first().copied()) else {
+        return action;
+    };
     let projects = children(Some(root));
     let project = path[1].or_else(|| projects.first().copied());
-    let mut action = None;
     ui.horizontal(|ui| {
         action = scope_control(
             ui,
@@ -127,7 +131,8 @@ pub(super) fn show(
             &roots,
             true,
             view.active_titles.contains(graph.nodes[root].id.as_str()),
-        );
+        )
+        .or(action.take());
         if let Some(project) = project {
             action = scope_control(
                 ui,

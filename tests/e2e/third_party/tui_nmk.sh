@@ -78,7 +78,7 @@ def verify_reply_panel
   abort 'reply source started before the tab was opened' if registry.dig('sessions', @reply_node)
   until_true('fixture managers did not initialize their provider store') do
     path = File.join(@tmp, 'manager-recoveries')
-    File.file?(path) && (%w[m1 m2] - File.readlines(path,chomp:true)).empty?
+    File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
   end
   abort 'pending list must replace managers' if first.include?('K1 Verify 1')
   # Both edges of the five-cell document button must open the root Markdown.
@@ -330,7 +330,7 @@ begin
     end
     decisions[:d9].merge!(worker:'k5',worker_plan:0)
   end
-  File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1',m2:'M2'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
+  File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
   begin
     start_tui
     shown('[Ctrl+Q]')
@@ -344,14 +344,15 @@ begin
       exit
     end
     click('[…]')
-    shown('New scheduler')
-    shown('NMK Settings')
+    menu = shown('NMK Settings')
+    abort 'one M per workspace: the canvas still offers New scheduler' if menu.include?('New scheduler')
     capture('tui-graph-menu')
     key('Escape')
     root_line,root_y=shown('[ ▤ ]').lines.each_with_index.find { |line,_| line.include?('[ ▤ ]') }
     root_x=root_line.index('[ ▤ ]')+3
     tmux('send-keys','-l','-t',@target,"\e[<2;#{root_x};#{root_y+1}M\e[<2;#{root_x};#{root_y+1}m")
-    shown('Assign scheduler')
+    node_menu = shown('Quick actions')
+    abort 'one M per workspace: the node still offers Assign scheduler' if node_menu.include?('Assign scheduler')
     capture('tui-node-menu')
     key('Escape')
 
@@ -387,15 +388,15 @@ begin
     frame=shown('[F7 Back]')
     abort 'worker grid reduces native terminal space' if frame.include?('K1 Verify 1')
     capture('tui-columns-agent')
-    until_true('node startup did not register both managers and the idle requirement') do
+    until_true('node startup did not register the manager and the idle requirement') do
       sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
-      managers = %w[m1 m2].map { |node| sessions.dig(node,'codex') }
+      managers = %w[m1].map { |node| sessions.dig(node,'codex') }
       requirement = sessions.find { |node,providers| node.start_with?('n-') && providers['codex'] }
-      managers.all? && requirement && (managers + [requirement.last.fetch('codex')]).uniq.size == 3
+      managers.all? && requirement && (managers + [requirement.last.fetch('codex')]).uniq.size == 2
     end
-    until_true('startup recovery did not reach both native manager sessions') do
+    until_true('startup recovery did not reach the native manager session') do
       path = File.join(@tmp, 'manager-recoveries')
-      File.file?(path) && (%w[m1 m2] - File.readlines(path,chomp:true)).empty?
+      File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
     end
     tmux('send-keys','-l','-t',@target,'Check local workspace animation')
     shown('Check local workspace animation')
@@ -487,7 +488,6 @@ begin
     end
     sessions_after=JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions')
     abort 'M1 reused a session across model providers' if sessions_before.dig('m1','codex') == sessions_after.dig('m1','codex')
-    abort 'M2 session changed along with M1' unless sessions_before.dig('m2','codex') == sessions_after.dig('m2','codex')
     old_manager = sessions_before.fetch('m1').fetch('codex')
     recovery_log = File.join(@tmp, 'manager-recoveries')
     recoveries = File.readlines(recovery_log, chomp:true).count('m1')

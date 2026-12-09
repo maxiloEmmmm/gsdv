@@ -4,10 +4,12 @@
 //! native agents happens later, one digest per idle agent (see mailbox).
 
 mod agent_settings;
+mod handoff;
 mod notify;
 mod report;
 mod show;
 mod steps;
+mod target;
 
 use super::draft::Action;
 use super::result::Handled;
@@ -121,6 +123,20 @@ impl<D: Default> WorkspaceRuntime<D> {
         let index = self.nmk_validate_caller(&req.workspace, actor, &req.token)?;
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
+        }
+        // The workspace N has no node: it creates documents and hands them over (2.12).
+        if actor == crate::nmk_model::WORKSPACE_N
+            && matches!(
+                req.command,
+                Command::Submit { .. }
+                    | Command::Accept { .. }
+                    | Command::Return { .. }
+                    | Command::Amend { .. }
+                    | Command::Notify { .. }
+                    | Command::StartSteps
+            )
+        {
+            return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
         }
         let passive = matches!(
             &req.command,
@@ -313,6 +329,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 step,
                 text,
             } => self.nmk_report(index, actor, &change_id, &step, &text),
+            Command::Handoff { node, text } => self.nmk_handoff(index, actor, &node, &text),
             Command::Withdraw {
                 decision_id,
                 reason,
