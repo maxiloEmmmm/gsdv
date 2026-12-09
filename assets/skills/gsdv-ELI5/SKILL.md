@@ -27,7 +27,11 @@ Make the first frame answerable with visible labels, then give one specific acti
 
 ## Lay out the article
 
-Arrange each section by what the reader must hold in view at once. Prose that carries the argument reads well at full width. A figure and the passage that interprets it can sit side by side; so can two states of the same system, or two figures that answer one question. A figure that needs room to stay legible can take it, even beyond one screen. The gsdv-panel skill describes the canvas, the visible size gsdv reports, and how blocks take a width.
+The panel is a page larger than the screen. gsdv reports the size of one screen; the article can run many screens down and, where a section benefits, across. Plan the layout together with the argument, section by section, as you would plan the spreads of a textbook chapter.
+
+A column of “paragraph, figure, paragraph, figure” makes the reader scroll back and forth to connect a sentence with the mark it describes. Wherever the reader must hold two things in view at once, put them side by side: the passage that reads a figure next to that figure, the before and after states of the same system, the figure that poses a question next to the one that answers it, a worked calculation next to the table it draws from. Prose that carries the argument from one spread to the next can span the visible width between them.
+
+Size each column for its content and let the row take the room it needs. A prose column reads well at roughly 320 to 560 px; a figure needs the width at which its labels stay legible. Keep each single column within one screen so it reads without scrolling inside it. The row that holds them can be wider than the screen, and the reader scrolls across it. The gsdv-panel skill describes the canvas, the visible size gsdv reports, and how blocks take a width.
 
 ## Deliver the article
 
