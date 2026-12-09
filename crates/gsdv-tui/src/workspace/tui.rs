@@ -122,8 +122,8 @@ pub(super) enum TuiAppAction {
     ManageNmk(PathBuf, String, NmkAgentAction),
     /// Save the model and provider defaults for the addressed workspace.
     NmkWorkspaceModels(PathBuf, NmkWorkspaceModels, NmkDefaults),
-    /// Apply a popup choice or column input to the still-open parent draft.
-    NmkSettingsDraft(uiloop::OverlayId, Vec<usize>, String),
+    /// Apply a popup choice or column input to the still-open NMK settings table.
+    NmkSettingsEdit(uiloop::OverlayId, nmk_settings::Edit),
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择一个 pane 及其 Agent tab。
@@ -556,9 +556,9 @@ impl WorkspaceApp {
             TuiAppAction::ManageNmk(path, id, action) => {
                 self.apply_nmk_agent_action(&path, &id, action)
             }
-            TuiAppAction::NmkSettingsDraft(parent, fields, value) => {
-                if let Some(TuiLayer::Form(form)) = self.tui_layer_mut(parent) {
-                    nmk_settings::apply(form, &fields, &value);
+            TuiAppAction::NmkSettingsEdit(parent, edit) => {
+                if let Some(TuiLayer::NmkSettings(table)) = self.tui_layer_mut(parent) {
+                    table.apply(edit);
                     self.mark_render_dirty();
                 }
             }
@@ -1945,10 +1945,8 @@ enum FormSubmit {
         id: String,
         kind: AgentTextField,
     },
-    /// Save NMK models for the workspace that opened the form.
-    NmkWorkspaceModels(PathBuf, AgentKind, Option<String>),
-    /// Text applied to a single column in the parent NMK settings draft.
-    NmkColumn(uiloop::OverlayId, Vec<usize>),
+    /// Text applied to one column of the parent NMK settings table.
+    NmkColumn(uiloop::OverlayId, nmk_settings::Column),
     /// 保存番茄钟三个持久化参数。
     PomodoroSettings,
     /// 保存全局网络代理配置。
@@ -2025,6 +2023,8 @@ enum TuiLayer {
     Menu(ContextMenu),
     /// 编辑表单。
     Form(FormDialog),
+    /// NMK role settings and global defaults table.
+    NmkSettings(Box<nmk_settings::Table>),
     /// 危险动作确认。
     Confirm(termframe::widgets::Confirm<TuiAppAction>),
     /// 快捷操作网格，保留被覆盖的表单或终端。
@@ -3348,7 +3348,10 @@ impl TuiState {
                 } else if matches!(
                     app.tui_layer(),
                     Some(
-                        TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. }
+                        TuiLayer::Form(_)
+                            | TuiLayer::NmkSettings(_)
+                            | TuiLayer::Confirm(_)
+                            | TuiLayer::MarkdownUnsaved { .. }
                     )
                 ) {
                     self.handle_overlay_key(key, app);
@@ -3768,6 +3771,13 @@ impl TuiState {
     /// 适用场景：终端粘贴。示例：表单打开时粘贴路径不会误发给 Agent。
     fn handle_paste(&mut self, text: String, app: &mut WorkspaceApp) {
         if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+            && let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)
+        {
+            table.paste(&text);
+            self.dirty = true;
+            return;
+        }
+        if let Some((id, LayerKind::Native)) = app.tui_input_layer()
             && let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id)
             && let Some(FormField::Text { value, .. }) = form.fields.get_mut(form.active)
         {
@@ -3829,7 +3839,12 @@ impl TuiState {
         }
         if matches!(
             app.tui_layer(),
-            Some(TuiLayer::Form(_) | TuiLayer::Confirm(_) | TuiLayer::MarkdownUnsaved { .. })
+            Some(
+                TuiLayer::Form(_)
+                    | TuiLayer::NmkSettings(_)
+                    | TuiLayer::Confirm(_)
+                    | TuiLayer::MarkdownUnsaved { .. }
+            )
         ) {
             self.handle_overlay_mouse(event, app);
             return;
@@ -3953,7 +3968,7 @@ impl TuiState {
                         app,
                         Some(kind),
                         config.stopped || !app.nmk_host_running(index, id),
-                        Some(app.nmk_model_effort(ws, id, kind).1),
+                        Some(app.nmk_model_effort(ws, id, kind).1.as_str()),
                         (kind == AgentKind::Codex).then_some(true),
                     );
                     if matches!(target, ContextTarget::Node(_))
@@ -4492,6 +4507,7 @@ impl TuiState {
         let Some((id, LayerKind::Native)) = app.tui_input_layer() else {
             return;
         };
+        let language = app.common.app_language;
         let Some(layer) = app.tui_layer_mut(id) else {
             return;
         };
@@ -4504,25 +4520,12 @@ impl TuiState {
             }
             TuiLayer::Form(form) => {
                 kind_before = add_agent_form_kind(form);
-                Some(
-                    if let FormSubmit::NmkWorkspaceModels(_, inherited, _) = form.submit {
-                        if let Some(editor) = nmk_settings::mouse_editor(
-                            form,
-                            id,
-                            inherited,
-                            event.column,
-                            event.row,
-                            self.size,
-                        ) {
-                            app.open_tui_layer(editor);
-                            self.dirty = true;
-                            return;
-                        }
-                        nmk_settings::click(form, inherited, event.column, event.row, self.size)
-                    } else {
-                        form.handle_click(event.column, event.row, self.size)
-                    },
-                )
+                Some(form.handle_click(event.column, event.row, self.size))
+            }
+            TuiLayer::NmkSettings(table) => {
+                let outcome = table.click(event.column, event.row, id, self.size, language);
+                self.finish_nmk_settings(id, outcome, app);
+                return;
             }
             _ => None,
         };
@@ -5692,29 +5695,47 @@ impl TuiState {
         self.dirty = true;
     }
 
+    /// Finish an NMK settings key or click: save, close, or open its dropdown or column form.
+    fn finish_nmk_settings(
+        &mut self,
+        id: uiloop::OverlayId,
+        outcome: nmk_settings::Outcome,
+        app: &mut WorkspaceApp,
+    ) {
+        use nmk_settings::Outcome;
+        match outcome {
+            Outcome::None => {}
+            Outcome::Cancel => {
+                app.common.overlays.remove(id);
+            }
+            Outcome::Open(layer) => app.open_tui_layer(layer),
+            Outcome::Submit => {
+                let language = app.common.app_language;
+                if let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)
+                    && let Some(action) = table.submit(language)
+                {
+                    app.common.overlays.remove(id);
+                    app.close_quick_layers();
+                    app.queue_app_event(AppEvent::TuiAction(action));
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Route a key into the top native terminal dialog, e.g. Escape dismisses just its instance.
     fn handle_overlay_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
         let Some((id, LayerKind::Native)) = app.tui_input_layer() else {
             return;
         };
+        let language = app.common.app_language;
         let Some(layer) = app.tui_layer_mut(id) else {
             return;
         };
         let markdown_decision = match layer {
             TuiLayer::Form(form) => {
                 let kind_before = add_agent_form_kind(form);
-                let event = if let FormSubmit::NmkWorkspaceModels(_, inherited, _) = form.submit {
-                    if let Some(editor) =
-                        nmk_settings::key_editor(form, id, inherited, &key, self.size)
-                    {
-                        app.open_tui_layer(editor);
-                        self.dirty = true;
-                        return;
-                    }
-                    nmk_settings::key(form, inherited, &key)
-                } else {
-                    form.handle_key(&key)
-                };
+                let event = form.handle_key(&key);
                 refresh_agent_provider_field(app, id, kind_before);
                 self.finish_form_event(id, event, app);
                 return;
@@ -5722,6 +5743,11 @@ impl TuiState {
             TuiLayer::Confirm(confirm) => {
                 let event = confirm.handle_key(&key);
                 self.finish_form_event(id, event, app);
+                return;
+            }
+            TuiLayer::NmkSettings(table) => {
+                let outcome = table.key(&key, id, self.size, language);
+                self.finish_nmk_settings(id, outcome, app);
                 return;
             }
             TuiLayer::MarkdownUnsaved { pending, x, y } => match key.code {
@@ -6662,27 +6688,16 @@ impl TuiState {
                     );
                 }
                 TuiLayer::Form(form) => {
-                    if let FormSubmit::NmkWorkspaceModels(_, inherited, ref provider) = form.submit
-                    {
-                        nmk_settings::draw(
-                            language,
-                            form,
-                            inherited,
-                            provider.as_deref(),
-                            frame,
-                            self.size,
-                        );
-                    } else {
-                        form.draw_localized(
-                            frame,
-                            self.size,
-                            termframe::widgets::dialog::DIALOG_STYLE,
-                            tr("[Submit]"),
-                            tr("[Cancel]"),
-                            tr("Tab: Next  ↑↓: Choose"),
-                        );
-                    }
+                    form.draw_localized(
+                        frame,
+                        self.size,
+                        termframe::widgets::dialog::DIALOG_STYLE,
+                        tr("[Submit]"),
+                        tr("[Cancel]"),
+                        tr("Tab: Next  ↑↓: Choose"),
+                    );
                 }
+                TuiLayer::NmkSettings(table) => table.draw(language, frame, self.size),
                 TuiLayer::Pomodoro => draw_pomodoro_panel(frame, self.size, app),
                 TuiLayer::MarkdownUnsaved { .. } => {
                     let width = 52_u16.min(self.size.0.saturating_sub(4));
@@ -7066,11 +7081,11 @@ impl WorkspaceApp {
     pub(super) fn open_nmk_settings_table(&mut self, path: &Path) {
         if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
             let provider = self.nmk_workspace_provider(ws, AgentKind::Codex);
-            self.open_tui_layer(TuiLayer::Form(nmk_settings::form(
+            self.open_tui_layer(TuiLayer::NmkSettings(Box::new(nmk_settings::Table::new(
                 ws,
                 &self.nmk_defaults,
                 provider,
-            )));
+            ))));
         }
     }
 }
@@ -7550,15 +7565,9 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             };
             Ok(TuiAppAction::ManageNmk(path.clone(), id.clone(), action))
         }
-        FormSubmit::NmkColumn(parent, fields) => Ok(TuiAppAction::NmkSettingsDraft(
+        FormSubmit::NmkColumn(parent, column) => Ok(TuiAppAction::NmkSettingsEdit(
             *parent,
-            fields.clone(),
-            form_text(form, 0),
-        )),
-        FormSubmit::NmkWorkspaceModels(path, ..) => Ok(TuiAppAction::NmkWorkspaceModels(
-            path.clone(),
-            nmk_settings::values(form),
-            nmk_settings::global_values(form, app.common.app_language)?,
+            nmk_settings::Edit::Column(*column, nmk_settings::Value::Text(form_text(form, 0))),
         )),
         FormSubmit::AgentText { target, kind } => {
             let value = form_text(form, 0);

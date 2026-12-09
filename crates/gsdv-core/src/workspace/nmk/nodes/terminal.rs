@@ -5,22 +5,6 @@ use crate::nmk_journal::NmkEvent;
 /// Codex's own name for its default model provider (what "" resolves to).
 const CODEX_DEFAULT_PROVIDER: &str = "openai";
 
-/// Keyboard input received during an asynchronous PTY launch.
-pub(super) enum NodeInput {
-    /// Bytes produced by the frontend's native key encoder.
-    Keys(Vec<u8>),
-    /// Literal paste text to encode using the child's terminal mode.
-    Paste(String),
-}
-impl NodeInput {
-    /// Write a queued event. Example: paste is encoded only after the PTY exists.
-    fn write(self, host: &mut WorkspaceTerminalHost) {
-        match self {
-            Self::Keys(bytes) => host.write_bytes(&bytes),
-            Self::Paste(text) => host.paste_text(&text),
-        }
-    }
-}
 impl WorkspaceRuntime {
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
     pub fn nmk_node_busy(&self, path: &Path, id: &str) -> bool {
@@ -148,54 +132,6 @@ impl WorkspaceRuntime {
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }
-    }
-
-    /// Route native keyboard bytes, e.g. retain a function key while the terminal starts.
-    pub fn nmk_write_input(&mut self, path: &Path, id: &str, kind: AgentKind, bytes: Vec<u8>) {
-        self.queue_nmk_input(path, id, kind, NodeInput::Keys(bytes));
-    }
-
-    /// Route pasted text, e.g. multiple lines in a bracketed paste.
-    pub fn nmk_paste(&mut self, path: &Path, id: &str, kind: AgentKind, text: String) {
-        self.queue_nmk_input(path, id, kind, NodeInput::Paste(text));
-    }
-
-    /// Keep startup input in arrival order. Example: a paste followed by Enter reaches the same provider.
-    fn queue_nmk_input(&mut self, path: &Path, id: &str, kind: AgentKind, input: NodeInput) {
-        let Some(_) = self
-            .nmk_views
-            .get(path)
-            .and_then(|v| v.live.get(id))
-            .filter(|n| n.kind == kind)
-        else {
-            return;
-        };
-        match &input {
-            NodeInput::Keys(bytes) => self.nmk_observe_draft_input(path, id, kind, bytes, false),
-            NodeInput::Paste(text) => {
-                self.nmk_observe_draft_input(path, id, kind, text.as_bytes(), true)
-            }
-        }
-        let Some(live) = self
-            .nmk_views
-            .get_mut(path)
-            .and_then(|view| view.live.get_mut(id))
-        else {
-            return;
-        };
-        if matches!(&input, NodeInput::Keys(bytes) if bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n')))
-        {
-            live.user_enter_at = Some(Instant::now());
-        }
-        if let Some(host) = &mut live.host {
-            if !host.has_exited() {
-                input.write(host)
-            }
-        } else {
-            live.input.push(input)
-        }
-        // A human turn is new input, not a provider replay.
-        self.nmk_user_input(path, id);
     }
 
     /// Accept an asynchronous launch only if its node generation is still live. Example: close workspace while starting.

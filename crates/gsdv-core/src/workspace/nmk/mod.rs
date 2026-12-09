@@ -21,7 +21,7 @@ mod queue;
 mod result;
 mod spec;
 mod worktree;
-pub use nodes::WorkspaceNodes;
+pub use nodes::{NmkInput, WorkspaceNodes};
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
 pub enum RuntimeEvent {
@@ -43,6 +43,8 @@ pub enum RuntimeEvent {
     SocketReady,
     /// Apply a relationship graph click to its workspace.
     Canvas(PathBuf, crate::nmk_canvas::NmkCanvasAction),
+    /// User keys, paste or quick reply for a node's terminal; the only input route to N/M/K.
+    Input(PathBuf, String, AgentKind, NmkInput),
     /// Detach the visible terminal without stopping its provider, e.g. F7 on k1.
     Close(PathBuf, String, AgentKind),
     /// A real interactive PTY finished opening for this generation.
@@ -241,6 +243,7 @@ impl WorkspaceRuntime {
                 }
             }
             RuntimeEvent::Canvas(path, action) => self.nmk_canvas_action(&path, action),
+            RuntimeEvent::Input(path, id, kind, input) => self.nmk_input(&path, &id, kind, input),
             RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)

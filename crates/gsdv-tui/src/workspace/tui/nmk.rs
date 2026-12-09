@@ -158,7 +158,14 @@ impl NativePane {
             .map(WorkspaceTerminalHost::tui_key_modes)
             .unwrap_or_default();
         if let Some(bytes) = termframe::input::encode_key(&key, modes) {
-            app.nmk_write_input(workspace, id, *kind, bytes);
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Input(
+                    workspace.to_owned(),
+                    id.clone(),
+                    *kind,
+                    NmkInput::Keys(bytes),
+                ),
+            )));
         }
     }
 
@@ -487,7 +494,14 @@ impl NmkTui {
             && let Some((id, kind)) = &pane.target
         {
             pane.terminal.live();
-            app.nmk_paste(&workspace, id, *kind, text.to_owned());
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Input(
+                    workspace,
+                    id.clone(),
+                    *kind,
+                    NmkInput::Paste(text.to_owned()),
+                ),
+            )));
         }
     }
 

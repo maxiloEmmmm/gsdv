@@ -10,10 +10,10 @@ use super::workflow::{
     workflow_tasks_for_display, workflow_trees_for_display,
 };
 pub use nmk_agent_config::{
-    NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels, default_effort, default_model,
-    nmk_effort_levels,
+    Effort, ModelSetting, NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels, RoleModels,
+    RoleSetting, default_model,
 };
-pub use nmk_defaults::{NmkDefaults, RoleDefaults};
+pub use nmk_defaults::NmkDefaults;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -740,6 +740,23 @@ pub enum NmkRole {
 }
 
 impl NmkRole {
+    /// Every role in settings-table order.
+    pub const ALL: [Self; 3] = [Self::N, Self::M, Self::K];
+
+    /// Position in [`Self::ALL`] and in per-role settings arrays, e.g. M -> 1.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Short label shown in settings tables, e.g. K -> "K".
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::N => "N",
+            Self::M => "M",
+            Self::K => "K",
+        }
+    }
+
     /// Role of an agent ID, e.g. "n-root-r001" -> N, "m2" -> M, "k14" -> K, "x1" -> None.
     pub fn of(id: &str) -> Option<Self> {
         if id.starts_with(Self::N.prefix()) {
@@ -806,7 +823,6 @@ pub struct NmkState {
     /// Whether the workspace currently uses this view.
     pub enabled: bool,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
-    #[serde(deserialize_with = "nmk_agent_config::read_models")]
     pub models: NmkWorkspaceModels,
     /// Explicit manager IDs and user-visible names.
     pub managers: BTreeMap<String, String>,
@@ -871,8 +887,11 @@ pub struct NmkState {
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
-    /// Selected provider per logical agent.
+    /// Agent the user chose from a node's menu; it outranks every other choice.
     providers: BTreeMap<String, AgentKind>,
+    /// Agent M chose with `dispatch --provider`; the user's menu choice outranks it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    dispatch_providers: BTreeMap<String, AgentKind>,
     /// Independent provider session slots for each logical agent.
     sessions: BTreeMap<String, BTreeMap<AgentKind, String>>,
     /// Model provider each saved session was created on ("" = the CLI default), e.g. k2/codex -> "example-provider".
@@ -914,6 +933,7 @@ impl Default for NmkState {
             steps_own_changes: false,
             agent_configs: Default::default(),
             providers: Default::default(),
+            dispatch_providers: Default::default(),
             sessions: Default::default(),
             session_providers: Default::default(),
             global_codex_providers: Default::default(),
@@ -1371,6 +1391,7 @@ impl NmkState {
         self.assignments.retain(|_, manager| manager != id);
         self.agent_configs.remove(id);
         self.providers.remove(id);
+        self.dispatch_providers.remove(id);
         self.sessions.remove(id);
         self.session_providers.remove(id);
         self.global_codex_providers.remove(id);
@@ -1406,17 +1427,23 @@ impl NmkState {
         );
         Ok(id)
     }
-    /// Resolve one node's provider, e.g. unset node inherits the workspace provider.
+    /// Resolve one node's agent: the user's menu choice, then M's dispatch choice, then the
+    /// role setting, e.g. k2 set to Claude by the user stays Claude after `--provider codex`.
     pub fn provider(&self, agent: &str, fallback: AgentKind) -> AgentKind {
         self.providers
             .get(agent)
+            .or_else(|| self.dispatch_providers.get(agent))
             .copied()
             .or_else(|| self.models.agent(agent))
             .unwrap_or(fallback)
     }
-    /// Switch a node's selected provider while keeping both resume IDs.
+    /// Record the user's menu choice while keeping both resume IDs, e.g. k2 -> Claude.
     pub fn set_provider(&mut self, agent: &str, provider: AgentKind) {
         self.providers.insert(agent.to_owned(), provider);
+    }
+    /// Record M's `dispatch --provider` choice, below the user's menu choice.
+    pub fn set_dispatch_provider(&mut self, agent: &str, provider: AgentKind) {
+        self.dispatch_providers.insert(agent.to_owned(), provider);
     }
     /// Recover the opaque session ID for a specific provider, e.g. k2/Claude -> session UUID.
     pub fn session(&self, agent: &str, provider: AgentKind) -> Option<&str> {

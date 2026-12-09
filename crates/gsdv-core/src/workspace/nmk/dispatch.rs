@@ -672,7 +672,7 @@ impl WorkspaceRuntime {
             state.workers.get_mut(&worker).unwrap().label = label;
         }
         if let Some(provider) = provider {
-            state.set_provider(&worker, provider);
+            state.set_dispatch_provider(&worker, provider);
         }
         Ok(worker)
     }

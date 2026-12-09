@@ -1,644 +1,703 @@
-//! NMK settings table. Hidden agent-specific fields stay in the draft when a role switches agent.
+//! NMK settings table: one draft of the project role settings and the global defaults.
+//! Cells are addressed by (role, column) enums; drawing and hit testing share one layout.
 use super::*;
-use gsdv_core::nmk_model::{
-    NmkRole, RoleDefaults, default_effort, default_model, nmk_effort_levels,
-};
+use gsdv_core::nmk_model::{Effort, NmkRole, default_model};
+use termframe::text::display_width;
 use termframe::widgets::DialogEvent;
 
-const ROLES: [(NmkRole, &str); 3] = [(NmkRole::N, "N"), (NmkRole::M, "M"), (NmkRole::K, "K")];
-const HEADINGS: [&str; 4] = ["Agent", "Model", "Effort", "Provider"];
-// Draft order within a role: agent, Codex model/effort, Claude model/effort, Codex provider.
-const STRIDE: usize = 6;
-const SHARED: usize = ROLES.len() * STRIDE;
-
-const GLOBAL_AGENT: usize = SHARED + 1;
-const GLOBAL_PROVIDER: usize = GLOBAL_AGENT + 1;
-const GROUPS: [(&str, NmkRole, AgentKind); 3] = [
-    ("Codex N/M", NmkRole::N, AgentKind::Codex),
-    ("Codex K", NmkRole::K, AgentKind::Codex),
-    ("Claude N/M/K", NmkRole::N, AgentKind::Claude),
-];
-
-const SUITE_CONCURRENCY: usize = GLOBAL_PROVIDER + 1 + GROUPS.len() * 2;
-
-/// Build a choice with D at index zero, e.g. an unset Claude effort shows D.
-fn choice(label: &str, options: &[&str], value: Option<&str>) -> FormField {
-    FormField::Choice {
-        label: label.into(),
-        selected: options
-            .iter()
-            .position(|v| Some(*v) == value)
-            .map_or(0, |i| i + 1),
-        options: std::iter::once("D")
-            .chain(options.iter().copied())
-            .map(str::to_owned)
-            .collect(),
-    }
+/// A column of the project role table, e.g. Effort of M.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Column {
+    /// Agent the role runs.
+    Agent,
+    /// Model of the role's effective agent.
+    Model,
+    /// Effort of the role's effective agent.
+    Effort,
+    /// Codex provider of the role (Codex rows only).
+    Provider,
 }
 
-/// Open the workspace draft, e.g. keep the saved Codex model behind a Claude row.
-pub(super) fn form(
-    ws: &WorkspaceViewData,
-    defaults: &NmkDefaults,
-    provider: Option<String>,
-) -> FormDialog {
-    let mut models = ws.nmk.models.clone();
-    let mut fields = Vec::with_capacity(SUITE_CONCURRENCY + 1);
-    for (role, _) in ROLES {
-        fields.push(choice(
-            "Agent",
-            &AgentKind::all().map(AgentKind::title),
-            models.role_agent_mut(role).map(AgentKind::title),
-        ));
-        for kind in AgentKind::all() {
-            let entry = models.role_fields(role, kind);
-            fields.push(FormField::Text {
-                label: "Model".into(),
-                value: std::mem::take(entry.model),
-            });
-            fields.push(choice(
-                "Effort",
-                nmk_effort_levels(kind),
-                entry.effort.as_deref(),
-            ));
-        }
-        let provider = models
-            .role_fields(role, AgentKind::Codex)
-            .provider
-            .expect("Codex provider");
-        fields.push(FormField::Text {
-            label: "Provider".into(),
-            value: std::mem::take(provider),
-        });
-    }
-    fields.push(FormField::Text {
-        label: "Shared Codex provider".into(),
-        value: models.model_provider,
-    });
-    fields.push(choice(
-        "Global agent",
-        &AgentKind::all().map(AgentKind::title),
-        defaults.agent.map(AgentKind::title),
-    ));
-    fields.push(FormField::Text {
-        label: "Global Codex provider".into(),
-        value: defaults.provider.clone(),
-    });
-    for (_, role, kind) in GROUPS {
-        let group = defaults.group(role, kind);
-        fields.push(FormField::Text {
-            label: "Global model".into(),
-            value: group.model.clone(),
-        });
-        fields.push(choice(
-            "Global effort",
-            nmk_effort_levels(kind),
-            Some(&group.effort),
-        ));
-    }
-    fields.push(FormField::Text {
-        label: "Suite concurrency (global)".into(),
-        value: defaults
-            .suite_concurrency
-            .map(|n| n.to_string())
-            .unwrap_or_default(),
-    });
-    FormDialog {
-        title: "NMK Settings".into(),
-        fields,
-        active: 0,
-        error: None,
-        submit: FormSubmit::NmkWorkspaceModels(ws.path.clone(), ws.agent_kind, provider),
-    }
-}
+impl Column {
+    /// Columns in display order.
+    const ALL: [Self; 4] = [Self::Agent, Self::Model, Self::Effort, Self::Provider];
 
-/// Resolve the selected role agent, e.g. D returns None so the workspace agent applies.
-fn agent(form: &FormDialog, field: usize) -> Option<AgentKind> {
-    match form_choice(form, field) {
-        1 => Some(AgentKind::Codex),
-        2 => Some(AgentKind::Claude),
-        _ => None,
-    }
-}
-
-/// Read the entire draft on save, e.g. an inactive Claude model survives a switch to Codex.
-pub(super) fn values(form: &FormDialog) -> NmkWorkspaceModels {
-    let mut models = NmkWorkspaceModels::default();
-    for (row, (role, _)) in ROLES.into_iter().enumerate() {
-        let base = row * STRIDE;
-        *models.role_agent_mut(role) = agent(form, base);
-        for (offset, kind) in [(1, AgentKind::Codex), (3, AgentKind::Claude)] {
-            let entry = models.role_fields(role, kind);
-            *entry.model = form_text(form, base + offset);
-            *entry.effort = form_choice(form, base + offset + 1)
-                .checked_sub(1)
-                .and_then(|i| nmk_effort_levels(kind).get(i))
-                .map(|v| (*v).to_owned());
-            if let Some(provider) = entry.provider {
-                *provider = form_text(form, base + 5);
-            }
+    /// Untranslated heading, e.g. Effort -> "Effort".
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Model => "Model",
+            Self::Effort => "Effort",
+            Self::Provider => "Provider",
         }
     }
-    models.model_provider = form_text(form, SHARED);
-    models
 }
 
-/// Collect the global draft only on Save, e.g. clearing the Claude effort restores high.
-pub(super) fn global_values(
-    form: &FormDialog,
-    language: AppLanguage,
-) -> Result<NmkDefaults, String> {
-    let group = |row: usize| {
-        let field = GLOBAL_PROVIDER + 1 + row * 2;
-        let effort = match &form.fields[field + 1] {
-            FormField::Choice {
-                options, selected, ..
-            } if *selected > 0 => options[*selected].clone(),
-            _ => String::new(),
-        };
-        RoleDefaults {
-            model: form_text(form, field),
-            effort,
-        }
-    };
-    let limit = form_text(form, SUITE_CONCURRENCY);
-    let suite_concurrency = if limit.trim().is_empty() {
-        None
-    } else {
-        Some(limit.trim().parse().map_err(|_| {
-            i18n::text(language, "Suite concurrency must be a positive integer").to_owned()
-        })?)
-    };
-    Ok(NmkDefaults {
-        suite_concurrency,
-        agent: agent(form, GLOBAL_AGENT),
-        provider: form_text(form, GLOBAL_PROVIDER),
-        codex_nm: group(0),
-        codex_k: group(1),
-        claude: group(2),
-    })
+/// Field of one global role setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    /// Model name.
+    Model,
+    /// Reasoning effort.
+    Effort,
 }
 
-/// Map the four displayed columns to form fields, e.g. a Claude provider has no focus target.
-fn cells(form: &FormDialog, inherited: AgentKind, row: usize) -> [Option<usize>; 4] {
-    let base = row * STRIDE;
-    let codex = agent(form, base)
-        .or_else(|| agent(form, GLOBAL_AGENT))
-        .unwrap_or(inherited)
-        == AgentKind::Codex;
-    let model = base + if codex { 1 } else { 3 };
-    [
-        Some(base),
-        Some(model),
-        Some(model + 1),
-        codex.then_some(base + 5),
-    ]
+/// One editable cell of the table, e.g. `Role(M, Effort)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cell {
+    /// Project setting of a role.
+    Role(NmkRole, Column),
+    /// Project-wide shared Codex provider.
+    SharedProvider,
+    /// Global default agent.
+    GlobalAgent,
+    /// Global Codex provider.
+    GlobalProvider,
+    /// Global model or effort of a role and agent.
+    Global(NmkRole, AgentKind, Field),
+    /// Global Suite concurrency.
+    Suite,
 }
 
-/// Open a dropdown or batch text field for the addressed cells, e.g. an Effort heading targets three roles.
-fn editor(
-    form: &FormDialog,
-    parent: uiloop::OverlayId,
-    inherited: AgentKind,
-    row: Option<usize>,
-    col: usize,
-    rect: TuiRect,
-) -> Option<TuiLayer> {
-    let targets: Vec<_> = (0..ROLES.len())
-        .filter(|&i| row.is_none_or(|selected| selected == i))
-        .filter_map(|i| cells(form, inherited, i)[col])
-        .collect();
-    let (&first, _) = targets.split_first()?;
-    match &form.fields[first] {
-        FormField::Text { .. } if row.is_none() => Some(TuiLayer::Form(FormDialog {
-            title: format!("Set {} for all applicable roles", HEADINGS[col]),
-            fields: vec![FormField::Text {
-                label: HEADINGS[col].into(),
-                value: String::new(),
-            }],
-            active: 0,
-            submit: FormSubmit::NmkColumn(parent, targets),
+/// A value chosen from a dropdown or typed into a column form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Value {
+    /// Agent choice; None inherits.
+    Agent(Option<AgentKind>),
+    /// Effort choice; None inherits.
+    Effort(Option<Effort>),
+    /// Text for a model or provider.
+    Text(String),
+}
+
+/// An edit sent back to the open table by one of its popups.
+#[derive(Debug, Clone)]
+pub(crate) enum Edit {
+    /// Set one cell, e.g. M's Effort -> medium.
+    Cell(Cell, Value),
+    /// Set a whole project column where it applies, e.g. Provider skips Claude rows.
+    Column(Column, Value),
+}
+
+/// Action buttons on the bottom row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    /// Save and close.
+    Save,
+    /// Close without saving.
+    Cancel,
+}
+
+/// One positioned element of the table.
+#[derive(Debug, Clone)]
+enum Item {
+    /// Static text.
+    Label(String),
+    /// Project column heading; clicking edits the whole column.
+    Header(Column),
+    /// Editable cell.
+    Cell(Cell),
+    /// Action button with its translated label.
+    Button(Button, &'static str),
+    /// Key hints or the validation error beside the buttons.
+    Hint(String),
+}
+
+/// What a key or click asks the TUI to do next.
+pub(super) enum Outcome {
+    /// Repaint only.
+    None,
+    /// Save the draft.
+    Submit,
+    /// Close without saving.
+    Cancel,
+    /// Open a popup layer, e.g. a dropdown.
+    Open(TuiLayer),
+}
+
+/// Open settings draft for one workspace.
+#[derive(Debug, Clone)]
+pub(super) struct Table {
+    /// Workspace the draft is saved to.
+    path: PathBuf,
+    /// Workspace agent, inherited when the global agent is D.
+    workspace_agent: AgentKind,
+    /// Workspace Codex provider shown when the global provider is D.
+    workspace_provider: Option<String>,
+    /// Project role settings draft.
+    models: NmkWorkspaceModels,
+    /// Global defaults draft.
+    defaults: NmkDefaults,
+    /// Suite concurrency text; empty inherits.
+    suite: String,
+    /// Focused cell.
+    focus: Cell,
+    /// Validation error shown instead of the hints.
+    error: Option<String>,
+}
+
+impl Table {
+    /// Start a draft from saved settings, e.g. a Claude M keeps its hidden Codex model.
+    pub(super) fn new(
+        ws: &WorkspaceViewData,
+        defaults: &NmkDefaults,
+        provider: Option<String>,
+    ) -> Self {
+        Self {
+            path: ws.path.clone(),
+            workspace_agent: ws.agent_kind,
+            workspace_provider: provider,
+            models: ws.nmk.models.clone(),
+            defaults: defaults.clone(),
+            suite: defaults
+                .suite_concurrency
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            focus: Cell::Role(NmkRole::N, Column::Agent),
             error: None,
-        })),
-        FormField::Choice { .. } => {
-            let (x, _) = column(rect, col);
-            choice_menu(
-                form,
-                parent,
-                targets,
-                x,
-                rect.y + row.map_or(2, |i| 3 + i as u16),
-            )
-        }
-        _ => None,
-    }
-}
-
-/// Open a cell or column dropdown, e.g. a mixed effort column offers all Codex choices.
-fn choice_menu(
-    form: &FormDialog,
-    parent: uiloop::OverlayId,
-    targets: Vec<usize>,
-    x: u16,
-    y: u16,
-) -> Option<TuiLayer> {
-    let options = targets
-        .iter()
-        .filter_map(|&i| match &form.fields[i] {
-            FormField::Choice { options, .. } => Some(options),
-            _ => None,
-        })
-        .max_by_key(|options| options.len())?;
-    let items = options
-        .iter()
-        .map(|value| MenuItem {
-            label: value.clone(),
-            action: Some(MenuAction::Queue(TuiAppAction::NmkSettingsDraft(
-                parent,
-                targets.clone(),
-                value.clone(),
-            ))),
-        })
-        .collect();
-    let mut menu = ContextMenu::new(x, y, items);
-    if targets.len() == 1 {
-        menu.selected = form_choice(form, targets[0]);
-    }
-    Some(TuiLayer::Menu(menu))
-}
-
-/// Place global field pairs in their own rows, e.g. the final row holds Claude model and effort.
-fn global_cell(rect: TuiRect, field: usize) -> TuiRect {
-    if field == SUITE_CONCURRENCY {
-        let (left, row) = if rect.height < 13 {
-            (rect.width.saturating_sub(8), 5)
-        } else {
-            (30.min(rect.width.saturating_sub(8)), 11)
-        };
-        return TuiRect::new(
-            rect.x + left,
-            rect.y + row,
-            rect.width.saturating_sub(left + 2),
-            1,
-        );
-    }
-    let offset = field - GLOBAL_AGENT;
-    let split = rect.width * 3 / 5;
-    let label = if rect.width < 60 { 15 } else { 27 };
-    let (left, right) = if offset % 2 == 0 {
-        (label, split)
-    } else {
-        (split, rect.width.saturating_sub(2))
-    };
-    TuiRect::new(
-        rect.x + left,
-        rect.y + 7 + (offset / 2) as u16,
-        right.saturating_sub(left),
-        1,
-    )
-}
-
-/// Click a header to edit its whole column, or a choice cell for its dropdown.
-pub(super) fn mouse_editor(
-    form: &mut FormDialog,
-    parent: uiloop::OverlayId,
-    inherited: AgentKind,
-    x: u16,
-    y: u16,
-    screen: (u16, u16),
-) -> Option<TuiLayer> {
-    let rect = layout(screen);
-    if let Some(field) =
-        (GLOBAL_AGENT..form.fields.len()).find(|&field| global_cell(rect, field).contains(x, y))
-    {
-        form.active = field;
-        let cell = global_cell(rect, field);
-        return choice_menu(form, parent, vec![field], cell.x, cell.y + 1);
-    }
-    if !rect.contains(x, y) || !(rect.y + 1..=rect.y + 4).contains(&y) {
-        return None;
-    }
-    let col = (0..HEADINGS.len()).find(|&col| {
-        let (start, width) = column(rect, col);
-        (start..start + width).contains(&x)
-    })?;
-    let row = usize::from(y - rect.y - 1).checked_sub(1);
-    if let Some(i) = row {
-        form.active = cells(form, inherited, i)[col]?;
-    }
-    editor(form, parent, inherited, row, col, rect)
-}
-
-/// Open the focused choice, e.g. Down on M's Agent opens D, codex and claude.
-pub(super) fn key_editor(
-    form: &FormDialog,
-    parent: uiloop::OverlayId,
-    inherited: AgentKind,
-    key: &KeyEvent,
-    screen: (u16, u16),
-) -> Option<TuiLayer> {
-    if !matches!(
-        key.code,
-        KeyCode::Char(' ') | KeyCode::Down | KeyCode::Up | KeyCode::Left | KeyCode::Right
-    ) || !matches!(form.fields.get(form.active), Some(FormField::Choice { .. }))
-    {
-        return None;
-    }
-    if form.active >= GLOBAL_AGENT {
-        let cell = global_cell(layout(screen), form.active);
-        return choice_menu(form, parent, vec![form.active], cell.x, cell.y + 1);
-    }
-    let row = form.active / STRIDE;
-    let col = cells(form, inherited, row)
-        .iter()
-        .position(|field| *field == Some(form.active))?;
-    editor(form, parent, inherited, Some(row), col, layout(screen))
-}
-
-/// Apply to the originating settings draft, e.g. mixed Effort xhigh only updates Codex rows.
-pub(super) fn apply(form: &mut FormDialog, fields: &[usize], value: &str) {
-    for &i in fields {
-        match form.fields.get_mut(i) {
-            Some(FormField::Text { value: text, .. }) => value.clone_into(text),
-            Some(FormField::Choice {
-                options, selected, ..
-            }) => {
-                if let Some(index) = options.iter().position(|option| option == value) {
-                    *selected = index;
-                }
-            }
-            None => {}
         }
     }
-}
 
-/// Tab traverses visible fields only. Example: Claude effort → next role's agent.
-pub(super) fn key(form: &mut FormDialog, inherited: AgentKind, key: &KeyEvent) -> DialogEvent {
-    if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-        return form.handle_key(key);
+    /// Agent a D role runs, e.g. global D -> the workspace agent.
+    fn inherited(&self) -> AgentKind {
+        self.defaults.agent.unwrap_or(self.workspace_agent)
     }
-    let visible: Vec<_> = (0..ROLES.len())
-        .flat_map(|row| cells(form, inherited, row))
-        .flatten()
-        .chain(SHARED..form.fields.len())
-        .collect();
-    let i = visible
-        .iter()
-        .position(|&field| field == form.active)
-        .unwrap_or(0);
-    let step = if key.code == KeyCode::BackTab {
-        visible.len() - 1
-    } else {
-        1
-    };
-    form.active = visible[(i + step) % visible.len()];
-    DialogEvent::None
-}
 
-/// Use the same geometry for drawing and input, e.g. a narrow terminal still has four columns.
-fn layout(screen: (u16, u16)) -> TuiRect {
-    let width = screen.0.saturating_sub(2).min(92);
-    let height = screen.1.min(14);
-    TuiRect::new(
-        (screen.0 - width) / 2,
-        (screen.1 - height) / 2,
-        width,
-        height,
-    )
-}
-
-/// Return a table column's horizontal bounds, e.g. Model gets two shares for a longer name.
-fn column(rect: TuiRect, col: usize) -> (u16, u16) {
-    let available = rect.width.saturating_sub(7);
-    let stops = [0, 2, 5, 7, 10].map(|part| available * part / 10);
-    (rect.x + 5 + stops[col], stops[col + 1] - stops[col])
-}
-
-/// On a 12-line terminal use the bottom border for actions so the legend stays readable.
-fn button_row(rect: TuiRect) -> u16 {
-    rect.bottom()
-        .saturating_sub(if rect.height <= 13 { 1 } else { 2 })
-}
-
-/// Click a field or button, e.g. clicking '-' cannot edit the saved Codex provider.
-pub(super) fn click(
-    form: &mut FormDialog,
-    inherited: AgentKind,
-    x: u16,
-    y: u16,
-    screen: (u16, u16),
-) -> DialogEvent {
-    let rect = layout(screen);
-    if !rect.contains(x, y) {
-        return DialogEvent::None;
+    /// Effective agent of a role row, e.g. M set to Claude -> Claude.
+    fn kind(&self, role: NmkRole) -> AgentKind {
+        self.models.role(role).agent.unwrap_or(self.inherited())
     }
-    let row = y - rect.y;
-    if (2..=4).contains(&row) {
-        for (col, field) in cells(form, inherited, usize::from(row - 2))
+
+    /// Whether a cell can be edited, e.g. a Claude row has no provider.
+    fn editable(&self, cell: Cell) -> bool {
+        match cell {
+            Cell::Role(role, Column::Provider) => self.kind(role) == AgentKind::Codex,
+            _ => true,
+        }
+    }
+
+    /// Editable cells in Tab order, e.g. a Claude row skips Provider.
+    fn tab_order(&self) -> Vec<Cell> {
+        let mut cells: Vec<_> = NmkRole::ALL
             .into_iter()
-            .enumerate()
-        {
-            let (left, width) = column(rect, col);
-            if let Some(field) = field.filter(|_| (left..left + width).contains(&x)) {
-                form.active = field;
-                break;
+            .flat_map(|role| Column::ALL.map(|col| Cell::Role(role, col)))
+            .collect();
+        cells.extend([
+            Cell::SharedProvider,
+            Cell::GlobalAgent,
+            Cell::GlobalProvider,
+        ]);
+        for role in NmkRole::ALL {
+            for kind in AgentKind::all() {
+                cells.extend([Field::Model, Field::Effort].map(|f| Cell::Global(role, kind, f)));
             }
         }
-    } else if global_cell(rect, SUITE_CONCURRENCY).contains(x, y) {
-        form.active = SUITE_CONCURRENCY;
-    } else if row == 5 {
-        form.active = SHARED;
-    } else if y == button_row(rect) {
-        return match x - rect.x {
-            2..=7 => DialogEvent::Submit,
-            10..=17 => DialogEvent::Cancel,
-            _ => DialogEvent::None,
-        };
+        cells.push(Cell::Suite);
+        cells.retain(|&cell| self.editable(cell));
+        cells
     }
-    DialogEvent::None
-}
 
-/// Draw the field value and focus marker, e.g. an empty editable model displays D.
-fn draw_cell(
-    form: &FormDialog,
-    field: Option<usize>,
-    frame: &mut [RenderLine],
-    y: u16,
-    x: u16,
-    width: u16,
-    fallback: &str,
-) {
-    let value = match field.and_then(|i| form.fields.get(i)) {
-        Some(FormField::Text { value, .. }) if value.is_empty() => fallback,
-        Some(FormField::Text { value, .. }) => value.as_str(),
-        Some(FormField::Choice {
-            options, selected, ..
-        }) => {
-            if *selected == 0 {
-                fallback
-            } else {
-                options[*selected].as_str()
+    /// Text behind a text cell, e.g. `Role(K, Model)` -> K's model for its agent.
+    fn text_mut(&mut self, cell: Cell) -> Option<&mut String> {
+        if !self.editable(cell) {
+            return None;
+        }
+        Some(match cell {
+            Cell::Role(role, Column::Model) => {
+                let kind = self.kind(role);
+                &mut self.models.role_mut(role).models.get_mut(kind).model
             }
-        }
-        None => "-",
-    };
-    let arrow = if matches!(
-        field.and_then(|i| form.fields.get(i)),
-        Some(FormField::Choice { .. })
-    ) {
-        " ▾"
-    } else {
-        ""
-    };
-    let marker = if field == Some(form.active) {
-        "›"
-    } else {
-        " "
-    };
-    overlay_text(
-        frame,
-        y,
-        x,
-        &clip_text(&format!("{marker}{value}{arrow}"), width),
-    );
-}
-
-/// Paint the role table with its defaults and actions, e.g. N, M and K share column headings.
-pub(super) fn draw(
-    language: AppLanguage,
-    form: &FormDialog,
-    inherited: AgentKind,
-    provider: Option<&str>,
-    frame: &mut [RenderLine],
-    screen: (u16, u16),
-) {
-    let tr = |key| i18n::text(language, key);
-    let rect = layout(screen);
-    draw_box(
-        frame,
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-        tr("NMK Settings"),
-    );
-    for (col, heading) in HEADINGS.iter().enumerate() {
-        let (x, width) = column(rect, col);
-        overlay_text(
-            frame,
-            rect.y + 1,
-            x + 1,
-            &clip_text(tr(heading), width.saturating_sub(1)),
-        );
-    }
-    for (row, (_, name)) in ROLES.into_iter().enumerate() {
-        let y = rect.y + 2 + row as u16;
-        overlay_text(frame, y, rect.x + 2, name);
-        for (col, field) in cells(form, inherited, row).into_iter().enumerate() {
-            let (x, width) = column(rect, col);
-            draw_cell(form, field, frame, y, x, width, "D");
-        }
-    }
-    overlay_text(frame, rect.y + 5, rect.x + 2, tr("Shared Codex provider"));
-    draw_cell(
-        form,
-        Some(SHARED),
-        frame,
-        rect.y + 5,
-        rect.x + 24,
-        (if rect.height < 13 {
-            rect.width / 2
-        } else {
-            rect.width.saturating_sub(2)
+            Cell::Role(role, Column::Provider) => &mut self.models.role_mut(role).provider,
+            Cell::SharedProvider => &mut self.models.model_provider,
+            Cell::GlobalProvider => &mut self.defaults.provider,
+            Cell::Global(role, kind, Field::Model) => {
+                &mut self.defaults.roles[role.index()].get_mut(kind).model
+            }
+            Cell::Suite => &mut self.suite,
+            _ => return None,
         })
-        .saturating_sub(24),
-        "D",
-    );
-    let inner = rect.width.saturating_sub(4);
-    overlay_text(
-        frame,
-        rect.y + 6,
-        rect.x + 2,
-        &clip_text(
-            tr("Global defaults · D inherits · next agent launch"),
-            inner,
-        ),
-    );
-    overlay_text(
-        frame,
-        rect.y + 7,
-        rect.x + 2,
-        &clip_text(
-            tr("Agent / Provider"),
-            global_cell(rect, GLOBAL_AGENT).x.saturating_sub(rect.x + 2),
-        ),
-    );
-    for (row, (label, _, _)) in GROUPS.iter().enumerate() {
-        let label = if rect.width >= 60 {
-            format!("{label} {}", tr("model/effort"))
-        } else {
-            label.to_string()
-        };
-        overlay_text(frame, rect.y + 8 + row as u16, rect.x + 2, &label);
     }
-    let limit_cell = global_cell(rect, SUITE_CONCURRENCY);
-    let limit_label = if rect.height < 13 {
-        rect.x + rect.width / 2
-    } else {
-        rect.x + 2
-    };
-    overlay_text(
-        frame,
-        limit_cell.y,
-        limit_label,
-        &clip_text(
-            tr("Suite concurrency (global)"),
-            limit_cell.x.saturating_sub(limit_label),
-        ),
-    );
-    let fallback_limit = gsdv_core::nmk_run_slots::default_limit().to_string();
-    for field in GLOBAL_AGENT..form.fields.len() {
-        let cell = global_cell(rect, field);
-        let fallback = match field {
-            SUITE_CONCURRENCY => &fallback_limit,
-            GLOBAL_AGENT => inherited.title(),
-            GLOBAL_PROVIDER => provider.unwrap_or(tr("Codex CLI default")),
-            _ => {
-                let offset = field - GLOBAL_PROVIDER - 1;
-                let (_, role, kind) = GROUPS[offset / 2];
-                if offset % 2 == 0 {
-                    default_model(role, kind)
-                } else {
-                    default_effort(role, kind)
+
+    /// Dropdown choices of a choice cell, e.g. Claude effort -> D, medium, high.
+    fn choices(&self, cell: Cell) -> Option<Vec<Value>> {
+        match cell {
+            Cell::Role(_, Column::Agent) | Cell::GlobalAgent => Some(agent_values()),
+            Cell::Role(role, Column::Effort) => Some(effort_values(self.kind(role))),
+            Cell::Global(_, kind, Field::Effort) => Some(effort_values(kind)),
+            _ => None,
+        }
+    }
+
+    /// Current value of a choice cell, e.g. an unset effort -> Effort(None).
+    fn choice(&self, cell: Cell) -> Option<Value> {
+        Some(match cell {
+            Cell::Role(role, Column::Agent) => Value::Agent(self.models.role(role).agent),
+            Cell::GlobalAgent => Value::Agent(self.defaults.agent),
+            Cell::Role(role, Column::Effort) => {
+                Value::Effort(self.models.role(role).models.get(self.kind(role)).effort)
+            }
+            Cell::Global(role, kind, Field::Effort) => {
+                Value::Effort(self.defaults.setting(role, kind).effort)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Store a value in one cell; a mismatched value is ignored, e.g. xhigh on a Claude row.
+    fn set(&mut self, cell: Cell, value: Value) {
+        match (cell, value) {
+            (Cell::Role(role, Column::Agent), Value::Agent(agent)) => {
+                self.models.role_mut(role).agent = agent
+            }
+            (Cell::GlobalAgent, Value::Agent(agent)) => self.defaults.agent = agent,
+            (Cell::Role(role, Column::Effort), Value::Effort(level)) => {
+                let kind = self.kind(role);
+                if level.is_none_or(|level| level.supported(kind)) {
+                    self.models.role_mut(role).models.get_mut(kind).effort = level;
                 }
             }
+            (Cell::Global(role, kind, Field::Effort), Value::Effort(level)) => {
+                if level.is_none_or(|level| level.supported(kind)) {
+                    self.defaults.roles[role.index()].get_mut(kind).effort = level;
+                }
+            }
+            (cell, Value::Text(text)) => {
+                if let Some(value) = self.text_mut(cell) {
+                    *value = text;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Apply a popup edit, e.g. Provider "next" for every Codex role.
+    pub(super) fn apply(&mut self, edit: Edit) {
+        match edit {
+            Edit::Cell(cell, value) => self.set(cell, value),
+            Edit::Column(column, value) => {
+                for role in NmkRole::ALL {
+                    self.set(Cell::Role(role, column), value.clone());
+                }
+            }
+        }
+    }
+
+    /// Paste into the focused text cell without line breaks.
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(value) = self.text_mut(self.focus) {
+            value.push_str(&text.replace(['\r', '\n'], ""));
+        }
+    }
+
+    /// Displayed value or its inherited fallback, e.g. an empty Codex K global model -> gpt-6.2-sol.
+    fn display(&self, cell: Cell, language: AppLanguage) -> String {
+        if !self.editable(cell) {
+            return "-".into();
+        }
+        let text = |value: &str, fallback: &str| {
+            if value.is_empty() {
+                fallback.to_owned()
+            } else {
+                value.to_owned()
+            }
         };
-        draw_cell(
-            form,
-            Some(field),
-            frame,
-            cell.y,
-            cell.x,
-            cell.width,
-            fallback,
-        );
+        match cell {
+            Cell::Role(role, Column::Agent) => self
+                .models
+                .role(role)
+                .agent
+                .map_or("D", AgentKind::title)
+                .into(),
+            Cell::Role(role, Column::Model) => text(
+                &self.models.role(role).models.get(self.kind(role)).model,
+                "D",
+            ),
+            Cell::Role(role, Column::Effort) => self
+                .models
+                .role(role)
+                .models
+                .get(self.kind(role))
+                .effort
+                .map_or("D", Effort::as_str)
+                .into(),
+            Cell::Role(role, Column::Provider) => text(&self.models.role(role).provider, "D"),
+            Cell::SharedProvider => text(&self.models.model_provider, "D"),
+            Cell::GlobalAgent => self
+                .defaults
+                .agent
+                .unwrap_or(self.workspace_agent)
+                .title()
+                .into(),
+            Cell::GlobalProvider => text(
+                &self.defaults.provider,
+                self.workspace_provider
+                    .as_deref()
+                    .unwrap_or(i18n::text(language, "Codex CLI default")),
+            ),
+            Cell::Global(role, kind, Field::Model) => text(
+                &self.defaults.setting(role, kind).model,
+                default_model(role, kind),
+            ),
+            Cell::Global(role, kind, Field::Effort) => {
+                self.defaults.effort(role, kind).as_str().into()
+            }
+            Cell::Suite => text(
+                &self.suite,
+                &gsdv_core::nmk_run_slots::default_limit().to_string(),
+            ),
+        }
     }
-    if let Some(error) = &form.error {
-        overlay_text(
-            frame,
-            button_row(rect),
-            rect.x + 2,
-            &clip_text(error, inner),
-        );
-        return;
+
+    /// Validate and build the saved values, e.g. Suite "0" -> error.
+    fn values(&self, language: AppLanguage) -> Result<(NmkWorkspaceModels, NmkDefaults), String> {
+        let limit = self.suite.trim();
+        let suite_concurrency = if limit.is_empty() {
+            None
+        } else {
+            Some(limit.parse().map_err(|_| {
+                i18n::text(language, "Suite concurrency must be a positive integer").to_owned()
+            })?)
+        };
+        let defaults = NmkDefaults {
+            suite_concurrency,
+            ..self.defaults.clone()
+        };
+        Ok((self.models.clone().normalized(), defaults.normalized()))
     }
-    overlay_text(
-        frame,
-        button_row(rect),
-        rect.x + 2,
-        &clip_text(
-            tr("[Save]  [Cancel]    Tab: Next    Space: Choose    Click a heading to set all"),
-            inner,
-        ),
-    );
+
+    /// Build the save action, or show the validation error in the table.
+    pub(super) fn submit(&mut self, language: AppLanguage) -> Option<TuiAppAction> {
+        match self.values(language) {
+            Ok((models, defaults)) => Some(TuiAppAction::NmkWorkspaceModels(
+                self.path.clone(),
+                models,
+                defaults,
+            )),
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    /// Place every element; both drawing and hit testing read this, e.g. a Japanese
+    /// `[取消]` button gets exactly its own width.
+    fn layout(&self, screen: (u16, u16), language: AppLanguage) -> (TuiRect, Vec<(Item, TuiRect)>) {
+        let tr = |key| i18n::text(language, key);
+        let width = screen.0.saturating_sub(2).min(92);
+        let height = screen.1.min(15);
+        let rect = TuiRect::new(
+            screen.0.saturating_sub(width) / 2,
+            screen.1.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        let left = rect.x + 2;
+        let right = rect.right().saturating_sub(2);
+        // Role tables: a 3-column label gutter, then columns by share of the rest.
+        let columns = |shares: [u16; 4]| {
+            let start = rect.x + 5;
+            let available = right.saturating_sub(start);
+            let mut stops = [0u16; 5];
+            for (i, share) in shares.iter().enumerate() {
+                stops[i + 1] = stops[i] + share;
+            }
+            let total = stops[4].max(1);
+            std::array::from_fn::<_, 4, _>(|i| {
+                let x = start + available * stops[i] / total;
+                let end = start + available * stops[i + 1] / total;
+                (x, end.saturating_sub(x))
+            })
+        };
+        let project = columns([2, 3, 2, 3]);
+        let global = columns([3, 2, 3, 2]);
+        let mut items = Vec::new();
+        // The last two rows hold the buttons and the border; a short screen drops table rows.
+        let buttons = rect.height.saturating_sub(2);
+        let mut place = |item: Item, x: u16, row: u16, w: u16| {
+            if row < buttons || matches!(item, Item::Button(..) | Item::Hint(_)) {
+                let w = w.min(right.saturating_sub(x));
+                items.push((item, TuiRect::new(x, rect.y + row, w, 1)));
+            }
+        };
+        // Places text, returning the column after it plus a gap.
+        let label = |place: &mut dyn FnMut(Item, u16, u16, u16), text: &str, x, row| {
+            let w = display_width(text) as u16;
+            place(Item::Label(text.to_owned()), x, row, w);
+            x + w + 2
+        };
+        for (col, (x, w)) in Column::ALL.into_iter().zip(project) {
+            place(Item::Header(col), x, 1, w);
+        }
+        for (i, role) in NmkRole::ALL.into_iter().enumerate() {
+            let row = 2 + i as u16;
+            label(&mut place, role.title(), left, row);
+            for (col, (x, w)) in Column::ALL.into_iter().zip(project) {
+                place(Item::Cell(Cell::Role(role, col)), x, row, w);
+            }
+        }
+        label(&mut place, tr("Shared Codex provider"), left, 5);
+        let (x, w) = project[3];
+        place(Item::Cell(Cell::SharedProvider), x, 5, w);
+        label(
+            &mut place,
+            tr("Global defaults · D inherits · next agent launch"),
+            left,
+            6,
+        );
+        let x = label(&mut place, tr("Agent / Provider"), left, 7);
+        place(Item::Cell(Cell::GlobalAgent), x, 7, 12);
+        place(Item::Cell(Cell::GlobalProvider), x + 14, 7, 30);
+        let fields = AgentKind::all().map(|kind| [(kind, Field::Model), (kind, Field::Effort)]);
+        for ((kind, field), (x, w)) in fields.into_iter().flatten().zip(global) {
+            let heading = match field {
+                Field::Model => tr("Model"),
+                Field::Effort => tr("Effort"),
+            };
+            place(Item::Label(format!("{} {heading}", kind.title())), x, 8, w);
+        }
+        for (i, role) in NmkRole::ALL.into_iter().enumerate() {
+            let row = 9 + i as u16;
+            label(&mut place, role.title(), left, row);
+            for ((kind, field), (x, w)) in fields.into_iter().flatten().zip(global) {
+                place(Item::Cell(Cell::Global(role, kind, field)), x, row, w);
+            }
+        }
+        let x = label(&mut place, tr("Suite concurrency (global)"), left, 12);
+        place(Item::Cell(Cell::Suite), x, 12, 10);
+        let mut x = left;
+        for (button, key) in [(Button::Save, "[Save]"), (Button::Cancel, "[Cancel]")] {
+            let text = tr(key);
+            let w = display_width(text) as u16;
+            place(Item::Button(button, text), x, buttons, w);
+            x += w + 2;
+        }
+        let hint = self.error.clone().unwrap_or_else(|| {
+            tr("Tab: Next    Space: Choose    Click a heading to set all").to_owned()
+        });
+        place(Item::Hint(hint), x + 2, buttons, right);
+        (rect, items)
+    }
+
+    /// Dropdown for one cell or a whole column under `at`, e.g. M's Agent -> D, codex, claude.
+    fn dropdown(
+        &self,
+        parent: uiloop::OverlayId,
+        target: DropTarget,
+        at: TuiRect,
+    ) -> Option<TuiLayer> {
+        let (choices, current) = match target {
+            DropTarget::Cell(cell) => (self.choices(cell)?, self.choice(cell)),
+            DropTarget::Column(Column::Agent) => (agent_values(), None),
+            DropTarget::Column(Column::Effort) => {
+                // A mixed column offers the Codex levels; Claude rows skip xhigh.
+                let codex = NmkRole::ALL
+                    .iter()
+                    .any(|&role| self.kind(role) == AgentKind::Codex);
+                let kind = if codex {
+                    AgentKind::Codex
+                } else {
+                    AgentKind::Claude
+                };
+                (effort_values(kind), None)
+            }
+            DropTarget::Column(_) => return None,
+        };
+        let items = choices
+            .iter()
+            .map(|value| {
+                let edit = match target {
+                    DropTarget::Cell(cell) => Edit::Cell(cell, value.clone()),
+                    DropTarget::Column(column) => Edit::Column(column, value.clone()),
+                };
+                MenuItem {
+                    label: value_label(value).to_owned(),
+                    action: Some(MenuAction::Queue(TuiAppAction::NmkSettingsEdit(
+                        parent, edit,
+                    ))),
+                }
+            })
+            .collect();
+        let mut menu = ContextMenu::new(at.x, at.y + 1, items);
+        if let Some(current) = current {
+            menu.selected = choices.iter().position(|v| *v == current).unwrap_or(0);
+        }
+        Some(TuiLayer::Menu(menu))
+    }
+
+    /// Form that sets a text column for every role it applies to, e.g. Model.
+    fn column_form(
+        &self,
+        parent: uiloop::OverlayId,
+        column: Column,
+        language: AppLanguage,
+    ) -> Option<TuiLayer> {
+        let applies = NmkRole::ALL
+            .iter()
+            .any(|&role| self.editable(Cell::Role(role, column)));
+        let heading = i18n::text(language, column.heading());
+        applies.then(|| {
+            TuiLayer::Form(FormDialog {
+                title: i18n::text_with_arg(
+                    language,
+                    "Set {column} for all applicable roles",
+                    "{column}",
+                    heading,
+                ),
+                fields: vec![FormField::Text {
+                    label: heading.into(),
+                    value: String::new(),
+                }],
+                active: 0,
+                submit: FormSubmit::NmkColumn(parent, column),
+                error: None,
+            })
+        })
+    }
+
+    /// Handle a key, e.g. Space on an Effort cell opens its dropdown and Enter saves.
+    pub(super) fn key(
+        &mut self,
+        key: &KeyEvent,
+        parent: uiloop::OverlayId,
+        screen: (u16, u16),
+        language: AppLanguage,
+    ) -> Outcome {
+        let typing = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+        match key.code {
+            KeyCode::Esc => return Outcome::Cancel,
+            KeyCode::Enter => return Outcome::Submit,
+            KeyCode::Tab | KeyCode::BackTab => {
+                let order = self.tab_order();
+                let at = order.iter().position(|&c| c == self.focus).unwrap_or(0);
+                let step = if key.code == KeyCode::BackTab {
+                    order.len() - 1
+                } else {
+                    1
+                };
+                self.focus = order[(at + step) % order.len()];
+            }
+            KeyCode::Char(' ') | KeyCode::Down | KeyCode::Up | KeyCode::Left | KeyCode::Right
+                if self.choices(self.focus).is_some() =>
+            {
+                let (_, items) = self.layout(screen, language);
+                let at = items.iter().find_map(|(item, rect)| {
+                    matches!(item, Item::Cell(cell) if *cell == self.focus).then_some(*rect)
+                });
+                if let Some(layer) =
+                    at.and_then(|at| self.dropdown(parent, DropTarget::Cell(self.focus), at))
+                {
+                    return Outcome::Open(layer);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(value) = self.text_mut(self.focus) {
+                    value.pop();
+                }
+            }
+            KeyCode::Char(ch) if typing => {
+                if let Some(value) = self.text_mut(self.focus) {
+                    value.push(ch);
+                }
+            }
+            _ => {}
+        }
+        Outcome::None
+    }
+
+    /// Handle a left click: focus a cell, open its dropdown, edit a column, or press a button.
+    pub(super) fn click(
+        &mut self,
+        x: u16,
+        y: u16,
+        parent: uiloop::OverlayId,
+        screen: (u16, u16),
+        language: AppLanguage,
+    ) -> Outcome {
+        let (_, items) = self.layout(screen, language);
+        let Some((item, rect)) = items.into_iter().find(|(_, rect)| rect.contains(x, y)) else {
+            return Outcome::None;
+        };
+        match item {
+            Item::Button(Button::Save, _) => Outcome::Submit,
+            Item::Button(Button::Cancel, _) => Outcome::Cancel,
+            Item::Header(column @ (Column::Agent | Column::Effort)) => self
+                .dropdown(parent, DropTarget::Column(column), rect)
+                .map_or(Outcome::None, Outcome::Open),
+            Item::Header(column) => self
+                .column_form(parent, column, language)
+                .map_or(Outcome::None, Outcome::Open),
+            Item::Cell(cell) if self.editable(cell) => {
+                self.focus = cell;
+                self.dropdown(parent, DropTarget::Cell(cell), rect)
+                    .map_or(Outcome::None, Outcome::Open)
+            }
+            _ => Outcome::None,
+        }
+    }
+
+    /// Paint the table, e.g. the focused cell starts with `›` and dropdown cells end with `▾`.
+    pub(super) fn draw(&self, language: AppLanguage, frame: &mut [RenderLine], screen: (u16, u16)) {
+        let (rect, items) = self.layout(screen, language);
+        draw_box(
+            frame,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            i18n::text(language, "NMK Settings"),
+        );
+        for (item, at) in items {
+            let text = match item {
+                Item::Label(text) | Item::Hint(text) => text,
+                Item::Header(column) => format!(" {}", i18n::text(language, column.heading())),
+                Item::Button(_, text) => text.to_owned(),
+                Item::Cell(cell) => {
+                    let marker = if cell == self.focus { "›" } else { " " };
+                    let arrow = if self.editable(cell) && self.choices(cell).is_some() {
+                        " ▾"
+                    } else {
+                        ""
+                    };
+                    format!("{marker}{}{arrow}", self.display(cell, language))
+                }
+            };
+            overlay_text(frame, at.y, at.x, &clip_text(&text, at.width));
+        }
+    }
+}
+
+/// What a dropdown edits.
+#[derive(Clone, Copy)]
+enum DropTarget {
+    /// One cell.
+    Cell(Cell),
+    /// Every applicable role in a project column.
+    Column(Column),
+}
+
+/// Agent choices with D first: D, codex, claude.
+fn agent_values() -> Vec<Value> {
+    [None, Some(AgentKind::Codex), Some(AgentKind::Claude)]
+        .map(Value::Agent)
+        .to_vec()
+}
+
+/// Effort choices of an agent with D first, e.g. Claude -> D, medium, high.
+fn effort_values(kind: AgentKind) -> Vec<Value> {
+    std::iter::once(None)
+        .chain(Effort::levels(kind).iter().copied().map(Some))
+        .map(Value::Effort)
+        .collect()
+}
+
+/// Menu text of a choice, e.g. Effort(None) -> "D".
+fn value_label(value: &Value) -> &str {
+    match value {
+        Value::Agent(agent) => agent.map_or("D", AgentKind::title),
+        Value::Effort(level) => level.map_or("D", Effort::as_str),
+        Value::Text(text) => text,
+    }
 }

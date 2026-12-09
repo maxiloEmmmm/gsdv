@@ -2,13 +2,14 @@ use super::*;
 use crate::{
     nmk_canvas::{self, NmkCanvasAction},
     nmk_journal::NmkEvent,
-    nmk_model::{NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels},
+    nmk_model::{Effort, NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels},
     nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
 };
 mod environment;
+mod input;
 mod step_sources;
 mod terminal;
-use terminal::NodeInput;
+pub use input::NmkInput;
 /// Shortest time between two probes of a shared checkout's branch and uncommitted paths.
 pub(super) const TRUNK_PROBE_EVERY: Duration = Duration::from_secs(2);
 
@@ -92,7 +93,7 @@ pub struct LiveNode {
     /// Interactive terminal attached to this generation once the background launch finishes.
     host: Option<WorkspaceTerminalHost>,
     /// Keyboard and paste events received while the asynchronous PTY is opening.
-    input: Vec<NodeInput>,
+    input: Vec<NmkInput>,
     /// Independent peer queue addressed to the same running provider session.
     pub(super) delivery: NativeDelivery,
     /// Capability supplied to this process's CLI calls.
@@ -104,7 +105,7 @@ pub struct LiveNode {
     /// Model and effort passed to this generation, e.g. an active M keeps its launch settings.
     model: String,
     /// Reasoning level passed to this generation.
-    effort: String,
+    effort: Effort,
     /// Model provider this generation was launched on ("" = the CLI default), recorded with
     /// the session it registers, e.g. "example-provider".
     pub(super) provider: String,
@@ -816,12 +817,8 @@ impl WorkspaceRuntime {
             && metadata.session_id.is_some()
             && ws.nmk.session_provider(id, kind).is_none();
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
-        let effort = ws
-            .nmk
-            .models
-            .effort(id, kind, &self.nmk_defaults)
-            .to_owned();
-        metadata.agent_effort = Some(effort.clone());
+        let effort = ws.nmk.models.effort(id, kind, &self.nmk_defaults);
+        metadata.agent_effort = Some(effort.as_str().to_owned());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
         metadata.agent_work_dir = None;
         metadata.helix_work_dir = config.helix_work_dir.clone();
@@ -1076,9 +1073,9 @@ impl WorkspaceRuntime {
         ws: &'a WorkspaceViewData,
         id: &str,
         kind: AgentKind,
-    ) -> (&'a str, &'a str) {
+    ) -> (&'a str, Effort) {
         if let Some(live) = self.nmk_live_node(ws, id) {
-            (&live.model, &live.effort)
+            (&live.model, live.effort)
         } else {
             (
                 ws.nmk.agent_model(id, kind, &self.nmk_defaults),

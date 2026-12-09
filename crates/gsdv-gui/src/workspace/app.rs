@@ -48,13 +48,14 @@ use crate::workspace::session_stream::{
     SessionStreamDescriptor, SessionStreamHub, SessionStreamMessage,
 };
 use crate::workspace::terminal_host::{
-    AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, TerminalFileLineClick,
-    TerminalHost, TerminalInputShortcutScope, TerminalOutputClick, TerminalRemoteKey,
-    TerminalRemoteOutputSource, TerminalRemoteOutputState, TerminalRemoteSnapshot,
-    TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind, TerminalRuntimeEventSink,
-    TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind, TerminalWorkspaceMetadata,
-    agent_input_bytes_from_events_with_kitty_protocol, classify_terminal_output_path_click,
-    classify_tui_terminal_output_path_click, terminal_agent_input_submit_bytes,
+    AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute,
+    TerminalFileLineClick, TerminalHost, TerminalInputShortcutScope, TerminalOutputClick,
+    TerminalRemoteKey, TerminalRemoteOutputSource, TerminalRemoteOutputState,
+    TerminalRemoteSnapshot, TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind,
+    TerminalRuntimeEventSink, TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind,
+    TerminalWorkspaceMetadata, agent_input_bytes_from_events_with_kitty_protocol,
+    classify_terminal_output_path_click, classify_tui_terminal_output_path_click,
+    terminal_agent_input_submit_bytes,
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{

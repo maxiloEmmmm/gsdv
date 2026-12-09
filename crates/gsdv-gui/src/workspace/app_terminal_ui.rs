@@ -217,6 +217,7 @@ impl GsdvGuiApp {
                 request_focus,
                 accept_input,
                 shortcut_scope,
+                InputRoute::Pty,
             );
             let agent_exit = if kind == TerminalSurfaceKind::Agent && host.launched_with_resume() {
                 host.take_abnormal_agent_exit()
@@ -356,6 +357,7 @@ impl GsdvGuiApp {
                 request_focus,
                 accept_input,
                 agent_shortcut_scope,
+                InputRoute::Pty,
             );
             let agent_exit = if host.launched_with_resume() {
                 host.take_abnormal_agent_exit()
@@ -622,6 +624,7 @@ impl GsdvGuiApp {
                 accept_input,
                 accept_input,
                 TerminalInputShortcutScope::HelixDrawerSurface,
+                InputRoute::Pty,
             );
         });
     }

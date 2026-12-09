@@ -122,10 +122,10 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Value" => "值",
         "Warning %" => "提醒阈值（%）",
         "Work-dir" => "工作目录",
-        "[Save]  [Cancel]    Tab: Next    Space: Choose    Click a heading to set all" => {
-            "[保存]  [取消]    Tab 下一项    空格选择    点击列头批量设置"
+        "Tab: Next    Space: Choose    Click a heading to set all" => {
+            "Tab 下一项    空格选择    点击列头批量设置"
         }
-        "model/effort" => "模型/推理强度",
+        "Set {column} for all applicable roles" => "为所有适用角色设置{column}",
         "subagent name" => "子 Agent 名称",
         "Provider" => "提供方",
         "Exit Markdown" => "退出 Markdown",
@@ -814,7 +814,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Expand all Agent panes" => "すべての Agent ペインを展開",
         "Font size" => "フォントサイズ",
         "Suite concurrency (global)" => "Suite 並列数（グローバル）",
-        "Suite concurrency must be a positive integer" => "Suite 並列数には正の整数を入力してください",
+        "Suite concurrency must be a positive integer" => {
+            "Suite 並列数には正の整数を入力してください"
+        }
         "Global defaults · D inherits · next agent launch" => {
             "グローバル既定値 · D は継承 · 次回の Agent 起動時に適用"
         }
@@ -870,10 +872,10 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Value" => "値",
         "Warning %" => "通知しきい値（%）",
         "Work-dir" => "作業ディレクトリ",
-        "[Save]  [Cancel]    Tab: Next    Space: Choose    Click a heading to set all" => {
-            "[保存]  [取消]    Tab 次へ    Space 選択    見出しで一括設定"
+        "Tab: Next    Space: Choose    Click a heading to set all" => {
+            "Tab 次へ    Space 選択    見出しで一括設定"
         }
-        "model/effort" => "モデル/推論レベル",
+        "Set {column} for all applicable roles" => "適用できる全ロールの{column}を設定",
         "subagent name" => "サブ Agent 名",
         "Provider" => "プロバイダ",
         "Exit Markdown" => "Markdown を閉じる",
