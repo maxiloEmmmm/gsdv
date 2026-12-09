@@ -39,6 +39,19 @@ flowchart TD
   `-->|text|` or `-- text -->`; chains `A --> B --> C` and `A & B --> C`.
 - Styling: `classDef hot fill:#fee2e2,stroke:#dc2626` + `class n hot` or `n:::hot`, `style n …`,
   `linkStyle 0 stroke:#…`. Without styles gsdv uses theme colors that work in light and dark.
+- Animated edges: name the edge (`A e1@--> B`), then `e1@{ animate: true }` (fast) or
+  `e1@{ animation: slow }`; dashes `9,5` flow from source to target. `curve` can share the braces:
+  `e1@{ animation: fast, curve: linear }`. Rewriting a block moves and fades its elements briefly.
+
+````markdown
+```mermaid
+flowchart LR
+  producer e1@--> queue[[Queue]]
+  queue e2@--> consumer
+  e1@{ animate: true }
+  e2@{ animation: slow }
+```
+````
 
 ## Sequence diagram
 
