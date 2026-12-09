@@ -114,13 +114,15 @@ pub(super) fn draw_drafts(
 }
 
 impl ReplyTabs {
-    /// Paint the full-width split and its tabs. Example: four pending Ns fit in four list rows.
+    /// Paint the full-width split and its tabs; startup progress replaces the title while it
+    /// runs. Example: four pending Ns fit in four list rows.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
         area: TuiRect,
         tabs: &[ReplyTab<'_>],
         selected: Option<&str>,
+        startup: Option<&gsdv_core::nmk_startup::StartupTask>,
         language: AppLanguage,
     ) {
         let width = area.width;
@@ -137,8 +139,18 @@ impl ReplyTabs {
             MUTED,
             SURFACE,
         );
-        let title = gsdv_core::i18n::text(language, "Awaiting reply");
-        draw_text(frame, self.rect, title, MUTED, SURFACE);
+        // The reply list covers the manager tabs, so startup work agents wait for is named
+        // here instead, e.g. "NMK startup · Checking the git trunk · agents wait".
+        match startup {
+            Some(task) => draw_text(frame, self.rect, &task.text(language), GOLD, SURFACE),
+            None => draw_text(
+                frame,
+                self.rect,
+                gsdv_core::i18n::text(language, "Awaiting reply"),
+                MUTED,
+                SURFACE,
+            ),
+        }
         for (row, tab) in tabs.iter().skip(self.offset).take(page).enumerate() {
             let mut path = tab.requirement.path.rsplitn(3, " / ");
             let node = path.next().unwrap_or(&tab.requirement.label);

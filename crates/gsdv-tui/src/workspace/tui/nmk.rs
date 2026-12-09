@@ -287,6 +287,7 @@ impl NmkTui {
                 self.graph.lower_area,
                 &tabs,
                 self.reply.as_deref(),
+                view.startup.as_ref(),
                 app.common.app_language,
             );
         }

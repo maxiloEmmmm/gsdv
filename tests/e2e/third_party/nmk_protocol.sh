@@ -157,7 +157,9 @@ end
 # Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
 def node_menu(label, item)
   screen = until_true("missing #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(label) }
-  row = screen.lines.index { |line| line.include?(label) }
+  # Prefer the tree row (label then its >_ button) over an open terminal's title.
+  tree = /#{Regexp.escape(label)} >_/
+  row = screen.lines.index { |line| line.match?(tree) } || screen.lines.index { |line| line.include?(label) }
   x = screen.lines[row].index(label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
   menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(item) }
@@ -1101,7 +1103,7 @@ begin
   cli(m1, 'answer', 'q1', 'Keep it')
   received('k1', 'Keep it')
 
-  # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a lone evidence result
+  # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a gated result
   # into an M wake instead of the automatic review.
   dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0', '--new')
   abort "dispatch reused a busy K: #{dispatched}" unless dispatched.fetch('worker_id') == 'k2'
@@ -1120,7 +1122,7 @@ begin
   stage_exact(tree, 'feature.txt', 'win.bat', 'k2.bin')
   git(tree, 'commit', '-qm', 'Feature A')
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0')
-  received('m1', "results #{c2} plan 0")
+  received('m1', "result #{c2} plan 0")
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
   @integration = registry.dig('integration', 'cwd')
