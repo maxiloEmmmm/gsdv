@@ -59,6 +59,12 @@ pub enum AppEvent {
     WorkflowTreeLoaded {
         /// Prepared workflow projection shared by the NMK canvas and routing.
         requirements: Vec<crate::nmk_model::NmkRequirement>,
+        /// Repositories found in the workspace (NMK multi-repo, 2.1).
+        repos: std::sync::Arc<crate::workspace_repos::Repos>,
+        /// Reference graph over every repository's specs (2.3).
+        graph: std::sync::Arc<crate::spec_graph::Graph>,
+        /// Branch `origin/HEAD` names per repository (relative path), where it is set.
+        origin_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         ws: WorkspaceId,
         workspace_path: PathBuf,
         /// 本次加载是否执行了子 repo 发现扫描。

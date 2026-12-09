@@ -60,22 +60,44 @@ pub async fn default_branch(
     if let Some(branch) = root_decl.or(legacy) {
         return Ok(branch.to_owned());
     }
+    pick_default(None, None, origin_head(repo).await?.as_deref())
+}
+
+/// 已取到的事实里选默认分支（同步，UI drain 里用缓存的 `origin/HEAD`）：root.md 声明 > legacy > origin/HEAD。
+///
+/// 例：`(None, Some("main"), Some("dev"))` -> `Ok("main")`；`(None, None, None)` -> `Err(NoDefault)`。
+pub fn pick_default(
+    root_decl: Option<&str>,
+    legacy: Option<&str>,
+    origin_head: Option<&str>,
+) -> Result<String, TargetError> {
+    root_decl
+        .or(legacy)
+        .or(origin_head)
+        .map(str::to_owned)
+        .ok_or(TargetError::NoDefault)
+}
+
+/// `refs/remotes/origin/HEAD` 指向的分支名；未设置（或没有 origin）时 None。只读本地引用。
+///
+/// 例：origin/HEAD -> origin/main -> `Ok(Some("main"))`。
+pub async fn origin_head(repo: &Path) -> Result<Option<String>, TargetError> {
     let (ok, out, err) = nmk_git::git_exit(repo, &["symbolic-ref", "-q", ORIGIN_HEAD], &[])
         .await
         .map_err(|error| TargetError::Git(format!("{error:#}")))?;
     if !ok {
         // `-q`：引用不存在或不是符号引用时退出码非零且不打印；其余错误带 stderr。
         return if err.is_empty() {
-            Err(TargetError::NoDefault)
+            Ok(None)
         } else {
             Err(TargetError::Git(err))
         };
     }
-    out.trim()
+    Ok(out
+        .trim()
         .strip_prefix(ORIGIN_PREFIX)
         .filter(|branch| !branch.is_empty())
-        .map(str::to_owned)
-        .ok_or(TargetError::NoDefault)
+        .map(str::to_owned))
 }
 
 /// 目标分支：step 声明优先，否则取仓库默认分支。

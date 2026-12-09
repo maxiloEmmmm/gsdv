@@ -10,6 +10,7 @@ use super::workflow::{
     workflow_tasks_for_display, workflow_trees_for_display,
 };
 use crate::nmk_block::Blocks;
+use crate::workspace_repos::Repos;
 pub use nmk_agent_config::{
     Effort, ModelSetting, NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels, RoleModels,
     RoleSetting, default_model,
@@ -33,8 +34,20 @@ pub struct NmkRequirement {
     pub parent: Option<String>,
     /// Readable path used in agent requests.
     pub path: String,
-    /// Workspace-relative Markdown document containing this node.
+    /// Markdown document containing this node, joinable with the workspace path: relative to
+    /// the workspace, or absolute inside a gsdv spec checkout, e.g. `core/a/gsdv-spec/ps/…/t.md`.
     pub document: PathBuf,
+    /// Repository of the node relative to the workspace ("" for the workspace's own repo),
+    /// e.g. `core/zettos-build`.
+    #[serde(skip)]
+    pub repo: PathBuf,
+    /// The document relative to its repository root, as git sees it on the spec branch,
+    /// e.g. `gsdv-spec/ps/a1b2.p/c3d4.t.md`.
+    #[serde(skip)]
+    pub repo_document: PathBuf,
+    /// Node ID in the reference graph, e.g. `zettos-task#a1b2/c3d4` (a repo node: `zettos-task`).
+    #[serde(skip)]
+    pub spec_id: String,
     /// Original Workflow selection path, e.g. the first Step is [0] even after display sorting.
     #[serde(skip)]
     pub step_path: Option<Vec<usize>>,
@@ -91,10 +104,15 @@ impl CheckboxProgress {
     }
 }
 
-/// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> four requirements.
-pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
+/// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> four
+/// requirements. `repos` names each repository's graph prefix (`spec_id`).
+pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequirement> {
     let mut out = Vec::new();
     for repo in workflow_trees_for_display(tree) {
+        let prefix = repos
+            .by_rel(&repo.repo_path)
+            .map(|found| crate::spec_graph::repo_prefix(repos, &found.name, &found.rel))
+            .unwrap_or_default();
         // The workflow loader supplies workspace-relative repo paths. Keep IDs independent of the GUI's cwd.
         let scope = if repo.repo_path.as_os_str().is_empty() {
             "root".to_owned()
@@ -117,6 +135,9 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
             parent: None,
             path: repo_name.clone(),
             document: repo.root_path.clone(),
+            repo: repo.repo_path.clone(),
+            repo_document: repo.repo_relative(&repo.root_path),
+            spec_id: prefix.clone(),
             step_path: None,
             has_children: !repo.projects.is_empty(),
             completed: false,
@@ -133,6 +154,9 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                 parent: Some(repo_id.clone()),
                 path: project_path.clone(),
                 document: project.root_path.clone(),
+                repo: repo.repo_path.clone(),
+                repo_document: repo.repo_relative(&project.root_path),
+                spec_id: format!("{prefix}#{}", project.id),
                 step_path: None,
                 has_children: !project.tasks.is_empty(),
                 completed: false,
@@ -148,12 +172,15 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
                     parent: Some(project_id.clone()),
                     path: task_path.clone(),
                     document: task.path.clone(),
+                    repo: repo.repo_path.clone(),
+                    repo_document: repo.repo_relative(&task.path),
+                    spec_id: format!("{prefix}#{}/{}", project.id, task.id),
                     step_path: None,
                     has_children: !task.steps.is_empty(),
                     completed: false,
                 });
-                let task_progress =
-                    append_steps(&mut out, &task.steps, &task_id, &task_path, &task.path);
+                let task_node = out[task_index].clone();
+                let task_progress = append_steps(&mut out, &task.steps, &task_node, &task_path);
                 out[task_index].completed = task_progress.complete();
                 project_progress.add(task_progress);
             }
@@ -167,20 +194,22 @@ pub fn nmk_requirements(tree: &WorkflowTree) -> Vec<NmkRequirement> {
 fn append_steps(
     out: &mut Vec<NmkRequirement>,
     steps: &[WorkflowStepNode],
-    task_id: &str,
+    task: &NmkRequirement,
     task_path: &str,
-    document: &Path,
 ) -> CheckboxProgress {
     let mut total = CheckboxProgress::default();
     for step in workflow_steps_for_display(steps) {
         let progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
         out.push(NmkRequirement {
-            id: format!("{task_id}-{}", step.id),
+            id: format!("{}-{}", task.id, step.id),
             label: step.title.clone(),
             kind: WorkflowAgentTargetKind::Step,
-            parent: Some(task_id.to_owned()),
+            parent: Some(task.id.clone()),
             path: format!("{task_path} / {}", step.title),
-            document: document.to_owned(),
+            document: task.document.clone(),
+            repo: task.repo.clone(),
+            repo_document: task.repo_document.clone(),
+            spec_id: format!("{}/{}", task.spec_id, step.id),
             step_path: Some(step.path.clone()),
             has_children: false,
             completed: progress.complete(),
@@ -331,6 +360,10 @@ pub struct NmkChange {
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
+    /// Lane the change's branch was cut from (G8): repository and target branch, set when its
+    /// first worktree is prepared; a changed target applies from the next plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<LaneKey>,
     /// v1 ledgers only: accepted and not yet written into the shared checkout. The one-time
     /// migration moves it to `NmkState::land_queue`.
     #[serde(
@@ -414,9 +447,66 @@ pub struct NmkWorktree {
     /// plan, or None after a delivery went back to its K, merges the trunk again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u64>,
+    /// Repository the tree belongs to, relative to the workspace ("" = the workspace's own
+    /// repo, which older ledgers always used), e.g. `svc/zettos-task`.
+    #[serde(default, skip_serializing_if = "is_root_repo")]
+    pub repo: PathBuf,
 }
 
-/// The trunk NMK works against (D3): the shared checkout's branch when NMK started.
+/// Skip the workspace's own repository when saving, e.g. a single-repo worktree omits `repo`.
+fn is_root_repo(repo: &Path) -> bool {
+    repo.as_os_str().is_empty()
+}
+
+/// One merge lane (G8=a): a target branch of one repository. Same lane runs one job at a time
+/// (one ref, one CAS); different lanes run in parallel. Example: (svc/zettos-task, release/3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LaneKey {
+    /// Repository relative to the workspace ("" = the workspace's own repo).
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// Target branch, e.g. "release/3.2".
+    pub branch: String,
+}
+
+impl LaneKey {
+    /// Build a key. Example: ("svc/a", "main") -> svc/a @ main.
+    pub fn new(repo: impl Into<PathBuf>, branch: impl Into<String>) -> Self {
+        Self {
+            repo: repo.into(),
+            branch: branch.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LaneKey {
+    /// Short label for replies and journal rows, e.g. `svc/a · release/3.2`; the workspace's own
+    /// repo shows as `.`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let repo = if self.repo.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            self.repo.display().to_string()
+        };
+        write!(f, "{repo} · {}", self.branch)
+    }
+}
+
+/// Ledger record of one lane: the branch head gsdv last saw and the lane's trial worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkLane {
+    /// Repository and target branch.
+    pub key: LaneKey,
+    /// Head gsdv last saw or advanced the branch to, e.g. "1b42a4e…".
+    #[serde(default)]
+    pub head: String,
+    /// The lane's trial worktree, while deliveries await a verdict (G9=a: removed when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<NmkIntegration>,
+}
+
+/// Older ledgers only: the single trunk NMK worked against (D3), converted once into the root
+/// repository's lane and `legacy_trunks`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkTrunk {
     /// Branch name, e.g. "main".
@@ -806,6 +896,9 @@ impl NmkRole {
 
 /// The default manager, which always exists and cannot be deleted.
 pub const FIRST_MANAGER: &str = "m1";
+/// The workspace N (2.12): one per workspace, no document; creates nodes in any repository and
+/// hands them over.
+pub const WORKSPACE_N: &str = "n-ws";
 /// Label of the workspace's own repository in the workflow tree.
 pub const ROOT_LABEL: &str = "Root";
 /// Actor name of gsdv itself, e.g. a delivery gsdv withdrew because it stopped applying.
@@ -877,6 +970,18 @@ pub struct NmkState {
     /// The trunk, recorded when NMK first ran on git (D3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trunk: Option<NmkTrunk>,
+    /// Merge lanes gsdv has worked on: branch head last seen and trial worktree, per
+    /// (repository, target branch).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<NmkLane>,
+    /// The old trunk branch of a migrated repository, which outranks `origin/HEAD` as its
+    /// default branch (migration 4.2), e.g. "" -> "main".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub legacy_trunks: BTreeMap<PathBuf, String>,
+    /// The ledger was converted to lanes once (`trunk`/`integration` -> `lanes`); false in
+    /// older stores.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi_repo: bool,
     /// Accepted changes waiting to be squashed into the trunk, in acceptance order.
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub land_queue: VecDeque<String>,
@@ -934,6 +1039,9 @@ impl Default for NmkState {
             worktrees: Default::default(),
             integration: None,
             trunk: None,
+            lanes: Vec::new(),
+            legacy_trunks: BTreeMap::new(),
+            multi_repo: false,
             land_queue: Default::default(),
             dispatch_counter: 0,
             git_native: false,
@@ -987,6 +1095,54 @@ impl NmkState {
         let branch = super::nmk_branch::branch_name(change_id, worker, taken);
         change.branches.insert(worker.to_owned(), branch.clone());
         Some(branch)
+    }
+
+    /// The ledger record of a lane, e.g. (svc/a, main) -> head 1b42…; None before its first job.
+    pub fn lane(&self, key: &LaneKey) -> Option<&NmkLane> {
+        self.lanes.iter().find(|lane| &lane.key == key)
+    }
+
+    /// The ledger record of a lane, created empty on first use. Example: a first landing on
+    /// (svc/a, release/3.2) -> new lane with no head yet.
+    pub fn lane_mut(&mut self, key: &LaneKey) -> &mut NmkLane {
+        let at = match self.lanes.iter().position(|lane| &lane.key == key) {
+            Some(at) => at,
+            None => {
+                self.lanes.push(NmkLane {
+                    key: key.clone(),
+                    head: String::new(),
+                    trial: None,
+                });
+                self.lanes.len() - 1
+            }
+        };
+        &mut self.lanes[at]
+    }
+
+    /// One-time conversion of an older single-repo ledger to lanes (migration 4.3): the trunk
+    /// becomes the root repo's lane and its legacy default branch, open changes get that lane
+    /// as their base, the old trial worktree is dropped (rebuilt per lane). Returns the old
+    /// trial worktree's path to remove; None when already converted or there was none.
+    /// Example: trunk main@1b42 + integration -> lanes [(., main)@1b42], legacy_trunks {"": main}.
+    pub fn convert_to_lanes(&mut self) -> Option<PathBuf> {
+        if self.multi_repo {
+            return None;
+        }
+        self.multi_repo = true;
+        let old_trial = self.integration.take().map(|trial| trial.path);
+        if let Some(trunk) = self.trunk.take() {
+            let key = LaneKey::new("", trunk.branch.clone());
+            self.legacy_trunks
+                .insert(PathBuf::new(), trunk.branch.clone());
+            self.lane_mut(&key).head = trunk.head;
+            let landing: BTreeSet<String> = self.land_queue.iter().cloned().collect();
+            for (id, change) in &mut self.changes {
+                if change.base.is_none() && (!change.accepted() || landing.contains(id)) {
+                    change.base = Some(key.clone());
+                }
+            }
+        }
+        old_trial
     }
 
     /// Transfer a development branch between K assignments, e.g. c84/k3 -> c84/k5.
@@ -1542,6 +1698,7 @@ impl NmkState {
                 branches: Default::default(),
                 tick_pending: false,
                 landed_at: None,
+                base: None,
                 legacy_landing: false,
             },
         );

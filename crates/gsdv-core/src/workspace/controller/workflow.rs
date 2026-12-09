@@ -670,17 +670,32 @@ pub trait WorkflowActions: WorkspaceHost {
 
         self.workspace.background_runtime.spawn(async move {
             let event_workspace_path = workspace_path.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                crate::workflow::load_workflow_tree_with_sub_workflows(
+            let loaded = tokio::task::spawn_blocking(move || {
+                let repos = crate::workspace_repos::discover(&workspace_path);
+                let tree = crate::workflow::load_workflow_tree_with_sub_workflows(
                     &workspace_path,
                     scan_sub_workflows,
                     &known_repo_paths,
-                )
+                );
+                (repos, tree)
             })
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
-            let requirements = match &result {
-                Ok(tree) => crate::nmk_model::nmk_requirements(tree),
+            .await;
+            let (repos, result) = match loaded {
+                Ok(loaded) => loaded,
+                Err(error) => (Default::default(), Err(error.to_string())),
+            };
+            // Each repository's `origin/HEAD` (local refs only, G12) feeds its default branch.
+            let mut origin_heads = BTreeMap::new();
+            for repo in &repos.list {
+                if let Ok(Some(branch)) = crate::nmk_target::origin_head(&repo.path).await {
+                    origin_heads.insert(repo.rel.clone(), branch);
+                }
+            }
+            let (requirements, graph) = match &result {
+                Ok(tree) => (
+                    crate::nmk_model::nmk_requirements(tree, &repos),
+                    crate::spec_graph::Graph::build(crate::workflow::workflow_trees(tree), &repos),
+                ),
                 Err(error)
                     if crate::workflow::workflow_root_missing_error(
                         &event_workspace_path,
@@ -688,12 +703,18 @@ pub trait WorkflowActions: WorkspaceHost {
                     ) =>
                 {
                     let root = crate::workflow::new_workflow_root(&event_workspace_path);
-                    crate::nmk_model::nmk_requirements(&root)
+                    (
+                        crate::nmk_model::nmk_requirements(&root, &repos),
+                        Default::default(),
+                    )
                 }
-                Err(_) => Vec::new(),
+                Err(_) => (Vec::new(), Default::default()),
             };
             let _ = tx.send(AppEvent::WorkflowTreeLoaded {
                 requirements,
+                repos: std::sync::Arc::new(repos),
+                graph: std::sync::Arc::new(graph),
+                origin_heads: std::sync::Arc::new(origin_heads),
                 ws,
                 workspace_path: event_workspace_path,
                 scanned_sub_workflows: scan_sub_workflows,

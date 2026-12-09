@@ -22,6 +22,9 @@ pub struct WorkspaceNodes {
     pub canvas: nmk_canvas::CanvasCache,
     /// Latest workflow projection prepared outside the render loop.
     pub requirements: Vec<NmkRequirement>,
+    /// Repositories, reference graph and `origin/HEAD`s of the latest workflow load,
+    /// installed with `requirements`.
+    pub facts: super::SpecFacts,
     /// Expanded workflow nodes, keyed independently of labels.
     pub expanded: BTreeSet<String>,
     /// The one node whose conversation is currently visible.
@@ -374,7 +377,12 @@ impl<D: Default> WorkspaceRuntime<D> {
     }
 
     /// Install an immutable workflow projection, e.g. after a file rename.
-    pub fn install_nmk_requirements(&mut self, path: &Path, requirements: Vec<NmkRequirement>) {
+    pub fn install_nmk_requirements(
+        &mut self,
+        path: &Path,
+        requirements: Vec<NmkRequirement>,
+        facts: super::SpecFacts,
+    ) {
         let Some(view) = self.nmk_view_entry(path) else {
             return;
         };
@@ -397,6 +405,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             view.preview_step = None;
         }
         view.requirements = requirements;
+        view.facts = facts;
         view.canvas.invalidate();
         if let Some(index) = self
             .slots

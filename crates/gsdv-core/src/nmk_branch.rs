@@ -125,6 +125,7 @@ pub async fn switch(
         path,
         change: Some(to.change.clone()),
         plan: Some(to.plan),
+        repo: PathBuf::new(),
     };
     Ok((tree, markers))
 }

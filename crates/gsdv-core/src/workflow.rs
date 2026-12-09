@@ -456,6 +456,21 @@ pub struct WorkflowTree {
     pub sub_workflows: Vec<WorkflowTree>,
 }
 
+impl WorkflowTree {
+    /// A document of this tree relative to its repository root (the parent of `spec_path`),
+    /// as git names it on the spec branch.
+    ///
+    /// 适用场景：`git show <spec 分支>:<路径>`、提交规格文档。
+    /// 例：spec_path `svc/a/gsdv-spec`、document `svc/a/gsdv-spec/ps/p/t.md` -> `gsdv-spec/ps/p/t.md`。
+    pub fn repo_relative(&self, document: &Path) -> PathBuf {
+        let base = self.spec_path.parent().unwrap_or(Path::new(""));
+        document
+            .strip_prefix(base)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| document.to_path_buf())
+    }
+}
+
 /// 遍历主 workflow 与已加载的子 repo workflow。
 ///
 /// 适用场景：选择、校验和渲染需要统一查找所有 tree。

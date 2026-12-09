@@ -1008,7 +1008,10 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
         env::set_var("GSDV_STORE_PATH", &store);
     }
     let mut loaded = load_initial_gui_data(AgentKind::Codex);
-    let requirements = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
+    let requirements = nmk_requirements(
+        &load_workflow_tree(&workspace).unwrap(),
+        &Default::default(),
+    );
     // A step has no child steps: `###` headings in its body are text, not nodes.
     let step = requirements.iter().find(|n| n.label == "Review").unwrap();
     assert_eq!(requirements.len(), 4);
@@ -1100,7 +1103,10 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     save_workspace_store(&[reopened], 0, false, false, &BTreeMap::new(), false);
     assert!(load_store().closed_nmk.is_empty());
     fs::write(&task, body.replace("Review", "Renamed")).unwrap();
-    let renamed = nmk_requirements(&load_workflow_tree(&workspace).unwrap());
+    let renamed = nmk_requirements(
+        &load_workflow_tree(&workspace).unwrap(),
+        &Default::default(),
+    );
     assert_eq!(
         renamed.iter().find(|n| n.label == "Renamed").unwrap().id,
         step.id

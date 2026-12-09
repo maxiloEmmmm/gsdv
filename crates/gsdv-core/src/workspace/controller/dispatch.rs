@@ -598,6 +598,9 @@ pub trait DispatchActions: WorkspaceHost {
             }
             AppEvent::WorkflowTreeLoaded {
                 requirements,
+                repos,
+                graph,
+                origin_heads,
                 ws,
                 workspace_path,
                 scanned_sub_workflows,
@@ -607,7 +610,15 @@ pub trait DispatchActions: WorkspaceHost {
                     return;
                 };
                 if self.workflow_request_identity_matches(index, &workspace_path) {
-                    self.install_nmk_requirements(&workspace_path, requirements);
+                    self.install_nmk_requirements(
+                        &workspace_path,
+                        requirements,
+                        crate::workspace::nmk::SpecFacts {
+                            repos,
+                            graph,
+                            origin_heads,
+                        },
+                    );
                 }
                 self.apply_workflow_tree_loaded(
                     ctx,

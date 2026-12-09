@@ -25,6 +25,18 @@ mod suite;
 mod worktree;
 pub use nodes::{NmkInput, WorkspaceNodes};
 
+/// What one workflow load learned about the workspace's repositories, installed with the
+/// requirement projection (single owner: the latest load). Example: two repos, one graph.
+#[derive(Debug, Clone, Default)]
+pub struct SpecFacts {
+    /// Repositories found in the workspace (2.1).
+    pub repos: Arc<crate::workspace_repos::Repos>,
+    /// Reference graph over every repository's specs (2.3).
+    pub graph: Arc<crate::spec_graph::Graph>,
+    /// Branch `origin/HEAD` names per repository (relative path), where it is set.
+    pub origin_heads: Arc<BTreeMap<PathBuf, String>>,
+}
+
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
 pub enum RuntimeEvent {
     /// Change mode for the workspace that produced the rail click.
