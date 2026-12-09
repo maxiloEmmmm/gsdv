@@ -120,3 +120,114 @@ fn unlaid_blocks_fall_back_to_code() {
     let h = render_height(&ctx, &blocks, 600.0);
     assert!(h > 20.0);
 }
+
+/// 在一帧里用块状态画 blocks（`focused`：窗口有焦点；`clip`：只看得见这块区域），返回动画的唤醒时间。
+fn render_wake(
+    ctx: &egui::Context,
+    blocks: &[MarkdownBlock],
+    charts: &mut markdown_chart::MarkdownCharts,
+    focused: bool,
+    clip: Option<egui::Rect>,
+) -> Option<std::time::Instant> {
+    let mut wake = None;
+    let input = egui::RawInput {
+        focused,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(clip) = clip {
+                ui.set_clip_rect(clip);
+            }
+            let mut chart_ctx = ChartRenderContext::new(charts, theme::ThemeMode::Light);
+            markdown_preview::render_blocks_with_metrics(
+                ui,
+                blocks,
+                600.0,
+                theme::ThemeMode::Light,
+                Some(&mut chart_ctx),
+            );
+            wake = chart_ctx.finish().1;
+        });
+    });
+    output.textures_delta.clear();
+    wake
+}
+
+/// 解析、布局并同步一篇文档的块状态。
+fn laid_with_state(
+    ctx: &egui::Context,
+    md: &str,
+) -> (Vec<MarkdownBlock>, markdown_chart::MarkdownCharts) {
+    let mut blocks = markdown_preview::parse(md);
+    layout_blocks(&mut blocks, Some(ctx), None);
+    let mut charts = markdown_chart::MarkdownCharts::default();
+    charts.sync(&blocks);
+    (blocks, charts)
+}
+
+/// 一条流动边的 mermaid 流程图（`e1@{ animate: true }`）。
+const FLOWING_MERMAID: &str =
+    "```mermaid\nflowchart LR\n  A e1@--> B\n  e1@{ animate: true }\n```\n";
+
+/// 一条 `ant-line` 边的 g6 图。
+const FLOWING_G6: &str = "```g6\n{\"data\":{\"nodes\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"edges\":[{\"source\":\"a\",\"target\":\"b\"}]},\"edge\":{\"type\":\"ant-line\"},\"layout\":{\"type\":\"dagre\"}}\n```\n";
+
+#[test]
+fn flowing_diagrams_wake_only_while_the_window_is_focused() {
+    let ctx = ctx_with_fonts();
+    for md in [FLOWING_MERMAID, FLOWING_G6] {
+        let (blocks, mut charts) = laid_with_state(&ctx, md);
+        let Some(Ok(layout)) = &diagrams(&blocks)[0].layout else {
+            panic!("layout: {md}");
+        };
+        assert!(eguidiagram::motion::looping(&layout.geom), "{md}");
+        // g6 首次显示先在后台建 enter 过渡（建好时后台线程自己唤醒），建好后每帧都约下一帧。
+        let wait = (0..200)
+            .find_map(|_| {
+                let at = render_wake(&ctx, &blocks, &mut charts, true, None);
+                if at.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                at
+            })
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_else(|| panic!("flowing diagram asks for the next frame: {md}"));
+        assert!(wait <= std::time::Duration::from_millis(40), "{wait:?}");
+        // 窗口失焦：循环停住，不约下一帧。
+        assert_eq!(render_wake(&ctx, &blocks, &mut charts, false, None), None);
+    }
+}
+
+#[test]
+fn still_and_offscreen_diagrams_never_ask_for_frames() {
+    let ctx = ctx_with_fonts();
+    // 没有动画的 mermaid（不播首次 enter）：零额外重绘。
+    let (blocks, mut charts) = laid_with_state(&ctx, "```mermaid\nflowchart LR\n  A --> B\n```\n");
+    assert_eq!(render_wake(&ctx, &blocks, &mut charts, true, None), None);
+    // 流动的图滚出视口：没画就不推进、不约帧。
+    let (blocks, mut charts) = laid_with_state(&ctx, FLOWING_MERMAID);
+    let away = egui::Rect::from_min_size(egui::pos2(0.0, -500.0), vec2(10.0, 10.0));
+    assert_eq!(
+        render_wake(&ctx, &blocks, &mut charts, true, Some(away)),
+        None
+    );
+}
+
+#[test]
+fn cpu_wake_follows_loops_and_visibility() {
+    let now = std::time::Instant::now();
+    let mut geom = vizshape::geom::Geometry::default();
+    assert_eq!(cpu_wake(&geom, true, now), None);
+    geom.flows.push((
+        0,
+        vizshape::motion::Flow {
+            dash: [10.0, 10.0],
+            speed: 40.0,
+        },
+    ));
+    assert!(cpu_wake(&geom, true, now).is_some_and(|at| at > now));
+    assert_eq!(cpu_wake(&geom, false, now), None);
+    assert_eq!(AnimVisibility::of(false), AnimVisibility::Unfocused);
+    assert!(AnimVisibility::of(true).visible());
+}

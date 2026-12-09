@@ -7,10 +7,11 @@
 //! - 绘制缓存（绘制路径就地维护，不影响可见状态的语义）：GPU 场景（`GpuDiagram`）与 g6 控件
 //!   （`GraphView`：命中索引、小地图贴图、GPU 元素状态）。
 //!
-//! 标识与 chart 块相同（`termframe::markdown::fenced_block_id`）：只改其他段落时不变；同一位置的块被改动（标识变了）
-//! 时沿用旧的浏览状态，交互状态与重排结果作废（内容变了，元素下标不再对应）。
+//! 标识与 chart 块相同（`termframe::markdown::fenced_block_id`）：只改其他段落时不变。块被改动（标识变了）时按
+//! [`inherit`] 认出"同一块"（两边都有的块作锚点，同一段里同语言的第 k 个消失 / 新出现的块）：沿用浏览状态
+//! 与绘制缓存（GPU 场景 / g6 控件里的动画时间线），于是新几何到达时从旧几何过渡；交互状态与重排结果作废（内容变了，元素下标不再对应）。
 
-use crate::workspace::diagram::{DiagramLayout, RelayoutJob, RelayoutKind};
+use crate::workspace::diagram::{DiagramLang, DiagramLayout, RelayoutJob, RelayoutKind};
 use crate::workspace::markdown_diagram::{self, DiagramBlock};
 use crate::workspace::markdown_preview::MarkdownBlock;
 use eguidiagram::gpu::GpuDiagram;
@@ -32,8 +33,15 @@ pub(crate) struct DiagramView {
 pub(crate) enum DiagramCache {
     /// mermaid：GPU 场景缓存（外观键变了就作废）。
     Gpu(Box<GpuDiagram>, StyleKey),
-    /// g6：控件（命中索引、贴图、GPU 场景）与外观键。
-    Graph(Box<GraphView>, StyleKey),
+    /// g6：控件（命中索引、贴图、GPU 场景、动画时间线）。
+    Graph {
+        /// 控件（跨源码变化保留：换几何时从旧几何过渡）。
+        view: Box<GraphView>,
+        /// 外观键（变了就作废 GPU 场景）。
+        key: StyleKey,
+        /// 控件的交互配置（behaviors / plugins / 树）取自哪个模型（`Arc` 地址；变了就按新模型重配）。
+        model: usize,
+    },
 }
 
 /// 影响 GPU 场景的外观：主题与底色（Live Panel 的面板底色）。
@@ -42,8 +50,8 @@ pub(crate) type StyleKey = (bool, [u8; 4]);
 /// 一篇文档（或一个 Live Panel md 块）里全部图块的状态。
 #[derive(Default)]
 pub(crate) struct DiagramViews {
-    /// 文档顺序的块标识。
-    order: Vec<u64>,
+    /// 文档顺序的块（标识、语言）。
+    order: Vec<(u64, DiagramLang)>,
     /// 标识 -> app 状态（还没显示过的块没有）。
     views: HashMap<u64, DiagramView>,
     /// 标识 -> 交互后重排出的布局（基于哪个解析结果，按 `Arc` 地址认）。
@@ -64,47 +72,50 @@ impl std::fmt::Debug for DiagramViews {
 }
 
 impl DiagramViews {
-    /// 按新解析的 blocks 同步：标识不变的保留；同一位置换了标识（块被编辑）的沿用旧的浏览状态，交互状态、
-    /// 重排结果与绘制缓存作废；消失的丢弃。返回块集合是否变化。
+    /// 按新解析的 blocks 同步：标识不变的保留；被改动的块（[`inherit`] 认出的同一块）沿用旧的浏览状态与绘制缓存
+    /// （新几何到达时过渡），交互状态与重排结果作废；消失的丢弃。返回块集合是否变化。
     ///
-    /// 示例：`[a, b]` -> 编辑 b 成 b' -> `[a, b']`，b' 拿到 b 的缩放与位置，选中清空。
+    /// 示例：`[a, b]` -> 编辑 b 成 b' -> `[a, b']`，b' 拿到 b 的缩放、位置与 GPU 缓存，选中清空。
     pub(crate) fn sync(&mut self, blocks: &[MarkdownBlock]) -> bool {
         let mut found: Vec<&DiagramBlock> = Vec::new();
         markdown_diagram::collect_diagram_blocks(blocks, &mut found);
-        let order: Vec<u64> = found.iter().map(|block| block.id).collect();
+        let order: Vec<(u64, DiagramLang)> =
+            found.iter().map(|block| (block.id, block.lang)).collect();
         if order == self.order {
             return false;
         }
-        for (index, id) in order.iter().enumerate() {
-            if self.views.contains_key(id) {
-                continue;
-            }
-            if let Some(view) = self
-                .order
-                .get(index)
-                .filter(|old| !order.contains(old))
-                .and_then(|old| self.views.remove(old))
-            {
+        for (new, old) in inherit(&self.order, &order) {
+            if let Some(view) = self.views.remove(&old) {
                 self.views.insert(
-                    *id,
+                    new,
                     DiagramView {
                         browse: view.browse,
                         graph: Default::default(),
                     },
                 );
             }
+            if let Some(cache) = self.caches.remove(&old) {
+                self.caches.insert(new, cache);
+            }
         }
-        self.views.retain(|id, _| order.contains(id));
-        self.relaid.retain(|id, _| order.contains(id));
-        self.relayout_gen.retain(|id, _| order.contains(id));
-        self.caches.retain(|id, _| order.contains(id));
+        let alive = |id: &u64| order.iter().any(|(live, _)| live == id);
+        self.views.retain(|id, _| alive(id));
+        self.relaid.retain(|id, _| alive(id));
+        self.relayout_gen.retain(|id, _| alive(id));
+        self.caches.retain(|id, _| alive(id));
         self.order = order;
         true
     }
 
+    /// 换了一篇文档（同一 workspace 打开另一个文件）：丢掉全部块状态，新文档的图按首次显示画（g6 播 enter），
+    /// 不从上一篇的图过渡。示例：`a.md` 的第一个 g6 块 -> 打开 `b.md` -> `b.md` 的第一个 g6 块从空白 enter。
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     /// 是否是这篇文档里的图块。
     pub(crate) fn contains(&self, id: u64) -> bool {
-        self.order.contains(&id)
+        self.order.iter().any(|(live, _)| *live == id)
     }
 
     /// 块的 app 状态副本（没显示过时为初始状态）。
@@ -119,7 +130,7 @@ impl DiagramViews {
     ///
     /// 示例：只是平移或选中 -> `false`；双击切到原尺寸 -> `true`。
     pub(crate) fn set(&mut self, id: u64, view: DiagramView) -> bool {
-        if !self.order.contains(&id) {
+        if !self.contains(id) {
             return false;
         }
         let scale = |v: Option<&DiagramView>| v.and_then(|v| v.browse.view).map(|v| v.scale);
@@ -143,7 +154,7 @@ impl DiagramViews {
     ///
     /// 示例：连续两次 -> 代数 1、2，只有 2 的结果会被换入。
     pub(crate) fn begin_relayout(&mut self, id: u64, job: &mut RelayoutJob) -> Option<u64> {
-        if !self.order.contains(&id) {
+        if !self.contains(id) {
             return None;
         }
         let generation = self.relayout_gen.entry(id).or_default();
@@ -201,3 +212,39 @@ impl DiagramViews {
         self.caches.get_mut(&id).expect("刚放入")
     }
 }
+
+/// 块身份（与 TUI `pair_blocks` 同一规则）：新旧都有的标识是锚点，把文档切成段；没配上的新块在同一段（前面的
+/// 锚点数相同）里找同语言、还没配过的第 k 个旧块。返回（新标识，旧标识）对。
+///
+/// 为什么：块源码一变标识就变；锚点之间消失了几个、又出现了几个同语言块，就是这几个块被改写了。在别处插入
+/// 段落、图表或另一种语言的图不影响配对；在锚点之间新插入同语言块时，旧块都还在，新块按首次显示画。
+///
+/// 示例：旧 `[(a, G6), (m, Mermaid), (b, G6)]`，新 `[(a, G6), (m', Mermaid), (b', G6)]` ->
+/// `[(m', m), (b', b)]`；新 `[(c, G6), (a, G6), (b', G6)]`（前面插入 c、改了 b）-> `[(b', b)]`。
+pub(crate) fn inherit(old: &[(u64, DiagramLang)], new: &[(u64, DiagramLang)]) -> Vec<(u64, u64)> {
+    // 没配上的块：（所在段 = 前面的锚点数，语言，标识）。
+    let gaps = |blocks: &[(u64, DiagramLang)], other: &[(u64, DiagramLang)]| {
+        let mut anchors = 0usize;
+        let mut out = Vec::new();
+        for (id, lang) in blocks {
+            if other.iter().any(|(seen, _)| seen == id) {
+                anchors += 1;
+            } else {
+                out.push((anchors, *lang, *id));
+            }
+        }
+        out
+    };
+    let mut free = gaps(old, new);
+    let mut out = Vec::new();
+    for (gap, lang, id) in gaps(new, old) {
+        if let Some(at) = free.iter().position(|(g, l, _)| *g == gap && *l == lang) {
+            out.push((id, free.remove(at).2));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "diagram_view_test.rs"]
+mod tests;

@@ -15,6 +15,10 @@
 //!   （[`DiagramViews`](crate::workspace::diagram_view::DiagramViews)），绘制只读副本，变化经
 //!   `MarkdownChartCommand::DiagramView` 投递；拖动结束、折叠 / 展开经 `DiagramRelayout` 在后台重排。
 //!   解析错误画内联错误框；警告不显示（chart-check 报告）。
+//! - 动画（`docs/vizgpu-design.md` 第三轮）：画家缓存（`GpuDiagram` / `GraphView`）跨源码变化保留（块身份见
+//!   `diagram_view::inherit`），块的几何换了（编辑、Live Panel 更新、`file=` 改动、重排）就从旧几何过渡；
+//!   g6 首次显示播 enter。边流动与呼吸 / 涟漪只在画出来且窗口有焦点时推进（[`AnimVisibility`]），画家给的
+//!   下一帧时间经 `ChartRenderContext::wake_at` 汇总，宿主只拿它约重绘；没有动画时没有额外重绘。
 //! - 没有经过 [`layout_blocks`] 的块（Workflow 片段预览）按普通代码块显示；没有块状态的宿主
 //!   （没有 `ChartRenderContext`）画静态图（适应宽度，再窄就横向滚动）。
 
@@ -225,9 +229,50 @@ pub(crate) fn fit(natural: egui::Vec2, available: f32) -> (f32, egui::Vec2) {
     (scale, natural * scale)
 }
 
-/// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图与冻结表头），图四周不留额外边框。
-fn view_options() -> eguidiagram::view::Options {
-    eguidiagram::view::Options::default()
+/// 浏览选项：库默认值（10pt 可读下限、最高 480pt、小地图与冻结表头），图四周不留额外边框；`visible` 决定循环
+/// 动效推进与否。示例：`view_options(false).visible` -> `false`（流动停住、不约下一帧）。
+fn view_options(visible: bool) -> eguidiagram::view::Options {
+    eguidiagram::view::Options {
+        visible,
+        ..eguidiagram::view::Options::default()
+    }
+}
+
+/// 图块画出来时，动画是否推进。只在块真的被画（在视口里、所在页面 / 面板 / workspace 是当前显示的）时才会问，
+/// 没画的块不推进也不约重绘；画出来的块再看窗口：失焦时停住。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnimVisibility {
+    /// 窗口有焦点：循环动效推进、过渡照常播。
+    Shown,
+    /// 窗口失焦：循环停在当前相位、过渡不再约帧（再次可见时直接是结束后的样子）。
+    Unfocused,
+}
+
+impl AnimVisibility {
+    /// 从窗口状态得到可见性。示例：`of(true)` -> `Shown`；`of(false)` -> `Unfocused`。
+    pub(crate) fn of(window_focused: bool) -> Self {
+        if window_focused {
+            Self::Shown
+        } else {
+            Self::Unfocused
+        }
+    }
+
+    /// 交给画家的 `Options::visible`。示例：`Unfocused.visible()` -> `false`。
+    pub(crate) fn visible(self) -> bool {
+        self == Self::Shown
+    }
+}
+
+/// CPU 浏览（mermaid 没有 GPU 设备）的唤醒：控件不返回唤醒时间，按几何有没有循环动效自己约（同画家的间隔）。
+///
+/// 示例：有流动的边且可见 -> `Some(now + 33ms)`；静止的图或不可见 -> `None`。
+pub(crate) fn cpu_wake(
+    geom: &vizshape::geom::Geometry,
+    visible: bool,
+    now: std::time::Instant,
+) -> Option<std::time::Instant> {
+    vizcomp::anim_clock::next_frame(now, None, eguidiagram::motion::looping(geom), visible)
 }
 
 /// 绘制一个图块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
@@ -277,7 +322,7 @@ fn render_browse(
     charts: &mut ChartRenderContext<'_>,
 ) {
     let style = charts.diagram_style(mode);
-    let opts = view_options();
+    let opts = view_options(true);
     let state = charts.diagram_view(id);
     // g6 图拖动 / 折叠后重排出的几何（基于这份解析结果时）优先。
     let layout = charts
@@ -297,19 +342,28 @@ fn render_browse(
     );
     let key = charts.diagram_style_key(mode);
     let gpu = charts.diagram_gpu();
-    let response = match &layout.graph {
-        None => show_mermaid(&mut child, id, &layout, &style, &mut next, gpu, key, charts),
+    // 走到这里的块已经画在当前显示的页面 / 面板里，再看窗口焦点。
+    let shown = AnimVisibility::of(ui.ctx().input(|i| i.focused));
+    let paint = Paint {
+        style: &style,
+        gpu,
+        key,
+        shown,
+    };
+    let (response, wake) = match &layout.graph {
+        None => show_mermaid(&mut child, id, &layout, &paint, &mut next, charts),
         Some(model) => {
-            let (response, actions) = show_g6(
-                &mut child, id, &layout, model, &style, &mut next, gpu, key, charts,
-            );
+            let (response, actions, wake) =
+                show_g6(&mut child, id, &layout, model, &paint, &mut next, charts);
             let from = Arc::as_ptr(base) as usize;
             for job in relayout_jobs(model, &layout, &actions, charts, id, from) {
                 charts.push_command(id, MarkdownChartCommand::DiagramRelayout(Box::new(job)));
             }
-            response
+            (response, wake)
         }
     };
+    // 动画的下一帧：只是重绘唤醒，由宿主交给 `request_repaint_after`。
+    charts.wake_at(wake);
     if next != state {
         charts.push_command(id, MarkdownChartCommand::DiagramView(Box::new(next)));
     }
@@ -324,92 +378,143 @@ fn render_browse(
     }
 }
 
-/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。
-#[allow(clippy::too_many_arguments)]
+/// 一帧里画图块的公共输入。
+struct Paint<'a> {
+    /// 外观（主题配色、表面底色）。
+    style: &'a eguidiagram::Style,
+    /// GPU 设备（`None` = CPU 路径）。
+    gpu: Option<eguidiagram::gpu::VizGpu>,
+    /// 外观键（变了就作废 GPU 场景）。
+    key: crate::workspace::diagram_view::StyleKey,
+    /// 动画是否推进。
+    shown: AnimVisibility,
+}
+
+/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。返回 egui 响应与下一帧的
+/// 唤醒时间（过渡中、或有流动且可见时才有）。
 fn show_mermaid(
     ui: &mut Ui,
     id: u64,
     layout: &DiagramLayout,
-    style: &eguidiagram::Style,
+    paint: &Paint<'_>,
     next: &mut DiagramView,
-    gpu: Option<eguidiagram::gpu::VizGpu>,
-    key: crate::workspace::diagram_view::StyleKey,
     charts: &mut ChartRenderContext<'_>,
-) -> egui::Response {
-    let opts = view_options();
-    let Some(gpu) = gpu else {
-        return eguidiagram::view::show(ui, &layout.geom, style, &mut next.browse, &opts);
+) -> (egui::Response, Option<std::time::Instant>) {
+    let visible = paint.shown.visible();
+    let opts = view_options(visible);
+    let cpu = |ui: &mut Ui, next: &mut DiagramView| {
+        let response =
+            eguidiagram::view::show(ui, &layout.geom, paint.style, &mut next.browse, &opts);
+        (
+            response,
+            cpu_wake(&layout.geom, visible, std::time::Instant::now()),
+        )
+    };
+    let Some(gpu) = paint.gpu.clone() else {
+        return cpu(ui, next);
     };
     let views = charts.diagrams_mut();
     let fresh = !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..)));
     if fresh {
         views.put_cache(
             id,
-            DiagramCache::Gpu(Box::new(eguidiagram::gpu::GpuDiagram::new(gpu)), key),
+            DiagramCache::Gpu(Box::new(eguidiagram::gpu::GpuDiagram::new(gpu)), paint.key),
         );
     }
     let Some(DiagramCache::Gpu(cache, cached_key)) = views.cache_mut(id) else {
-        return eguidiagram::view::show(ui, &layout.geom, style, &mut next.browse, &opts);
+        return cpu(ui, next);
     };
-    if *cached_key != key {
+    if *cached_key != paint.key {
         // 换了主题 / 底色：场景按新配色重编译。
         cache.invalidate();
-        *cached_key = key;
+        *cached_key = paint.key;
     }
-    eguidiagram::gpu::show(ui, &layout.geom, style, &mut next.browse, cache, &opts)
+    // 几何的 `Arc` 换了（块被改写、`file=` 改动）时画家自己从旧几何过渡（原因默认 `Data`）。
+    let shown = eguidiagram::gpu::show_response(
+        ui,
+        &layout.geom,
+        paint.style,
+        &mut next.browse,
+        cache,
+        &opts,
+    );
+    (shown.response, shown.next_frame)
 }
 
-/// g6：图控件（浏览 + G6 behaviors / plugins），内容走 GPU（有设备时）或 CPU。返回 egui 响应与宿主要处理的动作。
-#[allow(clippy::too_many_arguments)]
+/// g6：图控件（浏览 + G6 behaviors / plugins），内容走 GPU（有设备时）或 CPU。返回 egui 响应、宿主要处理的动作与
+/// 下一帧的唤醒时间。
 fn show_g6(
     ui: &mut Ui,
     id: u64,
     layout: &DiagramLayout,
     model: &Arc<diagram::G6Model>,
-    style: &eguidiagram::Style,
+    paint: &Paint<'_>,
     next: &mut DiagramView,
-    gpu: Option<eguidiagram::gpu::VizGpu>,
-    key: crate::workspace::diagram_view::StyleKey,
     charts: &mut ChartRenderContext<'_>,
-) -> (egui::Response, Vec<Action>) {
+) -> (egui::Response, Vec<Action>, Option<std::time::Instant>) {
     let views = charts.diagrams_mut();
-    if !matches!(views.cache_mut(id), Some(DiagramCache::Graph(..))) {
-        views.put_cache(id, DiagramCache::Graph(Box::new(graph_view(model)), key));
+    if !matches!(views.cache_mut(id), Some(DiagramCache::Graph { .. })) {
+        views.put_cache(
+            id,
+            DiagramCache::Graph {
+                view: Box::default(),
+                key: paint.key,
+                model: 0,
+            },
+        );
     }
-    let Some(DiagramCache::Graph(gv, cached_key)) = views.cache_mut(id) else {
+    let Some(DiagramCache::Graph {
+        view: gv,
+        key: cached_key,
+        model: configured,
+    }) = views.cache_mut(id)
+    else {
         unreachable!("刚放入 g6 控件");
     };
-    match (&gpu, &mut gv.gpu) {
+    // 控件跨源码变化保留（动画时间线在里面）：模型换了就按新模型重配交互（options 里的 behaviors / plugins 可能改了）。
+    let model_key = Arc::as_ptr(model) as usize;
+    if *configured != model_key {
+        configure(gv, model);
+        *configured = model_key;
+    }
+    match (&paint.gpu, &mut gv.gpu) {
         (Some(device), None) => gv.gpu = Some(eguidiagram::gpu::GpuDiagram::new(device.clone())),
         (None, Some(_)) => gv.gpu = None,
         _ => {}
     }
-    if *cached_key != key {
+    if *cached_key != paint.key {
         if let Some(cache) = gv.gpu.as_mut() {
             cache.invalidate();
         }
-        *cached_key = key;
+        *cached_key = paint.key;
     }
     // 交互配置跟着模型（重排后模型换了，配置不变；折叠集合按新模型）。
     gv.folded = model.net.folded.clone();
     gv.browse = next.browse;
     gv.set_state(next.graph.clone());
-    let response =
-        eguidiagram::graph_view::show_graph(ui, &layout.geom, style, gv, &view_options());
+    // 拖动松开 / 折叠展开时控件自己设了原因（Layout / Collapse / Expand），重排的几何到达时按它过渡；
+    // 其余换几何（改写、`file=`）按默认 `Data`。
+    let response = eguidiagram::graph_view::show_graph(
+        ui,
+        &layout.geom,
+        paint.style,
+        gv,
+        &view_options(paint.shown.visible()),
+    );
     next.browse = gv.browse;
     next.graph = gv.state.clone();
-    (response.response, response.actions)
+    (response.response, response.actions, response.next_frame)
 }
 
-/// 按 G6 `behaviors` / `plugins` 建控件（没写 `behaviors` 时用浏览默认：拖画布、缩放、单击选中、悬停高亮邻居、
-/// 双击折叠 / 展开）。示例：`behaviors: ["drag-element"]` -> 只开拖元素。
-fn graph_view(model: &diagram::G6Model) -> GraphView {
+/// 按 G6 `behaviors` / `plugins` 配置控件（没写 `behaviors` 时用浏览默认：拖画布、缩放、单击选中、悬停高亮邻居、
+/// 双击折叠 / 展开）。只改配置，不动交互状态与动画时间线。示例：`behaviors: ["drag-element"]` -> 只开拖元素。
+fn configure(gv: &mut GraphView, model: &diagram::G6Model) {
     let ix = &model.interaction;
-    let mut gv = GraphView::new(if ix.has_behaviors {
+    gv.behaviors = if ix.has_behaviors {
         ix.behaviors
     } else {
         Behaviors::browse()
-    });
+    };
     gv.trees = g6::collapsible_trees(&model.net);
     gv.plugins = Plugins {
         tooltip: ix.plugins.tooltip,
@@ -422,7 +527,6 @@ fn graph_view(model: &diagram::G6Model) -> GraphView {
         }),
         watermark: ix.plugins.watermark.clone(),
     };
-    gv
 }
 
 /// 控件交上来的动作 -> 后台重排：拖动结束按新中心重建（`drag-element-force` 时重跑布局），折叠 / 展开带新的
@@ -445,7 +549,9 @@ fn relayout_jobs(
                 offset,
                 relayout,
             } => {
-                let Some(DiagramCache::Graph(gv, _)) = charts.diagrams_mut().cache_mut(id) else {
+                let Some(DiagramCache::Graph { view: gv, .. }) =
+                    charts.diagrams_mut().cache_mut(id)
+                else {
                     continue;
                 };
                 let index = gv.index(&layout.geom);

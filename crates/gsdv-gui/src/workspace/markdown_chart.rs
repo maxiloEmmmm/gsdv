@@ -502,6 +502,13 @@ impl MarkdownCharts {
         self.entries.contains_key(&id) || self.diagrams.contains(id)
     }
 
+    /// 换了一篇文档：丢掉图块的状态与绘制缓存（新文档的图不从上一篇的图过渡，g6 按首次显示播 enter）。
+    ///
+    /// 示例：`DocumentLoaded` 载入另一个文件 -> 调用一次，随后的 `sync` 把新块当作新块。
+    pub(crate) fn forget_diagrams(&mut self) {
+        self.diagrams.forget();
+    }
+
     /// 是否是图块（mermaid / g6：`file=` 改动时重新解析文档，而不是重建图表）。
     pub(crate) fn is_diagram(&self, id: u64) -> bool {
         self.diagrams.contains(id)
@@ -852,6 +859,13 @@ impl<'a> ChartRenderContext<'a> {
         self.charts.diagrams.get(id)
     }
 
+    /// 图块的动画唤醒时间（只作为重绘唤醒，与 chart 块的取最早）。示例：流动的边 -> 约 33 ms 后；`None` 不变。
+    pub(crate) fn wake_at(&mut self, at: Option<Instant>) {
+        if let Some(at) = at {
+            self.next_frame = Some(self.next_frame.map_or(at, |current| current.min(at)));
+        }
+    }
+
     /// mermaid 块绘制产生的命令（与 chart 命令一起投递成 AppEvent）。
     pub(crate) fn push_command(&mut self, id: u64, command: MarkdownChartCommand) {
         self.push(id, command);
@@ -963,9 +977,7 @@ fn render_body(
     if let Some(job) = output.build {
         ctx.push(block.id, MarkdownChartCommand::BuildScene(Box::new(job)));
     }
-    if let Some(at) = output.next_frame {
-        ctx.next_frame = Some(ctx.next_frame.map_or(at, |current| current.min(at)));
-    }
+    ctx.wake_at(output.next_frame);
 }
 
 /// 错误框标题：写明是哪个块（`file=` 的文件名或内联 spec）。

@@ -490,6 +490,8 @@ impl GsdvGuiApp {
                             } else {
                                 // 不同文件的选区与撤销基线各自独立。
                                 document.native.editor = Default::default();
+                                // 新文档的图不从上一篇的同序号图过渡。
+                                document.native.markdown_charts.forget_diagrams();
                                 document.text = loaded.text.clone();
                             }
                             document.saved_text = loaded.text;
