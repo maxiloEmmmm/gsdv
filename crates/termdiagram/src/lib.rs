@@ -8,9 +8,24 @@
 //! - [`CellMetrics`]：字符格的文字度量（1 单位 = 1 列 / 1 行，按 Unicode 显示宽度），布局用它排出
 //!   整数坐标的几何。
 //! - 不认识 mermaid 或图模型：图的布局与按宽度收紧排版在 `diagram`（feature `term`）。
+//!
+//! 动画（`docs/g6-design.md` §4 / §11）：
+//!
+//! ```text
+//! Animator::set_geometry(新几何, Cause, now) ──vizshape::tween──▶ 过渡
+//! Animator::paint(now, 视口) ──frame_into + render::draw_window(Fx)──▶ 视口 Grid
+//! Animator::next_frame(now, visible) ──▶ uiloop wake_at
+//! ```
+//!
+//! - [`anim::Animator`]：宿主持有的动画状态（目标几何 + 进行中的过渡 + 循环动效），每帧只画视口。
+//! - [`fx`]：一帧的参数（每个图元的透明度、循环时间）与终端上的透明度规则。
+//! - [`flow`]：边流动（沿路径弧长相位的虚线）；[`pulse`]：节点呼吸、涟漪。
 
+pub mod flow;
+pub mod fx;
 pub mod grid;
 pub mod interact;
+pub mod pulse;
 pub mod render;
 pub mod view;
 
