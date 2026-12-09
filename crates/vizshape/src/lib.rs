@@ -13,6 +13,7 @@ pub mod geom;
 pub mod metrics;
 pub mod motion;
 mod motion_ease;
+mod motion_table;
 pub mod style;
 pub mod text;
 pub mod tween;
