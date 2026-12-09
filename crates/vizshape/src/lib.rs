@@ -9,6 +9,7 @@
 //!
 //! 示例：布局产出 `Geometry { prims: [Shape, Path, Text], .. }` -> 终端后端画成字符格，egui 后端画成矢量。
 
+pub mod curve;
 pub mod geom;
 pub mod metrics;
 pub mod motion;
