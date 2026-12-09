@@ -8,6 +8,7 @@ use diagram::diag::WarningKind;
 use diagram::network::{LabelTurn, NetLabel, NetNode, NetPort, Placement};
 use serde_json::{Map, Value};
 use vizshape::geom::{Paint, Symbol};
+use vizshape::motion::Pulse;
 
 /// 节点上不画但可以安全忽略的样式（交互、动画、层级、渲染器细节）。
 const SILENT: &[&str] = &[
@@ -125,6 +126,8 @@ const USED: &[&str] = &[
     "donutPalette",
     "innerHTML",
     "labelTransform",
+    "breathe",
+    "ripple",
 ];
 
 /// 节点 / combo 的标签位置。示例：`"bottom"` -> `Bottom`；`"left-top"` -> `TopLeft`；未知 -> `None`。
@@ -349,7 +352,7 @@ pub fn dashed(v: &Value) -> bool {
 /// 样式键 `k` 写在哪里（JSON 指针）：选项的 `node.style.k`，否则第一个写了它的数据元素的 `style.k`。
 ///
 /// 示例：`{"node": {"style": {"fooo": 1}}}` -> `/node/style/fooo`；只在第 3 个节点里 -> `/data/nodes/2/style/fooo`。
-fn style_pointer(ctx: &Ctx, kind: Kind, k: &str) -> Option<String> {
+pub(crate) fn style_pointer(ctx: &Ctx, kind: Kind, k: &str) -> Option<String> {
     let key = crate::parse::pointer_key(k);
     if ctx
         .section(kind)
@@ -369,6 +372,16 @@ fn style_pointer(ctx: &Ctx, kind: Kind, k: &str) -> Option<String> {
         .iter()
         .position(|d| d.get("style").and_then(|s| s.get(k)).is_some())?;
     Some(format!("/data/{list}/{i}/style/{key}"))
+}
+
+/// 样式键 `k` 的值写错了：给一条 `Unknown` 警告，能找到位置时带上（[`style_pointer`]）。
+///
+/// 示例：`warn_style(ctx, Kind::Edge, "flow", "…")` -> 警告指向 `/edge/style/flow` 或第一个写了它的数据元素。
+pub(crate) fn warn_style(ctx: &mut Ctx, kind: Kind, k: &str, message: String) {
+    match style_pointer(ctx, kind, k) {
+        Some(p) => ctx.eval.warnings.push_at(WarningKind::Unknown, p, message),
+        None => ctx.eval.warnings.push(WarningKind::Unknown, message),
+    }
 }
 
 /// 不认识的样式键给一条警告（每个键一次）。示例：`foo` -> "node style `foo` is not supported"。
@@ -406,7 +419,8 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
     let (w, h) = (w.clamp(1.0, 1_000.0), h.clamp(1.0, 1_000.0));
     let radius = m.get("radius").and_then(num).unwrap_or(0.0);
     let shape = match ty.as_str() {
-        "circle" => Symbol::Circle,
+        // `breathing-circle` / `ripple-circle`（G6 官方示例的动效节点）：圆，动效见 [`crate::pulse`]。
+        "circle" | crate::pulse::BREATHING_CIRCLE | crate::pulse::RIPPLE_CIRCLE => Symbol::Circle,
         "rect" if radius > 0.0 => Symbol::Round,
         "rect" => Symbol::Rect,
         "ellipse" => Symbol::Ellipse,
@@ -442,7 +456,10 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
             Symbol::Circle
         }
     };
-    let halo = halo(ctx, &m, "fill");
+    let pulses = crate::pulse::pulses(ctx, &ty, &m);
+    // 呼吸的光晕取代静态光晕（G6 示例里 halo 的线宽由动画驱动）。
+    let halo = halo(ctx, &m, "fill")
+        .filter(|_| !pulses.iter().any(|p| matches!(p, Pulse::Breathe { .. })));
     if m.get("badges")
         .is_some_and(|b| b.as_array().is_some_and(|a| !a.is_empty()))
     {
@@ -529,6 +546,7 @@ pub fn node(ctx: &mut Ctx, datum: &Datum, palette: Option<&str>, max_chars: usiz
         donut,
         halo,
         ports,
+        pulses,
     }
 }
 

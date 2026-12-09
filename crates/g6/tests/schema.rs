@@ -69,3 +69,45 @@ fn every_schema_type_name_is_supported_by_the_parser() {
         .expect("fisheye warned");
     assert_eq!((w.line, w.col), (3, 15));
 }
+
+#[test]
+fn every_schema_animation_stage_name_and_field_is_supported_by_the_parser() {
+    let schema: Value = serde_json::from_str(g6::validate::SCHEMA).unwrap();
+    let quiet = |options: Value, what: &str| {
+        let w = warnings(options);
+        let bad = |m: &String| {
+            m.contains("unknown") || m.contains("not supported") || m.contains("not animated")
+        };
+        assert!(!w.iter().any(bad), "{what}: {w:?}");
+    };
+    let stages: Vec<String> = schema["$defs"]["elementAnimation"]["anyOf"][1]["properties"]
+        .as_object()
+        .expect("elementAnimation 的阶段表")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(stages.len(), 8);
+    for stage in &stages {
+        for name in enum_of(&schema, "animationName") {
+            quiet(
+                json!({"data": data(), "node": {"animation": {stage: name}}}),
+                &format!("{stage}: {name}"),
+            );
+        }
+    }
+    for field in enum_of(&schema, "animationField") {
+        quiet(
+            json!({"data": data(), "edge": {"animation": {"update": [{"fields": [field], "shape": "key"}]}}}),
+            &field,
+        );
+    }
+    quiet(
+        json!({
+            "data": data(),
+            "animation": {"duration": 300, "easing": "ease-out-cubic", "iterations": "Infinity", "direction": "alternate"},
+            "edge": {"type": "ant-line", "style": {"flow": {"speed": -20, "dash": [4, 2]}}},
+            "node": {"style": {"breathe": {"period": 800}, "ripple": {"rings": 3}}}
+        }),
+        "flow / breathe / ripple",
+    );
+}

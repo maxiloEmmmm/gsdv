@@ -55,6 +55,21 @@ let text = term.render(100)?.grid.to_plain();
   描边；没写字段时用这类元素色板的 `field`；`position`、`titleText`、`itemLabelFontSize`、`itemMarkerSize`）、
   `hull`（成员凸包向外扩 `padding` + 成员半边长，`corner: rounded | sharp`（`smooth` 按圆角），颜色按不透明度预混，
   `labelText` / `labelBackgroundFill`）。几何里是 `Role::Title` / `Role::Decoration`，轮廓是 `Prim::Polygon`。
+- 动画（解析成 `vizshape::motion` 的 IR，布局带到 `Geometry`，画家另做）：
+  - 过渡：图级 `animation`（`false` 全关；`true` / 时序对象 `{duration, delay, easing, iterations, direction}` 是
+    每条元素动效的基础时序）与 `node` / `edge` / `combo` 的 `animation`（`false` 关这类元素；按阶段 `enter` / `exit` /
+    `update` / `show` / `hide` / `collapse` / `expand` / `translate` 覆盖主题默认：`false`、命名动画 `fade` / `translate` /
+    `path-in` / `path-out` / `node-collapse` / `node-expand` / `combo-collapse` / `combo-expand`（gsdv 加 `zoom-in` /
+    `zoom-out`）、或 `[{fields, shape: key|label, …时序}]`），合并规则同 G6 `getElementAnimationOptions`，结果是
+    `Network::motion`；首次显示播 enter。不认识的阶段 / 命名动画 / 字段 / 缓动 / 子图形给带位置的警告。
+  - 边流动：`type: ant-line`（官方示例的自定义边：直线 + `lineDash` 默认 `[10, 10]` + 40 px/s）、样式键 `flow`
+    （`true` / px/s 的数（负数反向）/ `{speed, dash}` / `false`）→ `NetEdge::flow`。有意偏离：官方 `ant-line` 的偏移
+    `-20 → 0` 让虚线朝 source 退，gsdv 统一正速度 = source → target。
+  - 节点循环动效：`type: breathing-circle`（光晕 0 ↔ 20 px、1000 ms 往返）、`ripple-circle`（5 环、各 5000 ms、
+    错开 1000 ms、外扩 25 px、透明度 0.5 → 0）、样式键 `breathe` / `ripple`（`true` 或覆盖参数的对象）→
+    `NetNode::pulses`；呼吸取代静态 `halo`。`flow` / `breathe` / `ripple` 在数据样式、选项样式、状态样式里都能写。
+  - 元素 id：节点 / combo 的 `id`，边的 `id` 或 G6 默认 `source-target`（重复时加 `#2`、`#3`），按整个数据数组分配，
+    折叠 / 展开 / 拖动 / 树数据展开后不变；`Geometry::keys` 与 Role 下标一一对应。
 
 不支持的选项给警告（去重计数）并降级，不 panic。上限：`g6::Limits`（4 MiB、5000 节点、10000 边、500 combo、
 嵌套 24 层、标签 1000 字符、200 万次表达式求值），节点尺寸 ≤ 1000px，图的边长 ≤ 1e6px。

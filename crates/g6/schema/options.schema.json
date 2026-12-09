@@ -83,7 +83,9 @@
     "y": {},
     "rotation": {},
     "optimize": {},
-    "animation": {},
+    "animation": {
+      "$ref": "#/$defs/graphAnimation"
+    },
     "id": {},
     "className": {}
   },
@@ -193,7 +195,9 @@
         "hexagon",
         "donut",
         "image",
-        "html"
+        "html",
+        "breathing-circle",
+        "ripple-circle"
       ]
     },
     "edgeType": {
@@ -204,7 +208,8 @@
         "cubic-horizontal",
         "cubic-vertical",
         "quadratic",
-        "cubic-radial"
+        "cubic-radial",
+        "ant-line"
       ]
     },
     "comboType": {
@@ -227,7 +232,7 @@
           ]
         },
         "style": {
-          "$ref": "#/$defs/style"
+          "$ref": "#/$defs/nodeStyle"
         },
         "state": {
           "$ref": "#/$defs/states"
@@ -235,7 +240,9 @@
         "palette": {
           "$ref": "#/$defs/palette"
         },
-        "animation": {}
+        "animation": {
+          "$ref": "#/$defs/elementAnimation"
+        }
       },
       "additionalProperties": false
     },
@@ -253,7 +260,7 @@
           ]
         },
         "style": {
-          "$ref": "#/$defs/style"
+          "$ref": "#/$defs/edgeStyle"
         },
         "state": {
           "$ref": "#/$defs/states"
@@ -261,7 +268,9 @@
         "palette": {
           "$ref": "#/$defs/palette"
         },
-        "animation": {}
+        "animation": {
+          "$ref": "#/$defs/elementAnimation"
+        }
       },
       "additionalProperties": false
     },
@@ -284,7 +293,9 @@
         "state": {
           "$ref": "#/$defs/states"
         },
-        "animation": {}
+        "animation": {
+          "$ref": "#/$defs/elementAnimation"
+        }
       },
       "additionalProperties": false
     },
@@ -314,7 +325,7 @@
           "type": "object"
         },
         "style": {
-          "type": "object"
+          "$ref": "#/$defs/nodeStyleKeys"
         },
         "states": {
           "type": "array",
@@ -360,7 +371,7 @@
           "type": "object"
         },
         "style": {
-          "type": "object"
+          "$ref": "#/$defs/edgeStyleKeys"
         },
         "states": {
           "type": "array",
@@ -622,6 +633,364 @@
           }
         }
       }
+    },
+    "animationTiming": {
+      "description": "Animation timing (merged as element default <- graph-level animation <- effect).",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Milliseconds (element default 1000)."
+        },
+        "delay": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Milliseconds (default 0)."
+        },
+        "easing": {
+          "type": "string",
+          "description": "linear, ease, ease-in, ease-out, ease-in-out, ease-{in,out,in-out}-{sine,quad,cubic,quart,quint,expo,circ,back,elastic,bounce} or cubic-bezier(x1, y1, x2, y2)."
+        },
+        "iterations": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "const": "Infinity"
+            }
+          ]
+        },
+        "direction": {
+          "enum": [
+            "normal",
+            "alternate",
+            "reverse",
+            "alternate-reverse"
+          ]
+        },
+        "fill": {}
+      },
+      "additionalProperties": false
+    },
+    "graphAnimation": {
+      "description": "false turns every transition off; true or a timing object keeps them on (the object is the base timing of every element effect).",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/animationTiming"
+        }
+      ]
+    },
+    "animationName": {
+      "description": "Named animation: the G6 built-ins and gsdv zoom-in / zoom-out (grow from / shrink to near zero size).",
+      "enum": [
+        "fade",
+        "translate",
+        "path-in",
+        "path-out",
+        "node-collapse",
+        "node-expand",
+        "combo-collapse",
+        "combo-expand",
+        "zoom-in",
+        "zoom-out"
+      ]
+    },
+    "animationField": {
+      "description": "Style fields a transition interpolates.",
+      "enum": [
+        "opacity",
+        "fillOpacity",
+        "strokeOpacity",
+        "x",
+        "y",
+        "z",
+        "cx",
+        "cy",
+        "size",
+        "width",
+        "height",
+        "r",
+        "radius",
+        "fill",
+        "color",
+        "stroke",
+        "lineWidth",
+        "sourceNode",
+        "targetNode",
+        "childrenNode",
+        "d",
+        "path",
+        "points",
+        "labelFill",
+        "labelColor"
+      ]
+    },
+    "animationEffect": {
+      "type": "object",
+      "required": [
+        "fields"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/animationField"
+          }
+        },
+        "shape": {
+          "enum": [
+            "key",
+            "label"
+          ]
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Milliseconds (element default 1000)."
+        },
+        "delay": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Milliseconds (default 0)."
+        },
+        "easing": {
+          "type": "string",
+          "description": "linear, ease, ease-in, ease-out, ease-in-out, ease-{in,out,in-out}-{sine,quad,cubic,quart,quint,expo,circ,back,elastic,bounce} or cubic-bezier(x1, y1, x2, y2)."
+        },
+        "iterations": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "const": "Infinity"
+            }
+          ]
+        },
+        "direction": {
+          "enum": [
+            "normal",
+            "alternate",
+            "reverse",
+            "alternate-reverse"
+          ]
+        },
+        "fill": {}
+      },
+      "additionalProperties": false
+    },
+    "animationStage": {
+      "description": "false (no animation), a named animation, or a list of effects.",
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "$ref": "#/$defs/animationName"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/animationEffect"
+          }
+        }
+      ]
+    },
+    "elementAnimation": {
+      "description": "false turns this element kind off; an object overrides the named stages, the others keep the theme defaults.",
+      "anyOf": [
+        {
+          "const": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enter": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "exit": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "update": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "show": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "hide": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "collapse": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "expand": {
+              "$ref": "#/$defs/animationStage"
+            },
+            "translate": {
+              "$ref": "#/$defs/animationStage"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "dash": {
+      "anyOf": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 1
+        }
+      ]
+    },
+    "flowStyle": {
+      "description": "gsdv edge flow (moving dashes): true (40 px/s), a speed in px/s (negative flows target -> source, 0 off), {speed, dash}, or false. Dashes default to lineDash, then [10, 10].",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "speed": {
+              "type": "number"
+            },
+            "dash": {
+              "$ref": "#/$defs/dash"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
+    },
+    "breatheStyle": {
+      "description": "gsdv breathing halo: true (1000 ms each way, up to 20 px) or {period, width, color}; false turns it off.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "period": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "width": {
+              "type": "number",
+              "minimum": 0
+            },
+            "color": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
+    },
+    "rippleStyle": {
+      "description": "gsdv ripple rings: true (5 rings, 5000 ms each, 25 px out) or {period, rings, spread, color}; false turns it off.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "period": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "rings": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "spread": {
+              "type": "number",
+              "minimum": 0
+            },
+            "color": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
+    },
+    "nodeStyleKeys": {
+      "description": "Node style keys (fill, stroke, size, labelText, ...); also gsdv breathe / ripple.",
+      "type": "object",
+      "properties": {
+        "breathe": {
+          "$ref": "#/$defs/breatheStyle"
+        },
+        "ripple": {
+          "$ref": "#/$defs/rippleStyle"
+        }
+      }
+    },
+    "edgeStyleKeys": {
+      "description": "Edge style keys (stroke, lineWidth, lineDash, labelText, ...); also gsdv flow.",
+      "type": "object",
+      "properties": {
+        "flow": {
+          "$ref": "#/$defs/flowStyle"
+        }
+      }
+    },
+    "nodeStyle": {
+      "description": "Element style keys (fill, stroke, lineWidth, size, labelText, labelPlacement, ...); any value may be an {\"expr\"} callback.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/nodeStyleKeys"
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
+    },
+    "edgeStyle": {
+      "description": "Element style keys (fill, stroke, lineWidth, size, labelText, labelPlacement, ...); any value may be an {\"expr\"} callback.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/edgeStyleKeys"
+        },
+        {
+          "$ref": "#/$defs/expr"
+        }
+      ]
     }
   }
 }

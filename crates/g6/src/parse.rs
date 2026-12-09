@@ -32,7 +32,6 @@ const SILENT: &[&str] = &[
     "y",
     "rotation",
     "optimize",
-    "animation",
     "id",
     "className",
 ];
@@ -116,6 +115,8 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         return Err(Error::at(1, 1, "G6 options must be a JSON object"));
     };
     let mut warnings = Warnings::default();
+    // 过渡选项（图级与元素级 `animation`）：与元素数据无关，先解析。
+    let motion = crate::animation::motion(top, &mut warnings).map(std::sync::Arc::new);
     for k in top.keys() {
         let known = matches!(
             k.as_str(),
@@ -130,6 +131,7 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
                 | "padding"
                 | "theme"
                 | "background"
+                | "animation"
         );
         if known || SILENT.contains(&k.as_str()) || k.starts_with("__") {
             continue;
@@ -512,7 +514,8 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
             .map(End::Node)
     };
 
-    // 边。
+    // 边。id 按整个数据数组分配（过滤与折叠之前），折叠 / 展开后同一条边的 id 不变。
+    let edge_keys = crate::edge_key::edge_keys(&edge_data);
     let edge_palette = ctx.palette(Kind::Edge, &edge_data);
     let mut edges: Vec<NetEdge> = Vec::new();
     let mut edge_json: Vec<&Value> = Vec::new();
@@ -566,6 +569,7 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         e.target_port = port(te, tp);
         e.source = se;
         e.target = te;
+        e.id = edge_keys[i].clone();
         edges.push(e);
         edge_json.push(d);
     }
@@ -645,6 +649,7 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
         background: Some(bg),
         plugins: Box::new(plugins),
         folded,
+        motion,
     };
     Ok(Parsed {
         diagram: Diagram::Network(net),

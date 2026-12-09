@@ -163,6 +163,7 @@ pub fn combo(ctx: &mut Ctx, datum: &Datum, max_chars: usize) -> ComboParts {
         donut: Vec::new(),
         halo: None,
         ports: Vec::new(),
+        pulses: Vec::new(),
     };
     let [pt, pr, pb, pl] = padding.map(|v| {
         if v.is_finite() {
