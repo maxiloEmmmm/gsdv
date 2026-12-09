@@ -51,9 +51,6 @@ impl WorkspaceApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        let fonts = self.common.app_repaint_ctx.clone();
-        let dark = self.common.workspace.theme_mode == theme::ThemeMode::Dark;
-        let origin = self.markdown_origin(Some(&absolute));
         self.common.workspace.background_runtime.spawn(async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => tokio::task::spawn_blocking(move || LoadedDocument {
@@ -80,5 +77,3 @@ impl WorkspaceApp {
         });
     }
 }
-
-pub(super) use shared::tasks::*;

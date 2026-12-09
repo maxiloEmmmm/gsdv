@@ -2,7 +2,6 @@
 //!
 //! 文件读取和图片解码只在后台任务执行；GUI/TUI 绘制只读取已经解码的像素。
 
-use super::app::FrontendWake;
 pub(crate) use gsdv_core::workspace::local_image::*;
 use std::path::PathBuf;
 /// Frontend-owned rendering resources paired with the shared image cache.
@@ -25,7 +24,6 @@ impl LocalImageStore {
     /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：RGBA -> Ready。
     pub(crate) fn finish_request(
         &mut self,
-        ctx: &FrontendWake,
         path: PathBuf,
         result: Result<DecodedLocalImage, String>,
     ) -> bool {

@@ -13,7 +13,6 @@ fn render(width: u16) -> Vec<String> {
         blocks.apply_built(
             id,
             crate::workspace::chart_block::build_chart(&source, Some("#0b1016")),
-            Instant::now(),
         );
     }
     for entry in blocks.entries.values_mut() {

@@ -133,11 +133,6 @@ impl ChartEntry {
             ChartBody::Pending | ChartBody::Failed(_) => None,
         }
     }
-
-    /// spec 原文。
-    pub(super) fn source(&self) -> &str {
-        &self.source
-    }
 }
 
 /// 一个 Markdown 工作台里的全部 chart 块。
@@ -260,13 +255,8 @@ impl ChartBlocks {
     }
 
     /// 装入后台构建结果；块已消失时丢弃。返回是否需要重绘。
-    pub(super) fn apply_built(
-        &mut self,
-        id: u64,
-        result: Result<Chart, String>,
-        now: Instant,
-    ) -> bool {
-        self.apply_built_meta(id, result, &ChartBuildMeta::default(), now)
+    pub(super) fn apply_built(&mut self, id: u64, result: Result<Chart, String>) -> bool {
+        self.apply_built_meta(id, result, &ChartBuildMeta::default())
     }
 
     /// 同 [`apply_built`](Self::apply_built)，并装入解析外部文件得到的尺寸与 spec 长度。
@@ -275,7 +265,6 @@ impl ChartBlocks {
         id: u64,
         result: Result<Chart, String>,
         meta: &ChartBuildMeta,
-        now: Instant,
     ) -> bool {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
@@ -453,13 +442,6 @@ pub(super) struct ChartRegion {
 }
 
 impl ChartRegion {
-    fn contains(&self, column: u16, row: u16) -> bool {
-        column >= self.x
-            && column < self.x.saturating_add(self.width)
-            && row >= self.y
-            && row < self.y.saturating_add(self.height)
-    }
-
     /// 屏幕坐标 -> 画布坐标（区域外的点夹到边缘，拖动出界时使用）。
     fn local(&self, column: u16, row: u16) -> (u16, u16) {
         let column = column.clamp(self.x, self.x + self.width.saturating_sub(1));

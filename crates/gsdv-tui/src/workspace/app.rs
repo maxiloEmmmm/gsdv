@@ -1,6 +1,5 @@
-use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
-type PomodoroState = NativePomodoro;
 use gsdv_core::workspace::controller as shared;
+use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
@@ -39,9 +38,9 @@ use crate::workspace::terminal_host::{
 use crate::workspace::theme;
 use crate::workspace::workflow::{
     WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget,
-    WorkflowStepNode, WorkflowTaskNode, WorkflowTree, workflow_project_state_key,
-    workflow_projects_for_display, workflow_steps_for_display, workflow_tasks,
-    workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
+    WorkflowStepNode, WorkflowTaskNode, WorkflowTree, workflow_projects_for_display,
+    workflow_steps_for_display, workflow_tasks, workflow_tasks_for_display, workflow_trees,
+    workflow_trees_for_display,
 };
 
 use crate::workspace::frontend::Color32;
@@ -72,20 +71,15 @@ mod app_events;
 #[path = "app_commands.rs"]
 mod app_commands;
 
-mod app_extra_tools {
-    use super::*;
-}
+mod app_extra_tools {}
 
 #[path = "app_agent.rs"]
 mod app_agent;
 
-use app_chrome::*;
 use gsdv_core::workspace::agent_slots as app_chrome;
 
 use app_fonts::*;
 use gsdv_core::workspace::fonts as app_fonts;
-
-use gsdv_core::workspace::model::helpers as app_helpers;
 
 use gsdv_core::workspace::markdown_outline as app_markdown;
 
@@ -112,9 +106,7 @@ mod app_workspace;
 #[path = "app_tasks.rs"]
 mod app_tasks;
 
-mod app_workflow {
-    use super::*;
-}
+mod app_workflow {}
 
 #[path = "tui.rs"]
 mod tui_runtime;
@@ -128,35 +120,11 @@ struct WorkspaceApp {
     /// 每个 workspace 的 outline 是否只显示收藏项。
     outline_favorites_only: Vec<bool>,
 
-    /// 上次把 Markdown diff 上下文粘贴给 Agent 的 Unix 毫秒时间。
-    markdown_diff_paste_since_ms: u128,
-
-    /// Whether spotlight keeps only its compact Agent selector strip visible.
-    spotlight_sidebar_collapsed: bool,
-
-    /// Whether F11 hides navigation chrome and keeps only center content plus bottom bar.
-    app_fullscreen: bool,
-
     /// 需要重建 Markdown 派生缓存的 workspace。
     pending_markdown_reparse: BTreeSet<usize>,
-    /// 需要折叠 Markdown 本地 outline 的 workspace。
-    pending_markdown_outline_collapse: BTreeSet<usize>,
-    /// IME fallback 输入是否请求了下一次 UI pass。
-    pending_input_repaint: bool,
-
-    /// 本帧 uiloop 帧闸门的等待时间（帧时间诊断用）。
-    last_paint_gate_wait: Duration,
-
-    /// 可选截图请求文件是否正在后台读取。
-    screenshot_request_read_in_flight: bool,
-
-    /// 等预览图表画好再截的调试截图（`preview` / `preview-scroll:`）：截图来源与最晚截止时间。
-    pending_debug_capture: Option<(&'static str, Instant)>,
 
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
-
-    suppress_editor_input: bool,
 
     /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
     app_event_tx: AppEventSender,
@@ -167,28 +135,7 @@ struct WorkspaceApp {
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
     event_loop: Option<uiloop::Runtime<AppEvent>>,
 
-    global_outline_favorites: BTreeSet<PathBuf>,
-
     font_settings: FontSettings,
-    system_fonts: Vec<SystemFontEntry>,
-    /// Prepared filter for the default primary font picker.
-    default_font_filter: FontPickerFilter,
-    /// Prepared filter for the default fallback font picker.
-    default_fallback_font_filter: FontPickerFilter,
-    /// Prepared filter for the agent primary font picker.
-    agent_font_filter: FontPickerFilter,
-    /// Prepared filter for the agent fallback font picker.
-    agent_fallback_font_filter: FontPickerFilter,
-    /// Prepared filter for the terminal primary font picker.
-    terminal_font_filter: FontPickerFilter,
-    /// Prepared filter for the terminal fallback font picker.
-    terminal_fallback_font_filter: FontPickerFilter,
-    /// Prepared filter for the editor primary font picker.
-    editor_font_filter: FontPickerFilter,
-    /// Prepared filter for the editor fallback font picker.
-    editor_fallback_font_filter: FontPickerFilter,
-
-    suppress_default_agent_input: bool,
 }
 
 struct NativePomodoro {
@@ -310,25 +257,9 @@ impl WorkspaceApp {
         let mut app = Self {
             outline_favorites_only,
 
-            markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
-
-            spotlight_sidebar_collapsed: false,
-
-            app_fullscreen: false,
-
             pending_markdown_reparse: BTreeSet::new(),
-            pending_markdown_outline_collapse: BTreeSet::new(),
-            pending_input_repaint: false,
-
-            last_paint_gate_wait: Duration::ZERO,
-
-            screenshot_request_read_in_flight: false,
-
-            pending_debug_capture: None,
 
             repaint_controller,
-
-            suppress_editor_input: false,
 
             chart_file_watch: chart_watch::ChartFileWatch::new(background_runtime.clone(), {
                 let events = app_event_tx.clone();
@@ -339,20 +270,8 @@ impl WorkspaceApp {
             app_event_tx: app_event_tx.clone(),
             event_loop: Some(event_loop),
 
-            global_outline_favorites: data::load_global_outline_favorites(),
-
             font_settings,
-            system_fonts,
-            default_font_filter: FontPickerFilter::default(),
-            default_fallback_font_filter: FontPickerFilter::default(),
-            agent_font_filter: FontPickerFilter::default(),
-            agent_fallback_font_filter: FontPickerFilter::default(),
-            terminal_font_filter: FontPickerFilter::default(),
-            terminal_fallback_font_filter: FontPickerFilter::default(),
-            editor_font_filter: FontPickerFilter::default(),
-            editor_fallback_font_filter: FontPickerFilter::default(),
 
-            suppress_default_agent_input: false,
             common: shared::WorkspaceState::new(
                 value,
                 agent_launch,
@@ -420,15 +339,6 @@ struct LoadedDocument {
     /// Heading outline parsed off the UI thread.
     outline_entries: Vec<MarkdownOutlineEntry>,
 }
-
-impl WorkspaceApp {
-    /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
-    fn schedule_timed_update(&self, ctx: &FrontendWake, duration: Duration) {
-        // TuiLoop::batch_end registers this deadline with uiloop.
-    }
-}
-
-use gsdv_core::workspace::workflow_paths as app_shell_ui;
 
 /// One coalesced wake for a terminal batch, e.g. ten PTY damage signals -> one wake.
 #[derive(Clone)]
@@ -541,21 +451,21 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn apply_local_image_loaded(
         &mut self,
-        ctx: &FrontendWake,
+        _ctx: &FrontendWake,
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
-        self.apply_local_image_loaded(ctx, path, result)
+        self.apply_local_image_loaded(path, result)
     }
     fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         self.apply_nmk_presentation(ctx, event)
     }
     fn apply_workspace_add_result(
         &mut self,
-        ctx: &FrontendWake,
+        _ctx: &FrontendWake,
         result: Result<WorkspaceAddTaskResult, String>,
     ) {
-        self.apply_workspace_add_result(ctx, result)
+        self.apply_workspace_add_result(result)
     }
     fn apply_workspace_close_sidecar_result(
         &mut self,
@@ -600,8 +510,8 @@ impl WorkspaceHost for WorkspaceApp {
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)
     }
-    fn schedule_timed_update(&self, ctx: &FrontendWake, duration: Duration) {
-        self.schedule_timed_update(ctx, duration)
+    fn schedule_timed_update(&self, _ctx: &FrontendWake, _duration: Duration) {
+        // TuiLoop::batch_end registers pending deadlines with uiloop.
     }
     fn spawn_document_load_task(
         &self,

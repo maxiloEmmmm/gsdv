@@ -1,5 +1,18 @@
 use super::*;
 
+/// 测试辅助：按 mermaid 构建（代替后台任务）。示例：`flowchart LR\nA-->B` -> Ok。
+fn build_diagram(source: &str) -> DiagramBuild {
+    build_lang(DiagramLang::Mermaid, source, &g6::Overrides::default())
+}
+
+/// 测试辅助：该块是否已构建且没出错。示例：重建期间旧排版仍在 -> true。
+fn is_ready(blocks: &DiagramBlocks, id: u64) -> bool {
+    matches!(
+        blocks.entries.get(&id).map(|e| &e.body),
+        Some(Body::Ready { .. })
+    )
+}
+
 const FLOW: &str =
     "flowchart LR\n  A[Start] --> B{Valid?}\n  B -->|yes| C[(Store)]\n  B -->|no| D[Reject]\n";
 
@@ -179,7 +192,7 @@ fn editing_keeps_the_old_diagram_until_the_new_one_arrives() {
     assert_eq!(requests.len(), 1);
     let id = requests[0].id;
     assert!(
-        blocks.diagrams.is_ready(id),
+        is_ready(&blocks.diagrams, id),
         "old layout stays while rebuilding"
     );
     blocks.apply_diagram_built(id, build_diagram(&requests[0].source));

@@ -69,13 +69,6 @@ pub(in crate::workspace) struct DiagramRequest {
     pub overrides: g6::Overrides,
 }
 
-/// 后台：解析 mermaid 源码并算好全部几档排版（同 [`build_lang`]）。
-///
-/// 示例：`flowchart LR\nA-->B` -> Ok；`flowchart LR\nA[x` -> `Err("line 2:2 · …\nhint: …")`。
-pub(in crate::workspace) fn build_diagram(source: &str) -> DiagramBuild {
-    build_lang(DiagramLang::Mermaid, source, &g6::Overrides::default())
-}
-
 /// 后台：解析并算好全部几档排版（只在后台线程调用）；g6 带折叠覆盖解析，另外留下交互配置。
 ///
 /// 示例：`(G6, "{\"data\":{\"nodes\":[{\"id\":\"a\"}]}}", 空)` -> Ok；`(G6, "{")` -> `Err("line 1:2 · invalid JSON…")`。
@@ -487,14 +480,6 @@ impl DiagramBlocks {
             // 等待构建：占一行，结果到达后重新测量。
             Some(Body::Pending) | None => 1,
         }
-    }
-
-    /// 是否画得出（已构建且没出错）。
-    pub(super) fn is_ready(&self, id: u64) -> bool {
-        matches!(
-            self.entries.get(&id).map(|e| &e.body),
-            Some(Body::Ready { .. })
-        )
     }
 
     /// 图表风格的输入（测试与旧路由）：←→↑↓ 平移，按下 / 拖动 / 松开拖动平移；滚轮不归图。

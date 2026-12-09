@@ -74,7 +74,6 @@ use render::*;
 use settings::*;
 use workflow::*;
 
-const TUI_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const TUI_MIN_WIDTH: u16 = 48;
 const TUI_MIN_HEIGHT: u16 = 12;
 const TUI_SIDEBAR_WIDTH: u16 = 27;
@@ -144,8 +143,6 @@ pub(super) enum TuiAppAction {
     },
     /// 切换 workspace 聚焦标记。
     ToggleWorkspaceFocus(usize),
-    /// 切换左侧 workspace 聚焦过滤。
-    ToggleWorkspaceFilter,
     /// Add the workspace chosen by the directory picker.
     AddWorkspace(PathBuf),
     /// Create a new Markdown file or folder on the background runtime.
@@ -594,7 +591,6 @@ impl WorkspaceApp {
                 self.ensure_agent_terminal_host(ctx, workspace_index, &slot);
             }
             TuiAppAction::ToggleWorkspaceFocus(index) => self.toggle_workspace_focus(index),
-            TuiAppAction::ToggleWorkspaceFilter => self.toggle_workspace_focus_filter(),
             TuiAppAction::AddWorkspace(path) => {
                 let existing = self
                     .common
@@ -1273,7 +1269,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                     self.app.close_image_gallery(id);
                 }
             }
-            AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app, self.ctx) {
+            AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app) {
                 Ok(false) => {}
                 Ok(true) => loop_ctx.quit(),
                 Err(error) => self.fail(error, loop_ctx),
@@ -1398,7 +1394,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
-        self.app.enqueue_update_events(self.ctx);
+        self.app.enqueue_update_events();
     }
 
     /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
@@ -1768,8 +1764,6 @@ enum HitAction {
     ExitAuxiliaryView,
     /// 选择 Workflow 预览目标。
     SelectWorkflow(WorkflowSelectionTarget),
-    /// 折叠或展开 Workflow project。
-    ToggleWorkflowProject(String),
     /// 打开 Workflow 节点只读菜单。
     WorkflowMenu(WorkflowMenuContext),
     /// 选择目录列中的 root 或 folder。
@@ -2655,9 +2649,7 @@ impl TuiState {
             return;
         }
         if let Some(item) = self.markdown_workbenches.items.get_mut(&workbench)
-            && item
-                .charts
-                .apply_built_meta(id, result, &meta, Instant::now())
+            && item.charts.apply_built_meta(id, result, &meta)
         {
             self.dirty = true;
             watch.watch(
@@ -3294,12 +3286,7 @@ impl TuiState {
     /// 解析 crossterm 事件并返回是否退出。
     ///
     /// 适用场景：主循环。示例：Resize -> 重新布局；Ctrl+Q -> true。
-    fn handle_event(
-        &mut self,
-        event: TerminalEvent,
-        app: &mut WorkspaceApp,
-        ctx: &FrontendWake,
-    ) -> Result<bool> {
+    fn handle_event(&mut self, event: TerminalEvent, app: &mut WorkspaceApp) -> Result<bool> {
         // 原生选区状态机：冻结结束时补绘一帧。
         if self.native_selection.observe(&event) {
             self.dirty = true;
@@ -3487,10 +3474,7 @@ impl TuiState {
                 else {
                     return;
                 };
-                let rows = workflow_rows(tree, &self.workflow_browser.collapsed_projects)
-                    .into_iter()
-                    .filter_map(|row| row.target)
-                    .collect::<Vec<_>>();
+                let rows = workflow_targets(tree);
                 if rows.is_empty() {
                     return;
                 }
@@ -4771,12 +4755,6 @@ impl TuiState {
             }
             HitAction::SelectWorkflow(target) => {
                 self.select_workflow_target(app, target);
-            }
-            HitAction::ToggleWorkflowProject(key) => {
-                if !self.workflow_browser.collapsed_projects.remove(&key) {
-                    self.workflow_browser.collapsed_projects.insert(key);
-                }
-                self.dirty = true;
             }
             HitAction::WorkflowMenu(context) => self.open_workflow_menu(x, y, context, app),
             HitAction::SelectDirectory { depth, key } => {
@@ -6821,9 +6799,9 @@ impl TuiState {
     ///
     /// 适用场景：未保存确认选择 Save。示例：保存失败 -> 保留原视图和草稿。
     fn finish_pending_markdown_navigation(&mut self, app: &mut WorkspaceApp) {
-        let Some(pending) = self.pending_markdown_navigation.as_ref() else {
+        if self.pending_markdown_navigation.is_none() {
             return;
-        };
+        }
         if self
             .markdown_workbenches
             .items

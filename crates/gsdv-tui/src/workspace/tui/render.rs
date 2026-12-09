@@ -344,11 +344,6 @@ pub(super) fn clip_text(text: &str, width: u16) -> String {
     termframe::text::clip_text(text, width)
 }
 
-/// 按 usize 显示宽度裁剪文本。
-pub(super) fn clip_text_from_width(text: &str, width: usize) -> String {
-    termframe::text::clip_text_to(text, width).to_string()
-}
-
 /// 返回 pane header 下方的 terminal 正文矩形。
 ///
 /// 适用场景：绘制、命中和文本选择共用。示例：pane y=1,h=10 -> body y=2,h=9。

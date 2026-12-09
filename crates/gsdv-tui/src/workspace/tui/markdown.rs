@@ -565,17 +565,3 @@ fn draw_markdown_editor(item: &mut MarkdownWorkbench, frame: &mut [RenderLine], 
             .bold(),
     );
 }
-
-/// 从显示列开始的子串（宽字符不切半）。
-///
-/// 适用场景：预览横向滚动。示例：列 2 -> 跳过一个中文字符。
-fn text_from_display_column(text: &str, target_column: usize) -> &str {
-    let mut column = 0_usize;
-    for (byte_index, character) in text.char_indices() {
-        if column >= target_column {
-            return &text[byte_index..];
-        }
-        column = column.saturating_add(UnicodeWidthChar::width(character).unwrap_or(0).max(1));
-    }
-    ""
-}
