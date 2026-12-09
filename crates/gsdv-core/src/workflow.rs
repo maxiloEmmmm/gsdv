@@ -26,7 +26,7 @@ const MARKDOWN_EXT: &str = "md";
 /// Repo、Project 和 Task 的稳定短 ID 长度。
 pub const NODE_ID_LEN: usize = 4;
 /// Step 的 task 内稳定短 ID 长度。
-const STEP_ID_LEN: usize = 6;
+pub const STEP_ID_LEN: usize = 6;
 /// workflow agent sidecar 的通用文件名。
 pub const WORKFLOW_AGENT_FILE: &str = ".gsdv-wf-agents";
 /// workflow agent sidecar 的 task 文件后缀。
@@ -1219,11 +1219,11 @@ pub fn load_workflow_tree_with_sub_workflows(
     Ok(tree)
 }
 
-/// 从 workspace 内指定 repo 根加载一棵 workflow tree。
+/// 从 workspace 内指定 repo 根加载一棵 workflow tree；只读，不做迁移。
 ///
-/// 适用场景：主 repo 使用空路径，子 repo 使用 workspace 相对路径。
+/// 适用场景：主 repo 使用空路径，子 repo 使用 workspace 相对路径；`gsdv spec graph` 只读加载各仓库。
 /// 例：`services/api -> services/api/gsdv-spec/root.md`。
-fn load_workflow_tree_at_repo(
+pub fn load_workflow_tree_at_repo(
     workspace_root: &Path,
     repo_path: &Path,
 ) -> Result<WorkflowTree, String> {
@@ -2117,6 +2117,13 @@ fn collect_step_lines(lines: &[String]) -> Vec<StepLine> {
         }
     }
     steps
+}
+
+/// 判断一行是否是 step 标题。
+///
+/// 适用场景：引用解析区分 task 引言与 step 正文。例：`## [ ]a1b2c3 上传 -> true`；`## References -> false`。
+pub fn is_step_heading(line: &str) -> bool {
+    parse_step_line(line).is_some()
 }
 
 /// 解析单行 Markdown 二级 checkbox step 标题。
