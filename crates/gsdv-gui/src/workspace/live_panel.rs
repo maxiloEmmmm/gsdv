@@ -14,6 +14,7 @@ use crate::workspace::markdown_chart::{
     ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
+use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
 use crate::workspace::panel::host::PanelUiCommand;
 use crate::workspace::panel::model::{
     BlockBuffer, ChartRows, Lifecycle, Panel, PanelBlock, WorkspacePanels, status_label,
@@ -60,6 +61,18 @@ const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 const DEFAULT_CHART_HEIGHT: f32 = 12.0 * 24.0;
 /// 块间距（8px 节奏）。
 const BLOCK_GAP: f32 = 8.0;
+/// 画布度量：宽 1 spec px = 1pt（与 Markdown 图表的 `width` 相同），row 子块间距 8pt。
+pub(crate) const CANVAS: CanvasMetrics = CanvasMetrics {
+    units_per_px: 1.0,
+    gap: BLOCK_GAP,
+    min_flex: 40.0,
+};
+/// 停靠面板内容区的内边距（左右、上下）。
+const DOCKED_INSET: Vec2 = Vec2::new(10.0, 6.0);
+/// 标签栏与正文之间的间距。
+const HEADER_GAP: f32 = 4.0;
+/// modal 外框（标题栏与内边距）占用的尺寸估计：只用于还没画过的 modal 面板的视口。
+const MODAL_CHROME: Vec2 = Vec2::new(48.0, 64.0);
 /// 头部高度。
 const TAB_ROW_HEIGHT: f32 = 28.0;
 /// 默认图表窗口（与 TUI 一致）。
@@ -303,7 +316,7 @@ pub(crate) fn read_live_panel_key(
     typed.then_some(LivePanelKey::Consumed)
 }
 
-/// modal 里的滚动键：↑ / ↓ / k / j 一行，PageUp / PageDown / 空格（Shift+空格向上）一页，
+/// modal 里的滚动键：↑ / ↓ / k / j 一行，← / → 横向一列，PageUp / PageDown / 空格（Shift+空格向上）一页，
 /// Home / End（g / G）到顶 / 到底。
 fn read_scroll_key(input: &egui::InputState) -> Option<PanelScroll> {
     let shift = input.modifiers.shift;
@@ -318,6 +331,12 @@ fn read_scroll_key(input: &egui::InputState) -> Option<PanelScroll> {
     }
     if input.key_pressed(egui::Key::PageUp) || (shift && input.key_pressed(egui::Key::Space)) {
         return Some(PanelScroll::Pages(-1));
+    }
+    if input.key_pressed(egui::Key::ArrowRight) {
+        return Some(PanelScroll::Columns(1));
+    }
+    if input.key_pressed(egui::Key::ArrowLeft) {
+        return Some(PanelScroll::Columns(-1));
     }
     if input.key_pressed(egui::Key::Home) || (!shift && input.key_pressed(egui::Key::G)) {
         return Some(PanelScroll::Top);
@@ -427,6 +446,8 @@ pub(crate) enum PanelScroll {
     Lines(i32),
     /// 按页（正数向下）。
     Pages(i32),
+    /// 横向按列（正数向右）：画布宽于视口时查看右侧。
+    Columns(i32),
     /// 到顶。
     Top,
     /// 到底。
@@ -482,6 +503,8 @@ pub(crate) struct LivePanelView {
     pub drawn: Option<(String, PlacementKind)>,
     /// 待执行的键盘滚动（面板 id、动作）：事件处理只记下，绘制时在面板的 ScrollArea 里执行一次。
     scroll: Option<(String, PanelScroll)>,
+    /// 上一帧实测的正文视口（作用域、面板 id、points）：回执视口优先用它。
+    pub measured: Option<(String, String, Vec2)>,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
     /// 持有键盘焦点的 mermaid 图（md 块 key，块标识）：只经 `DiagramFocus` 命令与
@@ -1200,7 +1223,7 @@ pub(crate) fn render_panel(
     } else {
         ui.painter_at(rect)
             .rect_filled(rect, CornerRadius::ZERO, ant::Theme::current(ui).surface);
-        Vec2::new(10.0, 6.0)
+        DOCKED_INSET
     };
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -1211,26 +1234,27 @@ pub(crate) fn render_panel(
     child.set_clip_rect(rect);
     let ui = &mut child;
     render_header(ui, panels, panel, ctx, out);
-    ui.add_space(4.0);
+    ui.add_space(HEADER_GAP);
     let scroll = view.take_scroll(&panel.id);
-    ant::AntScrollArea::vertical()
+    // 正文是双向延伸的画布：未声明宽度的块跟随视口宽度，声明了 `width` 的块可以超出视口，横向滚动查看。
+    let output = ant::AntScrollArea::both()
         .id_salt(("live-panel-body", panel.id.as_str()))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if let Some(scroll) = scroll {
-                // egui 的 scroll delta：正数是内容向下移（向上滚）。
+                // egui 的 scroll delta：正数是内容向下 / 向右移（向上 / 向左滚）。
                 let page = (ui.clip_rect().height() - SCROLL_LINE_PX).max(SCROLL_LINE_PX);
-                let dy = match scroll {
-                    PanelScroll::Lines(n) => -(n as f32) * SCROLL_LINE_PX,
-                    PanelScroll::Pages(n) => -(n as f32) * page,
-                    PanelScroll::Top => f32::INFINITY,
-                    PanelScroll::Bottom => f32::NEG_INFINITY,
+                let delta = match scroll {
+                    PanelScroll::Lines(n) => Vec2::new(0.0, -(n as f32) * SCROLL_LINE_PX),
+                    PanelScroll::Pages(n) => Vec2::new(0.0, -(n as f32) * page),
+                    PanelScroll::Columns(n) => Vec2::new(-(n as f32) * SCROLL_LINE_PX, 0.0),
+                    PanelScroll::Top => Vec2::new(0.0, f32::INFINITY),
+                    PanelScroll::Bottom => Vec2::new(0.0, f32::NEG_INFINITY),
                 };
-                let dy = dy.clamp(-1.0e7, 1.0e7);
-                ui.scroll_with_delta(Vec2::new(0.0, dy));
+                ui.scroll_with_delta(delta.clamp(Vec2::splat(-1.0e7), Vec2::splat(1.0e7)));
             }
             let width = ui.available_width();
-            ui.set_width(width);
+            ui.set_min_width(CANVAS.canvas_width(&panel.blocks, width));
             if panel.blocks.is_empty() {
                 ant::typography(ui, ant::TextKind::Secondary, "Waiting for content…");
             }
@@ -1242,6 +1266,33 @@ pub(crate) fn render_panel(
             }
             ui.add_space(BLOCK_GAP);
         });
+    view.measured = Some((
+        ctx.scope.to_string(),
+        panel.id.clone(),
+        output.inner_rect.size(),
+    ));
+}
+
+/// 还没画过的面板的正文视口估计：面板矩形减去内边距、标签栏（modal 再减外框）。
+///
+/// 适用场景：回执里新面板的视口。示例：停靠面板 600x800 -> 580x(800-12-32)。
+pub(crate) fn estimated_body(kind: PlacementKind, rect: Rect) -> Vec2 {
+    let chrome = match kind {
+        PlacementKind::Modal => MODAL_CHROME,
+        PlacementKind::Right | PlacementKind::Bottom => DOCKED_INSET * 2.0,
+    };
+    (rect.size() - chrome - Vec2::new(0.0, TAB_ROW_HEIGHT + HEADER_GAP)).max(Vec2::ZERO)
+}
+
+/// points -> spec px 视口（高按图表的 1.5pt / px）。
+///
+/// 适用场景：回执视口换算。示例：600x720pt -> 600x480px。
+pub(crate) fn viewport_px(size: Vec2) -> PanelViewport {
+    PanelViewport::from_points(
+        size.x,
+        size.y,
+        crate::workspace::markdown_chart::GUI_POINTS_PER_SPEC_PX,
+    )
 }
 
 /// 头部：标签（或标题）+ 布局切换 / 收起 / 关闭；下一行状态文字与无效更新提示。
@@ -1408,9 +1459,11 @@ fn render_block(
     out: &mut PanelRenderOutput,
 ) {
     let key = block_key(ctx.scope, &panel.id, block, path);
+    // 声明了 `width` 的块按它绘制（可以比父级宽，画布横向延伸）。
+    let width = CANVAS.block_width(block, width);
     ui.push_id(("live-panel-block", key.as_str()), |ui| match &block.kind {
-        BlockKind::Row(container) => {
-            let widths = child_widths(&container.weights, block.children.len(), width);
+        BlockKind::Row(_) => {
+            let widths = CANVAS.row_widths(block, width);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = BLOCK_GAP;
                 for (index, (child, child_width)) in
@@ -1519,28 +1572,6 @@ pub(crate) fn chart_block_height(height: Option<u32>) -> f32 {
         Some(rows) => rows.max(3) as f32 * 24.0,
         None => DEFAULT_CHART_HEIGHT,
     }
-}
-
-/// row 子块宽度：按权重分配（缺省权重 1），扣掉间距。
-pub(crate) fn child_widths(weights: &[f32], count: usize, width: f32) -> Vec<f32> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let weights = (0..count)
-        .map(|index| {
-            weights
-                .get(index)
-                .copied()
-                .filter(|weight| weight.is_finite() && *weight > 0.0)
-                .unwrap_or(1.0)
-        })
-        .collect::<Vec<_>>();
-    let total = weights.iter().sum::<f32>();
-    let usable = (width - BLOCK_GAP * (count - 1) as f32).max(count as f32 * 40.0);
-    weights
-        .iter()
-        .map(|weight| (usable * weight / total).floor().max(40.0))
-        .collect()
 }
 
 /// 绘制紧凑卡片并传入可用内容宽度。示例：统计块 -> 带边框的指标。

@@ -23,14 +23,14 @@ mod result;
 mod spec;
 mod suite;
 mod worktree;
-pub use nodes::WorkspaceNodes;
+pub use nodes::{NmkInput, WorkspaceNodes};
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
 pub enum RuntimeEvent {
     /// Change mode for the workspace that produced the rail click.
     Mode(PathBuf, bool),
     /// Environment check completed for one workspace entry request. Example: Git 2.39 -> show a message.
-    ModeChecked(PathBuf, u128, Result<(), String>),
+    ModeChecked(PathBuf, u128, Result<(), crate::nmk_git::GitProblem>),
     /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
     AgentAction(PathBuf, String, crate::nmk_model::NmkAgentAction),
     /// Save the workspace's NMK defaults and restart its live sessions if needed.
@@ -45,6 +45,8 @@ pub enum RuntimeEvent {
     SocketReady,
     /// Apply a relationship graph click to its workspace.
     Canvas(PathBuf, crate::nmk_canvas::NmkCanvasAction),
+    /// User keys, paste or quick reply for a node's terminal; the only input route to N/M/K.
+    Input(PathBuf, String, AgentKind, NmkInput),
     /// Detach the visible terminal without stopping its provider, e.g. F7 on k1.
     Close(PathBuf, String, AgentKind),
     /// A real interactive PTY finished opening for this generation.
@@ -124,8 +126,8 @@ pub enum RuntimeEvent {
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
 pub enum Presentation {
-    /// Entry check failed for this workspace.
-    EntryError(PathBuf, String),
+    /// Entry check failed for this workspace; the frontend words the problem.
+    EntryError(PathBuf, crate::nmk_git::GitProblem),
     /// Open the model settings for the active workspace.
     Models(PathBuf),
     /// Refresh the workflow of the addressed workspace.
@@ -134,6 +136,8 @@ pub enum Presentation {
     Resume(PathBuf, Option<String>),
     /// Show a transient notification at this severity.
     Toast(String, ToastLevel),
+    /// Show the outcome of a Step menu command in the frontend's language.
+    Steps(crate::nmk_canvas::StepsOutcome),
     /// Invalidate the current frame.
     Repaint,
 }
@@ -272,6 +276,7 @@ impl WorkspaceRuntime {
                 }
             }
             RuntimeEvent::Canvas(path, action) => self.nmk_canvas_action(&path, action),
+            RuntimeEvent::Input(path, id, kind, input) => self.nmk_input(&path, &id, kind, input),
             RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)

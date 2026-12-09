@@ -40,45 +40,33 @@ pub enum Action {
     },
 }
 
-impl Draft {
-    /// Identify this draft generation from its rendered row.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// The exact pending text for reply surfaces, e.g. a return with feedback.
-    pub fn label(&self) -> String {
-        self.action.label()
-    }
-}
-
-/// What a draft decides about; a newer draft with the same key replaces the older one.
+/// What a draft decides about; a newer draft for the same key replaces the older one.
+/// Example: two returns of c84 round 1 -> one key, the later wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraftKey<'a> {
-    /// A verdict on one review round, e.g. ("c84", 2).
+pub enum Key<'a> {
+    /// One review round of a change.
     Review(&'a str, u64),
-    /// Revised requirements of an open change, e.g. "c84".
+    /// The requirements of a change.
     Amend(&'a str),
-    /// The answer to a decision, e.g. "d3".
+    /// One decision.
     Answer(&'a str),
 }
 
-impl<'a> DraftKey<'a> {
-    /// The change or decision ID the user names in `discard`, e.g. Review("c84", 2) -> "c84".
-    pub fn target(self) -> &'a str {
+impl Action {
+    /// Key used to replace an earlier draft for the same target.
+    pub fn key(&self) -> Key<'_> {
         match self {
-            Self::Review(id, _) | Self::Amend(id) | Self::Answer(id) => id,
+            Self::Review { change, round, .. } => Key::Review(change, *round),
+            Self::Amend { change, .. } => Key::Amend(change),
+            Self::Answer { decision, .. } => Key::Answer(decision),
         }
     }
-}
 
-impl Action {
-    /// Key used to replace an earlier draft for the same target, e.g. Amend c84 -> Amend("c84").
-    pub fn key(&self) -> DraftKey<'_> {
+    /// The change or decision ID the user names to discard it, e.g. `discard c84`.
+    pub fn target(&self) -> &str {
         match self {
-            Self::Review { change, round, .. } => DraftKey::Review(change, *round),
-            Self::Amend { change, .. } => DraftKey::Amend(change),
-            Self::Answer { decision, .. } => DraftKey::Answer(decision),
+            Self::Review { change, .. } | Self::Amend { change, .. } => change,
+            Self::Answer { decision, .. } => decision,
         }
     }
 

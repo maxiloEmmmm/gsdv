@@ -299,6 +299,7 @@ fn disconnect_with_ack(host: &mut PanelHost, conn: u64) -> Vec<EventAck> {
     receiver
         .try_recv()
         .expect("acks are sent while handling Disconnected")
+        .acks
 }
 
 #[test]

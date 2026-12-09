@@ -81,16 +81,12 @@ impl WorkspaceRuntime {
                 .collect::<Vec<_>>()
                 .join(", ");
             text.push_str(&format!("\n共享目录有新增的未提交改动：{observed}。"));
-            let state = &self.workspaces[index].nmk;
-            let manager = state.manager_for(actor).to_owned();
-            self.nmk_notify(
+            // Design 2.8: M hears about it in its next digest; it is not woken for it.
+            let manager = self.workspaces[index].nmk.manager_for(actor).to_owned();
+            self.nmk_mention(
                 index,
                 &manager,
-                None,
-                MailEntry::new(
-                    None,
-                    format!("{actor} 结束轮次时检测到共享目录改动：{observed}。"),
-                ),
+                format!("{actor} 结束轮次时检测到共享目录改动：{observed}。"),
             );
         }
         self.nmk_notify(index, actor, None, MailEntry::new(None, text));

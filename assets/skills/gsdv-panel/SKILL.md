@@ -1,20 +1,60 @@
 ---
 name: gsdv-panel
-description: "Use only within gsdv. Open, arrange and update Live Panels beside the chat. Compose Markdown, charts, images and tables in rows and columns, or use gsdv watch to display command progress and logs."
+description: "Use only within gsdv. Whenever you would show the user something visual in chat (an ASCII sketch, a screen or UI layout, a structure, dependency, flow or impact diagram, an aligned comparison table, key numbers), put it in a Live Panel beside the chat instead. Covers composing Markdown, native figures, tables and stats on a canvas that scrolls both ways, updating it over several commands, and gsdv watch for command progress and logs."
 ---
 
-Compose the panel around what the reader should see together. Two figures that answer the same
-question can share a row. A passage can sit beside the figure it explains. The next paragraph or
-figure can span the full panel. Use `row` for side-by-side blocks, `col` for a vertical group inside a
-row, and ordinary top-level blocks for full-width sections.
-Use tables for short labels and values. Put reasoning and worked calculations in wrapping
-Markdown beside or below the figures so each step stays readable in a narrow panel.
+## When a panel helps
 
-Plan the composition as a canvas that can extend as far as the material calls for in either
-direction. If the host supplies the visible width and height, use them as an optional guide for
-individual labels, figures or comparisons. The current GUI and TUI scroll the document vertically
-and divide a row's visible width among its children. Large Mermaid and G6 figures also support
-panning within the figure.
+In gsdv a panel is where visual material goes. Anything you would otherwise draw in the chat with
+text characters reads better as native content beside it: a G6 graph for what depends on what or
+what a change touches, a Mermaid flowchart or sequence diagram for steps and messages, a G2 chart
+for numbers, a table for exact values, and the panel's own rows and columns (one labeled block per
+region) for where things sit on a screen. The user reads the panel and the chat side by side, so
+whatever is in the panel stays out of the chat: no second drawing, no restated list. The reply says
+in a sentence what the panel shows, plus anything the user has to answer or decide. Teaching a
+subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
+
+In the TUI a Markdown link prints its target after the text. To cite a source location, write
+`path:line` as inline code instead of linking to an absolute path.
+
+## The canvas
+
+A panel body is a canvas that extends in both directions. It scrolls down as far as the content
+goes, and sideways when blocks are wider than the visible area (Shift+wheel or a horizontal wheel or
+trackpad; arrow keys in a modal). Blocks without a `width` fit the visible width, so a passage stays
+readable without sideways scrolling. Any block, including a `row` or a child of a row, can declare
+`"width"` in px when its content needs a definite size.
+
+Sizes use the chart unit: 8 px is one terminal column and 16 px one terminal row (a chart
+`height: 320` is 20 rows); in the GUI 1 px is one point across. Every `gsdv panel` command inside
+gsdv prints the target panel's visible size on stdout, for example `panel bgp viewport: 560x720 px`.
+`gsdv panel viewport --id ID` asks without changing anything, also before the panel exists.
+
+The visible size describes one screen of a larger page. Use it as a guide where it matters: how
+many figures fit side by side at a readable size, how large one figure must be for its labels to stay
+legible. The whole document does not need to fit, and an individual figure or table can be wider
+than the screen when the reader benefits from seeing it at full size.
+
+## Composition
+
+Compose around what the reader should see together. Two figures that answer the same question
+can share a row. A passage can sit beside the figure it explains. The next paragraph or figure can
+span the panel. Use `row` for side-by-side blocks, `col` for a vertical group inside a row, and
+ordinary top-level blocks for full-width sections. In a row, children with a `width` keep it and the
+others share the remaining width by `weights`, at least 160 px each. Put reasoning and calculations in wrapping Markdown
+beside or below the figures; use tables for short labels and values.
+
+## Building a document over several commands
+
+One event carries at most 64 KB, and a long document reads best when it arrives in order. Open the
+panel with a `layout` event, then extend it:
+
+- `insert` with no anchor appends a block at the end; `after` / `before` / `parent` place it next to
+  or inside an existing block.
+- `set` revises one block in place (shallow merge; `"width": null` returns it to fitting the panel).
+- `remove` drops a block.
+- A new `layout` on the same panel id replaces the whole block list; blocks that keep their id keep
+  their streamed rows and log lines.
 
 For panel composition see `explain.md`. For the specification of an individual chart or diagram,
 see `../gsdv-chart/SKILL.md`. For live output from a command, see `watch.md`.
@@ -25,14 +65,18 @@ Call gsdv as `"${GSDV_BIN:-gsdv}"`: `$GSDV_BIN` is set in terminals gsdv starts 
 shells that rebuild `PATH` (a bare `gsdv` may then be missing or an old install).
 
 ```sh
+"${GSDV_BIN:-gsdv}" panel viewport --id ID                 # visible size of the panel (or of a new one)
 "${GSDV_BIN:-gsdv}" panel send --id ID - <<'JSON'        # open / replace a panel: one `layout` event
 {"op":"layout","title":"…","layout":"right","blocks":[ …blocks… ]}
+JSON
+"${GSDV_BIN:-gsdv}" panel send --id ID - <<'JSON'        # append a section at the end
+{"op":"insert","block":{"id":"s2","type":"md","text":"## …"}}
 JSON
 "${GSDV_BIN:-gsdv}" panel set --id ID --block B --md "…"  # update one block as the chat moves on
 "${GSDV_BIN:-gsdv}" watch --panel --delay 1000 -- cargo test   # run a command with a progress panel
 ```
 
-Minimal example:
+Minimal example, a passage beside a wider figure:
 
 ```sh
 "${GSDV_BIN:-gsdv}" panel send --id hello - <<'JSON'
@@ -40,14 +84,16 @@ Minimal example:
  {"type":"row","children":[
   {"id":"before","type":"stat","label":"before","value":"12%"},
   {"id":"after","type":"stat","label":"after","value":"91%","delta":"+79 pt","tone":"good"}]},
- {"id":"how","type":"steps","items":[{"text":"check L1","state":"done"},{"text":"fall back to L2","state":"done"},{"text":"fetch origin, fill both"}]}]}
+ {"type":"row","children":[
+  {"id":"why","type":"md","width":320,"text":"Filling **both** levels on a miss means the next read stops at L1."},
+  {"id":"how","type":"steps","items":[{"text":"check L1","state":"done"},{"text":"fall back to L2","state":"done"},{"text":"fetch origin, fill both"}]}]}]}
 JSON
 ```
 
 `gsdv panel` reports what gsdv rejected: exit 1 with `error:` / `hint:` lines on stderr (e.g. an
 unknown `--id` or `--block`; `set` / `append` never create a panel, `open` / `layout` do), exit 2
-for usage errors. Outside gsdv both commands are safe: `panel` exits 0, `watch` just runs the
-command.
+for usage errors. Outside gsdv both commands are safe: `panel` exits 0 and prints nothing, `watch`
+just runs the command.
 
 ## References (read what you need)
 

@@ -96,6 +96,19 @@ pub struct TerminalHostUiOutput {
     pub output_click: Option<TerminalOutputClick>,
     /// Ctrl+点击只复制已解析目标，不执行打开动作。
     pub output_click_copy_only: bool,
+    /// 本帧键盘与 IME 输入；仅 `InputRoute::Output` 时非空，由调用方投递 AppEvent。
+    pub input: Vec<u8>,
+}
+
+/// 聚焦 terminal 的键盘输入去向。
+///
+/// 示例：普通 Agent -> `Pty`；NMK 节点 -> `Output`（经 AppEvent 观察后再写 PTY）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InputRoute {
+    /// 直接写入 PTY。
+    Pty,
+    /// 放进 `TerminalHostUiOutput::input` 交给调用方。
+    Output,
 }
 
 // The shared `Surface` suffix names which terminal surface owns the input.
@@ -183,12 +196,13 @@ pub(crate) trait DesktopTerminal {
         request_focus: bool,
         accept_input: bool,
         shortcut_scope: TerminalInputShortcutScope,
+        route: InputRoute,
     ) -> Option<TerminalHostUiOutput>;
     fn paint_bell_flash(&mut self, ui: &Ui, rect: Rect);
     fn override_selected_copy_text(&mut self, ui: &Ui, response: &egui::Response) -> bool;
     fn kitty_keyboard_protocol_enabled(&self) -> bool;
     fn flush_pending_clipboard_text(&mut self, ctx: &egui::Context);
-    fn write_ime_commits(&mut self, ui: &Ui);
+    fn ime_commits(&self, ui: &Ui) -> Vec<u8>;
 }
 impl DesktopTerminal for GuiTerminalHost {
     fn ui(
@@ -199,6 +213,7 @@ impl DesktopTerminal for GuiTerminalHost {
         request_focus: bool,
         accept_input: bool,
         shortcut_scope: TerminalInputShortcutScope,
+        route: InputRoute,
     ) -> Option<TerminalHostUiOutput> {
         let ui_started_at = Instant::now();
         crate::workspace::perf_log::count(terminal_host_ui_label(self.kind));
@@ -256,6 +271,7 @@ impl DesktopTerminal for GuiTerminalHost {
         // 不能交给 input runtime 写普通键：terminal focus 会让
         // wants_keyboard_input 为 true，导致英文和控制键被跳过。
         // 防止回归：普通按键不可输入，或 IME 能输入但英文不能输入。
+        let mut input = Vec::new();
         if accept_input && (request_focus || response.has_focus()) {
             let kitty_keyboard_protocol = self
                 .terminal_mode()
@@ -308,14 +324,14 @@ impl DesktopTerminal for GuiTerminalHost {
             if input_submitted {
                 crate::workspace::perf_log::count("terminal.input_submitted");
             }
-            self.write_bytes(&bytes);
             enable_terminal_ime(
                 ui,
                 &self.backend,
                 response.rect,
                 ime_frame_state.anchor_extra_cells,
             );
-            self.write_ime_commits(ui);
+            let ime = self.ime_commits(ui);
+            input = route_input(route, bytes, ime, &mut |chunk| self.write_bytes(chunk));
         } else {
             ui.data_mut(|data| data.remove::<bool>(egui::Id::unique(("terminal-ime", self.id()))));
         }
@@ -324,6 +340,7 @@ impl DesktopTerminal for GuiTerminalHost {
             response,
             output_click: clicked_output,
             output_click_copy_only,
+            input,
         })
     }
 
@@ -414,12 +431,33 @@ impl DesktopTerminal for GuiTerminalHost {
         }
     }
 
-    fn write_ime_commits(&mut self, ui: &Ui) {
-        let commits = ui
-            .ctx()
-            .input(|input| ime_commit_texts_without_text_duplicates(&input.events));
-        for text in commits {
-            self.backend.write_bytes(text.into_bytes());
+    fn ime_commits(&self, ui: &Ui) -> Vec<u8> {
+        ui.ctx()
+            .input(|input| ime_commit_texts_without_text_duplicates(&input.events))
+            .concat()
+            .into_bytes()
+    }
+}
+
+/// 按去向交付一帧的按键与 IME 文本：写 PTY，或原样交还调用方投递 AppEvent。
+///
+/// 示例：(Output, b"d", "中") -> 返回 b"d中"，不写 PTY；(Pty, ..) -> 写入并返回空。
+pub(crate) fn route_input(
+    route: InputRoute,
+    keys: Vec<u8>,
+    ime: Vec<u8>,
+    write: &mut dyn FnMut(&[u8]),
+) -> Vec<u8> {
+    match route {
+        InputRoute::Pty => {
+            write(&keys);
+            write(&ime);
+            Vec::new()
+        }
+        InputRoute::Output => {
+            let mut input = keys;
+            input.extend_from_slice(&ime);
+            input
         }
     }
 }

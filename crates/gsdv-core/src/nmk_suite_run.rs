@@ -1,27 +1,14 @@
 //! The ledger record of a Suite gate or landing run in flight: written before the run starts,
 //! so a restart resumes it and a late or repeated result is recognized.
+use crate::nmk_runs::Purpose;
 use serde::{Deserialize, Serialize};
 
-/// Why a Suite runs; written to the evidence manifest as "probe", "gate" or "land".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SuitePurpose {
-    /// A K's self-check of its branch head; not in the ledger.
-    Probe,
-    /// The check of a K's `result` on the trunk plus its branch.
-    Gate,
-    /// The re-check of an accepted change on the current trunk before it lands.
-    Land,
-}
-
-impl SuitePurpose {
-    /// Manifest value, e.g. Gate -> "gate".
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Probe => "probe",
-            Self::Gate => "gate",
-            Self::Land => "land",
-        }
+/// Journal and digest name of a purpose, e.g. Gate -> "gate".
+pub fn purpose_name(purpose: Purpose) -> &'static str {
+    match purpose {
+        Purpose::Gate => "gate",
+        Purpose::Probe => "probe",
+        Purpose::Land => "land",
     }
 }
 
@@ -38,8 +25,8 @@ pub enum NmkSuiteState {
 /// One gate or landing run of a change, e.g. gate of k3's c84 plan 0 at 9f1e2a.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkSuiteRun {
-    /// Gate or Land.
-    pub purpose: SuitePurpose,
+    /// Gate or Land (a probe is never recorded).
+    pub purpose: Purpose,
     /// Delivering K, e.g. "k3".
     pub worker: String,
     /// Plan the delivery answers, e.g. 0.

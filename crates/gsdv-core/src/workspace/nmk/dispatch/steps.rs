@@ -1,35 +1,8 @@
 //! Start a Task's Steps from chat or the workflow tree and deliver the user's development request.
 use super::*;
 use crate::data::WorkflowAgentTargetKind;
+use crate::nmk_canvas::{StepStarts, StepStops};
 use crate::nmk_model::NmkAgentAction;
-
-/// Result of a Task-wide start, e.g. two new requests and one Step already developing.
-#[derive(Default, serde::Serialize)]
-pub(in crate::workspace::nmk) struct StepStarts {
-    /// Steps whose N received a new request in its mailbox.
-    queued: Vec<String>,
-    /// Steps with an outstanding request or an existing development change.
-    active: Vec<String>,
-    /// Per-Step launch errors; other Steps can still proceed.
-    failed: BTreeMap<String, String>,
-}
-
-impl StepStarts {
-    /// Summarize a click, including any individual launch failure, e.g. a missing provider.
-    pub(in crate::workspace::nmk) fn summary(&self, language: crate::data::AppLanguage) -> String {
-        let mut text = format!(
-            "{} {} · {} {}",
-            crate::i18n::text(language, "Queued"),
-            self.queued.len(),
-            crate::i18n::text(language, "Already active"),
-            self.active.len()
-        );
-        for (id, reason) in &self.failed {
-            text.push_str(&format!("\n{id}: {reason}"));
-        }
-        text
-    }
-}
 
 impl WorkspaceRuntime {
     /// Choose direct children by their Workflow checkbox, e.g. unchecked Steps of task A.
@@ -57,7 +30,8 @@ impl WorkspaceRuntime {
             .collect())
     }
 
-    /// Start or resume this Step's N and request its own development change, e.g. a closed Step gets one queued message.
+    /// Request this Step's own development change, starting its N only when there is
+    /// something to send. Example: a Step already developing -> Ok(false), no process starts.
     pub(in crate::workspace::nmk) fn nmk_request_step(
         &mut self,
         index: usize,
@@ -84,22 +58,21 @@ impl WorkspaceRuntime {
                     && change.kind == NmkTaskKind::Development
                     && (!change.accepted() || ws.nmk.landing(change_id))
             });
-        if !self.nmk_host_running(index, id) {
-            self.nmk_agent_action(index, id, NmkAgentAction::Start)?;
-        }
         let entry = MailEntry::development_request();
-        let view = &self.nmk_views[&self.workspaces[index].path];
-        if developing
-            || view
-                .live
+        let requested = self.nmk_views.get(&ws.path).is_some_and(|view| {
+            view.live
                 .get(id)
                 .is_some_and(|live| live.development_requested)
-            || view
-                .mailboxes
-                .get(id)
-                .is_some_and(|mailbox| mailbox.contains(entry.hash))
-        {
+                || view
+                    .mailboxes
+                    .get(id)
+                    .is_some_and(|mailbox| mailbox.contains(entry.hash))
+        });
+        if developing || requested {
             return Ok(false);
+        }
+        if !self.nmk_host_running(index, id) {
+            self.nmk_agent_action(index, id, NmkAgentAction::Start)?;
         }
         self.nmk_notify(index, id, None, entry);
         Ok(true)
@@ -124,19 +97,24 @@ impl WorkspaceRuntime {
         Ok(result)
     }
 
-    /// Stop only live Ns of checked Steps, e.g. completed siblings stop while the Task N keeps its session.
+    /// Stop the live Ns of checked Steps; one failure does not keep the others running.
+    /// Example: three completed siblings, one fails -> two stopped, one listed with its error.
     pub(in crate::workspace::nmk) fn nmk_stop_done_steps(
         &mut self,
         index: usize,
         task: &str,
-    ) -> Result<usize, String> {
-        let mut count = 0;
+    ) -> Result<StepStops, String> {
+        let mut result = StepStops::default();
         for id in self.nmk_task_steps(index, task, true)? {
             if self.nmk_host_running(index, &id) {
-                self.nmk_agent_action(index, &id, NmkAgentAction::Stop)?;
-                count += 1;
+                match self.nmk_agent_action(index, &id, NmkAgentAction::Stop) {
+                    Ok(()) => result.stopped += 1,
+                    Err(error) => {
+                        result.failed.insert(id, error);
+                    }
+                }
             }
         }
-        Ok(count)
+        Ok(result)
     }
 }

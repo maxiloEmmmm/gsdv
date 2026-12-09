@@ -173,7 +173,15 @@ impl GsdvGuiApp {
                     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
                 )
             }
-            Presentation::EntryError(path, message) => {
+            Presentation::Steps(outcome) => {
+                let color = outcome.level().color();
+                self.push_toast(
+                    outcome.message(self.common.app_language),
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
+                )
+            }
+            Presentation::EntryError(path, problem) => {
+                let message = problem.message(self.common.app_language);
                 if self
                     .common
                     .workspace

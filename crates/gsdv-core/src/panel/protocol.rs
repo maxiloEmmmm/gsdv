@@ -106,6 +106,8 @@ pub struct Block {
     pub children: Vec<Block>,
     /// 初始流式数据：chart `data` 行、table `rows`、log `text` 行。
     pub data: BlockData,
+    /// 声明宽度（spec px，见 [`super::canvas`]）；`None` 时随父级自适应。
+    pub width: Option<u32>,
 }
 
 /// 块的流式数据部分（不参与 `set` 浅合并，由 model 的有界缓冲持有）。
@@ -674,6 +676,7 @@ pub fn parse_block(value: &Value, at: &str, depth: usize) -> Result<Block, Proto
     };
     let (props, data) = split_block_object(type_name, object, &at)?;
     let kind = BlockKind::from_props(type_name, &props, &at)?;
+    let width = parse_width(object.get("width"), &at)?;
     let children = if kind.is_container() {
         match object.get("children") {
             None | Some(Value::Null) => Vec::new(),
@@ -688,7 +691,27 @@ pub fn parse_block(value: &Value, at: &str, depth: usize) -> Result<Block, Proto
         kind,
         children,
         data,
+        width,
     })
+}
+
+/// 解析块的 `width`（spec px，整数）；缺省或 `null` 为未声明。
+///
+/// 适用场景：`layout` / `insert` 的块与 `set` 的字段。示例：`640` -> `Some(640)`，`"wide"` -> 错误。
+pub fn parse_width(value: Option<&Value>, at: &str) -> Result<Option<u32>, ProtocolError> {
+    use super::canvas::{MAX_BLOCK_WIDTH_PX, MIN_BLOCK_WIDTH_PX};
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => match number.as_f64() {
+            Some(px) if px.is_finite() && px >= 1.0 => Ok(Some(
+                (px.round() as u32).clamp(MIN_BLOCK_WIDTH_PX, MAX_BLOCK_WIDTH_PX),
+            )),
+            _ => err(format!("{at}: `width` must be a positive number of px")),
+        },
+        Some(_) => err(format!(
+            "{at}: `width` must be a number of px (8 px = 1 terminal column), or null to fit the panel"
+        )),
+    }
 }
 
 /// 把块对象拆成属性（参与浅合并）和流式数据。
@@ -702,7 +725,7 @@ pub fn split_block_object(
         .filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "id" | "type" | "children" | "actions" | "op" | "panel" | "v" | "replace"
+                "id" | "type" | "children" | "actions" | "op" | "panel" | "v" | "replace" | "width"
             )
         })
         .map(|(key, value)| (key.clone(), value.clone()))

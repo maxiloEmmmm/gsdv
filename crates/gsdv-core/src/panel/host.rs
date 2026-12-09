@@ -2,7 +2,8 @@
 //!
 //! 只做内存合并；返回的 [`PanelWork`] 由 app 派发到后台。TUI 与 GUI 都只读这里的状态。
 
-use super::ack::{AckSender, EventAck};
+use super::ack::{AckReport, AckSender, EventAck};
+use super::canvas::PanelViewports;
 use super::client::PanelHello;
 use super::model::{PanelWork, WorkspacePanels};
 use super::protocol::{PanelEvent, PanelLayout, ProtocolError};
@@ -36,6 +37,8 @@ pub enum PanelAppEvent {
     },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
+    /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
+    Viewports(PanelViewports),
 }
 
 /// 用户对面板的操作。
@@ -77,6 +80,25 @@ pub struct PanelHost {
     connections: HashMap<u64, ConnectionInfo>,
     /// 任何可见变化递增：前端据此判断是否重绘。
     rev: u64,
+    /// 前端最近报告的面板视口（不影响绘制，不递增 `rev`）。
+    viewports: PanelViewports,
+}
+
+/// 事件是否改变面板内容（不含标题 / 位置 / 状态 / 关闭）。
+///
+/// 适用场景：单次命令更新被收起的面板时决定是否重新显示。示例：`insert` -> true，`status` -> false。
+fn changes_content(op: &super::protocol::PanelOp) -> bool {
+    use super::protocol::PanelOp;
+    matches!(
+        op,
+        PanelOp::Layout {
+            blocks: Some(_),
+            ..
+        } | PanelOp::Set { .. }
+            | PanelOp::Append { .. }
+            | PanelOp::Insert { .. }
+            | PanelOp::Remove { .. }
+    )
 }
 
 /// 作用域：`GSDV_PANEL_SCOPE` 的 JSON（`{"workspace": ..., "terminal": ...}`）。
@@ -103,6 +125,13 @@ impl PanelHost {
         self.workspaces
             .get(path)
             .filter(|panels| !panels.is_empty())
+    }
+
+    /// 前端最近报告的面板视口（前端据此判断是否需要重新投递）。
+    ///
+    /// 适用场景：每帧比较新算的视口。示例：窗口没变 -> 与新值相等，不投递。
+    pub fn viewports(&self) -> &PanelViewports {
+        &self.viewports
     }
 
     fn bump(&mut self) {
@@ -161,8 +190,16 @@ impl PanelHost {
                                 continue;
                             }
                             let closing = matches!(event.op, super::protocol::PanelOp::Close);
+                            // 单次命令改了内容：这是 agent 对用户刚才输入的回答，被收起的面板重新显示。
+                            let answers = info.hello.oneshot && changes_content(&event.op);
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
+                            if answers
+                                && result.is_ok()
+                                && panels.panel(&target).is_some_and(|panel| panel.hidden)
+                            {
+                                panels.select(&target);
+                            }
                             for item in items {
                                 work.push((info.workspace.clone(), item));
                             }
@@ -199,11 +236,17 @@ impl PanelHost {
                 let info = self.connections.remove(&conn);
                 if let Some(ack) = ack {
                     // 不在任何 workspace 上的连接（没有 active workspace）没有结果：回空列表。
-                    ack.send(
-                        info.as_ref()
-                            .map(|info| info.acks.clone())
-                            .unwrap_or_default(),
-                    );
+                    let report = info
+                        .as_ref()
+                        .map_or_else(AckReport::default, |info| AckReport {
+                            acks: info.acks.clone(),
+                            viewport: self.viewports.lookup(
+                                &info.workspace,
+                                self.workspaces.get(&info.workspace),
+                                &info.hello.panel,
+                            ),
+                        });
+                    ack.send(report);
                 }
                 let Some(info) = info else {
                     return work;
@@ -230,6 +273,7 @@ impl PanelHost {
                     self.bump();
                 }
             }
+            PanelAppEvent::Viewports(viewports) => self.viewports = viewports,
             PanelAppEvent::Ui(command) => {
                 let Some(active) = active else {
                     return work;

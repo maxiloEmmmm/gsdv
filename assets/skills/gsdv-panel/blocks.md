@@ -10,6 +10,7 @@
 "${GSDV_BIN:-gsdv}" panel append --id bench --block log --line "case 7 ok"
 "${GSDV_BIN:-gsdv}" panel status --id bench --state ok --text "all green"
 "${GSDV_BIN:-gsdv}" panel close  --id plan
+"${GSDV_BIN:-gsdv}" panel viewport --id plan                               # print the visible size only
 "${GSDV_BIN:-gsdv}" panel send   --id bench '{"op":"remove","id":"eta"}'   # raw event(s) as an argument
 "${GSDV_BIN:-gsdv}" panel send   --id bench - <<'JSON'                      # or from stdin (`-`)
 {"op":"remove","id":"eta"}
@@ -18,6 +19,11 @@ JSON
 
 `send` takes the JSON as an argument or, with `-`, from stdin; a heredoc (`- <<'JSON'`) avoids
 shell-quoting trouble with long JSON.
+
+Inside gsdv each command prints the target panel's visible body size on stdout once gsdv has
+applied it: `panel plan viewport: 560x720 px` (8 px = 1 terminal column, 16 px = 1 row; 1 px = 1
+GUI point across). For a panel that is not open yet it is the size a new panel with that id would
+get.
 
 `--md-file` binds a Markdown file: gsdv watches it and refreshes the panel whenever the file
 changes, so you can keep editing the file with your normal file tools (no size limit per update).
@@ -42,7 +48,11 @@ Every event is a JSON object with `op`; optional `panel` (defaults to the watch/
 {"op": "close"}
 ```
 
-Blocks (`id` needed for anything you update later):
+Blocks (`id` needed for anything you update later). Every block also accepts `width` (px, 40–8192):
+without it the block fits the width its parent gives it (the visible width at the top level); with it
+the block keeps that width and the panel scrolls sideways if it is wider than the screen. In a `row`,
+children with a `width` keep it and the rest share what remains by `weights` (at least 160 px each beside declared widths). `set` with
+`"width": null` removes it.
 
 | type | fields |
 |---|---|
@@ -55,6 +65,7 @@ Blocks (`id` needed for anything you update later):
 | `steps` | `items: [{"text", "state", "id"?}]`, state: todo / doing / done / failed / skipped |
 | `image` | `path` or `data` (base64 data URL), `height` |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
+| any | `width` — px; see above |
 
 Frames are limited to 64 KB: put large content in files (`md.file`, `image.path`; `md.file` is read
 up to 512 KB). `spec.data` may be an array or the object form `{"value": [...], "transform": [...]}`:
@@ -68,5 +79,8 @@ Streaming works best with a `line`/`area`/`interval` spec whose `encode` names f
 Panels show beside the Agent view (or as a modal over any view); the fullscreen Terminal view
 hides split panels until the user returns to the Agent view. Click tabs to switch panels, `[⇥ right]` to change layout, `[×]` to close, drag the splitter to
 resize. Keys: F3 hide/show, F4 cycle layout, F6 next panel; in a modal: Esc hides, Tab switches,
-`x` closes, arrows / PgUp / PgDn scroll. Layout and size chosen by the user win over later `layout`
-events.
+`x` closes, arrows / PgUp / PgDn scroll. The body scrolls vertically with the wheel and sideways with
+Shift+wheel or a horizontal wheel / trackpad when blocks are wider than the panel (the TUI shows
+`↔ first-last/total` columns in the corner). Layout and size chosen by the user win over later
+`layout` events. A panel the user hid comes back when a later `gsdv panel` command changes its
+content.

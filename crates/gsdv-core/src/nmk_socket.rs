@@ -488,10 +488,7 @@ fn parse(args: &[&str]) -> Result<Command> {
         },
         ["dispatch", change, body, rest @ ..] => {
             let (new, rest) = switch(rest, NEW_FLAG);
-            let flags = flags(
-                &rest,
-                &["--plan", "--to", "--label", "--provider", NEW_FLAG],
-            )?;
+            let flags = flags(&rest, &["--plan", "--to", "--label", "--provider"])?;
             Command::Dispatch {
                 change_id: text(change),
                 text: text(body),

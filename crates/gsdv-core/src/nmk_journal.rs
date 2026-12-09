@@ -92,6 +92,10 @@ pub enum NmkEvent {
     Report,
     /// A K portrait for a development change was built (change, ms, rows).
     Profile,
+    /// An N's `spec` command committed a requirement change to the trunk.
+    Spec,
+    /// That `spec` change altered a ticked step's cases and unticked it.
+    SpecUntick,
 }
 
 impl NmkEvent {
@@ -139,6 +143,8 @@ impl NmkEvent {
             Self::SourceMoved => "source_moved",
             Self::Report => "report",
             Self::Profile => "profile",
+            Self::Spec => "spec",
+            Self::SpecUntick => "spec_untick",
         }
     }
 }

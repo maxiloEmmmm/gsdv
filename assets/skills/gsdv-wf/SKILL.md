@@ -63,7 +63,7 @@ Example: "fix the login screen" becomes: from an expired session, opening a prot
 
 Every document states the current rules: behavior, boundaries, constraints, acceptance criteria and settled decisions. It does not record how they came about: no change or decision IDs, rounds, who built or accepted what, evidence, logs, screenshots, debates or history. That record already lives in the work ledger, the conversation and git.
 
-- When acceptance passes, tick the step `[x]`. The tick is the conclusion. Tick only when every acceptance condition passed; a smoke or research run that covers part of them leaves the step open.
+- When acceptance passes, the step is ticked `[x]`. The tick is the conclusion. In an NMK workspace gsdv ticks it when the accepted change lands and every case passed, so do not edit the checkbox yourself; elsewhere tick it only when every acceptance condition passed. A smoke or research run that covers part of them leaves the step open.
 - When a requirement changes, rewrite the rule itself so the document reads as if it had always said so. Do not append revision notes.
 - A settled decision becomes part of the rule it settles, e.g. "deleting a referenced category shows the InUse prompt", not "decided in round 2 after …".
 

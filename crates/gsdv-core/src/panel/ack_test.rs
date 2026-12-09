@@ -24,7 +24,10 @@ fn acks_round_trip_through_lines() {
         EventAck::ok(),
         EventAck::rejected("set: unknown block id `x`", Some("blocks: `a`".into())),
     ];
-    let text = encode_acks(&acks);
+    let text = encode_acks(&AckReport {
+        acks: acks.clone(),
+        viewport: None,
+    });
     let lines = text.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[2], DONE_LINE);
@@ -39,7 +42,11 @@ fn acks_round_trip_through_lines() {
 fn ack_sender_delivers_only_once() {
     let (sender, mut receiver) = AckSender::channel();
     let clone = sender.clone();
-    sender.send(vec![EventAck::ok()]);
-    clone.send(vec![]);
-    assert_eq!(receiver.try_recv().unwrap(), vec![EventAck::ok()]);
+    let report = AckReport {
+        acks: vec![EventAck::ok()],
+        viewport: None,
+    };
+    sender.send(report.clone());
+    clone.send(AckReport::default());
+    assert_eq!(receiver.try_recv().unwrap(), report);
 }

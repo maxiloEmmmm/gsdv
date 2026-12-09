@@ -19,7 +19,7 @@
 | 编号 | 问题 | 结论 | 来源 |
 |---|---|---|---|
 | A | 合并模型与兼容 | git 原生合并，不兜底。没有 git、没有正常提交、没有 suite 入口的项目不支持 NMK；快照、补丁等旧机制整体删除。迁移时 gsdv 引导用户（或协调者代做）对共享目录做一次全量提交，提交前核对 `.gitignore`：`target/`、证据目录不进仓库 | 用户 |
-| B | suite 入口 | 沿用 my_ci 约定：`qa-catalog` / `qa-run`，stdout 单个 JSON，退出码与 `QA_*` 环境变量取兼容子集。不部署 my_ci 服务，gsdv 在本机运行 `make qa-run`。同一个 Makefile 同时能给 gsdv 和 my_ci 用 | 用户 |
+| B | suite 入口 | 项目 Makefile 符合 my_ci 的 Makefile 规范即可（`qa-catalog` / `qa-run`，stdout 单个 JSON），与 my_ci 的实现无关。gsdv 在本机运行 `make qa-run`，只读 Catalog 和 `result.json` | 用户 |
 | C | N 的命令与用户意图 | submit development / smoke / research 在用户明确要求后由 N 直接执行。accept、return（含意见）、amend、answer 由 N 执行时只进入“待确认”，可多次起草、覆盖、放弃；用户在对话里输入 `done` 时，gsdv 把当时全部待确认项正式发出 | 用户 |
 | D1 | 合并形态 | 每个变更压成一个提交合入主干 | 协调者 |
 | D2 | 提交身份 | 用用户的 git 身份（K 的提交、gsdv 的合并与文档提交） | 协调者 |
@@ -302,21 +302,18 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 - `{#xxxx}` 是 gsdv 在 spec 命令里补上的 4 位 case ID（E4），N 不用写。case 全名 `<step>/<case>`，如 `marjie/k3f9`。预览渲染时打开 pulldown-cmark 的 heading attributes，不显示这个标记。
 - 描述写行为和可观察结果，**不写 suite 的实现**：不出现代码块、仓库里的文件路径、`qa-*` target（R1 的 lint）。
 
-### 3.3 Makefile 契约：my_ci 约定的兼容子集
+### 3.3 Makefile 契约
 
-项目根 Makefile 提供 my_ci 的 `qa-catalog` 和 `qa-run`（B）。gsdv 不部署 my_ci 服务，在本机运行 make。
+项目根 Makefile 符合 my_ci 的 Makefile 规范（B），与 my_ci 的实现无关：gsdv 不部署 my_ci 服务，在本机运行 make，只用到下面这些。
 
 | 入口 | gsdv 注入 | 项目必须做到 |
 |---|---|---|
-| `qa-catalog` | `QA_OUTPUT_DIR`、`QA_PROFILE=0` | stdout 只输出一个 `model.Catalog` JSON，日志走 stderr；不运行 Suite。可在 `$QA_OUTPUT_DIR/bundle/` 固定配置和控制器 |
-| `qa-prepare`（Catalog 声明 `campaign_prepare: true` 时） | `QA_CAMPAIGN_ID`（= 本次运行 ID） | 每次运行前调用一次 |
-| `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`QA_PROFILE=0`、`QA_BUNDLE_DIR`（有 bundle 时）、`BUILD_ERROR_FILE` | 阻塞跑完一个 Suite，把 Archive 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/`（`manifest.json`、`result.json`、`report.json`） |
+| `qa-catalog` | `QA_OUTPUT_DIR`、`QA_PROFILE=0` | stdout 只输出一个 Catalog JSON，日志走 stderr；不运行 Suite |
+| `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_OUTPUT_DIR`、`QA_PROFILE=0`、`BUILD_ERROR_FILE`；恰好持有一个租约时另传 `LEASE` | 阻塞跑完一个 Suite，把 `result.json` 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/` |
 
-- **不注入的**：`QA_ENDPOINT`、`DEPLOY_IP`、`ARCH`、`QA_CLI_*`、`QA_SKIP_RUNTIME_BUILD`。具体执行命令由项目 Makefile 决定。
-- **不调用的**：`dev-deploy`（本机运行，需要的构建由 `qa-run` 自己完成）。
-- **只运行** `mode` 为 `controlled` 的 Suite；`target-local` 和声明了 `ssh_targets` 的 Suite 在 gsdv 里不可用，对应 case 判为 `missing` 并说明原因。
-- **规则沿用 my_ci**：`.PHONY` 包含入口；协议输入缺失时退出 2；`@` 防止回显污染 stdout；不吞 runner 的退出码；有 bundle 时只读 `QA_BUNDLE_DIR`（gsdv 在 catalog 之后把 bundle 目录设为只读）。
-- **`QA_HISTORY_DIR`**：`<store 目录>/nmk/<ws>/qa-history/<suite>/<run-id>/`，存同项目之前运行的 Archive，供 benchmark 选基线，结构与 my_ci 相同。
+- gsdv 清除继承的 `QA_*`，具体执行命令由项目 Makefile 决定。
+- **只运行** `mode` 为 `controlled` 且没有 `ssh_targets` 的 Suite，其余对应 case 判为 `missing`。
+- Catalog 和 `result.json` 的内容不合规（解析失败、Suite 定义非法、同一 step 两个同类 Suite、run ID 或 round 不对、同一 round 重复或漏掉 Feature）算 K 写的 Suite 违反契约，判 `failed`；跑不出结果（make 失败、被杀、超时、写了 `BUILD_ERROR_FILE`、没发布 `result.json`、租约失败）判 `invalid`。
 
 **case 与 Suite 的对应**（用 Catalog 已有字段，不扩展 schema）：
 
@@ -341,11 +338,12 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 | Catalog 有、文档没有 | 只警告，不参与判定（需求以文档为准） |
 | 所有 measured round 里该 Feature 的 `status` 都是 `passed` | `passed` |
 | 任一 round 为 `failed` 或 `suspect` | `failed`，附失败 assertion 的 `name` 和 `message` |
-| Run 的 `status` 为 `invalid` 或 `canceled`、退出码 2、超时、有 `BUILD_ERROR_FILE` | `invalid`（不算 K 的错） |
+| make 失败、被信号杀死、超时、有 `BUILD_ERROR_FILE`、没有 `result.json`、租约失败 | `invalid`（不算 K 的错，自动重跑一次） |
+| Catalog / `result.json` 的内容违反契约 | `failed`（K 写的 Suite 违反契约，计入连续失败） |
 | benchmark case：`performance_assertions` 里没有名为 `nmk-target` 的项，或它的 `message` 不包含文档“需要达到”后的原文 | `failed: target mismatch`，防止实现悄悄放宽目标（E5） |
 | benchmark case：`nmk-target` 的 `passed` 为真 | `passed`；`metrics` 原样展示 |
 
-契约全文和可同时被 gsdv、my_ci 使用的样例 Makefile，在第 2 批实施时写进 `docs/nmk-suite-contract.md`。
+契约全文和样例 Makefile 见 `docs/nmk-suite-contract.md`。
 
 ### 3.4 何时跑
 
@@ -457,7 +455,7 @@ func nmk_suite_done(path, job{change:"c84", worker:"k3", purpose}, verdict)
 - **suite 可能不可信**：K 既写实现又写 suite，可能写出永远通过的 case。缓解：case 描述在文档里，由用户定；交付展示 suite 实现文件的 diff 摘要，供用户抽查；benchmark 目标文字强制一致。彻底解决要让另一个 K 写 suite，代价是双倍派工，暂不做。
 - **慢**：GUI case 在 desktop 租约上串行，门槛排队比现在“K 自报就送验”慢。这是换可信度的代价；`run` 让 K 在 `result` 前就知道结果，减少门槛失败的往返。
 - **flaky**：`failed` 不自动重跑（E6），flaky 会让 K 多一轮。连续 3 次失败时 M 被唤醒，可以判断是不是 flaky。
-- **my_ci 兼容**：gsdv 只用兼容子集，项目 Makefile 若依赖 `DEPLOY_IP`、远端 runner，那部分 Suite 在 gsdv 里不可用。
+- **my_ci 规范**：项目 Makefile 若依赖 `DEPLOY_IP`、远端 runner，那部分 Suite 在 gsdv 里不可用。
 
 ### 3.11 迁移
 

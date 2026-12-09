@@ -3,7 +3,8 @@
 # `gsdv tui --fps 30` over its hook socket; the screen is captured through an isolated tmux server.
 # Covers: scripted layout + progress + streaming chart + log, default panel (`--panel`), quick
 # commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
-# exit-code and stdout fidelity.
+# exit-code and stdout fidelity, the two-way canvas (declared `width`, Shift+wheel / horizontal
+# wheel scrolling) and the viewport the one-shot commands report.
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
 
@@ -182,7 +183,8 @@ out="$(env -u GSDV_HOOK_ENDPOINT HOME="$test_home" GSDV_STORE_PATH="$store" "$bi
 [[ -z "$out" ]] || fail "panel outside gsdv printed: $out"
 snapshot 06b-acks
 
-# 5. Modal report: Esc hides it, F3 shows it again, x closes it.
+# 5. Modal report: Esc hides it, F3 shows it again, a later one-shot content update (the agent
+# answering what the user typed) shows it again, x closes it.
 gsdv_client panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[{"id":"after","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]}'
 wait_for '148 ms'
 wait_for '▣ modal'
@@ -190,6 +192,11 @@ snapshot 07-modal
 tmux -L "$socket_name" send-keys -t "$target" Escape
 wait_gone '148 ms'
 tmux -L "$socket_name" send-keys -t "$target" F3
+wait_for '148 ms'
+tmux -L "$socket_name" send-keys -t "$target" Escape
+wait_gone '148 ms'
+gsdv_client panel send --id report '{"op":"insert","block":{"id":"note","type":"md","text":"follow-up answer"}}' >/dev/null
+wait_for 'follow-up answer'
 wait_for '148 ms'
 tmux -L "$socket_name" send-keys -t "$target" x
 wait_gone '148 ms'
@@ -204,5 +211,44 @@ kill -KILL "$killed_pid"
 [[ -n "$children" ]] && kill $children 2>/dev/null || true
 wait_for 'interrupted'
 snapshot 09-interrupted
+
+# 7. Canvas: blocks with a declared `width` extend the panel to the right; the one-shot command
+# reports the visible viewport; Shift+wheel and the horizontal wheel scroll the canvas sideways.
+out="$(gsdv_client panel viewport --id wide)"
+grep -E '^panel wide viewport: [0-9]+x[0-9]+ px$' <<<"$out" >/dev/null || fail "viewport query: $out"
+out="$(gsdv_client panel send --id wide - <<'JSON'
+{"op":"layout","title":"Wide canvas","layout":"right","blocks":[
+ {"id":"lead","type":"md","text":"leadline fits the visible width"},
+ {"type":"row","children":[
+  {"id":"west","type":"md","width":480,"text":"westword"},
+  {"id":"east","type":"md","width":320,"text":"eastword"}]}]}
+JSON
+)"
+viewport="$(sed -nE 's/^panel wide viewport: ([0-9]+)x([0-9]+) px$/\1 \2/p' <<<"$out")"
+[[ -n "$viewport" ]] || fail "layout ack without viewport: $out"
+read -r view_w view_h <<<"$viewport"
+# Right split of the 160-column screen: about 0.42 of the agent area, in 8 px columns / 16 px rows.
+(( view_w >= 400 && view_w <= 640 && view_h >= 500 )) || fail "unexpected viewport $viewport"
+wait_for 'leadline fits'
+wait_for 'westword'
+wait_for '↔ 1-'
+if capture | grep -F 'eastword' >/dev/null; then fail "east block visible before scrolling"; fi
+snapshot 10-canvas-left
+# Shift+wheel down (SGR button 64 + shift 4 + down 1) scrolls right, like the directory picker.
+for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
+wait_for 'eastword'
+if capture | grep -F 'westword' >/dev/null; then fail "west block visible after scrolling right"; fi
+snapshot 11-canvas-right
+# Horizontal wheel left (button 66) scrolls back.
+for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<66;150;20M'; done
+wait_for 'westword'
+wait_gone 'eastword'
+snapshot 12-canvas-back
+# Without declared widths the row fits the visible width again (no horizontal indicator).
+gsdv_client panel set --id wide --block west --json '{"width":null}' >/dev/null
+gsdv_client panel set --id wide --block east --json '{"width":null}' >/dev/null
+wait_gone '↔'
+wait_for 'eastword'
+snapshot 13-canvas-fit
 
 printf 'PASS: tui live panel\n'

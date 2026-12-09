@@ -103,6 +103,102 @@ pub fn ansi_display_width(text: &str) -> usize {
     width
 }
 
+/// 取 ANSI 文本的列区间 `[skip, skip + take)`。
+///
+/// 转义序列都是零宽，原样保留以维持样式（SGR、OSC 超链接）；区间外的字符丢弃，被边界切开的
+/// 宽字符换成空格；ECH（擦除 n 列、不移动光标）按与区间的交集改写列数。
+///
+/// 适用场景：横向滚动的画布裁出可见列。示例：`("\x1b[31mabcdef\x1b[0m", 2, 3)` ->
+/// `"\x1b[31mcde\x1b[0m"`；`("中a", 1, 2)` -> `" a"`。
+pub fn ansi_slice_columns(text: &str, skip: usize, take: usize) -> String {
+    let end = skip.saturating_add(take);
+    let mut out = String::with_capacity(text.len());
+    let mut column = 0_usize;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    let mut sequence = String::from("\x1b[");
+                    let mut param = 0_usize;
+                    let mut final_byte = None;
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            final_byte = Some(next);
+                            break;
+                        }
+                        sequence.push(next);
+                        param = match next.to_digit(10) {
+                            Some(digit) => param.saturating_mul(10).saturating_add(digit as usize),
+                            None => 0,
+                        };
+                    }
+                    match final_byte {
+                        // ECH 覆盖 [column, column + n)、不移动光标：只保留与区间的交集。
+                        // 起点在区间左侧时光标正落在区间起点，从那里擦除即可。
+                        Some('X') => {
+                            let lo = column.max(skip);
+                            let hi = (column + param.max(1)).min(end);
+                            if lo < hi {
+                                out.push_str(&format!("\x1b[{}X", hi - lo));
+                            }
+                        }
+                        Some(final_byte) => {
+                            out.push_str(&sequence);
+                            out.push(final_byte);
+                        }
+                        None => out.push_str(&sequence),
+                    }
+                }
+                Some(']') => {
+                    // OSC：原样复制到 BEL 或 ST。
+                    out.push(ch);
+                    while let Some(next) = chars.next() {
+                        out.push(next);
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            out.push(chars.next().unwrap_or('\\'));
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    out.push(ch);
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width == 0 {
+            // 组合字符跟随前一个可见字符。
+            if column > skip && column <= end {
+                out.push(ch);
+            }
+            continue;
+        }
+        let lo = column.max(skip);
+        let hi = (column + width).min(end);
+        if lo < hi {
+            if lo == column && hi == column + width {
+                out.push(ch);
+            } else {
+                out.extend(std::iter::repeat_n(' ', hi - lo));
+            }
+        }
+        column += width;
+    }
+    out
+}
+
 /// 去掉 CSI 序列，宽字符后补空格，使返回文本的字符下标等于终端列号。
 ///
 /// 适用场景：在已编码的 ANSI 行里做点击命中、链接识别。示例：彩色 `中a` -> `"中 a"`。

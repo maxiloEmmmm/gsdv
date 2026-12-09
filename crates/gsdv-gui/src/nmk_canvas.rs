@@ -12,15 +12,6 @@ use gsdv_core::nmk_canvas::{CanvasCache, Graph, NmkCanvasAction, Node};
 use gsdv_core::nmk_model::{NmkRequirement, NmkState};
 use std::collections::BTreeSet;
 
-/// Localize labels and accessibility names. Example: Chinese -> 待验收.
-fn caption<'a>(language: AppLanguage, en: &'a str, zh: &'a str, ja: &'a str) -> &'a str {
-    match language {
-        AppLanguage::English => en,
-        AppLanguage::Chinese => zh,
-        AppLanguage::Japanese => ja,
-    }
-}
-
 /// The inputs from the workspace for one GUI render. Example: active M2 exposes only its K slots.
 pub struct DesktopView<'a> {
     /// Rows with direct or descendant activity, e.g. a Task with an active Step N.
@@ -75,12 +66,7 @@ pub fn show(
                     action = Some(next);
                 }
             } else {
-                ui.strong(caption(
-                    view.language,
-                    "Awaiting reply",
-                    "待确认",
-                    "返信待ち",
-                ));
+                ui.strong(gsdv_core::i18n::text(view.language, "Awaiting reply"));
                 ant::AntScrollArea::vertical()
                     .id_salt("nmk-replies")
                     .show(ui, |ui| {
@@ -141,13 +127,8 @@ fn manager_group(
             if pause.manager == view.active_manager
                 && ui
                     .add(
-                        ant::Button::new(caption(
-                            view.language,
-                            "Confirm recovery",
-                            "确认恢复",
-                            "復旧を確認",
-                        ))
-                        .size(ant::Size::Small),
+                        ant::Button::new(gsdv_core::i18n::text(view.language, "Confirm recovery"))
+                            .size(ant::Size::Small),
                     )
                     .clicked()
             {
@@ -158,12 +139,7 @@ fn manager_group(
                 ant::TextKind::Secondary,
                 format!(
                     "{} · {} · {}",
-                    caption(
-                        view.language,
-                        "Workspace paused",
-                        "工作区已暂停",
-                        "作業領域を一時停止中"
-                    ),
+                    gsdv_core::i18n::text(view.language, "Workspace paused"),
                     pause.reported_by,
                     pause.reason,
                 ),
@@ -226,16 +202,11 @@ fn tree_row(
     let other = node.manager != view.active_manager;
     let fallback_label = (!node.description.is_empty()).then_some(node.description.as_str());
     let pending = if node.questions > 0 {
-        Some(caption(view.language, "Decision", "待确认", "確認待ち"))
+        Some(gsdv_core::i18n::text(view.language, "Decision"))
     } else if node.reviews > 0 {
-        Some(caption(view.language, "Review", "待验收", "検収待ち"))
+        Some(gsdv_core::i18n::text(view.language, "Review"))
     } else if node.hidden > 0 {
-        Some(caption(
-            view.language,
-            "Pending",
-            "子树待办",
-            "配下の未処理",
-        ))
+        Some(gsdv_core::i18n::text(view.language, "Pending below"))
     } else {
         None
     };
@@ -326,7 +297,7 @@ fn tree_row(
                 .allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), label)
                 .inner;
             let open_agent = document_row && {
-                let hint = caption(view.language, "Open Agent", "打开 Agent", "Agent を開く");
+                let hint = gsdv_core::i18n::text(view.language, "Open Agent");
                 let icon = ant::OfficialIcon::find("code", ant::IconStyle::Outlined)
                     .expect("bundled code icon");
                 let button = ui.add(
@@ -415,12 +386,7 @@ fn tree_row(
         }
         ant::submenu(
             ui,
-            caption(
-                view.language,
-                "Assign scheduler",
-                "指派调度",
-                "調整役を割当",
-            ),
+            gsdv_core::i18n::text(view.language, "Assign scheduler"),
             |ui| {
                 for (manager, name) in &view.state.managers {
                     if ant::menu_option(ui, node.manager == *manager, name).clicked() {
@@ -465,11 +431,9 @@ fn manager_bar(
                         .size(ant::Size::Small)
                         .variant(ant::ButtonVariant::Text),
                 );
-                let entries = [ant::DropdownItem::new(caption(
+                let entries = [ant::DropdownItem::new(gsdv_core::i18n::text(
                     view.language,
                     "New scheduler",
-                    "新建调度",
-                    "調整役を追加",
                 ))];
                 if ant::dropdown_on(
                     ui,
@@ -486,14 +450,9 @@ fn manager_bar(
                 }
                 if ui
                     .add(
-                        ant::Button::new(caption(
-                            view.language,
-                            "NMK Settings",
-                            "NMK 设置",
-                            "NMK 設定",
-                        ))
-                        .size(ant::Size::Small)
-                        .variant(ant::ButtonVariant::Text),
+                        ant::Button::new(gsdv_core::i18n::text(view.language, "NMK Settings"))
+                            .size(ant::Size::Small)
+                            .variant(ant::ButtonVariant::Text),
                     )
                     .clicked()
                 {
@@ -517,7 +476,7 @@ fn manager_bar(
                                     format!(
                                         "{} · {}",
                                         node.label,
-                                        caption(view.language, "Confirm", "待确认", "要確認")
+                                        gsdv_core::i18n::text(view.language, "Needs confirmation")
                                     )
                                 } else {
                                     node.label.clone()
@@ -554,12 +513,7 @@ fn manager_bar(
                                 }
                                 ant::tooltip(
                                     terminal.clone(),
-                                    caption(
-                                        view.language,
-                                        "Open Agent terminal",
-                                        "打开 Agent 终端",
-                                        "Agent ターミナルを開く",
-                                    ),
+                                    gsdv_core::i18n::text(view.language, "Open Agent terminal"),
                                 );
                                 ant::context_menu(ui, &tab, |ui| node_menu(ui, &node.id));
                                 ant::context_menu(ui, &terminal, |ui| node_menu(ui, &node.id));

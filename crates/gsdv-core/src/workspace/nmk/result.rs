@@ -10,8 +10,9 @@ use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
+use crate::nmk_runs::Purpose;
 use crate::nmk_socket::Reply;
-use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
+use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState};
 use crate::{nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::{Value, json};
 
@@ -151,7 +152,10 @@ impl WorkspaceRuntime {
         }
         let duplicate = state.changes.get(change_id).is_some_and(|change| {
             change.plan_round() == plan
-                && change.results.get(actor).map(String::as_str) == Some(text)
+                && change
+                    .results
+                    .get(actor)
+                    .is_some_and(|stored| super::suite::same_result(stored, text))
         });
         if duplicate {
             return Ok(None);
@@ -161,7 +165,7 @@ impl WorkspaceRuntime {
         // in flight; a new result replaces it.
         if let Some((change, run)) = state.changes.get(change_id).and_then(|change| {
             let run = change.suite.as_ref().filter(|run| {
-                run.purpose == SuitePurpose::Gate && run.worker == actor && run.plan == plan
+                run.purpose == Purpose::Gate && run.worker == actor && run.plan == plan
             })?;
             Some((change, run))
         }) && change.blocks.held(&BlockedAction::Suite).is_none()
@@ -196,7 +200,7 @@ impl WorkspaceRuntime {
             .ok_or("NMK has no trunk yet")?;
         if state.changes[change_id].kind == NmkTaskKind::Development {
             // The gate needs the step's committed cases; refuse early when it cannot run.
-            self.nmk_suite_job(index, change_id, SuitePurpose::Gate)?;
+            self.nmk_suite_job(index, change_id, Purpose::Gate)?;
         }
         Ok(Some(ResultBegin {
             actor: actor.to_owned(),
@@ -215,7 +219,7 @@ impl WorkspaceRuntime {
         &self,
         index: usize,
         change_id: &str,
-        purpose: SuitePurpose,
+        purpose: Purpose,
     ) -> Result<nmk_runs::Job, String> {
         let workspace = &self.workspaces[index];
         let target = workspace
@@ -261,7 +265,7 @@ impl WorkspaceRuntime {
             .get(actor)
             .cloned()
             .ok_or("assignment has no branch")?;
-        let job = self.nmk_suite_job(index, change_id, SuitePurpose::Probe)?;
+        let job = self.nmk_suite_job(index, change_id, Purpose::Probe)?;
         Ok(Handled::Probe(job, branch))
     }
 
@@ -398,7 +402,7 @@ impl WorkspaceRuntime {
         if change.kind == NmkTaskKind::Development {
             // The gate is in the ledger before it runs; the result is recorded once it passes.
             let run = NmkSuiteRun {
-                purpose: SuitePurpose::Gate,
+                purpose: Purpose::Gate,
                 worker: actor.to_owned(),
                 plan,
                 head,
@@ -414,7 +418,7 @@ impl WorkspaceRuntime {
                 "next":"gsdv runs the Suite gate on the trunk plus your branch. A failure comes back as a digest; a pass records the result. End this turn."}),
             );
         }
-        state.result(actor, change_id, text, Some(plan), None)?;
+        state.result(actor, change_id, text, Some(plan))?;
         let change = state.changes.get_mut(change_id).expect("checked change");
         change.deliveries.insert(
             actor.to_owned(),

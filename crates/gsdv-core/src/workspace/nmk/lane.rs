@@ -12,8 +12,9 @@ use crate::nmk_integration::{self, Entry, Synced};
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkIntegrated, NmkMergeStatus, NmkState};
+use crate::nmk_runs::Purpose;
 use crate::nmk_startup::StartupStep;
-use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
+use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState};
 use crate::nmk_trunk::{Advanced, Squashed};
 use crate::{nmk_branch, nmk_git, nmk_journal, nmk_scheduler, nmk_spec, nmk_trunk, nmk_worktree};
 use serde_json::json;
@@ -995,7 +996,7 @@ impl WorkspaceRuntime {
                     return;
                 };
                 let run = NmkSuiteRun {
-                    purpose: SuitePurpose::Land,
+                    purpose: Purpose::Land,
                     worker: worker.clone(),
                     plan,
                     head: delivery.head.clone(),

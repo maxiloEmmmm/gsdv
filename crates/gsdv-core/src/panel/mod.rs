@@ -3,6 +3,7 @@
 //! - [`protocol`]：事件协议类型与解析（CLI / TUI / GUI 共用）。
 
 pub mod ack;
+pub mod canvas;
 pub mod cli;
 pub mod client;
 pub mod host;

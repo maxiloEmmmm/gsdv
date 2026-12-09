@@ -10,6 +10,7 @@ use crate::workspace::live_panel::{
     self, LivePanelKeyContext, LivePanelRequest, LivePanelViewEvent, PanelRenderCtx,
     PanelRenderOutput, PlacementKind,
 };
+use crate::workspace::panel::canvas::{LayoutViewports, PanelViewports};
 use crate::workspace::panel::host::{PanelAppEvent, PanelUiCommand};
 use egui_antd as ant;
 use std::sync::Arc;
@@ -323,6 +324,12 @@ impl GsdvGuiApp {
         if self.common.panel_modal_fit != fit && !ui.ctx().will_discard() {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::LivePanelFit(fit)));
         }
+        let viewports = self.live_panel_viewports(&scope, area, screen);
+        if *self.common.panels.viewports() != viewports && !ui.ctx().will_discard() {
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                PanelAppEvent::Viewports(viewports),
+            )));
+        }
         let visible = self
             .active_workspace_panels()
             .and_then(|panels| panels.visible())
@@ -388,6 +395,51 @@ impl GsdvGuiApp {
             &mut out,
         );
         self.queue_live_panel_output(&ctx, None, out);
+    }
+
+    /// 面板正文视口（spec px）：新面板按 layout 估计，可见面板用上一帧实测。
+    ///
+    /// 适用场景：每帧与已报告的视口比较，变化时投递给回执。示例：右侧停靠 600pt 宽 -> `right.width ≈ 580`。
+    fn live_panel_viewports(&self, scope: &str, area: Rect, screen: Rect) -> PanelViewports {
+        use crate::workspace::panel::protocol::PanelLayout;
+        let body = |layout, split| {
+            let placement = live_panel::placement(layout, split, area, screen);
+            live_panel::estimated_body(placement.kind, placement.rect)
+        };
+        let layout = |layout| Some(live_panel::viewport_px(body(layout, None)));
+        let panels = self.active_workspace_panels();
+        let visible = panels
+            .and_then(|panels| panels.visible())
+            .map(|panel| panel.id.as_str());
+        let measured = self
+            .live_panel_view
+            .measured
+            .as_ref()
+            .filter(|(measured_scope, id, _)| {
+                measured_scope == scope && Some(id.as_str()) == visible
+            });
+        PanelViewports {
+            workspace: self
+                .current_workspace()
+                .map(|workspace| workspace.path.clone()),
+            layouts: LayoutViewports {
+                auto: layout(PanelLayout::Auto),
+                right: layout(PanelLayout::Right),
+                bottom: layout(PanelLayout::Bottom),
+                modal: layout(PanelLayout::Modal),
+            },
+            panels: panels
+                .map(|panels| panels.panels())
+                .unwrap_or_default()
+                .iter()
+                .map(|panel| {
+                    let size = measured
+                        .filter(|(_, id, _)| *id == panel.id)
+                        .map_or_else(|| body(panel.layout(), panel.user_split), |m| m.2);
+                    (panel.id.clone(), live_panel::viewport_px(size))
+                })
+                .collect(),
+        }
     }
 
     /// Paint the modal stack instance. A newer confirmation receives keyboard and pointer input.

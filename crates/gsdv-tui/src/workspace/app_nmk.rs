@@ -32,7 +32,12 @@ impl WorkspaceApp {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
             Presentation::Toast(message, level) => self.push_toast(message, level.color()),
-            Presentation::EntryError(path, message) => {
+            Presentation::Steps(outcome) => self.push_toast(
+                outcome.message(self.common.app_language),
+                outcome.level().color(),
+            ),
+            Presentation::EntryError(path, problem) => {
+                let message = problem.message(self.common.app_language);
                 if self
                     .common
                     .workspace

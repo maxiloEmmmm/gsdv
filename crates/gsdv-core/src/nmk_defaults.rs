@@ -1,21 +1,11 @@
 //! Global NMK defaults inherited by a role when its project settings are empty.
-use super::nmk_agent_config::{default_effort, default_model, nmk_effort_levels};
+use super::nmk_agent_config::{Effort, ModelSetting, RoleModels, default_model};
 use super::{AgentKind, NmkRole};
 use serde::{Deserialize, Serialize};
 
-/// Default model and effort shared by one role group, e.g. Codex N and M.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RoleDefaults {
-    /// Model name used when the project leaves Model at D.
-    pub model: String,
-    /// Reasoning level used when the project leaves Effort at D.
-    pub effort: String,
-}
-
 /// One store-wide default configuration, e.g. all projects may inherit the same Codex provider.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SavedDefaults")]
 pub struct NmkDefaults {
     /// Global concurrent Suite runs. Empty inherits GSDV_NMK_RUN_DIRS or 3.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,12 +14,77 @@ pub struct NmkDefaults {
     pub agent: Option<AgentKind>,
     /// Empty uses the workspace or CLI Codex provider.
     pub provider: String,
-    /// Codex requirement and manager roles.
-    pub codex_nm: RoleDefaults,
-    /// Codex worker role.
-    pub codex_k: RoleDefaults,
-    /// All Claude roles.
-    pub claude: RoleDefaults,
+    /// Model and effort per role, indexed by [`NmkRole::index`]: N, M, K.
+    pub roles: [RoleModels; 3],
+}
+
+/// Model and effort of an older global group, e.g. `codex_nm`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LegacyGroup {
+    /// Model name; empty inherits the built-in.
+    model: String,
+    /// Level as text; empty or unknown inherits the built-in.
+    effort: String,
+}
+
+impl LegacyGroup {
+    /// Convert to one agent's settings, e.g. effort "xhigh" -> Some(XHigh).
+    fn setting(&self) -> ModelSetting {
+        ModelSetting {
+            model: self.model.clone(),
+            effort: Effort::parse(&self.effort),
+        }
+    }
+}
+
+/// Global defaults in every stored format.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SavedDefaults {
+    /// Global Suite concurrency.
+    suite_concurrency: Option<std::num::NonZeroUsize>,
+    /// Global agent.
+    agent: Option<AgentKind>,
+    /// Global Codex provider.
+    provider: String,
+    /// Current per-role settings.
+    roles: Option<[RoleModels; 3]>,
+    /// Older group shared by Codex N and M.
+    codex_nm: Option<LegacyGroup>,
+    /// Older Codex K group.
+    codex_k: Option<LegacyGroup>,
+    /// Older group shared by every Claude role.
+    claude: Option<LegacyGroup>,
+}
+
+impl From<SavedDefaults> for NmkDefaults {
+    /// Split older groups per role, e.g. `codex_nm` fills both N and M.
+    fn from(saved: SavedDefaults) -> Self {
+        let roles = saved.roles.unwrap_or_else(|| {
+            NmkRole::ALL.map(|role| {
+                let codex = match role {
+                    NmkRole::K => &saved.codex_k,
+                    _ => &saved.codex_nm,
+                };
+                RoleModels {
+                    codex: codex.as_ref().map(LegacyGroup::setting).unwrap_or_default(),
+                    claude: saved
+                        .claude
+                        .as_ref()
+                        .map(LegacyGroup::setting)
+                        .unwrap_or_default(),
+                }
+            })
+        });
+        Self {
+            suite_concurrency: saved.suite_concurrency,
+            agent: saved.agent,
+            provider: saved.provider,
+            roles,
+        }
+        .normalized()
+    }
 }
 
 impl NmkDefaults {
@@ -46,18 +101,14 @@ impl NmkDefaults {
         }
     }
 
-    /// Select the role's global settings, e.g. Claude K uses the Claude group.
-    pub fn group(&self, role: NmkRole, kind: AgentKind) -> &RoleDefaults {
-        match (kind, role) {
-            (AgentKind::Claude, _) => &self.claude,
-            (AgentKind::Codex, NmkRole::K) => &self.codex_k,
-            _ => &self.codex_nm,
-        }
+    /// Global settings of one role and agent, e.g. (K, Claude).
+    pub fn setting(&self, role: NmkRole, kind: AgentKind) -> &ModelSetting {
+        self.roles[role.index()].get(kind)
     }
 
     /// Resolve a blank global model back to the built-in, e.g. Codex K → gpt-6.2-sol.
     pub fn model(&self, role: NmkRole, kind: AgentKind) -> &str {
-        let value = self.group(role, kind).model.trim();
+        let value = self.setting(role, kind).model.trim();
         if value.is_empty() {
             default_model(role, kind)
         } else {
@@ -66,27 +117,18 @@ impl NmkDefaults {
     }
 
     /// Resolve a blank or unsupported global effort, e.g. Claude → high.
-    pub fn effort(&self, role: NmkRole, kind: AgentKind) -> &str {
-        let value = self.group(role, kind).effort.trim();
-        if nmk_effort_levels(kind).contains(&value) {
-            value
-        } else {
-            default_effort(role, kind)
-        }
+    pub fn effort(&self, role: NmkRole, kind: AgentKind) -> Effort {
+        self.setting(role, kind)
+            .effort
+            .filter(|level| level.supported(kind))
+            .unwrap_or_else(|| Effort::default_for(role, kind))
     }
 
     /// Normalize editable values before saving, e.g. whitespace restores inheritance.
     pub fn normalized(mut self) -> Self {
         self.provider = self.provider.trim().to_owned();
-        for (kind, group) in [
-            (AgentKind::Codex, &mut self.codex_nm),
-            (AgentKind::Codex, &mut self.codex_k),
-            (AgentKind::Claude, &mut self.claude),
-        ] {
-            group.model = group.model.trim().to_owned();
-            if !nmk_effort_levels(kind).contains(&group.effort.as_str()) {
-                group.effort.clear();
-            }
+        for role in &mut self.roles {
+            role.normalize();
         }
         self
     }

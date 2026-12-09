@@ -3,6 +3,21 @@
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 
+/// Title of a step's verification section (`### 需要验证如下`).
+pub const VERIFICATION_TITLE: &str = "需要验证如下";
+/// Title prefix of a benchmark case, e.g. `benchmark 启动 case 需要达到 200ms`.
+const BENCHMARK_PREFIX: &str = "benchmark ";
+/// Separator between a benchmark case and its target.
+const TARGET_SEPARATOR: &str = " 需要达到 ";
+/// Title suffix of every case.
+const CASE_SUFFIX: &str = " case";
+/// Heading of a step whose checkbox is open.
+pub const STEP_OPEN: &str = "## [ ]";
+/// Headings of a step whose checkbox is ticked.
+const STEP_DONE: [&str; 2] = ["## [x]", "## [X]"];
+/// Any level-2 heading; it ends a step body.
+const SECTION: &str = "## ";
+
 /// A case committed in the step document, e.g. `marjie/k3f9`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
@@ -12,16 +27,52 @@ pub struct Case {
     pub target: Option<String>,
 }
 
+impl Case {
+    /// Suite category that must run this case, e.g. a target -> Benchmark.
+    pub fn kind(&self) -> super::nmk_qa::SuiteKind {
+        if self.target.is_some() {
+            super::nmk_qa::SuiteKind::Benchmark
+        } else {
+            super::nmk_qa::SuiteKind::Business
+        }
+    }
+}
+
+/// A step's body in a task document: after its heading, up to the next level-2 heading.
+/// Example: "## [ ]aaaaaa 标题\n正文\n## [x]bbbbbb 下一个" + "aaaaaa" -> Some("正文\n").
+pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
+    let mut start = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let heading = line.starts_with(SECTION);
+        if let Some(begin) = start
+            && heading
+        {
+            return Some(&text[begin..offset]);
+        }
+        if heading && start.is_none() {
+            let id = std::iter::once(STEP_OPEN)
+                .chain(STEP_DONE)
+                .find_map(|mark| line.strip_prefix(mark));
+            if id.is_some_and(|id| id.starts_with(step)) {
+                start = Some(offset + line.len());
+            }
+        }
+        offset += line.len();
+    }
+    start.map(|begin| &text[begin..])
+}
+
 /// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
 /// in step `marjie` -> Feature `marjie/k3f9`.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
-    let body = super::nmk_profile_facts::step_body(text, step).context("step not found")?;
+    let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
     let mut seen = false;
     let mut all = BTreeMap::new();
     for line in body.lines() {
         if let Some(title) = line.strip_prefix("### ") {
-            verification = title.trim() == "需要验证如下";
+            verification = title.trim() == VERIFICATION_TITLE;
             if verification && std::mem::replace(&mut seen, true) {
                 bail!("step {step} has more than one verification section");
             }
@@ -39,15 +90,15 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
             {
                 bail!("invalid case ID {id}");
             }
-            let target = if title.starts_with("benchmark ") {
+            let target = if title.starts_with(BENCHMARK_PREFIX) {
                 let (title, target) = title
-                    .split_once(" 需要达到 ")
+                    .split_once(TARGET_SEPARATOR)
                     .context("benchmark needs a target")?;
-                if !title.ends_with(" case") || target.trim().is_empty() {
+                if !title.ends_with(CASE_SUFFIX) || target.trim().is_empty() {
                     bail!("invalid benchmark case title: {title}");
                 }
                 Some(target.to_owned())
-            } else if title.ends_with(" case") {
+            } else if title.ends_with(CASE_SUFFIX) {
                 None
             } else {
                 bail!("invalid case title: {title}");
@@ -94,8 +145,8 @@ pub fn edit(
             if node.kind != Task || title.trim().is_empty() || title.lines().count() != 1 {
                 bail!("add-step requires a task and a one-line title");
             }
-            lint(title, ledger, paths, false)?;
-            lint(body, ledger, paths, false)?;
+            lint(title, ledger, paths, Lint::Section)?;
+            lint(body, ledger, paths, Lint::Section)?;
             let step = loop {
                 let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
                 if !doc.contains(&candidate) {
@@ -105,7 +156,7 @@ pub fn edit(
             let body = assign_cases(body, "", ledger, paths)?;
             Ok((
                 format!(
-                    "{}\n\n## [ ]{step} {}\n{}\n",
+                    "{}\n\n{STEP_OPEN}{step} {}\n{}\n",
                     doc.trim_end(),
                     title.trim(),
                     body.trim_end()
@@ -117,13 +168,13 @@ pub fn edit(
         Edit::Replace { old, new } => {
             if old.is_empty() {
                 if doc.is_empty() && node.kind == super::data::WorkflowAgentTargetKind::Repo {
-                    lint(new, ledger, paths, false)?;
+                    lint(new, ledger, paths, Lint::Document)?;
                     return Ok((new.clone(), id.to_owned(), false));
                 }
                 bail!("the old fragment must contain text");
             }
             let scope = match node.kind {
-                Step => super::nmk_profile_facts::step_body(doc, id).context("step not found")?,
+                Step => step_body(doc, id).context("step not found")?,
                 Task => doc
                     .split_inclusive('\n')
                     .scan(0, |offset, line| {
@@ -131,7 +182,7 @@ pub fn edit(
                         *offset += line.len();
                         Some((start, line))
                     })
-                    .find(|(_, line)| line.starts_with("## "))
+                    .find(|(_, line)| line.starts_with(SECTION))
                     .map_or(doc, |(start, _)| &doc[..start]),
                 _ => doc,
             };
@@ -143,7 +194,12 @@ pub fn edit(
                 );
             }
             let at = matches[0].0;
-            lint(new, ledger, paths, false)?;
+            // A level-2 heading in a step or task would cut the node short.
+            let rules = match node.kind {
+                Step | Task => Lint::Section,
+                _ => Lint::Document,
+            };
+            lint(new, ledger, paths, rules)?;
             let replaced = format!("{}{}{}", &scope[..at], new, &scope[at + old.len()..]);
             let replacement = if node.kind == Step {
                 assign_cases(&replaced, scope, ledger, paths)?
@@ -165,8 +221,9 @@ pub fn edit(
                     .trim_end_matches('\n')
                     .rfind('\n')
                     .map_or(0, |at| at + 1);
-                unticked = doc[header_start..scope_start].starts_with("## [x]")
-                    || doc[header_start..scope_start].starts_with("## [X]");
+                unticked = STEP_DONE
+                    .iter()
+                    .any(|mark| doc[header_start..scope_start].starts_with(mark));
                 if unticked {
                     next.replace_range(header_start + 4..header_start + 5, " ");
                 }
@@ -176,27 +233,52 @@ pub fn edit(
     }
 }
 
-/// Check the fragment for active ledger IDs, generated headings, and Suite implementation detail.
+/// Which rules a new fragment must follow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lint {
+    /// A whole document: no generated step headings.
+    Document,
+    /// A step or task body: no level-2 heading at all.
+    Section,
+    /// A line of a verification section: also no Suite implementation detail.
+    Verification,
+}
+
+/// Check new text for active ledger IDs, headings that break the node, and Suite
+/// implementation detail. Example: "see c84." -> rejected; "## 背景" in a step -> rejected.
 fn lint(
     fragment: &str,
     ledger: &std::collections::BTreeSet<String>,
     paths: &std::collections::BTreeSet<String>,
-    verification: bool,
+    rules: Lint,
 ) -> Result<()> {
+    let verification = rules == Lint::Verification;
     for (line_no, line) in fragment.lines().enumerate() {
         let line = line.trim_start();
-        let words = line
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-')));
-        if line.starts_with("## ") && (line.starts_with("## [") || verification) {
-            bail!("line {} changes the generated step heading", line_no + 1);
+        if line.starts_with(SECTION) && (line.starts_with("## [") || rules != Lint::Document) {
+            bail!(
+                "line {} adds a level-2 heading or changes the step heading",
+                line_no + 1
+            );
         }
-        for term in words.filter(|term| !term.is_empty()) {
-            if ledger.contains(term) {
-                bail!("line {} contains NMK ledger ID {term}", line_no + 1);
-            }
-            if verification && (paths.contains(term) || term.starts_with("qa-")) {
-                bail!("line {} describes Suite implementation", line_no + 1);
-            }
+        // IDs like c84 or k3 count as words even next to `.`, `/` or `-`.
+        let words = line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        if let Some(term) = words
+            .filter(|term| !term.is_empty())
+            .find(|term| ledger.contains(*term))
+        {
+            bail!("line {} contains NMK ledger ID {term}", line_no + 1);
+        }
+        // Paths and make targets keep their punctuation, e.g. `src/a.rs` or qa-run.
+        let tokens = line
+            .split(|ch: char| ch.is_whitespace() || "`'\"()[]<>,;:（），、：；".contains(ch))
+            .map(|token| token.trim_end_matches(['.', '。']));
+        if verification
+            && tokens
+                .filter(|token| !token.is_empty())
+                .any(|token| paths.contains(token) || token.starts_with("qa-"))
+        {
+            bail!("line {} describes Suite implementation", line_no + 1);
         }
         if verification && (line.starts_with("```") || line.starts_with("~~~")) {
             bail!(
@@ -211,7 +293,10 @@ fn lint(
 /// An existing verification section without its heading, e.g. the case descriptions.
 fn verification_body(body: &str) -> Vec<&str> {
     body.lines()
-        .skip_while(|line| line.trim() != "### 需要验证如下")
+        .skip_while(|line| {
+            line.strip_prefix("### ")
+                .is_none_or(|title| title.trim() != VERIFICATION_TITLE)
+        })
         .skip(1)
         .take_while(|line| !line.starts_with("### "))
         .collect()
@@ -228,9 +313,11 @@ fn assign_cases(
     let mut seen = false;
     let mut added = String::new();
     let mut used = std::collections::BTreeSet::new();
+    // Lines already in the old section are not linted again; only new text must comply.
+    let old_lines = verification_body(previous);
     for line in body.split_inclusive('\n') {
         if let Some(title) = line.strip_prefix("### ") {
-            current = title.trim() == "需要验证如下";
+            current = title.trim() == VERIFICATION_TITLE;
             if current && std::mem::replace(&mut seen, true) {
                 bail!("step already has a verification section");
             }
@@ -239,7 +326,9 @@ fn assign_cases(
             added.push_str(line);
             continue;
         }
-        lint(line, ledger, paths, true)?;
+        if !old_lines.contains(&line.trim_end_matches(['\n', '\r'])) {
+            lint(line, ledger, paths, Lint::Verification)?;
+        }
         let Some(title) = line.trim_end().strip_prefix("#### ") else {
             added.push_str(line);
             continue;
@@ -266,20 +355,20 @@ fn assign_cases(
             added.push('\n');
         }
     }
-    let wrapped = format!("## [ ]spec00 example\n{added}");
+    let wrapped = format!("{STEP_OPEN}spec00 example\n{added}");
     cases(&wrapped, "spec00")?;
     Ok(added)
 }
 
 /// Toggle the step heading's generated checkbox, e.g. `## [ ]marjie` becomes checked.
 pub fn tick(text: &str, step: &str) -> Option<String> {
-    let body = super::nmk_profile_facts::step_body(text, step)?;
+    let body = step_body(text, step)?;
     let body_start = body.as_ptr() as usize - text.as_ptr() as usize;
     let header_start = text[..body_start]
         .trim_end_matches('\n')
         .rfind('\n')
         .map_or(0, |at| at + 1);
-    if !text[header_start..body_start].starts_with("## [ ]") {
+    if !text[header_start..body_start].starts_with(STEP_OPEN) {
         return None;
     }
     let mut next = text.to_owned();

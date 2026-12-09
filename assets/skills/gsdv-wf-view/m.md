@@ -10,7 +10,6 @@
 | smoke / research 的 `dispatch` 不带 `--to` / `--new` | 同上规则选 K；停放的 K 自动启动并按 `--label` 改名。development 不走这条：必须写 `--to K` 或 `--new`，否则被拒 |
 | N 提交 development | 算好 K 画像，和提交消息一起投给你 |
 | 开发变更的 `result` 通过 Suite 验收门槛 | 合并后直接送来源 N 验收，不唤醒你 |
-| 多 K 变更 | 当前 plan 的结果全部到齐后，用一条 digest 唤醒你汇总 |
 | 用户退回、该轮只有一个 K | 同一个 K、新 plan，用户原话原样转交，不唤醒你 |
 | K 空闲超时 | 停放，删除其 worktree；下次派工自动恢复原会话 |
 | 过期或重复的消息 | 投递前丢弃 |
@@ -23,7 +22,7 @@
 - K 之间的接口裁决：`tell K TEXT --change C` 发给受影响的 K。K 之间可以直接 `tell`，抄送会出现在你的 digest 里，不会唤醒你。
 - 回答 `question qN`：`answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
-- 多 K 汇总、证据有缺口、合并失败：补派或 `review CHANGE SUMMARY --plan P`。
+- 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
 - 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
 - 工作需要等待别的条件（另一个 N 的变更、外部依赖）时，用 `block CHANGE "原因" [--worker K]` 生成一条阻塞项，原因写清在等什么，例如“等 c90 合入：它改了共用的租约接口”。gsdv 不理解原因，也不会自动解除：它出现在该变更 N 的待确认区和画布上，用户点 [继续] 或在 N 里输入 done 才解除，届时你（和 K）会收到通知。合入被挡、Suite 环境故障也会生成阻塞项，由用户处理，你不需要 `run` 或重试。
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A "等 c90 合入"`。问题属于 A 自己的 step 时照常在 A 里处理。

@@ -15,7 +15,7 @@ impl NmkEntry {
         &mut self,
         state: &NmkState,
         runtime: &Handle,
-        complete: impl FnOnce(u128, Result<(), String>) + Send + 'static,
+        complete: impl FnOnce(u128, Result<(), crate::nmk_git::GitProblem>) + Send + 'static,
     ) {
         if state.enabled || self.pending.is_some() {
             return;
@@ -36,8 +36,8 @@ impl NmkEntry {
         &mut self,
         state: &mut NmkState,
         generation: u128,
-        result: Result<(), String>,
-    ) -> Option<Result<(), String>> {
+        result: Result<(), crate::nmk_git::GitProblem>,
+    ) -> Option<Result<(), crate::nmk_git::GitProblem>> {
         if self.pending != Some(generation) {
             return None;
         }

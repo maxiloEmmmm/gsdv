@@ -357,35 +357,35 @@ impl GsdvGuiApp {
     /// 需要慢操作时只能 spawn，完成后再投递新的 AppEvent。
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &egui::Context, event: AppEvent) {
-        if let AppEvent::Workspace(event) = event {
-            if let WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+        match event {
+            // The desktop reads a Step in its workflow editor. A click from another workspace
+            // still reaches the shared runtime, which records it for that workspace.
+            AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
                 path,
                 gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-            )) = &event
-            {
-                if self
+            ))) => {
+                let target = self
                     .current_workspace()
-                    .is_some_and(|ws| ws.nmk.enabled && ws.path == *path)
-                    && let Some(target) = self
-                        .common
-                        .workspace
-                        .nmk_views
-                        .get(path)
-                        .and_then(|view| view.requirements.iter().find(|row| row.id == *id))
-                        .and_then(|row| row.markdown_target())
-                {
-                    self.request_workflow_target_with_mode(
+                    .filter(|ws| ws.nmk.enabled && ws.path == path)
+                    .and_then(|_| self.common.workspace.nmk_views.get(&path))
+                    .and_then(|view| view.requirements.iter().find(|row| row.id == id))
+                    .and_then(|row| row.markdown_target());
+                match target {
+                    Some(target) => self.request_workflow_target_with_mode(
                         ctx,
                         target,
                         WorkflowTargetOpenMode::NmkStep,
-                    );
+                    ),
+                    None => self.handle_workspace_event(
+                        ctx,
+                        WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+                            path,
+                            gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+                        )),
+                    ),
                 }
-                return;
             }
-            self.handle_workspace_event(ctx, event);
-            return;
-        }
-        match event {
+            AppEvent::Workspace(event) => self.handle_workspace_event(ctx, event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
                 index,

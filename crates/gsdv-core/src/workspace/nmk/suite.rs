@@ -9,12 +9,25 @@ use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkDelivery, NmkMergeStatus};
 use crate::nmk_qa::Verdict;
-use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
+use crate::nmk_runs::Purpose;
+use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, purpose_name};
 use crate::{nmk_git, nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::json;
 
 /// Consecutive failed runs that wake M with their summaries (B17).
 const FAILURES_TO_M: usize = 3;
+
+/// Separator between K's result text and the gate's Suite summary in the recorded result.
+const GATE_SUMMARY: &str = "\n\nSuite gate:\n";
+
+/// Whether a recorded result is this `result` text, with or without its gate summary.
+/// Example: ("Done\n\nSuite gate:\nPassed: …", "Done") -> true.
+pub(super) fn same_result(stored: &str, text: &str) -> bool {
+    stored == text
+        || stored
+            .strip_prefix(text)
+            .is_some_and(|rest| rest.starts_with(GATE_SUMMARY))
+}
 
 /// What a background run came to.
 pub enum SuiteOutcome {
@@ -86,7 +99,7 @@ impl WorkspaceRuntime {
         nmk_journal::record(
             &path,
             NmkEvent::Suite,
-            json!({"change": change_id, "purpose": run.purpose.as_str(), "agent": run.worker,
+            json!({"change": change_id, "purpose": purpose_name(run.purpose), "agent": run.worker,
                 "plan": run.plan, "head": run.head, "state": "queued"}),
         );
         change.suite = Some(run);
@@ -126,7 +139,7 @@ impl WorkspaceRuntime {
             return;
         };
         let heads = match run.purpose {
-            SuitePurpose::Land => super::lane::landing_heads(state, change_id),
+            Purpose::Land => super::lane::landing_heads(state, change_id),
             _ => vec![run.head.clone()],
         };
         let job = self.nmk_suite_job(index, change_id, run.purpose);
@@ -145,7 +158,7 @@ impl WorkspaceRuntime {
         nmk_journal::record(
             &path,
             NmkEvent::Suite,
-            json!({"change": change_id, "purpose": run.purpose.as_str(), "agent": run.worker,
+            json!({"change": change_id, "purpose": purpose_name(run.purpose), "agent": run.worker,
                 "plan": run.plan, "state": "running", "attempt": attempt}),
         );
         self.mark_workspace_store_dirty();
@@ -231,7 +244,7 @@ impl WorkspaceRuntime {
                     entry.suite = None;
                 }
                 self.nmk_unhold(index, &change, &BlockedAction::Suite);
-                if run.purpose == SuitePurpose::Land {
+                if run.purpose == Purpose::Land {
                     // The trunk moved under the accepted change: the landing's conflict path.
                     self.nmk_landed(index, &change, super::lane::Landed::Conflict(detail));
                 } else {
@@ -247,7 +260,7 @@ impl WorkspaceRuntime {
         nmk_journal::record(
             &path,
             NmkEvent::Suite,
-            json!({"change": change, "purpose": run.purpose.as_str(), "agent": run.worker,
+            json!({"change": change, "purpose": purpose_name(run.purpose), "agent": run.worker,
                 "plan": run.plan, "verdict": verdict, "tree": tree}),
         );
         match verdict {
@@ -258,7 +271,7 @@ impl WorkspaceRuntime {
                 self.nmk_unhold(index, &change, &BlockedAction::Suite);
                 let tree = tree.unwrap_or_default();
                 match run.purpose {
-                    SuitePurpose::Land => {
+                    Purpose::Land => {
                         if let Some(entry) = self.workspaces[index].nmk.changes.get_mut(&change) {
                             let plan = entry.plan_round();
                             for delivery in entry.deliveries.values_mut() {
@@ -291,7 +304,7 @@ impl WorkspaceRuntime {
                 }
                 let reason = format!(
                     "{} Suite produced no valid evidence after one automatic retry (environment problem?).\n{summary}",
-                    run.purpose.as_str()
+                    purpose_name(run.purpose)
                 );
                 let held = self.nmk_hold(index, &change, BlockedAction::Suite, &reason);
                 if held {
@@ -305,7 +318,7 @@ impl WorkspaceRuntime {
                     let text = format!(
                         "{change} plan {} {} Suite is held: {reason}\nThe user continues it from the pending list once the environment is fixed; nothing to do for you now.",
                         run.plan,
-                        run.purpose.as_str()
+                        purpose_name(run.purpose)
                     );
                     for recipient in [run.worker.as_str(), manager.as_str()] {
                         self.nmk_notify(
@@ -354,7 +367,7 @@ impl WorkspaceRuntime {
             );
         }
         match run.purpose {
-            SuitePurpose::Land => {
+            Purpose::Land => {
                 let feedback = format!("Suite failed on the landing candidate.\n{summary}");
                 if let Some(round) = self.workspaces[index]
                     .nmk
@@ -404,13 +417,9 @@ impl WorkspaceRuntime {
                 Ok(())
             })
             .and_then(|()| {
-                state.result(
-                    &run.worker,
-                    change_id,
-                    &run.text,
-                    Some(run.plan),
-                    Some(summary),
-                )
+                // The Suite summary travels with K's text to M or N.
+                let text = format!("{}{GATE_SUMMARY}{summary}", run.text);
+                state.result(&run.worker, change_id, &text, Some(run.plan))
             });
         if let Err(error) = current {
             log::info!(

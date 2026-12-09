@@ -50,6 +50,7 @@ fn region(id: u64) -> ChartRegion {
         width: 40,
         height: 8,
         skip: 3,
+        skip_x: 0,
     }
 }
 
