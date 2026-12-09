@@ -176,8 +176,6 @@ pub(super) struct DirectoryBrowser {
     pub selected_dirs: Vec<PathBuf>,
     /// 当前打开的 Markdown 路径。
     pub selected_file: Option<PathBuf>,
-    /// 各导航列首个可见行。
-    pub column_scrolls: Vec<usize>,
     /// Markdown 工作台首个可见行。
     pub content_scroll: usize,
 }

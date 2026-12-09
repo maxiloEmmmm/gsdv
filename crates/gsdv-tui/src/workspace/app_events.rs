@@ -10,7 +10,7 @@ impl WorkspaceApp {
     ///
     /// 这里只允许做轻量到期判断和事件入队。
     /// 不能在这里直接改业务状态，也不能 drain 子系统队列。
-    pub(super) fn enqueue_update_events(&self, ctx: &FrontendWake) {
+    pub(super) fn enqueue_update_events(&self) {
         if self.has_pending_settings_side_effects() {
             self.queue_app_event(AppEvent::Workspace(
                 WorkspaceEvent::ProcessPendingSettingsSideEffects,
@@ -76,8 +76,8 @@ impl WorkspaceApp {
             | AppEvent::TuiDirectory(_) => {}
 
             AppEvent::ChartFilesChanged {
-                owner: chart_watch::ChartWatchOwner::Markdown { workspace },
-                ids,
+                owner: chart_watch::ChartWatchOwner::Markdown { .. },
+                ..
             } => {}
             // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。
             AppEvent::DocumentLoaded {
@@ -95,7 +95,6 @@ impl WorkspaceApp {
                     )
                 {
                     document.markdown_outline_collapsed = markdown_outline_collapsed;
-                    let same_document = document.path.as_ref() == Some(&path);
                     document.path = Some(path.clone());
                     document.absolute_path = Some(absolute.clone());
                     document.loading_path = None;

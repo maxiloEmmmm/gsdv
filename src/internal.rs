@@ -41,7 +41,7 @@ impl PprofQuery {
 ///
 /// 适用于 `pprof-run` 排查版启动时挂载本地 domain socket。
 /// Example: `~/.gsdv/.socket 不存在 -> 后台监听 HTTP`。
-#[cfg(all(feature = "pprof-run", unix))]
+#[cfg(unix)]
 pub(crate) fn spawn_internal_server() {
     let Some(socket_path) = internal_socket_path() else {
         eprintln!("failed to resolve HOME for internal pprof socket");
@@ -58,14 +58,14 @@ pub(crate) fn spawn_internal_server() {
 ///
 /// 适用于暂未提供当前平台 domain socket HTTP 的排查版。
 /// Example: `windows -> no-op`。
-#[cfg(not(all(feature = "pprof-run", unix)))]
+#[cfg(not(unix))]
 pub(crate) fn spawn_internal_server() {}
 
 /// 运行 internal server 专用线程。
 ///
 /// 适用于避免依赖 GUI runtime 生命周期的 debug HTTP 入口。
 /// Example: `bind 成功 -> current-thread tokio runtime serve axum`。
-#[cfg(all(feature = "pprof-run", unix))]
+#[cfg(unix)]
 fn run_internal_server_thread(socket_path: PathBuf) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -105,7 +105,7 @@ fn run_internal_server_thread(socket_path: PathBuf) {
 ///
 /// 适用于 Linux/macOS 的 pathname Unix domain socket。
 /// Example: `~/.gsdv/.socket -> tokio UnixListener`。
-#[cfg(all(feature = "pprof-run", unix))]
+#[cfg(unix)]
 fn bind_internal_listener(socket_path: &PathBuf) -> std::io::Result<tokio::net::UnixListener> {
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -126,7 +126,7 @@ fn bind_internal_listener(socket_path: &PathBuf) -> std::io::Result<tokio::net::
 ///
 /// 适用于上次 gsdv 异常退出后留下的 pathname UDS。
 /// Example: `connect -> ConnectionRefused` -> 删除后重新 bind。
-#[cfg(all(feature = "pprof-run", unix))]
+#[cfg(unix)]
 fn remove_stale_internal_socket(socket_path: &PathBuf) -> std::io::Result<()> {
     if !socket_path.exists() {
         return Ok(());
@@ -162,7 +162,7 @@ fn remove_stale_internal_socket(socket_path: &PathBuf) -> std::io::Result<()> {
 ///
 /// 适用于统一 Linux/macOS 的 pathname UDS 入口。
 /// Example: `HOME=/home/a -> /home/a/.gsdv/.socket`。
-#[cfg(all(feature = "pprof-run", unix))]
+#[cfg(unix)]
 fn internal_socket_path() -> Option<PathBuf> {
     Some(
         PathBuf::from(std::env::var_os("HOME")?)

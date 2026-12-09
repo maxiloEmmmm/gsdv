@@ -39,11 +39,6 @@ impl GsdvGuiApp {
     }
 }
 
-impl GsdvGuiApp {
-    /// Select the clipboard owner for browser attachments.
-    pub(super) fn remote_clipboard(&self, ctx: &FrontendWake) -> RemoteClipboard {
-        RemoteClipboard::Window
-    }
-}
+impl GsdvGuiApp {}
 
 pub(super) use shared::remote_server::*;

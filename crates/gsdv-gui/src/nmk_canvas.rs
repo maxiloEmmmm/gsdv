@@ -230,7 +230,8 @@ fn tree_row(
                 },
                 |title| {
                     if title_active {
-                        title_activity::paint(&ctx, title, theme.is_dark());
+                        let id = egui::Id::unique(("nmk-title-activity-tree", &node.id));
+                        title_activity::paint(&ctx, id, title, theme.is_dark());
                     }
                 },
             )

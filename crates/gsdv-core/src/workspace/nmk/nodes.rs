@@ -243,7 +243,7 @@ impl WorkspaceRuntime {
             .collect();
         for manager in managers {
             if let Err(error) = self.start_nmk_node(index, &manager) {
-                self.push_toast(format!("{manager}: {error}"), Color32::RED);
+                self.push_toast(format!("{manager}: {error}"), ToastLevel::Error);
             }
         }
         // Resume Ks with open, unblocked work after every full stop (gsdv start, workspace
@@ -353,7 +353,7 @@ impl WorkspaceRuntime {
                 continue;
             }
             if let Err(error) = self.start_nmk_node(index, &worker) {
-                self.push_toast(format!("{worker}: {error}"), Color32::RED);
+                self.push_toast(format!("{worker}: {error}"), ToastLevel::Error);
             }
         }
         self.nmk_publish_tick_watch();
@@ -544,7 +544,7 @@ impl WorkspaceRuntime {
             }
         };
         if let Err(error) = result {
-            self.push_toast(error, Color32::RED);
+            self.push_toast(error, ToastLevel::Error);
         }
         self.mark_render_dirty();
     }
@@ -1021,7 +1021,7 @@ impl WorkspaceRuntime {
             self.mark_workspace_store_dirty();
         }
         if let Some(notice) = provider_warning {
-            self.push_toast(notice, theme::warning());
+            self.push_toast(notice, ToastLevel::Warning);
         }
         if role == NmkRole::M {
             // M's summary just named the workers gsdv resumes; make it so.

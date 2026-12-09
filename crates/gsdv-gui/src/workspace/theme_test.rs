@@ -28,17 +28,31 @@ fn markdown_style_uses_colored_dark_tokens() {
 
 #[test]
 fn dark_terminal_and_notification_text_avoid_pure_white() {
-    assert_ne!(terminal_text_for(ThemeMode::Dark), Color32::WHITE);
-    assert_ne!(terminal_white_for(ThemeMode::Dark), Color32::WHITE);
-    assert_ne!(terminal_bright_white_for(ThemeMode::Dark), Color32::WHITE);
-    assert_ne!(notification_text_for(ThemeMode::Dark), Color32::WHITE);
-    assert_ne!(markdown_text_for(ThemeMode::Dark), Color32::WHITE);
-    assert_ne!(list_text_for(ThemeMode::Dark), Color32::WHITE);
-    assert!(
-        terminal_bright_white_for(ThemeMode::Dark).r() > terminal_white_for(ThemeMode::Dark).r()
+    assert_ne!(
+        egui_color(colors::terminal_text_for(ThemeMode::Dark)),
+        Color32::WHITE
     );
-    assert!(text_for(ThemeMode::Dark).r() > notification_text_for(ThemeMode::Dark).r());
-    assert!(text_for(ThemeMode::Dark).r() > list_text_for(ThemeMode::Dark).r());
+    assert_ne!(
+        egui_color(colors::terminal_white_for(ThemeMode::Dark)),
+        Color32::WHITE
+    );
+    assert_ne!(
+        egui_color(colors::terminal_bright_white_for(ThemeMode::Dark)),
+        Color32::WHITE
+    );
+    assert_ne!(
+        egui_color(palette_for(ThemeMode::Dark).notification_text),
+        Color32::WHITE
+    );
+    assert_ne!(markdown_text_for(ThemeMode::Dark), Color32::WHITE);
+    assert!(
+        egui_color(colors::terminal_bright_white_for(ThemeMode::Dark)).r()
+            > egui_color(colors::terminal_white_for(ThemeMode::Dark)).r()
+    );
+    assert!(
+        text_for(ThemeMode::Dark).r()
+            > egui_color(palette_for(ThemeMode::Dark).notification_text).r()
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! egui 前端接入 uiloop 的时序测试。
 //!
-//! `EframeSim` 按 eframe 0.37 native 的调度规则驱动真实的 `GsdvGuiApp`
+//! `EframeSim` 按 eframe 0.38 native 的调度规则驱动真实的 `GsdvGuiApp`
 //! （见 eframe `native/run.rs`、`epi_integration.rs`）：
 //! - `Context::set_request_repaint_callback` 收到的请求变成 `RepaintAt(when)`，
 //!   多个请求取最早；请求里的 `cumulative_pass_nr` 落后当前 2 遍以上时丢弃（outdated）。
@@ -130,7 +130,7 @@ impl EframeSim {
             }
             passes.push(pass_started.elapsed());
         });
-        // 没有真实 painter：纹理增量直接丢弃（egui 0.37 要求显式处理）。
+        // 没有真实 painter：纹理增量直接丢弃（egui 0.37 起要求显式处理）。
         output.textures_delta.clear();
         let painted_at = app.event_loop.as_ref().unwrap().last_frame_at().unwrap();
         self.frames.push(FrameRecord {

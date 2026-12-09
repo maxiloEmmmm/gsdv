@@ -4,7 +4,6 @@
 //! 等界面业务；主 app 文件只负责状态拥有、事件调度和顶层渲染编排。
 
 use super::*;
-pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand};
 
 impl WorkspaceApp {
     /// 清理和重映射关闭工作区关联的浮层，例如关闭索引 0 时原索引 2 的目标变为 1。
@@ -30,5 +29,3 @@ impl WorkspaceApp {
         });
     }
 }
-
-pub(super) use shared::dialogs::*;

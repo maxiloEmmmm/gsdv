@@ -503,7 +503,11 @@ fn md_blocks_render_mermaid_diagrams_through_the_shared_renderer() {
     assert!(view.apply_diagram_built(
         key,
         request.id,
-        super::super::diagram::build_diagram(&request.source)
+        super::super::diagram::build_lang(
+            crate::workspace::diagram::DiagramLang::Mermaid,
+            &request.source,
+            &g6::Overrides::default(),
+        )
     ));
     let screen = render(&panels, &mut view, (120, 40)).join("\n");
     for needle in ["Client", "Server", "hello", "welcome", "step"] {

@@ -16,7 +16,7 @@ impl WorkspaceRuntime {
             return;
         };
         if let Err(error) = self.nmk_agent_action(index, id, action) {
-            self.push_toast(error, theme::danger());
+            self.push_toast(error, ToastLevel::Error);
         }
     }
 
@@ -196,7 +196,7 @@ impl WorkspaceRuntime {
             return;
         }
         if let Err(err) = result.and_then(|value| self.set_nmk_directory(index, id, Some(value))) {
-            self.push_toast(err, theme::danger());
+            self.push_toast(err, ToastLevel::Error);
         }
     }
 

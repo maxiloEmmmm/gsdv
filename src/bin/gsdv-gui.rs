@@ -1,6 +1,8 @@
+#[cfg(feature = "pprof-run")]
 #[allow(dead_code, unused_imports, unused_variables)]
 #[path = "../common/mod.rs"]
 mod common;
+#[cfg(feature = "pprof-run")]
 #[allow(dead_code, unused_imports, unused_variables)]
 #[path = "../internal.rs"]
 mod internal;
@@ -10,9 +12,6 @@ mod internal;
 static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new()
     .with_pprof_sample_rate_from_env(pprof_alloc::DEFAULT_PPROF_SAMPLE_RATE)
     .with_stats();
-
-#[allow(dead_code)]
-pub(crate) fn debug_log(_args: std::fmt::Arguments<'_>) {}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gsdv_core::cli::{Invocation, dispatch};
@@ -25,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("failed to install gsdv integration: {error:#}");
         std::process::exit(1);
     }
+    #[cfg(feature = "pprof-run")]
     internal::spawn_internal_server();
     if let Invocation::Tui(fps) = invocation {
         if let Err(error) = gsdv_tui::run_tui(fps) {

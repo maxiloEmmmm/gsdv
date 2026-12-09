@@ -2,19 +2,26 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Generates the remote asset table. Example: a Vite dev run uses an empty table.
+/// Generates the remote asset table.
+///
+/// Example: a Vite dev run or a fresh clone without `web/dist` uses an empty table
+/// (the latter with a cargo warning), so `cargo check`/`cargo test` still work.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=GSDV_WEB_DEV");
     let mut assets = Vec::new();
     if env::var("GSDV_WEB_DEV").as_deref() != Ok("1") {
         let web_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
+        // Also re-runs once `make web-build` creates the directory.
         println!("cargo:rerun-if-changed=../../web/dist");
-        if !web_dist.join("index.html").is_file() {
-            panic!("web/dist/index.html not found; run `make web-build` first");
+        if web_dist.join("index.html").is_file() {
+            collect_web_assets(&web_dist, &web_dist, &mut assets);
+            assets.sort_by(|left, right| left.route.cmp(&right.route));
+        } else {
+            println!(
+                "cargo:warning=web/dist/index.html not found; the remote web UI is not embedded (run `make web-build`)"
+            );
         }
-        collect_web_assets(&web_dist, &web_dist, &mut assets);
-        assets.sort_by(|left, right| left.route.cmp(&right.route));
     }
 
     let output = generate_remote_web_assets(&assets);

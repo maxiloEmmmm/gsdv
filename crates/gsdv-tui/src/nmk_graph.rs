@@ -12,9 +12,7 @@ use gsdv_core::{
 use std::sync::Arc;
 use termframe::text::{clip_text_to, display_width};
 use termframe::{Line as RenderLine, Rect as TuiRect};
-#[path = "nmk_graph/columns.rs"]
 mod columns;
-#[path = "nmk_graph/layout.rs"]
 mod layout;
 
 /// Target for contextual actions, e.g. a worker card opens that Agent's actions.

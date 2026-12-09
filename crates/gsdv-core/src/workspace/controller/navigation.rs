@@ -85,31 +85,40 @@ pub trait NavigationActions: WorkspaceHost {
         }
         self.persist_workspaces();
     }
-    /// 工作区移除后修正导航历史。例如关闭 B 后旧索引 2 的 C 移至 1。
+    /// 工作区移除后修正导航历史和按下标记录的状态。例如关闭 B 后旧索引 2 的 C 移至 1。
     fn forget_closed_workspace(&mut self, closed: usize) {
+        self.fs_watch_dirty.forget_closed_workspace(closed);
+        self.pending_workflow_agent_binding = self
+            .pending_workflow_agent_binding
+            .take()
+            .and_then(|(index, binding)| Some((index_after_close(index, closed)?, binding)));
         let neighbor = closed
             .saturating_sub(1)
             .min(self.workspace.workspaces.len().saturating_sub(1));
         let fallback = self.remembered_workspace_route(neighbor);
         self.router.retain_mut(fallback, |page| {
-            if page.workspace_index == closed {
+            let Some(index) = index_after_close(page.workspace_index, closed) else {
                 return false;
-            }
-            if page.workspace_index > closed {
-                page.workspace_index -= 1
-            }
+            };
+            page.workspace_index = index;
             true
         });
         self.notification_return_context =
             self.notification_return_context.take().and_then(|mut ctx| {
-                if ctx.workspace_index == closed {
-                    return None;
-                }
-                if ctx.workspace_index > closed {
-                    ctx.workspace_index -= 1
-                }
+                ctx.workspace_index = index_after_close(ctx.workspace_index, closed)?;
                 Some(ctx)
             });
     }
 }
 impl<H: WorkspaceHost> NavigationActions for H {}
+
+/// 关闭 `closed` 后某个 workspace 下标的新值；被关闭的返回 None。
+///
+/// 适用场景：按下标记录的状态随关闭前移。示例：(2, 1) -> Some(1)；(1, 1) -> None；(0, 1) -> Some(0)。
+pub fn index_after_close(index: usize, closed: usize) -> Option<usize> {
+    match index.cmp(&closed) {
+        std::cmp::Ordering::Less => Some(index),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(index - 1),
+    }
+}

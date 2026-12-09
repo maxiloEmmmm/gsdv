@@ -94,12 +94,15 @@ impl StepsOutcome {
         text
     }
 
-    /// Whether any Step failed, e.g. a provider that cannot start.
-    pub fn has_failures(&self) -> bool {
+    /// Toast severity: a failed Step warns, a start summary is neutral.
+    /// Example: Stopped with one error -> Warning.
+    pub fn level(&self) -> crate::workspace::nmk::ToastLevel {
+        use crate::workspace::nmk::ToastLevel;
         match self {
-            Self::Requested(_) => false,
-            Self::Started(starts) => !starts.failed.is_empty(),
-            Self::Stopped(stops) => !stops.failed.is_empty(),
+            Self::Started(starts) if !starts.failed.is_empty() => ToastLevel::Warning,
+            Self::Stopped(stops) if !stops.failed.is_empty() => ToastLevel::Warning,
+            Self::Started(_) => ToastLevel::Info,
+            Self::Requested(_) | Self::Stopped(_) => ToastLevel::Success,
         }
     }
 }

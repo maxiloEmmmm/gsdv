@@ -9,7 +9,6 @@ impl WorkspaceApp {
     /// 应用添加 workspace 后台任务结果。
     pub(super) fn apply_workspace_add_result(
         &mut self,
-        ctx: &FrontendWake,
         result: Result<WorkspaceAddTaskResult, String>,
     ) {
         let result = match result {

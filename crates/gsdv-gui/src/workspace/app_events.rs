@@ -22,7 +22,7 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_workspace_action_visibility(self.ctx);
-        self.app.enqueue_update_events(self.ctx);
+        self.app.enqueue_update_events();
         if self.app.layer_id(LayerKind::Pomodoro).is_some()
             && self.app.common.pomodoro.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
         {
@@ -123,7 +123,7 @@ impl GsdvGuiApp {
     ///
     /// 这里只允许做轻量到期判断和事件入队。
     /// 不能在这里直接改业务状态，也不能 drain 子系统队列。
-    pub(super) fn enqueue_update_events(&self, ctx: &egui::Context) {
+    pub(super) fn enqueue_update_events(&self) {
         if self.has_pending_settings_side_effects() {
             self.queue_app_event(AppEvent::Workspace(
                 WorkspaceEvent::ProcessPendingSettingsSideEffects,
@@ -236,7 +236,6 @@ impl GsdvGuiApp {
             matches!(app_dialog, Some(AppDialog::RecentAgentHelixTargets));
         let center_mode = self.common.router.current().center_mode();
         let keyboard_layer_can_close_with_escape = self.keyboard_layer_can_close_with_escape();
-        let helix_shortcut_allowed = self.helix_shortcut_allowed(wants_keyboard_input);
         let mut terminal_input_target = match layer_kind {
             Some(LayerKind::Terminal) => Some(TerminalSurfaceKind::Workspace),
             None if !nmk_mode => {
@@ -284,7 +283,6 @@ impl GsdvGuiApp {
                 .get(active_workspace)
                 .copied()
                 .flatten(),
-            helix_shortcut_allowed,
             live_panel: (!nmk_mode || layer_kind == Some(LayerKind::LivePanel))
                 .then(|| self.live_panel_key_context(wants_keyboard_input))
                 .flatten(),
@@ -330,25 +328,10 @@ impl GsdvGuiApp {
                 >= SCREENSHOT_REQUEST_POLL_INTERVAL
     }
 
-    /// Schedules another update when lightweight event handling used its slice.
-    pub(super) fn event_budget_spent(
-        &mut self,
-        ctx: &egui::Context,
-        started_at: Instant,
-        budget: Duration,
-    ) -> bool {
-        if started_at.elapsed() < budget {
-            return false;
-        }
-        self.request_app_repaint();
-        true
-    }
-
-    /// 在当前帧预算内只负责取事件和调度消费。
+    /// 测试辅助：在预算内排空 AppEvent 队列（生产路径走 uiloop `begin_frame`）。
     ///
-    /// 这里不能直接做业务判断、IO、扫描或同步等待。
-    /// 触发界面变化的 producer 必须先投 AppEvent。
-    /// 每消费一个事件就检查预算，避免长队列独占 UI 线程。
+    /// 适用场景：单元测试投递事件后同步消费。示例：DocumentLoaded -> 文档内容就绪。
+    #[cfg(test)]
     pub(super) fn drain_app_events(
         &mut self,
         ctx: &egui::Context,
@@ -623,7 +606,7 @@ impl GsdvGuiApp {
                 self.process_pending_markdown_reparse(ctx);
             }
             AppEvent::ProcessPendingMarkdownOutlineCollapse => {
-                self.process_pending_markdown_outline_collapse(ctx);
+                self.process_pending_markdown_outline_collapse();
             }
 
             AppEvent::ProcessPendingInputRepaint => {

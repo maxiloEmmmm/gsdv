@@ -120,7 +120,8 @@ pub(super) fn create_form(
 }
 
 /// Validate one entry name before any I/O; the error is an i18n key.
-/// Example: Notes → Notes.md, ../Notes → error.
+///
+/// Example: Notes → Notes.md, ../Notes → `Err("Enter a single file or folder name.")`.
 pub(in crate::workspace::app::tui_runtime) fn entry_name(
     name: &str,
     kind: EntryKind,

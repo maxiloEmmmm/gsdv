@@ -98,6 +98,7 @@ fn fonts_key(ctx: Option<&egui::Context>) -> u64 {
     w.to_bits()
 }
 
+#[cfg(test)]
 /// 解析并布局 mermaid 源码（同 [`layout_lang`]）。
 ///
 /// 示例：`flowchart LR\nA-->B` -> 两个节点一条边；`flowchart LR\nA[x` -> 带行列的错误。

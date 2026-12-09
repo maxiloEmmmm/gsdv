@@ -12,59 +12,60 @@ pub enum Invocation {
 
 /// Handle shell commands before selecting a workspace frontend, e.g. `nmk list` exits after its reply.
 pub fn dispatch() -> Invocation {
-    let first_arg = std::env::args().nth(1);
-    if first_arg.as_deref() == Some("agent-status-hook") {
-        if let Err(error) = crate::agent_status_hook::run_from_stdin() {
-            eprintln!("{error:#}");
-            return Invocation::Exit(1);
-        }
-        return Invocation::Exit(0);
-    }
-    if first_arg.as_deref() == Some("watch") {
-        return Invocation::Exit(crate::panel::watch::run_watch(std::env::args_os().skip(2)));
-    }
-    if first_arg.as_deref() == Some("panel") {
-        return Invocation::Exit(crate::panel::cli::run_panel(std::env::args().skip(2)));
-    }
-    if first_arg.as_deref() == Some("nmk") {
-        return Invocation::Exit(crate::nmk_socket::run_cli(std::env::args().skip(2)));
-    }
-    if first_arg.as_deref() == Some("chart-check") {
-        return Invocation::Exit(crate::chart_check::run(std::env::args().skip(2)));
-    }
-    if first_arg.as_deref() == Some("hook-client") {
-        if let Err(error) = crate::hook::run_hook_client_from_args(std::env::args().skip(2)) {
-            eprintln!("{error:#}");
-            return Invocation::Exit(1);
-        }
-        return Invocation::Exit(0);
-    }
-    // 只打印用法 / 版本：不安装全局 hook / skill、不启动 GUI（agent 常用 `--help` 探索命令）。
-    match info_request(first_arg.as_deref(), std::env::args().skip(1)) {
-        Some(InfoRequest::Help) => {
+    let first = std::env::args().nth(1);
+    // 子命令的其余参数只在它自己的解析里读取：`watch` 需要 OsString（参数可能不是 UTF-8）。
+    match route(first.as_deref(), std::env::args().skip(2)) {
+        Route::Command(command) => Invocation::Exit(run_subcommand(command)),
+        // 只打印用法 / 版本：不安装全局 hook / skill、不启动 GUI（agent 常用 `--help` 探索命令）。
+        Route::Info(InfoRequest::Help) => {
             print!("{USAGE}");
-            return Invocation::Exit(0);
+            Invocation::Exit(0)
         }
-        Some(InfoRequest::Version) => {
+        Route::Info(InfoRequest::Version) => {
             println!("gsdv {}", env!("CARGO_PKG_VERSION"));
-            return Invocation::Exit(0);
+            Invocation::Exit(0)
         }
-        None => {}
-    }
-    if let Some(command) = unknown_subcommand(first_arg.as_deref()) {
-        eprintln!("gsdv: unknown subcommand `{command}`\n{USAGE}");
-        return Invocation::Exit(2);
-    }
-    if first_arg.as_deref() == Some("tui") {
-        match parse_tui_fps(std::env::args().skip(2)) {
+        Route::Unknown(command) => {
+            eprintln!("gsdv: unknown subcommand `{command}`\n{USAGE}");
+            Invocation::Exit(2)
+        }
+        Route::Tui => match parse_tui_fps(std::env::args().skip(2)) {
             Ok(fps) => Invocation::Tui(fps),
             Err(error) => {
                 eprintln!("{error}");
-                return Invocation::Exit(2);
+                Invocation::Exit(2)
             }
+        },
+        Route::Gui => Invocation::Gui,
+    }
+}
+
+/// 运行一个自己处理参数（含 `--help`）的子命令并返回退出码。
+///
+/// 适用场景：`dispatch` 已确定子命令。示例：`Nmk` + `["list"]` -> 0。
+fn run_subcommand(command: Subcommand) -> i32 {
+    match command {
+        Subcommand::AgentStatusHook => exit_status(crate::agent_status_hook::run_from_stdin()),
+        Subcommand::Watch => crate::panel::watch::run_watch(std::env::args_os().skip(2)),
+        Subcommand::Panel => crate::panel::cli::run_panel(std::env::args().skip(2)),
+        Subcommand::Nmk => crate::nmk_socket::run_cli(std::env::args().skip(2)),
+        Subcommand::ChartCheck => crate::chart_check::run(std::env::args().skip(2)),
+        Subcommand::HookClient => exit_status(crate::hook::run_hook_client_from_args(
+            std::env::args().skip(2),
+        )),
+        // route 把这两个分到 Info / Tui，不会走到这里。
+        Subcommand::Help | Subcommand::Tui => unreachable!("handled by route"),
+    }
+}
+
+/// 把子命令结果变成退出码，并打印错误。示例：`Err("boom")` -> 打印后 1。
+fn exit_status(result: anyhow::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
         }
-    } else {
-        Invocation::Gui
     }
 }
 
@@ -82,45 +83,96 @@ usage:
 `gsdv watch --help`, `gsdv panel --help` and `gsdv chart-check --help` describe each command.
 ";
 
+/// 已知子命令；GUI 自己的参数都是 `--` 开头的 flag。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    /// Agent 状态 hook（stdin 读事件）。
+    AgentStatusHook,
+    /// 运行命令并把 `::gsdv` 行转发到 Live Panel。
+    Watch,
+    /// 一次性 Live Panel 更新。
+    Panel,
+    /// NMK 协议命令。
+    Nmk,
+    /// 校验 ```chart 块。
+    ChartCheck,
+    /// 内部：agent hook 转发。
+    HookClient,
+    /// 启动终端前端。
+    Tui,
+    /// 打印顶层用法。
+    Help,
+}
+
+impl Subcommand {
+    /// 解析第一个参数。示例：`"panel"` -> `Some(Panel)`；`"pannel"` / `"--agent"` -> `None`。
+    fn parse(arg: &str) -> Option<Self> {
+        Some(match arg {
+            "agent-status-hook" => Self::AgentStatusHook,
+            "watch" => Self::Watch,
+            "panel" => Self::Panel,
+            "nmk" => Self::Nmk,
+            "chart-check" => Self::ChartCheck,
+            "hook-client" => Self::HookClient,
+            "tui" => Self::Tui,
+            "help" => Self::Help,
+            _ => return None,
+        })
+    }
+}
+
+/// 进程参数的去向。
+#[derive(Debug, PartialEq, Eq)]
+enum Route<'a> {
+    /// 交给子命令（它自己处理 `--help`）。
+    Command(Subcommand),
+    /// 只打印用法或版本。
+    Info(InfoRequest),
+    /// 拼错的子命令：不应静默启动 GUI。
+    Unknown(&'a str),
+    /// 启动终端前端。
+    Tui,
+    /// 启动桌面前端。
+    Gui,
+}
+
+/// `gsdv --help` / `-h` / `--version` / `-V` 请求。
 #[derive(Debug, PartialEq, Eq)]
 enum InfoRequest {
+    /// 打印顶层用法。
     Help,
+    /// 打印版本。
     Version,
 }
 
-/// `gsdv --help` / `-h` / `help` / `--version`（GUI / `tui` 的 flag 之后出现也算）。
-/// 其他子命令自己处理 `--help`。
-fn info_request(
-    first: Option<&str>,
-    args: impl IntoIterator<Item = String>,
-) -> Option<InfoRequest> {
-    if first == Some("help") {
-        return Some(InfoRequest::Help);
+/// 按第一个参数和其余参数决定去向；`rest` 只在 GUI / `tui` / 未知参数时读取。
+///
+/// 适用场景：`dispatch`。示例：`("tui", ["-h"])` -> `Info(Help)`；`("watch", ["--help"])` -> `Command(Watch)`。
+fn route<'a>(first: Option<&'a str>, rest: impl IntoIterator<Item = String>) -> Route<'a> {
+    let command = first.and_then(Subcommand::parse);
+    match command {
+        Some(Subcommand::Help) => return Route::Info(InfoRequest::Help),
+        Some(Subcommand::Tui) | None => {}
+        Some(command) => return Route::Command(command),
     }
-    if first.is_some_and(|arg| arg != "tui" && SUBCOMMANDS.contains(&arg)) {
-        return None;
+    // GUI / `tui` 的 flag 之后出现的 `--help` / `--version` 也算。
+    let info = first
+        .map(str::to_string)
+        .into_iter()
+        .chain(rest)
+        .find_map(|arg| match arg.as_str() {
+            "--help" | "-h" => Some(InfoRequest::Help),
+            "--version" | "-V" => Some(InfoRequest::Version),
+            _ => None,
+        });
+    if let Some(info) = info {
+        return Route::Info(info);
     }
-    args.into_iter().find_map(|arg| match arg.as_str() {
-        "--help" | "-h" => Some(InfoRequest::Help),
-        "--version" | "-V" => Some(InfoRequest::Version),
-        _ => None,
-    })
-}
-
-/// 已知子命令；GUI 自己的参数都是 `--` 开头的 flag。
-const SUBCOMMANDS: [&str; 7] = [
-    "agent-status-hook",
-    "watch",
-    "panel",
-    "nmk",
-    "chart-check",
-    "hook-client",
-    "tui",
-];
-
-/// 第一个参数既不是已知子命令、也不是 flag 时返回它（拼错的子命令不应静默启动 GUI）。
-fn unknown_subcommand(first: Option<&str>) -> Option<&str> {
-    first.filter(|arg| !arg.starts_with('-') && !SUBCOMMANDS.contains(arg))
+    match (first, command) {
+        (_, Some(Subcommand::Tui)) => Route::Tui,
+        (Some(arg), None) if !arg.starts_with('-') => Route::Unknown(arg),
+        _ => Route::Gui,
+    }
 }
 
 /// 解析 TUI 专用帧率参数。

@@ -2,8 +2,11 @@ use super::*;
 use crate::workspace::app::app_commands::normalize_helix_current_hook_data;
 use crate::workspace::app::app_dialogs::recent_helix_target_label;
 use crate::workspace::app::app_terminal_ui::helix_spec_needs_spawn;
-use crate::workspace::data::{OutlineRootKind, SubagentViewData};
+use crate::workspace::data::{
+    OutlineRootKind, SubagentViewData, WorkflowAgentTarget, WorkflowAgentTargetKind,
+};
 use crate::workspace::hook;
+use gsdv_core::workflow::WorkflowAgentBinding;
 
 /// Builds the default single main-agent row that loaded workspaces start with.
 fn test_agent_rows() -> Vec<crate::workspace::data::AgentRowViewData> {
@@ -1062,15 +1065,6 @@ fn pomodoro_return_question_positions_spin_after_ramp() {
 }
 
 #[test]
-fn help_shortcut_accepts_command_or_alt_period_only() {
-    assert!(help_shortcut_action(true, false, true));
-    assert!(help_shortcut_action(false, true, true));
-    assert!(!help_shortcut_action(false, false, true));
-    assert!(!help_shortcut_action(true, false, false));
-    assert!(!help_shortcut_action(false, true, false));
-}
-
-#[test]
 fn notification_center_keeps_latest_two_thousand_lines() {
     let mut notifications = NotificationCenter::default();
 
@@ -1789,6 +1783,79 @@ fn close_left_workspace_shifts_active_index() {
     assert!(app.active_app_dialog().is_none());
 }
 
+/// 验证关闭左侧 workspace 后，按下标记录的脏标记与待建 Agent 目标跟着前移，被关闭的丢弃。
+#[test]
+fn close_workspace_shifts_index_keyed_state() {
+    let workspaces = ["left", "middle", "right"]
+        .into_iter()
+        .map(|name| {
+            let mut workspace = test_workspace();
+            workspace.name = name.to_string();
+            workspace.path = PathBuf::from(format!("/tmp/{name}"));
+            workspace
+        })
+        .collect();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 2,
+        workspaces,
+        rail_collapsed: false,
+    });
+    let binding = WorkflowAgentBinding {
+        selection: WorkflowSelectionTarget::WorkspaceRoot {
+            root_path: PathBuf::from("/tmp/right/gsdv-spec/root.md"),
+        },
+        target: WorkflowAgentTarget {
+            kind: WorkflowAgentTargetKind::Repo,
+            repo_path: PathBuf::new(),
+            repo_id: "r001".to_string(),
+            project_id: None,
+            task_id: None,
+            step_id: None,
+        },
+        sidecar_path: PathBuf::from("gsdv-spec/agents.json"),
+        label: "Repo r001".to_string(),
+    };
+    app.common.fs_watch_dirty.mark_outline_dirty(0);
+    app.common.fs_watch_dirty.mark_outline_dirty(2);
+    app.common.fs_watch_dirty.mark_workflow_dirty(1);
+    app.common.pending_workflow_agent_binding = Some((2, binding));
+
+    app.apply_workspace_close_sidecar_result(
+        &egui::Context::default(),
+        1,
+        PathBuf::from("/tmp/middle"),
+        Ok(()),
+    );
+
+    // right (old 2) is now 1; middle's workflow mark is gone.
+    let dirty = &app.common.fs_watch_dirty;
+    assert_eq!(dirty.outline_workspaces, BTreeSet::from([0, 1]));
+    assert!(dirty.workflow_workspaces.is_empty());
+    assert_eq!(
+        app.common
+            .pending_workflow_agent_binding
+            .as_ref()
+            .map(|(index, _)| *index),
+        Some(1)
+    );
+
+    // Closing the binding's own workspace drops it instead of pointing at a neighbour.
+    app.apply_workspace_close_sidecar_result(
+        &egui::Context::default(),
+        1,
+        PathBuf::from("/tmp/right"),
+        Ok(()),
+    );
+    assert!(app.common.pending_workflow_agent_binding.is_none());
+    assert_eq!(
+        app.common.fs_watch_dirty.outline_workspaces,
+        BTreeSet::from([0])
+    );
+}
+
 /// 验证终端文件 Helix workdir 优先使用文件最近的 git 根目录。
 #[test]
 fn terminal_file_helix_workdir_uses_nearest_git_root() {
@@ -2026,17 +2093,6 @@ fn closing_notifications_restores_editor_and_drawer() {
     assert_eq!(workspace.center_mode, CenterMode::Editor);
     assert_eq!(workspace.previous_center_mode, CenterMode::Preview);
     assert!(app.workspace_terminal_drawer_is_open());
-}
-
-#[test]
-fn trim_line_ending_removes_lf_and_crlf_only() {
-    let mut line = b"ok\r\n".to_vec();
-    trim_line_ending(&mut line);
-    assert_eq!(line, b"ok");
-
-    let mut line = b"ok".to_vec();
-    trim_line_ending(&mut line);
-    assert_eq!(line, b"ok");
 }
 
 #[test]
@@ -2320,7 +2376,7 @@ fn workspace_helix_reuse_respawns_for_different_workdir() {
     ));
 }
 
-/// 验证 reviewer 和 Agent 文件行打开必须完整目标一致。
+/// 验证 Agent 文件行打开 Helix 时，文件和行号都一致才复用。
 #[test]
 fn exact_helix_reuse_requires_file_and_line_to_match() {
     let workdir = PathBuf::from("/tmp/demo");
@@ -2470,12 +2526,6 @@ fn center_surface_input_is_blocked_by_top_keyboard_routes() {
     app.close_notifications_without_restore();
     app.set_active_app_dialog(Some(AppDialog::Help));
     assert!(!app.center_surface_accepts_keyboard_input());
-}
-
-/// 验证 modal dialog 不会被 terminal/Helix 抽屉盖住。
-#[test]
-fn modal_and_drawer_share_foreground_for_stack_order() {
-    assert_eq!(modal_dialog_order(), egui::Order::Foreground);
 }
 
 #[test]

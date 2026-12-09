@@ -192,7 +192,7 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 
 ## 11. phase 2：GUI 渲染与集成
 
-### 11.1 GUI 渲染（现在在 `crates/eguidiagram`，见 §12.1；gsdv 的 `src/gui/diagram.rs` 只接主题与缓存）
+### 11.1 GUI 渲染（现在在 `crates/eguidiagram`，见 §12.1；gsdv 的 `crates/gsdv-gui/src/workspace/diagram.rs` 只接主题与缓存）
 
 - `EguiMetrics`：`text_width` 用 egui 字形测量（与预览正文同一字族，按字符串缓存），行高、间距与形状内边距
   沿用 `PixelMetrics`（`grid = false`，1 单位 = 1pt）。flowchart 标签按 200pt 自动折行（mermaid 的
@@ -213,7 +213,7 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
   `markdown_diagram::layout_blocks` 完成解析 + 布局，结果随 blocks 回到 UI 线程。UI 线程从不解析或布局；
   编辑后随重新解析刷新。布局与宽度、主题无关（按宽度整体缩放，主题只影响绘制），所以按（源码、字体）
   缓存（64 项 LRU），只改其他段落时直接复用。宽度不够时整体缩小，字号不小于 10pt，再窄就横向滚动。
-- TUI：`src/gui/tui/diagram.rs`，挂在 `ChartBlocks` 上，与 chart 块共用同步、围栏块钩子与指针路由。
+- TUI：`crates/gsdv-tui/src/workspace/tui/diagram.rs`，挂在 `ChartBlocks` 上，与 chart 块共用同步、围栏块钩子与指针路由。
   后台算好全部几档终端排版（`AppEvent::TuiDiagramBuilt`），测量按块宽度挑第一档放得下的；都放不下时用最窄
   的一档、下面一行滚动提示，点击获得焦点后 `←` / `→` 或拖动横向滚动（滚轮仍滚动预览）。栅格按档位缓存，
   绘制只拷贝可见行。TUI 只有深色配色。
@@ -230,14 +230,14 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
 | 200 节点 flowchart，GUI 后台解析 + 布局（egui 字形测量） | ≈ 22 ms（后台线程） |
 | 同上，每帧生成形状：视口 1200×900 / 整张图 | ≈ 0.13 ms / 0.7 ms |
 
-`src/gui/diagram_test.rs` 的 `flowchart_200_lays_out_in_the_background_and_paints_cheaply` 打印这些数字并设
+`crates/gsdv-gui/src/workspace/diagram_test.rs` 的 `flowchart_200_lays_out_in_the_background_and_paints_cheaply` 打印这些数字并设
 宽松上限。
 
 ## 12. 库优先轮：独立的 GUI 渲染、对照与保真度
 
 ### 12.1 `crates/eguidiagram`
 
-GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv 的 `src/gui/diagram.rs` 搬进兄弟 crate
+GUI 渲染器（形状轮廓、边裁剪、箭头、文字、配色）从 gsdv 的 `crates/gsdv-gui/src/workspace/diagram.rs` 搬进兄弟 crate
 `crates/eguidiagram`，与 termchart / eguichart 的分法一样。理由：termdiagram 的核心保持只依赖
 `unicode-width`（TUI、校验工具、chart-check 都用它，不该被 egui 拖着编译）；egui 的版本只在一个 crate 里
 约束；可选 feature 在工作区里会被特性合并悄悄打开，兄弟 crate 没有这个问题。

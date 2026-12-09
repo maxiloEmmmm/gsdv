@@ -7,5 +7,3 @@ mod workspace;
 pub mod nmk_graph;
 pub mod render;
 pub use workspace::app::run_tui;
-#[allow(dead_code)]
-fn debug_log(_: std::fmt::Arguments<'_>) {}

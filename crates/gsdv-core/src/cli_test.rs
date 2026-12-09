@@ -1,46 +1,42 @@
 use super::*;
 
+/// 测试辅助：把字符串切片变成参数列表。示例：`["-h"]` -> `vec!["-h"]`。
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|arg| arg.to_string()).collect()
+}
+
 #[test]
 fn unknown_subcommand_is_rejected_but_flags_and_known_commands_pass() {
-    assert_eq!(unknown_subcommand(Some("pannel")), Some("pannel"));
-    assert_eq!(unknown_subcommand(Some("panel")), None);
-    assert_eq!(unknown_subcommand(Some("tui")), None);
-    assert_eq!(unknown_subcommand(Some("--agent")), None);
-    assert_eq!(unknown_subcommand(None), None);
+    assert_eq!(route(Some("pannel"), args(&[])), Route::Unknown("pannel"));
+    assert_eq!(
+        route(Some("panel"), args(&["open"])),
+        Route::Command(Subcommand::Panel)
+    );
+    assert_eq!(route(Some("tui"), args(&[])), Route::Tui);
+    assert_eq!(route(Some("--agent"), args(&["claude"])), Route::Gui);
+    assert_eq!(route(None, args(&[])), Route::Gui);
 }
 
 #[test]
 fn help_and_version_flags_never_start_the_app() {
-    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let help = Route::Info(InfoRequest::Help);
+    assert_eq!(route(Some("--help"), args(&[])), help);
+    assert_eq!(route(Some("help"), args(&[])), help);
+    assert_eq!(route(Some("--agent"), args(&["claude", "-h"])), help);
+    assert_eq!(route(Some("tui"), args(&["-h"])), help);
     assert_eq!(
-        info_request(Some("--help"), args(&["--help"])),
-        Some(InfoRequest::Help)
+        route(Some("--version"), args(&[])),
+        Route::Info(InfoRequest::Version)
     );
-    assert_eq!(
-        info_request(Some("help"), args(&["help"])),
-        Some(InfoRequest::Help)
-    );
-    assert_eq!(
-        info_request(Some("--agent"), args(&["--agent", "claude", "-h"])),
-        Some(InfoRequest::Help)
-    );
-    assert_eq!(
-        info_request(Some("tui"), args(&["tui", "-h"])),
-        Some(InfoRequest::Help)
-    );
-    assert_eq!(
-        info_request(Some("--version"), args(&["--version"])),
-        Some(InfoRequest::Version)
-    );
-    assert_eq!(info_request(None, args(&[])), None);
-    assert_eq!(
-        info_request(Some("--agent"), args(&["--agent", "codex"])),
-        None
-    );
+    // A misspelled command asking for help still gets the usage.
+    assert_eq!(route(Some("pannel"), args(&["--help"])), help);
     // Other subcommands print their own usage.
     assert_eq!(
-        info_request(Some("watch"), args(&["watch", "--help"])),
-        None
+        route(Some("watch"), args(&["--help"])),
+        Route::Command(Subcommand::Watch)
     );
-    assert_eq!(info_request(Some("panel"), args(&["panel", "-h"])), None);
+    assert_eq!(
+        route(Some("panel"), args(&["-h"])),
+        Route::Command(Subcommand::Panel)
+    );
 }

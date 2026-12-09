@@ -49,7 +49,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Open Agent terminal" => "打开 Agent 终端",
         "Edit" => "编辑",
         "Preview" => "预览",
-        "Enter a single file or folder name." => "请输入单个文件或文件夹名。",
         "Merge recheck" => "合入复验中",
         "Initialize a Git repository in {dir} (git init)." => {
             "请在 {dir} 运行 git init，初始化当前目录。"
@@ -158,7 +157,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Exit Markdown" => "退出 Markdown",
         "Repo" => "仓库",
         "Quick actions" => "快捷操作",
-        "Sidebar" => "侧栏",
         "Collapse sidebar" => "折叠侧栏",
         "Expand sidebar" => "展开侧栏",
         "Focus" => "专注",
@@ -168,13 +166,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "[Exit]" => "[退出]",
         "[x] Rank" => "[x] 等级",
         "[ ] Rank" => "[ ] 等级",
-        "[F2 Focus]" => "[F2 聚焦]",
-        "[+ Workspace]" => "[+ 工作区]",
-        "[Dir]" => "[目录]",
-        "[Workflow]" => "[工作流]",
-        "[Terminal]" => "[终端]",
-        "[Settings]" => "[设置]",
-        "[F8 Agents]" => "[F8 Agent 列表]",
+        "Dir" => "目录",
         "POMODORO" => "番茄钟",
         "STATUS" => "状态",
         "DISABLED" => "已禁用",
@@ -185,7 +177,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "[Work W]" => "[工作 W]",
         "[Rest R]" => "[休息 R]",
         "[Settings S]" => "[设置 S]",
-        "Esc close · Alt+P fallback" => "Esc 关闭 · 也可按 Alt+P",
+        "Esc close" => "Esc 关闭",
         "REST COMPLETE" => "休息结束",
         "Esc · return to work" => "Esc · 返回工作",
         "[Pomodoro off]" => "[番茄钟已关]",
@@ -276,7 +268,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Delete task" => "删除 task",
         "Rename step" => "重命名 step",
         "Merge steps" => "合并 step",
-        "Add child step" => "新增子 step",
         "Delete step" => "删除 step",
         "Select a workflow task." => "选择一个工作流 task。",
         "Select a workflow step to edit." => "选择一个工作流 step 进行编辑。",
@@ -304,8 +295,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Confirm Delete" => "确认删除",
         "Close Workspace" => "关闭工作区",
         "Change Workspace Directory Failed" => "切换工作区目录失败",
-        "Restart agents" => "重启 Agent",
-        "Restarted {count} agent(s)" => "已重启 {count} 个 Agent",
         "Add Subagent" => "添加子 Agent",
         "Close Subagent" => "关闭子 Agent",
         "Close Agent Column" => "关闭 Agent 列",
@@ -317,12 +306,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Help" => "帮助",
         "Settings" => "设置",
         "About gsdv" => "关于 gsdv",
-        "Switch Branch" => "切换分支",
-        "Confirm Branch Switch" => "确认切换分支",
-        "Confirm Script" => "确认脚本",
-        "Branch Error" => "分支错误",
-        "Branch" => "分支",
-        "Uncommitted Changes" => "未提交更改",
         "You have unsaved changes" => "你有未保存更改",
         "Save before switching files, discard edits, or stay on the current file." => {
             "切换文件前保存、丢弃编辑，或留在当前文件。"
@@ -343,6 +326,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Delete workflow item?" => "删除工作流项？",
         "Create New Markdown File" => "新建 Markdown 文件",
         "Create New Folder" => "新建文件夹",
+        "Enter a single file or folder name." => "请输入单个文件或文件夹名称。",
         "Delete markdown file?" => "删除 Markdown 文件？",
         "Delete folder?" => "删除文件夹？",
         "Deleted item" => "项目已删除",
@@ -400,14 +384,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Terminal backend" => "终端后端",
         "Workspace persistence" => "工作区持久化",
         "Agent status" => "Agent 状态",
-        "Language" => "语言",
         "Interface language" => "界面语言",
-        "Applied immediately and saved globally." => "立即生效，并保存为全局设置。",
-        "Default Agent" => "默认 Agent",
         "New workspace agent" => "新工作区 Agent",
-        "Used when adding new workspaces and when old workspace data has no agent type." => {
-            "用于新建工作区，也用于旧工作区数据缺少 agent 类型时兜底。"
-        }
         "Rendering" => "渲染",
         "Max FPS" => "最大 FPS",
         "Caps application-scheduled repaint requests." => "限制应用主动请求重绘的频率。",
@@ -501,9 +479,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         }
         "Waiting" => "等待中",
         "About" => "关于",
-        "Keyboard Help" => "键盘帮助",
         "{shortcut} opens this panel. Esc closes it." => "{shortcut} 打开此面板，Esc 关闭。",
-        "ACTIVE AREA" => "当前区域",
         "Current" => "当前",
         "or" => "或",
         "Global" => "全局",
@@ -558,10 +534,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Agent terminal output" => "Agent 终端输出",
         "Send input to the active terminal process" => "发送输入到活动终端进程",
         "Agent, workspace terminal, Helix drawer" => "Agent、工作区终端、Helix 抽屉",
-        "GSD and git inspection route" => "GSD 和 git 检查路由",
-        "Toggle full-file and diff view" => "切换整文件和 diff 视图",
-        "Jump between full-file blocks" => "在整文件块之间跳转",
-        "Open branch switcher" => "打开分支切换器",
         "Check that the configured shell or Codex command is available." => {
             "检查已配置的 shell 或 Codex 命令是否可用。"
         }
@@ -585,15 +557,12 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Reset" => "重置",
         "Start work now" => "立即开始工作",
         "Reset work timer" => "重置工作计时",
-        "Manual rest started for {minutes} minutes" => "手动进入休息 {minutes} 分钟",
         "Work ended, resting for {minutes} minutes" => "工作结束，进入休息 {minutes} 分钟",
         "Quiet now, continue resting" => "已安静，继续休息",
         "Rest ended, press any key to start work" => "休息结束，等待任意输入开始工作",
         "Working for {minutes} minutes" => "进入工作 {minutes} 分钟",
         "Input detected, waiting for quiet to continue rest" => "检测到输入，等待安静后继续休息",
         "Input detected, returning to work" => "检测到输入，准备回到工作",
-        "Starting work for {minutes} minutes" => "立即开始工作 {minutes} 分钟",
-        "Work timer reset for {minutes} minutes" => "工作计时已重置为 {minutes} 分钟",
         "Resting {time}" => "休息中 {time}",
         "No document selected" => "未选择文档",
         "Select a markdown file to preview rendered content." => {
@@ -684,7 +653,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Move right" => "右移",
         "Move to head" => "移到开头",
         "Move to tail" => "移到末尾",
-        "Remove" => "移除",
         "Saved markdown file" => "Markdown 文件已保存",
         "Save failed" => "保存失败",
         "No recent Markdown diffs" => "暂无最近 Markdown diff",
@@ -694,7 +662,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Created markdown file" => "Markdown 文件已创建",
         "Created folder" => "文件夹已创建",
         "Renamed item" => "项目已重命名",
-        "Deleted markdown file" => "Markdown 文件已删除",
         "Copied absolute path" => "绝对路径已复制",
         "Copied relative path" => "相对路径已复制",
         "Outline favorites only" => "仅显示收藏",
@@ -720,21 +687,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Session ID copied" => "Session ID 已复制",
         "Copied and pasted to agent" => "已复制并粘贴到 Agent",
         "Copied, but agent terminal is unavailable" => "已复制，但 Agent 终端不可用",
-        "No repository is selected." => "未选择仓库。",
-        "Loading branches for {repo}..." => "正在加载 {repo} 的分支...",
-        "Switching {repo} to {branch}..." => "正在将 {repo} 切换到 {branch}...",
-        "Uncommitted changes" => "未提交更改",
-        "Commit, stash, or discard changes before switching branches." => {
-            "切换分支前请先提交、stash 或丢弃更改。"
-        }
-        "Repository" => "仓库",
-        "Filter branches..." => "筛选分支...",
-        "From" => "从",
-        "To" => "到",
         "Confirm" => "确认",
         "Back" => "返回",
-        "Run {script}?" => "执行 {script}？",
-        "Started {script} for {target}" => "已为 {target} 启动 {script}",
         "Add Workspace Failed" => "添加工作区失败",
         "Closing workspace..." => "正在关闭工作区...",
         "Close Workspace Failed" => "关闭工作区失败",
@@ -742,15 +696,11 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Screenshot failed: {error}" => "截图失败：{error}",
         "Screenshot request file failed: {error}" => "截图请求文件失败：{error}",
         "Reveal Failed" => "显示失败",
-        "Switched {repo} to {target}" => "已将 {repo} 切换到 {target}",
-        "Branch switch failed" => "分支切换失败",
         "Create Markdown Failed" => "新建 Markdown 失败",
         "Create Folder Failed" => "新建文件夹失败",
         "Rename Failed" => "重命名失败",
-        "Delete Markdown Failed" => "删除 Markdown 失败",
         "Failed to open browser: {error}" => "打开浏览器失败：{error}",
         "Cannot resolve parent directory." => "无法解析父目录。",
-        "Script scan failed: {error}" => "脚本扫描失败：{error}",
         "Toggle light/dark mode" => "切换浅色/深色模式",
         "Extra tools scan failed" => "外置工具扫描失败",
         "No scripts" => "暂无脚本",
@@ -808,9 +758,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Open Agent terminal" => "Agent ターミナルを開く",
         "Edit" => "編集",
         "Preview" => "プレビュー",
-        "Enter a single file or folder name." => {
-            "ファイル名またはフォルダ名を 1 つ入力してください。"
-        }
         "Merge recheck" => "マージ再検証中",
         "Initialize a Git repository in {dir} (git init)." => {
             "{dir} で git init を実行してください。"
@@ -937,7 +884,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Exit Markdown" => "Markdown を閉じる",
         "Repo" => "リポジトリ",
         "Quick actions" => "クイック操作",
-        "Sidebar" => "サイドバー",
         "Collapse sidebar" => "サイドバーを折りたたむ",
         "Expand sidebar" => "サイドバーを展開",
         "Focus" => "集中",
@@ -947,13 +893,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "[Exit]" => "[終了]",
         "[x] Rank" => "[x] 順位",
         "[ ] Rank" => "[ ] 順位",
-        "[F2 Focus]" => "[F2 集中]",
-        "[+ Workspace]" => "[+ 作業領域]",
-        "[Dir]" => "[目次]",
-        "[Workflow]" => "[ワークフロー]",
-        "[Terminal]" => "[端末]",
-        "[Settings]" => "[設定]",
-        "[F8 Agents]" => "[F8 Agent 一覧]",
+        "Dir" => "目次",
         "POMODORO" => "ポモドーロ",
         "STATUS" => "状態",
         "DISABLED" => "無効",
@@ -964,7 +904,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "[Work W]" => "[作業 W]",
         "[Rest R]" => "[休憩 R]",
         "[Settings S]" => "[設定 S]",
-        "Esc close · Alt+P fallback" => "Esc で閉じる · Alt+P でも可",
+        "Esc close" => "Esc で閉じる",
         "REST COMPLETE" => "休憩終了",
         "Esc · return to work" => "Esc · 作業に戻る",
         "[Pomodoro off]" => "[ポモドーロ無効]",
@@ -1048,7 +988,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Delete task" => "task を削除",
         "Rename step" => "step 名を変更",
         "Merge steps" => "step を結合",
-        "Add child step" => "子 step を追加",
         "Delete step" => "step を削除",
         "Select a workflow task." => "ワークフロー task を選択してください。",
         "Select a workflow step to edit." => "編集するワークフロー step を選択してください。",
@@ -1083,8 +1022,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Exit spotlight mode" => "集中モードを終了",
         "No spotlight agents" => "集中 Agent はありません",
         "Change Workspace Directory Failed" => "ワークスペースのディレクトリ変更に失敗しました",
-        "Restart agents" => "Agent を再起動",
-        "Restarted {count} agent(s)" => "{count} 個の Agent を再起動しました",
         "Add Subagent" => "サブ Agent を追加",
         "Close Subagent" => "サブ Agent を閉じる",
         "Close Agent Column" => "Agent 列を閉じる",
@@ -1096,12 +1033,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Help" => "ヘルプ",
         "Settings" => "設定",
         "About gsdv" => "gsdv について",
-        "Switch Branch" => "ブランチを切り替え",
-        "Confirm Branch Switch" => "ブランチ切り替えを確認",
-        "Confirm Script" => "スクリプトを確認",
-        "Branch Error" => "ブランチエラー",
-        "Branch" => "ブランチ",
-        "Uncommitted Changes" => "未コミットの変更",
         "You have unsaved changes" => "未保存の変更があります",
         "Save before switching files, discard edits, or stay on the current file." => {
             "ファイルを切り替える前に保存、破棄、または現在のファイルに留まってください。"
@@ -1122,6 +1053,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Delete workflow item?" => "ワークフロー項目を削除しますか？",
         "Create New Markdown File" => "Markdown ファイルを作成",
         "Create New Folder" => "フォルダを作成",
+        "Enter a single file or folder name." => {
+            "ファイル名またはフォルダ名を 1 つだけ入力してください。"
+        }
         "Delete markdown file?" => "Markdown ファイルを削除しますか？",
         "Delete folder?" => "フォルダを削除しますか？",
         "Deleted item" => "項目を削除しました",
@@ -1179,14 +1113,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Terminal backend" => "ターミナルバックエンド",
         "Workspace persistence" => "ワークスペース保存",
         "Agent status" => "Agent 状態",
-        "Language" => "言語",
         "Interface language" => "UI 言語",
-        "Applied immediately and saved globally." => "すぐに反映され、全体設定として保存されます。",
-        "Default Agent" => "既定 Agent",
         "New workspace agent" => "新規ワークスペース Agent",
-        "Used when adding new workspaces and when old workspace data has no agent type." => {
-            "新規ワークスペース作成時と、古いワークスペースに agent 種別がない場合に使います。"
-        }
         "Rendering" => "描画",
         "Max FPS" => "最大 FPS",
         "Caps application-scheduled repaint requests." => {
@@ -1282,11 +1210,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Waiting" => "待機中",
         "About" => "概要",
-        "Keyboard Help" => "キーボードヘルプ",
         "{shortcut} opens this panel. Esc closes it." => {
             "{shortcut} でこのパネルを開き、Esc で閉じます。"
         }
-        "ACTIVE AREA" => "現在の領域",
         "Current" => "現在",
         "or" => "または",
         "Global" => "グローバル",
@@ -1345,10 +1271,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Agent, workspace terminal, Helix drawer" => {
             "Agent、ワークスペースターミナル、Helix ドロワー"
         }
-        "GSD and git inspection route" => "GSD と git の検査ルート",
-        "Toggle full-file and diff view" => "全文表示と diff 表示を切り替え",
-        "Jump between full-file blocks" => "全文ブロック間を移動",
-        "Open branch switcher" => "ブランチ切り替えを開く",
         "Check that the configured shell or Codex command is available." => {
             "設定された shell または Codex コマンドが利用可能か確認してください。"
         }
@@ -1374,7 +1296,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Reset" => "リセット",
         "Start work now" => "今すぐ作業を開始",
         "Reset work timer" => "作業タイマーをリセット",
-        "Manual rest started for {minutes} minutes" => "{minutes} 分の休憩を手動開始",
         "Work ended, resting for {minutes} minutes" => "作業終了、{minutes} 分休憩します",
         "Quiet now, continue resting" => "静かになりました。休憩を続けます",
         "Rest ended, press any key to start work" => "休憩終了。任意の入力で作業を開始します",
@@ -1383,8 +1304,6 @@ fn japanese_text(source: &'static str) -> &'static str {
             "入力を検出。静かになるまで待って休憩を続けます"
         }
         "Input detected, returning to work" => "入力を検出。作業に戻ります",
-        "Starting work for {minutes} minutes" => "{minutes} 分の作業を今すぐ開始",
-        "Work timer reset for {minutes} minutes" => "作業タイマーを {minutes} 分にリセットしました",
         "Resting {time}" => "休憩中 {time}",
         "No document selected" => "ドキュメント未選択",
         "Select a markdown file to preview rendered content." => {
@@ -1477,7 +1396,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Move right" => "右へ移動",
         "Move to head" => "先頭へ移動",
         "Move to tail" => "末尾へ移動",
-        "Remove" => "削除",
         "Saved markdown file" => "Markdown ファイルを保存しました",
         "Save failed" => "保存に失敗しました",
         "No recent Markdown diffs" => "最近の Markdown diff はありません",
@@ -1487,7 +1405,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Created markdown file" => "Markdown ファイルを作成しました",
         "Created folder" => "フォルダを作成しました",
         "Renamed item" => "項目名を変更しました",
-        "Deleted markdown file" => "Markdown ファイルを削除しました",
         "Copied absolute path" => "絶対パスをコピーしました",
         "Copied relative path" => "相対パスをコピーしました",
         "Outline favorites only" => "お気に入りのみ表示",
@@ -1515,21 +1432,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Copied, but agent terminal is unavailable" => {
             "コピーしましたが Agent ターミナルは利用できません"
         }
-        "No repository is selected." => "リポジトリが選択されていません。",
-        "Loading branches for {repo}..." => "{repo} のブランチを読み込み中...",
-        "Switching {repo} to {branch}..." => "{repo} を {branch} に切り替え中...",
-        "Uncommitted changes" => "未コミットの変更",
-        "Commit, stash, or discard changes before switching branches." => {
-            "ブランチ切り替え前にコミット、stash、または変更を破棄してください。"
-        }
-        "Repository" => "リポジトリ",
-        "Filter branches..." => "ブランチを絞り込み...",
-        "From" => "変更前",
-        "To" => "変更先",
         "Confirm" => "確認",
         "Back" => "戻る",
-        "Run {script}?" => "{script} を実行しますか？",
-        "Started {script} for {target}" => "{target} 向けに {script} を開始しました",
         "Add Workspace Failed" => "ワークスペース追加に失敗しました",
         "Closing workspace..." => "ワークスペースを閉じています...",
         "Close Workspace Failed" => "ワークスペースを閉じられませんでした",
@@ -1541,15 +1445,11 @@ fn japanese_text(source: &'static str) -> &'static str {
             "スクリーンショット要求ファイルに失敗しました: {error}"
         }
         "Reveal Failed" => "表示に失敗しました",
-        "Switched {repo} to {target}" => "{repo} を {target} に切り替えました",
-        "Branch switch failed" => "ブランチ切り替えに失敗しました",
         "Create Markdown Failed" => "Markdown 作成に失敗しました",
         "Create Folder Failed" => "フォルダ作成に失敗しました",
         "Rename Failed" => "名前変更に失敗しました",
-        "Delete Markdown Failed" => "Markdown 削除に失敗しました",
         "Failed to open browser: {error}" => "ブラウザを開けませんでした: {error}",
         "Cannot resolve parent directory." => "親ディレクトリを解決できません。",
-        "Script scan failed: {error}" => "スクリプトスキャンに失敗しました: {error}",
         "Toggle light/dark mode" => "ライト/ダークモードを切り替え",
         "Extra tools scan failed" => "外部ツールのスキャンに失敗しました",
         "No scripts" => "スクリプトなし",

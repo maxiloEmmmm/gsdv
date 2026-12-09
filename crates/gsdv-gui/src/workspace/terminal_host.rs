@@ -1,49 +1,25 @@
-use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
-use crate::workspace::data::{
-    self, NetworkSettings, SubagentViewData, WorkspaceActivity, WorkspaceViewData,
-};
-use crate::workspace::hook;
-use crate::workspace::repaint_gate::RepaintController;
 use crate::workspace::theme as gui_theme;
 use alacritty_terminal::event::{Event as PtyEvent, EventListener, Notify, OnResize, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
-use alacritty_terminal::grid::{Dimensions, Row, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color as terminal_color_table;
-use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::tty;
+use alacritty_terminal::term::{self, TermMode};
 use alacritty_terminal::vte::ansi::{
     Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
 };
-use anyhow::Result;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontFamily, FontId, Key, Modifiers, PointerButton,
     Pos2, Rect, Sense, Stroke, Ui, Vec2,
 };
-use gsdv_core::pty_events::TerminalEventProxy;
 #[cfg(test)]
 use gsdv_core::terminal_launch::workspace_terminal_command_from_env;
 pub use gsdv_core::terminal_launch::{
     HelixLaunchSpec, TerminalSurfaceKind, TerminalWorkspaceMetadata,
 };
-use gsdv_core::terminal_launch::{
-    helix_args, terminal_args, terminal_command, terminal_env, terminal_working_directory,
-};
 pub use gsdv_core::workspace::terminal_host::*;
-use serde::Serialize;
-use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::runtime::Handle;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::watch;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // alacritty_terminal emits ColorRequest with its internal dynamic color indexes:
@@ -140,13 +116,6 @@ pub enum InputRoute {
 pub use gsdv_core::session_stream::{TerminalSessionMetadata, TerminalSessionSource};
 
 pub use gsdv_core::workspace::terminal_host::WorkspaceTerminalHost as GuiTerminalHost;
-
-/// Agent terminal IME 状态。
-#[derive(Debug, Clone, Copy, Default)]
-struct TerminalImeState {
-    /// 是否处于输入法组合态。
-    composing: bool,
-}
 
 /// 当前 egui frame 中 IME 事件推导出的状态。
 #[derive(Debug, Clone, Copy, Default)]
@@ -493,6 +462,7 @@ pub(crate) fn route_input(
     }
 }
 
+#[cfg(test)]
 /// Converts egui keyboard events into bytes expected by terminal apps.
 pub fn agent_input_bytes_from_events(
     events: &[Event],
@@ -1199,7 +1169,7 @@ fn terminal_ime_cursor_rect(
 
 /// 根据 egui IME 事件推导 Agent terminal 当前帧组合态。
 ///
-/// egui 0.37 不再转发 winit 的 Enabled/Disabled：非空 `Preedit` 表示正在组字，
+/// egui 0.37 起不再转发 winit 的 Enabled/Disabled：非空 `Preedit` 表示正在组字，
 /// 空 `Preedit` 表示输入法收起，`Commit` 是最终结果。
 /// 需要跨事件保留“这一帧仍由 IME 接管按键”的语义。例：`Commit("你")` -> 2 cells。
 fn terminal_ime_frame_state(
@@ -1619,6 +1589,7 @@ fn terminal_visible_line_text(backend: &TerminalBackend, visible_line: i32) -> O
     Some(text)
 }
 
+#[cfg(test)]
 /// Finds a `path:line` token that contains or sits near the clicked terminal column.
 fn file_line_token_at_column(line: &str, column: usize) -> Option<TerminalFileLineClick> {
     file_line_match_at_column(line, column, 0).map(|matched| TerminalFileLineClick {
@@ -2063,5 +2034,3 @@ mod terminal_host_test;
 #[cfg(test)]
 #[path = "terminal_paint_test.rs"]
 mod terminal_paint_test;
-
-type FrontendWake = egui::Context;
