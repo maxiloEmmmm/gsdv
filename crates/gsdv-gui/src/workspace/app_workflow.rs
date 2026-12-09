@@ -311,20 +311,6 @@ impl GsdvGuiApp {
         self.workflow_task_surface_target_to_restore_for(self.active_workspace())
     }
 
-    /// 当前 workspace 是否正在显示 workflow step 片段编辑器。
-    pub(super) fn workflow_step_editor_visible(&self) -> bool {
-        self.common
-            .outline_panel_tabs
-            .get(self.active_workspace())
-            .is_some_and(|tab| *tab == OutlinePanelTab::Workflow)
-            && self
-                .common
-                .workflow_states
-                .get(self.active_workspace())
-                .and_then(|state| state.editor.as_ref())
-                .is_some()
-    }
-
     /// 当前 workspace 是否正在显示 workflow task 工作台。
     pub(super) fn workflow_task_surface_visible(&self) -> bool {
         if self.current_workspace().is_some_and(|ws| {
@@ -353,23 +339,6 @@ impl GsdvGuiApp {
                         WorkflowSelectionTarget::Task { .. } | WorkflowSelectionTarget::Step { .. }
                     )
                 })
-    }
-
-    /// 当前 workflow step 片段是否有未保存修改。
-    pub(super) fn workflow_step_editor_dirty(&self) -> bool {
-        self.common
-            .workflow_states
-            .get(self.active_workspace())
-            .is_some_and(|state| {
-                state
-                    .task_editor
-                    .as_ref()
-                    .is_some_and(WorkflowTaskEditor::is_dirty)
-                    || state
-                        .editor
-                        .as_ref()
-                        .is_some_and(WorkflowStepEditor::is_dirty)
-            })
     }
 
     /// 复制当前选中的 workflow 逻辑路径。

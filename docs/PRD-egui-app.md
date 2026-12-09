@@ -11,7 +11,7 @@
 
 ## 1. Product Summary
 
-`gsdv` is a single-process, agent-centered workspace app for running and observing an AI coding agent inside each workspace, navigating Markdown project files, editing Markdown, previewing rendered Markdown, inspecting reviewer data derived from GSD and Git, and managing multiple project workspaces from one app shell.
+`gsdv` is a single-process, agent-centered workspace app for running and observing an AI coding agent inside each workspace, navigating Markdown project files, editing Markdown, previewing rendered Markdown, and managing multiple project workspaces from one app shell.
 
 The current Ratatui implementation already proves the product shape. The `egui` rewrite should preserve the product's information density and workflow speed while removing terminal-specific UI compatibility costs, without demoting the agent or removing the workspace-level terminal mental model.
 
@@ -23,7 +23,6 @@ The app is not a generic IDE. It is a focused project cockpit for:
 - browsing structured markdown content
 - editing markdown quickly
 - previewing rendered markdown in-app
-- reviewing GSD provenance and Git diffs in a dense, navigable reviewer
 
 ## Core Mental Model
 
@@ -33,20 +32,18 @@ The product is organized around the following hierarchy:
   - owns the global window shell and the set of open workspaces
 - `Workspace`
   - is the primary unit of user context
-  - owns one agent context, one global terminal context, one outline tree, one active document context, and one reviewer context
+  - owns one agent context, one global terminal context, one outline tree, and one active document context
 - `Agent`
   - is the primary center-surface workflow for a workspace
   - is not just metadata; it is a first-class working surface
 - `Documents`
   - are supporting working materials for the active workspace and active agent
-- `Reviewer`
-  - is the inspection and validation surface tied to the active workspace
 
 The intended relationship is:
 
 - the `agent` is the operational core
 - the `workspace` is the containment boundary
-- markdown and reviewer are supporting surfaces around the active workspace and agent
+- markdown documents are supporting surfaces around the active workspace and agent
 
 ## 2. Product Goals
 
@@ -57,7 +54,7 @@ The intended relationship is:
 - Preserve one workspace-scoped global terminal per workspace.
 - Reduce UI fragility caused by TUI input/color/terminal compatibility layers.
 - Keep the product fast, dense, keyboard-friendly, and single-window.
-- Make the reviewer and document workflows easier to understand visually.
+- Make the document workflows easier to understand visually.
 - Support workspace persistence and fast resumption across launches.
 
 ### Secondary Goals
@@ -77,13 +74,8 @@ The intended relationship is:
 ### Primary User
 
 - A developer working inside one or more Markdown-heavy project repos
-- Uses GSD artifacts, project docs, and Git history as part of daily work
-- Wants a focused review/edit/navigation tool rather than a full IDE
-
-### Secondary User
-
-- A reviewer or technical lead who mainly uses the app for reviewer inspection and document reading
-- Less interested in editing and more interested in provenance, diffs, and repo state
+- Uses GSD artifacts and project docs as part of daily work
+- Wants a focused edit/navigation tool rather than a full IDE
 
 ## 4. Product Principles
 
@@ -94,8 +86,8 @@ The intended relationship is:
 - Explicit state over hidden magic
 - Workspace-first architecture
 - Agent-first workflow
-- Workspace owns agent, terminal, documents, and reviewer
-- Reviewer and document workflows are first-class
+- Workspace owns agent, terminal, and documents
+- Document workflows are first-class
 
 ## 5. Platform Scope
 
@@ -114,7 +106,6 @@ Primary shell:
 - left rail: workspace tabs
 - left content panel: outline / file tree
 - main content surface: agent, workspace terminal, editor, or preview
-- fullscreen route: reviewer
 - layered overlays: dialogs, context menus, toasts
 
 The old overview panel is intentionally not part of the current egui implementation and should not drive the first GUI release.
@@ -146,7 +137,7 @@ The shell should visually communicate three levels of hierarchy:
 
 - level 1: active workspace
 - level 2: active center surface within that workspace
-- level 3: contextual overlays such as menus, confirms, and branch dialogs
+- level 3: contextual overlays such as menus, confirms, and dialogs
 
 ## 7. Core Entities
 
@@ -165,7 +156,6 @@ Per-workspace state includes:
 - outline scroll position
 - active markdown file
 - current center view
-- reviewer state
 - popup state
 - agent status metadata
 - persisted session metadata
@@ -182,18 +172,6 @@ Document state includes:
 - loaded editor text
 - dirty state
 - preview render state
-
-### Reviewer Session
-
-A reviewer session is a per-workspace inspection state with:
-
-- mode: GSD or Git
-- active column
-- row selections
-- horizontal scroll positions
-- diff/full-file mode
-- diff scroll state
-- selected repo / commit / file
 
 ### Agent Session
 
@@ -229,7 +207,7 @@ The app opens into a single native window.
 Requirements:
 
 - The shell must support multiple workspaces.
-- The active workspace determines the agent surface, workspace terminal, outline, center document surface, reviewer session, and dialogs.
+- The active workspace determines the agent surface, workspace terminal, outline, center document surface, and dialogs.
 - The app must keep workspace state isolated when switching tabs.
 - The app must allow running with zero open workspaces.
 
@@ -267,7 +245,7 @@ Requirements:
 - Clicking a workspace tab switches to it.
 - Keyboard cycling should be supported.
 - The previous workspace state must be preserved.
-- Switching workspace must restore that workspace's previous center surface and popup/reviewer state as appropriate.
+- Switching workspace must restore that workspace's previous center surface and popup state as appropriate.
 
 ### Close Workspace
 
@@ -349,7 +327,6 @@ The agent surface must integrate with:
 
 - workspace-level session persistence
 - document opening and editing
-- reviewer launch
 - workspace activity indicators
 
 The PRD does not force a specific rendering strategy for agent output in the first `egui` implementation, but the product requirement is that the agent remains a first-class center surface.
@@ -369,7 +346,6 @@ This terminal is distinct from:
 
 - the primary agent surface
 - dialogs and transient overlays
-- reviewer-specific actions
 
 Requirements:
 
@@ -481,7 +457,6 @@ Center-surface transition rules:
 - opening a file normally enters editor mode
 - if preview is currently active, opening another file should preserve preview mode
 - closing a clean editor returns the workspace to its default center surface rather than leaving an orphaned empty editor
-- the app should remember the prior center surface when entering fullscreen reviewer and return appropriately on exit
 
 ## 8.8 Markdown Editor
 
@@ -566,191 +541,6 @@ Content rendering requirements:
 - inline code, emphasis, and strong emphasis must remain distinguishable without visual clutter
 - preview scrolling should not disturb editor state
 
-## 8.10 Reviewer
-
-The reviewer is the most specialized surface in the app and must remain a first-class mode.
-
-The reviewer is a fullscreen route inside the app window.
-
-The reviewer is not a generic diff viewer. It is a structured inspection surface that fuses:
-
-- GSD provenance
-- repo grouping
-- commit/file relationships
-- patch/full-file inspection
-
-### Reviewer Modes
-
-Two reviewer modes exist:
-
-- GSD mode
-- Git mode
-
-Requirements:
-
-- If a phase context exists, the reviewer must allow toggling between GSD and Git modes.
-- If phase context does not exist, Git mode remains available and GSD mode may be unavailable.
-
-Mode-specific data meaning:
-
-- `GSD` mode is phase/task/provenance-oriented
-- `Git` mode is repo/commit/file-oriented
-
-### Reviewer Layout
-
-The reviewer uses four columns, but the meaning of the first three columns depends on mode.
-
-In `GSD` mode:
-
-- column 1: change groups
-- column 2: repos
-- column 3: files
-- column 4: diff / full content
-
-In `Git` mode:
-
-- column 1: repos
-- column 2: commits
-- column 3: files
-- column 4: diff / full content
-
-Mode-specific interpretation details:
-
-- in `GSD` mode, column 1 rows are derived from plans/tasks and may represent either plan-level or task-level provenance groupings
-- in `Git` mode, column 1 rows are discovered recursively from git repositories under the workspace root, including nested repos
-- in `Git` mode, uncommitted changes are surfaced as a synthetic top commit-like row ahead of real commit history
-
-Requirements:
-
-- Preserve this high-density four-column mental model.
-- Each column must support its own selection and scrolling behavior.
-- The fourth column must support diff mode and full-file mode.
-
-Screen anatomy details:
-
-- the reviewer has a one-line header
-- a one-line subheader/status context row
-- a multi-column content body
-- a one-line footer shortcut/help row
-
-Minimum width rule:
-
-- the reviewer has an explicit minimum width threshold
-- below that width, it should show a dedicated "needs wider area" state rather than collapsing into unreadable columns
-
-Current width allocation guidance from implementation:
-
-- column 1 uses roughly 15% of available width
-- column 2 uses roughly 12.5%
-- column 3 uses roughly 12.5%
-- column 4 consumes the remaining width and is the dominant reading surface
-
-This relative emphasis should be preserved in the GUI.
-
-Column behavior details:
-
-- columns 1 to 3 behave like structured selection lists
-- column 4 behaves like a reading surface with its own scroll mode
-- separators between columns should remain explicit enough to support dense scanning
-
-### Reviewer States
-
-The reviewer must support:
-
-- loading state
-- data error state
-- too narrow / minimum width state
-- empty content states
-
-The reviewer route should never silently degrade into unreadable density. It must choose among:
-
-- normal data view
-- loading view
-- error view
-- width-too-small view
-
-Data fallback rules:
-
-- diff content may come from commit-backed patches
-- working tree fallback
-- non-commit fallback placeholder messaging
-- explicit error messages when diff loading fails
-
-### Reviewer Interactions
-
-Requirements:
-
-- select rows by mouse
-- move active column
-- move selected row
-- scroll each column independently
-- horizontal scrolling for long rows in the first three columns
-- diff paging
-- toggle full-file view
-- jump between changed blocks in full-file mode
-- reload data
-- open branch actions
-
-Selection behavior details:
-
-- one active column at a time
-- selected rows and hovered rows are distinct concepts
-- clicking the diff column is meaningful and distinct from clicking list columns
-- horizontal scrolling is intentionally reserved for the first three columns, where labels can exceed width
-- keyboard navigation must remain symmetrical with pointer navigation
-- tab/backtab style column stepping should remain plausible in GUI even if exact shortcuts evolve
-
-### Diff Experience
-
-Requirements:
-
-- Render insertions, deletions, context lines, and hunks distinctly.
-- Show commit message panel in Git mode when applicable.
-- Preserve row numbering or line anchoring behavior in full-file mode.
-- Align full-file view with diff context when switching modes.
-
-Layout details for the diff column:
-
-- the diff column begins with a title row
-- in Git mode it may reserve a message panel for commit message lines before the diff body
-- the commit message area must be capped so it cannot consume the whole diff viewport
-- the diff body is the primary scroller in the fourth column
-
-Visual requirements:
-
-- inserts, deletes, hunks, and plain context need clearly distinct treatment
-- stale diff content must never remain visible after shorter redraws
-
-Source-specific requirements:
-
-- commit-backed diffs should expose jump targets for hunk navigation
-- full-file mode should overlay changed/deleted context where available
-- untracked files should render as insertion-style full content
-- when no meaningful diff exists, the UI should say so explicitly rather than rendering an empty pane
-
-### Branch Actions
-
-The reviewer must support branch switching actions on the selected repo.
-
-Requirements:
-
-- show branch list dialog
-- show current branch
-- show local and eligible remote branch choices
-- block branch switching when repo is dirty
-- show confirm dialog before switch
-- show success/failure feedback
-
-Dialog details:
-
-- branch list should surface repo label and current branch before options
-- branch list should be able to show a scrollable/selectable list of branch labels
-- branch confirm should clearly show source and destination branch
-
-Repo hygiene rule:
-
-- branch switching must refuse to proceed when the selected repo has staged, unstaged, or untracked changes
-
 ## 8.11 Dialogs, Menus, and Notifications
 
 The app has context menus, dialogs, and notifications. The GUI implementation should keep these as reusable egui interaction patterns.
@@ -781,7 +571,6 @@ Required confirms:
 
 - close workspace
 - delete markdown file
-- branch switch
 
 Requirements:
 
@@ -824,8 +613,6 @@ Typical message cases:
 - copied path
 - file already exists
 - markdown modified warning
-- branch switch failed
-- reviewer load error
 
 Additional behavior guidance:
 
@@ -917,14 +704,12 @@ The module relationships in the product should be understood as follows:
 - `Workspace Global Terminal` is the persistent shell context for the same workspace.
 - `Outline` is the structural navigator for workspace documents.
 - `Editor` and `Preview` are document working surfaces subordinate to the active workspace.
-- `Reviewer` is the validation and inspection route subordinate to the active workspace.
 
 Operational relationships:
 
 - the agent works inside a workspace
 - the workspace terminal works inside the same workspace
 - documents belong to the workspace and support agent work
-- reviewer inspects the same workspace state and repo state
 - workspace tabs switch the whole bundle together
 
 This means the app should not be designed as unrelated panes. It should be designed as a workspace container whose submodules stay aligned.
@@ -945,7 +730,6 @@ The following layout rules should be treated as product guidance, not incidental
 
 - center surfaces are mutually exclusive at any moment
 - agent, workspace terminal, editor, and preview are peer center modes
-- reviewer is a route replacement for the normal workspace center composition, not a small embedded panel
 - switching center surfaces should not reset unrelated workspace state
 
 ### Popup Hierarchy
@@ -953,7 +737,7 @@ The following layout rules should be treated as product guidance, not incidental
 - popups layer above the active workspace view
 - later popups render above earlier ones
 - popup stack semantics matter and should be preserved conceptually in the GUI rewrite
-- popup dismissal should be local to the popup stack and not accidentally close the reviewer route or workspace
+- popup dismissal should be local to the popup stack and not accidentally close the workspace
 
 ### Default Popup Scale
 
@@ -961,34 +745,9 @@ Current product behavior suggests three popup scales:
 
 - small context menus for pointer-local actions
 - medium confirm/input dialogs for focused tasks
-- large branch/help dialogs for list-heavy or instructional content
+- large help/list dialogs for list-heavy or instructional content
 
 This size hierarchy should remain obvious in the redesign.
-
-## 8.18 Reviewer Data Semantics
-
-The reviewer UI should reflect the semantics of its underlying data, not only its layout.
-
-### GSD Reviewer Data
-
-- derives from phase directories under `.planning/phases` or workstream-specific phase roots
-- groups work by plan and task provenance
-- includes provenance status, summary status, commit provenance, file hints, and repo buckets
-- may represent missing, bad, commit-backed, or fallback provenance states
-
-### Git Reviewer Data
-
-- discovers repos recursively from the workspace root
-- skips obvious generated directories during repo discovery
-- treats nested repos as first-class review units
-- shows real commits plus a synthetic "uncommitted changes" item when dirty files exist
-
-### Diff Semantics
-
-- files can be commit-backed
-- working-tree backed
-- or fallback/non-commit backed
-- the UI should surface these distinctions in labels, states, or explanatory copy where helpful
 
 ## 8.19 Refresh Behavior
 
@@ -998,7 +757,6 @@ The desktop rewrite must support background refresh for:
 
 - outline tree changes
 - overview/status source data
-- reviewer reloads when requested
 - workspace activity status
 - agent status and session restoration metadata
 
@@ -1032,7 +790,7 @@ Requirements:
 2. The workspace restores its prior agent metadata if available.
 3. The center surface defaults to the agent when appropriate.
 4. The app shows whether the agent is idle, busy, unknown, or restorable.
-5. The user can continue work in the same workspace without losing surrounding document and reviewer context.
+5. The user can continue work in the same workspace without losing surrounding document context.
 
 ## 9.4 Switch To Workspace Global Terminal
 
@@ -1068,27 +826,6 @@ Requirements:
 4. If confirmed, file is deleted and outline refreshes.
 5. If deleted file was active, clear document state and return to default center panel.
 
-## 9.8 Review Project Data
-
-1. User opens reviewer.
-2. App enters fullscreen reviewer route.
-3. Reviewer loads data for GSD or Git mode.
-4. User navigates rows and columns.
-5. User inspects diff or full file.
-6. User exits back to previous workspace center panel.
-
-## 9.9 Switch Branch From Reviewer
-
-1. User selects repo in reviewer.
-2. User opens branch action.
-3. App loads current branch and choices.
-4. If repo is dirty, show blocking dirty dialog.
-5. Else show branch list dialog.
-6. User selects target branch.
-7. Confirm dialog appears.
-8. If confirmed, app executes switch.
-9. Reviewer refreshes and result is surfaced.
-
 ## 10. Navigation and Input Model
 
 The GUI app must support both mouse-first and keyboard-first operation.
@@ -1102,9 +839,6 @@ The GUI app must support both mouse-first and keyboard-first operation.
 - open selected file
 - save editor
 - toggle editor/preview
-- open reviewer
-- reviewer row/column movement
-- reviewer reload
 - confirm/cancel dialogs
 - dismiss transient overlays
 
@@ -1113,7 +847,6 @@ The GUI app must support both mouse-first and keyboard-first operation.
 - workspace tab click
 - outline click
 - context menu invocation
-- row selection in reviewer
 - dialog button activation
 - scrolling in long panels
 
@@ -1121,7 +854,6 @@ Panel-specific expectations:
 
 - mouse wheel scrolls preview
 - mouse wheel scrolls editor
-- mouse wheel scrolls reviewer columns based on hovered region
 - right-click opens context menus in tabs and outline
 
 ### Input Philosophy
@@ -1142,17 +874,11 @@ The app must explicitly design for the following states:
 - file read failure
 - file write failure
 - clipboard failure
-- reviewer loading
-- reviewer failed to load
-- reviewer requires wider area
-- no branch choices
-- dirty repo blocks branch switch
 - unsaved editor blocks close/switch
 - stored workspace session id exists but live status is unavailable
 
 Layout-sensitive edge states:
 
-- reviewer popup dismissal must not accidentally exit reviewer route
 - title rows and border rows are non-content chrome and should not receive row selection behavior
 - modal actions should still work in relatively small windows without clipping the critical buttons
 
@@ -1187,7 +913,6 @@ Requirements:
 - App launch should feel immediate for a normal workspace count.
 - Switching workspaces should not visibly rebuild the whole app.
 - Large markdown previews must remain scrollable.
-- Reviewer navigation must remain responsive even with large diffs.
 - Background refresh must not freeze pointer or keyboard interactions.
 - popup redraws must not leave stale visual artifacts behind
 
@@ -1197,7 +922,7 @@ Requirements:
 - Rust implementation
 - `egui` / `eframe` app shell
 - no dependency on tmux
-- preserve current reviewer/domain logic where practical instead of rewriting all business logic
+- preserve current domain logic where practical instead of rewriting all business logic
 - preserve workspace-scoped agent and terminal concepts in the product architecture
 
 ## 16. Deferred Features
@@ -1216,7 +941,6 @@ The rewrite is successful when:
 - the workspace-global terminal remains part of the product, even if implementation stages are phased
 - multi-workspace behavior is preserved
 - markdown editing and preview feel at least as usable as the TUI version
-- reviewer remains dense, legible, and fully navigable
 - destructive actions are clearer and safer than before
 - no core workflow depends on terminal quirks
 
@@ -1235,8 +959,6 @@ The rewrite is successful when:
 - markdown editor
 - markdown preview
 - unified dialog/menu/toast system
-- fullscreen reviewer
-- branch list / dirty / confirm flows
 - activity status display
 
 ### Version 1 Must Exclude
@@ -1257,10 +979,8 @@ This PRD was derived from the current product behavior in:
 
 - [AGENTS.md](../AGENTS.md)
 - [src/bin/gsdv-gui.rs](../src/bin/gsdv-gui.rs)
-- [src/gui/app.rs](../src/gui/app.rs)
-- [src/gui/data.rs](../src/gui/data.rs)
-- [src/gui/terminal_host.rs](../src/gui/terminal_host.rs)
-- [src/reviewer/app.rs](../src/reviewer/app.rs)
-- [docs/egui-ui-audit.md](./egui-ui-audit.md)
+- [crates/gsdv-gui/src/workspace/app.rs](../crates/gsdv-gui/src/workspace/app.rs)
+- [crates/gsdv-core/src/data.rs](../crates/gsdv-core/src/data.rs)
+- [crates/gsdv-gui/src/workspace/terminal_host.rs](../crates/gsdv-gui/src/workspace/terminal_host.rs)
 
 This document should be treated as the design-generation source of truth for the `egui` rewrite unless a later product revision supersedes it.

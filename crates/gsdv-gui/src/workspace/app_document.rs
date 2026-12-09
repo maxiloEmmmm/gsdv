@@ -175,7 +175,7 @@ impl GsdvGuiApp {
     }
 
     /// 切换当前 workspace 的 outline 收藏过滤状态。
-    pub(super) fn toggle_outline_favorites_only(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_outline_favorites_only(&mut self) {
         let Some(value) = self
             .outline_favorites_only
             .get_mut(self.common.router.current().workspace_index)

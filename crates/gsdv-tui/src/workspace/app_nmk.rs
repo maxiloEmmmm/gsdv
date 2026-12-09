@@ -1,7 +1,5 @@
 //! Workspace ownership of the N:M:K canvas and the selected structured conversation.
 use super::*;
-use gsdv_core::nmk_model::NmkRole;
-pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl WorkspaceApp {
     /// Expose the workspace mode in the terminal Agents page, e.g. auxiliary Terminal remains independent.
     pub(super) fn tui_nmk_active(&self) -> bool {
@@ -33,7 +31,7 @@ impl WorkspaceApp {
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
-            Presentation::Toast(message, color) => self.push_toast(message, color),
+            Presentation::Toast(message, level) => self.push_toast(message, level.color()),
             Presentation::EntryError(path, message) => {
                 if self
                     .common

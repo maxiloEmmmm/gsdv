@@ -45,9 +45,7 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 - `crates/termchart/`: terminal chart library porting AntV G2 v5 grammar of graphics (spec → prepare → layout → render to a cell `Raster`); optional `termframe` adapter. G2-compatible JSON specs; see `crates/termchart/README.md`, `docs/termchart-design.md`, `crates/termchart/docs/`. Perf gates: `cargo test -p termchart --release --test perf_gates`; G2 example acceptance: `crates/termchart/tools/g2-examples` + `examples/gallery.rs`.
 - `crates/uiloop/`: UI-agnostic single-threaded state event loop (event budget, coalesced render requests, internal `max_frame_rate`, timers); std-only. Both the egui GUI (`begin_frame`/`end_frame`) and the TUI (`Runtime::run`) consume the single `AppEvent` queue through it; egui timing regression tests live in `crates/gsdv-gui/src/workspace/event_loop_test.rs`. Benchmarks for crossterm and egui scenarios: `cargo bench -p uiloop`.
 - `crates/gsdv-gui/src/workspace/theme.rs`: egui style and design tokens.
-- `crates/gsdv-gui/src/scrolling.rs`: desktop scroll helpers.
 - `docs/`: UI and design notes.
-- `reset.md`: historical reset plan, not current source of truth.
 
 ## Build, Test, and Run
 

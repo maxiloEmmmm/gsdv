@@ -4,7 +4,7 @@ use super::*;
 
 /// 构造现有 RuntimeSettings 三个番茄参数的编辑表单。
 ///
-/// 适用场景：Alt 面板 Settings。示例：25/5/20 -> 保存同一份全局设置。
+/// 适用场景：番茄面板的 Settings。示例：25/5/20 -> 保存同一份全局设置。
 pub(super) fn pomodoro_settings_form(app: &WorkspaceApp) -> FormDialog {
     let tr = |key| i18n::text(app.common.app_language, key);
     FormDialog {
@@ -55,7 +55,7 @@ pub(super) fn pomodoro_panel_rect(size: (u16, u16)) -> (u16, u16, u16, u16) {
     )
 }
 
-/// 绘制 Alt 打开的彩色番茄状态和操作层。
+/// 绘制从 Quick actions 底栏打开的彩色番茄状态和操作层。
 ///
 /// 适用场景：TuiLayer::Pomodoro。示例：Working -> 蓝色状态、黄色倒计时。
 pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), app: &WorkspaceApp) {
@@ -163,12 +163,7 @@ pub(super) fn draw_pomodoro_panel(frame: &mut [RenderLine], size: (u16, u16), ap
         (250, 204, 21),
         true,
     );
-    overlay_text(
-        frame,
-        y + height - 2,
-        x + 2,
-        tr("Esc close · Alt+P fallback"),
-    );
+    overlay_text(frame, y + height - 2, x + 2, tr("Esc close"));
 }
 
 /// 绘制工作到点后持续到 Esc 的全屏休息提示。
@@ -247,7 +242,7 @@ pub(super) fn draw_pomodoro_rest_screen(
 
 /// 返回当前番茄阶段的人类可读标签。
 ///
-/// 适用场景：底栏和 Alt 面板。示例：ReadyToWork -> READY。
+/// 适用场景：底栏和番茄面板。示例：ReadyToWork -> READY。
 pub(super) fn pomodoro_phase_label(phase: PomodoroPhase) -> &'static str {
     match phase {
         PomodoroPhase::Working => "WORK",
@@ -281,7 +276,7 @@ pub(super) fn pomodoro_remaining(app: &WorkspaceApp) -> Option<Duration> {
 
 /// 返回向上取整的剩余分钟数，避免常驻 TUI 每秒产生 SSH 输出。
 ///
-/// 适用场景：底栏、Alt 控制层和全屏 R。示例：24:01 -> 25m。
+/// 适用场景：底栏、番茄面板和全屏 R。示例：24:01 -> 25m。
 pub(super) fn pomodoro_remaining_minutes(app: &WorkspaceApp) -> Option<u64> {
     pomodoro_remaining(app).map(|remaining| remaining.as_secs().div_ceil(60))
 }

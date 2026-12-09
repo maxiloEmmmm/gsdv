@@ -32,6 +32,7 @@ use std::sync::Arc;
 use termchart::source::{Dep, Origin};
 use vizcomp::graph::{Action, Behaviors, Elem, Topology};
 
+#[cfg(test)]
 /// 判断围栏 info 是否为 mermaid 块：第一个词是 `mermaid`。
 ///
 /// 示例：`mermaid` -> true；`mermaid title=x` -> true；`json` -> false。
@@ -126,6 +127,7 @@ pub(crate) fn collect_diagram_blocks<'a>(
     }
 }
 
+#[cfg(test)]
 /// 给 blocks（含列表、引用、脚注、分栏里的）中的每个图块做布局。只在后台线程调用。
 ///
 /// `ctx` 用于 egui 字形测量；没有时按估算字宽排。`origin` 是解析 `file=` 的起点（文档路径与

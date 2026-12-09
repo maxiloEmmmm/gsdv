@@ -8,14 +8,13 @@ impl WorkspaceApp {
     /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：画廊 waiter -> 自动打开。
     pub(super) fn apply_local_image_loaded(
         &mut self,
-        ctx: &FrontendWake,
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
         let gallery = self
             .common
             .local_images
-            .finish_request(ctx, path.clone(), result);
+            .finish_request(path.clone(), result);
 
         if gallery && self.common.local_images.ready(&path).is_some() {
             self.show_gallery_image(path);

@@ -46,13 +46,8 @@ pub struct Palette {
     pub muted: Color32,
     pub primary: Color32,
     pub primary_soft: Color32,
-    pub on_primary: Color32,
     pub success: Color32,
-    pub success_soft: Color32,
-    pub success_border: Color32,
     pub warning: Color32,
-    pub warning_soft: Color32,
-    pub warning_border: Color32,
     pub danger: Color32,
     pub danger_soft: Color32,
     pub danger_border: Color32,
@@ -62,11 +57,6 @@ pub struct Palette {
     pub terminal_white: Color32,
     pub terminal_bright_white: Color32,
     pub notification_text: Color32,
-    pub list_text: Color32,
-    pub diff_insert_bg: Color32,
-    pub diff_delete_bg: Color32,
-    pub diff_hunk_bg: Color32,
-    pub diff_metadata_bg: Color32,
     pub code_bg: Color32,
     pub markdown_text: Color32,
     pub markdown_heading: Color32,
@@ -82,13 +72,8 @@ pub const LIGHT: Palette = Palette {
     muted: Color32::from_rgb(0x6B, 0x72, 0x80),
     primary: Color32::from_rgb(0x25, 0x63, 0xEB),
     primary_soft: Color32::from_rgb(0xDB, 0xE8, 0xFF),
-    on_primary: Color32::from_rgb(0xFF, 0xFF, 0xFF),
     success: Color32::from_rgb(0x16, 0xA3, 0x4A),
-    success_soft: Color32::from_rgb(0xE8, 0xF8, 0xEE),
-    success_border: Color32::from_rgb(0x9F, 0xDD, 0xB8),
     warning: Color32::from_rgb(0xD9, 0x77, 0x06),
-    warning_soft: Color32::from_rgb(0xFF, 0xF4, 0xD6),
-    warning_border: Color32::from_rgb(0xF6, 0xD3, 0x8E),
     danger: Color32::from_rgb(0xDC, 0x26, 0x26),
     danger_soft: Color32::from_rgb(0xFE, 0xF0, 0xF2),
     danger_border: Color32::from_rgb(0xF0, 0xB0, 0xB8),
@@ -98,11 +83,6 @@ pub const LIGHT: Palette = Palette {
     terminal_white: Color32::from_rgb(0x1F, 0x23, 0x28),
     terminal_bright_white: Color32::from_rgb(0x11, 0x18, 0x27),
     notification_text: Color32::from_rgb(0x1F, 0x23, 0x28),
-    list_text: Color32::from_rgb(0x1F, 0x23, 0x28),
-    diff_insert_bg: Color32::from_rgb(0xEC, 0xF8, 0xF0),
-    diff_delete_bg: Color32::from_rgb(0xFE, 0xF0, 0xF2),
-    diff_hunk_bg: Color32::from_rgb(0xF3, 0xF6, 0xFC),
-    diff_metadata_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
     code_bg: Color32::from_rgb(0xF1, 0xF5, 0xF9),
     markdown_text: Color32::from_rgb(0x20, 0x2A, 0x37),
     markdown_heading: Color32::from_rgb(0x1D, 0x4E, 0x89),
@@ -118,13 +98,8 @@ pub const DARK: Palette = Palette {
     muted: Color32::from_rgb(0x91, 0xA4, 0xB7),
     primary: Color32::from_rgb(0x60, 0xA5, 0xFA),
     primary_soft: Color32::from_rgb(0x17, 0x2C, 0x4A),
-    on_primary: Color32::from_rgb(0x08, 0x12, 0x1E),
     success: Color32::from_rgb(0x34, 0xD3, 0x99),
-    success_soft: Color32::from_rgb(0x0E, 0x2B, 0x24),
-    success_border: Color32::from_rgb(0x1D, 0x73, 0x59),
     warning: Color32::from_rgb(0xF5, 0xB8, 0x4B),
-    warning_soft: Color32::from_rgb(0x32, 0x25, 0x12),
-    warning_border: Color32::from_rgb(0x8E, 0x64, 0x1F),
     danger: Color32::from_rgb(0xFB, 0x71, 0x85),
     danger_soft: Color32::from_rgb(0x35, 0x16, 0x21),
     danger_border: Color32::from_rgb(0x9A, 0x3B, 0x4B),
@@ -134,11 +109,6 @@ pub const DARK: Palette = Palette {
     terminal_white: Color32::from_rgb(0xAE, 0xB8, 0xC4),
     terminal_bright_white: Color32::from_rgb(0xCB, 0xD5, 0xE1),
     notification_text: Color32::from_rgb(0xB8, 0xC2, 0xCC),
-    list_text: Color32::from_rgb(0xB8, 0xC2, 0xCC),
-    diff_insert_bg: Color32::from_rgb(0x0D, 0x2A, 0x20),
-    diff_delete_bg: Color32::from_rgb(0x35, 0x16, 0x21),
-    diff_hunk_bg: Color32::from_rgb(0x13, 0x24, 0x3A),
-    diff_metadata_bg: Color32::from_rgb(0x12, 0x1B, 0x25),
     code_bg: Color32::from_rgb(0x13, 0x1D, 0x29),
     markdown_text: Color32::from_rgb(0xA3, 0xAE, 0xBB),
     markdown_heading: Color32::from_rgb(0x93, 0xC5, 0xFD),
@@ -200,10 +170,6 @@ pub fn danger() -> Color32 {
 
 pub fn hover() -> Color32 {
     palette().hover
-}
-
-pub fn terminal_bright_white() -> Color32 {
-    palette().terminal_bright_white
 }
 
 pub fn markdown_text() -> Color32 {

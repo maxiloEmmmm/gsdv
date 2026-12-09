@@ -436,7 +436,7 @@ impl PanelView {
             return true;
         }
         if let Some(markdown) = self.markdown.get_mut(workbench) {
-            markdown.charts.apply_built(id, result, now);
+            markdown.charts.apply_built(id, result);
         }
         true
     }

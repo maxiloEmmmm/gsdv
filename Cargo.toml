@@ -1,7 +1,6 @@
 [workspace]
 default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
 members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit"]
-exclude = ["vendor"]
 
 [package]
 name = "gsdv"
@@ -17,15 +16,25 @@ path = "src/bin/gsdv-gui.rs"
 gsdv-tui = { path = "crates/gsdv-tui" }
 gsdv-gui = { path = "crates/gsdv-gui" }
 gsdv-core = { path = "crates/gsdv-core" }
-anyhow = "1.0.100"
-axum = { version = "0.8.9", features = ["ws"] }
+# Everything below only backs the pprof-run debug socket (src/internal.rs, src/common/pprof.rs).
+anyhow = { version = "1.0.100", optional = true }
+axum = { version = "0.8.9", optional = true }
 pprof = { version = "0.15.0", features = ["protobuf-codec"], optional = true }
 pprof-alloc = { version = "0.4.1", optional = true }
-tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
-serde = { version = "1.0.228", features = ["derive"] }
+tokio = { version = "1.48", features = ["net", "rt", "time"], optional = true }
+serde = { version = "1.0.228", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 serde_json = "1"
 
 [features]
-pprof-run = ["dep:pprof", "dep:pprof-alloc"]
+pprof-run = [
+    "dep:pprof",
+    "dep:pprof-alloc",
+    "dep:anyhow",
+    "dep:axum",
+    "dep:tokio",
+    "dep:serde",
+    "dep:serde_json",
+]

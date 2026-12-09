@@ -34,11 +34,19 @@ rescue Timeout::Error
   abort "timed out: #{label}\n#{screen}"
 end
 
+# East Asian Wide/Fullwidth code points (CJK, kana, Hangul, fullwidth forms) take two terminal cells.
+WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6B\uFF01-\uFF60\uFFE0-\uFFE6]/
+
+# Terminal cells a string occupies. Example: cells('モデル') -> 6.
+def cells(text)
+  text.each_char.sum { |ch| ch.match?(/\p{Mn}/) ? 0 : ch.match?(WIDE) ? 2 : 1 }
+end
+
 # Cell of a visible label, 1-based. Example: at('Worker9') -> [87, 9].
 def at(label, dx = 1)
   frame = until_true("missing #{label}") { text = screen; text if text.include?(label) }
   row = frame.lines.index { |line| line.include?(label) }
-  [frame.lines[row].index(label) + 1 + dx, row + 1]
+  [cells(frame.lines[row].split(label, 2).first) + 1 + dx, row + 1]
 end
 
 # One SGR press and release at the same cell. Example: click(10, 3, 2) is a right click.
@@ -51,13 +59,7 @@ def click_caption(caption)
   frame = until_true("missing #{caption}") { text = screen; text if text.include?(caption) }
   row = frame.lines.index { |line| line.include?(caption) }
   prefix = frame.lines[row].split(caption, 2).first
-  width, status = Open3.capture2('python3', '-c', <<~PYTHON, prefix)
-    import sys, unicodedata as ud
-    print(sum(0 if ud.combining(ch) else 2 if ud.east_asian_width(ch) in ("W", "F") else 1
-              for ch in sys.argv[1]))
-  PYTHON
-  raise 'could not locate caption in terminal cells' unless status.success?
-  click(width.to_i + 1, row + 1, 0)
+  click(cells(prefix) + 1, row + 1, 0)
 end
 
 # Read the private ledger. Example: registry['managers'].
@@ -309,7 +311,7 @@ begin
   click(x, y, 0)
   frame = until_true('Worker10 pane did not open') { text = screen; text if text.match?(/Worker10\s+·\s+codex/) }
   header = frame.lines.index { |line| line.match?(/Worker10\s+·\s+codex/) }
-  click(frame.lines[header].index('codex') + 2, header + 2, 2)
+  click(cells(frame.lines[header].split('codex', 2).first) + 2, header + 2, 2)
   until_true('Worker10 terminal palette') do
     current = screen
     current.include?('┌ Quick actions') && current.include?('Restart agent')
@@ -437,7 +439,7 @@ begin
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
   repo_control = '[ ▤ ] >_'
-  click(*at(repo_control, repo_control.index('>_')), 0)
+  click(*at(repo_control, cells(repo_control.split('>_', 2).first)), 0)
   until_true('repo N did not start above') { screen.include?("codex native session #{ROOT_N}") }
   frame = until_true('reply tab missing') { text = screen; text if text.include?('Which key opens search?') || text.include?('Keyboard') }
   row = frame.lines.rindex { |line| line.include?('Keyboard') }

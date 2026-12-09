@@ -1,7 +1,6 @@
 //! Workspace ownership of the N:M:K canvas and the selected structured conversation.
 use super::*;
 use gsdv_core::nmk_canvas::NmkCanvasAction;
-use gsdv_core::nmk_model::NmkRole;
 pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl GsdvGuiApp {
     /// Resume agents for the desktop workspace after selection, e.g. tab A → tab B.
@@ -167,10 +166,13 @@ impl GsdvGuiApp {
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
-            Presentation::Toast(message, color) => self.push_toast(
-                message,
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
-            ),
+            Presentation::Toast(message, level) => {
+                let color = level.color();
+                self.push_toast(
+                    message,
+                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
+                )
+            }
             Presentation::EntryError(path, message) => {
                 if self
                     .common

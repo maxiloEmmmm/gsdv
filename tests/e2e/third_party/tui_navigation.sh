@@ -43,8 +43,16 @@ wait_label() {
 # Send SGR mouse press/release at a painted button, e.g. tui_quick_action "$socket" "$pane" Terminal.
 click_label() {
   local label=$1 button=${2:-0} row col
-  read -r row col < <(screen | LC_ALL=C awk -v text="$label" 'index($0,text) && !row {row=NR;col=index($0,text)} END{if(row) print row,col+1}')
+  tui_capture "$socket" "$pane"
+  tui_locate "$label"
+  row=$TUI_ROW
+  col=$((TUI_COL + 1))
   tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<%d;%d;%dM\033[<%d;%d;%dm' "$button" "$col" "$row" "$button" "$col" "$row")"
+}
+
+# Cell (0-based) of `needle` on 1-based TUI_ROWS row `row`, in REPLY, e.g. cell_on 3 Dir.
+cell_on() {
+  tui_find_cell "${TUI_ROWS[$1 - 1]}" "$2"
 }
 
 mkdir -p "$fixture_home/bin" "$workspace/gsdv-spec/ps/a111.route-project" "$scratch/runtime"
@@ -100,21 +108,22 @@ for _ in {1..6}; do tmux -L "$socket" send-keys -t "$pane" -l $'\033[<66;50;15M'
 wait_label yes 'Home Root ›'
 
 # Click the blank cells below dir-two; this keeps its descendants open and moves focus.
-read -r col row < <(screen | python3 -c '
-import sys
-for y, line in enumerate(sys.stdin, 1):
-    if "dir-two ›" in line:
-        print(line.index("dir-two ›") + 1, y + 2)
-        break')
+tui_capture "$socket" "$pane"
+tui_locate 'dir-two ›'
+col=$TUI_COL
+row=$((TUI_ROW + 2))
 tmux -L "$socket" send-keys -t "$pane" -l "$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' "$col" "$row" "$col" "$row")"
 wait_label yes '▸ Folder'
-screen | python3 -c '
-import sys
-lines = sys.stdin.read().splitlines()
-header = next(line for line in lines if "▸ Folder" in line)
-entry = next(line for line in lines if "dir-two ›" in line)
-assert header.count("▸") == 1 and header.index("▸") == entry.index("dir-two ›")
-'
+# The column header carries exactly one ▸, aligned with dir-two's column.
+tui_capture "$socket" "$pane"
+tui_locate '▸ Folder'
+cell_on "$TUI_ROW" '▸'
+header_cell=$REPLY
+tui_find_cell "${TUI_ROWS[TUI_ROW - 1]}" '▸' $((header_cell + 1))
+[[ $REPLY -eq -1 ]]
+tui_locate 'dir-two ›'
+cell_on "$TUI_ROW" 'dir-two ›'
+[[ $header_cell -eq $REPLY ]]
 tmux -L "$socket" send-keys -t "$pane" C-n
 wait_label yes 'Create New Folder'
 tmux -L "$socket" send-keys -t "$pane" -l 'sibling'
@@ -144,13 +153,13 @@ tui_open_quick_actions "$socket" "$pane"
 wait_label yes 'Quick actions'
 wait_label yes 'Collapse sidebar'
 # The sidebar caption sits in the first footer tile under the divider.
-screen | python3 -c '
-import sys
-rows = sys.stdin.read().splitlines()
-row = next(i for i, line in enumerate(rows) if "Collapse sidebar" in line)
-assert "├─" in rows[row - 3]
-assert rows[row].index("Collapse sidebar") < rows[row].index("Dir")
-'
+tui_capture "$socket" "$pane"
+tui_locate 'Collapse sidebar'
+[[ ${TUI_ROWS[TUI_ROW - 4]} == *├─* ]]
+cell_on "$TUI_ROW" 'Collapse sidebar'
+sidebar_cell=$REPLY
+cell_on "$TUI_ROW" 'Dir'
+[[ $sidebar_cell -lt $REPLY ]]
 wait_label no 'Stop agent'
 if [[ -n "${GSDV_QUICK_CAPTURE:-}" ]]; then
   tmux -L "$socket" capture-pane -e -p -t "$pane" > "$GSDV_QUICK_CAPTURE"
@@ -193,27 +202,36 @@ click_label 'FIXTURE_AGENT_READY' 2
 wait_label yes '┌ Quick actions'
 wait_label yes 'Stop agent'
 # Each common Agent action renders its own glyph directly above its caption.
-screen | python3 -c '
-import sys
-rows = sys.stdin.read().splitlines()
-for caption, glyph in {
-    "Stop agent": "■",
-    "Spotlight registration": "★",
-    "Restart agent": "↻",
-    "Set model...": "┤M├",
-    "Set model provider...": "●─●",
-    "Set work-dir...": "└─┘",
-    "Set Code work-dir...": "└#┘",
-    "Effort": "▂▄▆",
-    "Fast mode": "»»",
-    "Switch agent": "→",
-    "Layout": "┌┬┐",
-}.items():
-    row = next(i for i, line in enumerate(rows) if caption in line)
-    center = rows[row].index(caption) + len(caption) // 2
-    if not any(glyph in line[center - 3:center + 4] for line in rows[row - 2:row]):
-        sys.exit(f"Missing glyph {glyph} above {caption}")
-'
+tui_capture "$socket" "$pane"
+while IFS='|' read -r caption glyph; do
+  tui_locate "$caption"
+  cell_on "$TUI_ROW" "$caption"
+  caption_cell=$REPLY
+  tui_cells "$caption"
+  center=$((caption_cell + REPLY / 2))
+  # Same window as before: the glyph lies within three cells of the caption center, one or two rows up.
+  found=
+  for up in 2 1; do
+    tui_find_cell "${TUI_ROWS[TUI_ROW - 1 - up]}" "$glyph" $((center - 3))
+    start=$REPLY
+    tui_cells "$glyph"
+    if ((start >= 0 && start + REPLY <= center + 4)); then found=1; fi
+  done
+  [[ -n $found ]] || { printf 'Missing glyph %s above %s\n' "$glyph" "$caption" >&2; exit 1; }
+done <<'GLYPHS'
+Stop agent|■
+Spotlight registration|★
+Restart agent|↻
+Set model...|┤M├
+Set model provider...|●─●
+Set work-dir...|└─┘
+Set Code work-dir...|└#┘
+Effort|▂▄▆
+Fast mode|»»
+Switch agent|→
+Layout|┌┬┐
+GLYPHS
+
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Restart agent'
 wait_label yes '┌ Restart agent'
 tui_click_palette_tile "$socket" "$pane" 'Restart agent' 'Resume session'

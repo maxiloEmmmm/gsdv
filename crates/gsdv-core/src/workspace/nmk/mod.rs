@@ -132,10 +132,37 @@ pub enum Presentation {
     Refresh(PathBuf),
     /// Resume managers if the workspace is visible and optionally restore its previously open N.
     Resume(PathBuf, Option<String>),
-    /// Show a transient notification.
-    Toast(String, Color32),
+    /// Show a transient notification at this severity.
+    Toast(String, ToastLevel),
     /// Invalidate the current frame.
     Repaint,
+}
+
+/// Severity of a [`Presentation::Toast`]; each frontend picks the color.
+///
+/// Example: a failed worktree spawn -> `Error` (danger red dot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    /// Neutral result, e.g. a step summary.
+    Info,
+    /// Completed action, e.g. a development request queued.
+    Success,
+    /// Needs attention but nothing failed, e.g. a session provider mismatch.
+    Warning,
+    /// Failed action, e.g. a lane error.
+    Error,
+}
+
+impl ToastLevel {
+    /// Shared semantic color from the theme tokens. Example: `Error` -> `palette::danger()`.
+    pub fn color(self) -> Color32 {
+        match self {
+            Self::Info => theme::text(),
+            Self::Success => theme::success(),
+            Self::Warning => theme::warning(),
+            Self::Error => theme::danger(),
+        }
+    }
 }
 
 /// Publishes events directly to the owning application's single event queue.
@@ -217,8 +244,8 @@ impl WorkspaceRuntime {
         (self.present)(Presentation::Repaint);
     }
     /// Report a process or workflow result to the owning view.
-    fn push_toast(&self, message: impl Into<String>, color: Color32) {
-        (self.present)(Presentation::Toast(message.into(), color));
+    fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
+        (self.present)(Presentation::Toast(message.into(), level));
     }
     /// Apply an event from the application's drain. The active index and visibility come from its current route.
     pub fn handle(&mut self, event: RuntimeEvent, active: usize, visible: bool) {

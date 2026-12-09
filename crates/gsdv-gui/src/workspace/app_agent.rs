@@ -122,22 +122,6 @@ impl GsdvGuiApp {
             .unwrap_or(AgentSlotId::Main);
         self.restart_agent_slot(ctx, index, slot, resume);
     }
-
-    /// Switches agent kind and starts a fresh session for that workspace.
-    pub(super) fn switch_agent_kind(
-        &mut self,
-        ctx: &egui::Context,
-        index: usize,
-        next_kind: AgentKind,
-    ) {
-        let slot = self
-            .common
-            .active_agent_slots
-            .get(index)
-            .cloned()
-            .unwrap_or(AgentSlotId::Main);
-        self.switch_agent_slot_kind(ctx, index, slot, next_kind);
-    }
 }
 
 pub(super) use shared::agent::*;
