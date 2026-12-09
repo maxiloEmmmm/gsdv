@@ -93,6 +93,11 @@ codex 的 `exec_command` 跑 login shell，会重建 PATH，gsdv 前置的 shim 
   时把结果交回通道；连接任务（后台）等通道最多 3 s，写回每个事件一行
   `{"i":N,"ok":true}` / `{"i":N,"ok":false,"error":"…","hint":"…"}`，最后 `{"done":true}`。UI 线程
   不做 IO、不等待。
+- 视口：done 行带目标面板（hello 的 `panel`）正文的可见尺寸 `"viewport":{"width":W,"height":H}`
+  （spec px，见 §6.1）；CLI 打印到 stdout：`panel ID viewport: WxH px`。尺寸由前端按当前窗口与摆放算好，
+  只在变化时以 `AppEvent::Panel(PanelAppEvent::Viewports)` 交给 `PanelHost`（不递增 rev、不触发重绘）：
+  已有面板用自己的分栏（GUI 的可见面板用上一帧实测），还不存在的面板按它的 `layout` 取默认分栏的估计。
+  `gsdv panel viewport --id ID` 不发事件、只取视口。
 - 什么算错误（只对请求回执的连接）：
   - `set` / `append` / `insert` / `remove` / `status` / `close` 的面板 id 在本 workspace 不存在：
     **不自动创建**，提示列出现有面板 id（或最接近的一个）和“用 `open` / `layout` 创建”。
@@ -138,6 +143,11 @@ watch 默认填自己的 id）。
 
 - 块按顺序纵向排列（block 布局）；`row` 的子块横向并排（inline 布局），可带 `weights`。
 - `col`（显式纵向容器）可嵌套在 `row` 里。
+- 正文是双向延伸的画布：任何块可带 `width`（spec px，40–8192，与 chart 同一单位：TUI 8px = 1 列、
+  16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块跟随父级宽度（顶层 = 可见宽度）；
+  `row` 里写了 `width` 的子块保留宽度，其余按 `weights` 分剩余宽度。宽度之和超过可见宽度时画布向右延伸：
+  GUI `ScrollArea::both`，TUI 先画到离屏行再按列贴出可见部分（Shift+滚轮 / 横向滚轮 / modal 里 ← →），
+  角落显示 `↔ 起-止/总列`。几何规则在 `gsdv-core/src/panel/canvas.rs`，两端共用。
 
 ### 6.2 块类型
 
@@ -152,6 +162,7 @@ watch 默认填自己的 id）。
 | `steps` | `items: [{text, state}]` | 计划清单：`todo` / `doing` / `done` / `failed` / `skipped` |
 | `image` | `path` / `data`（data URL） | 图片（取代 gsdv-image）；TUI 用图片协议或半格降级 |
 | `row` / `col` | `children`，`weights` | 容器 |
+| 任意 | `width` | 声明宽度（px，见 §6.1）；`set` 给 `null` 恢复自适应 |
 
 ### 6.3 更新
 
