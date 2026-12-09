@@ -204,7 +204,7 @@ impl WorkspaceRuntime {
             .ok_or("NMK has no trunk yet")?;
         let change = &state.changes[change_id];
         let gate = if change.kind == NmkTaskKind::Development {
-            Some(self.nmk_suite_job(index, change_id, "gate")?)
+            Some(self.nmk_suite_job(index, change_id, nmk_runs::Purpose::Gate)?)
         } else {
             None
         };
@@ -226,7 +226,7 @@ impl WorkspaceRuntime {
         &self,
         index: usize,
         change_id: &str,
-        purpose: &'static str,
+        purpose: nmk_runs::Purpose,
     ) -> Result<nmk_runs::Job, String> {
         let workspace = &self.workspaces[index];
         let target = workspace
@@ -272,7 +272,7 @@ impl WorkspaceRuntime {
             .get(actor)
             .cloned()
             .ok_or("assignment has no branch")?;
-        let job = self.nmk_suite_job(index, change_id, "probe")?;
+        let job = self.nmk_suite_job(index, change_id, nmk_runs::Purpose::Probe)?;
         Ok(Handled::Probe(job, branch))
     }
 
@@ -444,7 +444,7 @@ impl WorkspaceRuntime {
             }
             Checked::Ready(head, files) => (head, files),
         };
-        let state = &mut self.workspaces[index].nmk;
+        let state = &self.workspaces[index].nmk;
         state.check_result(actor, change_id, text, plan)?;
         if state
             .changes
@@ -456,51 +456,42 @@ impl WorkspaceRuntime {
             return Err("assignment branch changed while result was checked".into());
         }
         let mut gate_trunk = None;
-        let mut suite_evidence = None;
+        let mut suite = None;
         if let Some(gate) = gate {
             let (trunk, finished) = gate?;
             let summary = finished.summary();
-            if finished.report.verdict != nmk_qa::Verdict::Passed {
-                let change = state.changes.get_mut(change_id).expect("checked change");
-                let manager = change.manager.clone();
-                let failure_notice = match finished.report.verdict {
-                    nmk_qa::Verdict::Failed | nmk_qa::Verdict::Missing => {
-                        change.gate_failures.push_back(summary.clone());
-                        (change.gate_failures.len() == 3).then(|| {
-                            let attempts = change
-                                .gate_failures
-                                .drain(..)
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            format!("{change_id} failed three consecutive Suite gates.\n{attempts}")
-                        })
-                    }
-                    nmk_qa::Verdict::Invalid => Some(format!(
-                        "{change_id} could not run its Suite after a retry.\n{summary}"
-                    )),
-                    nmk_qa::Verdict::Passed => None,
-                };
-                self.mark_workspace_store_dirty();
-                if let Some(notice) = failure_notice {
+            match finished.report.verdict {
+                nmk_qa::Verdict::Passed => {}
+                nmk_qa::Verdict::Failed | nmk_qa::Verdict::Missing => {
+                    self.nmk_suite_failed(index, change_id, &summary);
+                    return Err(summary);
+                }
+                nmk_qa::Verdict::Invalid => {
+                    let manager = state.changes[change_id].manager.clone();
                     self.nmk_notify(
                         index,
                         &manager,
                         None,
-                        crate::nmk_mailbox::MailEntry::new(Some((change_id, plan)), notice),
+                        crate::nmk_mailbox::MailEntry::new(
+                            Some((change_id, plan)),
+                            format!(
+                                "{change_id} could not run its Suite after a retry.\n{summary}"
+                            ),
+                        ),
                     );
+                    return Err(summary);
                 }
-                return Err(summary);
             }
             gate_trunk = Some(trunk);
-            suite_evidence = Some(summary);
+            suite = Some(summary);
         }
-        state.result(
-            actor,
-            change_id,
-            text,
-            Some(plan),
-            suite_evidence.as_deref(),
-        )?;
+        // The Suite summary travels with K's text to M or N.
+        let text = match suite {
+            Some(summary) => format!("{text}\n\nSuite gate:\n{summary}"),
+            None => text.to_owned(),
+        };
+        let state = &mut self.workspaces[index].nmk;
+        state.result(actor, change_id, &text, Some(plan))?;
         let change = state.changes.get_mut(change_id).expect("checked change");
         change.gate_failures.clear();
         change.deliveries.insert(
@@ -538,5 +529,36 @@ impl WorkspaceRuntime {
             json!({"change_id":change_id,"branch":branch,"files":files.len(),"merge":"queued",
             "next":"gsdv puts your branch in the trial worktree for the user; the trunk gets it once the user accepts. Your next queued assignment (if any) follows. End this turn."}),
         )
+    }
+
+    /// Count a failed gate or landing Suite (D6); the third in a row goes to M with all three.
+    /// Example: gate, gate, landing failures on c84 -> one message to m1.
+    pub(super) fn nmk_suite_failed(&mut self, index: usize, change_id: &str, summary: &str) {
+        let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+            return;
+        };
+        change.gate_failures.push_back(summary.to_owned());
+        if change.gate_failures.len() < 3 {
+            self.mark_workspace_store_dirty();
+            return;
+        }
+        let attempts = change
+            .gate_failures
+            .drain(..)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (manager, plan) = (change.manager.clone(), change.plan_round());
+        self.mark_workspace_store_dirty();
+        self.nmk_notify(
+            index,
+            &manager,
+            None,
+            crate::nmk_mailbox::MailEntry::new(
+                Some((change_id, plan)),
+                format!(
+                    "{change_id} failed three consecutive Suite runs (gate or landing).\n{attempts}"
+                ),
+            ),
+        );
     }
 }

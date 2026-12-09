@@ -2776,11 +2776,10 @@ fn role_column_header(
     inherited: AgentKind,
     text: &mut String,
 ) {
-    use gsdv_core::nmk_model::{NmkRole, nmk_effort_levels};
-    let roles = [NmkRole::N, NmkRole::M, NmkRole::K];
-    let any_codex = roles
+    use gsdv_core::nmk_model::{Effort, NmkRole};
+    let any_codex = NmkRole::ALL
         .iter()
-        .any(|&role| models.role_agent_mut(role).unwrap_or(inherited) == AgentKind::Codex);
+        .any(|&role| models.role(role).agent.unwrap_or(inherited) == AgentKind::Codex);
     let header = ui.add_enabled(
         column != RoleColumn::Provider || any_codex,
         egui::Button::new(title),
@@ -2797,8 +2796,8 @@ fn role_column_header(
                         .button(agent.map(AgentKind::title).unwrap_or("D"))
                         .clicked()
                     {
-                        for role in roles {
-                            *models.role_agent_mut(role) = agent;
+                        for setting in &mut models.roles {
+                            setting.agent = agent;
                         }
                         ui.close();
                     }
@@ -2811,13 +2810,13 @@ fn role_column_header(
                     AgentKind::Claude
                 };
                 for value in
-                    std::iter::once(None).chain(nmk_effort_levels(kind).iter().copied().map(Some))
+                    std::iter::once(None).chain(Effort::levels(kind).iter().copied().map(Some))
                 {
-                    if ui.button(value.unwrap_or("D")).clicked() {
-                        for role in roles {
-                            let kind = models.role_agent_mut(role).unwrap_or(inherited);
-                            if value.is_none_or(|level| nmk_effort_levels(kind).contains(&level)) {
-                                *models.role_fields(role, kind).effort = value.map(str::to_owned);
+                    if ui.button(value.map_or("D", Effort::as_str)).clicked() {
+                        for setting in &mut models.roles {
+                            let kind = setting.agent.unwrap_or(inherited);
+                            if value.is_none_or(|level| level.supported(kind)) {
+                                setting.models.get_mut(kind).effort = value;
                             }
                         }
                         ui.close();
@@ -2831,13 +2830,12 @@ fn role_column_header(
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button(i18n::text(language, "Apply")).clicked() || enter {
-                    for role in roles {
-                        let kind = models.role_agent_mut(role).unwrap_or(inherited);
-                        let fields = models.role_fields(role, kind);
+                    for setting in &mut models.roles {
+                        let kind = setting.agent.unwrap_or(inherited);
                         if column == RoleColumn::Model {
-                            fields.model.clone_from(text);
-                        } else if let Some(provider) = fields.provider {
-                            provider.clone_from(text);
+                            setting.models.get_mut(kind).model.clone_from(text);
+                        } else if kind == AgentKind::Codex {
+                            setting.provider.clone_from(text);
                         }
                     }
                     ui.close();
@@ -2878,28 +2876,31 @@ fn nmk_model_table(
                 );
             }
             ui.end_row();
-            for (role, name) in [(NmkRole::N, "N"), (NmkRole::M, "M"), (NmkRole::K, "K")] {
+            for role in NmkRole::ALL {
+                let name = role.title();
                 ui.label(name);
-                let agent = models.role_agent_mut(role);
+                let setting = models.role_mut(role);
                 settings_select(
                     ui,
                     name,
                     "Agent",
-                    agent,
+                    &mut setting.agent,
                     &[None, Some(AgentKind::Codex), Some(AgentKind::Claude)],
                     |value| value.map(AgentKind::title).unwrap_or("D"),
                 );
-                let kind = agent.unwrap_or(inherited);
-                let fields = models.role_fields(role, kind);
+                let kind = setting.agent.unwrap_or(inherited);
+                let model = setting.models.get_mut(kind);
                 ui.add(
-                    egui_antd::Input::new(fields.model)
+                    egui_antd::Input::new(&mut model.model)
                         .placeholder("D")
                         .width(text_width),
                 );
-                ui.push_id(name, |ui| nmk_effort_select(ui, kind, fields.effort, "D"));
-                if let Some(provider) = fields.provider {
+                ui.push_id(name, |ui| {
+                    nmk_effort_select(ui, kind, &mut model.effort, "D")
+                });
+                if kind == AgentKind::Codex {
                     ui.add(
-                        egui_antd::Input::new(provider)
+                        egui_antd::Input::new(&mut setting.provider)
                             .placeholder("D")
                             .width(text_width),
                     );
@@ -2927,7 +2928,7 @@ fn nmk_global_defaults(
     workspace: AgentKind,
     provider: Option<&str>,
 ) {
-    use gsdv_core::nmk_model::{NmkRole, default_effort, default_model};
+    use gsdv_core::nmk_model::{Effort, NmkRole, default_model};
     ui.separator();
     ui.label(i18n::text(
         language,
@@ -2955,53 +2956,41 @@ fn nmk_global_defaults(
                 .width(180.0),
         );
     });
-    egui::Grid::new("nmk_global_groups")
+    egui::Grid::new("nmk_global_roles")
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
             ui.label("");
-            ui.label(i18n::text(language, "Model"));
-            ui.label(i18n::text(language, "Effort"));
+            for kind in AgentKind::all() {
+                ui.label(format!(
+                    "{} {}",
+                    kind.title(),
+                    i18n::text(language, "Model")
+                ));
+                ui.label(format!(
+                    "{} {}",
+                    kind.title(),
+                    i18n::text(language, "Effort")
+                ));
+            }
             ui.end_row();
-            for (name, kind, role, group) in [
-                (
-                    "Codex N/M",
-                    AgentKind::Codex,
-                    NmkRole::N,
-                    &mut defaults.codex_nm,
-                ),
-                (
-                    "Codex K",
-                    AgentKind::Codex,
-                    NmkRole::K,
-                    &mut defaults.codex_k,
-                ),
-                (
-                    "Claude N/M/K",
-                    AgentKind::Claude,
-                    NmkRole::N,
-                    &mut defaults.claude,
-                ),
-            ] {
-                ui.label(name);
-                ui.add(
-                    egui_antd::Input::new(&mut group.model)
-                        .placeholder(default_model(role, kind))
-                        .width(180.0),
-                );
-                let mut effort = (!group.effort.is_empty()).then(|| group.effort.clone());
-                ui.push_id(name, |ui| {
-                    nmk_effort_select(
-                        ui,
-                        kind,
-                        &mut effort,
-                        if default_effort(role, kind) == "xhigh" {
-                            "D (xhigh)"
-                        } else {
-                            "D (high)"
-                        },
-                    )
-                });
-                group.effort = effort.unwrap_or_default();
+            for role in NmkRole::ALL {
+                ui.label(role.title());
+                for kind in AgentKind::all() {
+                    let setting = defaults.roles[role.index()].get_mut(kind);
+                    ui.add(
+                        egui_antd::Input::new(&mut setting.model)
+                            .placeholder(default_model(role, kind))
+                            .width(130.0),
+                    );
+                    ui.push_id((role.title(), kind.title()), |ui| {
+                        nmk_effort_select(
+                            ui,
+                            kind,
+                            &mut setting.effort,
+                            effort_default_label(Effort::default_for(role, kind)),
+                        )
+                    });
+                }
                 ui.end_row();
             }
         });
@@ -3035,30 +3024,32 @@ fn nmk_global_defaults(
     });
 }
 
+/// Label of an unset effort naming the built-in level, e.g. XHigh -> "D (xhigh)".
+fn effort_default_label(level: gsdv_core::nmk_model::Effort) -> &'static str {
+    use gsdv_core::nmk_model::Effort;
+    match level {
+        Effort::Medium => "D (medium)",
+        Effort::High => "D (high)",
+        Effort::XHigh => "D (xhigh)",
+    }
+}
+
 /// Select the effort in one role's row, e.g. Default (xhigh) clears the Codex N override.
 fn nmk_effort_select(
     ui: &mut Ui,
     kind: AgentKind,
-    value: &mut Option<String>,
+    value: &mut Option<gsdv_core::nmk_model::Effort>,
     fallback: &'static str,
 ) {
+    use gsdv_core::nmk_model::Effort;
     let levels: Vec<_> = std::iter::once(None)
-        .chain(
-            gsdv_core::nmk_model::nmk_effort_levels(kind)
-                .iter()
-                .copied()
-                .map(Some),
-        )
+        .chain(Effort::levels(kind).iter().copied().map(Some))
         .collect();
-    let mut selected = levels
-        .iter()
-        .copied()
-        .find(|level| *level == value.as_deref())
-        .flatten();
+    let mut selected = value.filter(|level| level.supported(kind));
     if settings_select(ui, "effort", "Effort", &mut selected, &levels, |level| {
-        level.unwrap_or(fallback)
+        level.map_or(fallback, Effort::as_str)
     }) {
-        *value = selected.map(str::to_owned);
+        *value = selected;
     }
 }
 

@@ -36,7 +36,7 @@ pub async fn collect(input: &Input) -> Facts {
     }
     if let Some((document, step)) = &input.step_doc
         && let Ok(text) = tokio::fs::read_to_string(document).await
-        && let Some(body) = step_body(&text, step)
+        && let Some(body) = super::nmk_spec::step_body(&text, step)
     {
         facts.step_paths = existing_paths(body, &input.workspace, input.repo.as_deref()).await;
     }
@@ -73,14 +73,9 @@ pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus
     let implemented = cases
         .iter()
         .filter(|case| {
-            let kind = if case.target.is_some() {
-                "benchmark"
-            } else {
-                "business"
-            };
             suites
                 .iter()
-                .any(|suite| suite.kind == kind && suite.features.contains(&case.feature))
+                .any(|suite| suite.kind == case.kind() && suite.features.contains(&case.feature))
         })
         .count();
     Some(super::nmk_profile::CaseStatus {
@@ -141,33 +136,6 @@ async fn behind(repo: &Path, base: &str, trunk: &str) -> Option<u64> {
         .ok()?
         .parse()
         .ok()
-}
-
-/// task 文档里一个 step 的正文：标题行之后到下一个二级标题为止。
-/// Example: "## [ ]aaaaaa 标题\n正文\n## [x]bbbbbb 下一个" + "aaaaaa" -> Some("正文\n")。
-pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
-    let mut start = None;
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let heading = line.starts_with("## ");
-        if let Some(begin) = start
-            && heading
-        {
-            return Some(&text[begin..offset]);
-        }
-        if heading && start.is_none() {
-            let rest = line[3..].trim_start();
-            let id = rest
-                .strip_prefix("[ ]")
-                .or_else(|| rest.strip_prefix("[x]"))
-                .or_else(|| rest.strip_prefix("[X]"));
-            if id.is_some_and(|id| id.starts_with(step)) {
-                start = Some(offset + line.len());
-            }
-        }
-        offset += line.len();
-    }
-    start.map(|begin| &text[begin..])
 }
 
 /// 正文里像路径的片段：含 `/`、不是 URL，去掉包裹的标点。

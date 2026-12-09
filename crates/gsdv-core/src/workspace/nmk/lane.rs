@@ -421,7 +421,7 @@ impl WorkspaceRuntime {
                         document: node.document.clone(),
                         step: target.rsplit('-').next().unwrap_or(target).to_owned(),
                         change: change_id.clone(),
-                        purpose: "land",
+                        purpose: crate::nmk_runs::Purpose::Land,
                     },
                 ))
             })
@@ -887,6 +887,7 @@ impl WorkspaceRuntime {
                 }
             }
             Landed::SuiteFailed(summary) => {
+                self.nmk_suite_failed(index, change_id, &summary);
                 let feedback = format!("Suite failed on the landing candidate.\n{summary}");
                 if let Some(round) = self.workspaces[index]
                     .nmk

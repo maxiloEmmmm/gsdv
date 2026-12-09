@@ -135,88 +135,35 @@ pub fn pick_worker(state: &NmkState, manager: &str, change_id: &str) -> Pick {
         .map_or(Pick::New, |(id, _)| Pick::Existing((*id).clone()))
 }
 
-/// Checklist mark of an item not verified yet.
-const UNCHECKED: &str = "[ ]";
-/// Checklist marks of a verified item.
-const CHECKED: [&str; 2] = ["[x]", "[X]"];
-
-/// A checklist counts as evidence when it has checked items and none unchecked.
-/// Example: "- [x] smoke\n- [x] build" -> true, "- [x] a\n- [ ] b" -> false.
-pub fn evidence_complete(text: &str) -> bool {
-    let mut checked = 0;
-    for line in text.lines().map(str::trim_start) {
-        let item = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .unwrap_or("");
-        if item.starts_with(UNCHECKED) {
-            return false;
-        }
-        if CHECKED.iter().any(|mark| item.starts_with(mark)) {
-            checked += 1;
-        }
-    }
-    checked > 0
-}
-
-/// What a new worker result triggers, e.g. a lone K with full evidence -> AutoReview.
+/// What a K's result triggers, e.g. a result whose Suite gate passed -> AutoReview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultRoute {
     /// Send straight to the source N for acceptance.
     AutoReview,
-    /// All current-plan workers reported (or M awaits it); M summarizes.
+    /// M decides (no Suite gate, a conflict, or M awaits the change).
     WakeManager,
-    /// Other workers on this plan are still running; only the ledger changes.
+    /// The result is held out of the trial worktree; it routes once it gets in.
     Wait,
 }
 
-/// Route a result on `change_id`, e.g. 1 of 2 workers reported -> Wait.
-pub fn route_result(state: &NmkState, change_id: &str) -> ResultRoute {
+/// Route the result `worker` delivered on `change_id`, e.g. a gated, mergeable result -> AutoReview.
+pub fn route_result(state: &NmkState, change_id: &str, worker: &str) -> ResultRoute {
+    use super::nmk_model::NmkMergeStatus;
     let Some(change) = state.changes.get(change_id) else {
         return ResultRoute::Wait;
     };
-    let current = change.current_workers();
-    let reported = current
-        .iter()
-        .filter(|worker| change.results.contains_key(**worker))
-        .count();
-    if reported < current.len() {
-        return if state.awaits.contains(change_id) {
-            ResultRoute::WakeManager
-        } else {
-            ResultRoute::Wait
-        };
-    }
-    // A result held out of the integration worktree routes once it gets in.
-    let waiting = current.iter().any(|worker| {
-        matches!(
-            change.merges.get(*worker),
-            Some(super::nmk_model::NmkMergeStatus::Waiting { .. })
-        )
-    });
-    if waiting {
-        return ResultRoute::Wait;
-    }
-    let mergeable = current.iter().all(|worker| {
-        change.merges.get(*worker).is_none_or(|status| {
-            !matches!(status, super::nmk_model::NmkMergeStatus::Conflict { .. })
-        })
-    });
-    if current.len() == 1
-        && mergeable
-        && (change
+    match change.merges.get(worker) {
+        Some(NmkMergeStatus::Waiting { .. }) => ResultRoute::Wait,
+        Some(NmkMergeStatus::Conflict { .. }) => ResultRoute::WakeManager,
+        _ if change
             .deliveries
-            .get(current[0])
+            .get(worker)
             .is_some_and(|delivery| delivery.gate_trunk.is_some())
-            || change
-                .evidence
-                .get(current[0])
-                .is_some_and(|text| evidence_complete(text)))
-        && !state.awaits.contains(change_id)
-    {
-        ResultRoute::AutoReview
-    } else {
-        ResultRoute::WakeManager
+            && !state.awaits.contains(change_id) =>
+        {
+            ResultRoute::AutoReview
+        }
+        _ => ResultRoute::WakeManager,
     }
 }
 

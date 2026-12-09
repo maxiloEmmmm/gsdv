@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 /// Bound reads of provider transcripts and requirement files.
 const AUDIT_BYTES: u64 = 2 * 1024 * 1024;
@@ -15,8 +14,6 @@ const AUDIT_BYTES: u64 = 2 * 1024 * 1024;
 pub struct Baseline {
     /// Repository root used for all Git paths.
     repo: PathBuf,
-    /// Exact committed source tree at the start of the turn.
-    head: String,
     /// Paths already dirty before the provider wrote.
     dirty: BTreeSet<String>,
 }
@@ -35,12 +32,13 @@ pub async fn baseline(workspace: &Path) -> Result<Baseline> {
     let repo = nmk_worktree::repo_root(workspace)
         .await
         .context("missing workspace repo")?;
-    let head = nmk_git::git(&repo, &["rev-parse", "HEAD"], &[]).await?;
     let dirty = nmk_trunk::status(&repo).await?.into_iter().collect();
-    Ok(Baseline { repo, head, dirty })
+    Ok(Baseline { repo, dirty })
 }
 
-/// Review only new changes made during the authenticated live turn.
+/// Review only new changes made during the authenticated live turn. The N's direct writes are
+/// replayed on the trunk as it is now, so a `spec` commit earlier in the turn (which moves the
+/// trunk) does not shield a later direct write. Example: spec edit, then Edit -> restored.
 pub async fn inspect(
     workspace: &Path,
     before: Baseline,
@@ -52,16 +50,17 @@ pub async fn inspect(
     let mut finding = Findings::default();
     let changed = nmk_trunk::status(&before.repo).await?;
     let edits = explicit_writes(workspace, &before.repo, kind, session, start, end).await;
-    let same_head = nmk_git::git(&before.repo, &["rev-parse", "HEAD"], &[]).await? == before.head;
+    let head = nmk_git::git(&before.repo, &["rev-parse", "HEAD"], &[]).await?;
     for path in changed
         .into_iter()
         .filter(|path| !before.dirty.contains(path))
     {
-        let restored = if same_head
-            && let Some(edits) = edits.get(&path)
+        let restored = if let Some(edits) = edits.get(&path)
             && safe_document(workspace, &before.repo, &path)
         {
-            restore_exact(&before, &path, edits).await.unwrap_or(false)
+            restore_exact(&before.repo, &head, &path, edits)
+                .await
+                .unwrap_or(false)
         } else {
             false
         };
@@ -98,20 +97,10 @@ async fn explicit_writes(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> BTreeMap<String, Vec<Write>> {
-    let reads = async {
-        let path = session_stream::locate_session_file(kind, session).await?;
-        let mut file = tokio::fs::File::open(path).await.ok()?;
-        let length = file.seek(std::io::SeekFrom::End(0)).await.ok()?;
-        let offset = length.saturating_sub(AUDIT_BYTES);
-        file.seek(std::io::SeekFrom::Start(offset)).await.ok()?;
-        let mut bytes = Vec::new();
-        file.take(length - offset)
-            .read_to_end(&mut bytes)
-            .await
-            .ok()?;
-        Some(bytes)
-    }
-    .await;
+    let reads = match session_stream::locate_session_file(kind, session).await {
+        Some(path) => super::nmk_usage::tail(&path, AUDIT_BYTES).await,
+        None => None,
+    };
     let mut writes: BTreeMap<String, Vec<Write>> = BTreeMap::new();
     let Some(bytes) = reads else { return writes };
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -256,14 +245,10 @@ fn safe_document(workspace: &Path, repo: &Path, relative: &str) -> bool {
         && repo.join(path).starts_with(documented)
 }
 
-/// Reproduce the provider's writes from the committed file and restore only an exact match.
-async fn restore_exact(before: &Baseline, path: &str, writes: &[Write]) -> Result<bool> {
-    let committed = nmk_git::git_raw(
-        &before.repo,
-        &["show", &format!("{}:{path}", before.head)],
-        &[],
-    )
-    .await?;
+/// Reproduce the provider's writes from the file committed at `head` and restore only an
+/// exact match. Example: one Edit of a tracked spec -> the committed bytes come back.
+async fn restore_exact(repo: &Path, head: &str, path: &str, writes: &[Write]) -> Result<bool> {
+    let committed = nmk_git::git_raw(repo, &["show", &format!("{head}:{path}")], &[]).await?;
     if committed.len() as u64 > AUDIT_BYTES {
         return Ok(false);
     }
@@ -282,40 +267,27 @@ async fn restore_exact(before: &Baseline, path: &str, writes: &[Write]) -> Resul
             }
         }
     }
-    let working = before.repo.join(path);
+    let working = repo.join(path);
     // An editor or another process may have changed the same file. Preserve those bytes.
     if !tokio::fs::symlink_metadata(&working)
         .await?
         .file_type()
         .is_file()
-        || !tokio::fs::canonicalize(&working)
-            .await?
-            .starts_with(&before.repo)
+        || !tokio::fs::canonicalize(&working).await?.starts_with(repo)
         || tokio::fs::metadata(&working).await?.len() != expected.len() as u64
         || tokio::fs::read(&working).await? != expected.as_bytes()
-        || nmk_git::git(&before.repo, &["rev-parse", "HEAD"], &[]).await? != before.head
+        || nmk_git::git(repo, &["rev-parse", "HEAD"], &[]).await? != head
     {
         return Ok(false);
     }
-    let (unstaged, _, _) = nmk_git::git_exit(
-        &before.repo,
-        &["diff", "--cached", "--quiet", "--", path],
-        &[],
-    )
-    .await?;
+    let (unstaged, _, _) =
+        nmk_git::git_exit(repo, &["diff", "--cached", "--quiet", "--", path], &[]).await?;
     if !unstaged {
         return Ok(false);
     }
     nmk_git::git(
-        &before.repo,
-        &[
-            "restore",
-            "--worktree",
-            "--source",
-            &before.head,
-            "--",
-            path,
-        ],
+        repo,
+        &["restore", "--worktree", "--source", head, "--", path],
         &[],
     )
     .await?;

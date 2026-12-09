@@ -63,8 +63,10 @@ pub(super) struct NmkTui {
     graph_rect: TuiRect,
     /// Reply list and its hit targets.
     tabs: ReplyTabs,
-    /// Click targets for the painted draft discard controls.
-    draft_discard: Vec<(TuiRect, u64)>,
+    /// Click targets of the painted pending items.
+    drafts: nmk_replies::DraftHits,
+    /// Pending items the user expanded to read in full.
+    drafts_expanded: BTreeSet<u64>,
     /// Lower terminal owner, independent of the graph's selected agent.
     reply: Option<String>,
     /// Upper native terminal viewport.
@@ -158,7 +160,14 @@ impl NativePane {
             .map(WorkspaceTerminalHost::tui_key_modes)
             .unwrap_or_default();
         if let Some(bytes) = termframe::input::encode_key(&key, modes) {
-            app.nmk_write_input(workspace, id, *kind, bytes);
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Input(
+                    workspace.to_owned(),
+                    id.clone(),
+                    *kind,
+                    NmkInput::Keys(bytes),
+                ),
+            )));
         }
     }
 
@@ -278,6 +287,7 @@ impl NmkTui {
                 self.graph.lower_area,
                 &tabs,
                 self.reply.as_deref(),
+                view.startup.as_ref(),
                 app.common.app_language,
             );
         }
@@ -310,15 +320,18 @@ impl NmkTui {
             .reply
             .as_deref()
             .and_then(|id| self.graph.node_label(id));
-        self.draft_discard.clear();
+        self.drafts = Default::default();
         let mut reply_body = pane_body(reply_area);
         if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
+            self.drafts_expanded
+                .retain(|id| drafts.iter().any(|draft| draft.id == *id));
             let rows = nmk_replies::draw_drafts(
                 app.common.app_language,
                 frame,
                 reply_body,
                 drafts,
-                &mut self.draft_discard,
+                &self.drafts_expanded,
+                &mut self.drafts,
             );
             reply_body.y += rows;
             reply_body.height -= rows;
@@ -487,7 +500,14 @@ impl NmkTui {
             && let Some((id, kind)) = &pane.target
         {
             pane.terminal.live();
-            app.nmk_paste(&workspace, id, *kind, text.to_owned());
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                RuntimeEvent::Input(
+                    workspace,
+                    id.clone(),
+                    *kind,
+                    NmkInput::Paste(text.to_owned()),
+                ),
+            )));
         }
     }
 
@@ -499,16 +519,22 @@ impl NmkTui {
             // A click names the input owner again, e.g. on the upper terminal.
             self.notice = None;
         }
+        let draft_at = |rows: &[(TuiRect, u64)]| {
+            rows.iter()
+                .find(|(rect, _)| rect.contains(x, y))
+                .map(|(_, id)| *id)
+        };
         if click
             && let Some(id) = &self.reply
-            && let Some((_, draft)) = self
-                .draft_discard
-                .iter()
-                .find(|(rect, _)| rect.contains(x, y))
+            && let Some(draft) = draft_at(&self.drafts.discard)
         {
             app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::DiscardDraft(self.workspace.clone(), id.clone(), *draft),
+                RuntimeEvent::DiscardDraft(self.workspace.clone(), id.clone(), draft),
             )));
+        } else if click && let Some(draft) = draft_at(&self.drafts.toggle) {
+            if !self.drafts_expanded.remove(&draft) {
+                self.drafts_expanded.insert(draft);
+            }
         } else if click && self.reply_terminal.close.contains(x, y) {
             self.close(Focus::ReplyTerminal, app);
         } else if click && self.main_terminal.close.contains(x, y) {

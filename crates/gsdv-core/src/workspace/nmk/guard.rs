@@ -128,7 +128,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Reclaim evidence seven days after a change lands, keeping the benchmark history.
+    /// Reclaim evidence seven days after a change lands or leaves the ledger.
     fn nmk_sweep_evidence(&mut self, index: usize) {
         let workspace = &self.workspaces[index];
         let Some(view) = self.nmk_views.get_mut(&workspace.path) else {
@@ -157,10 +157,26 @@ impl WorkspaceRuntime {
             })
             .map(|(change, _)| change.clone())
             .collect();
-        if expired.is_empty() {
-            return;
-        }
+        let known: BTreeSet<String> = workspace.nmk.changes.keys().cloned().collect();
         self.background_runtime.spawn(async move {
+            let mut expired = expired;
+            // Evidence of a change that left the ledger (withdrawn) also ages out after 7 days.
+            if let Ok(mut entries) = tokio::fs::read_dir(dir.join("evidence")).await {
+                let cutoff = std::time::SystemTime::now()
+                    .checked_sub(Duration::from_secs(7 * 24 * 60 * 60))
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let old = entry
+                        .metadata()
+                        .await
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|modified| modified < cutoff);
+                    if old && !known.contains(&name) && crate::nmk_qa::safe_segment(&name) {
+                        expired.push(name);
+                    }
+                }
+            }
             for change in expired {
                 let evidence = dir.join("evidence").join(&change);
                 if let Err(error) = tokio::fs::remove_dir_all(evidence).await

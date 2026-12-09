@@ -14,6 +14,29 @@ const COALESCE: Duration = Duration::from_millis(300);
 /// After handing over a digest, treat the agent as busy until its turn becomes visible.
 const SETTLE: Duration = Duration::from_secs(2);
 impl WorkspaceRuntime {
+    /// Add a mention to `agent`'s next digest without waking or starting it.
+    /// Example: m1 hears about an N's dirty paths with its next real event.
+    pub(super) fn nmk_mention(&mut self, index: usize, agent: &str, text: String) {
+        let path = self.workspaces[index].path.clone();
+        let entry = MailEntry::mention(text);
+        let delivered = self.workspaces[index].nmk.was_delivered(agent, entry.hash);
+        nmk_journal::record(
+            &path,
+            NmkEvent::Mail,
+            json!({"agent": agent, "hash": format!("{:016x}", entry.hash), "mention": true,
+                "head": entry.text.lines().next().unwrap_or_default()}),
+        );
+        // A repeated mention is simply dropped; it never trips the breaker of anyone.
+        let _ = self
+            .nmk_views
+            .entry(path)
+            .or_default()
+            .mailboxes
+            .entry(agent.to_owned())
+            .or_default()
+            .push(entry, delivered);
+    }
+
     /// Queue an event for `agent` and wake it when idle. `from` is the agent whose command
     /// produced the event, blamed when the same event repeats. Example: m1 dispatch -> k2 entry.
     pub(super) fn nmk_notify(

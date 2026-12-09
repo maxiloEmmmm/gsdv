@@ -1,6 +1,7 @@
 //! Selected NMK node rendered through the desktop Agent terminal and its context menu.
 use super::*;
 use crate::workspace::nmk_model::NmkAgentAction;
+use gsdv_core::workspace::nmk::NmkInput;
 
 impl GsdvGuiApp {
     /// Render only the selected node's PTY. Example: reopening k1 uses its own process and selection buffer.
@@ -31,9 +32,9 @@ impl GsdvGuiApp {
                                 .on_hover_text(i18n::text(language, "Discard pending item"))
                                 .clicked()
                             {
-                                discard = Some(draft.id());
+                                discard = Some(draft.id);
                             }
-                            ui.label(draft.label());
+                            ui.label(draft.action.label());
                         });
                     }
                 },
@@ -48,7 +49,7 @@ impl GsdvGuiApp {
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
-        let output = self.nmk_host_mut(path, id).and_then(|host| {
+        let mut output = self.nmk_host_mut(path, id).and_then(|host| {
             host.ui(
                 ui,
                 theme,
@@ -56,8 +57,22 @@ impl GsdvGuiApp {
                 accept_input,
                 accept_input,
                 TerminalInputShortcutScope::AgentSurface,
+                InputRoute::Output,
             )
         });
+        let kind = {
+            let workspace = &self.common.workspace.workspaces[self.active_workspace()];
+            self.nmk_agent_kind(workspace, id)
+        };
+        // Keys reach the PTY only through the NMK input event, which observes `done` and
+        // the user's turn first.
+        if let Some(bytes) = output
+            .as_mut()
+            .map(|output| std::mem::take(&mut output.input))
+            && !bytes.is_empty()
+        {
+            self.queue_nmk_input(path, id, kind, NmkInput::Keys(bytes));
+        }
         let response = if let Some(output) = &output {
             output.response.clone()
         } else {
@@ -75,10 +90,7 @@ impl GsdvGuiApp {
             )
         };
         let workspace = &self.common.workspace.workspaces[self.active_workspace()];
-
-        let state = &workspace.nmk;
-        let kind = self.nmk_agent_kind(workspace, id);
-        let config = state.agent_config(id);
+        let config = workspace.nmk.agent_config(id);
         let mut slot_action = None;
         let mut pause_action = None;
         let mut quick_reply = None;
@@ -105,11 +117,8 @@ impl GsdvGuiApp {
             )));
         }
         let helix_dir = config.helix_work_dir.clone();
-        if let Some(reply) = quick_reply
-            && let Some(host) = self.nmk_host_mut(path, id)
-        {
-            host.paste_text(&reply);
-            host.submit_current_input();
+        if let Some(reply) = quick_reply {
+            self.queue_nmk_input(path, id, kind, NmkInput::Reply(reply));
         }
         if let Some(action) = slot_action {
             self.nmk_terminal_action(ui.ctx(), path, id, action);
@@ -129,6 +138,13 @@ impl GsdvGuiApp {
                 helix_dir,
             );
         }
+    }
+
+    /// Send user input to a node through the NMK input event. Example: `done\r` for an N.
+    fn queue_nmk_input(&self, path: &Path, id: &str, kind: AgentKind, input: NmkInput) {
+        self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            RuntimeEvent::Input(path.to_owned(), id.to_owned(), kind, input),
+        )));
     }
 
     /// Draw Agent settings for the addressed graph node. Example: right-click an unopened K to configure it.
@@ -153,7 +169,7 @@ impl GsdvGuiApp {
             kind,
             config.model_override(kind),
             config.provider_override(kind),
-            Some(effort),
+            Some(effort.as_str()),
             (kind == AgentKind::Codex).then_some(true),
             None,
             config.helix_work_dir.as_deref(),

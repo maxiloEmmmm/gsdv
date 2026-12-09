@@ -89,9 +89,13 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     '-c', workspace, @binary, 'tui', '--fps', '60')
   begin
     manager = identity('m1')
-    # c1 is an open assignment, so gsdv resumes k1 itself with one recovery summary.
+    # c1 is an open assignment, so gsdv resumes k1 itself. A K never handed its active
+    # assignment gets it as the assignment itself (with its new worktree), not as a recovery.
     worker = identity('k1')
-    wait_for('k1 recovery summary') { File.read(peer_file('k1', '.messages')).include?('[NMK recovery for k1]') rescue false }
+    wait_for('k1 resumed with c1') do
+      text = File.read(peer_file('k1', '.messages')) rescue ''
+      text.include?('[NMK recovery for k1]') || text.include?('assignment c1 plan 0')
+    end
     rejected(worker, "Only the change's manager", 'dispatch', 'c1', 'Unauthorized', '--plan', '0', '--label', 'x')
     question = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0').fetch('question_id')
     retry_reply = cli(worker, 'ask', 'c1', 'Which fixture should verify the rollback?', '--plan', '0')
@@ -225,8 +229,10 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     end
     File.unlink(File.join(@peers, 'reject-queue'))
     cli(manager, 'halt', 'Shared toolchain is unavailable')
-    wait_for('halt reason appears on the manager tab') do
-      `#{server.join(' ')} capture-pane -p`.include?('Shared toolchain')
+    # The compact tree names the pause under the manager tab; the reason is in the ledger.
+    wait_for('halt pause appears on the manager tab with its reason') do
+      `#{server.join(' ')} capture-pane -p`.include?('Workspace paused') &&
+        JSON.parse(File.read(store)).fetch('workspaces').first.fetch('nmk').dig('environment_pause', 'reason').to_s.include?('Shared toolchain')
     end
     puts 'PASS NMK auto-resumes, auto-parks and reuses workers, breaks on failing delivery, with shared-fault recovery'
   rescue

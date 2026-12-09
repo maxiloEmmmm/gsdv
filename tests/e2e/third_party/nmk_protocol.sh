@@ -18,6 +18,10 @@
 # Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
 # (Ks of the step first, in-flight overlaps, paths named in the step body); development
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
+# Round seven also checks: Enter typed while N's turn runs does not open a user turn; a flat
+# (format 1) settings ledger migrates to per-role settings and the K launches with its
+# migrated effort; M's `dispatch --provider` does not override the user's menu choice; spec
+# lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
@@ -71,6 +75,32 @@ def suite_limit(old_value, value)
   until_true("Suite concurrency saved as #{value}") do
     JSON.parse(File.read(@store)).dig('nmk_defaults', 'suite_concurrency') == value
   end
+end
+
+# The NMK settings table shows the project rows (K with its migrated effort) and the
+# per-role global defaults, and its [Cancel] button closes it unsaved.
+def settings_table_renders
+  target = 'nmk:0.0'
+  click = lambda do |text|
+    line, y = until_true("visible #{text}") do
+      tmux('capture-pane', '-p', '-t', target).lines.each_with_index.find { |row, _| row.include?(text) }
+    end
+    x = line.index(text) + text.length / 2 + 1
+    tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
+  end
+  click.call('NMK Settings')
+  table = until_true('settings table') do
+    screen = tmux('capture-pane', '-p', '-t', target)
+    screen if screen.include?('Shared Codex provider') && screen.include?('[Cancel]')
+  end
+  rows = table.lines
+  abort "project K row lacks its effort: #{table}" unless rows.any? { |l| l.match?(/\bK\s+D ▾\s+D\s+medium ▾/) }
+  %w[N M].each do |role|
+    abort "global #{role} defaults: #{table}" unless rows.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh ▾\s+opus-5\.5\s+high ▾/) }
+  end
+  abort "global K defaults: #{table}" unless rows.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high ▾\s+opus-5\.5\s+high ▾/) }
+  click.call('[Cancel]')
+  until_true('Cancel did not close the table') { !tmux('capture-pane', '-p', '-t', target).include?('Shared Codex provider') }
 end
 
 # Read the private ledger. Example: registry['changes']['c1'].
@@ -153,7 +183,9 @@ end
 # Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
 def node_menu(label, item)
   screen = until_true("missing #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(label) }
-  row = screen.lines.index { |line| line.include?(label) }
+  # Prefer the tree row (label then its >_ button) over an open terminal's title.
+  tree = /#{Regexp.escape(label)} >_/
+  row = screen.lines.index { |line| line.match?(tree) } || screen.lines.index { |line| line.include?(label) }
   x = screen.lines[row].index(label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
   menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(item) }
@@ -171,7 +203,7 @@ def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
   row = screen.lines.index { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
   line = screen.lines[row]
   x = line.index(label)
-  x = line.index('↵', x) || x unless reply_tab
+  x = line.index('>_', x) || x unless reply_tab
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
@@ -292,7 +324,7 @@ def round7(tmp, binary)
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
   doc = desktop + '/t001.task-navigation.md'
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
-  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\n\n### [ ]dddddd Nested heading"))
+  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\nLegacy note: the runner is qa-run.\n\n### [ ]dddddd Nested heading"))
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
     File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n## [x]ffffff Shipped\n") }
   end
@@ -392,7 +424,11 @@ def round7(tmp, binary)
                    c9: legacy.(nil, 'development', pending).merge(source_n: nested)},
          decisions: {d1: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Which shortcut opens search?', answer: nil},
                      d2: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}},
-         sessions: {nested => {codex: SecureRandom.uuid}}}
+         sessions: {nested => {codex: SecureRandom.uuid}},
+         # Format 1 settings: flat per (agent, role) fields, migrated to `roles` on load.
+         models: {format_version: 1, codex_k_effort: 'medium', claude_effort: 'medium'},
+         # The user picked Codex for k1 from its menu; M's dispatch --provider must not win.
+         providers: {k1: 'codex'}}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
@@ -416,6 +452,11 @@ def round7(tmp, binary)
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
   moved = until_true('source_moved not journaled') { journal.find { |row| row['ev'] == 'source_moved' } }['moved']
+  until_true('flat settings were not migrated to roles') do
+    models = registry['models']
+    models['format_version'] == 2 && models.dig('roles', 2, 'codex', 'effort') == 'medium' &&
+      models.dig('roles', 0, 'claude', 'effort') == 'medium' && !models.key?('codex_k_effort')
+  end
   abort "source_moved #{moved}" unless moved == [{'change' => 'c1', 'from' => project_n, 'to' => keyboard, 'decisions' => ['d1']}]
 
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
@@ -462,8 +503,13 @@ def round7(tmp, binary)
   end
 
   # Start the non-descendants first (they move the selection), then the desktop chain.
-  node_menu('Root', 'Start agent')
+  # The compact tree shows the repository as [ ▤ ] and the current project in the header;
+  # other projects are in its ▾ picker.
+  node_menu('[ ▤ ]', 'Start agent')
   identity(repo_n)
+  header = until_true('project picker') { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.first.then { |l| l if l.include?('▾') } }
+  x = header.index('▾', header.index('▤') + 1) + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};1M\e[<0;#{x};1m")
   node_menu('server', 'Start agent')
   identity(server_n)
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
@@ -476,17 +522,23 @@ def round7(tmp, binary)
   File.write(hold_n, '')
   begin
     long_turn(keyboard, 0.1)
-    until_true('Step N animates its own title, Task and Project in the terminal') do
-      rows = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
-      row = rows.find { |r| r.gsub(/\e\[[0-9;:]*m/, '').match?(/desktop.*navigation.*Keyboard/) }
-      row && %w[desktop navigation Keyboard].all? { |label| !row.split('>_').first.include?(label) } &&
-        rows.any? { |r| r.include?('Mouse') }
+    # An animated title colors each character, so its raw row no longer holds the label
+    # as one run; the idle sibling Mouse stays plain.
+    until_true('Step N animates its own title, Task and Project in the tree') do
+      raw = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
+      plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
+      %w[desktop navigation Keyboard].all? do |label|
+        at = plain.index { |r| r.include?(label) }
+        at && !raw[at].include?(label)
+      end && raw.any? { |r| r.include?('Mouse') }
     end
   ensure
     FileUtils.rm_f(hold_n)
   end
   until_true('Step N titles return to their normal color') do
-    tmux('capture-pane','-p','-e','-t','nmk:0.0').lines.any? { |r| %w[desktop navigation Keyboard].all? { |word| r.include?(word) } }
+    raw = tmux('capture-pane','-p','-e','-t','nmk:0.0').lines
+    plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
+    %w[desktop navigation Keyboard].all? { |label| (at = plain.index { |r| r.include?(label) }) && raw[at].include?(label) }
   end
   abort "step N lacks the moved question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
   node_menu('navigation', 'Start agent')
@@ -507,6 +559,15 @@ def round7(tmp, binary)
   rejected(pn, '--node', 'submit', 'development', 'For the step', '--node', keyboard)
   rejected(pn, '--node', 'submit', 'smoke', 'For the step', '--node', keyboard)
   rejected(kb, '不是由用户开启', 'submit', 'development', 'Automatic checkout')
+  # Enter while the N's turn runs answers the provider (an approval, a queued message); it
+  # reaches the terminal through the input event but does not open a user turn.
+  long_turn(keyboard, 3)
+  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
+  rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
+  until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }
+  until_true('the keyboard N did not become idle') do
+    journal.reverse.find { |row| row['agent'] == keyboard && %w[busy idle].include?(row['ev']) }&.fetch('ev') == 'idle'
+  end
   user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true)
   submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
   change = submitted.fetch('change_id')
@@ -520,8 +581,11 @@ def round7(tmp, binary)
   rejected(m1, 'exclude each other', 'dispatch', change, 'x', '--plan', '0', '--new', '--to', 'k1')
   rejected(m1, 'pass its plan', 'dispatch', change, 'x', '--plan', '7', '--new')
   abort "a refused dispatch created a K: #{registry['workers']}" unless registry.fetch('workers', {}).empty?
-  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0', '--new').fetch('worker_id')
+  worker = cli(m1, 'dispatch', change, 'Implement the shortcuts', '--plan', '0', '--new', '--provider', 'claude').fetch('worker_id')
   k = identity(worker)
+  abort "M's --provider overrode the user's menu choice: #{registry['providers']}" unless worker == 'k1' &&
+    registry.dig('providers', worker) == 'codex' && registry.dig('dispatch_providers', worker) == 'claude'
+  abort "k1 did not launch with its migrated effort: #{k['argv']}" unless JSON.parse(k['argv']).include?('model_reasoning_effort="medium"')
   abort 'K injected a Cargo directory' if k.key?('CARGO_TARGET_DIR')
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
@@ -534,7 +598,7 @@ def round7(tmp, binary)
       if attempt < 2
         registry.dig('changes', change, 'gate_failures')&.size == attempt + 1
       else
-        digests('m1').any? { |digest| digest.include?("#{change} failed three consecutive Suite gates") }
+        digests('m1').any? { |digest| digest.include?("#{change} failed three consecutive Suite runs") }
       end
     end
   end
@@ -584,6 +648,7 @@ def round7(tmp, binary)
       end
     end
   end
+  settings_table_renders
   suite_limit(2, 1)
   # Capture PIDs before Ctrl-C and verify both the recipe and the lease heartbeat exit.
   begin
@@ -786,7 +851,7 @@ def round7(tmp, binary)
   begin
     # Show the Step column in the running terminal while the landing recipe holds its lease.
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
-    until_true('Step landing badge') { tmux('capture-pane','-p','-t','nmk:0.0').lines.any? { |row| row.include?('Keyboard') && row.match?(/Merge recheck|⟳/) } }
+    until_true('Step landing badge') { tmux('capture-pane','-p','-t','nmk:0.0').lines.any? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   ensure
     FileUtils.rm_f(pause)
   end
@@ -799,7 +864,7 @@ def round7(tmp, binary)
   abort 'squash used the wrong git identity' unless git(@workspace, 'log', '-1', '--format=%ae').strip == 'nmk@example.test'
   abort 'an unrelated staged file was lost' unless git(@workspace, 'diff', '--cached', '--name-only').split == ['notes.txt']
   abort 'the delivered file did not land' unless File.read(File.join(@workspace, 'keys.txt')) == "keys\n"
-  until_true('landing badge did not clear') { tmux('capture-pane','-p','-t','nmk:0.0').lines.none? { |row| row.include?('Keyboard') && row.match?(/Merge recheck|⟳/) } }
+  until_true('landing badge did not clear') { tmux('capture-pane','-p','-t','nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
   evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
@@ -808,6 +873,10 @@ def round7(tmp, binary)
   old_fragment = File.join(root, 'old.md')
   new_fragment = File.join(root, 'new.md')
   File.write(old_fragment, 'Shortcut opens case')
+  File.write(new_fragment, "Shortcut opens case\n## Background")
+  rejected(kb, 'level-2 heading', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
+  File.write(new_fragment, "Shortcut opens case (see #{change}.)")
+  rejected(kb, 'ledger ID', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   File.write(new_fragment, 'Shortcut and menu open case')
   rejected(mn, 'outside your requirement scope', 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
   edited = cli(kb, 'spec', 'edit', 'aaaaaa', '--old-file', old_fragment, '--new-file', new_fragment)
@@ -1042,6 +1111,9 @@ begin
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size
+  # M is in a turn while both arrive, so they wait in one mailbox whatever the machine load
+  # (the 300 ms window alone raced the background submit check under load).
+  long_turn('m1', 2)
   # Sent concurrently: two sequential CLI launches of a debug binary can exceed the 300 ms window.
   ask = Thread.new { cli(k1, 'ask', 'c1', 'Keep the legacy flag?', '--plan', '0') }
   c2 = cli(n, 'submit', 'development', 'Feature A').fetch('change_id')
@@ -1061,7 +1133,7 @@ begin
   cli(m1, 'answer', 'q1', 'Keep it')
   received('k1', 'Keep it')
 
-  # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a lone evidence result
+  # 4. Dispatch creates k2 (k1 is busy) in its own worktree; await turns a gated result
   # into an M wake instead of the automatic review.
   dispatched = cli(m1, 'dispatch', c2, 'Implement feature A', '--plan', '0', '--new')
   abort "dispatch reused a busy K: #{dispatched}" unless dispatched.fetch('worker_id') == 'k2'
@@ -1080,7 +1152,7 @@ begin
   stage_exact(tree, 'feature.txt', 'win.bat', 'k2.bin')
   git(tree, 'commit', '-qm', 'Feature A')
   cli(k2, 'result', c2, 'Feature A done', '--plan', '0')
-  received('m1', "results #{c2} plan 0")
+  received('m1', "result #{c2} plan 0")
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
   @integration = registry.dig('integration', 'cwd')

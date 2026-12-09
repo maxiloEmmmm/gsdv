@@ -2,8 +2,17 @@
 
 use super::*;
 pub(super) use crate::nmk_draft::{Action, Draft};
+use crate::nmk_keys::Key;
 use crate::{nmk_journal, nmk_mailbox::MailEntry, nmk_socket::Reply};
 use serde_json::json;
+
+/// The word the user types to send N's pending items.
+pub const CONFIRM_WORD: &str = "done";
+
+/// Whether a prompt is the confirm word, e.g. " Done " -> true.
+fn is_confirm_word(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case(CONFIRM_WORD)
+}
 
 /// Edits accumulated from the user's keyboard route for one N.
 #[derive(Default)]
@@ -45,7 +54,7 @@ impl WorkspaceRuntime {
             return Err("No pending draft for this target".into());
         };
         let before = rows.len();
-        rows.retain(|draft| draft.action.key().0 != target);
+        rows.retain(|draft| draft.action.target() != target);
         if before == rows.len() {
             return Err("No pending draft for this target".into());
         }
@@ -87,7 +96,7 @@ impl WorkspaceRuntime {
                 Err(reason) => {
                     notices.push((
                         actor.clone(),
-                        format!("待发出项已失效：{}（{reason}）", draft.label()),
+                        format!("待发出项已失效：{}（{reason}）", draft.action.label()),
                     ));
                     false
                 }
@@ -103,16 +112,16 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Observe input only on the native N terminal route, e.g. key bytes for `done\r`.
-    pub(super) fn nmk_observe_draft_input(
+    /// Track N's prompt line from the input route, e.g. `done` + Enter opens a candidate
+    /// that the provider's user-message event later confirms.
+    pub(super) fn nmk_observe_draft_keys(
         &mut self,
         path: &Path,
         actor: &str,
         kind: AgentKind,
-        bytes: &[u8],
-        paste: bool,
+        keys: &[Key],
     ) {
-        if !actor.starts_with("n-") {
+        if crate::nmk_model::NmkRole::of(actor) != Some(crate::nmk_model::NmkRole::N) {
             return;
         }
         let Some(index) = self
@@ -130,11 +139,11 @@ impl WorkspaceRuntime {
             .draft_input
             .entry(actor.to_owned())
             .or_default();
-        for &byte in bytes {
-            match byte {
-                b'\r' | b'\n' if !paste => {
+        for &key in keys {
+            match key {
+                Key::Enter => {
                     let typed = String::from_utf8_lossy(&input.line);
-                    let confirmable = input.uncertain || typed.trim().eq_ignore_ascii_case("done");
+                    let confirmable = input.uncertain || is_confirm_word(&typed);
                     input.line.clear();
                     input.uncertain = false;
                     let time = chrono::Utc::now();
@@ -166,17 +175,17 @@ impl WorkspaceRuntime {
                         });
                     }
                 }
-                8 | 127 if !paste => {
+                Key::Erase => {
                     if input.line.pop().is_some_and(|byte| !byte.is_ascii()) {
                         input.uncertain = true;
                     }
                 }
-                21 if !paste => {
+                Key::Clear => {
                     input.line.clear();
                     input.uncertain = false;
                 }
-                32..=126 | 128..=255 if input.line.len() < 4096 => input.line.push(byte),
-                _ => input.uncertain = true,
+                Key::Byte(byte) if input.line.len() < 4096 => input.line.push(byte),
+                Key::Byte(_) | Key::Other => input.uncertain = true,
             }
         }
     }
@@ -210,7 +219,7 @@ impl WorkspaceRuntime {
             return;
         }
         let candidate = input.pending.take().expect("pending checked");
-        if !prompt.trim().eq_ignore_ascii_case("done")
+        if !is_confirm_word(prompt)
             || chrono::Utc::now()
                 .signed_duration_since(candidate.time)
                 .num_seconds()

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Prove the git mechanism NMK relies on to move bytes verbatim (I-29): with the global and
 # system config ignored, attributes read from the empty tree and the listed `-c` overrides,
-# snapshot (temp-index add), worktree add, checkout, merge, diff-tree patches and apply
-# (index and working tree) keep every byte, whatever the user's ~/.gitconfig, the repo's
-# own .git/config and its .gitattributes say. A control run without the prefix shows the
-# same fixture does get rewritten, so the checks can fail.
+# commit, worktree add, checkout, merge, the two-tree read-tree that advances the shared
+# checkout, and the v1 migration's diff-tree patches and apply keep every byte, whatever the
+# user's ~/.gitconfig, the repo's own .git/config and its .gitattributes say. A control run
+# without the prefix shows the same fixture does get rewritten, so the checks can fail.
 # Example: tests/e2e/third_party/git_byte_exact.sh
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -92,17 +92,16 @@ begin
   File.chmod(0o755, hook)
   git(shared, 'add', '-A', exact: false)
   git(shared, 'commit', '-q', '-m', 'base', exact: false)
-  # Untracked CRLF file and an edit after the commit, both in the snapshot.
+  # A new CRLF file and an edit, committed the way gsdv commits (spec and tick commits).
   File.binwrite(File.join(shared, 'new.txt'), "fresh\r\nfile\r\n")
   File.binwrite(File.join(shared, 'lf.txt'), "a\nb\nc\n")
+  git(shared, 'add', '-A')
+  git(shared, 'commit', '-q', '--no-verify', '-m', 'work on the trunk')
+  snap = git(shared, 'rev-parse', 'HEAD').strip
   want = tree(shared)
 
   # Control: the plain user configuration rewrites this fixture on the way through.
   control = File.join(dir, 'control')
-  index = File.join(dir, 'control.index')
-  git(shared, 'read-tree', 'HEAD', exact: false, index: index)
-  git(shared, 'add', '-A', exact: false, index: index)
-  snap = git(shared, 'commit-tree', git(shared, 'write-tree', exact: false, index: index).strip, '-m', 's', exact: false).strip
   git(shared, 'worktree', 'add', '-q', '--detach', control, snap, exact: false)
   got = tree(control).reject { |p, _| p == 'HOOK_RAN' }
   abort 'control run kept every byte: the fixture does not exercise conversions' if got == want
@@ -110,16 +109,12 @@ begin
   File.delete(File.join(control, 'HOOK_RAN')) if File.exist?(File.join(control, 'HOOK_RAN'))
   puts 'PASS control: the user configuration rewrites bytes without the prefix'
 
-  # 1. Snapshot with a throwaway index, then a worktree of it: identical bytes and modes.
-  index = File.join(dir, 'snap.index')
-  git(shared, 'read-tree', 'HEAD', index: index)
-  git(shared, 'add', '-A', index: index)
-  snap = git(shared, 'commit-tree', git(shared, 'write-tree', index: index).strip, '-p', 'HEAD', '-m', 's').strip
+  # 1. A K worktree of the trunk commit: identical bytes and modes, no hooks.
   k1 = File.join(dir, 'k1')
   git(shared, 'worktree', 'add', '--detach', k1, snap)
-  same!(want, tree(k1), 'snapshot + worktree add')
+  same!(want, tree(k1), 'commit + worktree add')
   abort 'post-checkout hook ran' if File.exist?(File.join(k1, 'HOOK_RAN'))
-  puts 'PASS snapshot and worktree add keep bytes and modes; hooks do not run'
+  puts 'PASS commit and worktree add keep bytes and modes; hooks do not run'
 
   # 2. The worker edits CRLF and LF files and adds a binary; commit, diff-tree patch, apply
   # to a scratch index and to the shared working tree.
@@ -139,15 +134,14 @@ begin
   git(shared, 'apply', '--cached', '--whitespace=nowarn', patch, index: index)
   applied = git(shared, 'write-tree', index: index).strip
   abort 'apply --cached produced another tree' unless applied == git(shared, 'rev-parse', "#{head}^{tree}").strip
-  # The working tree is written by a two-tree read-tree on a throwaway index, not by
-  # `git apply` (git 2.50 segfaults in a working-tree apply when GIT_ATTR_SOURCE is set).
-  # The snapshot's own index carries the stat data of what it hashed, so a file the user
-  # changed since the snapshot is refused instead of overwritten.
-  land = File.join(dir, 'snap.index')
-  git(shared, 'read-tree', '-m', '-u', snap, applied, index: land)
+  # The shared working tree moves by a two-tree read-tree on its own index (how the trunk
+  # advances), not by `git apply` (git 2.50 segfaults in a working-tree apply when
+  # GIT_ATTR_SOURCE is set). The index carries the stat data of what is checked out, so a
+  # file the user changed since is refused instead of overwritten.
+  git(shared, 'read-tree', '-m', '-u', snap, applied)
   same!(expected, tree(shared), 'read-tree -m -u into the shared working tree')
   File.binwrite(File.join(shared, 'lf.txt'), "user edit\n")
-  env = { 'HOME' => @home, 'GIT_INDEX_FILE' => land, 'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_CONFIG_NOSYSTEM' => '1',
+  env = { 'HOME' => @home, 'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_CONFIG_NOSYSTEM' => '1',
           'GIT_ATTR_SOURCE' => EMPTY }
   _, err, status = Open3.capture3(env, 'git', *CONFIG.flat_map { |pair| ['-c', pair] }, 'read-tree', '-m', '-u', applied, git(shared, 'rev-parse', "#{snap}~1").strip, chdir: shared)
   abort "a user edit was overwritten: #{err}" if status.success? || File.binread(File.join(shared, 'lf.txt')) != "user edit\n"

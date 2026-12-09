@@ -171,13 +171,60 @@ pub async fn repo_root(workspace: &Path) -> Option<PathBuf> {
     (output(command).await?.trim_ascii() == b"false").then(|| workspace.to_owned())
 }
 
-/// Check that git is new enough for NMK, e.g. "git version 2.39.5" -> Err("… 2.40 …").
+/// Longest wait for one git probe of the NMK entry check, e.g. a hung credential helper.
+pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why NMK cannot use git yet; the frontend words it in its language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitProblem {
+    /// No runnable `git`.
+    Missing,
+    /// Older than 2.40, with what `git version` printed.
+    TooOld(String),
+    /// A git probe did not finish within [`CHECK_TIMEOUT`].
+    Timeout,
+}
+
+impl GitProblem {
+    /// User-facing text, e.g. TooOld("git version 2.39.5") -> "NMK requires Git 2.40 … 2.39.5."
+    pub fn message(&self, language: crate::data::AppLanguage) -> String {
+        // The texts name MIN_VERSION (2.40) literally so each stays one translatable key.
+        match self {
+            Self::Missing => crate::i18n::text(
+                language,
+                "NMK requires Git 2.40 or newer. Install Git and retry.",
+            )
+            .to_owned(),
+            Self::TooOld(found) => crate::i18n::text_with_arg(
+                language,
+                "NMK requires Git 2.40 or newer. Found {found}.",
+                "{found}",
+                found,
+            ),
+            Self::Timeout => crate::i18n::text(
+                language,
+                "Git did not answer within 10 s. Check the Git installation and retry.",
+            )
+            .to_owned(),
+        }
+    }
+}
+
+/// Run a short git probe with [`CHECK_TIMEOUT`]; None when it failed.
+/// Example: `git version` hanging on a broken install -> Err(Timeout).
+async fn probe(command: Command) -> Result<Option<Vec<u8>>, GitProblem> {
+    tokio::time::timeout(CHECK_TIMEOUT, output(command))
+        .await
+        .map_err(|_| GitProblem::Timeout)
+}
+
+/// Check that git is new enough for NMK, e.g. "git version 2.39.5" -> Err(TooOld).
 /// Example: "git version 2.50.1 (Apple Git-155)" -> Ok(()).
-pub async fn require_version() -> Result<(), String> {
+pub async fn require_version() -> Result<(), GitProblem> {
     let mut command = Command::new("git");
     command.arg("version").kill_on_drop(true);
-    let Some(out) = output(command).await else {
-        return Err("NMK requires Git 2.40 or newer. Install Git and retry.".into());
+    let Some(out) = probe(command).await? else {
+        return Err(GitProblem::Missing);
     };
     let text = String::from_utf8_lossy(&out).trim().to_owned();
     let version = text
@@ -191,17 +238,14 @@ pub async fn require_version() -> Result<(), String> {
             ))
         });
     if version.is_none_or(|number| number < MIN_VERSION) {
-        return Err(format!(
-            "NMK requires Git {}.{} or newer. Found {text}.",
-            MIN_VERSION.0, MIN_VERSION.1
-        ));
+        return Err(GitProblem::TooOld(text));
     }
     Ok(())
 }
 
 /// Whether the user's git config names the author of gsdv's commits (D2).
-/// Example: no user.name in the repo or global config -> false.
-pub async fn has_identity(dir: &Path) -> bool {
+/// Example: no user.name in the repo or global config -> Ok(false).
+pub async fn has_identity(dir: &Path) -> Result<bool, GitProblem> {
     for key in IDENTITY_KEYS {
         // Read with the user's own configuration, like `profile`; never cached, so setting
         // it and resuming NMK is enough.
@@ -210,11 +254,11 @@ pub async fn has_identity(dir: &Path) -> bool {
             .args(["config", "--get", key])
             .current_dir(dir)
             .kill_on_drop(true);
-        let set = output(command)
-            .await
+        let set = probe(command)
+            .await?
             .is_some_and(|out| !String::from_utf8_lossy(&out).trim().is_empty());
         if !set {
-            return false;
+            return Ok(false);
         }
     }
     // A cached profile from before the identity was set would commit without it.
@@ -223,7 +267,7 @@ pub async fn has_identity(dir: &Path) -> bool {
     {
         map.remove(dir);
     }
-    true
+    Ok(true)
 }
 
 /// A byte-exact git command for `dir`, e.g. command(repo).args(["add", "-A"]).

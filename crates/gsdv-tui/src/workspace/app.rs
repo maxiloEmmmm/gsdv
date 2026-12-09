@@ -27,7 +27,7 @@ use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::fonts::SystemFontEntry;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
-use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent};
+use gsdv_core::workspace::nmk::{NmkInput, Presentation, RuntimeEvent};
 use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
 
 use crate::workspace::repaint_gate;
