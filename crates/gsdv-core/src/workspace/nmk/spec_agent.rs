@@ -19,6 +19,10 @@ pub const TOKEN_ENV: &str = "GSDV_SPEC_TOKEN";
 pub const NEEDS_OK: &str =
     "先请用户在本对话里回复 ok（只对用户开启的这一轮有效），再执行 spec 写命令";
 
+/// Rejection of a plain agent's submit while N:M:K is off for the workspace: M dispatches it.
+pub const NEEDS_NMK: &str =
+    "N:M:K 未开启：submit 的变更要由 M 派工，先按 F8 切到 N:M:K 再提交（add-step 不受影响）";
+
 /// Whether a prompt is the ok word, e.g. "Ok\n" -> true.
 fn is_ok(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case(OK_WORD)
@@ -72,6 +76,44 @@ pub struct SpecAgent {
 pub type SpecAgents = BTreeMap<(PathBuf, String), SpecAgent>;
 
 impl<D: Default> WorkspaceRuntime<D> {
+    /// Feed what the user typed into an Agent terminal slot (main or subagent) to that plain
+    /// agent's `ok` check; both the byte route and the TUI's Enter key come through here.
+    /// Example: (0, Main, b"\r") -> Enter of workspace 0's main agent.
+    pub fn spec_agent_slot_input(
+        &mut self,
+        index: usize,
+        slot: &crate::workspace::agent_slots::AgentSlotId,
+        bytes: &[u8],
+    ) {
+        use crate::workspace::agent_slots::AgentSlotId;
+        let Some(data) = self.slots.get(index).map(|slot| &slot.data) else {
+            return;
+        };
+        let found = match slot {
+            AgentSlotId::Main => Some((
+                data.agent_id.clone(),
+                data.agent_kind,
+                data.session_id.clone(),
+            )),
+            AgentSlotId::Subagent(id) => {
+                data.subagents
+                    .iter()
+                    .find(|agent| &agent.id == id)
+                    .map(|agent| {
+                        (
+                            agent.agent_id.clone(),
+                            agent.agent_kind,
+                            agent.session_id.clone(),
+                        )
+                    })
+            }
+        };
+        if let Some((agent, kind, session)) = found {
+            let path = data.path.clone();
+            self.spec_agent_input(&path, &agent, kind, session, bytes);
+        }
+    }
+
     /// Track a plain agent's prompt line from the input route: Enter while idle opens a
     /// candidate; for Codex the rollout's next user message is read in the background.
     /// Example: "ok" + Enter on idle a2 -> candidate (typed ok, reliable).
@@ -250,6 +292,9 @@ impl<D: Default> WorkspaceRuntime<D> {
                 )
                 .map(super::result::Handled::Spec),
             Command::AgentSubmit { step, text } => {
+                if !self.slots[index].data.nmk.enabled {
+                    return Err(NEEDS_NMK.into());
+                }
                 if self.slots[index].data.nmk.environment_pause.is_some() {
                     return Err("NMK is paused".into());
                 }

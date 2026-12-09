@@ -975,6 +975,13 @@ impl WorkspaceApp {
                 self.request_app_repaint();
             }
             TuiAppAction::TerminalKey { index, slot, key } => {
+                if matches!(key, TerminalRemoteKey::Enter) {
+                    // The TUI sends Enter here, not as bytes: it still ends the plain agent's
+                    // prompt line for its `ok` check (`gsdv spec` writes).
+                    self.common
+                        .workspace
+                        .spec_agent_slot_input(index, &slot, b"\r");
+                }
                 self.ensure_agent_terminal_host(ctx, index, &slot);
                 if let Some(host) = self
                     .common

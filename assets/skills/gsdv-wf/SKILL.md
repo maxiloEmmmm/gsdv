@@ -107,7 +107,7 @@ Each new step gets its own scope, acceptance operations and shared dependencies,
 A plain agent in a gsdv workspace may add a step or submit development for one only after the user replied exactly `ok` in this conversation to that proposal; the permission covers the user's current turn only:
 
 - `gsdv spec add-step repo#pppp/tttt --title T --file F` creates a step (ID unique in the repository, references checked).
-- `gsdv spec submit repo#ssssss TEXT` submits development for that step to its N's manager.
+- `gsdv spec submit repo#ssssss TEXT` submits development for that step to its N's manager; it needs N:M:K turned on for the workspace (gsdv says so otherwise), add-step does not.
 
 Without that `ok` gsdv refuses both. `gsdv spec graph` needs no confirmation.
 

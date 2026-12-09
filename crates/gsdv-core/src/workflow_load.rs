@@ -137,6 +137,16 @@ pub async fn load(request: LoadRequest) -> Loaded {
             migrate: true,
         };
         let (Some(nmk), Some(dir)) = (nmk.as_ref(), dir.as_deref()) else {
+            // 规格分支与 NMK 开关无关（普通 agent 的 add-step 也写它）：只解析，不建检出。
+            if let Ok(branch) = crate::nmk_target::pick_default(
+                facts.dir_decl.as_deref(),
+                nmk.as_ref()
+                    .and_then(|nmk| nmk.legacy.get(&repo.rel))
+                    .map(String::as_str),
+                origin_heads.get(&repo.rel).map(String::as_str),
+            ) {
+                spec_branches.insert(repo.rel.clone(), branch);
+            }
             if facts.dir_spec {
                 if nmk.is_some() {
                     notices.push(format!("{}：没有 gsdv 存储目录，读仓库目录", repo.name));
