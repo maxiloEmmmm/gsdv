@@ -139,6 +139,9 @@ tui_capture "$socket_name" "$target"
 tui_locate anim.md || fail "anim.md not listed"
 click $((TUI_COL + 1)) "$TUI_ROW"
 wait_for 'Bars appear below'
+# Opening the file re-registers the file watches; a write in that instant can be lost (macOS FSEvents
+# restarts its stream), so let the watch settle as a user's next edit would.
+sleep 2
 baseline="$(ink)"
 printf '# Animation\n\n```chart\n%s\n```\n' "$(bars 3 7 5 9)" >"$workspace/anim.md"
 enter="$(series preview-enter "$baseline" 4)"
@@ -175,8 +178,9 @@ gsdv_panel set --id anim --block m --md "$(md 9 2 8 1)"
 morph="$(series panel-md-morph "${shown##* }" 4)"
 assert_transition panel-md-morph "$morph"
 
-# 4. timingKeyframe with an infinite alternate loop keeps changing long after it started.
-frames="$(jq -cn --argjson a "$(bars 2 8 4)" --argjson b "$(bars 9 1 6)" '[$a, $b] | map(del(.animate, .height))')"
+# 4. timingKeyframe with an infinite alternate loop keeps changing long after it started; the frames
+#    differ in bar count (3 <-> 4), so a mark enters and leaves between keyframes.
+frames="$(jq -cn --argjson a "$(bars 2 8 4)" --argjson b "$(bars 9 1 6 3)" '[$a, $b] | map(del(.animate, .height))')"
 gsdv_panel send --id anim - <<JSON
 {"op":"layout","title":"Animation","layout":"right","blocks":[{"id":"kf","type":"chart","height":12,
  "spec":{"type":"timingKeyframe","duration":1200,"iterationCount":"infinite","direction":"alternate","children":$frames}}]}

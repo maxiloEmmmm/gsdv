@@ -198,8 +198,9 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     morph = series('panel-md-morph', 30, shown.last)
     assert_transition('panel md rewrite morph', morph)
 
-    # 4. timingKeyframe with an infinite alternate loop keeps changing long after it started.
-    frames = [[2, 8, 4], [9, 1, 6]].map { |v| bars(v).reject { |k, _| %i[animate height].include?(k) } }
+    # 4. timingKeyframe with an infinite alternate loop keeps changing long after it started; the
+    #    frames differ in bar count (3 <-> 4), so a mark enters and leaves between keyframes.
+    frames = [[2, 8, 4], [9, 1, 6, 3]].map { |v| bars(v).reject { |k, _| %i[animate height].include?(k) } }
     panel('send', '--id', 'anim', '-', stdin: JSON.generate(op: 'layout', title: 'Animation', layout: 'right',
       blocks: [{id: 'kf', type: 'chart', height: 14, spec: {type: 'timingKeyframe', duration: 1200,
         iterationCount: 'infinite', direction: 'alternate', children: frames}}]))
