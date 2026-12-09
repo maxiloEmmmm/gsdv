@@ -190,7 +190,7 @@ impl ReplyTabs {
             SURFACE,
         );
         // The reply list covers the manager tabs, so startup work agents wait for is named
-        // here instead, e.g. "NMK startup · Checking the git trunk · agents wait".
+        // here instead, e.g. "NMK startup · Checking git · agents wait".
         match startup {
             Some(task) => draw_text(frame, self.rect, &task.text(language), GOLD, SURFACE),
             None => draw_text(

@@ -2037,7 +2037,7 @@ k6 work
   rows_before = journal.size
   File.write(@hold, '')
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, "exec #{command}")
-  shown('NMK startup · Checking the git trunk')
+  shown('NMK startup · Checking git')
   abort 'm1 started before the startup checks' unless identity('m1')['GSDV_NMK_TOKEN'] == old_token
   File.delete(@hold)
   until_true('startup status left on screen') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('NMK startup') }

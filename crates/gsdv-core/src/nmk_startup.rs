@@ -20,14 +20,14 @@ impl StartupStep {
     /// Caption in the app language, e.g. (Migration, Chinese) -> "把未验收的变更转成分支".
     fn caption(self, language: AppLanguage) -> &'static str {
         match (self, language) {
-            (Self::GitCheck, AppLanguage::English) => "Checking the git trunk",
-            (Self::GitCheck, AppLanguage::Chinese) => "检查 git 主干",
-            (Self::GitCheck, AppLanguage::Japanese) => "git の主幹を確認中",
+            (Self::GitCheck, AppLanguage::English) => "Checking git",
+            (Self::GitCheck, AppLanguage::Chinese) => "检查 git",
+            (Self::GitCheck, AppLanguage::Japanese) => "git を確認中",
             (Self::Migration, AppLanguage::English) => "Moving open changes to branches",
             (Self::Migration, AppLanguage::Chinese) => "把未验收的变更转成分支",
             (Self::Migration, AppLanguage::Japanese) => "未承認の変更をブランチへ移行中",
             (Self::Landing, AppLanguage::English) => "Landing accepted changes",
-            (Self::Landing, AppLanguage::Chinese) => "把已验收的变更合入主干",
+            (Self::Landing, AppLanguage::Chinese) => "把已验收的变更合入目标分支",
             (Self::Landing, AppLanguage::Japanese) => "承認済みの変更を主幹へ反映中",
             (Self::Integration, AppLanguage::English) => "Rebuilding the trial worktree",
             (Self::Integration, AppLanguage::Chinese) => "重建试用目录",
