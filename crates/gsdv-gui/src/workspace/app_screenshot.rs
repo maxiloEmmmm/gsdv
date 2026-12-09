@@ -110,6 +110,11 @@ impl GsdvGuiApp {
         command: &str,
     ) -> &'static str {
         if apply_debug_window_focus_command(command) {
+            if command.trim() == "focus:on" {
+                // 与真实窗口获得焦点相同：egui-winit 在焦点变化时投递 WindowFocused。
+                self.debug_input
+                    .push_back(vec![egui::Event::WindowFocused(true)]);
+            }
             self.request_app_repaint();
             return "focus-file";
         }

@@ -33,6 +33,8 @@ pub enum PanelAppEvent {
         workspace: PathBuf,
         panel: String,
         path: PathBuf,
+        /// 读取前的版本戳；下次检查据此判断是否要重读。
+        stamp: crate::workspace::controller::FsStamp,
         text: String,
     },
     /// 用户操作（作用于 active workspace）。
@@ -266,6 +268,7 @@ impl PanelHost {
                 panel,
                 path,
                 text,
+                ..
             } => {
                 if let Some(panels) = self.workspaces.get_mut(&workspace)
                     && panels.apply_file_text(&panel, &path, text)

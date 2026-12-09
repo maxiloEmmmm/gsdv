@@ -1,13 +1,13 @@
 use super::*;
 
-fn watch() -> ChartFileWatch {
+fn watch() -> ChartDeps {
     let runtime = Arc::new(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap(),
     );
-    ChartFileWatch::new(runtime, |_, _| {})
+    ChartDeps::new(runtime, |_, _| {})
 }
 
 fn tmpfile(name: &str, text: &str) -> PathBuf {
@@ -29,15 +29,18 @@ fn dep(path: &std::path::Path) -> Dep {
 fn poll_reports_changed_files_once_and_unregisters_them() {
     let watch = watch();
     let path = tmpfile("a.csv", "x\n1\n");
-    let owner = ChartWatchOwner::Tui {
+    let owner = ChartDepOwner::Tui {
         workbench: "doc".to_string(),
     };
-    watch.watch(owner.clone(), 7, vec![dep(&path)]);
-    assert!(watch.poll_once().is_empty());
+    watch.track(owner.clone(), 7, vec![dep(&path)]);
+    assert!(watch.check_once(FileCheckMode::Stat).is_empty());
     std::fs::write(&path, "x\n1\n2\n").unwrap();
-    assert_eq!(watch.poll_once(), vec![(owner.clone(), 7)]);
+    assert_eq!(
+        watch.check_once(FileCheckMode::Stat),
+        vec![(owner.clone(), 7)]
+    );
     // 重建前不再重复报告。
-    assert!(watch.poll_once().is_empty());
+    assert!(watch.check_once(FileCheckMode::Stat).is_empty());
     assert_eq!(watch.shared.lock().unwrap().entries.len(), 0);
 }
 
@@ -45,20 +48,20 @@ fn poll_reports_changed_files_once_and_unregisters_them() {
 fn retain_and_forget_drop_vanished_blocks() {
     let watch = watch();
     let path = tmpfile("b.json", "{}");
-    let owner = ChartWatchOwner::Markdown {
+    let owner = ChartDepOwner::Markdown {
         workspace: PathBuf::from("/ws"),
     };
-    let other = ChartWatchOwner::Tui {
+    let other = ChartDepOwner::Tui {
         workbench: "x".to_string(),
     };
-    watch.watch(owner.clone(), 1, vec![dep(&path)]);
-    watch.watch(owner.clone(), 2, vec![dep(&path)]);
-    watch.watch(other.clone(), 1, vec![dep(&path)]);
+    watch.track(owner.clone(), 1, vec![dep(&path)]);
+    watch.track(owner.clone(), 2, vec![dep(&path)]);
+    watch.track(other.clone(), 1, vec![dep(&path)]);
     watch.retain(&owner, |id| id == 2);
     assert_eq!(watch.shared.lock().unwrap().entries.len(), 2);
     watch.forget(&other, 1);
     assert_eq!(watch.shared.lock().unwrap().entries.len(), 1);
     // 没有依赖的块不登记。
-    watch.watch(owner.clone(), 2, Vec::new());
+    watch.track(owner.clone(), 2, Vec::new());
     assert_eq!(watch.shared.lock().unwrap().entries.len(), 0);
 }

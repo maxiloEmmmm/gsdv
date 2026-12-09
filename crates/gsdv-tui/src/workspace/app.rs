@@ -4,10 +4,11 @@ use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FsActions, LifecycleActions, LocalImageActions, NavigationActions,
-    NotificationsActions, OverlayActions, PanelActions, PomodoroActions, PomodoroClock,
-    PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
-    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId, WorkspacesActions,
+    ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
+    NavigationActions, NotificationsActions, OverlayActions, PanelActions, PomodoroActions,
+    PomodoroClock, PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions,
+    TasksActions, TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId,
+    WorkspacesActions,
 };
 type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
@@ -42,7 +43,6 @@ use crate::workspace::workflow::{
     workflow_trees_for_display,
 };
 
-use notify::Watcher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -81,7 +81,7 @@ use gsdv_core::workspace::markdown_outline as app_markdown;
 mod app_local_image;
 
 use app_markdown::*;
-use gsdv_core::workspace::chart_watch;
+use gsdv_core::workspace::chart_deps;
 
 use shared::notifications as app_notifications;
 
@@ -117,7 +117,7 @@ struct WorkspaceApp {
     /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
     app_event_tx: AppEventSender,
     /// ```chart 块引用的外部文件（`file=`、fetch 数据）：改动后经 `ChartFilesChanged` 刷新。
-    chart_file_watch: chart_watch::ChartFileWatch,
+    chart_deps: chart_deps::ChartDeps,
     /// 唯一 AppEvent 队列的消费端与定时器（uiloop）。
     ///
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
@@ -200,9 +200,8 @@ impl WorkspaceApp {
 
         let chart_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.chart_file_watch
+        self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
         for index in 0..self.common.workspace.slots.len() {
             self.restore_nmk_mode(index);
@@ -236,7 +235,7 @@ impl WorkspaceApp {
         let mut app = Self {
             repaint_controller,
 
-            chart_file_watch: chart_watch::ChartFileWatch::new(background_runtime.clone(), {
+            chart_deps: chart_deps::ChartDeps::new(background_runtime.clone(), {
                 let events = app_event_tx.clone();
                 move |owner, ids| {
                     let _ = events.send(AppEvent::ChartFilesChanged { owner, ids });
@@ -254,7 +253,6 @@ impl WorkspaceApp {
                 NativePomodoro::new(Instant::now()),
             ),
         };
-        app.sync_fs_watches();
         app.initialize_spotlight_stopped_order();
         app
     }
@@ -284,10 +282,10 @@ enum AppEvent {
     TuiDiagramBuilt(tui_runtime::TuiDiagramBuilt),
     /// A directory listing or creation finished off the TUI event loop.
     TuiDirectory(tui_runtime::TuiDirectoryEvent),
-    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
+    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（明确时机检查）：重建这些块。
     /// `Tui` 归属由 TUI 循环消费。
     ChartFilesChanged {
-        owner: chart_watch::ChartWatchOwner,
+        owner: chart_deps::ChartDepOwner,
         ids: Vec<u64>,
     },
 
@@ -490,5 +488,8 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn sync_live_panel_overlay(&mut self) {
         self.sync_live_panel_overlay()
+    }
+    fn check_chart_files(&self, mode: FileCheckMode) {
+        self.chart_deps.check(mode)
     }
 }

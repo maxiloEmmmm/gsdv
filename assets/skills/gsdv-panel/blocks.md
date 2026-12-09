@@ -25,8 +25,9 @@ applied it: `panel plan viewport: 560x720 px` (8 px = 1 terminal column, 16 px =
 GUI point across). For a panel that is not open yet it is the size a new panel with that id would
 get.
 
-`--md-file` binds a Markdown file: gsdv watches it and refreshes the panel whenever the file
-changes, so you can keep editing the file with your normal file tools (no size limit per update).
+`--md-file` binds a Markdown file: gsdv re-reads it after your file-write tool edits it, when your
+turn ends, and when the user returns to gsdv, so you can keep editing the file with your normal
+file tools (no size limit per update).
 Events are validated locally; errors exit 2 with a message. Inside gsdv the command then waits
 (≤ 2 s) for gsdv to apply them: rejected events (unknown panel or block id, wrong field types) exit
 1 with `error:` / `hint:` lines on stderr. Only `open` / `layout` create a panel; see

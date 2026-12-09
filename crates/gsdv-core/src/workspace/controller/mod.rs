@@ -22,19 +22,12 @@ use crate::{
     session_stream::*,
     workflow::*,
 };
-use notify::{
-    RecursiveMode, Watcher,
-    event::{CreateKind, EventKind, ModifyKind, RemoveKind},
-};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;

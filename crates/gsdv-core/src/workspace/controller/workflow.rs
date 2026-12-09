@@ -788,7 +788,6 @@ pub trait WorkflowActions: WorkspaceHost {
         if let Some(target) = pending_target {
             self.open_workflow_target_now_with_mode(ctx, target, pending_target_mode);
         }
-        self.sync_fs_watches();
         if let Some(scan) = reload {
             self.request_workflow_tree_refresh_with_scan(ctx, index, scan);
         }
@@ -1044,7 +1043,6 @@ pub trait WorkflowActions: WorkspaceHost {
                 self.request_app_repaint();
             }
         }
-        self.sync_fs_watches();
     }
     /// 优先复用同 task 的未保存编辑器，否则从当前 tree 重建。
     fn reusable_or_fresh_workflow_task_editor(
@@ -1193,6 +1191,17 @@ pub trait WorkflowActions: WorkspaceHost {
         if !self.workflow_request_identity_matches(index, &workspace_path) {
             return;
         }
+        if result.is_ok() {
+            // gsdv 自己写了 spec 文件：立即重载 tree，选中项已切走也一样。
+            self.apply_file_changes(
+                ctx,
+                index,
+                FileChanges {
+                    workflow: true,
+                    ..FileChanges::default()
+                },
+            );
+        }
         let Some(state) = self
             .workspace
             .slots
@@ -1221,7 +1230,6 @@ pub trait WorkflowActions: WorkspaceHost {
                     i18n::text(self.app_language, "Workflow saved"),
                     ToastLevel::Success,
                 );
-                self.request_workflow_tree_refresh(ctx, index);
             }
             Err(error) => {
                 task_editor.save_error = Some(error.clone());
@@ -1310,8 +1318,15 @@ pub trait WorkflowActions: WorkspaceHost {
                     self.workflow_agent_targets_removed_by_mutation(index, &request);
                 self.destroy_workflow_agent_targets(ctx, index, &removed_targets);
                 self.cleanup_after_workflow_mutation(index, &request);
-                self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
-                self.request_workflow_tree_refresh(ctx, index);
+                self.apply_file_changes(
+                    ctx,
+                    index,
+                    FileChanges {
+                        outline: true,
+                        workflow: true,
+                        document: false,
+                    },
+                );
                 self.push_toast(
                     i18n::text(self.app_language, "Workflow updated"),
                     ToastLevel::Success,

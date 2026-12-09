@@ -421,6 +421,12 @@ impl<D: Default> WorkspaceRuntime<D> {
         if busy != was {
             self.nmk_audit_turn(index, id, busy);
         }
+        if !busy && was {
+            // 一轮结束（Codex 标题或 Claude Stop）：agent 可能改了共享目录里的可见文件。
+            (self.present)(Presentation::CheckFiles(
+                self.slots[index].data.path.clone(),
+            ));
+        }
         if !busy && was && crate::nmk_model::NmkRole::of(id) == Some(crate::nmk_model::NmkRole::N) {
             // An N turn ends after the user talked to it: one of the moments the shared
             // checkout is looked at (commits, edits) and a deferred check-off is tried.

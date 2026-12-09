@@ -60,6 +60,11 @@ pub trait CommandActions: WorkspaceHost {
                     self.apply_agent_status_hook_data(status);
                 }
             }
+            hook::AGENT_FILES_KEY => {
+                if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data) {
+                    self.queue_agent_file_check(&files.workspace, &files.paths);
+                }
+            }
             hook::IMAGE_SHOW_KEY => {
                 let path = PathBuf::from(&event.data);
                 if path.is_absolute() {

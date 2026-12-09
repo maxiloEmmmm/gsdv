@@ -1824,36 +1824,30 @@ fn close_workspace_keeps_id_keyed_state() {
         label: "Repo r001".to_string(),
     };
     let (left, middle, right) = (app.slots[0].id, app.slots[1].id, app.slots[2].id);
-    app.mark_fs_dirty(0, true, false);
-    app.mark_fs_dirty(2, true, false);
-    app.mark_fs_dirty(1, false, true);
+    app.slots[0].file_check.pending = Some(FileCheckMode::Stat);
+    app.slots[2].file_check.pending = Some(FileCheckMode::Force);
+    app.slots[1].file_check.workflow_reload = true;
     app.common.pending_workflow_agent_binding = Some((right, binding));
 
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
 
-    // right keeps its own marks after moving to rail position 1; middle's are gone with its slot.
-    let dirty: Vec<_> = app
+    // right keeps its own pending check after moving to rail position 1; middle's is gone with its slot.
+    let pending: Vec<_> = app
         .slots
         .iter()
-        .map(|slot| (slot.id, slot.fs_dirty))
+        .map(|slot| {
+            (
+                slot.id,
+                slot.file_check.pending,
+                slot.file_check.workflow_reload,
+            )
+        })
         .collect();
     assert_eq!(
-        dirty,
+        pending,
         vec![
-            (
-                left,
-                shared::FsDirty {
-                    outline: true,
-                    workflow: false
-                }
-            ),
-            (
-                right,
-                shared::FsDirty {
-                    outline: true,
-                    workflow: false
-                }
-            ),
+            (left, Some(FileCheckMode::Stat), false),
+            (right, Some(FileCheckMode::Force), false),
         ]
     );
     assert_eq!(
@@ -1868,7 +1862,7 @@ fn close_workspace_keeps_id_keyed_state() {
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), right, Ok(()));
     assert!(app.common.pending_workflow_agent_binding.is_none());
     assert_eq!(app.slots.len(), 1);
-    assert!(app.slots[0].fs_dirty.outline);
+    assert_eq!(app.slots[0].file_check.pending, Some(FileCheckMode::Stat));
 }
 
 /// 验证终端文件 Helix workdir 优先使用文件最近的 git 根目录。
@@ -1946,16 +1940,16 @@ fn markdown_editor_ime_commit_events_skip_matching_text_event() {
     assert!(markdown_editor_ime_commit_texts_from_events(&events).is_empty());
 }
 
-/// 验证 notify 后干净的当前 Markdown 文档会从磁盘重载。
+/// 验证文件检查发现当前文档的版本戳变了时，干净的文档从磁盘重载；第一次检查只建立基线。
 #[test]
-fn fs_watch_reload_clean_selected_markdown_document() {
+fn file_check_reloads_clean_selected_markdown_document() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let root = env::temp_dir().join(format!("gsdv-md-reload-{unique}"));
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("note.md"), "new text\n").unwrap();
+    fs::write(root.join("note.md"), "old text\n").unwrap();
     let mut workspace = test_workspace();
     workspace.path = root.clone();
     workspace.selected_file = Some(PathBuf::from("note.md"));
@@ -1971,21 +1965,33 @@ fn fs_watch_reload_clean_selected_markdown_document() {
     app.common.workspace.slots[0].document.text = "old text\n".to_string();
     app.common.workspace.slots[0].document.saved_text = "old text\n".to_string();
     let ctx = egui::Context::default();
-    let dirty_workspaces = BTreeSet::from([0]);
-
-    app.reload_clean_selected_documents(&ctx, &dirty_workspaces);
-    for _ in 0..50 {
-        app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(20));
-        if app.common.workspace.slots[0].document.text == "new text\n" {
-            break;
+    let ws = app.common.workspace.slots[0].id;
+    let drain_until = |app: &mut GsdvGuiApp, done: &dyn Fn(&GsdvGuiApp) -> bool| {
+        for _ in 0..100 {
+            app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(20));
+            if done(app) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        thread::sleep(Duration::from_millis(10));
-    }
+    };
 
-    assert_eq!(app.common.workspace.slots[0].document.text, "new text\n");
+    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    drain_until(&mut app, &|app| {
+        !app.common.workspace.slots[0].file_check.running
+    });
+    assert_eq!(app.common.workspace.slots[0].document.text, "old text\n");
+
+    fs::write(root.join("note.md"), "newer text\n").unwrap();
+    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    drain_until(&mut app, &|app| {
+        app.common.workspace.slots[0].document.text == "newer text\n"
+    });
+
+    assert_eq!(app.common.workspace.slots[0].document.text, "newer text\n");
     assert_eq!(
         app.common.workspace.slots[0].document.saved_text,
-        "new text\n"
+        "newer text\n"
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -3256,14 +3262,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
             .workspace(Path::new("/tmp/left"))
             .is_some()
     );
-    assert_eq!(app.common.panel_file_watches.len(), 1);
-    let stop = app
-        .common
-        .panel_file_watches
-        .values()
-        .next()
-        .unwrap()
-        .clone();
+    assert_eq!(app.common.panel_files.len(), 1);
 
     let left = app.slots[0].id;
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
@@ -3273,8 +3272,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
             .workspace(Path::new("/tmp/left"))
             .is_none()
     );
-    assert!(app.common.panel_file_watches.is_empty());
-    assert!(stop.load(Ordering::Relaxed), "md poll task stopped");
+    assert!(app.common.panel_files.is_empty());
     assert_eq!(app.workspace_document_index(Path::new("/tmp/left")), None);
     assert_eq!(
         app.workspace_document_index(Path::new("/tmp/right")),
@@ -3306,26 +3304,6 @@ fn outline_refresh_result_marks_render_dirty() {
         }),
     );
     assert!(app.common.render_dirty);
-}
-
-#[cfg(unix)]
-#[test]
-fn watch_spec_resolves_symlinked_workspace_root_so_events_match() {
-    let base = std::env::temp_dir().join(format!("gsdv-watch-symlink-{}", std::process::id()));
-    let real = base.join("real");
-    let link = base.join("link");
-    std::fs::create_dir_all(&real).unwrap();
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let spec = normalize_workspace_watch_spec(&WorkspaceWatchSpec {
-        ws: shared::NO_WORKSPACE,
-        root: link.clone(),
-        opened_dirs: BTreeSet::from([link.clone()]),
-    });
-    // FSEvents / inotify report the resolved path of the watched directory.
-    let event_path = std::fs::canonicalize(&real).unwrap().join("notes.md");
-    assert!(workspace_watch_spec_matches(&spec, &event_path));
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Verifies headings inside report-layout columns stay in the outline, in document order,

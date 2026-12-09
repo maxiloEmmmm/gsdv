@@ -4,7 +4,7 @@
 //! - `batch_end` 同步预览文本里的 mermaid 块（[`DiagramBlocks::sync`]），新块派发到后台：先按 chart 的
 //!   引用规则读 `file=`（`termchart::source::resolve_file_block`），再解析并算好全部几档终端排版（舒展 →
 //!   紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递 `AppEvent::TuiDiagramBuilt`，drain 里只换入
-//!   结果、登记读过的文件（`chart_watch`，改动后重建）。UI 线程从不解析、布局或读文件。
+//!   结果、登记读过的文件（`chart_deps`，改动后重建）。UI 线程从不解析、布局或读文件。
 //! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版；都放不下时用正常间距的第一档（与
 //!   `TermDiagram::render` 相同）。块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
 //!   视口大时下面多一行浏览提示。

@@ -462,37 +462,30 @@ pub trait TasksActions: WorkspaceHost {
             }
         });
     }
-    /// workspace 文件变化后重载未被本地编辑污染的 Markdown 文档。
+    /// 文件检查发现打开的文档变了：重载没有本地编辑的那份。
+    ///
+    /// 按打开的文档而不是 `selected_file` 判断：TUI Workflow 视图会改选中项，Dir 预览仍显示原文件。
+    /// 例：`README.md` 在外部改写、编辑器干净 -> 后台重读；有未保存修改 -> 保留本地内容。
     fn reload_clean_selected_documents(
         &mut self,
         _ctx: &Self::Context,
         dirty_workspaces: &BTreeSet<usize>,
     ) {
         for index in dirty_workspaces {
-            let Some(workspace) = self.workspace.slots.get(*index).map(|slot| &slot.data) else {
+            let Some(slot) = self.workspace.slots.get(*index) else {
                 continue;
             };
-            let Some(path) = workspace.selected_file.clone() else {
+            let document = &slot.document;
+            let Some(path) = document.path.clone() else {
                 continue;
             };
-            let clean_selected_document = self
-                .workspace
-                .slots
-                .get(*index)
-                .map(|slot| &slot.document)
-                .is_some_and(|document| {
-                    document.path.as_ref() == Some(&path) && !document.is_dirty()
-                });
-            if !clean_selected_document {
+            if document.is_dirty() || document.loading_path.is_some() {
                 continue;
             }
-            // 触发条件: notify 只知道 workspace 有文件变化。
-            // 不能走常规路径: 当前文档路径没变，ensure 不会重读。
-            // 防止: 外部保存后 editor/preview 继续显示旧内容。
-            let absolute = resolve_workspace_path(&workspace.path, &path);
-            let markdown_outline_collapsed = workspace.markdown_outline_collapsed;
-            let ws = self.workspace.slots[*index].id;
-            self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed);
+            // 当前文档路径没变，常规 ensure 不会重读：直接派发加载。
+            let absolute = resolve_workspace_path(&slot.data.path, &path);
+            let markdown_outline_collapsed = slot.data.markdown_outline_collapsed;
+            self.spawn_document_load_task(slot.id, path, absolute, markdown_outline_collapsed);
         }
         self.request_app_repaint();
     }
