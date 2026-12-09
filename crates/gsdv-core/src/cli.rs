@@ -49,6 +49,7 @@ fn run_subcommand(command: Subcommand) -> i32 {
         Subcommand::Watch => crate::panel::watch::run_watch(std::env::args_os().skip(2)),
         Subcommand::Panel => crate::panel::cli::run_panel(std::env::args().skip(2)),
         Subcommand::Nmk => crate::nmk_socket::run_cli(std::env::args().skip(2)),
+        Subcommand::Spec => crate::spec_cli::run(std::env::args().skip(2)),
         Subcommand::ChartCheck => crate::chart_check::run(std::env::args().skip(2)),
         Subcommand::HookClient => exit_status(crate::hook::run_hook_client_from_args(
             std::env::args().skip(2),
@@ -77,6 +78,7 @@ usage:
   gsdv watch [options] -- cmd ...  run a command, forwarding `::gsdv {json}` lines to a Live Panel
   gsdv panel open|set|append|status|close|send ...   one-shot Live Panel updates
   gsdv nmk --help                  list workspace agents, send work and resolve decisions
+  gsdv spec graph [--format json|g6]   read-only relation graph of every repo's gsdv-spec
   gsdv chart-check [--strict] [--render] [--width N] <file.md|spec.json|->...   check ```chart blocks
   gsdv hook-client ...             internal: agent hook forwarding
 
@@ -94,6 +96,8 @@ enum Subcommand {
     Panel,
     /// NMK 协议命令。
     Nmk,
+    /// 规格命令（`spec graph`）。
+    Spec,
     /// 校验 ```chart 块。
     ChartCheck,
     /// 内部：agent hook 转发。
@@ -112,6 +116,7 @@ impl Subcommand {
             "watch" => Self::Watch,
             "panel" => Self::Panel,
             "nmk" => Self::Nmk,
+            "spec" => Self::Spec,
             "chart-check" => Self::ChartCheck,
             "hook-client" => Self::HookClient,
             "tui" => Self::Tui,

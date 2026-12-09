@@ -34,11 +34,16 @@ pub mod nmk_spec;
 pub mod nmk_startup;
 pub mod nmk_step_sources;
 pub mod nmk_suite_run;
+pub mod nmk_target;
 pub mod nmk_trunk;
 pub mod nmk_usage;
 pub mod nmk_worktree;
 pub mod session_stream;
+pub mod spec_cli;
+pub mod spec_graph;
+pub mod spec_refs;
 pub mod workflow;
+pub mod workspace_repos;
 
 #[cfg(test)]
 mod workflow_test;
