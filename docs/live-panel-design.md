@@ -229,6 +229,9 @@ watch 默认填自己的 id）。
 - 只被单次命令（`gsdv panel open/set ...`）写过的面板是**静态**的：不显示"运行中"、不计时、不定时唤醒；
   显式 `status running` 时才计时。
 - 用户关掉的面板不会被同一连接之后的事件重新打开（每连接的墓碑）；新的连接（agent 再次 `open`）可以。
+- 用户收起（Esc / F3）的面板：单次命令（`gsdv panel`）再改它的内容（`layout` 带 blocks、`set`、`append`、
+  `insert`、`remove`）时重新显示并切到前台。用户收起 modal 往往是为了给 agent 打字，agent 的回答应当看得见；
+  `gsdv watch` 的流式更新不会让它弹回来。
 - 关闭 workspace 时丢弃它的面板与连接，停止 md 文件轮询、释放 data URL 图片。
 - gsdv 重启不恢复面板（是运行时状态）。"最近面板"（重新打开 `md.file` 绑定的面板）：**未实现（TODO）**。
 

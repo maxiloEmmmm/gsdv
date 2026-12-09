@@ -183,7 +183,8 @@ out="$(env -u GSDV_HOOK_ENDPOINT HOME="$test_home" GSDV_STORE_PATH="$store" "$bi
 [[ -z "$out" ]] || fail "panel outside gsdv printed: $out"
 snapshot 06b-acks
 
-# 5. Modal report: Esc hides it, F3 shows it again, x closes it.
+# 5. Modal report: Esc hides it, F3 shows it again, a later one-shot content update (the agent
+# answering what the user typed) shows it again, x closes it.
 gsdv_client panel send --id report '{"op":"layout","title":"Results","layout":"modal","blocks":[{"id":"after","type":"stat","label":"after","value":"148 ms","delta":"-82%","tone":"good"}]}'
 wait_for '148 ms'
 wait_for '▣ modal'
@@ -191,6 +192,11 @@ snapshot 07-modal
 tmux -L "$socket_name" send-keys -t "$target" Escape
 wait_gone '148 ms'
 tmux -L "$socket_name" send-keys -t "$target" F3
+wait_for '148 ms'
+tmux -L "$socket_name" send-keys -t "$target" Escape
+wait_gone '148 ms'
+gsdv_client panel send --id report '{"op":"insert","block":{"id":"note","type":"md","text":"follow-up answer"}}' >/dev/null
+wait_for 'follow-up answer'
 wait_for '148 ms'
 tmux -L "$socket_name" send-keys -t "$target" x
 wait_gone '148 ms'

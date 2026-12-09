@@ -84,6 +84,23 @@ pub struct PanelHost {
     viewports: PanelViewports,
 }
 
+/// 事件是否改变面板内容（不含标题 / 位置 / 状态 / 关闭）。
+///
+/// 适用场景：单次命令更新被收起的面板时决定是否重新显示。示例：`insert` -> true，`status` -> false。
+fn changes_content(op: &super::protocol::PanelOp) -> bool {
+    use super::protocol::PanelOp;
+    matches!(
+        op,
+        PanelOp::Layout {
+            blocks: Some(_),
+            ..
+        } | PanelOp::Set { .. }
+            | PanelOp::Append { .. }
+            | PanelOp::Insert { .. }
+            | PanelOp::Remove { .. }
+    )
+}
+
 /// 作用域：`GSDV_PANEL_SCOPE` 的 JSON（`{"workspace": ..., "terminal": ...}`）。
 pub fn scope_value(workspace: &Path, terminal: &str) -> String {
     serde_json::json!({"workspace": workspace.display().to_string(), "terminal": terminal})
@@ -173,8 +190,16 @@ impl PanelHost {
                                 continue;
                             }
                             let closing = matches!(event.op, super::protocol::PanelOp::Close);
+                            // 单次命令改了内容：这是 agent 对用户刚才输入的回答，被收起的面板重新显示。
+                            let answers = info.hello.oneshot && changes_content(&event.op);
                             let (items, result) =
                                 panels.apply_checked(event, &info.hello.panel, base, now, strict);
+                            if answers
+                                && result.is_ok()
+                                && panels.panel(&target).is_some_and(|panel| panel.hidden)
+                            {
+                                panels.select(&target);
+                            }
                             for item in items {
                                 work.push((info.workspace.clone(), item));
                             }

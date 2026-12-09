@@ -82,4 +82,5 @@ resize. Keys: F3 hide/show, F4 cycle layout, F6 next panel; in a modal: Esc hide
 `x` closes, arrows / PgUp / PgDn scroll. The body scrolls vertically with the wheel and sideways with
 Shift+wheel or a horizontal wheel / trackpad when blocks are wider than the panel (the TUI shows
 `↔ first-last/total` columns in the corner). Layout and size chosen by the user win over later
-`layout` events.
+`layout` events. A panel the user hid comes back when a later `gsdv panel` command changes its
+content.
