@@ -152,13 +152,22 @@ pub fn glyph(bits: u8, style: LineStyle) -> char {
 }
 
 /// 字符格画布。
+///
+/// 画布可以只是内容的一个窗口（[`Grid::set_origin`]）：写入类方法（`put`、`line_bits`、`dot`、`fill`……）
+/// 与 [`Grid::at`] 用内容坐标，越出窗口的部分忽略；读出类方法（[`Grid::cell`]、`row_text`、`to_ansi`）
+/// 按画布自己的格（左上角 `(0, 0)`）。原点默认 `(0, 0)`，两套坐标一致。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grid {
+    /// 宽（列）。
     width: usize,
+    /// 高（行）。
     height: usize,
+    /// 格子，按行。
     cells: Vec<Cell>,
     /// 不画盲文点的格子（节点框的内部）：斜线边穿过别的节点时不在框里留点。
     blocked: Vec<bool>,
+    /// 画布左上角在内容里的格（只画视口时是视口偏移）。
+    origin: (i64, i64),
 }
 
 impl Grid {
@@ -169,7 +178,36 @@ impl Grid {
             height,
             cells: vec![Cell::default(); width * height],
             blocked: vec![false; width * height],
+            origin: (0, 0),
         }
+    }
+
+    /// 设置画布左上角在内容里的格：之后的写入按内容坐标落到窗口里（只画视口用）；画完设回 `(0, 0)`，
+    /// 画布就是一张普通的视口大小画布。
+    ///
+    /// 示例：`Grid::new(10, 5)` 后 `set_origin((100, 20))`，`put(103, 21, 'x', ..)` -> 画布 `(3, 1)` 是 `x`。
+    pub fn set_origin(&mut self, origin: (i64, i64)) {
+        self.origin = origin;
+    }
+
+    /// 画布左上角在内容里的格。示例：`Grid::new(1, 1).origin()` -> `(0, 0)`。
+    pub fn origin(&self) -> (i64, i64) {
+        self.origin
+    }
+
+    /// 窗口覆盖的内容格区间 `(x0, y0, x1, y1)`（右、下不含）。
+    ///
+    /// 示例：`Grid::new(10, 5)`、原点 `(100, 20)` -> `(100, 20, 110, 25)`。
+    pub fn bounds(&self) -> (i64, i64, i64, i64) {
+        let (x, y) = self.origin;
+        (x, y, x + self.width as i64, y + self.height as i64)
+    }
+
+    /// 按内容坐标读一格（窗口外返回空白格）。
+    ///
+    /// 示例：原点 `(100, 20)`、画布 `(3, 1)` 是 `x` -> `at(103, 21).ch == 'x'`、`at(0, 0).ch == ' '`。
+    pub fn at(&self, x: i64, y: i64) -> Cell {
+        self.idx(x, y).map_or_else(Cell::default, |i| self.cells[i])
     }
 
     /// 宽（列）。
@@ -191,7 +229,9 @@ impl Grid {
         }
     }
 
+    /// 内容坐标 -> 格子下标（窗口外 `None`）。示例：原点 `(0, 0)`、宽 4：`idx(1, 2) -> Some(9)`。
     fn idx(&self, x: i64, y: i64) -> Option<usize> {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
         (x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height)
             .then(|| y as usize * self.width + x as usize)
     }
@@ -317,7 +357,7 @@ impl Grid {
         }
     }
 
-    /// 从 `src` 的 `(sx, sy)` 起复制 `w × h` 格到本画布的 `(dx, dy)`（两边越界的部分跳过）。
+    /// 从 `src` 的 `(sx, sy)`（`src` 的内容坐标）起复制 `w × h` 格到本画布的 `(dx, dy)`（两边越界的部分跳过）。
     ///
     /// 为什么要处理宽字符：视口的左右边可能切在宽字符中间；切下来的半个（只有后半格
     /// [`CONTINUATION`]，或前半格的后半在区域外）写成空格，否则终端会错位。
@@ -336,7 +376,7 @@ impl Grid {
                 if x < 0 || y < 0 {
                     continue;
                 }
-                let mut c = src.cell(x as usize, y as usize);
+                let mut c = src.at(x, y);
                 let cut_tail = xx == 0 && c.ch == CONTINUATION;
                 let cut_head = xx == w - 1 && c.ch.width() == Some(2);
                 if cut_tail || cut_head {

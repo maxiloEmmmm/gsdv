@@ -293,9 +293,11 @@ snapshot 04-tree
 expect 'app' 'ui' 'editor' 'core' 'store' 'events'
 read -r col row < <(capture | locate ' ui' 1)
 for _ in 1 2; do click "$((col - 2))" "$row"; done
+# Folding animates (children collapse into `ui`): wait for the end state, not the first frame.
 wait_gone 'panels'
-expect '+2' 'core' 'store'
-absent 'editor'
+wait_gone 'editor'
+wait_for '+2'
+expect 'core' 'store'
 snapshot 05-tree-folded
 for _ in 1 2; do click "$((col - 2))" "$row"; done
 wait_for 'panels'
@@ -305,7 +307,7 @@ expect 'editor'
 key BTab
 key c
 wait_gone 'store'
-expect '+6'
+wait_for '+6'
 snapshot 06-tree-root-folded
 key c
 wait_for 'store'

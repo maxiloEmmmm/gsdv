@@ -4,9 +4,13 @@
 //! 穿过子图边框处变成 `┼`；斜边形状（菱形、平行四边形、梯形）用 `╱╲` 近似；文字最后画，
 //! 盖住线。
 
+use crate::flow::{self, Dash, Gap};
+use crate::fx::{Fx, Look};
 use crate::grid::{Grid, LineStyle, Pen, attr, dir};
+use crate::pulse::{self, RingDraw};
 use unicode_width::UnicodeWidthStr;
 use vizshape::geom::{Align, Geometry, LineKind, Marker, Paint, Point, Prim, ShapeKind, Symbol};
+use vizshape::motion::Pulse;
 use vizshape::style::Rgb;
 use vizshape::text::Label;
 
@@ -72,10 +76,69 @@ pub fn grid_size(geom: &Geometry) -> (usize, usize) {
     )
 }
 
-/// 把字符格单位的几何画进新画布。
+/// 把字符格单位的几何画进新画布（静态：不透明、没有循环动效）。
+///
+/// 示例：两个框一条边的几何 -> `grid_size(&geom)` 大小的画布，边接到框上是 `┬`。
 pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
     let (w, h) = grid_size(geom);
     let mut g = Grid::new(w, h);
+    draw_into(&mut g, geom, theme, &Fx::NONE);
+    g
+}
+
+/// 只画内容的一个窗口（视口）：左上角在内容的 `origin` 格、`size` 列 × 行，返回视口大小的画布（左上角
+/// `(0, 0)`）。外接框不碰窗口的图元整个跳过，大图每帧只付视口里那部分的绘制开销。`fx` 给过渡的透明度与
+/// 循环动效的时刻。
+///
+/// 示例：`draw_window(&geom, &theme, (40, 10), (120, 40), &Fx::NONE)` 与 `draw(&geom, &theme)` 从 `(40, 10)` 起
+/// 裁出的 120×40 逐格相同。
+pub fn draw_window(
+    geom: &Geometry,
+    theme: &Theme,
+    origin: (i64, i64),
+    size: (u16, u16),
+    fx: &Fx,
+) -> Grid {
+    // 四周多画一格再裁：视口边上的格子要看窗口外的邻居（线接到框线上的 `┬`、切在边上的宽字符），
+    // 多一格后裁剪规则与从整张画布裁（`Grid::blit`）一致。
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
+    let mut g = Grid::new(usize::from(size.0) + 2, usize::from(size.1) + 2);
+    g.set_origin((origin.0 - 1, origin.1 - 1));
+    draw_into(&mut g, geom, theme, fx);
+    g.set_origin((0, 0));
+    let mut out = Grid::new(usize::from(size.0), usize::from(size.1));
+    out.blit(&g, (1, 1), (w, h), (0, 0));
+    out
+}
+
+/// 图元外接框之外还可能画到的格数（端点标记、文字背景、斜线取整）。
+const CULL_MARGIN: f64 = 2.0;
+
+/// 图元的外接框（内容坐标）是否碰到窗口 `(x0, y0, x1, y1)`（外扩 `m` 格）。
+///
+/// 示例：窗口 `(0, 0, 10, 10)`、框 `(20, 0, 3, 3)`、`m = 2` -> `false`；框 `(9, 0, 3, 3)` -> `true`。
+fn near(p: &Prim, (x0, y0, x1, y1): (i64, i64, i64, i64), m: f64) -> bool {
+    let (ax, ay, bx, by) = match p {
+        Prim::Shape { rect, .. } | Prim::Text { rect, .. } => {
+            (rect.x, rect.y, rect.right(), rect.bottom())
+        }
+        Prim::Path { points, .. } | Prim::Polygon { points, .. } => {
+            let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for q in points {
+                b = (b.0.min(q.x), b.1.min(q.y), b.2.max(q.x), b.3.max(q.y));
+            }
+            b
+        }
+    };
+    ax - m < x1 as f64 && bx + m > x0 as f64 && ay - m < y1 as f64 && by + m > y0 as f64
+}
+
+/// 把几何画进 `g`（`g` 可以是窗口，见 [`Grid::set_origin`]）。`fx` 给每个图元的透明度（过渡）与循环动效
+/// （边流动、呼吸、涟漪）；[`Fx::NONE`] 是静态画法。透明度规则见 [`crate::fx`]，流动见 [`crate::flow`]，
+/// 循环动效见 [`crate::pulse`]。
+///
+/// 示例：`draw_into(&mut g, &geom, &theme, &Fx { alpha: Some(&alpha), loops: None })` -> 透明度 < 0.15 的图元不画。
+pub fn draw_into(g: &mut Grid, geom: &Geometry, theme: &Theme, fx: &Fx) {
     // 四遍：先 hull 轮廓的底色，再所有形状（背景框在前），再线（这样线接到边框上能合并成 `┬`），最后文字。
     let pass = |p: &Prim| match p {
         Prim::Polygon { .. } => 0,
@@ -83,119 +146,231 @@ pub fn draw(geom: &Geometry, theme: &Theme) -> Grid {
         Prim::Path { .. } => 2,
         Prim::Text { .. } => 3,
     };
+    let win = g.bounds();
+    let margin = CULL_MARGIN + fx.loops.map_or(0.0, |l| f64::from(l.index.reach()));
+    // 这一帧要画的图元：透明度够（文字的门槛更高）、外接框碰到窗口。
+    let live: Vec<usize> = geom
+        .prims
+        .iter()
+        .enumerate()
+        .filter(|&(i, p)| {
+            let look = Look::new(fx.alpha_of(i), theme);
+            let shown = match p {
+                Prim::Text { .. } => look.text_visible(),
+                _ => look.visible(),
+            };
+            shown && near(p, win, margin)
+        })
+        .map(|(i, _)| i)
+        .collect();
     // 节点标签所在的格子也不画盲文点：文字最后画、会盖住点，但词之间的空格与字旁的半格会留下点，
     // 斜线从标签中间穿过时读不清。
-    for p in &geom.prims {
+    for &i in &live {
         if let Prim::Text {
             rect,
             role: vizshape::geom::Role::Node(_),
             ..
-        } = p
+        } = &geom.prims[i]
         {
             let r = CellRect::from(rect);
             g.block(r.x, r.y, r.w, r.h);
         }
     }
-    for prim in (0..4).flat_map(|k| geom.prims.iter().filter(move |p| pass(p) == k)) {
-        match prim {
-            Prim::Polygon { points, paint, .. } => {
-                // 终端没有半透明：中心落在多边形里的格子铺填充色（已按画布预混），之后的形状与文字盖在上面。
-                if let Some(fill) = paint.fill.filter(|_| !paint.no_fill) {
-                    tint_polygon(&mut g, points, fill);
-                }
+    // 流动的空段与涟漪环：等所有线画完、文字之前，补在还空着的格子上。
+    let mut gaps: Vec<Gap> = Vec::new();
+    let mut rings: Vec<RingDraw> = Vec::new();
+    for k in 0..4 {
+        if k == 3 {
+            flow::draw_gaps(g, &gaps);
+            for r in &rings {
+                pulse::draw_ring(g, r);
             }
-            Prim::Shape {
-                rect,
-                kind,
-                paint,
-                role,
-            } => {
-                let r = CellRect::from(rect);
-                draw_shape(&mut g, r, *kind, paint, theme);
-                // 节点框的内部不画盲文点：斜线边穿过别的节点时，框里的点像是连到了这个节点。
-                // 只挡节点（combo / 子图的框里本来就有边经过）。
-                if matches!(role, vizshape::geom::Role::Node(_)) {
-                    g.block(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
-                }
+        }
+        for &i in &live {
+            let prim = &geom.prims[i];
+            if pass(prim) != k {
+                continue;
             }
-            Prim::Path {
-                points,
-                stroke,
-                start,
-                end,
-                role,
-            } => {
-                if stroke.kind == LineKind::Invisible || points.len() < 2 {
-                    continue;
-                }
-                let is_msg = matches!(role, vizshape::geom::Role::Message(_));
-                let default = if is_msg {
-                    theme.message
-                } else if matches!(role, vizshape::geom::Role::Lifeline(_)) {
-                    theme.lifeline
-                } else if matches!(role, vizshape::geom::Role::Fragment(_)) {
-                    theme.fragment
-                } else {
-                    theme.edge
-                };
-                let color = Some(stroke.color.unwrap_or(default));
-                let style = match stroke.kind {
-                    LineKind::Thick => LineStyle::Heavy,
-                    LineKind::Dotted => LineStyle::Dashed,
-                    _ if is_msg => LineStyle::Light,
-                    _ => LineStyle::Round,
-                };
-                draw_path(&mut g, points, style, color, *start, *end);
+            let look = Look::new(fx.alpha_of(i), theme);
+            draw_prim(g, prim, theme, look, fx, &mut gaps, &mut rings);
+        }
+    }
+}
+
+/// 画一个图元（[`draw_into`] 的一遍里）。流动边的空段收进 `gaps`、涟漪环收进 `rings`，由调用方在文字前补画。
+///
+/// 示例：`Prim::Path` + 流动 -> 实段画线、空段进 `gaps`；`Prim::Text` 透明度 0.6 -> 颜色向背景混 40%。
+fn draw_prim(
+    g: &mut Grid,
+    prim: &Prim,
+    theme: &Theme,
+    look: Look,
+    fx: &Fx,
+    gaps: &mut Vec<Gap>,
+    rings: &mut Vec<RingDraw>,
+) {
+    match prim {
+        Prim::Polygon { points, paint, .. } => {
+            // 终端没有半透明：中心落在多边形里的格子铺填充色（已按画布预混），之后的形状与文字盖在上面。
+            if let Some(fill) = paint.fill.filter(|_| !paint.no_fill) {
+                tint_polygon(g, points, look.color(fill));
             }
-            Prim::Text {
-                rect,
-                label,
-                align,
-                font,
-                color,
-                background,
-                role,
-                // 终端画不了斜字：总是横排。
-                angle: _,
-            } => {
-                let r = CellRect::from(rect);
-                let fg = color.or(match role {
-                    vizshape::geom::Role::Cluster(_) => Some(theme.cluster_title),
-                    vizshape::geom::Role::EdgeLabel(_) => theme.edge_label,
-                    vizshape::geom::Role::Fragment(_) => Some(theme.fragment),
-                    _ => theme.text,
-                });
-                if *background {
-                    for y in r.y..r.y + r.h {
-                        for x in r.x..r.x + r.w {
-                            let c = g.cell(x.max(0) as usize, y.max(0) as usize);
-                            g.put(
-                                x,
-                                y,
-                                ' ',
-                                Pen {
-                                    bg: c.bg,
-                                    ..Pen::default()
-                                },
-                            );
+        }
+        Prim::Shape {
+            rect,
+            kind,
+            paint,
+            role,
+        } => {
+            let r = CellRect::from(rect);
+            // 节点的循环动效：呼吸改边框，涟漪收成环。
+            let mut breath = None;
+            if let (Some(loops), vizshape::geom::Role::Node(n)) = (fx.loops, role) {
+                let stroke = paint.stroke.unwrap_or(theme.node);
+                for p in loops.index.pulses(*n) {
+                    match *p {
+                        Pulse::Breathe { period, color, .. } => {
+                            breath = Some((color, pulse::breathe(period, loops.t_ms)));
+                        }
+                        Pulse::Ripple {
+                            period,
+                            rings: count,
+                            spread,
+                            color,
+                        } => {
+                            let c = color.or(paint.fill).unwrap_or(stroke);
+                            for ring in pulse::ripple(period, count, spread, loops.t_ms) {
+                                let ring_look = Look {
+                                    alpha: look.alpha * ring.alpha,
+                                    ..look
+                                };
+                                if ring_look.visible() {
+                                    rings.push(RingDraw {
+                                        x: r.x - ring.dx,
+                                        y: r.y - ring.dy,
+                                        w: r.w + 2 * ring.dx,
+                                        h: r.h + 2 * ring.dy,
+                                        fg: ring_look.color(c),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
-                // 文字落在填色背景上而又没指定颜色时，挑一个对比色。
-                let center = g.cell(
-                    (r.x + r.w / 2).max(0) as usize,
-                    (r.y + r.h / 2).max(0) as usize,
-                );
-                let fg = match (fg, center.bg) {
-                    (None, Some(bg)) => Some(contrast(bg)),
-                    (fg, _) => fg,
-                };
-                let base = if font.bold { attr::BOLD } else { 0 };
-                draw_label(&mut g, r, label, *align, fg, base);
+            }
+            draw_shape(g, r, *kind, paint, theme, look, breath);
+            // 节点框的内部不画盲文点：斜线边穿过别的节点时，框里的点像是连到了这个节点。
+            // 只挡节点（combo / 子图的框里本来就有边经过）。
+            if matches!(role, vizshape::geom::Role::Node(_)) {
+                g.block(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
             }
         }
+        Prim::Path {
+            points,
+            stroke,
+            start,
+            end,
+            role,
+        } => {
+            if stroke.kind == LineKind::Invisible || points.len() < 2 {
+                return;
+            }
+            let is_msg = matches!(role, vizshape::geom::Role::Message(_));
+            let default = if is_msg {
+                theme.message
+            } else if matches!(role, vizshape::geom::Role::Lifeline(_)) {
+                theme.lifeline
+            } else if matches!(role, vizshape::geom::Role::Fragment(_)) {
+                theme.fragment
+            } else {
+                theme.edge
+            };
+            let base = stroke.color.unwrap_or(default);
+            let color = Some(look.color(base));
+            let dash = match (fx.loops, role) {
+                (Some(loops), vizshape::geom::Role::Edge(e)) => {
+                    loops.index.flow(*e).map(|f| Dash::new(f, loops.t_ms))
+                }
+                _ => None,
+            };
+            let style = match stroke.kind {
+                LineKind::Thick => LineStyle::Heavy,
+                // 流动的边由相位画出虚实，线型本身的虚线让给实线（G6 / mermaid 同样覆盖线型）。
+                LineKind::Dotted if dash.is_none() => LineStyle::Dashed,
+                _ if is_msg => LineStyle::Light,
+                _ => LineStyle::Round,
+            };
+            let flowing = dash.map(|d| {
+                let gap = Look {
+                    alpha: look.alpha * flow::GAP_ALPHA,
+                    ..look
+                };
+                Flowing {
+                    dash: d,
+                    gap_fg: gap.color(base),
+                }
+            });
+            draw_path(g, points, style, color, *start, *end, flowing, gaps);
+        }
+        Prim::Text {
+            rect,
+            label,
+            align,
+            font,
+            color,
+            background,
+            role,
+            // 终端画不了斜字：总是横排。
+            angle: _,
+        } => {
+            let r = CellRect::from(rect);
+            let fg = color.or(match role {
+                vizshape::geom::Role::Cluster(_) => Some(theme.cluster_title),
+                vizshape::geom::Role::EdgeLabel(_) => theme.edge_label,
+                vizshape::geom::Role::Fragment(_) => Some(theme.fragment),
+                _ => theme.text,
+            });
+            if *background {
+                for y in r.y..r.y + r.h {
+                    for x in r.x..r.x + r.w {
+                        let c = g.at(x.max(0), y.max(0));
+                        g.put(
+                            x,
+                            y,
+                            ' ',
+                            Pen {
+                                bg: c.bg,
+                                ..Pen::default()
+                            },
+                        );
+                    }
+                }
+            }
+            // 文字落在填色背景上而又没指定颜色时，挑一个对比色。底色看文字框的中心；只画视口时中心可能在
+            // 窗口外，改看框里离中心最近的、窗口内的格（节点的底色是整块铺的，哪一格都一样）。
+            let (cx, cy) = ((r.x + r.w / 2).max(0), (r.y + r.h / 2).max(0));
+            let (wx0, wy0, wx1, wy1) = g.bounds();
+            let inside = (wx0..wx1).contains(&cx) && (wy0..wy1).contains(&cy);
+            let center = if inside {
+                g.at(cx, cy)
+            } else {
+                g.at(
+                    cx.clamp(r.x.max(wx0), (r.x + r.w - 1).min(wx1 - 1).max(r.x.max(wx0))),
+                    cy.clamp(r.y.max(wy0), (r.y + r.h - 1).min(wy1 - 1).max(r.y.max(wy0))),
+                )
+            };
+            let fg = match (fg, center.bg) {
+                (None, Some(bg)) => Some(contrast(bg)),
+                (fg, _) => fg,
+            };
+            let mut base = if font.bold { attr::BOLD } else { 0 };
+            // 默认前景色没法向背景混：淡出中的文字用弱化属性。
+            if fg.is_none() && look.text_dim() {
+                base |= attr::DIM;
+            }
+            draw_label(g, r, label, *align, look.fg(fg), base);
+        }
     }
-    g
 }
 
 /// 给中心落在多边形（奇偶规则）里的格子铺底色。顶点是格坐标；少于三个点不画。
@@ -212,9 +387,10 @@ fn tint_polygon(g: &mut Grid, points: &[Point], fill: Rgb) {
     if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
         return;
     }
-    let (gw, gh) = (g.width() as i64, g.height() as i64);
-    let (cx0, cy0) = ((x0.floor() as i64).max(0), (y0.floor() as i64).max(0));
-    let (cx1, cy1) = ((x1.ceil() as i64).min(gw), (y1.ceil() as i64).min(gh));
+    // 只扫窗口里的格子（窗口画法里大 hull 只付视口的开销）。
+    let (bx0, by0, bx1, by1) = g.bounds();
+    let (cx0, cy0) = ((x0.floor() as i64).max(bx0), (y0.floor() as i64).max(by0));
+    let (cx1, cy1) = ((x1.ceil() as i64).min(bx1), (y1.ceil() as i64).min(by1));
     let n = points.len();
     for y in cy0..cy1 {
         let py = y as f64 + 0.5;
@@ -281,7 +457,19 @@ fn contrast(bg: Rgb) -> Rgb {
     }
 }
 
-fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: &Theme) {
+/// 画一个形状：底色、边框字形。`look` 是透明度（颜色向背景混合）；`breath` 是呼吸动效
+/// `(配置的光晕色, 相位 0..=1)`：边框颜色向光晕色混合，相位过半换粗线（见 [`crate::pulse`]）。
+///
+/// 示例：矩形节点、`look.alpha = 1`、`breath = None` -> 细线框 `┌─┐`；`breath = Some((None, 0.8))` -> 粗线框 `┏━┓`。
+fn draw_shape(
+    g: &mut Grid,
+    r: CellRect,
+    kind: ShapeKind,
+    paint: &Paint,
+    theme: &Theme,
+    look: Look,
+    breath: Option<(Option<Rgb>, f32)>,
+) {
     if r.w <= 0 || r.h <= 0 {
         return;
     }
@@ -295,8 +483,18 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
         }
         _ => theme.node,
     };
-    let fg = Some(paint.stroke.unwrap_or(default_stroke));
-    let line = if paint.dashed {
+    let base = paint.stroke.unwrap_or(default_stroke);
+    let (stroke, swell) = match breath {
+        Some((color, p)) => (
+            base.mix(pulse::glow(color, paint.fill, base), p),
+            p >= pulse::SWELL_AT,
+        ),
+        None => (base, false),
+    };
+    let fg = Some(look.color(stroke));
+    let line = if swell {
+        LineStyle::Heavy
+    } else if paint.dashed {
         LineStyle::Dashed
     } else if paint.stroke_width.is_some_and(|w| w >= 3.0) {
         LineStyle::Heavy
@@ -312,7 +510,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
             (ShapeKind::Block | ShapeKind::Group, Some(bg)) => fill.mix(bg, 0.55),
             _ => fill,
         };
-        fill_shape(g, r, kind, fill);
+        fill_shape(g, r, kind, look.color(fill));
     }
     match kind {
         ShapeKind::Node(shape) => draw_node(g, r, shape, fg, line),
@@ -331,7 +529,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
             // 便签盖住下面的生命线与片段线（保留背景色）。
             for yy in r.y.max(0)..r.y + r.h {
                 for xx in r.x.max(0)..r.x + r.w {
-                    let bg = g.cell(xx as usize, yy as usize).bg;
+                    let bg = g.at(xx, yy).bg;
                     g.fill(xx, yy, 1, 1, bg);
                 }
             }
@@ -341,7 +539,7 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
             }
         }
         ShapeKind::Activation => {
-            let color = paint.fill.unwrap_or(theme.activation);
+            let color = look.color(paint.fill.unwrap_or(theme.activation));
             if r.w <= 2 {
                 for y in r.y..r.y + r.h {
                     for x in r.x..r.x + r.w {
@@ -356,7 +554,13 @@ fn draw_shape(g: &mut Grid, r: CellRect, kind: ShapeKind, paint: &Paint, theme: 
             g.put(r.x + r.w / 2, r.y + r.h / 2, '●', pen(fg));
         }
         ShapeKind::NumberBadge => {
-            g.tint(r.x, r.y, r.w, r.h, paint.fill.unwrap_or(theme.badge));
+            g.tint(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                look.color(paint.fill.unwrap_or(theme.badge)),
+            );
         }
         ShapeKind::Actor => draw_actor(g, r, fg),
         ShapeKind::Boundary | ShapeKind::Control | ShapeKind::Entity => {
@@ -784,6 +988,20 @@ fn outward(point: Point, cell: (i64, i64)) -> u8 {
     }
 }
 
+/// 流动边这一帧的画法：虚线相位与空段颜色（见 [`crate::flow`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flowing {
+    /// 虚线相位。
+    dash: Dash,
+    /// 空段 `·` 的颜色（已向背景混合）。
+    gap_fg: Rgb,
+}
+
+/// 画一条折线：正交折线用框线字符（与边框合并成 `┬`），有斜线段时用盲文点。`flowing` 给流动边的相位：
+/// 框线折线的空段格收进 `gaps`（文字前补画 `·`），盲文折线的空段不点点；端点标记总是画。
+///
+/// 示例：`(3.5, 3) → (3.5, 6)`、终点箭头 -> `│` `│` `▼`；加 `dash [1, 1]` 相位 0 -> 第 0、2 格画线，第 1 格进 `gaps`。
+#[allow(clippy::too_many_arguments)]
 fn draw_path(
     g: &mut Grid,
     points: &[Point],
@@ -791,6 +1009,8 @@ fn draw_path(
     fg: Option<Rgb>,
     start: Marker,
     end: Marker,
+    flowing: Option<Flowing>,
+    gaps: &mut Vec<Gap>,
 ) {
     // 有斜线段（G6 的直线 / 曲线边）时用盲文点画：框线字符只有横竖，斜线画成台阶后与相邻的线
     // 合成一片 `┼┬┴`，读不出走向；盲文每格 2×4 个点，斜线清楚，交叉处只是点重合。
@@ -798,7 +1018,7 @@ fn draw_path(
         .windows(2)
         .any(|s| (s[0].x - s[1].x).abs() > 1e-6 && (s[0].y - s[1].y).abs() > 1e-6);
     if diagonal {
-        draw_braille_path(g, points, fg, start, end);
+        draw_braille_path(g, points, fg, start, end, flowing.map(|f| f.dash));
         return;
     }
     let cells = path_cells(points);
@@ -845,6 +1065,17 @@ fn draw_path(
                 bits = last_dir | opposite(last_dir);
             }
         }
+        // 流动：弧长序号就是经过的第几格；空段不画线，等线都画完再在空格上补 `·`。
+        if let Some(f) = flowing
+            && !f.dash.lit(i as f32)
+        {
+            gaps.push(Gap {
+                x: cells[i].0,
+                y: cells[i].1,
+                fg: f.gap_fg,
+            });
+            continue;
+        }
         g.line_bits(cells[i].0, cells[i].1, bits, style, fg);
     }
     let p = pen(fg);
@@ -860,9 +1091,31 @@ fn draw_path(
 
 /// 盲文折线：每段按子格（每格 2×4）步进点点；端点标记放在端点外侧半格处，箭头按八个方向选字符。
 ///
+/// `dash` 是流动边的相位：弧长（格坐标的欧氏长度）落在空段上的点不点（点变稀疏）。
+///
 /// 示例：`(0.5,0.5)` → `(10.5,5.5)` 的斜线 -> 一串盲文点；`end = Arrow` 时末端是 `↘`。
-fn draw_braille_path(g: &mut Grid, points: &[Point], fg: Option<Rgb>, start: Marker, end: Marker) {
+fn draw_braille_path(
+    g: &mut Grid,
+    points: &[Point],
+    fg: Option<Rgb>,
+    start: Marker,
+    end: Marker,
+    dash: Option<Dash>,
+) {
+    let (wx0, wy0, wx1, wy1) = g.bounds();
+    // 已走过的弧长（格）。
+    let mut s0 = 0.0f64;
     for s in points.windows(2) {
+        let len = (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
+        // 整段在窗口外：跳过（窗口画法里长斜线只付视口里那段的开销）。
+        let outside = s[0].x.max(s[1].x) < wx0 as f64 - 1.0
+            || s[0].x.min(s[1].x) > wx1 as f64 + 1.0
+            || s[0].y.max(s[1].y) < wy0 as f64 - 1.0
+            || s[0].y.min(s[1].y) > wy1 as f64 + 1.0;
+        if outside {
+            s0 += len;
+            continue;
+        }
         let (ax, ay, bx, by) = (s[0].x * 2.0, s[0].y * 4.0, s[1].x * 2.0, s[1].y * 4.0);
         let n = (bx - ax)
             .abs()
@@ -871,12 +1124,18 @@ fn draw_braille_path(g: &mut Grid, points: &[Point], fg: Option<Rgb>, start: Mar
             .clamp(1.0, 1.0e6) as usize;
         for k in 0..=n {
             let t = k as f64 / n as f64;
+            if let Some(d) = dash
+                && !d.lit((s0 + len * t) as f32)
+            {
+                continue;
+            }
             g.dot(
                 (ax + (bx - ax) * t).floor() as i64,
                 (ay + (by - ay) * t).floor() as i64,
                 fg,
             );
         }
+        s0 += len;
     }
     let p = pen(fg);
     let n = points.len();

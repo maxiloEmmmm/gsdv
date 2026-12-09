@@ -1459,6 +1459,14 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
         if let Err(error) = self.tui.draw(self.stdout, self.app) {
             self.fail(error, loop_ctx);
         }
+        // 数据更新的 morph 在绘制（布局）时才开始，`batch_end` 当时还看不到它：出帧后再按可见
+        // 图表的下一帧安排唤醒，否则第二帧要等别的事件，动画直接跳到终态。
+        if let Some(at) = self.tui.next_chart_frame() {
+            loop_ctx.wake_at(at);
+        }
+        if let Some(at) = self.tui.next_live_panel_frame(self.app) {
+            loop_ctx.wake_at(at);
+        }
     }
 }
 

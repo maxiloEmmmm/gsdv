@@ -75,6 +75,10 @@ const BUNDLED_SKILLS: [BundledSkill; 5] = [
                 include_str!("../../../assets/skills/gsdv-chart/relations.md"),
             ),
             (
+                "motion.md",
+                include_str!("../../../assets/skills/gsdv-chart/motion.md"),
+            ),
+            (
                 "diagrams.md",
                 include_str!("../../../assets/skills/gsdv-chart/diagrams.md"),
             ),

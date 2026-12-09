@@ -182,11 +182,12 @@ impl PreparedChart {
         let size = resolved.size.map(ChartSizeHint::from_hint);
         let spec_len = resolved.spec_len;
         let result = resolved.result.map(|chart| {
+            // spec 写明了 enter 动画（作者要它）时第一次显示播放，与 TUI 预览一致；没写的图表打开文档时
+            // 直接显示终态。调试 / 截图：`GSDV_CHART_ENTER=1` 时所有图表都播放。
+            let enter = declares_enter(chart.spec())
+                || std::env::var_os("GSDV_CHART_ENTER").is_some_and(|v| v == "1");
             let mut chart = eguichart::Chart::from_core(chart);
-            // 调试 / 截图：`GSDV_CHART_ENTER=1` 时 Markdown 预览的图表第一次显示也播放 enter 动画（默认关）。
-            if std::env::var_os("GSDV_CHART_ENTER").is_some_and(|v| v == "1") {
-                chart.set_animate_enter(true);
-            }
+            chart.set_animate_enter(enter);
             Self {
                 chart,
                 size,
@@ -210,6 +211,26 @@ impl PreparedChart {
     pub(crate) fn set_animate_enter(&mut self, on: bool) {
         self.chart.set_animate_enter(on);
     }
+}
+
+/// spec（或它的某个子视图）是否明确要求 enter 动画：`animate.enter`（不是 `false`）、逐图元的
+/// `encode.enterDelay` / `enterDuration` / `enterType`，或 `timingKeyframe` 组合。
+///
+/// 示例：`{"animate": {"enter": {"type": "growInY"}}}` -> `true`；`{"type": "interval"}` -> `false`；
+/// `{"animate": false}` -> `false`；`{"children": [{"encode": {"enterDelay": "t"}}]}` -> `true`。
+pub(crate) fn declares_enter(spec: &termchart::Opt) -> bool {
+    let animate = spec.get("animate");
+    if animate.is_false() {
+        return false;
+    }
+    let enter = animate.get("enter");
+    let encode = spec.get("encode");
+    (!enter.is_null() && !enter.is_false())
+        || ["enterDelay", "enterDuration", "enterType"]
+            .iter()
+            .any(|key| !encode.get(key).is_null())
+        || spec.get("type").str() == Some("timingKeyframe")
+        || spec.get("children").arr().iter().any(declares_enter)
 }
 
 /// egui 侧图表交互状态（悬停、图例过滤、框选、缩放……），归 app 状态所有。

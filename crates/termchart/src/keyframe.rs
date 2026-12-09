@@ -216,63 +216,118 @@ pub fn idents(prep: &Prepared, el: &Element) -> Idents {
 
 /// 构造过渡用的"上一帧"：对新一帧的每个图元找到上一帧里对应的图元（必要时合并、换算坐标、
 /// 重采样点数），以新图元的 key 存放，交给 [`crate::render::Frame::previous`] 做 morph。
+/// 上一帧里没有对应新图元的图元保留原 key，留在原来的 mark 里播放退场。
+///
+/// 视图结构沿用上一帧（坐标换算要用），mark 的图元区间按重新排列的图元重算：两帧图元数不同
+/// （例如滚动更新里 Pod 3 → 4 → 3 个）时区间仍落在图元表内。
+///
+/// 示例：上一帧 A B C D、新一帧 B C D -> 过渡帧 B C D（上一帧几何）+ A（退场），区间 0..4。
 pub fn bridge(prev: &Plan, next: &Plan, prev_prep: &Prepared, next_prep: &Prepared) -> Plan {
-    let by_key: HashMap<&str, &Element> = prev.elements.iter().map(|e| (&*e.key, e)).collect();
+    let by_key: HashMap<&str, usize> = prev
+        .elements
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (&*e.key, i))
+        .collect();
     let prev_ids: Vec<Idents> = prev.elements.iter().map(|e| idents(prev_prep, e)).collect();
+    // 每个（视图，mark）一组；新一帧里在上一帧没有对应位置的 mark 归到上一帧最后一个 mark。
+    let mut groups: Vec<Vec<Vec<Element>>> = prev
+        .views
+        .iter()
+        .map(|v| vec![Vec::new(); v.marks.len()])
+        .collect();
+    let slot = |groups: &[Vec<Vec<Element>>], vi: usize, mi: usize| -> Option<(usize, usize)> {
+        let vi = vi.min(groups.len().checked_sub(1)?);
+        let mi = mi.min(groups[vi].len().checked_sub(1)?);
+        Some((vi, mi))
+    };
+    let mut used = vec![false; prev.elements.len()];
+    for (vi, view) in next.views.iter().enumerate() {
+        for (mi, range) in view.marks.iter().enumerate() {
+            for e in &next.elements[range.start as usize..range.end as usize] {
+                let matched: Vec<usize> = match by_key.get(&*e.key) {
+                    Some(&i) => vec![i],
+                    None => {
+                        let (key, group) = idents(next_prep, e);
+                        prev_ids
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (pk, pg))| {
+                                (key.is_some() && pg.is_some() && *pg == key)
+                                    || (group.is_some() && (*pk == group || *pg == group))
+                            })
+                            .map(|(i, _)| i)
+                            .collect()
+                    }
+                };
+                let Some(&first) = matched.first() else {
+                    continue;
+                };
+                matched.iter().for_each(|&i| used[i] = true);
+                let mut p = prev.elements[first].clone();
+                let same_view = prev
+                    .views
+                    .get(p.view)
+                    .zip(next.views.get(e.view))
+                    .is_some_and(|(a, b)| a.coord == b.coord);
+                if !same_view && let Some(view) = next.views.get(e.view) {
+                    p.norm = p.points.iter().map(|&pt| view.coord.invert(pt)).collect();
+                }
+                if matched.len() > 1
+                    && matched
+                        .iter()
+                        .all(|&m| prev.elements[m].norm.len() == p.norm.len())
+                {
+                    // 多对一：取平均几何（例如分组的柱子合并成一根）。
+                    let views = next.views.get(e.view);
+                    let norms: Vec<Vec<(f64, f64)>> = matched
+                        .iter()
+                        .map(|&m| match (same_view, views) {
+                            (false, Some(v)) => prev.elements[m]
+                                .points
+                                .iter()
+                                .map(|&pt| v.coord.invert(pt))
+                                .collect(),
+                            _ => prev.elements[m].norm.clone(),
+                        })
+                        .collect();
+                    let k = norms.len() as f64;
+                    for (i, q) in p.norm.iter_mut().enumerate() {
+                        *q = (
+                            norms.iter().map(|n| n[i].0).sum::<f64>() / k,
+                            norms.iter().map(|n| n[i].1).sum::<f64>() / k,
+                        );
+                    }
+                }
+                if p.norm.len() != e.norm.len() && e.series.is_empty() && !p.norm.is_empty() {
+                    p.norm = resample(&p.norm, e.norm.len());
+                    p.series.clear();
+                }
+                p.key = e.key.clone();
+                if let Some((gv, gm)) = slot(&groups, vi, mi) {
+                    groups[gv][gm].push(p);
+                }
+            }
+        }
+    }
+    // 退场：没被任何新图元用到的上一帧图元，留在它原来的 mark 里。
+    for (vi, view) in prev.views.iter().enumerate() {
+        for (mi, range) in view.marks.iter().enumerate() {
+            for i in range.start as usize..range.end as usize {
+                if !used[i] {
+                    groups[vi][mi].push(prev.elements[i].clone());
+                }
+            }
+        }
+    }
     let mut out = prev.clone();
     out.elements.clear();
-    for e in &next.elements {
-        let matched: Vec<&Element> = match by_key.get(&*e.key) {
-            Some(p) => vec![*p],
-            None => {
-                let (key, group) = idents(next_prep, e);
-                prev.elements
-                    .iter()
-                    .zip(&prev_ids)
-                    .filter(|(_, (pk, pg))| {
-                        (key.is_some() && pg.is_some() && *pg == key)
-                            || (group.is_some() && (*pk == group || *pg == group))
-                    })
-                    .map(|(p, _)| p)
-                    .collect()
-            }
-        };
-        let Some(first) = matched.first() else {
-            continue;
-        };
-        let mut p = (*first).clone();
-        let same_view = prev
-            .views
-            .get(p.view)
-            .zip(next.views.get(e.view))
-            .is_some_and(|(a, b)| a.coord == b.coord);
-        if !same_view && let Some(view) = next.views.get(e.view) {
-            p.norm = p.points.iter().map(|&pt| view.coord.invert(pt)).collect();
+    for (view, marks) in out.views.iter_mut().zip(groups) {
+        for (range, elements) in view.marks.iter_mut().zip(marks) {
+            let start = out.elements.len() as u32;
+            out.elements.extend(elements);
+            *range = start..out.elements.len() as u32;
         }
-        if matched.len() > 1 && matched.iter().all(|m| m.norm.len() == p.norm.len()) {
-            // 多对一：取平均几何（例如分组的柱子合并成一根）。
-            let views = next.views.get(e.view);
-            let norms: Vec<Vec<(f64, f64)>> = matched
-                .iter()
-                .map(|m| match (same_view, views) {
-                    (false, Some(v)) => m.points.iter().map(|&pt| v.coord.invert(pt)).collect(),
-                    _ => m.norm.clone(),
-                })
-                .collect();
-            let k = norms.len() as f64;
-            for (i, q) in p.norm.iter_mut().enumerate() {
-                *q = (
-                    norms.iter().map(|n| n[i].0).sum::<f64>() / k,
-                    norms.iter().map(|n| n[i].1).sum::<f64>() / k,
-                );
-            }
-        }
-        if p.norm.len() != e.norm.len() && e.series.is_empty() && !p.norm.is_empty() {
-            p.norm = resample(&p.norm, e.norm.len());
-            p.series.clear();
-        }
-        p.key = e.key.clone();
-        out.elements.push(p);
     }
     out
 }

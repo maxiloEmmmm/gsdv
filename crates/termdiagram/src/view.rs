@@ -280,17 +280,36 @@ pub fn paint(
     header: Option<(usize, usize)>,
     opts: &Options,
 ) -> Grid {
+    paint_with(grid, view, viewport, header, opts, |origin, size| {
+        let mut out = Grid::new(usize::from(size.0), usize::from(size.1));
+        out.blit(grid, origin, (i64::from(size.0), i64::from(size.1)), (0, 0));
+        out
+    })
+}
+
+/// 同 [`paint`]，但视口与冻结表头的内容由 `window(左上角的内容格, 列 × 行)` 给出（动画帧按窗口现画，
+/// 见 [`crate::anim::Animator::paint`]）；`grid` 只用来定画布尺寸与画小地图。
+///
+/// 示例：`paint_with(&grid, &view, (80, 24), None, &opts, |o, s| draw_window(&geom, &theme, o, s, &fx))`。
+pub fn paint_with(
+    grid: &Grid,
+    view: &View,
+    viewport: (u16, u16),
+    header: Option<(usize, usize)>,
+    opts: &Options,
+    mut window: impl FnMut((i64, i64), (u16, u16)) -> Grid,
+) -> Grid {
     let (vw, vh) = (i64::from(viewport.0), i64::from(viewport.1));
-    let mut out = Grid::new(viewport.0 as usize, viewport.1 as usize);
     let (x, y) = (view.x.round() as i64, view.y.round() as i64);
-    out.blit(grid, (x, y), (vw, vh), (0, 0));
+    let mut out = window((x, y), viewport);
     if opts.frozen_header
         && let Some((h0, h1)) = header
         && let Some(_) = pan_zoom::frozen_offset(view, (h0 as f64, h1 as f64))
     {
         let rows = (h1 - h0) as i64;
         if rows + 2 < vh {
-            out.blit(grid, (x, h0 as i64), (vw, rows), (0, 0));
+            let band = window((x, h0 as i64), (viewport.0, rows as u16));
+            out.blit(&band, (0, 0), (vw, rows), (0, 0));
             // 表头下的分隔线（上八分之一块，不会与点线消息 `┄` 混淆），提示下面是滚动过的内容。
             for cx in 0..vw {
                 out.set(
