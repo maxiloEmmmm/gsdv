@@ -21,8 +21,8 @@ state at once, while an animation shows them one at a time.
   reads better as a line or step chart, with the events labeled on the x axis. The reader then
   compares every state at once. Animating a lone bar or the points of that line shows one moment at
   a time and leaves nothing to compare against.
-- Charts already have a short default entrance. A longer or fancier one adds waiting without
-  adding information. `"animate": false` keeps a chart completely still.
+- A Live Panel chart already has a short default entrance. A longer or fancier entrance makes
+  the reader wait and tells them nothing new. `"animate": false` keeps a chart completely still.
 - A loop that never stops competes with the text beside it. Loop a cyclic process, or a short
   sequence that is meant to be watched more than once, and give each state time to be read.
 - A reader who needs exact before-and-after values needs both states visible at once: side by
