@@ -5,35 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use std::{env, process::Command};
-/// 判断 workspace watcher 是否应该忽略这个路径。
-///
-/// 触发条件：notify 上报构建产物或缓存目录里的改动。
-/// 不能只在 outline 层过滤：watcher 仍会制造无意义刷新事件。
-/// 防止回归：dist/.nx 等目录频繁变化时不会打断当前 UI 状态。
-pub fn should_skip_workspace_watch_path(workspace_root: &Path, path: &Path) -> bool {
-    let relative = path.strip_prefix(workspace_root).unwrap_or(path);
-    relative.components().any(|component| {
-        let name = component.as_os_str().to_string_lossy();
-        WORKSPACE_WATCH_IGNORED_DIRS.contains(&name.as_ref())
-    })
-}
+use std::process::Command;
 
 pub fn document_open_mode(current: CenterMode) -> CenterMode {
     match current {
         CenterMode::Preview => CenterMode::Preview,
         _ => CenterMode::Editor,
-    }
-}
-
-/// Normalizes paths for watcher registration and event matching.
-pub fn comparable_watch_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
     }
 }
 
@@ -126,44 +103,6 @@ pub fn pomodoro_warning_progress(settings: &RuntimeSettings) -> f32 {
     );
     1.0 - f32::from(remaining) / 100.0
 }
-
-pub const WORKSPACE_WATCH_IGNORED_DIRS: &[&str] = &[
-    ".git",
-    ".hg",
-    ".svn",
-    ".jj",
-    ".gsdv",
-    ".idea",
-    ".vscode",
-    ".direnv",
-    ".cache",
-    ".pnpm-store",
-    ".yarn",
-    ".npm",
-    ".next",
-    ".nx",
-    ".nuxt",
-    ".svelte-kit",
-    ".parcel-cache",
-    ".turbo",
-    ".terraform",
-    ".terraform.d",
-    ".serverless",
-    ".aws-sam",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".tox",
-    ".venv",
-    "venv",
-    "vendor",
-    "dist",
-    "build",
-    "coverage",
-    "target",
-    "node_modules",
-];
 
 /// Builds the app-owned async runtime for non-render work.
 pub fn build_background_runtime() -> tokio::runtime::Runtime {

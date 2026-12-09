@@ -64,6 +64,12 @@ impl WorkspaceApp {
                     self.request_workflow_tree_refresh(ctx, i);
                 }
             }
+            Presentation::CheckFiles(path) => {
+                if let Some(ws) = self.common.workspace.slot_index_by_path(&path) {
+                    let ws = self.common.workspace.slots[ws].id;
+                    self.check_files(ctx, ws, FileCheckMode::Stat);
+                }
+            }
             Presentation::Resume(path, selected) => {
                 let i = self.active_workspace();
                 if self

@@ -5,11 +5,11 @@ use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FsActions, FsWatchAppEvent, FsWatcherService, LifecycleActions,
-    LocalImageActions, MarkdownOutlinePanelResult, NavigationActions, NotificationsActions,
-    OverlayActions, PanelActions, PomodoroActions, PomodoroClock, PomodoroPhase,
-    RemoteServerActions, SpotlightActions, StoreActions, TasksActions, TerminalUiActions, Toast,
-    WorkflowActions, WorkspaceHost, WorkspaceId, WorkspaceWatchSpec, WorkspacesActions,
+    ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
+    MarkdownOutlinePanelResult, NavigationActions, NotificationsActions, OverlayActions,
+    PanelActions, PomodoroActions, PomodoroClock, PomodoroPhase, RemoteServerActions,
+    SpotlightActions, StoreActions, TasksActions, TerminalUiActions, Toast, WorkflowActions,
+    WorkspaceHost, WorkspaceId, WorkspacesActions,
 };
 type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
@@ -73,7 +73,6 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Size, StripBuilder};
-use notify::Watcher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -144,7 +143,7 @@ mod app_local_image;
 mod app_markdown_chart;
 
 use app_markdown::*;
-use gsdv_core::workspace::chart_watch;
+use gsdv_core::workspace::chart_deps;
 
 #[path = "app_notifications.rs"]
 mod app_notifications;
@@ -416,7 +415,7 @@ struct GsdvGuiApp {
     /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
     app_event_tx: AppEventSender,
     /// ```chart 块引用的外部文件（`file=`、fetch 数据）：改动后经 `ChartFilesChanged` 刷新。
-    chart_file_watch: chart_watch::ChartFileWatch,
+    chart_deps: chart_deps::ChartDeps,
     /// 唯一 AppEvent 队列的消费端与定时器（uiloop）。
     ///
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
@@ -555,9 +554,8 @@ impl GsdvGuiApp {
         self.event_frames.attach(ctx);
         let chart_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.chart_file_watch
+        self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
         for index in 0..self.common.workspace.slots.len() {
             self.restore_nmk_mode(index);
@@ -629,7 +627,7 @@ impl GsdvGuiApp {
 
             suppress_editor_input: false,
 
-            chart_file_watch: chart_watch::ChartFileWatch::new(background_runtime.clone(), {
+            chart_deps: chart_deps::ChartDeps::new(background_runtime.clone(), {
                 let events = app_event_tx.clone();
                 move |owner, ids| {
                     let _ = events.send(AppEvent::ChartFilesChanged { owner, ids });
@@ -666,7 +664,6 @@ impl GsdvGuiApp {
                 NativePomodoro::new(Instant::now()),
             ),
         };
-        app.sync_fs_watches();
         app.initialize_spotlight_stopped_order();
         app
     }
@@ -688,10 +685,10 @@ enum AppEvent {
     ResizeImageGallery(uiloop::OverlayId, Vec2),
     /// Apply an edit or action to its originating dialog.
     DialogAction(uiloop::OverlayId, app_dialogs::DialogAction),
-    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（[`chart_watch`] 轮询）：重建这些块。
+    /// chart 块引用的外部文件（`file=` spec、fetch 数据）变了（明确时机检查）：重建这些块。
     /// `Tui` 归属由 TUI 循环消费。
     ChartFilesChanged {
-        owner: chart_watch::ChartWatchOwner,
+        owner: chart_deps::ChartDepOwner,
         ids: Vec<u64>,
     },
     /// 单个 workspace 文档的 Markdown 解析完成。
@@ -711,7 +708,7 @@ enum AppEvent {
         background: std::sync::Arc<str>,
         /// 已 prepare 的图表或可读错误。
         result: Result<markdown_chart::PreparedChart, String>,
-        /// 读过的外部文件（`file=`、fetch 数据）：登记到 [`chart_watch`]，改动后刷新。
+        /// 读过的外部文件（`file=`、fetch 数据）：登记到 [`chart_deps`]，改动后刷新。
         deps: Vec<termchart::source::Dep>,
     },
     /// 预览 chart 块引用的图片后台加载完成（按 workspace 路径路由，按地址合并进文档的图片缓存）。
@@ -1265,5 +1262,8 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn sync_live_panel_overlay(&mut self) {
         self.sync_live_panel_overlay()
+    }
+    fn check_chart_files(&self, mode: FileCheckMode) {
+        self.chart_deps.check(mode)
     }
 }

@@ -8,6 +8,8 @@ pub const MAX_HOOK_PAYLOAD_LEN: usize = 64 * 1024;
 pub const HELIX_CURRENT_KEY: &str = "helix.current";
 /// Agent 状态变化 hook key。
 pub const AGENT_STATUS_KEY: &str = "agent.status";
+/// Agent 写了文件或一轮结束，请 gsdv 检查一次可见文件的 hook key。
+pub const AGENT_FILES_KEY: &str = "agent.files";
 /// 请求前端展示本地图片的 hook key。
 pub const IMAGE_SHOW_KEY: &str = "image.show";
 

@@ -661,6 +661,8 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_nmk_topology_dirty(index);
         match result {
             Ok(mut out) => {
+                // 合入、勾选与同步都改共享目录：gsdv 自己写完立即检查可见文件。
+                (self.present)(Presentation::CheckFiles(path.to_path_buf()));
                 self.slots[index].nmk.get_or_insert_default().lane_retry_at = None;
                 self.slots[index].nmk.get_or_insert_default().lane_error = None;
                 if let LaneJob::Land(change) = &job

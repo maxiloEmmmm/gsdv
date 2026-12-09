@@ -150,6 +150,8 @@ printf '# Plan\n\n- [x] protocol\n- [ ] renderer\n' >"$workspace/plan.md"
 wait_for 'Work plan'
 wait_for 'renderer'
 printf '# Plan\n\n- [x] protocol\n- [x] renderer shipped\n' >"$workspace/plan.md"
+# Focus-in is a check moment: the bound file is re-read.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 wait_for 'renderer shipped'
 gsdv_client panel set --id plan --block md --md 'replaced by **panel set**'
 wait_for 'replaced by panel set'

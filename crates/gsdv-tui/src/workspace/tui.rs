@@ -1281,6 +1281,8 @@ pub fn run_tui(fps: u16) -> Result<()> {
     app.attach_frontend_runtime(&ctx);
 
     let mut session = termframe::Session::builder()
+        // 切回终端窗口是文件检查时机。
+        .focus_change(true)
         .enter()
         .context("failed to enter TUI terminal mode")?;
     let mut state = TuiState::new(fps, session.size(), session.capabilities());
@@ -1354,18 +1356,18 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 }
             }
             AppEvent::TuiDirectory(event) => self.tui.directory_event(event, self.app),
-            AppEvent::TuiChartBuilt(built) => self
-                .tui
-                .apply_chart_built(built, &self.app.chart_file_watch),
-            AppEvent::TuiDiagramBuilt(built) => self
-                .tui
-                .apply_diagram_built(built, &self.app.chart_file_watch),
+            AppEvent::TuiChartBuilt(built) => {
+                self.tui.apply_chart_built(built, &self.app.chart_deps)
+            }
+            AppEvent::TuiDiagramBuilt(built) => {
+                self.tui.apply_diagram_built(built, &self.app.chart_deps)
+            }
             AppEvent::ChartFilesChanged {
-                owner: chart_watch::ChartWatchOwner::Tui { workbench },
+                owner: chart_deps::ChartDepOwner::Tui { workbench },
                 ids,
             } => self
                 .tui
-                .apply_chart_files_changed(workbench, ids, &self.app.chart_file_watch),
+                .apply_chart_files_changed(workbench, ids, &self.app.chart_deps),
             AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(path, action)))
                 if self.app.tui_nmk_active()
                     && self
@@ -1460,6 +1462,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
         tui.sync_spotlight_rank_target(app);
         tui.sync_image_gallery_layer(app);
+        // 切换工作区 / 视图是检查时机：路由变了就检查新路由的可见文件。
+        app.queue_route_file_check();
         app.process_workspace_store_writer(ctx);
         tui.sync_layout_and_terminals(app, ctx);
         tui.sync_markdown_workbenches(app);
@@ -1764,6 +1768,8 @@ enum HitAction {
     SetNmkMode(PathBuf, bool),
     /// Return from the native node terminal to its graph. Example: click F7 in the footer.
     CloseNmkTerminal,
+    /// Re-read the active workspace's outline, workflow, document, charts and panels.
+    RefreshFiles,
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择 Agent pane/tab。
@@ -2660,8 +2666,8 @@ impl TuiState {
             if item.charts.sync(&item.editor.text) {
                 changed = true;
                 let charts = &item.charts;
-                app.chart_file_watch.retain(
-                    &chart_watch::ChartWatchOwner::Tui {
+                app.chart_deps.retain(
+                    &chart_deps::ChartDepOwner::Tui {
                         workbench: key.clone(),
                     },
                     |id| charts.contains(id),
@@ -2729,7 +2735,7 @@ impl TuiState {
     }
 
     /// 装入后台构建好的图表（AppEvent drain 内调用，只改内存状态）。
-    fn apply_chart_built(&mut self, built: TuiChartBuilt, watch: &chart_watch::ChartFileWatch) {
+    fn apply_chart_built(&mut self, built: TuiChartBuilt, watch: &chart_deps::ChartDeps) {
         let TuiChartBuilt {
             workbench,
             id,
@@ -2746,16 +2752,12 @@ impl TuiState {
             && item.charts.apply_built_meta(id, result, &meta)
         {
             self.dirty = true;
-            watch.watch(
-                chart_watch::ChartWatchOwner::Tui { workbench },
-                id,
-                meta.deps,
-            );
+            watch.track(chart_deps::ChartDepOwner::Tui { workbench }, id, meta.deps);
         }
     }
 
     /// 装入后台排好的 mermaid 图，并登记 `file=` 读过的文件（改动后经 `ChartFilesChanged` 重建）。
-    fn apply_diagram_built(&mut self, built: TuiDiagramBuilt, watch: &chart_watch::ChartFileWatch) {
+    fn apply_diagram_built(&mut self, built: TuiDiagramBuilt, watch: &chart_deps::ChartDeps) {
         let TuiDiagramBuilt {
             workbench,
             id,
@@ -2770,7 +2772,7 @@ impl TuiState {
             && item.charts.apply_diagram_built(id, result)
         {
             self.dirty = true;
-            watch.watch(chart_watch::ChartWatchOwner::Tui { workbench }, id, deps);
+            watch.track(chart_deps::ChartDepOwner::Tui { workbench }, id, deps);
         }
     }
 
@@ -2779,9 +2781,9 @@ impl TuiState {
         &mut self,
         workbench: String,
         ids: Vec<u64>,
-        watch: &chart_watch::ChartFileWatch,
+        watch: &chart_deps::ChartDeps,
     ) {
-        let owner = chart_watch::ChartWatchOwner::Tui {
+        let owner = chart_deps::ChartDepOwner::Tui {
             workbench: workbench.clone(),
         };
         let item = self.markdown_workbenches.items.get_mut(&workbench);
@@ -3426,6 +3428,13 @@ impl TuiState {
                 self.size = (width, height);
                 self.renderer.invalidate();
                 self.dirty = true;
+            }
+            TerminalEvent::FocusGained => {
+                // 终端重新获得焦点：外部编辑器可能改过可见文件，stat 一次。
+                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+                    ws: app.active_workspace_id(),
+                    mode: FileCheckMode::Stat,
+                }));
             }
             TerminalEvent::Mouse(event) => self.handle_mouse(event, app),
             TerminalEvent::Paste(text) => self.handle_paste(text, app),
@@ -4839,6 +4848,12 @@ impl TuiState {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
                 self.sidebar_scroll = 0;
                 self.dirty = true;
+            }
+            HitAction::RefreshFiles => {
+                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+                    ws: app.active_workspace_id(),
+                    mode: FileCheckMode::Force,
+                }));
             }
             HitAction::NewWorkspace => self.open_workspace_picker(app),
             HitAction::UseWorkspaceDirectory(path) => {

@@ -132,6 +132,8 @@ pub enum Presentation {
     Models(PathBuf),
     /// Refresh the workflow of the addressed workspace.
     Refresh(PathBuf),
+    /// Check the addressed workspace's visible files, e.g. after a landing or an agent's turn.
+    CheckFiles(PathBuf),
     /// Resume managers if the workspace is visible and optionally restore its previously open N.
     Resume(PathBuf, Option<String>),
     /// Show a transient notification at this severity.

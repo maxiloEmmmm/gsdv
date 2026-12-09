@@ -372,7 +372,7 @@ impl TuiState {
         let Some(workspace) = app.current_workspace() else {
             return;
         };
-        let parent = gsdv_core::workspace::controller::filesystem::home_outline_key_watch_dir(&key)
+        let parent = gsdv_core::workspace::controller::filesystem::home_outline_key_dir(&key)
             .unwrap_or_else(|| workspace.path.join(&key));
         let owner = Owner::Browser {
             workspace: workspace.path.clone(),

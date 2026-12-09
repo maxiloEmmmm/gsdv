@@ -40,8 +40,8 @@ impl GsdvGuiApp {
         {
             invalidate_preview_metrics(&mut slot.document);
             let charts = &slot.document.native.markdown_charts;
-            self.chart_file_watch.retain(
-                &chart_watch::ChartWatchOwner::Markdown {
+            self.chart_deps.retain(
+                &chart_deps::ChartDepOwner::Markdown {
                     workspace: slot.data.path.clone(),
                 },
                 |id| charts.contains(id),
@@ -75,8 +75,8 @@ impl GsdvGuiApp {
             &mut diagrams,
         );
         for block in diagrams {
-            self.chart_file_watch.watch(
-                chart_watch::ChartWatchOwner::Markdown {
+            self.chart_deps.track(
+                chart_deps::ChartDepOwner::Markdown {
                     workspace: workspace.path.clone(),
                 },
                 block.id,
@@ -88,12 +88,12 @@ impl GsdvGuiApp {
     /// 块引用的外部文件变了：标成待重建（下次绘制派发构建，结果到达时播放 update 动画）。
     /// 文档或块已经不在时取消观察。
     pub(super) fn apply_markdown_chart_files_changed(&mut self, workspace: PathBuf, ids: Vec<u64>) {
-        let owner = chart_watch::ChartWatchOwner::Markdown {
+        let owner = chart_deps::ChartDepOwner::Markdown {
             workspace: workspace.clone(),
         };
         let Some(index) = self.workspace_document_index(&workspace) else {
             for id in ids {
-                self.chart_file_watch.forget(&owner, id);
+                self.chart_deps.forget(&owner, id);
             }
             return;
         };
@@ -112,7 +112,7 @@ impl GsdvGuiApp {
                 // mermaid 的 `file=` 在后台解析 Markdown 时读：重新解析整篇（只排队，update 里派发）。
                 reparse = true;
             } else if !document.native.markdown_charts.files_changed(id) {
-                self.chart_file_watch.forget(&owner, id);
+                self.chart_deps.forget(&owner, id);
             }
         }
         if reparse {

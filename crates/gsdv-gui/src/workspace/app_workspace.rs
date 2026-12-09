@@ -220,7 +220,6 @@ impl GsdvGuiApp {
         self.queue_app_event(AppEvent::Workspace(
             WorkspaceEvent::SyncTerminalEventRepaintFlags,
         ));
-        self.sync_fs_watches();
         self.persist_workspaces();
     }
 
@@ -276,7 +275,6 @@ impl GsdvGuiApp {
         self.queue_app_event(AppEvent::Workspace(
             WorkspaceEvent::SyncTerminalEventRepaintFlags,
         ));
-        self.sync_fs_watches();
         self.persist_workspaces();
     }
 

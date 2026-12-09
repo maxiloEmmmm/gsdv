@@ -232,6 +232,8 @@ impl GsdvGuiApp {
         if tab == OutlinePanelTab::Workflow {
             self.request_workflow_tree_refresh(ctx, self.active_workspace());
         }
+        // 切换左栏 tab 是检查时机：大纲与文档可能在外部改过。
+        self.queue_active_file_check();
         self.request_app_repaint();
         true
     }

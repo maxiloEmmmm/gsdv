@@ -4,8 +4,9 @@ use crate::caps::{Capabilities, query_terminal};
 use crate::diff::{DiffOptions, FrameStats, Renderer};
 use crate::frame::Frame;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -22,6 +23,7 @@ const STATE_ACTIVE: u8 = 1;
 const STATE_MOUSE: u8 = 2;
 const STATE_KEYBOARD: u8 = 4;
 const STATE_PASTE: u8 = 8;
+const STATE_FOCUS: u8 = 16;
 static PANIC_HOOK: Once = Once::new();
 
 /// 会话构建器。
@@ -30,6 +32,8 @@ pub struct SessionBuilder {
     mouse: bool,
     keyboard_enhancement: bool,
     bracketed_paste: bool,
+    /// Report focus in/out as `Event::FocusGained` / `FocusLost`.
+    focus_change: bool,
     detect: Option<Duration>,
     capabilities: Option<Capabilities>,
 }
@@ -40,6 +44,7 @@ impl Default for SessionBuilder {
             mouse: true,
             keyboard_enhancement: true,
             bracketed_paste: false,
+            focus_change: false,
             detect: Some(Duration::from_millis(100)),
             capabilities: None,
         }
@@ -62,6 +67,12 @@ impl SessionBuilder {
     /// 启用 bracketed paste（默认关）。
     pub fn bracketed_paste(mut self, on: bool) -> Self {
         self.bracketed_paste = on;
+        self
+    }
+
+    /// 上报终端焦点变化（默认关），例如切回终端窗口 -> `Event::FocusGained`。
+    pub fn focus_change(mut self, on: bool) -> Self {
+        self.focus_change = on;
         self
     }
 
@@ -105,6 +116,10 @@ impl SessionBuilder {
             if self.bracketed_paste {
                 execute!(out, EnableBracketedPaste)?;
                 state |= STATE_PASTE;
+            }
+            if self.focus_change {
+                execute!(out, EnableFocusChange)?;
+                state |= STATE_FOCUS;
             }
             if self.keyboard_enhancement && capabilities.kitty_keyboard {
                 execute!(
@@ -217,6 +232,9 @@ fn restore_terminal(state: u8) {
     }
     if state & STATE_PASTE != 0 {
         let _ = execute!(out, DisableBracketedPaste);
+    }
+    if state & STATE_FOCUS != 0 {
+        let _ = execute!(out, DisableFocusChange);
     }
     if state & STATE_MOUSE != 0 {
         let _ = execute!(out, DisableMouseCapture);

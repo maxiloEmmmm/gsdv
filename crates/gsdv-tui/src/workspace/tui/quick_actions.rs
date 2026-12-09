@@ -73,6 +73,7 @@ impl QuickActions {
                     icons::NMK,
                     Some(HitAction::SetNmkMode(ws.path.clone(), !ws.nmk.enabled)),
                 );
+                palette.add(tr("Refresh"), icons::REFRESH, Some(HitAction::RefreshFiles));
             }
         }
         palette.footer = palette.tiles.len();

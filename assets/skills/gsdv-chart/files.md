@@ -14,7 +14,8 @@ them, inside the workspace; local files only, no URLs):
   unquoted keys, trailing commas; no functions: callbacks stay expression strings).
 - Rows from a file: `"data": {"type": "fetch", "value": "data/latency.csv"}` (`format` csv / json
   from the extension; csv `delimiter`, `autoType`; `transform` runs on the loaded rows).
-- The preview reloads the chart when a referenced file changes; errors (missing file, bad JSON,
+- The preview reloads the chart when a referenced file changed (checked after your file-write tool
+  saves, at your turn end, and when the user returns to gsdv); errors (missing file, bad JSON,
   path outside the workspace) show in the block. Live Panel charts stay inline.
 
 This tends to pay off with many charts in one document, large or script-generated data, or one
