@@ -26,12 +26,6 @@ impl WorkspaceApp {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
         }
         if self
-            .next_fs_watch_dirty_delay()
-            .is_some_and(|delay| delay.is_zero())
-        {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessFsWatchDirty));
-        }
-        if self
             .next_pending_agent_theme_restart_delay()
             .is_some_and(|delay| delay.is_zero())
         {
@@ -82,7 +76,7 @@ impl WorkspaceApp {
             | AppEvent::TuiDirectory(_) => {}
 
             AppEvent::ChartFilesChanged {
-                owner: chart_watch::ChartWatchOwner::Markdown { .. },
+                owner: chart_deps::ChartDepOwner::Markdown { .. },
                 ..
             } => {}
             // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。

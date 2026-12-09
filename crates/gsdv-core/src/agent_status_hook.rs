@@ -44,6 +44,9 @@ fn run_with_input(input: &str) -> Result<()> {
     if env::var_os(crate::nmk_socket::TOKEN_ENV).is_some() {
         return notify_nmk_activity(event, &payload);
     }
+    if let Some(paths) = changed_files(event, &payload) {
+        notify_agent_files(&workspace_dir, &paths);
+    }
     let status = match event {
         "SessionStart" | "Stop" | "SessionEnd" => HookStatus::Idle,
         "UserPromptSubmit" | "PreModelRequest" => HookStatus::Busy,
@@ -87,6 +90,36 @@ fn notify_nmk_activity(event: &str, payload: &Value) -> Result<()> {
     };
     call(command)?;
     Ok(())
+}
+
+/// Files an event asks gsdv to check: a Claude write names its file, a turn end names none.
+///
+/// Example: `PostToolUse` Write `/repo/a.md` -> `Some(["/repo/a.md"])`; `Stop` -> `Some([])`;
+/// `UserPromptSubmit` -> `None`.
+fn changed_files(event: &str, payload: &Value) -> Option<Vec<String>> {
+    match event {
+        // Codex 没有逐文件 hook：一轮结束时让 gsdv 对可见文件 stat 一次。
+        "Stop" => Some(Vec::new()),
+        "PostToolUse" => {
+            let input = payload.get("tool_input")?;
+            let path = ["file_path", "notebook_path"]
+                .into_iter()
+                .find_map(|key| input.get(key).and_then(Value::as_str))?;
+            Some(vec![path.to_owned()])
+        }
+        _ => None,
+    }
+}
+
+/// Ask the running gsdv to check the files an agent touched.
+///
+/// Example: `notify_agent_files("/repo", ["/repo/a.md"])` -> `agent.files` hook frame.
+fn notify_agent_files(workspace_dir: &str, paths: &[String]) {
+    let data = json!({ "workspace": workspace_dir, "paths": paths });
+    let endpoint =
+        env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
+    let _ =
+        crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_FILES_KEY, &data.to_string());
 }
 
 /// 通过 app hook socket/pipe 直接通知 GUI 状态变化。

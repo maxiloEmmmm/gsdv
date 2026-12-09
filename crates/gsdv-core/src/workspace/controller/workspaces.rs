@@ -137,7 +137,11 @@ pub trait WorkspacesActions: WorkspaceHost {
                 self.activate_workspace_route(index);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
-                self.sync_fs_watches();
+                // 同一 id 换了 root，路由不变：显式检查新目录建立版本戳。
+                self.queue_app_event(AppEvent::CheckFiles {
+                    ws: self.workspace.slots[index].id,
+                    mode: FileCheckMode::Stat,
+                });
                 self.persist_workspaces();
                 self.request_app_repaint();
             }

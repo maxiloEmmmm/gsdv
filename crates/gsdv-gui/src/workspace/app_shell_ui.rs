@@ -503,10 +503,11 @@ impl GsdvGuiApp {
                     })
                     .sum::<f32>();
                 // Reserve the command targets before drawing localized tab names.
+                // Collapse and refresh on both tabs; the outline also offers Add.
                 let actions = if active_tab == OutlinePanelTab::Outline {
-                    2.0
+                    3.0
                 } else {
-                    1.0
+                    2.0
                 };
                 let icons_only = tabs_width
                     + actions * metrics.height(egui_antd::Size::Small)
@@ -592,6 +593,15 @@ impl GsdvGuiApp {
                             UiCommand::SetOutlinePanelCollapsed(true),
                         ));
                     }
+                    if rail_header_icon_button(
+                        ui,
+                        i18n::text(self.common.app_language, "Refresh"),
+                        "reload",
+                    )
+                    .clicked()
+                    {
+                        self.queue_force_file_check();
+                    }
                     if active_tab == OutlinePanelTab::Outline
                         && rail_header_icon_button(
                             ui,
@@ -666,7 +676,6 @@ impl GsdvGuiApp {
                 let mut action = None;
                 let mut tree_hovered = false;
                 let mut rendered_any = false;
-                let mut collapsed_tree = false;
                 if let Some(workspace) = self.current_workspace_mut() {
                     for node in &mut workspace.outline {
                         rendered_any |= if favorites_only {
@@ -705,15 +714,11 @@ impl GsdvGuiApp {
                     }
                     if tree_hovered && collapse_tree {
                         collapse_outline_to_first_level(&mut workspace.outline);
-                        collapsed_tree = true;
                     }
                 }
 
                 if tree_hovered && collapse_tree {
                     self.suppress_default_agent_input = true;
-                    if collapsed_tree {
-                        self.sync_fs_watches();
-                    }
                 }
                 if (tree_hovered || tree_panel_hovered) && toggle_favorites_only {
                     self.toggle_outline_favorites_only();

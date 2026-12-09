@@ -102,10 +102,7 @@ impl GsdvGuiApp {
             OutlineAction::ToggleFavorite(path) => {
                 self.toggle_outline_favorite(path);
             }
-            OutlineAction::Refresh => {
-                self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
-                self.sync_fs_watches();
-            }
+            OutlineAction::Refresh => self.queue_force_file_check(),
         }
     }
 
@@ -143,7 +140,6 @@ impl GsdvGuiApp {
         self.mark_workspace_store_dirty();
         self.persist_workspaces();
         self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
-        self.sync_fs_watches();
     }
 
     /// 从当前 workspace outline 移除附加目录记录，不删除目录本身。
@@ -171,7 +167,16 @@ impl GsdvGuiApp {
         self.mark_workspace_store_dirty();
         self.persist_workspaces();
         self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
-        self.sync_fs_watches();
+    }
+
+    /// 刷新图标 / 右键刷新：不比较版本戳，强制重读当前 workspace 的大纲、workflow 与文档。
+    ///
+    /// 适用场景：用户怀疑显示过期。示例：点击大纲标题行的刷新图标 -> 大纲与预览重读。
+    pub(super) fn queue_force_file_check(&self) {
+        self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+            ws: self.active_workspace_id(),
+            mode: FileCheckMode::Force,
+        }));
     }
 
     /// 切换当前 workspace 的 outline 收藏过滤状态。

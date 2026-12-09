@@ -4,7 +4,7 @@
 //!   任务调用 [`layout_blocks`]，先按 chart 的引用规则读 `file=`（`termchart::source::resolve_file_block`），
 //!   再用 egui 字形测量把每个块解析 + 布局好（`diagram::layout_lang`，按源码缓存），结果随 blocks 经
 //!   `MarkdownParsed` / `DocumentLoaded` / Live Panel 的 `MarkdownParsed` 事件回到 UI 线程。所以 UI
-//!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_watch`，
+//!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_deps`，
 //!   改动后重新解析文档。
 //! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show` 浏览（GPU 场景，
 //!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；单击取得

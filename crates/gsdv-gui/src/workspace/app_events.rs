@@ -34,6 +34,8 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         // The route may have changed while Alt stayed held during this batch.
         self.app.enqueue_workspace_action_visibility(self.ctx);
+        // 切换标签页 / 视图是检查时机：路由变了就检查新路由的可见文件。
+        self.app.queue_route_file_check();
         if let Some(delay) = self.app.next_gui_update_delay() {
             loop_ctx.wake_after(delay);
         }
@@ -149,12 +151,6 @@ impl GsdvGuiApp {
         }
         if self.screenshot_request_poll_due() {
             self.queue_app_event(AppEvent::HandleScreenshotRequestFile);
-        }
-        if self
-            .next_fs_watch_dirty_delay()
-            .is_some_and(|delay| delay.is_zero())
-        {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessFsWatchDirty));
         }
         if self
             .next_pending_agent_theme_restart_delay()
@@ -428,15 +424,15 @@ impl GsdvGuiApp {
                 if let Some(index) = self.workspace_document_index(&workspace)
                     && self.apply_markdown_chart_prepared(index, id, background, result)
                 {
-                    self.chart_file_watch.watch(
-                        chart_watch::ChartWatchOwner::Markdown { workspace },
+                    self.chart_deps.track(
+                        chart_deps::ChartDepOwner::Markdown { workspace },
                         id,
                         deps,
                     );
                 }
             }
             AppEvent::ChartFilesChanged {
-                owner: chart_watch::ChartWatchOwner::Markdown { workspace },
+                owner: chart_deps::ChartDepOwner::Markdown { workspace },
                 ids,
             } => self.apply_markdown_chart_files_changed(workspace, ids),
             // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。

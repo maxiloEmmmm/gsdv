@@ -146,5 +146,7 @@ fn write_note(label: &'static str, message: &str) {
     else {
         return;
     };
-    let _ = writeln!(file, "{timestamp_ms} {label} {message}");
+    // 一次 write：O_APPEND 下并发线程的行不会交错。
+    let line = format!("{timestamp_ms} {label} {message}\n");
+    let _ = file.write_all(line.as_bytes());
 }

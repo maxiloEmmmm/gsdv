@@ -13,8 +13,6 @@ pub const BOTTOM_BAR_HEIGHT: f32 = 22.0;
 
 pub const AGENT_THEME_RESTART_DELAY: Duration = Duration::from_millis(900);
 
-pub const FS_WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
-
 pub const EXTRA_TOOLS_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 
 pub const WORKSPACE_STORE_SAVE_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -82,281 +80,10 @@ pub struct MarkdownOutlinePanelResult {
     pub collapse_outline: bool,
 }
 
-pub struct FsWatcherService {
-    /// 所有被观察 app 路径共享的 notify watcher。
-    pub watcher: Option<notify::RecommendedWatcher>,
-    /// notify callback 使用的唯一 AppEvent 队列。
-    pub event_tx: AppEventSender,
-    /// watcher callback 用来唤醒 UI 的可选 egui context。
-    pub repaint_ctx: Arc<Mutex<Option<FrontendWake>>>,
-    /// watcher callback 唤醒 UI 时使用的 FPS 控制器。
-
-    /// Workspace roots used only for event routing.
-    pub workspace_roots: Vec<PathBuf>,
-    /// Actual workspace directories registered with notify.
-    pub watched_workspace_dirs: BTreeSet<PathBuf>,
-    /// Per-workspace opened directories used to route external outline roots.
-    pub workspace_watch_specs: Vec<WorkspaceWatchSpec>,
-    /// 最近一次 watcher 配置错误。
-    pub last_error: Option<String>,
-}
-
-/// Filesystem watch scope for one workspace.
-///
-/// Example: root `/repo` plus opened `src` -> both are watched non-recursively.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceWatchSpec {
-    /// Workspace that receives the routed events.
-    pub ws: WorkspaceId,
-    /// Workspace root used to route repository-local events.
-    pub root: PathBuf,
-    /// Directories that are currently opened by visible UI state.
-    pub opened_dirs: BTreeSet<PathBuf>,
-}
-
-/// Normalizes one workspace watch spec and drops ignored or missing directories.
-///
-/// Example: `target` under a workspace -> excluded before notify sees it.
-pub fn normalize_workspace_watch_spec(spec: &WorkspaceWatchSpec) -> WorkspaceWatchSpec {
-    let root = canonical_watch_path(&spec.root);
-    let opened_dirs = spec
-        .opened_dirs
-        .iter()
-        .map(|path| canonical_watch_path(path))
-        .filter(|path| path.is_dir())
-        .filter(|path| {
-            // 触发条件：workspace root 很大且含 target/node_modules。
-            // 不能交给 notify recursive: 它没有业务 ignore 规则。
-            // 防止回归：隐藏目录重新占用大量 inotify watch 内存。
-            path == &root || !should_skip_workspace_watch_path(&root, path)
-        })
-        .collect::<BTreeSet<_>>();
-    WorkspaceWatchSpec {
-        ws: spec.ws,
-        root,
-        opened_dirs,
-    }
-}
-
-/// 注册与匹配用的真实路径：macOS FSEvents 总是上报解析过符号链接的路径（`/tmp` ->
-/// `/private/tmp`、`/var` -> `/private/var`、软链接进来的项目目录），workspace 路径不解析就
-/// 永远匹配不上，外部改动不会刷新 outline / 预览。解析失败（目录已不存在）时退回原路径。
-pub fn canonical_watch_path(path: &Path) -> PathBuf {
-    let path = comparable_watch_path(path);
-    std::fs::canonicalize(&path).unwrap_or(path)
-}
-
-/// Returns whether a filesystem event belongs to one workspace watch scope.
-///
-/// Example: attached opened dir event -> routes to the owning workspace.
-pub fn workspace_watch_spec_matches(spec: &WorkspaceWatchSpec, path: &Path) -> bool {
-    path == spec.root
-        || path.starts_with(&spec.root)
-        || spec
-            .opened_dirs
-            .iter()
-            .any(|dir| path == dir || path.starts_with(dir))
-}
-
-/// Returns whether a notify path can affect the visible Markdown outline.
-///
-/// Example: `README.md` content change -> `true`; `target/app.o` change -> `false`.
-pub fn path_is_outline_refresh_path(root: &Path, path: &Path, kind: EventKind) -> bool {
-    if path == root {
-        return true;
-    }
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-    {
-        return true;
-    }
-    // 触发条件：notify 上报目录级结构变化，路径可能没有扩展名。
-    // 不能只看 .md：目录新增/删除/重命名会改变可展开节点。
-    // 防止回归：新建目录后 outline 不显示，或删除目录后残留。
-    matches!(
-        kind,
-        EventKind::Create(CreateKind::Folder | CreateKind::Any | CreateKind::Other)
-            | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any | RemoveKind::Other)
-            | EventKind::Modify(ModifyKind::Name(_))
-            | EventKind::Any
-            | EventKind::Other
-    )
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FsWatchAppEvent {
-    /// A workspace file tree changed.
-    WorkspaceChanged {
-        /// Workspace affected by the event.
-        ws: WorkspaceId,
-        /// Whether the changed path can affect the Markdown outline tree.
-        outline: bool,
-        /// Whether the changed path is under the workflow spec directory.
-        workflow: bool,
-    },
-    /// Watcher setup or runtime error.
-    WatcherError(String),
-}
-
 /// 记录存在的定时唤醒候选，适用于定位 UI 空转来源。
 pub fn count_next_update_candidate(label: &'static str, duration: Option<Duration>) {
     if duration.is_some() {
         crate::perf_log::count(label);
-    }
-}
-
-impl FsWatcherService {
-    /// 创建 app 级全局文件系统 watcher。
-    pub fn new(event_tx: AppEventSender) -> Self {
-        let repaint_ctx = Arc::new(Mutex::new(None));
-        let mut service = Self {
-            watcher: None,
-            event_tx,
-            repaint_ctx,
-
-            workspace_roots: Vec::new(),
-            watched_workspace_dirs: BTreeSet::new(),
-            workspace_watch_specs: Vec::new(),
-            last_error: None,
-        };
-        service.ensure_watcher();
-        service
-    }
-
-    /// Stores the egui context used by watcher callbacks to wake the app.
-    pub fn set_repaint_context(&mut self, ctx: FrontendWake) {
-        if let Ok(mut repaint_ctx) = self.repaint_ctx.lock() {
-            *repaint_ctx = Some(ctx);
-        }
-    }
-
-    /// Creates the notify watcher once and keeps future registrations on it.
-    pub fn ensure_watcher(&mut self) {
-        if self.watcher.is_some() {
-            return;
-        }
-        let event_tx = self.event_tx.clone();
-        let repaint_ctx = self.repaint_ctx.clone();
-
-        match notify::recommended_watcher(move |event| {
-            let _ = event_tx.send(AppEvent::FsWatch(event));
-            if let Ok(repaint_ctx) = repaint_ctx.lock()
-                && let Some(ctx) = repaint_ctx.as_ref()
-            {
-                ctx.request_repaint();
-            }
-        }) {
-            Ok(watcher) => {
-                self.watcher = Some(watcher);
-                self.last_error = None;
-            }
-            Err(error) => {
-                self.last_error = Some(error.to_string());
-            }
-        }
-    }
-
-    /// Registers currently opened workspace directories on the shared watcher.
-    ///
-    /// Example: collapsed `target` dir -> no watch is registered for it.
-    pub fn sync_workspace_watches(&mut self, specs: &[WorkspaceWatchSpec]) {
-        let next_specs = specs
-            .iter()
-            .map(normalize_workspace_watch_spec)
-            .collect::<Vec<_>>();
-        let next_roots = next_specs
-            .iter()
-            .map(|spec| spec.root.clone())
-            .collect::<Vec<_>>();
-        let next_dirs = next_specs
-            .iter()
-            .flat_map(|spec| spec.opened_dirs.iter().cloned())
-            .collect::<BTreeSet<_>>();
-        if self.workspace_roots == next_roots && self.watched_workspace_dirs == next_dirs {
-            // Same registrations; still route events to the current workspace ids.
-            self.workspace_watch_specs = next_specs;
-            return;
-        }
-
-        for path in self.watched_workspace_dirs.clone() {
-            if !next_dirs.contains(&path) {
-                self.unwatch_path(&path);
-            }
-        }
-        for path in &next_dirs {
-            if !self.watched_workspace_dirs.contains(path) {
-                // A requirement may be added to a collapsed project or a new
-                // project directory. Watch the spec tree without walking the rest
-                // of the repository or its build outputs.
-                let mode = if path.ends_with(crate::workflow::GSDV_SPEC_DIR) {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
-                self.watch_path(path, mode);
-            }
-        }
-
-        self.workspace_roots = next_roots;
-        self.watched_workspace_dirs = next_dirs;
-        self.workspace_watch_specs = next_specs;
-    }
-
-    /// 将单个 notify 事件映射到受影响的 app 资源。
-    pub fn map_notify_event(&self, event: notify::Event, events: &mut Vec<FsWatchAppEvent>) {
-        let mut workspace_indexes = BTreeMap::new();
-        let mut workflow_indexes = BTreeSet::new();
-        for path in event.paths {
-            let path = comparable_watch_path(&path);
-            for spec in &self.workspace_watch_specs {
-                if workspace_watch_spec_matches(spec, &path) {
-                    if path != spec.root && should_skip_workspace_watch_path(&spec.root, &path) {
-                        continue;
-                    }
-                    let outline = path_is_outline_refresh_path(&spec.root, &path, event.kind);
-                    workspace_indexes
-                        .entry(spec.ws)
-                        .and_modify(|existing| *existing |= outline)
-                        .or_insert(outline);
-                    if path_is_workflow_spec_path(&spec.root, &path) {
-                        workflow_indexes.insert(spec.ws);
-                    }
-                }
-            }
-        }
-        for (ws, outline) in workspace_indexes {
-            events.push(FsWatchAppEvent::WorkspaceChanged {
-                ws,
-                outline,
-                workflow: workflow_indexes.contains(&ws),
-            });
-        }
-    }
-
-    /// Registers one path and records setup errors without panicking.
-    pub fn watch_path(&mut self, path: &Path, recursive_mode: RecursiveMode) -> bool {
-        self.ensure_watcher();
-        let Some(watcher) = self.watcher.as_mut() else {
-            return false;
-        };
-        match watcher.watch(path, recursive_mode) {
-            Ok(()) => {
-                self.last_error = None;
-                true
-            }
-            Err(error) => {
-                self.last_error = Some(format!("{}: {error}", path.display()));
-                false
-            }
-        }
-    }
-
-    /// Removes one path from the shared watcher.
-    pub fn unwatch_path(&mut self, path: &Path) {
-        if let Some(watcher) = self.watcher.as_mut() {
-            let _ = watcher.unwatch(path);
-        }
     }
 }
 
@@ -406,16 +133,13 @@ pub trait LifecycleActions: WorkspaceHost {
         crate::perf_log::count("app.schedule_dirty_render");
         self.request_repaint();
     }
-    /// 最近一个业务截止时间（store debounce、fs watch、watchdog、toast、番茄钟等）。
+    /// 最近一个业务截止时间（store debounce、watchdog、toast、番茄钟等）。
     ///
     /// GUI 与 TUI 共用：到点后由 `enqueue_update_events` 把到期项转成 AppEvent。
     fn next_update_delay(&self) -> Option<Duration> {
-        let fs_watch = self.next_fs_watch_dirty_delay();
-        count_next_update_candidate("app.next_update.fs_watch", fs_watch);
-        let mut next = fs_watch;
         let workspace_store = self.next_workspace_store_save_delay();
         count_next_update_candidate("app.next_update.workspace_store", workspace_store);
-        next = min_optional_duration(next, workspace_store);
+        let mut next = workspace_store;
         let busy_watchdog = self.next_agent_busy_watchdog_delay();
         count_next_update_candidate("app.next_update.busy_watchdog", busy_watchdog);
         next = min_optional_duration(next, busy_watchdog);

@@ -721,7 +721,8 @@ data file. Nothing changes for inline blocks; these are options for when inlinin
   a spec loaded with `file=`. They must stay inside the workspace (or the Markdown's folder when
   it is outside any workspace) after symlinks are resolved. Only local regular files are read:
   spec files up to 2 MB, data files up to 50 MB. URLs are not fetched.
-- The preview watches the files it read: saving a spec or data file updates the chart in place
+- The preview re-checks the files it read when your file-write tool saves one, when your turn
+  ends, and when the user returns to gsdv: a changed spec or data file updates the chart in place
   with the update animation, as if the block had been edited.
 - A missing file, invalid JSON or a disallowed path shows as an error inside the chart block,
   naming the file and the reason. `chart-check` resolves the same references (relative to the

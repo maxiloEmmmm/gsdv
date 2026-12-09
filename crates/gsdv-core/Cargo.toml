@@ -8,7 +8,6 @@ similar = "2.7"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 axum = { version = "0.8.9", features = ["ws"] }
 uiloop = { path = "../uiloop" }
-notify = "8.2.0"
 arboard = "3.6"
 bytes = "1"
 anyhow = "1.0.100"

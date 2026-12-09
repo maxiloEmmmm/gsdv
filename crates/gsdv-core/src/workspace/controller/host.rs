@@ -60,6 +60,10 @@ pub trait WorkspaceHost:
     );
     fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId);
     fn sync_live_panel_overlay(&mut self);
+    /// Stat the files charts read (`file=`, fetch data) and rebuild the changed blocks.
+    ///
+    /// Example: `data.csv` rewritten, window regains focus -> its chart rebuilds.
+    fn check_chart_files(&self, mode: FileCheckMode);
 }
 /// Workspace data shared by both native event loops.
 pub struct WorkspaceState<H: WorkspaceHost> {
@@ -77,8 +81,8 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub panels: crate::panel::host::PanelHost,
     /// Modal fallback for each requested split layout at the current window size.
     pub panel_modal_fit: panel_actions::PanelModalFit,
-    /// md 文件监听任务的停止标记：(workspace, panel, file) -> stop。
-    pub panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
+    /// 面板绑定的 md 文件：(workspace, panel, file) -> 上次读取时的版本戳（未读过为 `None`）。
+    pub panel_files: BTreeMap<(PathBuf, String, PathBuf), Option<FsStamp>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
     pub pending_workflow_agent_binding: Option<(WorkspaceId, WorkflowAgentBinding)>,
     /// 按 (workspace 路径, sidecar) 合并的 Workflow Agent 后台写队列。
@@ -104,9 +108,8 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub default_agent_kind: AgentKind,
     /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
     pub claude_provider_names: Vec<String>,
-    pub fs_watcher: Arc<Mutex<FsWatcherService>>,
-    /// First filesystem event of the current debounce window; dirty flags live in each slot.
-    pub fs_watch_dirty_at: Option<Instant>,
+    /// Route seen by the last route-change file check; a different route queues a check.
+    pub file_check_route: Option<AppRoute<H::Page>>,
     /// runtime settings 需要从事件阶段派发持久化。
     pub pending_runtime_settings_save: bool,
     /// 语言设置需要从事件阶段持久化。
@@ -200,7 +203,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             local_images: Default::default(),
             panels: crate::panel::host::PanelHost::default(),
             panel_modal_fit: Default::default(),
-            panel_file_watches: BTreeMap::new(),
+            panel_files: BTreeMap::new(),
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),
             rail_collapsed: value.rail_collapsed,
@@ -213,8 +216,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             spotlight_return_theme: None,
             default_agent_kind: agent_launch.kind,
             claude_provider_names: crate::claude_provider::names(),
-            fs_watcher: Arc::new(Mutex::new(FsWatcherService::new(workspace_events.clone()))),
-            fs_watch_dirty_at: None,
+            file_check_route: None,
             pending_runtime_settings_save: false,
             pending_language_settings_save: false,
             pending_network_settings_save: false,

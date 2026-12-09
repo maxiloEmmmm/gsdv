@@ -31,6 +31,19 @@ pub struct AgentStatusHookData {
     pub session_id: String,
 }
 
+/// `agent.files` hook payload: an agent wrote files or ended its turn.
+///
+/// Example: Claude Write -> `{workspace: "/repo", paths: ["/repo/a.md"]}`; Stop -> `paths: []`.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AgentFilesHookData {
+    /// Workspace the agent runs in (`GSDV_WORKSPACE_DIR`).
+    #[serde(default)]
+    pub workspace: PathBuf,
+    /// Absolute paths the agent wrote; empty at a turn end.
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
+}
+
 /// Agent grid location used by the terminal context menu.
 #[derive(Clone, Copy)]
 pub struct AgentGridMenuContext<'a> {
