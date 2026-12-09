@@ -6,7 +6,10 @@ with a close-up of the junction it describes. A paragraph after either row spans
 When two measurements need a common axis, put the series on the same plot.
 
 A panel's `layout` field chooses where it opens. Arrange content inside it with `blocks`, using a
-`row` with `children` for a comparison and optional `weights` for unequal column widths.
+`row` with `children` for a comparison and optional `weights` for unequal column widths. A child
+with `width` keeps that size: give a figure the width its labels need and let the passage beside it
+take the rest. When a pair cannot both be readable inside the visible width, it can extend past it
+and the reader scrolls the whole page sideways to reach the second half.
 
 | content | block |
 |---|---|

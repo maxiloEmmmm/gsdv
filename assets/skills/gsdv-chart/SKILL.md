@@ -37,7 +37,9 @@ A `chart` fence takes one G2-compatible JSON specification.
 5. `transform` is an array: `[{"type": "stackY"}]`. `coordinate` and `scale.<channel>` are
    objects: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
 6. A Markdown chart can specify `height` in spec pixels. In the TUI, 16 spec pixels correspond
-   to roughly one terminal row. Omit the height to use the renderer’s default.
+   to roughly one terminal row and 8 to one column. Omit the height to use the renderer’s default.
+   A chart fills the width of the block it sits in; in a Live Panel, give that block a `width` in
+   the same pixels when the figure needs a definite size (gsdv-panel).
 7. Callbacks are expressions: `{"expr": "d.done / d.total"}` (`d` = row, `i` = index; formatters
    use `value`). Formatters: `".1%"`, `",.0f"`, `"%Y-%m"`.
 
