@@ -558,3 +558,20 @@ GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show`（`do
 或场景还没编译好的那几帧走 CPU 形状。场景缓存（`GpuDiagram`）是块的绘制缓存（`DiagramViews`），主题 / 面板底色变了就
 重编译。```` ```g6 ```` 块与 mermaid 共用解析、`file=`、状态与错误框（`docs/g6-design.md` §11）；fence 扫描与检查移到
 `diagram::markdown` / `diagram::validate`，`mermaid::validate` 是薄封装，输出不变。
+
+## 20. 动画（2026-12-09，G6 P6）
+
+与 G6 共用一套示意图动画（IR、三个画家、集成都见 `docs/g6-design.md` §12），mermaid 这边只有写法与默认值：
+
+| 写法 | 结果 |
+|---|---|
+| `e1@{ animate: true }` | 边流动，同 mermaid 11 的 `edge-animation-fast`：虚线 9,5、45 px/s（900 px / 20 s） |
+| `e1@{ animation: fast \| slow }` | fast 45 px/s、slow 18 px/s（900 px / 50 s）；优先于 `animate`；不认识的值警告，`animate` 仍生效 |
+| 节点 `@{ animate / animation }` | 照旧静默忽略（mermaid 只给边动画） |
+| 同一块重写、`file=` 文件变化 | 过渡：`Motion::mermaid_default()`（mermaid 没有过渡，gsdv 自定：update / translate 平移 + 变色 + 尺寸 400 ms，enter / exit 淡入淡出 300 ms，缓动 `cubic-bezier(.25,.46,.45,.94)`，首次显示不播） |
+
+- 配对 id（`Geometry.keys`）：节点 id；边是显式 `e1@` 或 mermaid 的默认规则 `L_A_B_n`（同一对端点第二条起 n 是"前面的条数 + 1"，
+  会跳过 1；撞了加 `_2`）；子图 id 原样。时序图没有 keys，按 Role 下标配对。
+- 不可见边（`~~~`）不流动。流动的边按目标几何画：过渡一开始就在流。
+- 终端里流动的边用实线字形按相位画，空段补暗色 `·`；速度按 8 px / 列换算成格 / 秒（`diagram::motion`）。
+- 偏离：mermaid 的 CSS 动画每 20 s / 50 s 回绕一次（900 不是 14 的整数倍，回绕时虚线跳一下），我们连续流动；`classDef … animation:` 写法不解析。

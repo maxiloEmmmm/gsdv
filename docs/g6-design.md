@@ -19,6 +19,7 @@ Markdown 里是 ```` ```g6 ```` 块（P5），内容是一份 G6 v5 options JSON
 | P3 | 树布局（compact-box、dendrogram、indented、mindmap、fishbone、snake；方向、分树、径向）、`treeToGraphData`；表达式里的数组、`cubic-radial` 边、force 的 `centripetalOptions` / `leafCluster`、命名色板的分组顺序、combo 标签算进去重叠、终端盲文边不进节点框 | 本轮完成（§8） |
 | P4 | GPU 画家（vizgpu 实例化，CPU 降级 / 对照）；G6 behaviors（vizcomp 状态机：拖动画布 / 元素、缩放、滚动、单击选中、悬停激活、折叠展开 combo 与树节点、聚焦、框选 / 套索）；插件 minimap / tooltip / grid-line / watermark；orth 路由、斜标签、终端缩进树；终端交互 | 完成（§9、§10） |
 | P5 | 集成：```` ```g6 ```` 块（GUI 预览、Live Panel、TUI，与 ```` ```mermaid ```` 共用一条路）；gsdv 的 mermaid 切到 GPU 画家；静态插件 legend / title / hull；`chart-check` / `validate` 识别 g6 块（带位置的警告、JSON Schema）；skill | 完成（§11） |
+| P6 | 示意图动画（G6 与 mermaid 共用）：布局 / 状态过渡（按 id 配对，enter / update / exit / collapse / expand / translate）、边流动（ant-line）、节点循环动效（呼吸、涟漪）；GPU / CPU / 终端三个画家；修掉拖动松开闪回 | 完成（§12） |
 
 P1–P4 没有集成、没有 skill（P5 起有）。还不支持的布局（`random`）降级成 grid，并给警告。
 
@@ -576,3 +577,125 @@ gsdv-chart 的 description 写清三种块各自适合什么（数据图 / 流�
 - clippy `-D warnings`：vizshape、diagram、mermaid、g6、termdiagram、vizcomp、eguidiagram（`gpu,offscreen`）、termchart 的
   `validate` 示例；gsdv 改过的文件没有新警告。
 - E2E：`tui_g6.sh`、`gui_g6.sh`、`tui_mermaid.sh`（回归）通过。
+
+## 12. P6：示意图动画（2026-12-09）
+
+G6 与 mermaid 共用一套动画：前端把各自的写法翻译成共享 IR，三个画家（eguidiagram GPU、eguidiagram CPU、termdiagram）
+只读 IR。库先做（对照、性能关卡），再接入 gsdv。
+
+```text
+g6 / mermaid 解析 ──▶ Geometry { keys, flows, pulses, motion }（diagram 布局带上；终端各档按格换算）
+                         │
+宿主换几何（同一块重写 / 折叠重排 / 拖动松开）──▶ vizshape::tween(旧, 新, Cause) → Tween { from, to, tracks }
+                         │                     （后台；from / to 结构相同、按下标一一对应）
+     ┌───────────────────┼─────────────────────────────┐
+ eguidiagram GPU：两份结构稳定的编译、     eguidiagram CPU：         termdiagram：frame_into + 按格取整、
+ 按实例配对、vizgpu anim_mix 每帧只写时间   frame_into + 颜色乘透明度  颜色向背景混合、只画视口
+                         │
+       vizcomp::anim_clock::next_frame → egui request_repaint_after / uiloop wake_at（只是唤醒）
+```
+
+### 12.1 IR（vizshape `motion` / `tween`，vizcomp `anim_clock`）
+
+| 类型 | 内容 |
+|---|---|
+| `Geometry.keys: Keys` | 节点 / 边 / combo 的稳定 id（按 Role 下标）；过渡按它配对，为空时按 Role 下标 |
+| `Geometry.flows: Vec<(边, Flow { dash: [实, 空], speed })>` | 边流动；速度单位是几何单位 / 秒，正数从路径起点流向终点 |
+| `Geometry.pulses: Vec<(节点, Pulse)>` | `Breathe { period, width, color }`、`Ripple { period, rings, spread, color }` |
+| `Geometry.motion: Option<Arc<Motion>>` | `Motion { initial_enter, node / edge / combo: StageEffects }`；`None` = 不过渡 |
+| `StageEffects` | 8 个阶段（`Stage`：enter、exit、update、show、hide、collapse、expand、translate）各一个 `Option<Vec<Effect>>` |
+| `Effect { fields, part, timing }` | `Fields` 位集（OPACITY、POSITION、SIZE、FILL、STROKE、LINE_WIDTH、PATH、TEXT）、`Part`（All / Key / Label）、`Timing { duration, delay, ease, iterations, alternate }`（毫秒） |
+| `Ease` | `Linear`、`Bezier([x1, y1, x2, y2])`、`Penner { family, mode }`；名字与公式照搬 `@antv/g`（`cubic-bezier` 用 G 的闭式解） |
+| `tween(from, to, Cause, TweenOpts) -> Option<Tween>` | `Cause::{Initial, Data, Layout, Collapse { target }, Expand { target }}`；`TweenOpts { flatten_curves, corner_radius }`（矢量后端展平曲线，字符格不展平） |
+| `Tween { from, to, tracks, total }` | 规范化后的一对几何（同下标同变体、同点数、同文字 / 字体、同形状 / 标记 / 曲线）+ 每图元一条 `Track { delay, duration, ease, alpha: [起, 止], fields, leaving }` |
+| `Tween::frame_into(t, out, alpha)`、`snapshot(t)`、`same_structure(a, b)` | 逐帧插值（稳态不分配）；中断时取当前帧（丢掉 alpha < 0.5 与退场图元）作下一次的起点；结构检查 |
+| `anim_clock` | `Transition`、`loop_ms`（进程级循环时间，所有图同相）、`next_frame(now, 过渡, 有循环, 可见)`：过渡中 16 ms、只有循环时 33 ms、不可见或没动画 `None` |
+
+规范化规则（`tween_pair`）：
+
+- 配对：有 keys 按种类 + id，同一元素内按"同变体第几个"；装饰 / 标题按出现顺序。结构对不上的图元交叉淡化（旧的插在新的前面、随元素移动）。
+- 阶段：两边都有的按原因走 update（Data）/ translate（Layout）/ collapse / expand；新元素 enter（Expand 时从目标中心出来），消失的 exit（Collapse 时收进目标中心）。退场图元插在 `to` 里同种 Role 的最后一个之后，Role 重编号到目标元素之后，keys / flows / pulses / edge_curves 跟着走。
+- 没列在 `fields` 里的属性在 `from` 里直接取终点值（G6 也只插值列出的字段）。点数不同时在最长段上插点（保形状）。SIZE 的"近 0"是 `MIN_SCALE = 0.05`（退化图形会改变 GPU 细分的顶点数）。字号不插值：字体不同就交叉淡化。
+- `vizshape::curve::flatten` 是 eguidiagram 曲线采样的 f64 逐算法移植（12 组对照在 f32 精度内一致）。
+
+### 12.2 G6 写法 → IR（`g6::{animation, flow, pulse, edge_key}`）
+
+| 写法 | IR |
+|---|---|
+| 图级 `animation: false` | `motion = None`（过渡全关，首次也不播 enter；流动与循环照常） |
+| 图级 `animation: true` / 不写 / `{duration, delay, easing, iterations, direction}` | 作为每条动效的基础时序；合并顺序同 G6：元素默认（1000 ms、`cubic-bezier(.25,.46,.45,.94)`）← 图级 ← 动效自己写的 |
+| `node` / `edge` / `combo` 的 `animation: false` | 这一类不过渡 |
+| `animation: { <阶段>: false \| 命名动画 \| [{fields, shape, duration, delay, easing, iterations, direction}] }` | 覆盖该阶段，没写的阶段沿用 `Motion::g6_default()`（G6 `themes/base.ts` 的表） |
+| 命名动画 | G6 内置 `fade`、`translate`、`path-in`、`path-out`、`node-collapse`、`node-expand`、`combo-collapse`、`combo-expand`；gsdv 扩展 `zoom-in` / `zoom-out`（SIZE + OPACITY） |
+| `edge.type: "ant-line"`（官方持久动画示例） | 直线 + `lineDash`（默认 `[10, 10]`）+ 40 px/s |
+| 边样式 `flow: true \| 速度 \| {speed, dash} \| false` | gsdv 扩展，任何边类型；数据 / 选项 / 状态样式里都能写，也能是表达式 |
+| `node.type: "breathing-circle"` / `"ripple-circle"`（官方示例） | 圆 + `Breathe { 1000 ms, 20 px }` / `Ripple { 5000 ms, 5 环, 25 px }` |
+| 节点样式 `breathe` / `ripple: true \| {...}` | gsdv 扩展，任何形状 |
+| 元素 id | 数据里的 id；没写 id 的边按 G6 默认 `source-target`，重复加 `#2`、`#3`；在过滤与折叠之前按整个数据数组分配，折叠、`with_centers`、树数据展开后不变 |
+
+不认识的阶段 / 命名动画 / 字段 / 缓动 / 子图形给带行列的警告；schema（`crates/g6/schema/options.schema.json`）收了这些写法。
+
+### 12.3 终端换算（`diagram::motion`）
+
+flows / pulses 的长度与速度除以"每列像素数"（G6 各档 8～16 px / 列，mermaid 固定 8）；虚线段四舍五入、至少 1 格；
+光晕宽与外扩至少 1 格。竖直段因此比 GUI 快一倍，换来横竖虚线节奏一致。
+
+### 12.4 画法
+
+| 能力 | GUI（GPU） | GUI（CPU 降级） | 终端 |
+|---|---|---|---|
+| 过渡 | 后台 tween + 两份结构稳定的编译（`CompileOpts::stable`：不去重点、固定曲线采样、不丢零宽图元、虚线不在 CPU 切段）→ 按实例下标配对、记录取所属图元的 Track；对不上的图元交叉淡化后重编，仍不行整次走 CPU（语料 0 次）；UI 线程每帧写参数 + 一个计算 pass；结束换上目标的静止场景 | `frame_into` + 颜色乘透明度 | `frame_into` 按格取整；颜色向背景混合，框线 / 线 alpha < 0.15、文字 alpha < 0.5 不画（交叉淡化时新旧文字只显示一份）；只画视口 |
+| 边流动 | 着色器虚线（vizgpu 线段 `flags` bit6，路径长度 + 颜料表里的虚线记录，`StateGlobal::time`）；静态点线也改走它（实例数不随长度变） | 按相位切虚线 | 每格按沿路径格数算弧长，`(s − speed·t) mod 周期 < 实长` 的格子画线，空段补暗色 `·`（盲文斜线变稀疏），箭头总画 |
+| 呼吸 | 圆节点画圆环、其他形状外扩圆角矩形，`anim_mix` 循环（往返）插值宽度 | 同样画环 | 边框色在原色与光晕色之间往返，相位过半换粗线 `┏━┓` |
+| 涟漪 | 同上，多环错开外扩淡出 | 同样画环 | 节点外 `╭┄╮` 虚线框外扩淡出，只画在空格上 |
+| 时钟 | `next_frame` 交给宿主；`Options.visible = false` 时不推进、不唤醒 | 宿主按 `motion::looping(geom)` 约重绘 | `Animator::next_frame(now, visible)` → uiloop `wake_at` |
+
+**拖动松开不再闪回**：松手后保持被拖元素在落点，直到宿主的重排几何到达，再从"旧几何 + 落点"过渡到新几何
+（drag-element 只有边改道，drag-element-force 全图过渡）。`GraphView` 自己设原因（DragEnd → Layout，折叠 / 展开 →
+Collapse / Expand），宿主换几何前也可以 `set_cause`。
+
+### 12.5 性能（release）
+
+| 项 | 数 | 关卡 |
+|---|---|---|
+| tween 构建（5000 节点 / 10000 边，一半移动、±5% 增删，2.1 万图元） | 折线 25 ms、展平曲线 51 ms；峰值内存 17～25 MB | — |
+| `frame_into`（同上，CPU 降级与终端用） | 1.0～1.9 ms / 帧，稳态 0 分配 | — |
+| GUI 静止帧，全部边流动 + 200 个呼吸 / 涟漪节点 | UI（`show_graph`）p50 51 µs；回调 prepare p50 63 µs；GPU 6.1 ms | ≤ 80 µs |
+| GUI 全图 Layout 过渡 | 后台 267 ms（tween 19 + 两份编译 102 + 上传 37 + 目标静止场景 42）；过渡帧 UI p50 66 µs、prepare + 派发 72 µs；GPU 20 ms（集显，14 万字形顶点占大头） | ≤ 1 ms |
+| 终端（同规模，画布 1204×304 格，只画 120×40 视口） | 过渡帧 0.93～1.0 ms；流动 + 呼吸 + 涟漪帧 0.23～0.31 ms；建过渡 29～32 ms；整张静态绘制 8.5～9 ms | 过渡 < 8 ms、流动 < 4 ms |
+
+原 P4 关卡（静止帧 54 µs）照常通过；eguichart 的 `gpu_parity` 14 项、`interact` 5 项不变（vizgpu 新位只在图示里设）。
+
+### 12.6 对照
+
+- GPU / CPU 动画对照（`eguidiagram/examples/gpu_parity --anim 80`，像素差 = 某通道差 > 32 级的占比）：t=0 ≤ 0.07%、t=total ≤ 0.07%、
+  中途平均 0.08%～0.72%（最差 4.6%，文字边缘：CPU 在插值位置重新排版、GPU 插值两端已取整的字形顶点）；流动帧 0.11%（最差 0.6%）。
+  端点对静止场景 ≤ 0.15%（tween 先展平曲线再裁箭头）。详表见 `docs/vizgpu-design.md`「第三轮」。
+- 静止对照（点线改为着色器虚线后）：mermaid 715 张平均 0.050%（之前 0.049%）、最差不变；G6 174 张平均 0.068%。
+- 终端：t=0 / t=total 帧与静态 from / to 逐格一致；mermaid 736 + G6 178 个语料的 4445 份几何，新旧静态画法 0 差异、视口画法与整张画完再裁 0 差异。
+
+### 12.7 有意偏离
+
+| 偏离 | 理由 |
+|---|---|
+| 流动方向统一"正速度 = source → target"；`ant-line` 顺着箭头流 | 官方示例 `lineDashOffset` 从 -20 增到 0，按 Canvas 语义是朝 source 走；流动是用来表达方向的，顺箭头读得清；反向写 `flow: -40` |
+| `ant-line` 没写 `lineDash` 也按 `[10, 10]` 画；`breathing-circle` 不需要 `halo: true` | 官方那样是实线 / 没有光晕，看不出在动 |
+| 自定义元素类（`ant-line`、`breathing-circle`、`ripple-circle`）当内置类型；另加样式键 `flow` / `breathe` / `ripple` | 官方要写 JS 类注册；JSON 里只能用名字。样式键能用在任何形状 / 边类型上、能按数据逐个写 |
+| `zoom-in` / `zoom-out` 命名动画 | G6 没有内置缩放进出场 |
+| 一个图元一条轨道：同阶段多条动效时属性取并集、时间段取最早开始到最晚结束、缓动取第一条 | GPU 每实例一条记录；分字段的时序收益小 |
+| 过渡不处理 `iterations` / `alternate`；`direction: reverse` 降级成正向并警告；show / hide 不用 | 几何里没有显隐状态；循环只给流动与循环动效 |
+| 边的 `sourceNode` / `targetNode` 过渡是旧路径到新路径的形变 | G6 每帧按插值后的节点重算边；形变在两端一致，中途差别小 |
+| `ease-in-out` 用 CSS 的单条贝塞尔；只写曲线族的名字（`ease-cubic`）按 d3 习惯 | 与 G 的差 < 0.03；G 不认识这类名字会退成 linear |
+| G6 重复的边 id 加后缀，不报错 | 过渡需要稳定 id；报错会让整张图画不出来 |
+| 图级 `animation: false` 只关过渡，流动与循环照常 | G6 里持久动画也不受这个开关管 |
+| 终端：呼吸用边框色 + 粗线表现、涟漪环数 `min(rings, round(spread) − 1)`、透明度从 1 开始淡 | 字符格没有光晕宽度；5 环挤在 3 格里每格永远有环，看不出在动 |
+
+### 12.8 已知限制
+
+- 过渡中不画呼吸 / 涟漪的环（环属于静止场景，结束后按全局循环时间接着，不跳相位）。
+- 过渡结束换回静止场景时箭头附近可能轻跳（曲线先展平再裁箭头）。
+- 拖动保持只在当前显示的是静止几何时生效；保持期间连着的边仍在旧位置（同 P4）。
+- node-collapse 只动位置不淡出（同 G6），收起的后代在结束时消失；终端里收拢途中子节点标签会挤在一起。
+- 不支持：per-datum `animation`、状态切换的动画、作用于 `halo` / `badge` 等子图形的动效（整条丢弃并警告）；mermaid
+  `classDef … animation:` 写法。
+- 集显上 5000 / 10000 规模的过渡每帧 GPU 约 20 ms（UI 线程不受影响）。
