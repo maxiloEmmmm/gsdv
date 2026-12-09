@@ -70,3 +70,7 @@ pub fn next_frame(
     }
     looping.then(|| now + LOOP_INTERVAL)
 }
+
+#[cfg(test)]
+#[path = "anim_clock_test.rs"]
+mod tests;

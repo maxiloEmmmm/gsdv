@@ -152,6 +152,19 @@ impl Fields {
     pub fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// 是否与 `other` 有共同的位。示例：`(POSITION | FILL).intersects(FILL | SIZE) -> true`。
+    pub fn intersects(self, other: Fields) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// G6 动效 `fields` 里的一个样式名 → 属性（`opacity`、`x` / `y`、`size`、`fill`、`stroke`、`lineWidth`、
+    /// `sourceNode` / `targetNode` / `childrenNode`、`labelFill`……）；不参与过渡的名字返回 `None`。
+    ///
+    /// 示例：`Fields::from_g6("y") -> Some(POSITION)`；`Fields::from_g6("targetNode") -> Some(PATH)`；`"badgeFill"` -> `None`。
+    pub fn from_g6(name: &str) -> Option<Fields> {
+        crate::motion_table::field(name)
+    }
 }
 
 impl std::ops::BitOr for Fields {
@@ -181,6 +194,19 @@ pub enum Part {
     Label,
 }
 
+impl Part {
+    /// G6 `shape` 名 → 作用部分；不认识的子图形返回 `None`（调用方按整个元素或忽略）。
+    ///
+    /// 示例：`Part::from_g6("key") -> Some(Key)`；`"label"` -> `Some(Label)`；`"halo"` -> `None`。
+    pub fn from_g6(name: &str) -> Option<Part> {
+        match name.trim() {
+            "key" => Some(Part::Key),
+            "label" => Some(Part::Label),
+            _ => None,
+        }
+    }
+}
+
 /// 一条动效（G6 `AnimationOptions`）：哪些属性、作用于哪部分、按什么时序。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Effect {
@@ -190,6 +216,19 @@ pub struct Effect {
     pub part: Part,
     /// 时序。
     pub timing: Timing,
+}
+
+impl Effect {
+    /// G6 命名动画 → 动效列表：内置 `fade`（OPACITY）、`translate` / `node-collapse` / `node-expand`（POSITION）、
+    /// `path-in` / `path-out`（PATH）、`combo-collapse` / `combo-expand`（POSITION | PATH），gsdv 扩展
+    /// `zoom-in` / `zoom-out`（SIZE | OPACITY：放在 enter 上从近 0 尺寸长出、放在 exit 上缩到近 0）。
+    /// 时序由调用方按 G6 规则合并好传入；不认识的名字返回 `None`。
+    ///
+    /// 示例：`Effect::named("fade", Timing::G6_DEFAULT)` -> `Some([Effect { fields: OPACITY, part: All, .. }])`；
+    /// `Effect::named("wave", t) -> None`。
+    pub fn named(name: &str, timing: Timing) -> Option<Vec<Effect>> {
+        crate::motion_table::named(name, timing)
+    }
 }
 
 /// 动画阶段（G6 `AnimationStage`）。判别值同时是 [`StageEffects`] 的下标。
@@ -261,14 +300,14 @@ impl Motion {
     ///
     /// 示例：`Motion::g6_default().node.get(Stage::Enter)` -> `Some([Effect { fields: OPACITY, .. }])`。
     pub fn g6_default() -> Motion {
-        crate::motion_ease::g6_default()
+        crate::motion_table::g6_default()
     }
 
     /// mermaid 块重写时的默认过渡（mermaid 本身没有过渡；gsdv 给一套短的：平移 + 淡入淡出，不播首次 enter）。
     ///
     /// 示例：`Motion::mermaid_default().initial_enter -> false`。
     pub fn mermaid_default() -> Motion {
-        crate::motion_ease::mermaid_default()
+        crate::motion_table::mermaid_default()
     }
 }
 
