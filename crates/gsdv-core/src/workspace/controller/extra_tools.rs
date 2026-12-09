@@ -70,7 +70,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
                 self.push_notification_line(format!("[extra-tools] scan failed: {error}"));
                 self.push_toast(
                     i18n::text(self.app_language, "Extra tools scan failed"),
-                    theme::danger(),
+                    ToastLevel::Error,
                 );
             }
         }
@@ -362,9 +362,9 @@ pub trait ExtraToolsActions: WorkspaceHost {
             "[extra-tools] {label} action {action}: {status} ({detail})"
         ));
         if result.succeeded() {
-            self.push_toast(format!("{label}: {action} done"), theme::success());
+            self.push_toast(format!("{label}: {action} done"), ToastLevel::Success);
         } else {
-            self.push_toast(format!("{label}: {action} failed"), theme::danger());
+            self.push_toast(format!("{label}: {action} failed"), ToastLevel::Error);
         }
     }
     /// 按行写入多行通知，避免超长文本挤在一行。

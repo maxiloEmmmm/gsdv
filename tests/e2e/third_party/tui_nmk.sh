@@ -361,7 +361,7 @@ begin
     key('Right')
     shown('navigation')
     until_true('closed search task does not show its pending review') do
-      screen.lines.any? { |row| row.split('│')[2]&.match?(/search.*↺/) }
+      screen.lines.any? { |row| row.split('│').first&.match?(/search.*↺/) }
     end
     key('Right')
     shown('Keyboard')
@@ -371,16 +371,14 @@ begin
     File.rename(navigation+'.new', navigation)
     shown('Live step')
     if !@external
-      tmux('resize-window','-t',@target,'-x','139','-y','40')
-      until_true('139 columns must keep at least two workers side by side') do
-        screen.lines.any? { |row| row.include?('K1 Verify 1') && row.include?('K2 Verify 2') }
+      # The tree and reply list take 3/10 of the width, 28 to 45 cells; the Agent gets the rest.
+      { 139 => 41, 220 => 45, 90 => 28 }.each do |columns, tree|
+        tmux('resize-window','-t',@target,'-x',columns.to_s,'-y','40')
+        until_true("#{columns} columns must give the tree #{tree} cells") do
+          screen.lines.any? { |row| row.start_with?('Task') && row.index('│') == tree }
+        end
+        capture("tui-columns-#{columns}")
       end
-      capture('tui-columns-139')
-      tmux('resize-window','-t',@target,'-x','220','-y','40')
-      until_true('wide terminal should show four workers side by side') do
-        screen.lines.any? { |row| row.include?('K1 Verify 1') && row.include?('K4 Verify 4') }
-      end
-      capture('tui-columns-wide')
       tmux('resize-window','-t',@target,'-x','139','-y','40')
     end
     capture('tui-graph')
@@ -404,15 +402,22 @@ begin
     sleep 0.5
     key('Enter')
     key('F7')
+    # A busy node's title cycles its colors; read the Keyboard row with its SGR sequences.
+    styled_row = lambda do
+      tmux('capture-pane','-e','-p','-t',@target).lines.find { |line| line.include?('K') && line.gsub(/\e\[[0-9;]*m/, '').include?('Keyboard') }
+    end
     frames=[]
     until_true('the hidden Codex turn did not animate in the graph') do
-      frame=screen
-      if frame.include?('Keyboard')
-        frames.concat(frame.scan(/[◐◓◑◒]/))
-      end
+      row=styled_row.call
+      frames << row if row
       frames.uniq.size >= 2
     end
-    until_true('turn completion did not stop the graph animation') { !screen.match?(/[◐◓◑◒]/) }
+    stable=[]
+    until_true('turn completion did not stop the graph animation') do
+      stable = (stable + [styled_row.call]).last(8)
+      sleep 0.1
+      stable.size == 8 && stable.uniq.size == 1
+    end
     sessions_before=JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions')
     pids_before=codex_children
     abort 'no native Codex processes were observed' if pids_before.empty?
@@ -448,6 +453,21 @@ begin
     tmux('send-keys','-l','-t',@target,'next')
     key('Enter')
     until_true('next-launch default was not saved') { JSON.parse(File.read(@store)).dig('nmk_defaults','provider') == 'next' }
+    # The pending list covers the manager tabs until the user answers it: accept c1 in its N.
+    click('search / Search project')
+    # Type `done` only after the source N finished its opening digest turn.
+    until_true('source N did not finish its opening turn', 60) do
+      registry.dig('sessions', @reply_node, 'codex') && screen.include?('Worked for')
+    end
+    reply('accept','c1','1')
+    until_true('the answered list should give way to the manager tabs') do
+      frame = screen
+      !frame.include?('Awaiting reply') && frame.include?('M1')
+    end
+    # Closing the answered reply pane pauses typing until Esc, so stray keys reach no agent.
+    shown('Typing is paused')
+    key('Escape')
+    until_true('Esc did not resume typing') { !screen.include?('Typing is paused') }
     running_before_pin = codex_children
     open_model_provider('M1')
     key('Enter')
@@ -487,7 +507,8 @@ begin
     key('Enter')
     until_true('switching back did not restore the original M1 session ID') do
       state=JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
-      !state.dig('agent_configs','m1','model_provider') && state.fetch('sessions') == sessions_before
+      # The search N opened since then adds its own session; the earlier ones must be unchanged.
+      !state.dig('agent_configs','m1','model_provider') && state.fetch('sessions').slice(*sessions_before.keys) == sessions_before
     end
     until_true('manager did not audit after a slow resume of its saved session', 55) do
       File.readlines(recovery_log, chomp:true).count('m1') > recoveries

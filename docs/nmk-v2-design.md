@@ -7,7 +7,7 @@
 | 方向 | 现在 | v2 |
 |---|---|---|
 | 关键规则（第 2 节） | 写在 skill 里，靠 LLM 自觉；八轮狗粮反复违反 | 文档写入、勾选、证据、跨 step 修复各只有一条 gsdv 命令通路，命令里校验；N 的验收、修订、回答先成为待确认项，用户在对话里输入 `done` 才发出 |
-| 验收（第 3 节） | K 自报证据清单，N 常亲自复验 | step 文档写 case，K 在项目里实现 suite，gsdv 在本机按 my_ci 约定运行 `make qa-run`，结果是唯一门槛与证据 |
+| 验收（第 3 节） | K 自报证据清单，N 常亲自复验 | step 文档写 case，K 在项目里实现 suite，gsdv 在本机运行项目 Makefile 的 `make nmk-run`，结果是唯一门槛与证据 |
 | 合并（第 4 节） | 快照提交链 + 补丁 + 两树写工作树，外加 strip_foreign、eol 修复、基线迁移 | 每个变更一条分支，验收后压成一个提交进主干；旧机制整体删除 |
 | 派工（第 5 节） | M 只凭台账文字派工 | development 仍由 M 派；gsdv 附 K 画像，M 必须写明派给谁 |
 | N 会话（第 6 节） | 单个 N 处理整个项目，上下文耗尽（I-35） | 不加机制；n.md 引导 N 发现“用错 N”或“step 该拆”时向用户提出 |
@@ -19,7 +19,7 @@
 | 编号 | 问题 | 结论 | 来源 |
 |---|---|---|---|
 | A | 合并模型与兼容 | git 原生合并，不兜底。没有 git、没有正常提交、没有 suite 入口的项目不支持 NMK；快照、补丁等旧机制整体删除。迁移时 gsdv 引导用户（或协调者代做）对共享目录做一次全量提交，提交前核对 `.gitignore`：`target/`、证据目录不进仓库 | 用户 |
-| B | suite 入口 | 项目 Makefile 符合 my_ci 的 Makefile 规范即可（`qa-catalog` / `qa-run`，stdout 单个 JSON），与 my_ci 的实现无关。gsdv 在本机运行 `make qa-run`，只读 Catalog 和 `result.json` | 用户 |
+| B | suite 入口 | 项目 Makefile 提供 gsdv 定义的两个入口（`nmk-catalog` / `nmk-run`，stdout 单个 JSON，见 3.3）。gsdv 在本机运行它们，只读两个入口的 stdout | 用户 |
 | C | N 的命令与用户意图 | submit development / smoke / research 在用户明确要求后由 N 直接执行。accept、return（含意见）、amend、answer 由 N 执行时只进入“待确认”，可多次起草、覆盖、放弃；用户在对话里输入 `done` 时，gsdv 把当时全部待确认项正式发出 | 用户 |
 | D1 | 合并形态 | 每个变更压成一个提交合入主干 | 协调者 |
 | D2 | 提交身份 | 用用户的 git 身份（K 的提交、gsdv 的合并与文档提交） | 协调者 |
@@ -86,7 +86,7 @@
 - **lint**（拒绝并指出行号）：
   - 新片段里出现台账中存在的 ID 词元（`c84`、`d19`、`q37`、`k8`、`m2`）。只认台账实际存在的 ID，`k8s` 这类词不受影响（E1）。只查新片段，旧正文里的遗留由 N 逐段改净。
   - 改动触及 step 标题行的复选框或 ID（复选框归 R2）。
-  - 新片段落在验证段（3.2）里，并且含代码块、仓库里已跟踪的文件路径，或 `qa-*` target 名。
+  - 新片段落在验证段（3.2）里，并且含代码块、仓库里已跟踪的文件路径，或 `nmk-*` target 名。
   - `submit development` 时该 step 没有验证段或没有 case，拒绝提交（`spec edit` 不拒，允许分几次写完）。
 - **写入**：每次 spec 命令就是一次主干提交（用户身份，消息 `spec(marjie): <新片段首行>`），经合并车道用 `advance`（4.2）推进主干，共享目录随之更新。文档怎么改过的记在 git 历史里，正文只留结论。
 - **审计**（D12）：每个 N busy→idle 时，gsdv 对 `gsdv-spec/` 做 `git status`。本轮新出现、又不是 spec 命令写的改动，只在能归因到这个 N 时撤回：本轮这个 N 的 transcript 里有一次写这个路径的工具调用（Codex 的 `apply_patch` 或命令文本里出现该路径；Claude 的 `Edit` / `Write` 的 `file_path`，或 Bash 命令文本里出现该路径）。归因成立就把文件还原到主干版本，给 N 一条“文档只经 spec 命令写入”并附被撤回的 diff；归因不成立一律视为用户的编辑，不动。gsdv 内置编辑器的写入总是用户的。
@@ -104,7 +104,7 @@
 
 ### 2.6 R4 租约
 
-- 门槛运行由 gsdv 执行（第 3 节），gsdv 是正确的租约客户端：catalog 里 `exclusive` 的 `resource_claims`，按资源名字典序逐个阻塞 `make lease-acquire KIND=<resource>`，每拿到一个立即由 gsdv 自己的子进程 `lease-hold`，运行结束后结束 hold 进程。证据只来自这些运行，K 不按协议用桌面也污染不了验收证据。
+- 门槛运行由 gsdv 执行（第 3 节），gsdv 是正确的租约客户端：Catalog 里 Suite 的 `exclusive` 资源，按资源名字典序逐个阻塞 `make lease-acquire KIND=<resource>`，每拿到一个立即由 gsdv 自己的子进程 `lease-hold`，运行结束后结束 hold 进程。证据只来自这些运行，K 不按协议用桌面也污染不了验收证据。
 - K 开发期跑 suite 用 `gsdv nmk run`（E8）：gsdv 在运行目录执行 Suite 并持有租约。K 在同一次命令会话读取进度、取消自测或取得最终判定。
 - K 临时手动操作桌面仍按 [lease-protocol.md](lease-protocol.md) 用 Makefile 的 `lease-*`。这一段 gsdv 无法察觉是否合规；项目可以让桌面驱动要求有效租约才工作，这属于项目侧的强制。
 
@@ -300,50 +300,22 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 - 每个 step 最多一个验证段。每个 `####` 是一个 case，标题以 `case` 结尾；以 `benchmark` 开头的 case 带“需要达到 <目标>”。
 - `{#xxxx}` 是 gsdv 在 spec 命令里补上的 4 位 case ID（E4），N 不用写。case 全名 `<step>/<case>`，如 `marjie/k3f9`。预览渲染时打开 pulldown-cmark 的 heading attributes，不显示这个标记。
-- 描述写行为和可观察结果，**不写 suite 的实现**：不出现代码块、仓库里的文件路径、`qa-*` target（R1 的 lint）。
+- 描述写行为和可观察结果，**不写 suite 的实现**：不出现代码块、仓库里的文件路径、`nmk-*` target（R1 的 lint）。
 
 ### 3.3 Makefile 契约
 
-项目根 Makefile 符合 my_ci 的 Makefile 规范（B），与 my_ci 的实现无关：gsdv 不部署 my_ci 服务，在本机运行 make，只用到下面这些。
+项目根 Makefile 提供两个入口，gsdv 只调用入口，不理解项目。全文、判定表和最小样例 Makefile 见 [nmk-suite-contract.md](nmk-suite-contract.md)，要点：
 
 | 入口 | gsdv 注入 | 项目必须做到 |
 |---|---|---|
-| `qa-catalog` | `QA_OUTPUT_DIR`、`QA_PROFILE=0` | stdout 只输出一个 Catalog JSON，日志走 stderr；不运行 Suite |
-| `qa-run` | `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_OUTPUT_DIR`、`QA_PROFILE=0`、`BUILD_ERROR_FILE`；恰好持有一个租约时另传 `LEASE` | 阻塞跑完一个 Suite，把 `result.json` 发布到 `$QA_OUTPUT_DIR/archive/<suite>/<run-id>/` |
+| `nmk-catalog` | 无 | stdout 只输出 `{"suites":[{"name","cases":["<step>/<case>"],"exclusive":[...]}]}`，日志走 stderr；不运行 Suite |
+| `nmk-run` | `NMK_SUITE`、`NMK_OUTPUT_DIR`（本次证据目录，仓库外）；持有租约时 `NMK_LEASE`（按 `exclusive` 顺序、空格分隔的租约 ID） | 先校验必需输入；跑完一个 Suite，证据写进 `NMK_OUTPUT_DIR`，stdout 只输出 `{"cases":{"<case>":{"status":"passed\|failed","detail","target"}}}` |
 
-- gsdv 清除继承的 `QA_*`，具体执行命令由项目 Makefile 决定。
-- **只运行** `mode` 为 `controlled` 且没有 `ssh_targets` 的 Suite，其余对应 case 判为 `missing`。
-- Catalog 和 `result.json` 的内容不合规（解析失败、Suite 定义非法、同一 step 两个同类 Suite、run ID 或 round 不对、同一 round 重复或漏掉 Feature）算 K 写的 Suite 违反契约，判 `failed`；跑不出结果（make 失败、被杀、超时、写了 `BUILD_ERROR_FILE`、没发布 `result.json`、租约失败）判 `invalid`。
-
-**case 与 Suite 的对应**（用 Catalog 已有字段，不扩展 schema）：
-
-- Suite 的 `tags` 含 `nmk:<step_id>`，表示它验证这个 step。一个 step 可以有一个 `business` Suite 和一个 `benchmark` Suite。
-- Feature 名就是 case 全名 `marjie/k3f9`。Suite 里不对应任何 case 的 Feature 照常运行，结果只展示。
-- 示例 Catalog 片段：
-
-```json
-{"schema_version": 1, "project": "me-nsh", "suites": [
-  {"name": "nmk-marjie", "kind": "business", "mode": "controlled", "tags": ["nmk:marjie"],
-   "resource_claims": [{"resource": "desktop", "mode": "exclusive"}],
-   "warmup_rounds": 0, "measured_rounds": 1, "features": ["marjie/k3f9", "marjie/p2x1"]},
-  {"name": "nmk-marjie-bench", "kind": "benchmark", "mode": "controlled", "tags": ["nmk:marjie"],
-   "warmup_rounds": 2, "measured_rounds": 20, "features": ["marjie/b7q0"]}]}
-```
-
-**判定**（读 `result.json`，即 QA 的 `model.Result`）：
-
-| 情况 | case 判定 |
-|---|---|
-| 文档有、Catalog 里没有对应 Feature | `missing`：还没实现 |
-| Catalog 有、文档没有 | 只警告，不参与判定（需求以文档为准） |
-| 所有 measured round 里该 Feature 的 `status` 都是 `passed` | `passed` |
-| 任一 round 为 `failed` 或 `suspect` | `failed`，附失败 assertion 的 `name` 和 `message` |
-| make 失败、被信号杀死、超时、有 `BUILD_ERROR_FILE`、没有 `result.json`、租约失败 | `invalid`（不算 K 的错，自动重跑一次） |
-| Catalog / `result.json` 的内容违反契约 | `failed`（K 写的 Suite 违反契约，计入连续失败） |
-| benchmark case：`performance_assertions` 里没有名为 `nmk-target` 的项，或它的 `message` 不包含文档“需要达到”后的原文 | `failed: target mismatch`，防止实现悄悄放宽目标（E5） |
-| benchmark case：`nmk-target` 的 `passed` 为真 | `passed`；`metrics` 原样展示 |
-
-契约全文和样例 Makefile 见 `docs/nmk-suite-contract.md`。
+- 列用例与执行分开；gsdv 清除继承的 `NMK_*` 和 make 状态，只注入上表变量。
+- 退出码：0 = 跑完（通过与否看 JSON）；2 = 输入非法，判 `failed`；其他 = 跑不出结果，判 `invalid`，自动重跑一次后生成阻塞项。make 会把失败配方统一变成 2，gsdv 从 `make: *** [nmk-run] Error N` 还原配方的退出码。
+- case 与 Suite 的对应：case 全名 `<step>/<case>`（如 `marjie/k3f9`）写在 Catalog 的 `cases` 里；一个 case 只能属于一个 Suite。gsdv 只运行声明了本 step case 的 Suite。
+- 多轮测量、benchmark 基线由项目自己判定，gsdv 只看每个 case 的最终 `status`；benchmark 的 `target` 必须与文档“需要达到”后的原文一致，否则 `failed: target mismatch`（E5）。
+- Catalog 或结果 JSON 不合规（解析失败、未知字段、名字非法或重复、一个 case 属于两个 Suite）算 K 写的 Suite 违反契约，判 `failed`，计入连续失败。
 
 ### 3.4 何时跑
 
@@ -365,13 +337,12 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 ```text
 meta.json        用途、候选提交、主干头、分支头、Suite、case、claims、租约、起止时间、退出码、判定
-catalog.json     本次 qa-catalog 的 stdout
-archive/         qa-run 发布的 Archive（manifest.json、result.json、report.json 与附件）
-stdout.log / stderr.log
+catalog.json     本次 nmk-catalog 的 stdout
+<suite>.stdout.json 与 <suite>.stderr.log     nmk-run 的输出
+output/<suite>/   NMK_OUTPUT_DIR：项目写入的证据
 ```
 
 - 变更合入主干或撤回之前一律不删；合入后保留 7 天（D7），撤回后同样保留 7 天。
-- 门槛通过的运行另把 Archive 拷进 `qa-history/`，供之后的 benchmark 选基线。
 - 送给 N 的交付写明运行目录、每个 case 的判定、benchmark 的值和目标、失败的首条信息。N 向用户展示这些，不再自己复验。
 - `show CHANGE` 列出该变更的全部运行。
 
@@ -412,14 +383,14 @@ func nmk_suite_next(index)
       Probe -> job.head }
     nmk_runs::checkout(dir, candidate)
     out = evidence_dir("c84", "r3")
-    catalog = nmk_qa::catalog(dir, out)                               // make -s --no-print-directory qa-catalog QA_OUTPUT_DIR=$out QA_PROFILE=0
+    catalog = nmk_contract::catalog(dir)                              // make -s --no-print-directory nmk-catalog
     doc = nmk_spec::cases_at(repo, candidate, "marjie")               // 候选提交里文档的 case
-    suites = nmk_qa::suites_for(&catalog, "marjie")                   // tags 含 nmk:marjie 且 mode=controlled
+    suites = catalog.select(&doc)                                    // cases 含 marjie/… 的 Suite
     for s in suites:                                                  // nmk-marjie, nmk-marjie-bench
-      leases = nmk_qa::acquire(repo_root, exclusive_claims(s))        // lease-acquire 逐个阻塞 + gsdv 子进程 lease-hold
-      runs += nmk_qa::run(dir, s, out, run_id="c84-r3-nmk-marjie")    // make -s qa-run QA_SUITE=nmk-marjie QA_RUN_ID=… QA_OUTPUT_DIR=$out …
-      nmk_qa::release(leases)                                         // 结束 hold 进程
-    verdict = nmk_qa::judge(&doc, &catalog, &runs)                    // passed / failed / missing / invalid，见 3.3
+      leases = make.acquire(repo_root, exclusive_claims(s))        // lease-acquire 逐个阻塞 + gsdv 子进程 lease-hold
+      runs += make.run(dir, s, out)                                   // make -s nmk-run NMK_SUITE=nmk-marjie NMK_OUTPUT_DIR=…/output/nmk-marjie NMK_LEASE=…
+      make.release(leases)                                            // 结束 hold 进程
+    verdict = nmk_contract::judge(&doc, &runs)                           // passed / failed / missing / invalid，见 3.3
     send AppEvent::NmkSuiteDone(path, job, verdict)
 
 func nmk_suite_done(path, job{change:"c84", worker:"k3", purpose}, verdict)
@@ -443,7 +414,7 @@ func nmk_suite_done(path, job{change:"c84", worker:"k3", purpose}, verdict)
 
 | 类别 | 内容 |
 |---|---|
-| 新增模块 | `nmk_qa.rs`（make 调用、Catalog / Result 解析、判定、租约代持）、`nmk_runs.rs`（运行目录）、`app_nmk_suite.rs`（队列、claims、路由）、`nmk_evidence.rs`（目录布局、7 天清理、qa-history） |
+| 新增模块 | `nmk_contract.rs`（Catalog / 结果解析、判定）、`nmk_runs.rs`（运行目录）、`app_nmk_suite.rs`（队列、claims、路由）、`nmk_evidence.rs`（目录布局、7 天清理） |
 | 新增命令 | K `run --plan P` |
 | 删除 | `--evidence`、`evidence_complete`、`NmkChange.evidence`、`ResultRoute::AutoReview` 的清单判定（单 K 送验改由 gate 通过触发）；k.md 的“证据放 `$TMPDIR`、读数写进 result” |
 | 文档 | 第 2 批新增 `docs/nmk-suite-contract.md` |
@@ -451,15 +422,15 @@ func nmk_suite_done(path, job{change:"c84", worker:"k3", purpose}, verdict)
 
 ### 3.10 风险与取舍
 
-- **接入成本**：项目要提供 `qa-catalog`、`qa-run`，用 tag 和 Feature 名对应 step 与 case。没有入口的项目不支持（A）。
+- **接入成本**：项目要提供 `nmk-catalog`、`nmk-run`，用 case 全名对应 step 与 case。没有入口的项目不支持（A）。
 - **suite 可能不可信**：K 既写实现又写 suite，可能写出永远通过的 case。缓解：case 描述在文档里，由用户定；交付展示 suite 实现文件的 diff 摘要，供用户抽查；benchmark 目标文字强制一致。彻底解决要让另一个 K 写 suite，代价是双倍派工，暂不做。
 - **慢**：GUI case 在 desktop 租约上串行，门槛排队比现在“K 自报就送验”慢。这是换可信度的代价；`run` 让 K 在 `result` 前就知道结果，减少门槛失败的往返。
 - **flaky**：`failed` 不自动重跑（E6），flaky 会让 K 多一轮。连续 3 次失败时 M 被唤醒，可以判断是不是 flaky。
-- **my_ci 规范**：项目 Makefile 若依赖 `DEPLOY_IP`、远端 runner，那部分 Suite 在 gsdv 里不可用。
+- **只在本机跑**：Suite 依赖远端部署或 runner 时，由项目在 `nmk-run` 里自己连接；gsdv 不提供远端执行。
 
 ### 3.11 迁移
 
-1. 第 2 批发布契约文档和样例 Makefile；me-nsh 已有 `native_shell.sh` 等 E2E 脚本，包成 QA Suite。
+1. 第 2 批发布契约文档和样例 Makefile；me-nsh 已有 `native_shell.sh` 等 E2E 脚本，包成 `nmk-run` 的 Suite。
 2. 现有 step 补验证段：由各 step 的 N 用 spec 命令补 case，gsdv 分配 ID。
 3. 开放中、按旧证据清单交付的变更：当前这一轮照旧送验，下一轮起走门槛。
 
@@ -686,7 +657,7 @@ M 收到 `submit development` 时 digest 里附这张表；`show --workers CHANG
 | 在途冲突 | 其他在途变更中改过相关文件的：变更、K、重合路径 | git：`master...nmk/cX` |
 | worktree | 是否存在、落后主干几个提交 | 台账、git |
 | 上下文余量 | 最近一轮输入 token / 上下文窗口，如 `61% 已用（290k/475k）` | Codex rollout 的 `token_count`（`last_token_usage.input_tokens`、`model_context_window`）；Claude transcript 的 `usage` |
-| case 状态 | 本 step 各 case 在主干 Catalog 里是否已有 Feature | 主干 Catalog 缓存 |
+| case 状态 | 本 step 各 case 是否已被主干 Catalog 的某个 Suite 声明 | 主干 Catalog 缓存 |
 
 - 只列该 M 的 K，按（交付过本 step、相关度、空闲）排序，最多 6 行，其余合成一行计数（E11）。另附 gsdv 按 smoke 规则会选的 K，标“仅供参考”。
 - 画像在后台任务里算（git diff、读 transcript 尾部），算好投 `AppEvent`，handler 只拼文本。
@@ -791,8 +762,8 @@ handle Dispatch{change_id:"c84", to: None, new: false, …}
 | 批次 | 内容 | 依赖 | 验收 |
 |---|---|---|---|
 | 1 git 原生合并 + 迁移 | `nmk_trunk`、`nmk_branch`、`app_nmk_migrate`；worktree 改为分支；合并队列压缩合入与 `advance`；试用树改用 `merge-tree`；主干分支校验与切换暂停；删除 4.6 所列旧机制；`result` 暂时仍走旧的证据路由（第 2 批替换） | 无 | E2E：`nmk_protocol.sh` 中集成与合入相关段改写为分支模型（派工切分支、K 提交、result 校验三种拒绝、试用树、合入压成一个提交且用用户身份、退回保留分支、未提交改动重叠时等用户、切换分支暂停）；新增 `tests/e2e/third_party/git_trunk_advance.sh` 论证两树快进对未提交改动、暂存区、并发提交（CAS）的行为；狗粮 store 副本上跑迁移：全量提交前的 `.gitignore` 核对、开放变更转分支、`refs/gsdv-nmk/*` 清空 |
-| 2 suite 门槛（my_ci 约定） | `nmk_qa`、`nmk_runs`、`app_nmk_suite`、`nmk_evidence`；K `run`；gate 与 land 门槛；租约代持；证据目录与 7 天清理；删除 `--evidence` 路由；`docs/nmk-suite-contract.md` 与样例 Makefile；k.md、n.md 的交付与证据段 | 1（候选提交、合并队列） | E2E：样例项目的 `qa-catalog` / `qa-run`（本机、`QA_ENDPOINT` 为空）覆盖 passed、failed、missing、invalid 重跑一次、benchmark 目标文字不一致、exclusive claim 经 `lease-*` 串行、连续 3 次失败唤醒 M、合入前主干变化时重跑；me-nsh 补两个入口后做一轮狗粮 |
-| 3 强制规则 | `nmk_spec`、`app_nmk_spec`、`app_nmk_draft`、`app_nmk_audit`、`nmk_usage`；spec 命令（片段、作用域、lint、case ID）；自动勾选与取消；待确认项、回复面板“待发出”区、`done` 识别；submit 轮次校验；`depend`；gsdv-wf 与 n.md、m.md、k.md 对应段落 | 1（文档与勾选提交走 `advance`）；2（勾选依据门槛结果，case 与 Feature 对应） | E2E：spec 越界、命中台账 ID、改复选框、验证段含代码块被拒；片段不唯一被拒；新 case 得到 ID；case 变化自动取消勾选；合入且全部通过自动勾选；N 直接写文档被归因撤回，用户外部编辑保留；`accept` 只进待确认，覆盖与 `discard`、目标失效自动移除；用户在 TUI 键入 `done` 发出全部快照项，之后起草的不发；桩 provider 在自己的 transcript 里写 `done` 而没有用户键入时不发出；无待确认项时 `done` 不触发；digest 开启的轮次里 `submit` 被拒；回复面板实际渲染出“待发出”区与提示（TUI 截图比对） |
+| 2 suite 门槛 | `nmk_contract`、`nmk_runs`、`app_nmk_suite`、`nmk_evidence`；K `run`；gate 与 land 门槛；租约代持；证据目录与 7 天清理；删除 `--evidence` 路由；`docs/nmk-suite-contract.md` 与样例 Makefile；k.md、n.md 的交付与证据段 | 1（候选提交、合并队列） | E2E：样例项目的 `nmk-catalog` / `nmk-run`（本机）覆盖 passed、failed、missing、invalid 重跑一次、benchmark 目标文字不一致、exclusive claim 经 `lease-*` 串行、连续 3 次失败唤醒 M、合入前主干变化时重跑；me-nsh 补两个入口后做一轮狗粮 |
+| 3 强制规则 | `nmk_spec`、`app_nmk_spec`、`app_nmk_draft`、`app_nmk_audit`、`nmk_usage`；spec 命令（片段、作用域、lint、case ID）；自动勾选与取消；待确认项、回复面板“待发出”区、`done` 识别；submit 轮次校验；`depend`；gsdv-wf 与 n.md、m.md、k.md 对应段落 | 1（文档与勾选提交走 `advance`）；2（勾选依据门槛结果，case 与 Catalog 对应） | E2E：spec 越界、命中台账 ID、改复选框、验证段含代码块被拒；片段不唯一被拒；新 case 得到 ID；case 变化自动取消勾选；合入且全部通过自动勾选；N 直接写文档被归因撤回，用户外部编辑保留；`accept` 只进待确认，覆盖与 `discard`、目标失效自动移除；用户在 TUI 键入 `done` 发出全部快照项，之后起草的不发；桩 provider 在自己的 transcript 里写 `done` 而没有用户键入时不发出；无待确认项时 `done` 不触发；digest 开启的轮次里 `submit` 被拒；回复面板实际渲染出“待发出”区与提示（TUI 截图比对） |
 | 4 K 画像 + n.md 引导 | `nmk_profile`、`app_nmk_profile`；submit digest 附画像；`dispatch --new` 与必填、改派；`show --workers`；m.md 派工引导；n.md 第 6 节两段 | 1（分支与合入提交的文件集）；上下文余量复用 3 的 `nmk_usage`、case 状态复用 2 的 Catalog 缓存，前置批次未完成时对应列显示“未知” | E2E：submit 后 M 的 digest 含画像（同 step 的 K 排第一、在途冲突列出、上下文余量取自桩 rollout）；development 不带 `--to` / `--new` 被拒；`--to` 另一个 K 为改派且分支随之交接；skill 文本人工审阅 |
 
 每批完成后更新 [nmk-workflow.md](nmk-workflow.md)，把本文对应章节合并为现行协议；四批全部完成后，本文只作为设计记录保留。

@@ -11,7 +11,10 @@ use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const HOME_OUTLINE_ROOT: &str = "~";
@@ -2583,11 +2586,27 @@ fn home_dir() -> Option<PathBuf> {
     crate::home::home_dir()
 }
 
+/// Whether this process may fall back to `~/.gsdv/store` when `GSDV_STORE_PATH` is unset.
+///
+/// Only the production entrypoints turn it on ([`enable_home_store`]). Test binaries never run
+/// those `main`s, so a bare `cargo test` never reads or writes the user's real store, and an
+/// `--all-targets` build cannot change what the shipped binary reads (no cargo feature involved).
+static HOME_STORE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Lets the store fall back to `~/.gsdv/store`; call first thing in a production `main`.
+///
+/// Example: `gsdv` main -> later `gsdv_store_path()` without `GSDV_STORE_PATH` -> `~/.gsdv/store`.
+pub fn enable_home_store() {
+    HOME_STORE_ENABLED.store(true, Ordering::Relaxed);
+}
+
+/// Store file of this process, e.g. `GSDV_STORE_PATH=/t/store` -> `/t/store`.
+///
+/// Without `GSDV_STORE_PATH`: `~/.gsdv/store` after [`enable_home_store`], otherwise `None`
+/// (tests: nothing is read or persisted unless the test sets `GSDV_STORE_PATH`).
 pub fn gsdv_store_path() -> Option<PathBuf> {
     let explicit = env::var_os("GSDV_STORE_PATH").map(PathBuf::from);
-    // 单元测试不读写用户真实的 ~/.gsdv/store：否则测试结果取决于本机设置（例如关掉番茄钟），
-    // 还可能改动用户数据。需要 store 的测试显式设置 GSDV_STORE_PATH。
-    if cfg!(any(test, feature = "isolated-store")) {
+    if !HOME_STORE_ENABLED.load(Ordering::Relaxed) {
         return explicit;
     }
     explicit.or_else(|| home_dir().map(|home| home.join(".gsdv").join("store")))

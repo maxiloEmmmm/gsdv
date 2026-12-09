@@ -25,7 +25,6 @@ pub trait DispatchActions: WorkspaceHost {
     fn has_pending_settings_side_effects(&self) -> bool {
         self.pending_runtime_settings_save
             || self.pending_language_settings_save
-            || self.pending_font_settings_save
             || self.pending_network_settings_save
             || self.pending_remote_server_restart
             || self.pending_default_agent_kind_save
@@ -352,7 +351,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.open_file_now(target);
                     self.push_toast(
                         i18n::text(self.app_language, "Created markdown file"),
-                        theme::success(),
+                        ToastLevel::Success,
                     );
                 }
                 Err(error) => self.set_active_app_dialog(Some(AppDialog::Message {
@@ -365,7 +364,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Created folder"),
-                        theme::success(),
+                        ToastLevel::Success,
                     );
                 }
                 Err(error) => self.set_active_app_dialog(Some(AppDialog::Message {
@@ -394,7 +393,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Renamed item"),
-                        theme::success(),
+                        ToastLevel::Success,
                     );
                 }
                 Err(error) => self.set_active_app_dialog(Some(AppDialog::Message {
@@ -438,7 +437,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Deleted item"),
-                        theme::success(),
+                        ToastLevel::Success,
                     );
                 }
                 Err(error) => self.set_active_app_dialog(Some(AppDialog::Message {
@@ -603,12 +602,12 @@ pub trait DispatchActions: WorkspaceHost {
                             if let Some(error) = diff_history_error {
                                 self.push_toast(
                                     format!("Saved markdown; diff history failed: {error}"),
-                                    theme::warning(),
+                                    ToastLevel::Warning,
                                 );
                             } else {
                                 self.push_toast(
                                     i18n::text(self.app_language, "Saved markdown file"),
-                                    theme::success(),
+                                    ToastLevel::Success,
                                 );
                             }
                         }
@@ -616,7 +615,7 @@ pub trait DispatchActions: WorkspaceHost {
                             document.save_error = Some(error);
                             self.push_toast(
                                 i18n::text(self.app_language, "Save failed"),
-                                theme::danger(),
+                                ToastLevel::Error,
                             );
                         }
                     }
@@ -655,7 +654,7 @@ pub trait DispatchActions: WorkspaceHost {
                             "Workflow Agent save failed: {}: {error}",
                             sidecar_path.display()
                         ),
-                        theme::danger(),
+                        ToastLevel::Error,
                     );
                 } else if final_result {
                     self.request_app_repaint();
@@ -665,26 +664,26 @@ pub trait DispatchActions: WorkspaceHost {
                 Ok(text) if text.trim().is_empty() => {
                     self.push_toast(
                         i18n::text(self.app_language, "No recent Markdown diffs"),
-                        theme::warning(),
+                        ToastLevel::Warning,
                     );
                 }
                 Ok(text) => {
                     if self.copy_to_clipboard_and_paste_to_agent(ctx, &text) {
                         self.push_toast(
                             i18n::text(self.app_language, "Markdown diffs pasted to Agent"),
-                            theme::success(),
+                            ToastLevel::Success,
                         );
                     } else {
                         self.push_toast(
                             i18n::text(self.app_language, "Agent not ready; Markdown diffs copied"),
-                            theme::warning(),
+                            ToastLevel::Warning,
                         );
                     }
                 }
                 Err(error) => {
                     self.push_toast(
                         format!("Markdown diff paste failed: {error}"),
-                        theme::danger(),
+                        ToastLevel::Error,
                     );
                 }
             },
@@ -759,7 +758,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.pending_helix_open_request = None;
                     self.push_toast(
                         i18n::text(self.app_language, "Helix executable `hx` was not found"),
-                        theme::warning(),
+                        ToastLevel::Warning,
                     );
                 }
             }
@@ -879,10 +878,10 @@ pub trait DispatchActions: WorkspaceHost {
             AppEvent::ProcessExtraTools => {
                 self.process_extra_tools(ctx);
             }
-            AppEvent::ShowToast(message, color) => {
+            AppEvent::ShowToast(message, level) => {
                 self.push_global_layer(AppLayer::Toast(Toast {
                     message,
-                    color,
+                    level,
                     created_at: Instant::now(),
                 }));
                 self.request_app_repaint();

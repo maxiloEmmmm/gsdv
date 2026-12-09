@@ -5,10 +5,10 @@
 use super::result::ResultOutcome;
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks};
+use crate::nmk_contract::Verdict;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkDelivery, NmkMergeStatus};
-use crate::nmk_qa::Verdict;
 use crate::nmk_runs::Purpose;
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, purpose_name};
 use crate::{nmk_git, nmk_runs, nmk_trunk, nmk_worktree};

@@ -65,18 +65,14 @@ pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus
     .await
     .ok()?;
     let catalog = super::nmk_runs::cached_catalog(&base, &tree).await?;
-    let suites = catalog.select(step).ok()?;
     let document = git_raw(repo, &["show", &format!("{}:{relative}", input.trunk)], &[])
         .await
         .ok()?;
     let cases = super::nmk_spec::cases(std::str::from_utf8(&document).ok()?, step).ok()?;
+    let suites = catalog.select(&cases).ok()?;
     let implemented = cases
         .iter()
-        .filter(|case| {
-            suites
-                .iter()
-                .any(|suite| suite.kind == case.kind() && suite.features.contains(&case.feature))
-        })
+        .filter(|case| suites.iter().any(|suite| suite.cases.contains(&case.name)))
         .count();
     Some(super::nmk_profile::CaseStatus {
         implemented,

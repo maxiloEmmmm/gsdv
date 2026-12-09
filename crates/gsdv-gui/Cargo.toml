@@ -41,6 +41,5 @@ eframe = { version = "0.38", default-features = false, features = [
 egui_extras = "0.38"
 
 [dev-dependencies]
-gsdv-core = { path = "../gsdv-core", features = ["isolated-store"] }
 naga = { version = "30", features = ["wgsl-in"] }
 libc = "0.2"

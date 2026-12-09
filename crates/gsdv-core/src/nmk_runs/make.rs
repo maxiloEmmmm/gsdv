@@ -1,5 +1,5 @@
 //! Run Suite recipes and own their lease processes until cleanup completes.
-use crate::{nmk_procs, nmk_qa, nmk_socket::Progress};
+use crate::{nmk_contract, nmk_procs, nmk_socket::Progress};
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -9,6 +9,50 @@ use tokio::process::{Child, Command};
 
 /// Makefile target that grants a project lease; a grant racing cancellation is still released.
 const LEASE_ACQUIRE: &str = "lease-acquire";
+/// GNU make's own exit status for any failed recipe; the recipe's code is in its diagnostic.
+const MAKE_RECIPE_FAILED: i32 = 2;
+/// Start of the top-level make's failed-recipe line, e.g. `make: *** [nmk-run] Error 2`.
+const MAKE_FAILURE_PREFIX: &str = "make: *** ";
+/// Separator before the recipe's exit code in that line.
+const MAKE_ERROR_CODE: &str = "] Error ";
+/// Bytes of a Suite's stderr kept in memory for the verdict detail; the log keeps all.
+const STDERR_TAIL: usize = 16 * 1024;
+/// Inherited make state that would change how the project's Makefile runs.
+const MAKE_STATE: [&str; 5] = [
+    "NOWAIT",
+    "MAKEFLAGS",
+    "MFLAGS",
+    "MAKELEVEL",
+    "MAKEOVERRIDES",
+];
+
+/// The entry's own exit meaning behind make, e.g. `make: *** [nmk-run] Error 2` -> Rejected.
+/// make turns every failed recipe into status 2, so the recipe's code comes from that line.
+pub(super) fn exit(output: &Output) -> nmk_contract::Exit {
+    let code = match output.status.code() {
+        Some(MAKE_RECIPE_FAILED) => String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find_map(|line| {
+                let (_, code) = line
+                    .strip_prefix(MAKE_FAILURE_PREFIX)?
+                    .rsplit_once(MAKE_ERROR_CODE)?;
+                code.trim().parse().ok()
+            }),
+        code => code,
+    };
+    nmk_contract::Exit::from_code(code)
+}
+
+/// The last lines a Suite printed before make's own diagnostic, e.g. "NMK_SUITE is required".
+pub(super) fn stderr_detail(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with(MAKE_FAILURE_PREFIX))
+        .collect();
+    lines[lines.len().saturating_sub(3)..].join("\n")
+}
 
 /// One isolated checkout and its recipe execution context, e.g. probe c4 in slot r1.
 pub(super) struct Make<'a> {
@@ -25,7 +69,7 @@ pub(super) struct Make<'a> {
 /// Project lease and its heartbeating process.
 pub(super) struct Lease {
     /// Resource selector, e.g. desktop.
-    resource: String,
+    pub(super) resource: String,
     /// Project-issued lease ID.
     pub(super) id: String,
     /// The Makefile's lease-hold process.
@@ -33,7 +77,8 @@ pub(super) struct Lease {
 }
 
 impl Make<'_> {
-    /// Run one target, e.g. qa-run streams stderr and saves both logs under its suite name.
+    /// Run one target and capture stdout, e.g. nmk-run streams stderr into `<suite>.stderr.log`
+    /// and returns only its tail; other targets return all of stderr.
     pub(super) async fn run(
         &self,
         target: &str,
@@ -52,19 +97,15 @@ impl Make<'_> {
             .send(format!("Running {label} (make {target})\n").as_bytes());
         let mut stderr_log = None;
         if let Some(name) = suite {
-            let stdout =
-                tokio::fs::File::create(self.evidence.join(format!("{name}.stdout.log"))).await?;
-            command.stdout(stdout.into_std().await);
             stderr_log = Some(
                 tokio::fs::File::create(self.evidence.join(format!("{name}.stderr.log"))).await?,
             );
-        } else {
-            command.stdout(Stdio::piped());
         }
         if self.progress.is_cancelled() {
             bail!("Suite probe cancelled");
         }
         let mut child = command
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("start {target}"))?;
@@ -77,10 +118,12 @@ impl Make<'_> {
                 if count == 0 {
                     break;
                 }
+                captured.extend_from_slice(&buf[..count]);
                 if let Some(log) = &mut stderr_log {
                     log.write_all(&buf[..count]).await?;
-                } else {
-                    captured.extend_from_slice(&buf[..count]);
+                    // The log keeps everything; memory keeps the tail for the verdict.
+                    let excess = captured.len().saturating_sub(STDERR_TAIL);
+                    captured.drain(..excess);
                 }
                 self.progress.send(&buf[..count]);
             }
@@ -122,7 +165,8 @@ impl Make<'_> {
         bail!("{target} {interrupted}")
     }
 
-    /// Build a clean local invocation: inherited `QA_*` and make flags are cleared, e.g. a stray QA_OUTPUT_DIR.
+    /// Build a clean local invocation: inherited `NMK_*` and make state are cleared, so only
+    /// the given variables reach the recipe. Example: a stray NMK_LEASE never leaks in.
     fn command(&self, target: &str, marker: &str, env: &[(&str, &str)]) -> Command {
         let mut command = Command::new("make");
         command
@@ -131,18 +175,17 @@ impl Make<'_> {
             .env(nmk_procs::MARKER_ENV, marker)
             .kill_on_drop(true);
         for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(|key| key.starts_with("QA_")) {
+            if key
+                .to_str()
+                .is_some_and(|key| key.starts_with(nmk_contract::ENV_PREFIX))
+            {
                 command.env_remove(key);
             }
         }
-        command
-            .env_remove("NOWAIT")
-            .env_remove("MAKEFLAGS")
-            .env_remove("MFLAGS");
-        command
-            .env("QA_PROFILE", "0")
-            .env("QA_OUTPUT_DIR", self.evidence)
-            .envs(env.iter().copied());
+        for key in MAKE_STATE {
+            command.env_remove(key);
+        }
+        command.envs(env.iter().copied());
         command
     }
 
@@ -157,11 +200,11 @@ impl Make<'_> {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
-        let reply: serde_json::Value = nmk_qa::decode(&output.stdout, LEASE_ACQUIRE)?;
+        let reply: serde_json::Value = nmk_contract::decode(&output.stdout, LEASE_ACQUIRE)?;
         let id = reply
             .get("lease_id")
             .and_then(serde_json::Value::as_str)
-            .filter(|id| nmk_qa::safe_segment(id))
+            .filter(|id| nmk_contract::safe_segment(id))
             .context("lease-acquire returned no valid lease ID")?
             .to_owned();
         leases.push(Lease {
@@ -207,7 +250,10 @@ impl Make<'_> {
                         }
                     }
                     Ok(Some(_)) => {
-                        result = Err(anyhow::anyhow!("lost {} lease during QA", lease.resource))
+                        result = Err(anyhow::anyhow!(
+                            "lost {} lease during the Suite",
+                            lease.resource
+                        ))
                     }
                     Err(error) => result = Err(error.into()),
                 }

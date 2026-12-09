@@ -31,11 +31,10 @@ impl WorkspaceApp {
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
-            Presentation::Toast(message, level) => self.push_toast(message, level.color()),
-            Presentation::Steps(outcome) => self.push_toast(
-                outcome.message(self.common.app_language),
-                outcome.level().color(),
-            ),
+            Presentation::Toast(message, level) => self.push_toast(message, level),
+            Presentation::Steps(outcome) => {
+                self.push_toast(outcome.message(self.common.app_language), outcome.level())
+            }
             Presentation::EntryError(path, problem) => {
                 let message = problem.message(self.common.app_language);
                 if self
@@ -83,7 +82,7 @@ impl WorkspaceApp {
                                     .or_default()
                                     .selected = Some(id)
                             }
-                            Err(err) => self.push_toast(err, theme::danger()),
+                            Err(err) => self.push_toast(err, ToastLevel::Error),
                         }
                     }
                 }

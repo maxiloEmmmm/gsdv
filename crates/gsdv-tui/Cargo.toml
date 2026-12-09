@@ -26,4 +26,3 @@ vizcomp = { path = "../vizcomp" }
 
 [dev-dependencies]
 serde_json = "1.0.145"
-gsdv-core = { path = "../gsdv-core", features = ["isolated-store"] }

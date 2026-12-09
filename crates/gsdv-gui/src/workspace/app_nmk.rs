@@ -166,19 +166,9 @@ impl GsdvGuiApp {
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
-            Presentation::Toast(message, level) => {
-                let color = level.color();
-                self.push_toast(
-                    message,
-                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
-                )
-            }
+            Presentation::Toast(message, level) => self.push_toast(message, level),
             Presentation::Steps(outcome) => {
-                let color = outcome.level().color();
-                self.push_toast(
-                    outcome.message(self.common.app_language),
-                    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a()),
-                )
+                self.push_toast(outcome.message(self.common.app_language), outcome.level())
             }
             Presentation::EntryError(path, problem) => {
                 let message = problem.message(self.common.app_language);
@@ -236,7 +226,7 @@ impl GsdvGuiApp {
                                     .or_default()
                                     .selected = Some(id)
                             }
-                            Err(err) => self.push_toast(err, theme::danger()),
+                            Err(err) => self.push_toast(err, ToastLevel::Error),
                         }
                     }
                 }

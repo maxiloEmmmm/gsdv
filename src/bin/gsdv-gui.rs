@@ -15,6 +15,8 @@ static GLOBAL_ALLOCATOR: pprof_alloc::PprofAlloc = pprof_alloc::PprofAlloc::new(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use gsdv_core::cli::{Invocation, dispatch};
+    // Before any subcommand: only real entrypoints may use ~/.gsdv/store (tests never do).
+    gsdv_core::data::enable_home_store();
     let invocation = dispatch();
     if let Invocation::Exit(status) = invocation {
         std::process::exit(status);

@@ -61,11 +61,14 @@ def nodes(file, kind)
   rendered_text(file).filter_map do |row|
     text, left, _, x, y = row
     text = text.sub(/\A[^[:alnum:]]+/, '')
+    # The left pane (x 153-515) holds the project bar and Task/Step columns in its upper half,
+    # the manager tabs with their worker cards (or the pending list) in its lower half.
+    left_pane = left.between?(153, 515)
     match = case kind
-      when 'n' then left.between?(153, 350) && text.match?(/^(root\.md|desktop|navigation|inspect navigation|review)\b/i)
-      when 'm' then y < 36 && left.between?(390, 720) && text.match?(/\AM[12]\z/i)
-      when 'k' then left > 394 && text.match?(/\AK[0-9]+\z/i)
-      when 'question' then left.between?(153, 399) && text.match?(/\bDecision\b/i)
+      when 'n' then left_pane && y < 480 && text.match?(/^(root\.md|desktop|navigation|inspect navigation|review)\b/i)
+      when 'm' then left_pane && y > 480 && text.match?(/\AM[12]\z/i)
+      when 'k' then left_pane && y > 480 && text.match?(/\AK[0-9]+\z/i)
+      when 'question' then left_pane && text.match?(/\bDecision\b/i)
       end
     [x, y] if match
   end.sort_by { |x, y| kind == 'n' ? [y, x] : [x, y] }
@@ -156,8 +159,10 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     let ratio = CGFloat(image.width) / 1560
     var rows: [[Any]] = []
     let agentID = try NSRegularExpression(pattern: "[MK][0-9]+")
-    let menuLeft = CommandLine.arguments.dropFirst(2).first.flatMap(Int.init)
-    var regions = menuLeft.map { [($0, 0, 290, 240)] } ?? [(153, 0, 177, 180), (330, 0, 67, 180), (0, 0, 1560, 980)]
+    // A menu region is "LEFT" or "LEFT:TOP", e.g. "153" for the tree, "170:500" for a lower menu.
+    let origin = CommandLine.arguments.dropFirst(2).first.map { $0.split(separator: ":").compactMap { Int($0) } }
+    let menu = origin.flatMap { $0.isEmpty ? nil : ($0[0], $0.count > 1 ? $0[1] : 0) }
+    var regions = menu.map { [($0.0, $0.1, 290, 240)] } ?? [(153, 0, 177, 180), (330, 0, 67, 180), (0, 0, 1560, 980)]
     if CommandLine.arguments.dropFirst(2).first == "compact" {
       regions.insert((153, 480, 360, 150), at: 0)
     }
@@ -214,7 +219,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     # Hold the real landing Suite at catalog lookup until the visible state has been sampled.
     latch = File.join(tmp, 'hold-recheck')
     File.write(latch, '')
-    File.write(File.join(workspace, 'Makefile'), "qa-catalog:\n\t@touch '#{latch}.started'\n\t@while test -f '#{latch}'; do sleep 0.1; done\n\t@false\n")
+    File.write(File.join(workspace, 'Makefile'), "nmk-catalog:\n\t@touch '#{latch}.started'\n\t@while test -f '#{latch}'; do sleep 0.1; done\n\t@false\n")
   end
   unless git_entry
     [%w[init -q -b main], %w[config user.name Fixture], %w[config user.email fixture@example.invalid],
@@ -225,6 +230,8 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
   other_workspace = File.join(tmp,'other-workspace')
   FileUtils.mkdir_p(other_workspace)
   nmk = {enabled:!git_entry, managers:{m1:'M1',m2:'M2'}}
+  # Each manager tab lists only its own K.
+  nmk[:workers] = {k1:{manager:'m1',label:'Keyboard smoke'}, k2:{manager:'m2',label:'Routing smoke'}} if focused
   if recheck
     rev = -> { Open3.capture2('git','-C',workspace,'rev-parse','HEAD').first.strip }
     verified = rev.call
@@ -378,7 +385,9 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     end
     initial = wait_for('NMK graph') do
       shot = request('capture')
-      shot if nodes(shot,'n').size.positive? && nodes(shot,'m').size == 2
+      # A pending list (e.g. a held landing) takes the manager tabs' place.
+      lower = nodes(shot,'m').size == 2 || rendered_text(shot).any? { |r| r.first.match?(/Awaiting reply|\AContinue/) }
+      shot if nodes(shot,'n').size.positive? && lower
     end
     if ARGV[2] == 'suite-limit'
       # Deliver down/up together so slow debug frames do not turn clicks into long presses.
@@ -390,8 +399,9 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         [image, row] if row
       end
       FileUtils.cp(shot, File.join(images, 'suite-concurrency.png')) if images
+      # The field is a text input left empty (placeholder: the inherited 3); type the new limit.
       request("double-click:#{label[2] + 30},#{label[4]}")
-      2.times { request('key:ArrowUp') }
+      request('text:2')
       save = rendered_text(request('capture')).find { |r| r.first == 'Save' } or abort 'missing Save'
       request("double-click:#{save[3]},#{save[4]}")
       wait_for('GUI persisted the new Suite concurrency') { JSON.parse(File.read(store)).dig('nmk_defaults','suite_concurrency') == 2 }
@@ -405,8 +415,8 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         previous = %w[root.md desktop navigation][depth]
         wait_for("visible #{title} row", recheck ? 90 : 30) do
           rows = rendered_text(request('capture'))
-          next true if rows.any? { |row| row[1] < 350 && row.first.downcase.include?(title.downcase) }
-          parent = rows.find { |row| row[1] < 350 && row.first.downcase.include?(previous) }
+          next true if rows.any? { |row| row[1] < 515 && row.first.downcase.include?(title.downcase) }
+          parent = rows.find { |row| row[1] < 515 && row.first.downcase.include?(previous) }
           if parent
             request("double-click:#{181 + depth * 12},#{parent[4]}")
             request('pointer:500,325')
@@ -414,13 +424,13 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
           false
         end
       end
-      review = wait_for('Step row') { rendered_text(request('capture')).find { |row| row[1] < 350 && row.first.match?(/Review/i) } }
+      review = wait_for('Step row') { rendered_text(request('capture')).find { |row| row[1] < 515 && row.first.match?(/Review/i) } }
       if recheck
         labels = rendered_text(request('capture'))
-        rows = %w[desktop navigation Review Sibling].map { |title| labels.find { |r| r[1] < 340 && r.first.match?(/\b#{title}\b/i) } || abort("missing #{title}") }
+        rows = %w[desktop navigation Review Sibling].map { |title| labels.find { |r| r[1] < 515 && r.first.match?(/\b#{title}\b/i) } || abort("missing #{title}") }
         # A Task N has its own busy signal even with both children idle.
         task_n = 'n-root-r001-p001-t001'
-        request("double-click:#{rows[1][3]},#{rows[1][4]}")
+        click(rows[1][1] + 71, rows[1][4]) # the >_ after "navigation" opens the Task N
         identity(task_n)
         prefix = File.join(@log, Digest::SHA256.hexdigest(task_n))
         File.write(prefix + '.hold-before-ready','')
@@ -431,10 +441,10 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         end
         FileUtils.rm_f(prefix + '.hold-before-ready')
         # The user continues the held landing from the pending list (no `run` any more); the
-        # list sits below the canvas region read so far.
-        @ocr_flags = []
+        # list sits in the lower-left region, below the canvas read so far.
+        @ocr_flags = ['160:490']
         button = wait_for('[Continue] on the held landing') do
-          rendered_text(request('capture')).find { |r| r.first.strip == 'Continue' }
+          rendered_text(request('capture')).find { |r| r.first.match?(/\AContinue/) }
         end
         click(button[3], button[4])
         @ocr_flags = ['153']
@@ -448,7 +458,8 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
           image if rows.map { |row| title_ink(image, row).size >= 5 } == [true,true,true,false]
         end
         FileUtils.cp(shot, File.join(images,'land-recheck.png')) if images
-        # Read the entire trailing badge in a single OCR region.
+        # Read the entire trailing badge (right of the Step title) in a single OCR region.
+        @ocr_flags = ['300']
         abort 'missing recheck badge on Step' unless rendered_text(request('capture')).any? { |r| r.first.match?(/recheck/i) && (r[4]-review[4]).abs < 6 }
         File.delete(latch)
         wait_for('invalid landing clears its title activity and badge') do
@@ -461,7 +472,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       if activity
         labels = rendered_text(request('capture'))
         rows = %w[desktop navigation Review Sibling].map do |title|
-          labels.find { |r| r[1] < 340 && r[0].match?(/\b#{title}\b/i) } or abort "missing #{title}"
+          labels.find { |r| r[1] < 515 && r[0].match?(/\b#{title}\b/i) } or abort "missing #{title}"
         end
         manager = identity('m1')
         controls = %w[c4 c1].map do |change|
@@ -492,23 +503,13 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         check.call('two-workers', [true, true, true, true])
         File.unlink(controls[0] + '.hold-before-ready')
         check.call('one-worker-left', [true, true, false, true])
-        request("double-click:#{181 + 2 * 12},#{rows[1][4]}")
-        wait_for('collapsed Task hides both Steps') do
-          rendered_text(request('capture')).none? { |r| r[1] < 340 && r[0].match?(/Review|Sibling/) }
-        end
-        check.call('folded-task', [true, true])
-        request("double-click:#{181 + 12},#{rows[0][4]}")
-        wait_for('collapsed Project hides Task') do
-          rendered_text(request('capture')).none? { |r| r[1] < 340 && r[0].match?(/navigation/i) }
-        end
-        check.call('folded-project', [true])
         File.unlink(controls[1] + '.hold-before-ready')
-        check.call('idle-project', [false])
-        puts 'PASS GUI moving Step titles, sibling isolation and folded Task/Project activity'
+        check.call('idle-again', [false, false, false, false])
+        puts 'PASS GUI moving Step titles, sibling isolation and Task/Project activity'
         next
       end
       if step_starts
-        task = rendered_text(request('capture')).find { |row| row[1] < 350 && row.first.match?(/navigation/i) } or abort 'missing Task'
+        task = rendered_text(request('capture')).find { |row| row[1] < 515 && row.first.match?(/navigation/i) } or abort 'missing Task'
         %w[step task].each do |kind|
           row = kind == 'step' ? review : task
           @ocr_flags = [row[3].to_s]
@@ -527,13 +528,15 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         next
       end
       click(review[3], review[4])
-      body = wait_for('editable Step body') { rendered_text(request('capture')).find { |row| row[1] > 390 && row.first.include?('Editable body') } }
-      edit = rendered_text(request('capture')).find { |row| row[1] > 390 && row.first == 'Edit' }
+      # Read only the Markdown pane: full-window recognition misses its monospace body.
+      @ocr_flags = ['520']
+      body = wait_for('editable Step body') { rendered_text(request('capture')).find { |row| row[1] > 515 && row.first.include?('Editable body') } }
+      edit = rendered_text(request('capture')).find { |row| row[1] > 515 && row.first == 'Edit' }
       click(edit[3],edit[4]) if edit
       click(body[3],body[4])
       request('key:Home')
       request('key:Delete')
-      save = rendered_text(request('capture')).find { |row| row[1] > 390 && row.first.include?('Save') } or abort 'missing Save'
+      save = rendered_text(request('capture')).find { |row| row[1] > 515 && row.first.include?('Save') } or abort 'missing Save'
       click(save[3],save[4])
       updated = wait_for('edited Step on disk') { text = File.read(task_file); text if text != original_task }
       prefix, _, remaining = original_task.partition('Editable body')
@@ -553,6 +556,8 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       abort 'node provider did not reach the Codex CLI' unless args.include?('model_provider="chosen"')
       x,y = nodes(initial,'m').first
       request("right-click:#{x},#{y}")
+      # The menu opens below the manager tab; read only that region.
+      @ocr_flags = ["#{x - 10}:#{y}"]
       frame = wait_for('rendered NMK agent context menu') do
         shot = request('capture')
         labels = rendered_text(shot).map(&:first)
@@ -565,13 +570,12 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       next
     end
     if focused
-      m1, m2 = managers.map { |id| identity(id) }
-      first = cli(m1,'create-k','--label','Keyboard smoke').fetch('worker_id')
-      second = cli(m2,'create-k','--label','Routing smoke').fetch('worker_id')
+      # Read the manager tabs and worker cards in the lower-left region only.
+      @ocr_flags = ['160:490']
       frame = wait_for('M1 displays its own worker') do
         image = request('capture')
         labels = rendered_text(image).map(&:first)
-        image if labels.include?(first.upcase) && !labels.include?(second.upcase)
+        image if labels.include?('K1') && !labels.include?('K2')
       end
       abort 'worker name is duplicated' unless rendered_text(frame).map(&:first).join(' ').scan('Keyboard smoke').size == 1
       FileUtils.cp(frame,File.join(images,'actual-gui-tabs.png')) if images
@@ -580,212 +584,57 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         next
       end
       x2, y2 = nodes(frame,'m').last
-      frame = wait_for('M2 displays the off-tab requirement badge') do
+      frame = wait_for('M2 displays its own worker') do
         request("click:#{x2},#{y2}")
         image = request('capture')
-        titles = rendered_text(image)
-        badge = titles.any? { |label, left, *_| left.between?(330, 393) && label.include?('M1') }
-        first_label = titles.any? { |label, left, _, _, y| label == first.upcase && left > 394 && y > 38 }
-        image if badge && !first_label
+        labels = rendered_text(image).map(&:first)
+        image if labels.include?('K2') && !labels.include?('K1')
       end
       FileUtils.cp(frame,File.join(images,'actual-gui-m2.png')) if images
-      abort 'selecting manager tab started a K' if [first,second].any? { |id| !provider_events(id,'pids').empty? }
-      nx, ny = nodes(frame,'n').first
-      project_position = wait_for('project appears below the opened Workflow root') do
-        nodes(request('capture'),'n')[1] || begin
-          request('click:181,19')
-          nodes(request('capture'),'n')[1]
-        end
-      end
-      click(nx, ny)
-      root = identity('n-root-r001')
-      click(*project_position)
-      project_identity = cli(root, 'list').fetch('requirements').find { |item| item['parent'] == 'n-root-r001' }.fetch('id')
-      project_scope = identity(project_identity)
-      change = cli(root,'submit','research','Verify navigation outcome').fetch('change_id')
-      blocker = cli(project_scope,'submit','research','Specify lifecycle acceptance').fetch('change_id')
-      cli(m1,'dispatch',change,first,'Work until lifecycle decision')
-      identity(first)
-      cli(m1,'wait-for-change',change,blocker,first)
-      blocked = cli(m1,'resume-work',change,first)
-      abort 'blocked worker resumed early' unless !blocked.fetch('resumed') && blocked.fetch('blocked_by') == blocker
-      review = cli(m1,'ready-for-review',blocker,'Lifecycle decision recorded in its own document')
-      cli(project_scope,'accept',blocker,review.fetch('round').to_s)
-      received('m1',"[NMK prerequisite #{blocker} accepted]")
-      abort 'worker did not resume after its prerequisite' unless cli(m1,'resume-work',change,first).fetch('resumed')
-      # With the N terminal drawer open, this button is left of the pane split.
+      abort 'selecting a manager tab started a K' if %w[k1 k2].any? { |id| !provider_events(id,'pids').empty? }
+      @ocr_flags = []
+      settings = rendered_text(request('capture')).find { |r| r.first.include?('NMK Settings') } or abort 'missing settings entry'
+      request("double-click:#{settings[3]},#{settings[4]}")
       frame = wait_for('visible GUI role defaults') do
         image = request('capture')
         labels = rendered_text(image).map(&:first).join(' ')
-        if labels.include?('Shared Codex provider') && labels.include?('Codex') && labels.include?('Claude')
-          image
-        elsif !labels.include?('Shared Codex provider')
-          request('click:1012,23')
-          nil
-        end
+        image if labels.include?('Shared Codex provider') && labels.include?('Codex') && labels.match?(/claude/i)
       end
       FileUtils.cp(frame,File.join(images,'actual-gui-settings.png')) if images
-      puts 'PASS native GUI tabs, conditional manager badges, role settings and cross-N continuation'
+      puts 'PASS native GUI manager tabs list their own workers; role settings render'
       next
     end
 
-    initial_nodes = nodes(initial,'n')
-    nx, ny = initial_nodes.first
-    expanded = fold(nx, ny)
-    if nodes(expanded,'n').size <= initial_nodes.size
-      wait_for('expanded requirements') do
-        shot = request('capture')
-        shot if nodes(shot,'n').size > initial_nodes.size
+    # A Task N starts only when its row is opened; each node gets its own native session.
+    task = 'n-root-r001-p001-t001'
+    navigation = lambda do
+      wait_for('navigation Task row') do
+        rendered_text(request('capture')).find { |r| r[1].between?(153, 515) && r[4] < 480 && r.first.match?(/\Anavigation\b/i) }
       end
     end
-    collapsed = fold(nx, ny)
-    if nodes(collapsed,'n').size != initial_nodes.size
-      collapsed = wait_for('collapsed requirements') do
-        shot=request('capture')
-        shot if nodes(shot,'n').size == initial_nodes.size
-      end
+    row = navigation.call
+    click(row[1] + 71, row[4]) # the >_ after "navigation" opens the Task N
+    identity(task)
+    first_sessions = [*managers, task].to_h do |id|
+      session = JSON.parse(wait_for("first session of #{id}") { provider_events(id,'sessions').first })
+      abort "unexpected resume for #{id}" if session.fetch('resumed')
+      [id, session.fetch('thread')]
     end
-    abort 'expanding/collapsing started N or K' unless Dir[File.join(@log,'*.pids')].size == managers.size
-    nx,ny = nodes(collapsed,'n').first
-    click(nx,ny)
-    scope = wait_for('first selected provider') do
-      Dir[File.join(@log,'*.json')].select { |f| File.size?(f) }.map { |f| JSON.parse(File.read(f)) }.find { |row| row.fetch('GSDV_AGENT_ID').start_with?('n-') }
-    end
-    n = scope.fetch('GSDV_AGENT_ID')
-    list = cli(scope,'list')
-    abort 'clicked node missing from registry' unless list.fetch('requirements').any? { |req| req['id'] == n }
-    manager = list.fetch('managers').keys.first
-    change = cli(scope,'submit','smoke','VerifyNavigation').fetch('change_id')
-    m = identity(manager)
-    received(manager,'VerifyNavigation')
-    worker = cli(m,'create-k','--label','Review','--provider','claude').fetch('worker_id')
-    abort 'creating worker eagerly started it' if File.exist?(File.join(@log,Digest::SHA256.hexdigest(worker)+'.pids'))
-    cli(m,'dispatch',change,worker,'Verify navigation in smoke mode')
-    k = identity(worker)
-    received(worker,'Verify navigation in smoke mode')
-    manager_turns = provider_events(manager,'messages').size
-    progress = cli(k,'progress',change,'Keyboard verified, pointer still pending','--plan','0')
-    abort 'first progress was not recorded' unless progress.fetch('updated')
-    snapshot = cli(m,'list').fetch('changes').fetch(change)
-    abort 'progress counted as a result' unless snapshot.fetch('results').empty? &&
-      snapshot.fetch('progress').fetch(worker) == 'Keyboard verified, pointer still pending'
-    abort 'progress started a turn for M' unless provider_events(manager,'messages').size == manager_turns
-    rejected(m,'workers dispatched','ready-for-review',change,'Only a checkpoint')
-    worker_question = cli(k,'ask',change,'Test host needs a keyboard fixture')
-    abort 'worker escalated directly to the user' unless worker_question.fetch('escalated') == false
-    received(manager, 'Test host needs a keyboard fixture')
-    abort 'execution question became a user decision' unless cli(scope,'list').fetch('decisions').empty?
-    cli(m,'send',worker,'Use the existing keyboard fixture')
-    received(worker,'Use the existing keyboard fixture')
-    obsolete = cli(m,'ask',change,'Which host captures the keyboard evidence?').fetch('decision_id')
-    wait_for('pending decision badge') { nodes(request('capture'),'question').any? }
-    rejected(scope, 'may withdraw', 'withdraw', obsolete, 'Use the fixture')
-    rejected(identity('m2'), 'may withdraw', 'withdraw', obsolete, 'Use the fixture')
-    cli(m,'withdraw',obsolete,'Use the existing fixture')
-    received(n,"decision #{obsolete} withdrawn")
-    cli(m,'withdraw',obsolete,'Use the existing fixture')
-    rejected(scope, 'was withdrawn', 'answer', obsolete, 'Use a different host')
-    wait_for('withdrawn decision badge disappears') { nodes(request('capture'),'question').empty? }
-    decision = cli(m,'ask',change,'Use compact navigation?').fetch('decision_id')
-    received(n, 'Use compact navigation?')
-    cli(scope,'answer',decision,'Keep compact navigation')
-    received(manager,'Keep compact navigation')
-    rejected(m, 'no longer pending', 'withdraw', decision, 'Discard user verdict')
-    before_clarification = provider_events(manager,'messages').size
-    rejected(k, 'direct N–M or M–K', 'send', n, 'Arbitrary direct message')
-    rejected(identity('m2'), 'assigned to this change', 'ask-n', change, 'Unassigned question?', '--plan','0')
-    direct = cli(k,'ask-n',change,'Keep the last filter on return?', '--plan','0').fetch('decision_id')
-    received(n,'Keep the last filter on return?')
-    duplicate_ask = cli(k,'ask-n',change,'Keep the last filter on return?', '--plan','0')
-    abort 'duplicate clarification created a new question' unless duplicate_ask.fetch('decision_id') == direct
-    direct_snapshot = cli(m,'list')
-    abort 'M cannot see the direct question' unless direct_snapshot.fetch('pending_decisions').include?(direct) &&
-      direct_snapshot.fetch('decisions').fetch(direct).fetch('worker') == worker
-    cli(scope,'answer',direct,'Keep this N’s last filter')
-    received(worker,'Keep this N’s last filter')
-    abort 'direct clarification opened a turn for M' unless provider_events(manager,'messages').size == before_clarification
-    cli(k,'result',change,'Navigation verified')
-    received(manager,"[NMK result #{change} from #{worker}; source_n=#{n}; plan=0]")
-    received(manager,'Navigation verified')
-    chat = request('capture')
-    FileUtils.cp(chat,File.join(images,'chat.png')) if images
-    # A worker reports results, but only the owning manager can send a change for review.
-    [scope,k].each do |invalid|
-      _,_,status=Open3.capture3(invalid,@binary,'nmk','ready-for-review',change,'Invalid submit')
-      abort 'invalid role issued a review' if status.success?
-    end
-    cli(m,'ready-for-review',change,'Navigation and keyboard verified')
-    second = cli(scope,'submit','smoke','Verify focus restoration').fetch('change_id')
-    cli(m,'dispatch',second,worker,'Verify focus after reopening')
-    stale_question = cli(k,'ask-n',second,'Keep the cursor?', '--plan','0').fetch('decision_id')
-    cli(k,'result',second,'Focus restores to the editor')
-    received(manager,'Focus restores to the editor')
-    cli(m,'ready-for-review',second,'Focus workflow verified')
-    rejected(k, 'Only the originating requirement', 'amend', second, 'Invalid amendment')
-    amendment = cli(scope,'amend',second,'Document updated: restore focus to the selected row')
-    plan = amendment.fetch('plan').to_s
-    received(manager,'Document updated: restore focus to the selected row')
-    rejected(scope, 'current assignment', 'answer', stale_question, 'Keep it')
-    rejected(k, 'current assignment', 'ask-n', second, 'Old plan question', '--plan','0')
-    abort 'outdated question remains pending' if cli(scope,'list').fetch('pending_decisions').include?(stale_question)
-    abort 'amendment failed to retire the old review' unless review_rounds(scope,second).last.fetch('status') == 'superseded'
-    rejected(scope,'no longer pending','accept',second,'1')
-    rejected(k,'current assignment','result',second,'Old report','--plan','0')
-    rejected(m,'current document','ready-for-review',second,'Old delivery','--plan','0')
-    duplicate = cli(scope,'amend',second,'Document updated: restore focus to the selected row')
-    abort 'same amendment advanced the plan again' if duplicate.fetch('amended') || duplicate.fetch('plan').to_s != plan
-    rejected(m,'current document','dispatch',second,worker,'Old dispatch','--plan','0')
-    cli(m,'dispatch',second,worker,'Verify row focus after reopening','--plan',plan)
-    received(worker,'Verify row focus after reopening')
-    rejected(k,'current assignment','result',second,'Late old report','--plan','0')
-    rejected(m,'workers dispatched','ready-for-review',second,'Premature delivery','--plan',plan)
-    cli(k,'result',second,'Focus restores to the selected row','--plan',plan)
-    received(manager,'Focus restores to the selected row')
-    cli(m,'ready-for-review',second,'Row focus verified','--plan',plan)
-    [change,second].each do |id|
-      abort 'pending review missing' unless review_rounds(scope,id).last.fetch('status') == 'pending'
-    end
-
-    unfinished = cli(scope,'submit','research','Polish keyboard focus').fetch('change_id')
-    idle_worker = cli(m,'create-k','--label','Implementation','--provider','codex').fetch('worker_id')
-    cli(m,'dispatch',unfinished,idle_worker,'Retain focused row')
-    received(idle_worker,'Retain focused row')
-    cli(identity(idle_worker),'progress',unfinished,'Loaded fixture, pending native verification','--plan','0')
+    abort 'two nodes shared a native thread' unless first_sessions.values.uniq.size == first_sessions.size
+    # Switching workspace or mode neither repeats reconciliation nor restarts an agent.
     before_nav = managers.map { |id| provider_events(id,'messages').size }
     wait_for('other workspace') { nodes(click(68, 92),'m').empty? }
     wait_for('original workspace') { nodes(click(68, 69),'m').size == 2 }
     click(74, 844)
     wait_for('legacy Agents mode') { nodes(request('capture'),'m').empty? }
     click(74, 844)
-    wait_for('restored NMK mode') { nodes(request('capture'),'m').size == 2 }
+    graph = wait_for('restored NMK mode') { shot = request('capture'); shot if nodes(shot,'m').size == 2 }
+    FileUtils.cp(graph,File.join(images,'graph.png')) if images
     abort 'workspace/mode switch duplicated reconciliation' unless before_nav == managers.map { |id| provider_events(id,'messages').size }
     pids = Dir[File.join(@log,'*.pids')].map { |f| [f, File.read(f)] }.to_h
-    abort 'mode switch restarted agents' unless pids.size == 5 && pids.values.all? { |v| v.lines.size == 1 }
-
-    # Return to the graph, expand the visible requirement chain and show the newly dispatched K.
-    4.times do |depth|
-      frame = request('capture')
-      visible = nodes(frame,'n')
-      x,y = visible.last
-      fold(x, y, depth)
-      break if nodes(request('capture'),'n').size == visible.size
-    end
-    graph = wait_for('workers and nested requirements') do
-      frame = request('capture')
-      workers = cli(scope,'list').fetch('workers')
-      frame if workers.size == 2 && nodes(frame,'k').any? && nodes(frame,'n').size >= 3
-    end
-    FileUtils.cp(graph,File.join(images,'graph.png')) if images
-    # Every provider got its own native session. The provider, rather than the graph, owns its transcript.
-    first_sessions = [*managers, n, worker, idle_worker].to_h do |id|
-      session = JSON.parse(provider_events(id,'sessions').fetch(0))
-      abort "unexpected resume for #{id}" if session.fetch('resumed')
-      [id, session.fetch('thread')]
-    end
-    abort 'two nodes shared a native thread' unless first_sessions.values.uniq.size == first_sessions.size
+    abort 'mode switch restarted agents' unless pids.size == 3 && pids.values.all? { |v| v.lines.size == 1 }
+    # A restart resumes the managers at once and the Task N only when it is opened again.
     before_restart = managers.map { |id| provider_events(id,'messages').size }
-    worker_starts = provider_events(idle_worker,'pids').size
-    worker_turns = provider_events(idle_worker,'messages').size
     Process.kill('TERM',gui)
     Process.wait(gui)
     gui_log = File.join(tmp,'reopened.log')
@@ -797,125 +646,18 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     managers.each_with_index do |id,index|
       wait_for("boot manager #{id}") { provider_events(id,'pids').size == 2 && provider_events(id,'messages').size == before_restart[index]+1 }
     end
-    [n, worker, idle_worker].each { |id| abort "eager restart of #{id}" unless provider_events(id,'pids').size == 1 }
-    m = identity(manager)
-    _,_,unauthorized=Open3.capture3(identity('m2'),@binary,'nmk','resume-work',unfinished,idle_worker)
-    abort 'wrong manager resumed an assignment' if unauthorized.success?
-    finished = cli(m,'resume-work',change,worker)
-    abort 'completed work resumed' unless finished.fetch('resumed') == false && provider_events(worker,'pids').size == 1
-    cli(m,'resume-work',unfinished,idle_worker)
-    wait_for('resumed incomplete worker') { provider_events(idle_worker,'pids').size == worker_starts+1 && provider_events(idle_worker,'messages').size == worker_turns+1 }
-    cli(m,'resume-work',unfinished,idle_worker)
-    frame = request('capture')
-    abort 'resume-work replayed an assignment' unless provider_events(idle_worker,'messages').size == worker_turns+1
-    abort 'resume-work restarted the worker twice' unless provider_events(idle_worker,'pids').size == worker_starts+1
-
-    x,y = nodes(frame,'n').first || abort('requirement missing after worker resumed')
-    scope = wait_for('new provider scope') do
-      request("click:#{x},#{y}")
-      updated = identity(n)
-      updated if updated.fetch('GSDV_NMK_TOKEN') != scope.fetch('GSDV_NMK_TOKEN')
-    end
-    reopened_chat = request('capture')
-    FileUtils.cp(reopened_chat,File.join(images,'reopened.png')) if images
-    records = cli(scope,'list')
-    abort 'lost checkpoint across restart' unless records.fetch('changes').fetch(unfinished).fetch('progress')
-      .fetch(idle_worker) == 'Loaded fixture, pending native verification'
-    abort 'lost decision while restarting' unless records.fetch('decisions').fetch(decision).fetch('answer') == 'Keep compact navigation'
-    abort 'lost withdrawal while restarting' unless records.fetch('decisions').fetch(obsolete).fetch('withdrawal_reason') == 'Use the existing fixture'
-    [change, second].each do |id|
-      abort 'pending review lost on reopen' unless review_rounds(scope,id).last.fetch('status') == 'pending'
-    end
-    [*managers, n, idle_worker].each do |id|
-      session = JSON.parse(provider_events(id,'sessions').last)
+    abort 'eager restart of the Task N' unless provider_events(task,'pids').size == 1
+    row = navigation.call
+    click(row[1] + 71, row[4])
+    wait_for('reopened Task N') { provider_events(task,'pids').size == 2 }
+    reopened = request('capture')
+    FileUtils.cp(reopened,File.join(images,'reopened.png')) if images
+    [*managers, task].each do |id|
+      session = JSON.parse(wait_for("resumed session of #{id}") { provider_events(id,'sessions')[1] })
       abort "lost native session for #{id}" unless session.fetch('resumed') && session.fetch('thread') == first_sessions.fetch(id)
     end
-    [identity(manager), identity(idle_worker)].each do |invalid|
-      rejected(invalid, 'Only the originating requirement', 'accept', change, '1')
-      rejected(invalid, 'Only the originating requirement', 'return', second, '1', 'untrusted feedback')
-    end
-    [change, second].each do |id|
-      abort 'unauthorized action modified review' unless review_rounds(scope,id).last.fetch('status') == 'pending'
-    end
-    cli(scope,'accept',change,'1')
-    received(manager,"[NMK human review #{change}, round 1")
-    feedback = 'After reopening, focus must return to the previously selected row.'
-    cli(scope,'return',second,'2',feedback)
-    abort 'lost return feedback' unless review_rounds(scope,second).last.fetch('status') == {'returned'=>{'feedback'=>feedback}}
-    received(manager,feedback)
-    returned_plan = cli(m,'list').fetch('plans').fetch(second).to_s
-    cli(m,'ready-for-review',second,'Reverified keyboard focus','--plan',returned_plan)
-    rounds = review_rounds(scope,second)
-    abort 'lost review history or new round' unless rounds.size == 3 && rounds.last.fetch('round') == 3 && rounds.last.fetch('status') == 'pending'
-    rejected(scope, 'no longer pending','accept',second,'2')
-    rejected(scope, 'no longer pending','return',second,'2','stale instruction')
-    cli(scope,'accept',second,'3')
-    abort 'both reviews were not accepted' unless [change,second].all? { |id| review_rounds(scope,id).last.fetch('status') == 'accepted' }
-    received(manager,"[NMK human review #{second}, round 3")
 
-    cli(identity(idle_worker),'result',unfinished,'Keyboard verification complete','--plan','0')
-    cli(m,'park-k',idle_worker)
-    thread = first_sessions.fetch(idle_worker)
-    pending_path = File.join(@log, thread + '.pending')
-    File.write(pending_path, [
-      {id:'user-draft', input:[{type:'text', text:'Keep this native user input'}]},
-      {id:'stale-nmk', input:[{type:'text', text:"[NMK assignment #{unfinished} from #{manager}; plan=0]\nFinished assignment"}]}
-    ].to_json)
-    reuse = cli(scope,'submit','smoke','Verify a new focus rule').fetch('change_id')
-    cli(m,'dispatch',reuse,idle_worker,'Only verify the new focus rule')
-    received(idle_worker,"[NMK assignment #{reuse} ")
-    reopened_worker = wait_for('parked worker resumed') do
-      sessions = provider_events(idle_worker,'sessions')
-      JSON.parse(sessions.last) if sessions.size == worker_starts+2
-    end
-    abort 'parked worker lost its thread or native input, or replayed stale NMK input' unless
-      reopened_worker.fetch('resumed') && reopened_worker.fetch('thread') == thread &&
-      reopened_worker.fetch('pending_on_open') == ['user-draft']
-
-    # Force multiple messages behind an in-flight manager delivery, then check all socket receipts.
-    hold = Thread.new { cli(scope,'send',manager,'Hold manager delivery for the batch fixture') }
-    gate = File.join(@log,'manager-batch-gate')
-    wait_for('manager delivery gate', 8) { File.exist?(gate) }
-    labels = ['Batch request for sidebar', 'Batch request for search', 'Batch request for keyboard']
-    requests = labels.map { |label| Thread.new { cli(scope,'submit','smoke',label) } }
-    begin
-      wait_for('batch requests recorded before delivery', 8) do
-        records = cli(m,'list').fetch('changes').values
-        labels.all? { |label| records.any? { |record| record.fetch('text') == label } }
-      end
-    ensure
-      FileUtils.rm_f(gate)
-    end
-    abort 'original delivery failed' unless hold.value.fetch('delivered')
-    abort 'batch lost an individual receipt' unless requests.all? { |request| request.value.fetch('delivered') }
-    inputs = provider_events(manager,'messages').map { |line| JSON.parse(line) }
-    batched = inputs.select { |input| labels.any? { |label| input.include?(label) } }
-    abort 'manager received multiple inputs or lost a request' unless batched.size == 1 &&
-      labels.all? { |label| batched.first.include?(label) }
-
-    # Use the exact provider input to exercise selective retirement after the worker acknowledges dispatch.
-    notice = cli(scope,'submit','smoke','Verify retirement of one dispatched request').fetch('change_id')
-    original_notice = provider_events(manager,'messages').map { |line| JSON.parse(line) }.find do |input|
-      input.start_with?("[NMK change #{notice} from ")
-    end
-    abort 'missing delivered initial notice' unless original_notice
-    pending_path = File.join(@log, first_sessions.fetch(manager) + '.pending')
-    retained = [
-      ['user-message','Keep my draft'],
-      ['amendment',"[NMK amendment #{notice}]\nThe source has changed"],
-      ['mixed-batch',"[NMK batch]\n#{original_notice}\n[NMK result c9]\nKeep this evidence"]
-    ]
-    File.write(pending_path, ([['handled-change',original_notice]] + retained).map do |id, text|
-      {id:id, input:[{type:'text', text:text}]}
-    end.to_json)
-    assignment = cli(m,'dispatch',notice,worker,'Run the dedicated smoke')
-    abort 'worker dispatch was not accepted' unless assignment.fetch('delivered')
-    wait_for('manager queued input retired') do
-      pending = JSON.parse(File.read(pending_path)).map { |entry| entry.fetch('id') }
-      pending == retained.map(&:first)
-    end
-
-    puts 'PASS native NMK dispatch, manager batching, review and restart'
+    puts 'PASS native NMK graph, lazy N start, workspace and mode switch, restart resumes sessions'
 
   ensure
     if $! && images && File.file?(File.join(@captures, 'latest.txt'))

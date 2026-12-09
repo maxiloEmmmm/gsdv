@@ -1,7 +1,6 @@
 //! NMK workspace processes, scheduler and background event dispatch.
 use crate::agent::{AgentKind, AgentLaunchConfig};
 use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceViewData};
-use crate::workspace::palette::{self as theme, Color32};
 use crate::workspace::terminal_host::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -143,31 +142,7 @@ pub enum Presentation {
 }
 
 /// Severity of a [`Presentation::Toast`]; each frontend picks the color.
-///
-/// Example: a failed worktree spawn -> `Error` (danger red dot).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToastLevel {
-    /// Neutral result, e.g. a step summary.
-    Info,
-    /// Completed action, e.g. a development request queued.
-    Success,
-    /// Needs attention but nothing failed, e.g. a session provider mismatch.
-    Warning,
-    /// Failed action, e.g. a lane error.
-    Error,
-}
-
-impl ToastLevel {
-    /// Shared semantic color from the theme tokens. Example: `Error` -> `palette::danger()`.
-    pub fn color(self) -> Color32 {
-        match self {
-            Self::Info => theme::text(),
-            Self::Success => theme::success(),
-            Self::Warning => theme::warning(),
-            Self::Error => theme::danger(),
-        }
-    }
-}
+pub use crate::workspace::model::ToastLevel;
 
 /// Publishes events directly to the owning application's single event queue.
 pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;

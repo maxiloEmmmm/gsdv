@@ -148,7 +148,7 @@ impl WorkspaceRuntime {
             .changes
             .iter()
             .filter(|(id, change)| {
-                crate::nmk_qa::safe_segment(id)
+                crate::nmk_contract::safe_segment(id)
                     && change.accepted()
                     && change.landed_at.is_some_and(|landed| landed <= before)
                     && !workspace.nmk.landing(id)
@@ -170,7 +170,7 @@ impl WorkspaceRuntime {
                         .await
                         .and_then(|meta| meta.modified())
                         .is_ok_and(|modified| modified < cutoff);
-                    if old && !known.contains(&name) && crate::nmk_qa::safe_segment(&name) {
+                    if old && !known.contains(&name) && crate::nmk_contract::safe_segment(&name) {
                         expired.push(name);
                     }
                 }

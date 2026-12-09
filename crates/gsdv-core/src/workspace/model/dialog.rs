@@ -2,17 +2,8 @@ use super::agent::AgentFocusMove;
 use crate::agent::AgentKind;
 use crate::data::*;
 use crate::workflow::*;
-use crate::workspace::{
-    agent_slots::AgentSlotId, outline::OutlineAction, palette as theme, terminal_host::*,
-};
+use crate::workspace::{agent_slots::AgentSlotId, outline::OutlineAction, terminal_host::*};
 use std::path::PathBuf;
-
-#[derive(Debug, Clone)]
-/// egui 截图请求的用途。
-pub enum ScreenshotPurpose {
-    /// 普通截图：落盘并复制到剪贴板。
-    UserCapture { path: PathBuf },
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentHelixTarget {
@@ -206,7 +197,7 @@ pub enum AppDialog {
         work_dir: String,
     },
     ConfirmThemeSwitch {
-        next_mode: theme::ThemeMode,
+        next_mode: ThemeMode,
     },
     AgentExitedAbnormally {
         exit: AgentProcessExit,
@@ -348,7 +339,7 @@ pub enum DialogCommand {
     SetAgentModelProvider(usize, AgentSlotId, String),
     SetAgentWorkDir(usize, AgentSlotId, String),
     SetAgentHelixWorkDir(usize, AgentSlotId, String),
-    ConfirmThemeSwitch(theme::ThemeMode),
+    ConfirmThemeSwitch(ThemeMode),
     RestartWithoutResume,
 }
 
