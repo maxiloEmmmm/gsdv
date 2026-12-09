@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-/// Returns the local profile directory. Example: `/home/me` -> `/home/me/.gsdv/claudes`.
+/// Returns the local profile directory. Example: `/home/me` -> `/home/me/.gsdv/claudes`; tests -> `None`.
 fn directory() -> Option<PathBuf> {
-    crate::home::home_dir().map(|home| home.join(".gsdv").join("claudes"))
+    crate::data::home_gsdv_dir().map(|dir| dir.join("claudes"))
 }
 
 /// Accepts one filename stem. Example: `work.eu` -> valid, `../work` -> invalid.

@@ -191,15 +191,20 @@ pub async fn scan_extra_tools(
     network_settings: NetworkSettings,
 ) -> Result<ExtraToolsScanResult, String> {
     let now = Instant::now();
-    let global_dir = extra_tools_global_dir();
-    let global = scan_extra_tool_dir(
-        ExtraToolScope::Global,
-        &global_dir,
-        workspace_path.as_deref(),
-        &network_settings,
-        now,
-    )
-    .await?;
+    let global = match extra_tools_global_dir() {
+        Some(global_dir) => {
+            scan_extra_tool_dir(
+                ExtraToolScope::Global,
+                &global_dir,
+                workspace_path.as_deref(),
+                &network_settings,
+                now,
+            )
+            .await?
+        }
+        // 测试进程不读用户真实的 ~/.gsdv/extra。
+        None => Vec::new(),
+    };
     let workspace = if let Some(workspace_path) = workspace_path.as_deref() {
         scan_extra_tool_dir(
             ExtraToolScope::Workspace,
@@ -610,11 +615,9 @@ async fn read_joined_pipe(
     task.await.ok().and_then(Result::ok)
 }
 
-/// 返回全局外置工具目录。
-fn extra_tools_global_dir() -> PathBuf {
-    crate::home::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".gsdv/extra")
+/// 返回全局外置工具目录。示例：正式入口 -> `~/.gsdv/extra`；测试进程 -> `None`。
+fn extra_tools_global_dir() -> Option<PathBuf> {
+    crate::data::home_gsdv_dir().map(|dir| dir.join("extra"))
 }
 
 /// 根据 metadata 计算下一次 value 刷新时间。

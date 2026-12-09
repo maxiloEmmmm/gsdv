@@ -4,10 +4,12 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 /// Durable per-workspace directory, e.g. /ws -> ~/.gsdv/nmk/3f2a…; follows `GSDV_STORE_PATH`.
+///
+/// Without `GSDV_STORE_PATH` only a production entrypoint gets `~/.gsdv/nmk`; tests get `None`.
 pub fn workspace_dir(workspace: &Path) -> Option<PathBuf> {
     let root = match std::env::var_os("GSDV_STORE_PATH") {
         Some(store) => Path::new(&store).parent()?.join("nmk"),
-        None => crate::home::home_dir()?.join(".gsdv").join("nmk"),
+        None => crate::data::home_gsdv_dir()?.join("nmk"),
     };
     Some(root.join(workspace_hash(workspace)))
 }
