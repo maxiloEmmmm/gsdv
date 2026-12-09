@@ -17,20 +17,6 @@ impl GsdvGuiApp {
         read_base_route_command_for_input(input, self.app_fullscreen)
     }
 
-    /// Allows Helix toggling only where terminal-style shortcut capture is expected.
-    pub(super) fn helix_shortcut_allowed(&self, text_input_focused: bool) -> bool {
-        if let Some((_, layer)) = self.top_input_layer() {
-            return matches!(layer, LayerKind::Terminal | LayerKind::Helix);
-        }
-        self.current_workspace().is_some_and(|workspace| {
-            !text_input_focused
-                || matches!(
-                    workspace.center_mode,
-                    CenterMode::Agent | CenterMode::Terminal
-                )
-        })
-    }
-
     pub(super) fn dispatch_ui_command(&mut self, ctx: &egui::Context, command: UiCommand) {
         self.suppress_default_agent_input = true;
         match command {
@@ -64,7 +50,7 @@ impl GsdvGuiApp {
             UiCommand::PasteRecentMarkdownDiffsToAgent => {
                 self.paste_recent_markdown_diffs_to_agent(ctx);
             }
-            UiCommand::ToggleExtraTools => self.toggle_extra_tools(ctx),
+            UiCommand::ToggleExtraTools => self.toggle_extra_tools(),
             UiCommand::ToggleRecentAgentHelixTargets => {
                 self.toggle_recent_agent_helix_targets_dialog()
             }
@@ -120,9 +106,9 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn set_center_mode(&mut self, mode: CenterMode) {
-        let Some(workspace) = self.current_workspace_mut() else {
+        if self.current_workspace().is_none() {
             return;
-        };
+        }
         let mode = match mode {
             CenterMode::Terminal => CenterMode::Agent,
             mode => mode,

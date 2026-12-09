@@ -160,6 +160,7 @@ impl std::fmt::Debug for PreparedChart {
 }
 
 impl PreparedChart {
+    #[cfg(test)]
     /// 解析并 prepare（可能较慢，只在后台线程调用）。
     ///
     /// 适用场景：`MarkdownChartCommand::Prepare` 派发的后台任务。示例：非法 JSON -> `Err("invalid JSON: …")`。
@@ -208,11 +209,6 @@ impl PreparedChart {
     /// 首次显示时播放 enter 动画（Live Panel 的 md 图表开启）。
     pub(crate) fn set_animate_enter(&mut self, on: bool) {
         self.chart.set_animate_enter(on);
-    }
-
-    /// spec 顶层 `type`（复合图表为 `view` 等）。
-    pub(crate) fn mark_type(&self) -> Option<&str> {
-        self.chart.core().spec().get("type").str()
     }
 }
 
@@ -342,12 +338,14 @@ impl ChartEntry {
         }
     }
 
-    /// 交互状态。
+    /// 测试辅助：交互状态。示例：点图例后 -> 过滤集合非空。
+    #[cfg(test)]
     pub(crate) fn ui_state(&self) -> &ChartUiState {
         &self.ui
     }
 
-    /// spec 错误。
+    /// 测试辅助：spec 错误。示例：非法 JSON -> `Some("invalid JSON: …")`。
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&str> {
         match &self.body {
             ChartBody::Failed(message) => Some(message),
@@ -549,11 +547,13 @@ impl MarkdownCharts {
         true
     }
 
+    #[cfg(test)]
     /// 块状态。
     pub(crate) fn entry(&self, id: u64) -> Option<&ChartEntry> {
         self.entries.get(&id)
     }
 
+    #[cfg(test)]
     /// 文档顺序的块标识。
     pub(crate) fn ids(&self) -> &[u64] {
         &self.order

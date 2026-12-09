@@ -4,9 +4,7 @@
 //! app 状态，也不能直接触发后台工作。
 
 use super::*;
-use crate::workspace::repaint_gate;
 use egui_antd as ant;
-use std::thread;
 
 pub(super) fn text_event_matches(event: &egui::Event, value: &str) -> bool {
     matches!(event, egui::Event::Text(text) if text == value)
@@ -63,11 +61,6 @@ pub(super) fn stabilize_text_edit_ime_output(
     });
 }
 
-/// 与各类抽屉共用 Foreground，实例在同一层内按栈排序。例如确认框打开后位于工作流之上。
-pub(super) fn modal_dialog_order() -> egui::Order {
-    egui::Order::Foreground
-}
-
 pub(super) fn theme_mode_label(mode: theme::ThemeMode) -> &'static str {
     match mode {
         theme::ThemeMode::Light => "light",
@@ -76,19 +69,6 @@ pub(super) fn theme_mode_label(mode: theme::ThemeMode) -> &'static str {
 }
 
 pub(super) use uiloop::egui::keep_focus;
-
-/// Finds an existing path suitable for registering a filesystem watcher.
-pub(super) fn nearest_existing_watch_path(path: &Path) -> PathBuf {
-    let mut candidate = comparable_watch_path(path);
-    loop {
-        if candidate.exists() {
-            return candidate;
-        }
-        if !candidate.pop() {
-            return PathBuf::from(".");
-        }
-    }
-}
 
 /// Returns custom Agent quick replies as trimmed non-empty lines.
 pub(super) fn agent_custom_quick_reply_lines(value: &str) -> Vec<&str> {
@@ -170,72 +150,6 @@ pub(super) fn truncate_middle(value: &str, max_chars: usize) -> String {
         .rev()
         .collect();
     format!("{left}...{right}")
-}
-
-pub(super) fn spawn_script_pipe_reader<R>(
-    reader: R,
-    stream: &'static str,
-    tx: AppEventSender,
-    repaint_ctx: Option<egui::Context>,
-    repaint_controller: repaint_gate::RepaintController,
-) -> thread::JoinHandle<()>
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut bytes = Vec::new();
-        loop {
-            bytes.clear();
-            match reader.read_until(b'\n', &mut bytes) {
-                Ok(0) => break,
-                Ok(_) => {
-                    trim_line_ending(&mut bytes);
-                    let text = String::from_utf8_lossy(&bytes);
-                    send_notification(
-                        &tx,
-                        repaint_ctx.as_ref(),
-                        &repaint_controller,
-                        format!("[{stream}] {text}"),
-                    );
-                }
-                Err(error) => {
-                    send_notification(
-                        &tx,
-                        repaint_ctx.as_ref(),
-                        &repaint_controller,
-                        format!("[{stream}] read failed: {error}"),
-                    );
-                    break;
-                }
-            }
-        }
-    })
-}
-
-pub(super) fn trim_line_ending(bytes: &mut Vec<u8>) {
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-}
-
-/// 投递 外置工具 输出，并唤醒通知抽屉刷新。
-pub(super) fn send_notification(
-    tx: &AppEventSender,
-    repaint_ctx: Option<&egui::Context>,
-    repaint_controller: &repaint_gate::RepaintController,
-    line: String,
-) {
-    if tx
-        .send(AppEvent::Workspace(WorkspaceEvent::Notification(line)))
-        .is_ok()
-        && let Some(ctx) = repaint_ctx
-    {
-        repaint_controller.request_repaint(ctx);
-    }
 }
 
 pub(super) fn screenshot_dir() -> PathBuf {
@@ -623,13 +537,6 @@ pub(super) fn pomodoro_peek_orbit_text_positions(
         .collect()
 }
 
-/// 在工作区侧栏显示添加按钮，例如中文使用加号图标和“添加”提示。
-pub(super) fn subtle_icon_button(ui: &mut Ui, text: &str) -> egui::Response {
-    let button =
-        ant::Button::icon_only(text, outlined_icon("plus")).variant(ant::ButtonVariant::Text);
-    ant::tooltip(ui.add(button), text)
-}
-
 /// 使用 Tag 显示状态，例如绿色的运行中标签。
 pub(super) fn badge(ui: &mut Ui, text: &str, color: Color32) {
     ant::tag_presented(
@@ -667,10 +574,6 @@ pub(super) fn help_shortcut_pressed(input: &egui::InputState) -> bool {
         .any(|event| help_shortcut_event_pressed(event, shortcut_modifier_down))
         || (input.key_pressed(egui::Key::Period)
             && command_or_alt_shortcut_modifier(input.modifiers))
-}
-
-pub(super) fn help_shortcut_action(command: bool, alt: bool, period: bool) -> bool {
-    period && (command || alt)
 }
 
 pub(super) fn notification_shortcut_pressed(input: &egui::InputState) -> bool {

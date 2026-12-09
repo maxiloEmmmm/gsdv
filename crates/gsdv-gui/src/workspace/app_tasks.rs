@@ -59,7 +59,7 @@ impl GsdvGuiApp {
     }
 
     /// 处理 UI 控件发出的 Markdown outline 折叠请求。
-    pub(super) fn process_pending_markdown_outline_collapse(&mut self, ctx: &egui::Context) {
+    pub(super) fn process_pending_markdown_outline_collapse(&mut self) {
         let pending = std::mem::take(&mut self.pending_markdown_outline_collapse);
         let mut changed = false;
         for index in pending {

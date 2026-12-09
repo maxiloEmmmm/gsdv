@@ -55,11 +55,10 @@ use crate::workspace::terminal_host::{
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{
-    WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget, WorkflowStepEditor,
-    WorkflowStepNode, WorkflowTaskEditor, WorkflowTaskNode, WorkflowTree,
-    workflow_project_state_key, workflow_projects, workflow_projects_for_display,
-    workflow_root_missing_error, workflow_steps_for_display, workflow_tasks_for_display,
-    workflow_trees, workflow_trees_for_display,
+    WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget, WorkflowStepNode,
+    WorkflowTaskNode, WorkflowTree, workflow_project_state_key, workflow_projects,
+    workflow_projects_for_display, workflow_root_missing_error, workflow_steps_for_display,
+    workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
 };
 use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::fonts::SystemFontEntry;
@@ -76,7 +75,7 @@ use eframe::egui::{
 use egui_extras::{Size, StripBuilder};
 use notify::Watcher;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -821,8 +820,6 @@ struct InputRuntimeRequest {
     keyboard_layer_can_close_with_escape: bool,
     /// active outline tree 最近绘制区域。
     outline_tree_rect: Option<Rect>,
-    /// 当前上下文是否允许 helix 快捷键。
-    helix_shortcut_allowed: bool,
     /// active workspace 的前台 Live Panel（workspace route 才有）。
     live_panel: Option<crate::workspace::live_panel::LivePanelKeyContext>,
     /// 默认 terminal 输入目标。
@@ -1113,9 +1110,7 @@ mod app_test;
 #[path = "event_loop_test.rs"]
 mod event_loop_test;
 
-type WorkspaceApp = GsdvGuiApp;
 type FrontendWake = egui::Context;
-type WorkspaceTerminalHost = GuiTerminalHost;
 
 impl std::ops::Deref for GsdvGuiApp {
     type Target = shared::WorkspaceState<Self>;
@@ -1234,8 +1229,9 @@ impl WorkspaceHost for GsdvGuiApp {
     fn remembered_workspace_route(&self, index: usize) -> AppRoute {
         self.remembered_workspace_route(index)
     }
-    fn remote_clipboard(&self, ctx: &FrontendWake) -> RemoteClipboard {
-        self.remote_clipboard(ctx)
+    fn remote_clipboard(&self, _ctx: &FrontendWake) -> RemoteClipboard {
+        // GUI attachments always go through the window clipboard.
+        RemoteClipboard::Window
     }
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)

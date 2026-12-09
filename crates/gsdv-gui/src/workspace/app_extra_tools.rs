@@ -10,7 +10,7 @@ use tokio::io::AsyncReadExt;
 
 impl GsdvGuiApp {
     /// 切换外置工具 modal，只允许在 Agent 主界面打开。
-    pub(super) fn toggle_extra_tools(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_extra_tools(&mut self) {
         if self.layer(LayerKind::ExtraTools).is_some() {
             self.close_extra_tools();
             return;

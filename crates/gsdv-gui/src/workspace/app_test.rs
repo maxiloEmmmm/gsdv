@@ -1062,15 +1062,6 @@ fn pomodoro_return_question_positions_spin_after_ramp() {
 }
 
 #[test]
-fn help_shortcut_accepts_command_or_alt_period_only() {
-    assert!(help_shortcut_action(true, false, true));
-    assert!(help_shortcut_action(false, true, true));
-    assert!(!help_shortcut_action(false, false, true));
-    assert!(!help_shortcut_action(true, false, false));
-    assert!(!help_shortcut_action(false, true, false));
-}
-
-#[test]
 fn notification_center_keeps_latest_two_thousand_lines() {
     let mut notifications = NotificationCenter::default();
 
@@ -2029,17 +2020,6 @@ fn closing_notifications_restores_editor_and_drawer() {
 }
 
 #[test]
-fn trim_line_ending_removes_lf_and_crlf_only() {
-    let mut line = b"ok\r\n".to_vec();
-    trim_line_ending(&mut line);
-    assert_eq!(line, b"ok");
-
-    let mut line = b"ok".to_vec();
-    trim_line_ending(&mut line);
-    assert_eq!(line, b"ok");
-}
-
-#[test]
 fn tree_row_content_width_grows_with_depth_and_label() {
     let shallow = tree_row_content_width_from_label_width(0, 18.0, 40.0, false);
     let deep = tree_row_content_width_from_label_width(4, 18.0, 40.0, false);
@@ -2470,12 +2450,6 @@ fn center_surface_input_is_blocked_by_top_keyboard_routes() {
     app.close_notifications_without_restore();
     app.set_active_app_dialog(Some(AppDialog::Help));
     assert!(!app.center_surface_accepts_keyboard_input());
-}
-
-/// 验证 modal dialog 不会被 terminal/Helix 抽屉盖住。
-#[test]
-fn modal_and_drawer_share_foreground_for_stack_order() {
-    assert_eq!(modal_dialog_order(), egui::Order::Foreground);
 }
 
 #[test]

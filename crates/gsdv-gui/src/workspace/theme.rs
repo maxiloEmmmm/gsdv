@@ -28,34 +28,6 @@ pub fn configure(ctx: &egui::Context) {
     set_mode(ctx, ThemeMode::Dark);
 }
 
-/// Applies runtime-selected primary and fallback fonts to egui.
-pub fn configure_runtime_fonts(
-    ctx: &egui::Context,
-    ui_fallback_font_path: Option<&Path>,
-    agent_family: FontFamilySetting,
-    agent_font_path: Option<&Path>,
-    agent_fallback_font_path: Option<&Path>,
-    terminal_family: FontFamilySetting,
-    terminal_font_path: Option<&Path>,
-    terminal_fallback_font_path: Option<&Path>,
-    editor_family: FontFamilySetting,
-    editor_font_path: Option<&Path>,
-    editor_fallback_font_path: Option<&Path>,
-) {
-    ctx.set_fonts(runtime_font_definitions(
-        ui_fallback_font_path,
-        agent_family,
-        agent_font_path,
-        agent_fallback_font_path,
-        terminal_family,
-        terminal_font_path,
-        terminal_fallback_font_path,
-        editor_family,
-        editor_font_path,
-        editor_fallback_font_path,
-    ));
-}
-
 /// 构建运行时字体定义，适用于后台提前读取字体文件。
 pub fn runtime_font_definitions(
     ui_fallback_font_path: Option<&Path>,
@@ -402,20 +374,6 @@ pub fn set_mode(ctx: &egui::Context, mode: ThemeMode) {
     );
 }
 
-pub fn is_dark() -> bool {
-    current_mode() == ThemeMode::Dark
-}
-
-pub fn toggle_mode(ctx: &egui::Context) -> ThemeMode {
-    let mode = if is_dark() {
-        ThemeMode::Light
-    } else {
-        ThemeMode::Dark
-    };
-    set_mode(ctx, mode);
-    mode
-}
-
 pub fn surface_elevated() -> Color32 {
     egui_color(palette().surface_elevated)
 }
@@ -443,77 +401,19 @@ pub fn toast_status(color: Color32) -> egui_antd::Status {
 pub fn primary_border() -> Color32 {
     egui_color(palette().primary_border)
 }
-pub fn on_primary() -> Color32 {
-    egui_color(palette().on_primary)
-}
-pub fn diff_insert_bg() -> Color32 {
-    egui_color(palette().diff_insert_bg)
-}
-pub fn diff_delete_bg() -> Color32 {
-    egui_color(palette().diff_delete_bg)
-}
-pub fn diff_hunk_bg() -> Color32 {
-    egui_color(palette().diff_hunk_bg)
-}
-pub fn diff_metadata_bg() -> Color32 {
-    egui_color(palette().diff_metadata_bg)
-}
 pub fn danger_soft() -> Color32 {
     egui_color(palette().danger_soft)
 }
 pub fn danger_border() -> Color32 {
     egui_color(palette().danger_border)
 }
-pub fn accent_soft(color: Color32) -> Color32 {
-    let p = palette();
-    if color == egui_color(p.primary) {
-        egui_color(p.primary_soft)
-    } else if color == egui_color(p.success) {
-        egui_color(p.success_soft)
-    } else if color == egui_color(p.warning) {
-        egui_color(p.warning_soft)
-    } else if color == egui_color(p.danger) {
-        egui_color(p.danger_soft)
-    } else {
-        egui_color(p.surface)
-    }
-}
-pub fn accent_border(color: Color32) -> Color32 {
-    let p = palette();
-    if color == egui_color(p.primary) {
-        egui_color(p.primary_border)
-    } else if color == egui_color(p.success) {
-        egui_color(p.success_border)
-    } else if color == egui_color(p.warning) {
-        egui_color(p.warning_border)
-    } else if color == egui_color(p.danger) {
-        egui_color(p.danger_border)
-    } else {
-        egui_color(p.border)
-    }
-}
-pub fn transparent() -> Color32 {
-    Color32::TRANSPARENT
-}
 
 pub fn notification_text() -> Color32 {
     egui_color(palette().notification_text)
 }
 
-pub fn list_text() -> Color32 {
-    egui_color(palette().list_text)
-}
-
 pub fn text_for(mode: ThemeMode) -> Color32 {
     egui_color(palette_for(mode).text)
-}
-
-pub fn notification_text_for(mode: ThemeMode) -> Color32 {
-    egui_color(palette_for(mode).notification_text)
-}
-
-pub fn list_text_for(mode: ThemeMode) -> Color32 {
-    egui_color(palette_for(mode).list_text)
 }
 
 pub fn markdown_style(mode: ThemeMode) -> Style {
@@ -708,11 +608,6 @@ pub fn hover() -> Color32 {
     egui_color(colors::hover())
 }
 
-/// terminal bright white color for desktop painting.
-pub fn terminal_bright_white() -> Color32 {
-    egui_color(colors::terminal_bright_white())
-}
-
 /// markdown text color for desktop painting.
 pub fn markdown_text() -> Color32 {
     egui_color(colors::markdown_text())
@@ -733,11 +628,6 @@ pub fn primary_for(mode: ThemeMode) -> Color32 {
     egui_color(colors::primary_for(mode))
 }
 
-/// success for color for desktop painting.
-pub fn success_for(mode: ThemeMode) -> Color32 {
-    egui_color(colors::success_for(mode))
-}
-
 /// warning for color for desktop painting.
 pub fn warning_for(mode: ThemeMode) -> Color32 {
     egui_color(colors::warning_for(mode))
@@ -746,21 +636,6 @@ pub fn warning_for(mode: ThemeMode) -> Color32 {
 /// danger for color for desktop painting.
 pub fn danger_for(mode: ThemeMode) -> Color32 {
     egui_color(colors::danger_for(mode))
-}
-
-/// terminal bright white for color for desktop painting.
-pub fn terminal_bright_white_for(mode: ThemeMode) -> Color32 {
-    egui_color(colors::terminal_bright_white_for(mode))
-}
-
-/// terminal text for color for desktop painting.
-pub fn terminal_text_for(mode: ThemeMode) -> Color32 {
-    egui_color(colors::terminal_text_for(mode))
-}
-
-/// terminal white for color for desktop painting.
-pub fn terminal_white_for(mode: ThemeMode) -> Color32 {
-    egui_color(colors::terminal_white_for(mode))
 }
 
 /// markdown text for color for desktop painting.

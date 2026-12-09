@@ -124,10 +124,6 @@ enum BlockContext {
     TableCell(Vec<InlineSpan>),
 }
 
-pub(crate) fn render(ui: &mut Ui, markdown: &str, width: f32, mode: theme::ThemeMode) {
-    let _ = render_with_heading_offsets(ui, markdown, width, mode);
-}
-
 /// Parses Markdown into reusable blocks for render-only preview frames.
 pub(crate) fn parse(markdown: &str) -> Vec<MarkdownBlock> {
     parse_markdown(markdown)
@@ -250,36 +246,6 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::Rule => {}
         }
     }
-}
-
-/// Renders Markdown and returns heading top offsets in rendered content space.
-pub(crate) fn render_with_heading_offsets(
-    ui: &mut Ui,
-    markdown: &str,
-    width: f32,
-    mode: theme::ThemeMode,
-) -> Vec<f32> {
-    let width = render_width(width);
-    let blocks = parse_markdown(markdown);
-    let mut heading_offsets = Vec::new();
-
-    ui.set_width(width);
-    ui.vertical(|ui| {
-        ui.set_width(width);
-        let origin_y = ui.cursor().top();
-        render_blocks(
-            ui,
-            &blocks,
-            width,
-            mode,
-            0,
-            &mut heading_offsets,
-            origin_y,
-            None,
-            None,
-        );
-    });
-    heading_offsets
 }
 
 /// Renders pre-parsed Markdown blocks and returns heading top offsets.

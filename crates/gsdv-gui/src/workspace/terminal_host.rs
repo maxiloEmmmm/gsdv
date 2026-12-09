@@ -104,13 +104,6 @@ pub use gsdv_core::session_stream::{TerminalSessionMetadata, TerminalSessionSour
 
 pub use gsdv_core::workspace::terminal_host::WorkspaceTerminalHost as GuiTerminalHost;
 
-/// Agent terminal IME 状态。
-#[derive(Debug, Clone, Copy, Default)]
-struct TerminalImeState {
-    /// 是否处于输入法组合态。
-    composing: bool,
-}
-
 /// 当前 egui frame 中 IME 事件推导出的状态。
 #[derive(Debug, Clone, Copy, Default)]
 struct TerminalImeFrameState {
@@ -431,6 +424,7 @@ impl DesktopTerminal for GuiTerminalHost {
     }
 }
 
+#[cfg(test)]
 /// Converts egui keyboard events into bytes expected by terminal apps.
 pub fn agent_input_bytes_from_events(
     events: &[Event],
@@ -1557,6 +1551,7 @@ fn terminal_visible_line_text(backend: &TerminalBackend, visible_line: i32) -> O
     Some(text)
 }
 
+#[cfg(test)]
 /// Finds a `path:line` token that contains or sits near the clicked terminal column.
 fn file_line_token_at_column(line: &str, column: usize) -> Option<TerminalFileLineClick> {
     file_line_match_at_column(line, column, 0).map(|matched| TerminalFileLineClick {
@@ -2001,5 +1996,3 @@ mod terminal_host_test;
 #[cfg(test)]
 #[path = "terminal_paint_test.rs"]
 mod terminal_paint_test;
-
-type FrontendWake = egui::Context;

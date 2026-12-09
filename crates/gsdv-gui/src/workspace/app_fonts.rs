@@ -54,27 +54,6 @@ fn surface_font_id(
     )
 }
 
-/// 让内容差异面板跟随 Markdown editor 字体链。
-pub(super) fn apply_editor_content_font_style(ui: &mut Ui, settings: &FontSettings) {
-    let font = effective_editor_font_id(settings);
-    let small_size = (font.size - 2.0).clamp(9.0, 28.0);
-    let mut style = ui.style().as_ref().clone();
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        egui::FontId::new(font.size, font.family.clone()),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Button,
-        egui::FontId::new(font.size, font.family.clone()),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        egui::FontId::new(small_size, font.family.clone()),
-    );
-    style.text_styles.insert(egui::TextStyle::Monospace, font);
-    ui.set_style(style);
-}
-
 /// Resolves only the inherited font size for a surface.
 pub(super) fn effective_surface_font_size(
     settings: &FontSettings,

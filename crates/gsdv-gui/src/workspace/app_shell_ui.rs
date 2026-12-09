@@ -684,7 +684,7 @@ impl GsdvGuiApp {
                     }
                 }
                 if (tree_hovered || tree_panel_hovered) && toggle_favorites_only {
-                    self.toggle_outline_favorites_only(ui.ctx());
+                    self.toggle_outline_favorites_only();
                     self.suppress_default_agent_input = true;
                     self.suppress_editor_input = true;
                 }
@@ -2317,7 +2317,7 @@ impl GsdvGuiApp {
         } else if let Some(target) = target {
             self.request_workflow_target(ui.ctx(), target);
         } else if let Some(step_select) = step_select {
-            self.apply_workflow_step_selection(ui.ctx(), &task, step_select);
+            self.apply_workflow_step_selection(&task, step_select);
         }
     }
 
@@ -2501,7 +2501,7 @@ impl GsdvGuiApp {
         } else if let Some(step_select) = step_select
             && let Some((_, _, task)) = task_context.as_ref()
         {
-            self.apply_workflow_step_selection(ui.ctx(), task, step_select);
+            self.apply_workflow_step_selection(task, step_select);
         }
     }
 
@@ -2605,7 +2605,6 @@ impl GsdvGuiApp {
     /// 应用 task 工作台里的 step 单选或 Shift 范围选择。
     pub(super) fn apply_workflow_step_selection(
         &mut self,
-        ctx: &egui::Context,
         task: &WorkflowTaskNode,
         select: WorkflowStepSelect,
     ) {

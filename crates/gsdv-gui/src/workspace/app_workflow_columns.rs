@@ -265,7 +265,7 @@ impl GsdvGuiApp {
         } else if let Some(step_select) = step_select
             && let Some(task) = selected_task
         {
-            self.apply_workflow_step_selection(ui.ctx(), task, step_select);
+            self.apply_workflow_step_selection(task, step_select);
         }
     }
 

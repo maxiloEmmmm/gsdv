@@ -13,7 +13,7 @@ mod markdown_chart;
 mod markdown_diagram;
 mod markdown_preview;
 use gsdv_core::nmk_canvas;
-pub(crate) use gsdv_core::{agent, data, file_sink, hook, nmk_model, session_stream, workflow};
+pub(crate) use gsdv_core::{agent, data, file_sink, hook, nmk_model, workflow};
 mod outline;
 pub(crate) use gsdv_core::panel;
 pub(crate) use gsdv_core::perf_log;
