@@ -27,10 +27,7 @@ pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
         let _ = write!(line, " · round {} {status}", review.round);
     }
     for worker in change.current_workers() {
-        let state = if let Some(evidence) = change.evidence.get(worker) {
-            let checked = evidence.matches("[x]").count();
-            format!("result ✓{checked}")
-        } else if change.results.contains_key(worker) {
+        let state = if change.results.contains_key(worker) {
             "result".to_owned()
         } else if change.progress.contains_key(worker) {
             "working (progress saved)".to_owned()

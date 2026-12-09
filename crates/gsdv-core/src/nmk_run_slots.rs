@@ -1,6 +1,6 @@
 //! Bound detached Suite worktrees and coordinate their occupied resources.
 
-use super::nmk_qa::Suite;
+use super::nmk_qa::{ClaimMode, Suite};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -104,28 +104,50 @@ pub enum Claim {
     },
 }
 
-/// Claim resources in name order to prevent circular waits.
-pub async fn claims(suite: &Suite) -> Vec<Claim> {
+/// The process-wide lock of each claimed resource with the Suite's mode, in name order.
+/// Example: claims desktop (shared) and desktop (exclusive) -> [(desktop, exclusive)].
+fn locks(suite: &Suite) -> Vec<(Arc<RwLock<()>>, bool)> {
     static RESOURCES: Mutex<BTreeMap<String, Arc<RwLock<()>>>> = Mutex::new(BTreeMap::new());
     let mut unique = BTreeMap::new();
     for claim in &suite.resource_claims {
-        let exclusive = claim.mode == "exclusive";
+        let exclusive = claim.mode == ClaimMode::Exclusive;
         unique
             .entry(claim.resource.as_str())
             .and_modify(|held| *held |= exclusive)
             .or_insert(exclusive);
     }
-    let locks: Vec<_> = {
-        let mut resources = RESOURCES.lock().unwrap();
-        resources.retain(|_, lock| Arc::strong_count(lock) > 1);
-        unique
-            .into_iter()
-            .map(|(name, exclusive)| {
-                let lock = resources.entry(name.to_owned()).or_default().clone();
-                (lock, exclusive)
+    let mut resources = RESOURCES.lock().unwrap();
+    resources.retain(|_, lock| Arc::strong_count(lock) > 1);
+    unique
+        .into_iter()
+        .map(|(name, exclusive)| {
+            let lock = resources.entry(name.to_owned()).or_default().clone();
+            (lock, exclusive)
+        })
+        .collect()
+}
+
+/// Take every claim now or none, e.g. a busy exclusive desktop -> None.
+pub fn try_claims(suite: &Suite) -> Option<Vec<Claim>> {
+    locks(suite)
+        .into_iter()
+        .map(|(lock, exclusive)| {
+            Some(if exclusive {
+                Claim::Exclusive {
+                    _guard: lock.try_write_owned().ok()?,
+                }
+            } else {
+                Claim::Shared {
+                    _guard: lock.try_read_owned().ok()?,
+                }
             })
-            .collect()
-    };
+        })
+        .collect()
+}
+
+/// Claim resources in name order to prevent circular waits.
+pub async fn claims(suite: &Suite) -> Vec<Claim> {
+    let locks = locks(suite);
     let mut claims = Vec::with_capacity(locks.len());
     for (lock, exclusive) in locks {
         claims.push(if exclusive {

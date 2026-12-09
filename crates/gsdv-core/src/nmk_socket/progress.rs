@@ -8,6 +8,8 @@ use tokio::sync::mpsc;
 pub struct Progress {
     /// Dropping the receiver cancels exactly this invocation.
     sender: Option<mpsc::Sender<Vec<u8>>>,
+    /// Bytes dropped because the observer fell behind, reported with the next delivery.
+    skipped: std::sync::atomic::AtomicUsize,
 }
 
 impl Progress {
@@ -17,15 +19,31 @@ impl Progress {
         (
             Self {
                 sender: Some(sender),
+                skipped: Default::default(),
             },
             receiver,
         )
     }
 
-    /// Forward available bytes, including partial lines, e.g. a Cargo diagnostic.
-    pub(crate) async fn send(&self, bytes: &[u8]) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(bytes.to_vec()).await;
+    /// Forward available bytes without ever waiting, so a slow observer cannot stall the
+    /// Suite; bytes that do not fit are counted and announced once there is room again.
+    /// Example: a full queue drops a Cargo line, the next send starts with "[… skipped]".
+    pub(crate) fn send(&self, bytes: &[u8]) {
+        use std::sync::atomic::Ordering;
+        let Some(sender) = &self.sender else {
+            return;
+        };
+        let skipped = self.skipped.swap(0, Ordering::Relaxed);
+        let mut chunk = Vec::with_capacity(bytes.len() + 48);
+        if skipped > 0 {
+            chunk.extend_from_slice(
+                format!("\n[gsdv: {skipped} bytes of output skipped]\n").as_bytes(),
+            );
+        }
+        chunk.extend_from_slice(bytes);
+        if sender.try_send(chunk).is_err() {
+            self.skipped
+                .fetch_add(skipped + bytes.len(), Ordering::Relaxed);
         }
     }
 

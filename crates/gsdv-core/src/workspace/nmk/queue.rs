@@ -138,7 +138,7 @@ impl WorkspaceRuntime {
         let entry = MailEntry::new(
             Some((change_id, round)),
             format!(
-                "{header}\n{instructions}{conflict}{worktree}{queued}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round} --evidence CHECKLIST`."
+                "{header}\n{instructions}{conflict}{worktree}{queued}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round}`."
             ),
         );
         self.nmk_notify(index, worker, Some(manager), entry);

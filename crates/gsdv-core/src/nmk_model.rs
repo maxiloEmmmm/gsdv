@@ -299,9 +299,6 @@ pub struct NmkChange {
     /// e.g. `n-…-bbbbbb`; only in older stores (open ones move to the step's N at startup).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
-    /// Evidence checklist attached to each worker's current result, e.g. `- [x] smoke passes`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub evidence: BTreeMap<String, String>,
     /// Integration outcome of each worker's current result, e.g. k2 -> integrated.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub merges: BTreeMap<String, NmkMergeStatus>,
@@ -996,7 +993,6 @@ impl NmkState {
         change.dispatch_seq.remove(from);
         change.progress.remove(from);
         change.results.remove(from);
-        change.evidence.remove(from);
         change.merges.remove(from);
         change.deliveries.remove(from);
         if let Some(dependency) = change.dependencies.remove(from) {
@@ -1514,7 +1510,6 @@ impl NmkState {
                 dependencies: Default::default(),
                 reviews: Vec::new(),
                 node: None,
-                evidence: Default::default(),
                 merges: Default::default(),
                 dispatch_seq: Default::default(),
                 deliveries: Default::default(),
@@ -1603,17 +1598,10 @@ impl NmkState {
         change_id: &str,
         text: &str,
         plan: Option<u64>,
-        evidence: Option<&str>,
     ) -> Result<(), String> {
         require_text(text)?;
         let change = self.worker_report_target(worker, change_id, plan)?;
         change.results.insert(worker.to_owned(), text.to_owned());
-        match evidence.map(str::trim).filter(|text| !text.is_empty()) {
-            Some(evidence) => change
-                .evidence
-                .insert(worker.to_owned(), evidence.to_owned()),
-            None => change.evidence.remove(worker),
-        };
         change.merges.remove(worker);
         Ok(())
     }
@@ -1655,7 +1643,7 @@ impl NmkState {
             .is_some_and(|seen| seen.contains(&hash))
     }
 
-    /// Keep a checkpoint available without completing the assignment. Example: K2 saves evidence while a decision is pending.
+    /// Keep a checkpoint available without completing the assignment. Example: K2 saves progress while a decision is pending.
     pub fn report_progress(
         &mut self,
         worker: &str,
@@ -1803,7 +1791,6 @@ impl NmkState {
             return;
         };
         change.results.remove(worker);
-        change.evidence.remove(worker);
         change.merges.insert(
             worker.to_owned(),
             NmkMergeStatus::Conflict {

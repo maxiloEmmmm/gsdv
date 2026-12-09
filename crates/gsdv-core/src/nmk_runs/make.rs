@@ -7,6 +7,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
+/// Makefile target that grants a project lease; a grant racing cancellation is still released.
+const LEASE_ACQUIRE: &str = "lease-acquire";
+
 /// One isolated checkout and its recipe execution context, e.g. probe c4 in slot r1.
 pub(super) struct Make<'a> {
     /// Candidate checkout containing the Makefile.
@@ -46,8 +49,7 @@ impl Make<'_> {
         let mut command = self.command(target, &invocation, env);
         let label = suite.unwrap_or(target);
         self.progress
-            .send(format!("Running {label} (make {target})\n").as_bytes())
-            .await;
+            .send(format!("Running {label} (make {target})\n").as_bytes());
         let mut stderr_log = None;
         if let Some(name) = suite {
             let stdout =
@@ -80,7 +82,7 @@ impl Make<'_> {
                 } else {
                     captured.extend_from_slice(&buf[..count]);
                 }
-                self.progress.send(&buf[..count]).await;
+                self.progress.send(&buf[..count]);
             }
             if let Some(log) = &mut stderr_log {
                 log.flush().await?;
@@ -110,7 +112,7 @@ impl Make<'_> {
         let stop = nmk_procs::stop_marked(vec![invocation], Vec::new());
         let drain = tokio::time::timeout(Duration::from_secs(5), complete);
         let (_, remaining) = tokio::join!(stop, drain);
-        if target == "lease-acquire"
+        if target == LEASE_ACQUIRE
             && let Ok(Ok((mut output, stderr))) = remaining
             && output.status.success()
         {
@@ -120,7 +122,7 @@ impl Make<'_> {
         bail!("{target} {interrupted}")
     }
 
-    /// Build a clean local invocation, e.g. inherited QA_ENDPOINT is cleared.
+    /// Build a clean local invocation: inherited `QA_*` and make flags are cleared, e.g. a stray QA_OUTPUT_DIR.
     fn command(&self, target: &str, marker: &str, env: &[(&str, &str)]) -> Command {
         let mut command = Command::new("make");
         command
@@ -147,18 +149,15 @@ impl Make<'_> {
     /// Acquire one named resource and register it for release even if the heartbeat cannot start.
     pub(super) async fn acquire(&self, resource: &str, leases: &mut Vec<Lease>) -> Result<()> {
         self.progress
-            .send(format!("Acquiring lease for {resource}\n").as_bytes())
-            .await;
-        let output = self
-            .run("lease-acquire", &[("KIND", resource)], None)
-            .await?;
+            .send(format!("Acquiring lease for {resource}\n").as_bytes());
+        let output = self.run(LEASE_ACQUIRE, &[("KIND", resource)], None).await?;
         if !output.status.success() {
             bail!(
                 "lease-acquire {resource} failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
-        let reply: serde_json::Value = nmk_qa::decode(&output.stdout, "lease-acquire")?;
+        let reply: serde_json::Value = nmk_qa::decode(&output.stdout, LEASE_ACQUIRE)?;
         let id = reply
             .get("lease_id")
             .and_then(serde_json::Value::as_str)

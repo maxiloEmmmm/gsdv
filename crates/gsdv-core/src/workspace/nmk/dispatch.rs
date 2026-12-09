@@ -753,7 +753,6 @@ impl WorkspaceRuntime {
         }
         change.instructions.insert(worker.to_owned(), instructions);
         change.results.remove(worker);
-        change.evidence.remove(worker);
         change.merges.remove(worker);
         let development = change.kind == NmkTaskKind::Development;
         // The change's branch for this K, made from the trunk head when its tree gets it.
@@ -921,11 +920,10 @@ impl WorkspaceRuntime {
         };
         let plan = change.plan_round();
         let manager = change.manager.clone();
-        match nmk_scheduler::route_result(state, change_id) {
+        let result = change.results.get(worker).cloned().unwrap_or_default();
+        match nmk_scheduler::route_result(state, change_id, worker) {
             ResultRoute::AutoReview => {
-                let result = change.results.get(worker).cloned().unwrap_or_default();
-                let evidence = change.evidence.get(worker).cloned().unwrap_or_default();
-                let summary = format!("{worker} delivered.\n{result}\nEvidence:\n{evidence}");
+                let summary = format!("{worker} delivered.\n{result}");
                 let Ok(round) = self.workspaces[index].nmk.ready_for_review(
                     &manager,
                     change_id,
@@ -938,16 +936,10 @@ impl WorkspaceRuntime {
                 "review"
             }
             ResultRoute::WakeManager => {
-                let mut text = format!("results {change_id} plan {plan} ({}):", change.kind);
-                for current in change.current_workers() {
-                    if let Some(result) = change.results.get(current) {
-                        text.push_str(&format!("\n[{current}] {result}"));
-                        if let Some(evidence) = change.evidence.get(current) {
-                            text.push_str(&format!("\nevidence:\n{evidence}"));
-                        }
-                    }
-                }
-                text.push_str(&format!("\nSummarize with `gsdv nmk review {change_id} SUMMARY --plan {plan}`, or redispatch gaps."));
+                let text = format!(
+                    "result {change_id} plan {plan} ({}):\n[{worker}] {result}\nSummarize with `gsdv nmk review {change_id} SUMMARY --plan {plan}`, or redispatch gaps.",
+                    change.kind
+                );
                 self.workspaces[index].nmk.awaits.remove(change_id);
                 self.nmk_notify(
                     index,

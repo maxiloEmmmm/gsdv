@@ -62,7 +62,7 @@ impl WorkspaceRuntime {
                 (id, json!({"plan":c.plan_round(),"kind":c.kind,"source_n":c.source_n,
                     "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
                     "workers":c.current_workers(),"instructions":c.instructions,"progress":c.progress,
-                    "results":c.results,"evidence":c.evidence,"merges":c.merges,
+                    "results":c.results,"merges":c.merges,
                     "reviews":c.reviews,"dependencies":c.dependencies,
                     "awaited":state.awaits.contains(id)}))
             })
