@@ -54,6 +54,42 @@ if ARGV.first == 'queue'
 end
 unless ENV['GSDV_NMK_TOKEN']
   puts 'Workspace terminal'
+  if ENV['NMK_FIXTURE_PLAIN_TURNS'] && ENV['GSDV_SPEC_TOKEN']
+    # A plain Agent terminal acting like Claude: its status hook reports each typed line as the
+    # UserPromptSubmit prompt (busy), and the turn lasts until the test drops <folder>/plain.stop
+    # (then Stop, idle). <folder>/plain.json holds its environment for `gsdv spec`.
+    require 'io/console'
+    plain = File.join(folder, 'plain')
+    scope = ENV.to_h.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_SPEC_TOKEN', 'GSDV_AGENT_KIND')
+    session = SecureRandom.uuid
+    hook = lambda do |payload|
+      Open3.capture3(ENV.fetch('GSDV_BIN'), 'agent-status-hook', stdin_data: payload.merge(session_id: session).to_json)
+    end
+    hook.call(hook_event_name: 'SessionStart')
+    File.write(plain + '.json.new', scope.to_json)
+    File.rename(plain + '.json.new', plain + '.json')
+    STDIN.raw! if STDIN.tty?
+    line = ''
+    loop do
+      bytes = STDIN.readpartial(4096)
+      File.open(plain + '.stdin', 'ab') { |file| file.write(bytes) }
+      bytes.each_char do |char|
+        unless char == "\r" || char == "\n"
+          line += char
+          next
+        end
+        hook.call(hook_event_name: 'UserPromptSubmit', prompt: line)
+        File.open(plain + '.prompts', 'a') { |file| file.puts line.to_json }
+        sleep 0.05 until File.exist?(plain + '.stop')
+        File.delete(plain + '.stop')
+        hook.call(hook_event_name: 'Stop')
+        File.open(plain + '.stops', 'a') { |file| file.puts line.to_json }
+        line = ''
+      end
+    rescue EOFError
+      break
+    end
+  end
   STDIN.each_line {}
   exit
 end
