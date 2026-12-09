@@ -1,5 +1,4 @@
 use anyhow::Result;
-#[cfg(feature = "pprof-run")]
 use pprof::protos::Message;
 use std::io::Write;
 use std::time::Duration;
@@ -30,7 +29,6 @@ pub(crate) struct HeapProfileOptions {
 ///
 /// 适用于已经启用 `pprof-run` feature 的排查版进程。
 /// Example: `debug=false -> writer 收到 pprof heap protobuf bytes`。
-#[cfg(feature = "pprof-run")]
 pub(crate) fn write_heap_profile<W: Write>(
     mut writer: W,
     options: HeapProfileOptions,
@@ -47,20 +45,10 @@ pub(crate) fn write_heap_profile<W: Write>(
     Ok(())
 }
 
-/// 写出当前 heap profile。
-///
-/// 适用于未启用 `pprof-run` feature 的普通进程。
-/// Example: `debug=false -> 返回 feature 未启用错误`。
-#[cfg(not(feature = "pprof-run"))]
-pub(crate) fn write_heap_profile<W: Write>(_writer: W, _options: HeapProfileOptions) -> Result<()> {
-    anyhow::bail!("pprof-run feature is not enabled")
-}
-
 /// 写出一段 CPU profile。
 ///
 /// 适用于按 HTTP 请求临时启动 CPU 采样，然后写入 response/file。
 /// Example: `seconds=30 -> writer 收到 30 秒 CPU pprof`。
-#[cfg(feature = "pprof-run")]
 pub(crate) async fn write_cpu_profile<W: Write>(
     mut writer: W,
     options: CpuProfileOptions,
@@ -79,16 +67,4 @@ pub(crate) async fn write_cpu_profile<W: Write>(
     profile.write_to_vec(&mut bytes)?;
     writer.write_all(&bytes)?;
     Ok(())
-}
-
-/// 写出一段 CPU profile。
-///
-/// 适用于未启用 `pprof-run` feature 的普通进程。
-/// Example: `seconds=30 -> 返回 feature 未启用错误`。
-#[cfg(not(feature = "pprof-run"))]
-pub(crate) async fn write_cpu_profile<W: Write>(
-    _writer: W,
-    _options: CpuProfileOptions,
-) -> Result<()> {
-    anyhow::bail!("pprof-run feature is not enabled")
 }
