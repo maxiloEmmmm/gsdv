@@ -44,7 +44,8 @@ struct StGlobal {
     region_view: u32,
     // 颜色类的字在 st_dyn 里的起点。
     class_base: u32,
-    _a: u32,
+    // 循环动效的时间（秒；图示画家的着色器虚线按它流动，图表为 0）。
+    time: f32,
     region: vec4<f32>,
     // 热集合：小的高亮集合（悬停）直接放在这里（图元号 + 1，0 = 空），悬停移动只写这 64 字节。
     hot: array<vec4<u32>, 2>,

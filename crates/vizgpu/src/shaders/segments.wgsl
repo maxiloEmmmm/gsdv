@@ -2,6 +2,7 @@
 // 64 B / 实例。四边形在顶点着色器里沿法线展开：有相邻段的一端按斜接方向展开（相邻两段共用同一条
 // 斜接边，半透明线在接合处不会叠两次），没有相邻段的一端按端头（butt / round / square）延长。
 // 线宽是屏幕尺寸，不随视图 scale 变。虚线在后台按 CPU 路径同样的规则切成实线段（canvas.rs `dash_path`）。
+// 图示画家另有着色器虚线（flags bit6，图表不设）：片元按路径长度取模决定覆盖，边流动只写时间（见 `seg_dash`）。
 
 struct Inst {
     @location(0) a: vec2<f32>,
@@ -10,9 +11,10 @@ struct Inst {
     @location(3) next: vec2<f32>,
     @location(4) width: f32,
     @location(5) color: u32,
-    // bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
+    // bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）；
+    // bit6 着色器虚线（图示画家）：高 24 位是颜料表里的虚线记录号，`paint` 字是路径起点到 a 的长度（f32 位）。
     @location(6) flags: u32,
-    // 颜料记录号 + 1（0 = 实色 `color`；paint.wgsl）。
+    // 颜料记录号 + 1（0 = 实色 `color`；paint.wgsl）；虚线时是 s0（见 flags bit6）。
     @location(7) paint: u32,
 };
 
@@ -30,6 +32,8 @@ struct VertexOutput {
     @location(6) @interpolate(flat) paint: u32,
     // 细于 1 物理像素的线按宽度变淡的系数（颜料着色时也要乘）。
     @location(7) @interpolate(flat) thin: f32,
+    // 着色器虚线（flags bit6）：x = 路径起点到 a 的长度（局部单位），y = 时间（秒，StGlobal.time）。
+    @location(8) @interpolate(flat) dash: vec2<f32>,
     // 交互状态的裁剪（缩放时裁到绘图区；state.wgsl）。
     @location(11) @interpolate(flat) st_clip: vec4<f32>,
     // 动画（anim.wgsl）：效果与插值出的路径长度；静止 pipeline 为 0。
@@ -130,6 +134,11 @@ fn vs_core(vi: u32, inst: Inst) -> VertexOutput {
     out.flags = inst.flags;
     out.paint = inst.paint;
     out.thin = thin;
+    // 着色器虚线：paint 字是 s0，不是颜料号。
+    if (inst.flags & 64u) != 0u {
+        out.dash = vec2<f32>(bitcast<f32>(inst.paint), st_g.time);
+        out.paint = 0u;
+    }
     // 两端的切角每个顶点都算（flat 插值只取三角形的引发顶点）。
     out.cuts = cuts;
     return out;
@@ -197,10 +206,32 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if in.cuts.z != 0.0 || in.cuts.w != 0.0 {
         cov *= coverage(dot(vec2<f32>(along - in.len, across), in.cuts.zw) - hw);
     }
+    if (in.flags & 64u) != 0u {
+        cov *= seg_dash(along, in.dash, in.flags >> 8u);
+    }
     if in.paint != 0u {
         return paint_fill_anim(in.paint, in.position, in.color, in.anim) * (in.thin * cov);
     }
     return in.color * cov;
+}
+
+// 着色器虚线的覆盖率（图示画家，flags bit6）：颜料表第 `rec` 条记录的第一个 texel 是 [实长, 空长, 速度, 0]
+// （局部单位、局部单位 / 秒）。路径坐标 u = s0 + 沿线距离 − 速度 × 时间，按周期取模后到实段 [0, 实长] 的
+// 有符号距离换成屏幕像素做 1 物理像素的抗锯齿（与 CPU 按段切出的平头虚线一致）。空长 ≤ 0 时是实线。
+fn seg_dash(along: f32, d: vec2<f32>, rec: u32) -> f32 {
+    let r = paint_rec(rec * 8u);
+    let period = r.x + r.y;
+    if r.y <= 0.0 || period <= 0.0 {
+        return 1.0;
+    }
+    let k = max(abs(view.scale.x), 1e-6);
+    let u = d.x + along / k - r.z * d.y;
+    let m = u - floor(u / period) * period;
+    var dist = min(m - r.x, period - m);
+    if m < r.x {
+        dist = -min(m, r.x - m);
+    }
+    return coverage(dist * k);
 }
 
 // 交互状态（state.wgsl）：线段是描边（mark 的线、面积 / 多边形的描边轮廓）。
@@ -212,7 +243,8 @@ fn st_apply(s: St, inst: Inst) -> Inst {
     o.next = st_pos(s, inst.next);
     o.color = st_stroke(s, inst.color);
     o.width = st_width(s, inst.width);
-    if (s.style.flags & 10u) != 0u {
+    // 着色器虚线的 paint 字是 s0，不是颜料号，状态描边不清它。
+    if (s.style.flags & 10u) != 0u && (inst.flags & 64u) == 0u {
         o.paint = 0u;
     }
     return o;

@@ -31,6 +31,16 @@ pub const MAX_ROWS: u32 = 8192;
 /// 一条颜料记录（[`RECORD_TEXELS`] 个 RGBA32F texel；布局见 `paint.wgsl`）。
 pub type Record = [[f32; 4]; RECORD_TEXELS as usize];
 
+/// 着色器虚线的记录（[`crate::instance::segment_flags::DASH`]，`segments.wgsl` 的 `seg_dash`）：第一个 texel 是
+/// `[实长, 空长, 速度, 0]`（局部单位、局部单位 / 秒），其余为 0。不经 `paint_fill`，只由线段的虚线读。
+///
+/// 例：`dash_record(9.0, 5.0, 45.0)[0]` → `[9.0, 5.0, 45.0, 0.0]`。
+pub fn dash_record(on: f32, off: f32, speed: f32) -> Record {
+    let mut r = [[0.0; 4]; RECORD_TEXELS as usize];
+    r[0] = [on, off, speed, 0.0];
+    r
+}
+
 /// 颜料种类（记录第 0 个 texel 的 x；`paint.wgsl` 的 `kind`）。
 pub mod kind {
     /// 线性渐变。

@@ -14,6 +14,62 @@
 use crate::context::VizGpu;
 use crate::pipeline::PipelineKind;
 
+/// 缓动 LUT 每行的格数（`anim_mix.wgsl` 的 `LUT_SIZE`）。
+pub const LUT_SIZE: usize = 256;
+/// 每个实例的动画记录的 f32 数（`anim_mix.wgsl` 的 `rec`）。
+pub const REC_FLOATS: usize = 12;
+
+/// 实例字的插值类型（[`MixParams::types`]；`anim_mix.wgsl`）。
+pub mod word {
+    /// 取终点。
+    pub const END: u32 = 0;
+    /// f32 线性插值。
+    pub const LERP: u32 = 1;
+    /// 预乘颜色逐字节插值并乘透明度。
+    pub const COLOR: u32 = 2;
+    /// 颜料号（u32）：取终点，起点不同时片元混合两种颜料。
+    pub const PAINT: u32 = 3;
+    /// 颜料号（f32，网格的 uv.x）。
+    pub const PAINT_F32: u32 = 4;
+}
+
+/// 动画记录的效果字（`rec[3]`）。低 4 位是片元效果模式（0 无、1 露出 x、2 露出 y、3 沿路径），其余是标志。
+pub mod fx {
+    /// 带可见窗口（`rec[10..12]` 是缓动进度的窗口，窗口外透明；图表的过渡文字）。
+    pub const WINDOW: u32 = 16;
+    /// 循环：进度 = `(时间 − 延迟) / 时长` 取小数（图示的呼吸 / 涟漪；图表不设）。
+    pub const LOOP: u32 = 32;
+    /// 与 [`LOOP`] 一起：往返（奇数次反向，G `direction: alternate`）。
+    pub const ALTERNATE: u32 = 64;
+}
+
+/// `anim_mix` 的参数（`anim_mix.wgsl` 的 `Params`，80 B）：每帧只改 `time`。
+///
+/// 例：线段（12 字）`MixParams { time: 0.0, count: n, stride: 12, kind: 2, types: [LERP × 9, COLOR, END, LERP, 0..] }`。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MixParams {
+    /// 时间（毫秒，与记录里的延迟 / 时长同单位）。
+    pub time: f32,
+    /// 实例数。
+    pub count: u32,
+    /// 每个实例的 32 位字数。
+    pub stride: u32,
+    /// 种类（4 = 扇形：插值后重算外接框；其余无特殊处理）。
+    pub kind: u32,
+    /// 每个字的插值类型（[`word`]）。
+    pub types: [u32; 16],
+}
+
+/// 缓动函数采样成一行 LUT（[`LUT_SIZE`] 格，`x = i / (LUT_SIZE − 1)`）。
+///
+/// 例：`ease_row(|x| x)` → `[0, 1/255, …, 1]`。
+pub fn ease_row(f: impl Fn(f32) -> f32) -> Vec<f32> {
+    (0..LUT_SIZE)
+        .map(|i| f(i as f32 / (LUT_SIZE - 1) as f32))
+        .collect()
+}
+
 impl VizGpu {
     /// 动画插值的计算 pipeline 与 bind group 布局（第一次用到时编译，之后返回缓存的克隆）。
     ///
@@ -150,6 +206,26 @@ impl VizGpu {
             });
         p.anim_paint = Some((pipeline.clone(), layout.clone()));
         (pipeline, layout)
+    }
+
+    /// `anim_mix` 的 bind group：参数、起点、终点、记录、缓动 LUT、绘制用的实例（输出）、片元效果（输出）。
+    ///
+    /// 例：`gpu.anim_mix_bind([&params, &from, &to, &rec, &lut, &cur, &fx])` → 每帧 `dispatch_workgroups(⌈n / 64⌉)`。
+    pub fn anim_mix_bind(&self, buffers: [&wgpu::Buffer; 7]) -> wgpu::BindGroup {
+        let (_, layout) = self.anim_mix();
+        let entries: Vec<wgpu::BindGroupEntry<'_>> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vizgpu anim mix"),
+            layout: &layout,
+            entries: &entries,
+        })
     }
 
     /// 预编译动画用的 pipeline（后台）。

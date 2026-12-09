@@ -116,8 +116,9 @@ pub struct StateGlobal {
     pub region_view: u32,
     /// 颜色类字在动态 buffer 里的起点（字）。
     pub class_base: u32,
-    /// 对齐。
-    pub _pad: u32,
+    /// 循环动效的时间（秒）：图示画家的着色器虚线（[`crate::instance::segment_flags::DASH`]）按它流动；
+    /// 图表不用（0）。
+    pub time: f32,
     /// 区域高亮的矩形（局部坐标，min.x、min.y、max.x、max.y）。
     pub region: [f32; 4],
     /// 热集合（图元号 + 1，升序，0 = 空）：不超过 [`HOT_IDS`] 个图元的高亮集合放在这里，不写状态字节。

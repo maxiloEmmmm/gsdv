@@ -54,6 +54,21 @@ pub struct PointInstance {
     pub shape: u32,
 }
 
+/// [`SegmentInstance::flags`] 的位（`segments.wgsl`）。
+pub mod segment_flags {
+    /// 有前一段（斜接）。
+    pub const PREV: u32 = 1;
+    /// 有后一段（斜接）。
+    pub const NEXT: u32 = 2;
+    /// 着色器虚线（图示画家设，图表不设）：`paint` 字是路径起点到 `a` 的长度 s0（`f32` 位，局部单位），
+    /// `flags >> DASH_SHIFT` 是颜料表里的虚线记录号（记录第一个 texel = [实长, 空长, 速度, 0]，局部单位、
+    /// 局部单位 / 秒）。片元按 `s0 + 沿线距离 − 速度 × 时间` 取模决定覆盖；时间在
+    /// [`crate::state::StateGlobal::time`]，所以边流动每帧只写这一个数。
+    pub const DASH: u32 = 1 << 6;
+    /// 虚线记录号在 `flags` 里的起始位。
+    pub const DASH_SHIFT: u32 = 8;
+}
+
 /// 线段实例（48 B；`segments.wgsl` 的 `Inst`）。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -70,9 +85,10 @@ pub struct SegmentInstance {
     pub width: f32,
     /// 颜色。
     pub color: u32,
-    /// bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）。
+    /// bit0 有前一段，bit1 有后一段，bit2-3 起点端头，bit4-5 终点端头（0 butt，1 round，2 square）；
+    /// bit6 与高位见 [`segment_flags`]。
     pub flags: u32,
-    /// 颜料记录号 + 1（0 = 实色 `color`；[`crate::paint`]）。
+    /// 颜料记录号 + 1（0 = 实色 `color`；[`crate::paint`]）；着色器虚线时是 s0（见 [`segment_flags::DASH`]）。
     pub paint: u32,
 }
 

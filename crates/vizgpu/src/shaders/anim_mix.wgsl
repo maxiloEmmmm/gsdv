@@ -61,18 +61,26 @@ fn cs_mix(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let delay = rec[r];
+    let fx_word = u32(rec[r + 3u] + 0.5);
     var raw = 0.0;
     if duration <= 0.0 {
         raw = select(0.0, 1.0, P.time >= delay);
+    } else if (fx_word & 32u) != 0u {
+        // 循环（图示的呼吸 / 涟漪，效果字 bit5）：进度按周期取模；bit6 往返（奇数次反向）。图表不设。
+        let x = (P.time - delay) / duration;
+        if (fx_word & 64u) != 0u {
+            raw = 1.0 - abs(fract(x * 0.5) * 2.0 - 1.0);
+        } else {
+            raw = fract(x);
+        }
     } else {
         raw = clamp((P.time - delay) / duration, 0.0, 1.0);
     }
     let t = ease_at(u32(rec[r + 2u] + 0.5), raw);
     var alpha = mix(rec[r + 4u], rec[r + 5u], t);
-    // 效果字 ≥ 16：带可见窗口（过渡文字的各段 galley，§2.25）。窗口 [rec[10], rec[11]) 之外透明，效果写 -1
+    // 效果字 bit4：带可见窗口（过渡文字的各段 galley，§2.25）。窗口 [rec[10], rec[11]) 之外透明，效果写 -1
     // （字形的 vs_anim 把它移出裁剪体，不产生片元）。
-    let fx_word = u32(rec[r + 3u] + 0.5);
-    let hidden = fx_word >= 16u && (t < rec[r + 10u] || t >= rec[r + 11u]);
+    let hidden = (fx_word & 16u) != 0u && (t < rec[r + 10u] || t >= rec[r + 11u]);
     if hidden {
         alpha = 0.0;
     }
