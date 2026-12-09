@@ -863,10 +863,19 @@ pub(super) fn text_edit_undo_modifiers(modifiers: egui::Modifiers) -> bool {
 /// 两次按下 / 松开），`right-click:x,y` 打开上下文菜单；
 /// `drag:x0,y0,x1,y1` 按下、分 12 步拖动、松开；`zoom:x,y,factor` 在 (x, y) 处缩放（Ctrl / ⌘ + 滚轮）。
 /// `wheel:x,y,dx,dy` 在 (x, y) 处滚动（点，正值让内容向右 / 向下移动）；`key:ArrowDown` 按下并松开一个键
-/// （egui 键名）。
+/// （egui 键名）；`text:你好` 输入一段文字（与输入法提交的文本相同，交给当前焦点）。
 /// 每个元素是一帧的事件。不是这些命令时返回 `None`。
 pub(super) fn debug_input_batches(command: &str) -> Option<Vec<Vec<egui::Event>>> {
     let (verb, rest) = command.trim().split_once(':')?;
+    if verb == "text" {
+        // 原样输入（不 trim：空格也是内容）。示例：`text:BGP 怎么选路？`。
+        let text = command
+            .trim_start()
+            .split_once(':')?
+            .1
+            .trim_end_matches(['\r', '\n']);
+        return Some(vec![vec![egui::Event::Text(text.to_string())]]);
+    }
     if verb == "key" {
         // 键名不是数字，单独解析：按下一帧、松开一帧（与真实键盘相同）。
         let key = egui::Key::from_name(rest.trim())?;
