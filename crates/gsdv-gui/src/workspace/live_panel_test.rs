@@ -224,12 +224,35 @@ fn modal_panel_escape_hides_and_swallows_typing() {
 
 #[test]
 fn row_children_split_width_by_weights() {
-    let widths = child_widths(&[2.0, 1.0], 2, 308.0);
+    use crate::workspace::panel::protocol::{ContainerBlock, MdBlock};
+    let leaf = |width: Option<u32>| PanelBlock {
+        id: None,
+        kind: BlockKind::Md(MdBlock::default()),
+        children: Vec::new(),
+        buffer: BlockBuffer::None,
+        file_text: None,
+        image_path: None,
+        rev: 0,
+        width,
+    };
+    let row = |weights: Vec<f32>, children: Vec<PanelBlock>| PanelBlock {
+        kind: BlockKind::Row(ContainerBlock { weights }),
+        children,
+        ..leaf(None)
+    };
+    let widths = CANVAS.row_widths(&row(vec![2.0, 1.0], vec![leaf(None), leaf(None)]), 308.0);
     assert_eq!(widths, vec![200.0, 100.0]);
     // 缺省 / 非法权重按 1。
-    let widths = child_widths(&[0.0], 3, 316.0);
-    assert_eq!(widths, vec![100.0, 100.0, 100.0]);
-    assert!(child_widths(&[], 0, 100.0).is_empty());
+    let three = row(vec![0.0], vec![leaf(None), leaf(None), leaf(None)]);
+    assert_eq!(CANVAS.row_widths(&three, 316.0), vec![100.0, 100.0, 100.0]);
+    assert!(CANVAS.row_widths(&row(vec![], vec![]), 100.0).is_empty());
+    // 声明宽度原样保留，超出视口时画布横向延伸。
+    let wide = row(vec![], vec![leaf(Some(480)), leaf(Some(480))]);
+    assert_eq!(CANVAS.row_widths(&wide, 300.0), vec![480.0, 480.0]);
+    assert_eq!(
+        CANVAS.canvas_width(std::slice::from_ref(&wide), 300.0),
+        968.0
+    );
 }
 
 #[test]

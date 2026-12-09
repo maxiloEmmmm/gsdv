@@ -173,17 +173,20 @@ use super::client::AckOutcome;
 use crate::panel::ack::EventAck;
 
 fn report(outcome: &AckOutcome, events: &[Value]) -> (i32, String) {
-    let mut stderr = Vec::new();
-    let code = report_outcome(outcome, events, &mut stderr);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = report_outcome(outcome, "plan", events, &mut stdout, &mut stderr);
     (code, String::from_utf8(stderr).unwrap())
 }
 
 #[test]
 fn rejected_event_exits_1_with_error_and_hint() {
-    let outcome = AckOutcome::Acked(vec![EventAck::rejected(
+    let outcome = AckOutcome::Acked {
+        acks: vec![EventAck::rejected(
         "set: unknown panel id `plna`",
         Some("did you mean `plan`? open panels: `plan`; use `gsdv panel open --id plna` (or a `layout` event) to create it".into()),
-    )]);
+    )],
+        viewport: None,
+    };
     let (code, stderr) = report(&outcome, &[json!({"op": "set"})]);
     assert_eq!(code, EXIT_REJECTED);
     assert_eq!(
@@ -194,10 +197,13 @@ fn rejected_event_exits_1_with_error_and_hint() {
 
 #[test]
 fn multi_event_errors_name_the_event_index_and_op() {
-    let outcome = AckOutcome::Acked(vec![
-        EventAck::ok(),
-        EventAck::rejected("append: unknown block id `x`", None),
-    ]);
+    let outcome = AckOutcome::Acked {
+        acks: vec![
+            EventAck::ok(),
+            EventAck::rejected("append: unknown block id `x`", None),
+        ],
+        viewport: None,
+    };
     let events = [json!({"op": "layout"}), json!({"op": "append"})];
     let (code, stderr) = report(&outcome, &events);
     assert_eq!(code, EXIT_REJECTED);
@@ -210,7 +216,13 @@ fn multi_event_errors_name_the_event_index_and_op() {
 #[test]
 fn accepted_unsupported_and_timeout_exit_0() {
     assert_eq!(
-        report(&AckOutcome::Acked(vec![EventAck::ok()]), &[]),
+        report(
+            &AckOutcome::Acked {
+                acks: vec![EventAck::ok()],
+                viewport: None,
+            },
+            &[]
+        ),
         (0, String::new())
     );
     assert_eq!(report(&AckOutcome::Unsupported, &[]), (0, String::new()));
@@ -230,7 +242,10 @@ fn read_acks_parses_hello_results_and_done() {
     );
     assert_eq!(
         outcome,
-        AckOutcome::Acked(vec![EventAck::rejected("e", Some("h".into()))])
+        AckOutcome::Acked {
+            acks: vec![EventAck::rejected("e", Some("h".into()))],
+            viewport: None,
+        }
     );
     let eof_after_hello = client::read_acks(
         &mut std::io::Cursor::new("{\"ack\":\"hello\"}\n"),

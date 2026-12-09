@@ -17,8 +17,9 @@ pub const MORPH_SOURCE_LIMIT: usize = 64 * 1024;
 /// 图表最少行数（再小坐标轴与图例都放不下）。
 pub const MIN_CHART_ROWS: u16 = 4;
 /// G2 的像素尺寸换算成字符格：约 8px 一列、16px 一行（与 termchart 的 padding 换算一致）。
-const PX_PER_ROW: f64 = 16.0;
-const PX_PER_COLUMN: f64 = 8.0;
+pub const PX_PER_ROW: f64 = 16.0;
+/// G2 像素宽度换算成终端列：约 8px 一列。
+pub const PX_PER_COLUMN: f64 = 8.0;
 
 /// 判断围栏 info 是否为图表块：第一个词是 `chart`（例如 ```` ```chart ```` 或 ```` ```chart json ````）。
 ///

@@ -113,6 +113,8 @@ pub struct PanelBlock {
     pub image_path: Option<PathBuf>,
     /// 内容版本：任何变化递增，渲染缓存按它失效。
     pub rev: u64,
+    /// 声明宽度（spec px）；`None` 时随父级自适应。
+    pub width: Option<u32>,
 }
 
 /// 一个面板。
@@ -789,6 +791,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         kind,
         children,
         data,
+        width,
     } = block;
     let previous = id
         .as_ref()
@@ -808,6 +811,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         file_text: None,
         image_path: None,
         rev: panel.touch(),
+        width,
     };
     resolve_paths(&mut block.kind, ctx.base_dir);
     block.buffer = empty_buffer(&block.kind);
@@ -1040,6 +1044,18 @@ fn apply_set(
     };
     let patch = fields.remove("patch");
     let at = format!("set `{block_id}`");
+    // `width` 是所有块共有的排版字段：不进类型属性，缺省时保留（replace 时清空）。
+    let width = match fields.remove("width") {
+        Some(value) => match super::protocol::parse_width(Some(&value), &at) {
+            Ok(width) => width,
+            Err(error) => {
+                panel.invalid(error.0);
+                return;
+            }
+        },
+        None if replace => None,
+        None => block.width,
+    };
     let (props, data) = match split_block_object(&type_name, &fields, &at) {
         Ok(split) => split,
         Err(error) => {
@@ -1088,6 +1104,7 @@ fn apply_set(
         (BlockKind::Chart(new), BlockKind::Chart(old)) if new.spec != old.spec
     );
     block.kind = kind;
+    block.width = width;
     if type_changed || replace {
         block.buffer = empty_buffer(&block.kind);
         block.file_text = None;

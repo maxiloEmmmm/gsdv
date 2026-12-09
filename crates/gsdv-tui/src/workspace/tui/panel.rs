@@ -5,7 +5,10 @@
 //! batch_end 里 `push_rows`，渲染按尺寸 + 数据版本缓存。
 
 use super::*;
-use crate::workspace::panel::host::PanelUiCommand;
+use crate::workspace::panel::canvas::{
+    CanvasMetrics, LayoutViewports, PanelViewport, PanelViewports,
+};
+use crate::workspace::panel::host::{PanelAppEvent, PanelUiCommand};
 use crate::workspace::panel::model::{BlockBuffer, Lifecycle, Panel, PanelBlock, status_label};
 use crate::workspace::panel::protocol::{BlockKind, PanelLayout, RunState, StepState, Tone};
 use crate::workspace::panel::sync::{
@@ -23,6 +26,16 @@ const DEFAULT_SPLIT: f32 = 0.42;
 const AUTO_RIGHT_MIN_WIDTH: u16 = 110;
 /// 块之间的空行。
 const BLOCK_GAP: u16 = 1;
+/// row 子块之间的空列。
+const COLUMN_GAP: u16 = 2;
+/// 画布度量：8 spec px = 1 列（与 ```chart 的 `width` 换算相同）。
+const CANVAS: CanvasMetrics = CanvasMetrics {
+    units_per_px: 1.0 / crate::workspace::panel::canvas::PX_PER_COLUMN as f32,
+    gap: COLUMN_GAP as f32,
+    min_flex: 1.0,
+};
+/// 鼠标横向滚动一格移动的列数。
+const SCROLL_X_STEP: i32 = 8;
 /// 未声明高度的图表行数。
 const DEFAULT_CHART_ROWS: u16 = 12;
 /// 不定进度条每步的毫秒数（运行中且可见时按它唤醒）。
@@ -96,8 +109,20 @@ fn placement_kind(layout: PanelLayout, area: TuiRect) -> PlacementKind {
 
 /// 计算面板摆放。`area` 是 Agent 视图主体，`screen` 是整个终端（modal 居中用）。
 pub(super) fn placement(panel: &Panel, area: TuiRect, screen: (u16, u16)) -> PanelPlacement {
-    let kind = placement_kind(panel.layout(), area);
-    let fraction = panel.user_split.unwrap_or(DEFAULT_SPLIT);
+    placement_for(panel.layout(), panel.user_split, area, screen)
+}
+
+/// 按 layout 与分栏比例计算摆放（面板可以还不存在：回执视口用）。
+///
+/// 适用场景：绘制与视口估计。示例：`Right`、无比例、200 列 -> 宽 84 列的右侧面板。
+fn placement_for(
+    layout: PanelLayout,
+    user_split: Option<f32>,
+    area: TuiRect,
+    screen: (u16, u16),
+) -> PanelPlacement {
+    let kind = placement_kind(layout, area);
+    let fraction = user_split.unwrap_or(DEFAULT_SPLIT);
     match kind {
         PlacementKind::Right => {
             let width = ((f32::from(area.width) * fraction).round() as u16)
@@ -214,6 +239,8 @@ pub(super) struct PanelView {
     /// 上次同步的 (workspace, rev)：没变时 `sync` 只处理计时（不遍历块、不克隆文本）。
     seen: Option<(String, u64)>,
     scroll: HashMap<String, usize>,
+    /// 横向滚动列数（画布宽于视口时）。
+    scroll_x: HashMap<String, usize>,
     charts: HashMap<String, PanelChart>,
     markdown: HashMap<String, PanelMarkdown>,
     pub hits: Vec<(TuiRect, PanelHit)>,
@@ -223,6 +250,11 @@ pub(super) struct PanelView {
     /// 上一帧内容总行数与可视行数（滚动夹取）。
     content_rows: usize,
     view_rows: usize,
+    /// 上一帧画布总列数与可视列数（横向滚动夹取）。
+    content_cols: usize,
+    view_cols: usize,
+    /// 画布宽于视口时的离屏行缓冲（复用内存）。
+    scratch: Vec<RenderLine>,
     last_tick: Option<Instant>,
     /// md 块里 mermaid 图待派发的后台构建：(workbench key, 请求, `file=` 起点；面板没有，恒为 `None`)。
     diagram_requests: Vec<(
@@ -527,6 +559,18 @@ impl PanelView {
         changed
     }
 
+    /// 横向滚动前台面板（列数，可负）。
+    ///
+    /// 适用场景：Shift+滚轮、横向滚轮、modal 里的 ← / →。示例：画布 160 列、视口 80 -> 最多滚 80。
+    pub(super) fn scroll_x_by(&mut self, panel: &str, delta: i32) -> bool {
+        let max = self.content_cols.saturating_sub(self.view_cols);
+        let scroll = self.scroll_x.entry(panel.to_string()).or_default();
+        let next = (*scroll as i64 + i64::from(delta)).clamp(0, max as i64) as usize;
+        let changed = next != *scroll;
+        *scroll = next;
+        changed
+    }
+
     /// 面板命中。
     pub(super) fn hit_at(&self, x: u16, y: u16) -> Option<&PanelHit> {
         self.hits
@@ -700,6 +744,7 @@ fn measure(
     viewport: u16,
     images: &local_image::LocalImageStore,
 ) -> u16 {
+    let width = block_columns(block, width);
     match (&block.kind, &block.buffer) {
         (BlockKind::Md(md), _) => {
             let key = key_of(block);
@@ -768,40 +813,46 @@ fn measure(
     }
 }
 
-/// row 子块的 (x 偏移, 宽度)：按 weights 分配，子块之间留 2 列。
+/// 块实际占用的列数：声明了 `width` 时按 8px 一列换算，否则取父级给的宽度。
+///
+/// 适用场景：测量与绘制每个块。示例：`width: 640` -> 80 列。
+fn block_columns(block: &PanelBlock, available: u16) -> u16 {
+    CANVAS
+        .block_width(block, f32::from(available))
+        .min(f32::from(u16::MAX)) as u16
+}
+
+/// row 子块的 (x 偏移, 宽度)：声明宽度原样，其余按 weights 分剩余列，子块之间留 2 列；
+/// 取整剩下的列给最后一个未声明宽度的子块。声明宽度之和超过 row 时向右延伸。
+///
+/// 适用场景：测量与绘制 row。示例：60 列、两个未声明子块 -> `[(0, 29), (31, 29)]`。
 fn child_widths(block: &PanelBlock, width: u16) -> Vec<(u16, u16)> {
-    let count = block.children.len();
-    if count == 0 {
-        return Vec::new();
-    }
-    let weights = match &block.kind {
-        BlockKind::Row(container) | BlockKind::Col(container) => &container.weights,
-        _ => return vec![(0, width); count],
-    };
-    let gap = 2_u16;
-    let usable = width.saturating_sub(gap * (count as u16 - 1));
-    let weights = (0..count)
-        .map(|index| {
-            weights
-                .get(index)
-                .copied()
-                .filter(|w| *w > 0.0)
-                .unwrap_or(1.0)
-        })
+    let mut widths = CANVAS
+        .row_widths(block, f32::from(width))
+        .into_iter()
+        .map(|width| width.min(f32::from(u16::MAX)) as u16)
         .collect::<Vec<_>>();
-    let total = weights.iter().sum::<f32>();
-    let mut offset = 0;
-    let mut out = Vec::with_capacity(count);
-    for (index, weight) in weights.iter().enumerate() {
-        let child = if index + 1 == count {
-            usable.saturating_sub(offset - (gap * index as u16).min(offset))
-        } else {
-            (f32::from(usable) * weight / total).floor() as u16
-        };
-        out.push((offset, child));
-        offset += child + gap;
+    let gaps = COLUMN_GAP.saturating_mul(widths.len().saturating_sub(1) as u16);
+    let used = widths
+        .iter()
+        .fold(gaps, |sum, width| sum.saturating_add(*width));
+    if used < width
+        && let Some(last) = block
+            .children
+            .iter()
+            .rposition(|child| child.width.is_none())
+    {
+        widths[last] += width - used;
     }
-    out
+    let mut offset = 0_u16;
+    widths
+        .into_iter()
+        .map(|child| {
+            let at = offset;
+            offset = offset.saturating_add(child).saturating_add(COLUMN_GAP);
+            (at, child)
+        })
+        .collect()
 }
 
 /// 叶子块的行内容。
@@ -993,6 +1044,7 @@ fn draw_block(
     width: u16,
     height: u16,
 ) {
+    let width = block_columns(block, width);
     let visible_start = vy.max(ctx.scroll);
     let visible_end = (vy + usize::from(height)).min(ctx.scroll + ctx.view_rows);
     if visible_start >= visible_end {
@@ -1176,7 +1228,6 @@ pub(super) fn draw_panel(
     let background = termframe::Style::new()
         .fg(palette.body)
         .bg(palette.background);
-    let mut inner = place.rect;
     if let Some(splitter) = place.splitter {
         let dragging = view.drag.is_some();
         let color = if dragging || hovered_splitter {
@@ -1204,18 +1255,13 @@ pub(super) fn draw_panel(
             &format!(" {} ", panel.title),
             style(ACCENT, false),
         );
-        inner = TuiRect::new(
-            place.rect.x + 1,
-            place.rect.y + 1,
-            place.rect.width.saturating_sub(2),
-            place.rect.height.saturating_sub(2),
-        );
     }
-    if inner.width < 8 || inner.height < 3 {
+    let inner = panel_inner(&place);
+    let Some(body) = panel_body(&place) else {
         return;
-    }
-    let x = inner.x + 1;
-    let width = inner.width.saturating_sub(2);
+    };
+    let x = body.x;
+    let width = body.width;
     // 标签栏。
     let close = "[×]";
     let layout_label = format!(
@@ -1318,9 +1364,9 @@ pub(super) fn draw_panel(
         ));
     }
     let header_row = PanelRow::Styled(status_segments);
-    // 正文。
-    let body_top = inner.y + 2;
-    let view_rows = usize::from(inner.y + inner.height - body_top);
+    // 正文：双向延伸的画布。纵向按行滚动；顶层块声明的宽度超出视口时画布向右延伸，横向滚动查看。
+    let body_top = body.y;
+    let view_rows = usize::from(body.height);
     let scroll = view.scroll.get(&panel.id).copied().unwrap_or(0);
     let keys = panel_block_keys(workspace, panel);
     let key_of = |block: &PanelBlock| -> String {
@@ -1349,54 +1395,109 @@ pub(super) fn draw_panel(
     }
     let content_rows = heights.iter().map(|h| usize::from(*h)).sum::<usize>()
         + usize::from(BLOCK_GAP) * heights.len().saturating_sub(1);
+    let content_cols = CANVAS
+        .canvas_width(&panel.blocks, f32::from(width))
+        .min(f32::from(u16::MAX)) as usize;
     view.content_rows = content_rows;
     view.view_rows = view_rows;
+    view.content_cols = content_cols;
+    view.view_cols = usize::from(width);
     let scroll = scroll.min(content_rows.saturating_sub(view_rows));
-    let mut ctx = DrawCtx {
-        frame,
-        top: body_top,
-        scroll,
-        view_rows,
+    let scroll_x = view
+        .scroll_x
+        .get(&panel.id)
+        .copied()
+        .unwrap_or(0)
+        .min(content_cols.saturating_sub(usize::from(width))) as u16;
+    // 状态行不滚动。
+    DrawCtx {
+        frame: &mut *frame,
+        top: inner.y + 1,
+        scroll: 0,
+        view_rows: 1,
         now,
         images,
-        hit_regions,
-    };
-    // 状态行不滚动。
-    let header_ctx_top = ctx.top;
-    ctx.top = inner.y + 1;
-    let saved = (ctx.scroll, ctx.view_rows);
-    ctx.scroll = 0;
-    ctx.view_rows = 1;
-    ctx.put_row(x, 0, width, &header_row);
-    ctx.top = header_ctx_top;
-    ctx.scroll = saved.0;
-    ctx.view_rows = saved.1;
-    if panel.blocks.is_empty() {
-        ctx.put_row(
-            x,
-            0,
-            width,
-            &PanelRow::Styled(vec![(
-                "(no blocks yet)".into(),
-                style(palette.muted, false),
-            )]),
+        hit_regions: &mut *hit_regions,
+    }
+    .put_row(x, 0, width, &header_row);
+    let empty = PanelRow::Styled(vec![(
+        "(no blocks yet)".into(),
+        style(palette.muted, false),
+    )]);
+    if content_cols <= usize::from(width) {
+        // 画布不比视口宽：直接画到屏幕。
+        let mut ctx = DrawCtx {
+            frame: &mut *frame,
+            top: body_top,
+            scroll,
+            view_rows,
+            now,
+            images,
+            hit_regions: &mut *hit_regions,
+        };
+        if panel.blocks.is_empty() {
+            ctx.put_row(x, 0, width, &empty);
+        }
+        let mut vy = 0_usize;
+        for (block, height) in panel.blocks.iter().zip(heights) {
+            draw_block(view, &mut ctx, &key_of, block, x, vy, width, height);
+            vy += usize::from(height + BLOCK_GAP);
+        }
+    } else {
+        // 画布更宽：先画到离屏行（画布坐标，x 从 0 起），再把可见列贴到屏幕。
+        let mut scratch = std::mem::take(&mut view.scratch);
+        scratch.iter_mut().for_each(RenderLine::clear);
+        scratch.resize_with(frame.len(), RenderLine::default);
+        let mut hits = Vec::new();
+        let mut ctx = DrawCtx {
+            frame: &mut scratch,
+            top: body_top,
+            scroll,
+            view_rows,
+            now,
+            images,
+            hit_regions: &mut hits,
+        };
+        let mut vy = 0_usize;
+        for (block, height) in panel.blocks.iter().zip(heights) {
+            draw_block(view, &mut ctx, &key_of, block, 0, vy, width, height);
+            vy += usize::from(height + BLOCK_GAP);
+        }
+        for y in body_top..body_top + body.height {
+            if let (Some(source), Some(target)) =
+                (scratch.get(usize::from(y)), frame.get_mut(usize::from(y)))
+            {
+                source.blit_columns(scroll_x, width, target, x);
+            }
+        }
+        hit_regions.extend(
+            hits.into_iter()
+                .filter_map(|hit| shift_hit(hit, scroll_x, x, width)),
         );
+        view.scratch = scratch;
     }
-    let mut vy = 0_usize;
-    for (block, height) in panel.blocks.iter().zip(heights) {
-        draw_block(view, &mut ctx, &key_of, block, x, vy, width, height);
-        vy += usize::from(height + BLOCK_GAP);
-    }
+    let mut indicators = Vec::new();
     if content_rows > view_rows {
-        // 滚动指示。
-        let indicator = format!(
-            " {}/{} ",
+        indicators.push(format!(
+            "{}/{}",
             scroll + view_rows.min(content_rows),
             content_rows
-        );
+        ));
+    }
+    if content_cols > usize::from(width) {
+        indicators.push(format!(
+            "↔ {}-{}/{}",
+            usize::from(scroll_x) + 1,
+            usize::from(scroll_x) + usize::from(width),
+            content_cols
+        ));
+    }
+    if !indicators.is_empty() {
+        // 滚动指示。
+        let indicator = format!(" {} ", indicators.join(" · "));
         let ix = inner.x + inner.width - termframe::text::display_width(&indicator) as u16;
         termframe::frame::styled_text(
-            ctx.frame,
+            frame,
             inner.y + inner.height - 1,
             ix,
             &indicator,
@@ -1405,10 +1506,67 @@ pub(super) fn draw_panel(
     }
 }
 
+/// 面板内框：modal 去掉边框。
+///
+/// 适用场景：绘制标签栏与计算正文。示例：modal 100x30 -> 98x28。
+fn panel_inner(place: &PanelPlacement) -> TuiRect {
+    if place.kind != PlacementKind::Modal {
+        return place.rect;
+    }
+    TuiRect::new(
+        place.rect.x + 1,
+        place.rect.y + 1,
+        place.rect.width.saturating_sub(2),
+        place.rect.height.saturating_sub(2),
+    )
+}
+
+/// 正文区域（标签栏与状态行之下、左右各留 1 列）；面板太小时为 `None`。
+///
+/// 适用场景：绘制正文与回执视口。示例：右侧 60x40 -> 58x38。
+fn panel_body(place: &PanelPlacement) -> Option<TuiRect> {
+    let inner = panel_inner(place);
+    (inner.width >= 8 && inner.height >= 3).then(|| {
+        TuiRect::new(
+            inner.x + 1,
+            inner.y + 2,
+            inner.width.saturating_sub(2),
+            inner.height - 2,
+        )
+    })
+}
+
+/// 离屏画布上的命中区换到屏幕：按横向滚动平移并裁到可见列，图表区记下左侧被裁掉的列。
+///
+/// 适用场景：画布宽于视口时贴图后。示例：画布第 90..100 列、滚动 80、视口从 x=10 起 -> 屏幕 20..30。
+fn shift_hit(mut hit: HitRegion, scroll_x: u16, view_x: u16, view_width: u16) -> Option<HitRegion> {
+    let visible = |from: u16, width: u16| {
+        let lo = from.max(scroll_x);
+        let hi = from
+            .saturating_add(width)
+            .min(scroll_x.saturating_add(view_width));
+        (lo < hi).then_some((lo, hi))
+    };
+    let (lo, hi) = visible(hit.rect.x, hit.rect.width)?;
+    hit.rect.x = view_x + (lo - scroll_x);
+    hit.rect.width = hi - lo;
+    for action in [&mut hit.left, &mut hit.right].into_iter().flatten() {
+        if let HitAction::ChartArea(region) = action {
+            let (lo, hi) = visible(region.x, region.width).unwrap_or((scroll_x, scroll_x));
+            region.skip_x += lo.saturating_sub(region.x);
+            region.x = view_x + (lo - scroll_x);
+            region.width = hi - lo;
+        }
+    }
+    Some(hit)
+}
+
 /// 面板键盘：modal 可见时接管键盘；否则只处理 F3 / F4 / F6。
 pub(super) enum PanelKey {
     Ui(PanelUiCommand),
     Scroll(i32),
+    /// 横向滚动（列，正数向右）。
+    ScrollX(i32),
     /// 被面板吞掉但不产生动作。
     Consumed,
 }
@@ -1442,6 +1600,8 @@ pub(super) fn panel_key(
             id: panel.id.clone(),
             layout: next_layout(PlacementKind::Modal),
         })),
+        KeyCode::Left => Some(PanelKey::ScrollX(-SCROLL_X_STEP)),
+        KeyCode::Right => Some(PanelKey::ScrollX(SCROLL_X_STEP)),
         KeyCode::Up | KeyCode::Char('k') => Some(PanelKey::Scroll(-1)),
         KeyCode::Down | KeyCode::Char('j') => Some(PanelKey::Scroll(1)),
         KeyCode::PageUp => Some(PanelKey::Scroll(-page)),
@@ -1497,7 +1657,17 @@ impl PanelView {
         if !inside {
             return (false, false);
         }
+        // 横向：横向滚轮，或 Shift+滚轮（与目录选择器相同）。
+        let shift = event.modifiers.contains(KeyModifiers::SHIFT);
         match event.kind {
+            MouseEventKind::ScrollLeft => return (true, self.scroll_x_by(&id, -SCROLL_X_STEP)),
+            MouseEventKind::ScrollRight => return (true, self.scroll_x_by(&id, SCROLL_X_STEP)),
+            MouseEventKind::ScrollUp if shift => {
+                return (true, self.scroll_x_by(&id, -SCROLL_X_STEP));
+            }
+            MouseEventKind::ScrollDown if shift => {
+                return (true, self.scroll_x_by(&id, SCROLL_X_STEP));
+            }
             MouseEventKind::ScrollUp => return (true, self.scroll_by(&id, -3)),
             MouseEventKind::ScrollDown => return (true, self.scroll_by(&id, 3)),
             MouseEventKind::Down(MouseButton::Left) => {
@@ -1573,6 +1743,12 @@ impl TuiState {
             bottom: modal(PanelLayout::Bottom),
         };
         app.sync_live_panel_overlay();
+        let viewports = self.live_panel_viewports(app, area);
+        if *app.common.panels.viewports() != viewports {
+            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+                PanelAppEvent::Viewports(viewports),
+            )));
+        }
         let workspace = Self::active_workspace_key(app);
         let panel = app
             .active_workspace_panels()
@@ -1636,6 +1812,39 @@ impl TuiState {
                     result,
                 }));
             });
+        }
+    }
+
+    /// 面板正文视口（spec px：8px 一列、16px 一行），与绘制用同一套摆放计算。
+    ///
+    /// 适用场景：batch_end 与已报告的视口比较，变化时投递给回执。示例：右侧 60 列面板 -> 宽 464px。
+    fn live_panel_viewports(&self, app: &WorkspaceApp, area: TuiRect) -> PanelViewports {
+        let body = |layout: PanelLayout, split: Option<f32>| {
+            let place = placement_for(layout, split, area, self.size);
+            panel_body(&place).map(|body| PanelViewport::from_cells(body.width, body.height))
+        };
+        let panels = app.active_workspace_panels();
+        PanelViewports {
+            workspace: app
+                .common
+                .workspace
+                .workspaces
+                .get(app.active_workspace())
+                .map(|workspace| workspace.path.clone()),
+            layouts: LayoutViewports {
+                auto: body(PanelLayout::Auto, None),
+                right: body(PanelLayout::Right, None),
+                bottom: body(PanelLayout::Bottom, None),
+                modal: body(PanelLayout::Modal, None),
+            },
+            panels: panels
+                .map(|panels| panels.panels())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|panel| {
+                    body(panel.layout(), panel.user_split).map(|size| (panel.id.clone(), size))
+                })
+                .collect(),
         }
     }
 
@@ -1726,6 +1935,13 @@ impl TuiState {
             PanelKey::Scroll(delta) => {
                 if let Some(panel) = active
                     && self.panel_view.scroll_by(&panel.id, delta)
+                {
+                    self.dirty = true;
+                }
+            }
+            PanelKey::ScrollX(delta) => {
+                if let Some(panel) = active
+                    && self.panel_view.scroll_x_by(&panel.id, delta)
                 {
                     self.dirty = true;
                 }

@@ -240,8 +240,13 @@ pub const RESULT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// 单次命令的回执结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AckOutcome {
-    /// gsdv 应用完事件：每个事件的结果（可能少于事件数：缺的视为成功）。
-    Acked(Vec<EventAck>),
+    /// gsdv 应用完事件：每个事件的结果（可能少于事件数：缺的视为成功）与目标面板视口。
+    Acked {
+        /// 每个事件的结果。
+        acks: Vec<EventAck>,
+        /// 目标面板正文的可见尺寸（spec px）。
+        viewport: Option<super::canvas::PanelViewport>,
+    },
     /// 对端不回执（旧版 gsdv）：与以前一样静默成功。
     Unsupported,
     /// 回执了 hello，但结果没在时限内到达。
@@ -278,7 +283,10 @@ pub fn read_acks<R: std::io::BufRead>(
         if value.get("ack").and_then(Value::as_str) == Some("hello") {
             hello = true;
         } else if value.get("done").is_some() {
-            return AckOutcome::Acked(acks);
+            let viewport = value
+                .get("viewport")
+                .and_then(super::canvas::PanelViewport::from_value);
+            return AckOutcome::Acked { acks, viewport };
         } else if let Some(ack) = EventAck::from_value(&value) {
             acks.push(ack);
         }

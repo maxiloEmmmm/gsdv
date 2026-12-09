@@ -450,6 +450,8 @@ pub(super) struct ChartRegion {
     pub height: u16,
     /// 画布顶部被滚出的行数：屏幕 `y` 对应画布第 `skip` 行。
     pub skip: u16,
+    /// 画布左侧被横向滚出的列数：屏幕 `x` 对应画布第 `skip_x` 列（面板画布横向滚动时）。
+    pub skip_x: u16,
 }
 
 impl ChartRegion {
@@ -464,7 +466,7 @@ impl ChartRegion {
     fn local(&self, column: u16, row: u16) -> (u16, u16) {
         let column = column.clamp(self.x, self.x + self.width.saturating_sub(1));
         let row = row.clamp(self.y, self.y + self.height.saturating_sub(1));
-        (column - self.x, row - self.y + self.skip)
+        (column - self.x + self.skip_x, row - self.y + self.skip)
     }
 }
 
@@ -965,6 +967,7 @@ impl TuiChartRenderer<'_> {
                         width,
                         height: area.height,
                         skip,
+                        skip_x: 0,
                     })),
                     right: None,
                 });
@@ -1012,6 +1015,7 @@ impl TuiChartRenderer<'_> {
                     width: rect.width,
                     height: rect.height,
                     skip,
+                    skip_x: 0,
                 })),
                 right: None,
             });

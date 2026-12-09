@@ -14,7 +14,11 @@ const USAGE: &str = "usage:
   gsdv panel append --id ID --block B [--rows JSON] [--line TEXT]... [--text TEXT]
   gsdv panel status --id ID --state running|ok|failed [--text T]
   gsdv panel close  --id ID
-  gsdv panel send   [--id ID] JSON|-        (raw event object or array; `-` reads stdin)";
+  gsdv panel send   [--id ID] JSON|-        (raw event object or array; `-` reads stdin)
+  gsdv panel viewport --id ID                (print the panel's visible size; changes nothing)
+
+Inside gsdv every command prints the target panel's visible size as
+`panel ID viewport: WxH px` (8 px = 1 terminal column, 16 px = 1 row).";
 
 /// 解析出的单次操作：默认面板 id + 事件。
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +172,8 @@ where
             vec![event]
         }
         "close" => vec![json!({"op": "close"})],
+        // 只读：不发事件，回执里带视口。
+        "viewport" => Vec::new(),
         "send" => {
             let raw = match raw.as_deref() {
                 None | Some("-") => stdin()?,
@@ -201,10 +207,15 @@ pub const EXIT_REJECTED: i32 = 1;
 /// 退出码：命令用法错误或事件没通过本地校验。
 pub const EXIT_USAGE: i32 = 2;
 
-/// 把回执变成 stderr 文本与退出码。`events` 用于在多事件时标出是哪一个。
+/// 把回执变成输出与退出码：视口写 stdout，错误写 stderr。`events` 用于在多事件时标出是哪一个。
+///
+/// 适用场景：`gsdv panel` 收到回执后。示例：全部成功、视口 640x480 ->
+/// stdout `panel plan viewport: 640x480 px`，返回 0。
 pub fn report_outcome(
     outcome: &client::AckOutcome,
+    panel: &str,
     events: &[Value],
+    stdout: &mut impl std::io::Write,
     stderr: &mut impl std::io::Write,
 ) -> i32 {
     match outcome {
@@ -218,7 +229,14 @@ pub fn report_outcome(
             );
             0
         }
-        client::AckOutcome::Acked(acks) => {
+        client::AckOutcome::Acked { acks, viewport } => {
+            if let Some(viewport) = viewport {
+                let _ = writeln!(
+                    stdout,
+                    "panel {panel} viewport: {}x{} px",
+                    viewport.width, viewport.height
+                );
+            }
             let mut code = 0;
             for (index, ack) in acks.iter().enumerate() {
                 let Some(error) = &ack.error else {
@@ -272,7 +290,13 @@ where
         return 0;
     };
     match client::send_oneshot(&endpoint, &command.panel, &command.events) {
-        Ok(outcome) => report_outcome(&outcome, &command.events, &mut std::io::stderr()),
+        Ok(outcome) => report_outcome(
+            &outcome,
+            &command.panel,
+            &command.events,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        ),
         Err(error) if error.to_string().contains("too large") => {
             eprintln!("gsdv panel: {error:#}");
             EXIT_USAGE

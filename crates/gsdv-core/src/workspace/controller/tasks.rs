@@ -366,8 +366,8 @@ pub async fn serve_panel_connection<R, W>(
         return;
     };
     match tokio::time::timeout(ack_wait, reply).await {
-        Ok(Ok(acks)) => {
-            let _ = write.write_all(ack::encode_acks(&acks).as_bytes()).await;
+        Ok(Ok(report)) => {
+            let _ = write.write_all(ack::encode_acks(&report).as_bytes()).await;
             let _ = write.flush().await;
         }
         Ok(Err(_)) => hook::hook_info(format_args!("panel stream ack dropped conn={conn}")),

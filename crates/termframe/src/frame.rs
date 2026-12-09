@@ -8,7 +8,7 @@
 
 use crate::geom::Rect;
 use crate::style::Style;
-use crate::text::{ansi_display_width, clip_text_to, display_width};
+use crate::text::{ansi_display_width, ansi_slice_columns, clip_text_to, display_width};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthChar;
@@ -154,6 +154,53 @@ impl Line {
             width,
             text: text.into(),
         });
+    }
+
+    /// 把本行的列区间 `[start, start + width)` 画到 `dest` 的 `dest_x` 处：底图与 overlay 都按列裁剪，
+    /// 被边界切开的宽字符换成空格，overlay 保持原有的叠放顺序。
+    ///
+    /// 适用场景：横向滚动的离屏画布贴到屏幕。示例：画布第 40..120 列 -> 屏幕第 10..90 列。
+    pub fn blit_columns(&self, start: u16, width: u16, dest: &mut Line, dest_x: u16) {
+        let end = start.saturating_add(width);
+        let (lo, hi) = (usize::from(start), usize::from(end).min(self.base.len()));
+        if lo < hi {
+            let mut text = String::with_capacity(hi - lo);
+            for (column, ch) in self.base[lo..hi].iter().enumerate() {
+                let at = lo + column;
+                let cut_left = *ch == WIDE_FILL;
+                let cut_right = at + 1 == hi
+                    && self.base.get(at + 1) == Some(&WIDE_FILL)
+                    && hi < self.base.len();
+                if cut_left || cut_right {
+                    text.push(' ');
+                } else {
+                    text.push(*ch);
+                }
+            }
+            dest.set_base_text(dest_x, &text, (hi - lo) as u16);
+        }
+        for overlay in &self.overlays {
+            let (from, to) = overlay.span();
+            let (lo, hi) = (from.max(start), to.min(end));
+            if lo >= hi {
+                continue;
+            }
+            let x = dest_x + (lo - start);
+            let text = if lo == from && hi == to {
+                overlay.text.clone()
+            } else {
+                OverlayText::Owned(ansi_slice_columns(
+                    &overlay.text,
+                    usize::from(lo - from),
+                    usize::from(hi - lo),
+                ))
+            };
+            dest.overlays.push(Overlay {
+                x,
+                width: hi - lo,
+                text,
+            });
+        }
     }
 
     /// 追加带样式的文本 overlay。

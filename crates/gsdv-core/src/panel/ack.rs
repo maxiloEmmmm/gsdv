@@ -2,8 +2,10 @@
 //!
 //! `gsdv panel` 在 hello 里带 `"ack": true`；gsdv 收到 hello 立即回一行 `{"ack":"hello"}`，
 //! 连接结束（bye / EOF）后由 app 在应用完事件时通过 [`AckSender`] 交回结果，连接任务再写回
-//! 每个事件一行 `{"ok":true}` / `{"ok":false,"error":…,"hint":…}`，最后一行 `{"done":true}`。
+//! 每个事件一行 `{"ok":true}` / `{"ok":false,"error":…,"hint":…}`，最后一行 `{"done":true}`；
+//! 已知目标面板的可见视口时 done 行带 `"viewport":{"width":…,"height":…}`（spec px）。
 
+use super::canvas::PanelViewport;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -66,14 +68,31 @@ pub const HELLO_ACK_LINE: &str = r#"{"ack":"hello","v":1}"#;
 /// 结果结束行。
 pub const DONE_LINE: &str = r#"{"done":true}"#;
 
-/// 编码回执：每个事件一行，最后 `done`。
-pub fn encode_acks(acks: &[EventAck]) -> String {
+/// 一次单次命令的完整回执：每个事件的结果 + 目标面板的可见视口。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AckReport {
+    /// 每个事件的结果（按到达顺序）。
+    pub acks: Vec<EventAck>,
+    /// 目标面板正文的可见尺寸（前端还没报告过时为 `None`）。
+    pub viewport: Option<PanelViewport>,
+}
+
+/// 编码回执：每个事件一行，最后 `done`（带视口时附在 done 行）。
+///
+/// 适用场景：连接任务写回执。示例：一个成功事件 + 640x480 ->
+/// `{"i":0,"ok":true}` 与 `{"done":true,"viewport":{"width":640,"height":480}}`。
+pub fn encode_acks(report: &AckReport) -> String {
     let mut out = String::new();
-    for (index, ack) in acks.iter().enumerate() {
+    for (index, ack) in report.acks.iter().enumerate() {
         out.push_str(&ack.to_value(index).to_string());
         out.push('\n');
     }
-    out.push_str(DONE_LINE);
+    match report.viewport {
+        Some(viewport) => {
+            out.push_str(&json!({"done": true, "viewport": viewport.to_value()}).to_string());
+        }
+        None => out.push_str(DONE_LINE),
+    }
     out.push('\n');
     out
 }
@@ -83,7 +102,7 @@ pub fn encode_acks(acks: &[EventAck]) -> String {
 /// 包一层 `Arc<Mutex<Option<_>>>`，让携带它的 `PanelAppEvent` 仍可 `Clone` / `Debug`；
 /// 只有第一次 `send` 生效。
 #[derive(Clone)]
-pub struct AckSender(Arc<Mutex<Option<oneshot::Sender<Vec<EventAck>>>>>);
+pub struct AckSender(Arc<Mutex<Option<oneshot::Sender<AckReport>>>>);
 
 impl std::fmt::Debug for AckSender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -92,15 +111,15 @@ impl std::fmt::Debug for AckSender {
 }
 
 impl AckSender {
-    pub fn channel() -> (Self, oneshot::Receiver<Vec<EventAck>>) {
+    pub fn channel() -> (Self, oneshot::Receiver<AckReport>) {
         let (tx, rx) = oneshot::channel();
         (Self(Arc::new(Mutex::new(Some(tx)))), rx)
     }
 
-    pub fn send(&self, acks: Vec<EventAck>) {
+    pub fn send(&self, report: AckReport) {
         let sender = self.0.lock().ok().and_then(|mut slot| slot.take());
         if let Some(sender) = sender {
-            let _ = sender.send(acks);
+            let _ = sender.send(report);
         }
     }
 }
