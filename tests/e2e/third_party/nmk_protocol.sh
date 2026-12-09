@@ -338,7 +338,8 @@ def round7(tmp, binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(spec + '/r001.root.md', "# Requirements\n")
+  # The repository's default (spec) branch is declared in its root.md.
+  File.write(spec + '/r001.root.md', "# Requirements\n\n目标分支：main\n")
   File.write(desktop + '/root.md', "# Desktop\n")
   # A `###` checkbox heading in a step body is body text, never a node of its own.
   File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
@@ -375,8 +376,9 @@ def round7(tmp, binary)
     require 'json'
     case_name = 'aaaaaa/k3f9'
     abort 'gsdv injected a Cargo directory' if ENV.key?('CARGO_TARGET_DIR')
-    # Lease, heartbeat and pause files live in the NMK store directory, two levels above the run checkout.
-    store = File.expand_path('../..')
+    # Lease, heartbeat and pause files live in the NMK store directory, three levels above the
+    # run checkout (<nmk_dir>/runs/<repo-key>/rN).
+    store = File.expand_path('../../..')
     lease = File.join(store, 'fixture-desktop-lease')
     case ARGV.fetch(0)
     when 'acquire'
@@ -425,7 +427,7 @@ def round7(tmp, binary)
     File.write(File.join(ENV.fetch('NMK_OUTPUT_DIR'), 'report.txt'), "#{suite} #{outcome[:status]}\n")
     puts JSON.generate(cases: {(benchmark ? 'aaaaaa/b7q0' : case_name) => outcome})
   SUITE
-  git(@workspace, 'init', '-q')
+  git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
@@ -533,9 +535,12 @@ def round7(tmp, binary)
   # other projects are in its ▾ picker.
   node_menu('[ ▤ ]', 'Start agent')
   identity(repo_n)
-  header = until_true('project picker') { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.first.then { |l| l if l.include?('▾') } }
+  # The workspace N's row sits above the repository row.
+  header, row = until_true('project picker') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.each_with_index.find { |l, _| l.include?('▤') && l.include?('▾') }
+  end
   x = header.index('▾', header.index('▤') + 1) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};1M\e[<0;#{x};1m")
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   node_menu('server', 'Start agent')
   identity(server_n)
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
@@ -742,7 +747,7 @@ def round7(tmp, binary)
   abort "unexpected probe attempts: #{statuses}" unless statuses.sort == %w[cancelled passed passed]
   abort 'probe completion woke K again' if digests(worker).any? { |digest| digest.include?("Suite probe #{change}") }
   puts 'PASS streamed probe progress, queue cancellation, lease handoff and evidence'
-  abort 'the second run slot was unused' unless File.exist?(File.join(@nmk_dir, 'runs', 'r2', '.git'))
+  abort 'the second run slot was unused' if Dir.glob(File.join(@nmk_dir, 'runs', 'workspace-*', 'r2', '.git')).empty?
   abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
   # The gate is in the ledger before it runs: hold it before its lease, then check the
   # record, a repeat (duplicate) and another text (refused while the gate is in flight).
@@ -793,7 +798,7 @@ def round7(tmp, binary)
   defect = 'Wheel scrolls twice per notch; repro: scroll the list once; impact: keyboard e2e flakes'
   rejected(kb, 'only a manager may report', 'report', change, 'bbbbbb', defect)
   rejected(m1, 'is the step of', 'report', change, 'aaaaaa', defect)
-  rejected(m1, 'no step p001', 'report', change, 'p001', defect)
+  rejected(m1, 'no node p001', 'report', change, 'p001', defect)
   rejected(m1, 'no step', 'report', change, task_n, defect)
   reported = cli(m1, 'report', change, 'bbbbbb', defect)
   report_id = reported.fetch('decision_id')
@@ -1344,7 +1349,7 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@test \"$$NMK_SUITE\" = keyboard && test -d \"$$NMK_OUTPUT_DIR\" || { echo 'nmk-run: NMK_SUITE must be keyboard and NMK_OUTPUT_DIR a directory' >&2; exit 2; }\n\t@exec ruby suite.rb run\n")
@@ -1374,7 +1379,7 @@ begin
   File.write(@workspace + '/.gitignore', "target/\n")
   FileUtils.mkdir_p(@workspace + '/target/debug')
   File.write(@workspace + '/target/debug/project-output', 'local')
-  git(@workspace, 'init', '-q')
+  git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
@@ -1545,7 +1550,7 @@ begin
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
   abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
-  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', 'target-r*')).empty?
+  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', '**', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
