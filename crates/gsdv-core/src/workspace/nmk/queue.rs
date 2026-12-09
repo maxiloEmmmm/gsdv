@@ -117,10 +117,21 @@ impl<D: Default> WorkspaceRuntime<D> {
             .and_then(|change| change.branches.get(worker))
             .cloned()
             .unwrap_or_default();
-        let trunk = state
-            .trunk
+        let lane = state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.base.clone())
+            .or_else(|| {
+                let node = self.nmk_requirement(index, state.changes.get(change_id)?.target())?;
+                self.nmk_node_lane(index, node).ok()
+            });
+        let trunk = lane
             .as_ref()
-            .map(|trunk| trunk.branch.clone())
+            .map(|lane| lane.branch.clone())
+            .unwrap_or_default();
+        let repo = lane
+            .as_ref()
+            .map(|lane| self.nmk_repo_path(index, &lane.repo).display().to_string())
             .unwrap_or_default();
         let path = &self.slots[index].data.path;
         let worktree = state
@@ -133,7 +144,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                     .flatten()
                     .map(|dir| dir.join("worktrees").join(worker))
             })
-            .map(|tree| format!("\nYour private worktree: {}, on branch {branch} (made from the trunk {trunk}). It holds only this change. Commit your work there yourself (git add, git commit). On `result` gsdv checks the branch (all committed, only your own commits, no ignored files added) and puts it in the trial worktree for the user to try; the trunk gets it as one commit once the user accepts.", tree.display()))
+            .map(|tree| format!("\nYour private worktree: {}, on branch {branch} (made from {trunk} of the repository {repo}). It holds only this change. Commit your work there yourself (git add, git commit). On `result` gsdv checks the branch (all committed, only your own commits, no ignored files added) and puts it in the trial worktree for the user to try; {trunk} gets it as one commit once the user accepts. Never edit gsdv-spec/: requirement documents change only through N (ask M when one must change).", tree.display()))
             .unwrap_or_default();
         let entry = MailEntry::new(
             Some((change_id, round)),

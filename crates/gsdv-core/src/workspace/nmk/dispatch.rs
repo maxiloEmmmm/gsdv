@@ -168,19 +168,14 @@ impl<D: Default> WorkspaceRuntime<D> {
             Command::Submit { kind, text } => {
                 let source = self.nmk_check_submitter(index, actor, kind)?;
                 if kind == NmkTaskKind::Development {
-                    let trunk = self.slots[index]
-                        .data
-                        .nmk
-                        .trunk
-                        .as_ref()
-                        .ok_or("NMK trunk is not ready")?;
+                    let trunk = self.nmk_spec_branch(index, &source.repo)?;
                     return Ok(Handled::Submit(super::spec::SubmitJob {
                         workspace: req.workspace,
                         actor: req.agent_id,
                         token: req.token,
                         text,
                         node: source,
-                        trunk: trunk.branch.clone(),
+                        trunk,
                     }));
                 }
                 self.nmk_submit(index, actor, kind, &text)
@@ -564,7 +559,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             response["manager"] = json!(manager);
             return Ok(response);
         }
-        let hint = self.nmk_shared_dirty_hint(index);
+        let hint = self.nmk_dirty_hint(index, &source.repo);
         // M picks the K for development; the submit reaches it together with the portrait.
         let submit = format!(
             "submit {change_id} {kind} plan 0 from {actor}; node={}; document={}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan 0 --to K` or `--new`.",
@@ -783,13 +778,21 @@ impl<D: Default> WorkspaceRuntime<D> {
         change.results.remove(worker);
         change.merges.remove(worker);
         let development = change.kind == NmkTaskKind::Development;
-        // The change's branch for this K, made from the trunk head when its tree gets it.
-        let branch = state.assign_branch(change_id, worker);
+        // The change's branch for this K, made from the target branch head when its tree gets it.
+        let repo = self
+            .nmk_requirement(
+                index,
+                self.slots[index].data.nmk.changes[change_id].target(),
+            )
+            .map(|node| node.repo.clone())
+            .unwrap_or_default();
+        let branch = self.nmk_assign_branch(index, change_id, worker);
+        let state = &mut self.slots[index].data.nmk;
         let next = state.active_marker(worker);
         let holding = state.workers[worker].active.clone();
         let mut response = json!({"change_id":change_id, "worker_id":worker, "plan":round,
             "queued":true, "branch":branch});
-        if development && let Some(hint) = self.nmk_shared_dirty_hint(index) {
+        if development && let Some(hint) = self.nmk_dirty_hint(index, &repo) {
             response["shared_uncommitted"] = json!(hint);
         }
         let now = next.as_ref().is_some_and(|next| next.change == change_id)

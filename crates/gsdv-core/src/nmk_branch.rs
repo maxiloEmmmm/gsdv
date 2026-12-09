@@ -1,6 +1,7 @@
-//! One branch per change (`nmk/c84`), checked out in its K's worktree. The K commits there
-//! with the user's identity (D14); `result` checks the branch before anything uses it; an
-//! accepted change's branch is archived as a tag for 7 days once it is in the trunk.
+//! One branch per change, checked out in its K's worktree: `nmk/<line>-<intent>` when the step
+//! has an intent (2.9), else `nmk/<change>`. The K commits there with the user's identity
+//! (D14); `result` checks the branch before anything uses it; an accepted change's branch is
+//! archived as a tag for 7 days once it is in its target branch.
 use super::nmk_git::{git, git_exit, git_input, git_input_exit};
 use super::nmk_model::NmkWorktree;
 use super::nmk_trunk::{self, HEADS, Merged};
@@ -13,17 +14,71 @@ pub const BRANCH_PREFIX: &str = "nmk/";
 pub const ARCHIVE_PREFIX: &str = "refs/tags/nmk/archive/";
 /// Subject of the commit gsdv makes of a K's unfinished work before its tree switches.
 pub const WIP_MESSAGE: &str = "wip (gsdv)";
+/// Requirement documents in a repository; a K's branch must not touch them (2.5).
+pub const SPEC_PREFIX: &str = "gsdv-spec/";
 /// How long an archive tag is kept, in seconds (D7: 7 days).
 pub const ARCHIVE_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// Branch of a change for one K: the first K gets `nmk/<change>`, a further K of the same
-/// (older, multi-K) change `nmk/<change>-<k>`. Example: ("c84", "k3", false) -> "nmk/c84".
-pub fn branch_name(change: &str, worker: &str, taken: bool) -> String {
+/// Older naming, kept for v1 migration and a further K of an older multi-K change: the first
+/// K gets `nmk/<change>`, a further K `nmk/<change>-<k>`. Example: ("c84", "k3", true) -> "nmk/c84-k3".
+pub fn legacy_name(change: &str, worker: &str, taken: bool) -> String {
     if taken {
         format!("{BRANCH_PREFIX}{change}-{worker}")
     } else {
         format!("{BRANCH_PREFIX}{change}")
     }
+}
+
+/// The release line of a target branch: its last segment (2.9).
+/// Example: "release/3.2" -> "3.2"; "main" -> "main".
+pub fn line(target: &str) -> &str {
+    target.rsplit('/').next().unwrap_or(target)
+}
+
+/// Branch name of a change (2.9, G13=a): with an intent `nmk/<line>-<intent>` (the same in every
+/// repository of that intent and line), else `nmk/<change>`; a name another in-flight change of
+/// the same repository holds (`taken`) gets `-<step>`; a name git would refuse falls back to
+/// `nmk/<change>`. Example: (Some("upload-retry"), "release/3.2", "k3f9aa", "c91", []) ->
+/// "nmk/3.2-upload-retry".
+pub fn name(
+    intent: Option<&str>,
+    target: &str,
+    step: &str,
+    change: &str,
+    taken: &[String],
+) -> String {
+    let fallback = format!("{BRANCH_PREFIX}{change}");
+    let Some(intent) = intent else {
+        return fallback;
+    };
+    let mut name = format!("{BRANCH_PREFIX}{}-{intent}", line(target));
+    if taken.contains(&name) {
+        name = format!("{name}-{step}");
+    }
+    if valid_ref(&name) && !taken.contains(&name) {
+        name
+    } else {
+        fallback
+    }
+}
+
+/// Whether `git check-ref-format` would accept `refs/heads/<name>` (its documented rules).
+/// Example: "nmk/3.2-a" -> true; "nmk/.x" -> false; "nmk/a..b" -> false.
+pub fn valid_ref(name: &str) -> bool {
+    const BAD: [char; 8] = [' ', '~', '^', ':', '?', '*', '[', '\\'];
+    !name.is_empty()
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && name != "@"
+        && !name
+            .chars()
+            .any(|c| c.is_ascii_control() || BAD.contains(&c))
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 /// Serializes `worktree add/remove` and branch switches: evicting k2 and re-dispatching it
@@ -40,12 +95,20 @@ pub async fn lock_trees() -> tokio::sync::MutexGuard<'static, ()> {
 pub struct Switch {
     /// Change the tree must hold, e.g. "c84".
     pub change: String,
-    /// Its branch, e.g. "nmk/c84".
+    /// Its branch, e.g. "nmk/3.2-upload-retry".
     pub branch: String,
     /// Plan the tree is brought up to date for, e.g. 2.
     pub plan: u64,
-    /// Merge the trunk into the branch afterwards (a new plan, a return, coming back to it).
+    /// Merge the target branch into the branch afterwards (a new plan, a return, coming back).
     pub merge_trunk: bool,
+    /// The change gets its first tree: an existing branch of that name is not NMK's (G5=a),
+    /// so the next name in `fallbacks` is taken instead.
+    pub fresh: bool,
+    /// Names to try in order when `branch` already exists for a fresh change, e.g.
+    /// ["nmk/3.2-upload-retry-k3f9aa", "nmk/c91"].
+    pub fallbacks: Vec<String>,
+    /// Repository the tree belongs to, relative to the workspace, e.g. "svc/zettos-task".
+    pub repo: PathBuf,
 }
 
 /// Commit everything a tree holds as "wip (gsdv)" so a branch switch or a removal keeps it;
@@ -64,22 +127,36 @@ pub async fn wip(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Put `worker`'s tree on the branch of its change: create the tree (`worktree add`, the
-/// branch from the trunk head when it is new), or switch an existing tree after committing
-/// what it held as wip, then merge the trunk when asked (conflict markers are left for the K).
-/// Example: k3 on nmk/c79 -> wip commit, `switch nmk/c84`, `merge main` -> markers in a.rs.
-/// Returns the tree and the files still holding conflict markers.
+/// Put `worker`'s tree on the branch of its change in `repo`: create the tree (`worktree add`,
+/// the branch from the target branch head when it is new), or switch an existing tree after
+/// committing what it held as wip, then merge the target branch when asked (conflict markers
+/// are left for the K). A fresh change whose name is taken by a branch NMK did not make gets
+/// the next fallback name (G5=a). Example: k3 on nmk/c79 -> wip commit, `switch nmk/c84`,
+/// `merge main` -> markers in a.rs. Returns the tree, the files still holding conflict
+/// markers and the branch actually used.
 pub async fn switch(
     repo: &Path,
     dir: &Path,
     worker: &str,
     trunk: &str,
-    subdir: &Path,
     to: &Switch,
-) -> Result<(NmkWorktree, Vec<String>)> {
+) -> Result<(NmkWorktree, Vec<String>, String)> {
     let _ops = TREE_OPS.lock().await;
     let path = dir.join("worktrees").join(worker);
-    let existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
+    let mut to = to.clone();
+    let mut existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
+    if to.fresh && existed {
+        for name in std::mem::take(&mut to.fallbacks) {
+            to.branch = name;
+            existed = nmk_trunk::branch_head(repo, &to.branch).await?.is_some();
+            if !existed {
+                break;
+            }
+        }
+        if existed {
+            bail!("{} already exists and is not an NMK branch", to.branch);
+        }
+    }
     if existed {
         for previous in trees_on(repo, &to.branch).await? {
             if previous == path {
@@ -121,13 +198,13 @@ pub async fn switch(
     }
     let markers = unresolved(&path).await?;
     let tree = NmkWorktree {
-        cwd: path.join(subdir),
+        cwd: path.clone(),
         path,
         change: Some(to.change.clone()),
         plan: Some(to.plan),
-        repo: PathBuf::new(),
+        repo: to.repo.clone(),
     };
-    Ok((tree, markers))
+    Ok((tree, markers, to.branch))
 }
 
 /// Files of a tree still holding conflict markers, e.g. after a trunk merge left src/a.rs.
@@ -232,6 +309,18 @@ pub async fn check_result(
         .lines()
         .map(str::to_owned)
         .collect();
+    // Documents change only through N's spec commands, on the spec branch (2.5).
+    let spec: Vec<String> = files
+        .iter()
+        .filter(|file| file.starts_with(SPEC_PREFIX))
+        .cloned()
+        .collect();
+    if !spec.is_empty() {
+        return Ok(Checked::Refused(format!(
+            "{branch} changes requirement documents, which only N's spec commands may change: {}. Revert them on your branch (git checkout {trunk} -- gsdv-spec, commit) and report what should change to M with `ask`",
+            sample(&spec)
+        )));
+    }
     if !files.is_empty()
         && let Merged::Conflict(conflicts) = nmk_trunk::merge_tree(tree, trunk, &head).await?
     {
@@ -272,14 +361,19 @@ pub fn sample(paths: &[String]) -> String {
     }
 }
 
-/// Archive a branch whose change reached the trunk or was withdrawn: an annotated tag
-/// `nmk/archive/<name>` keeps its commits for [`ARCHIVE_SECS`], the branch is deleted, and a
-/// tree still on it is detached first. Example: nmk/c84 -> tag nmk/archive/c84, branch gone.
-pub async fn archive(repo: &Path, branch: &str) -> Result<()> {
+/// Archive a branch whose change reached its target branch or was withdrawn: an annotated tag
+/// `nmk/archive/<change>` keeps its commits for [`ARCHIVE_SECS`] (an older `nmk/<change>-<k>`
+/// keeps its own name), the branch is deleted, and a tree still on it is detached first.
+/// Example: (nmk/3.2-upload-retry, c91) -> tag nmk/archive/c91, branch gone.
+pub async fn archive(repo: &Path, branch: &str, change: &str) -> Result<()> {
     let Some(head) = nmk_trunk::branch_head(repo, branch).await? else {
         return Ok(());
     };
-    let name = branch.strip_prefix(BRANCH_PREFIX).unwrap_or(branch);
+    let own = format!("{BRANCH_PREFIX}{change}");
+    let name = match branch.strip_prefix(BRANCH_PREFIX) {
+        Some(rest) if branch.starts_with(&own) => rest,
+        _ => change,
+    };
     let tag = format!("{ARCHIVE_PREFIX}{name}");
     let message = format!("gsdv nmk archive of {branch}");
     // Annotated, so the tag carries the archive time that `prune_archives` reads.

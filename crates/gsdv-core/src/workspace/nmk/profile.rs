@@ -10,7 +10,6 @@ use crate::nmk_profile::{
 };
 use crate::nmk_scheduler::{self, Pick, serial};
 use crate::nmk_socket::{Reply, Request};
-use crate::nmk_worktree;
 use serde_json::json;
 
 /// 画像后台任务的上限；超时则 M 照常收到提交，只是画像显示不可用。
@@ -104,6 +103,18 @@ fn worker_work(state: &NmkState, worker: &str) -> Option<(String, Phase)> {
         })
 }
 impl<D: Default> WorkspaceRuntime<D> {
+    /// 变更的车道：切出时记下的，否则按它的 step 现在解析。Example: c88 -> svc/a · release/3.2。
+    fn nmk_change_lane(
+        &self,
+        index: usize,
+        change: &NmkChange,
+    ) -> Option<crate::nmk_model::LaneKey> {
+        change.base.clone().or_else(|| {
+            let node = self.nmk_requirement(index, change.target())?;
+            self.nmk_node_lane(index, node).ok()
+        })
+    }
+
     /// 从台账拷出画像输入（只拷需要的字段），e.g. c84 on step marjie -> m1 的 K、同 step 历史。
     fn nmk_profile_input(&self, index: usize, change_id: &str) -> Option<Input> {
         let workspace = &self.slots[index].data;
@@ -128,16 +139,23 @@ impl<D: Default> WorkspaceRuntime<D> {
             })
             .map(|(id, _)| (*id).clone())
             .collect();
-        let open: Vec<(String, Vec<String>)> = ordered
+        // 在途冲突看全部在途变更（不论目标分支）；文件按（仓库, 路径）计，别的仓库自然不重合。
+        let open: Vec<(String, String, Vec<String>)> = ordered
             .iter()
             .filter(|(id, other)| {
                 *id != change_id && !other.accepted() && !other.workers.is_empty()
             })
-            .map(|(id, other)| ((*id).clone(), other.workers.iter().cloned().collect()))
+            .map(|(id, other)| {
+                let lane = self
+                    .nmk_change_lane(index, other)
+                    .map(|lane| lane.to_string())
+                    .unwrap_or_default();
+                ((*id).clone(), lane, other.workers.iter().cloned().collect())
+            })
             .collect();
         let path = &workspace.path;
         let mut needed: BTreeSet<String> = history.iter().cloned().collect();
-        needed.extend(open.iter().map(|(id, _)| id.clone()));
+        needed.extend(open.iter().map(|(id, _, _)| id.clone()));
         let workers: Vec<WorkerInput> = state
             .workers
             .iter()
@@ -189,10 +207,19 @@ impl<D: Default> WorkspaceRuntime<D> {
                         .map(|(cid, _)| (*cid).clone())
                         .collect(),
                     recent,
-                    tree: state
-                        .worktrees
-                        .get(id)
-                        .map(|tree| (tree.path.clone(), "HEAD".to_owned())),
+                    tree: state.worktrees.get(id).map(|tree| {
+                        let trunk = tree
+                            .change
+                            .as_ref()
+                            .and_then(|change| state.changes.get(change))
+                            .and_then(|change| change.base.as_ref())
+                            .map_or_else(
+                                || "HEAD".to_owned(),
+                                |base| format!("refs/heads/{}", base.branch),
+                            );
+                        (tree.path.clone(), trunk)
+                    }),
+                    repo: state.worktrees.get(id).map(|tree| tree.repo.clone()),
                 }
             })
             .collect();
@@ -200,13 +227,19 @@ impl<D: Default> WorkspaceRuntime<D> {
             .iter()
             .filter_map(|cid| state.changes.get(cid).map(|c| (cid, c)))
             .flat_map(|(cid, c)| {
+                let lane = self.nmk_change_lane(index, c).unwrap_or_default();
+                let repo = self.nmk_repo_path(index, &lane.repo);
                 c.workers.iter().map(move |worker| Work {
                     change: cid.clone(),
                     worker: worker.clone(),
+                    repo: repo.clone(),
+                    prefix: lane.repo.clone(),
+                    trunk: format!("refs/heads/{}", lane.branch),
                     source: work_source(state, cid, c, worker),
                 })
             })
             .collect();
+        let lane = self.nmk_change_lane(index, change);
         let hint = match nmk_scheduler::pick_worker(state, &change.manager, change_id) {
             Pick::Existing(worker) => Some(worker),
             Pick::New => None,
@@ -215,14 +248,18 @@ impl<D: Default> WorkspaceRuntime<D> {
             change: change_id.to_owned(),
             step: step.map_or_else(|| target.to_owned(), |n| n.label.clone()),
             workspace: path.clone(),
-            repo: None,
-            trunk: state.trunk.as_ref().map_or_else(
+            repo: step.map(|n| self.nmk_repo_path(index, &n.repo)),
+            prefix: step.map(|n| n.repo.clone()).unwrap_or_default(),
+            trunk: lane.as_ref().map_or_else(
                 || "HEAD".to_owned(),
-                |trunk| format!("refs/heads/{}", trunk.branch),
+                |lane| format!("refs/heads/{}", lane.branch),
             ),
+            spec_branch: step
+                .and_then(|n| self.nmk_spec_branch(index, &n.repo).ok())
+                .unwrap_or_default(),
             step_doc: step.map(|n| {
                 let id = n.id.rsplit('-').next().unwrap_or_default().to_owned();
-                (path.join(&n.document), id)
+                (n.repo_document.clone(), id)
             }),
             history,
             open,
@@ -277,9 +314,6 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.background_runtime.spawn(async move {
             let started = Instant::now();
             let result = tokio::time::timeout(PROFILE_TIMEOUT, async {
-                if input.repo.is_none() {
-                    input.repo = nmk_worktree::repo_root(&input.workspace).await;
-                }
                 let usage = futures::future::join_all(sessions.into_iter().map(
                     |(worker, kind, session)| async move {
                         crate::nmk_usage::latest(kind, &session)

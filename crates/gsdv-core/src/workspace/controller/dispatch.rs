@@ -617,6 +617,7 @@ pub trait DispatchActions: WorkspaceHost {
                             repos,
                             graph,
                             origin_heads,
+                            loaded: true,
                         },
                     );
                 }

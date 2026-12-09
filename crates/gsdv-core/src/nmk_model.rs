@@ -912,8 +912,8 @@ pub const STORE_ACTOR: &str = "workspace store";
 /// Reporter of a pause because the shared checkout cannot run NMK yet (no git, no commit,
 /// no identity, uncommitted work before the migration); resuming re-runs the git check.
 pub const GIT_ACTOR: &str = "git check";
-/// Reporter of a pause because the shared checkout left the trunk branch; it resumes by
-/// itself once the checkout is back on the trunk.
+/// Older ledgers only: reporter of the removed pause for a shared checkout that left the trunk;
+/// `convert_to_lanes` lifts such a pause (a repository directory's branch no longer matters).
 pub const TRUNK_ACTOR: &str = "git trunk";
 
 /// Durable workspace relationships. Requirement labels and topology come from the live workflow.
@@ -964,12 +964,13 @@ pub struct NmkState {
     /// Private checkouts of workers, keyed by worker ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, NmkWorktree>,
-    /// Trial worktree state, once a delivery reached it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub integration: Option<NmkIntegration>,
-    /// The trunk, recorded when NMK first ran on git (D3).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trunk: Option<NmkTrunk>,
+    /// Older ledgers only: the single trial worktree, dropped by `convert_to_lanes` (each lane
+    /// rebuilds its own).
+    #[serde(rename = "integration", skip_serializing)]
+    pub legacy_integration: Option<NmkIntegration>,
+    /// Older ledgers only: the single trunk (D3), converted by `convert_to_lanes`.
+    #[serde(rename = "trunk", skip_serializing)]
+    pub legacy_trunk: Option<NmkTrunk>,
     /// Merge lanes gsdv has worked on: branch head last seen and trial worktree, per
     /// (repository, target branch).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1037,8 +1038,8 @@ impl Default for NmkState {
             log: Default::default(),
             digest_seen: Default::default(),
             worktrees: Default::default(),
-            integration: None,
-            trunk: None,
+            legacy_integration: None,
+            legacy_trunk: None,
             lanes: Vec::new(),
             legacy_trunks: BTreeMap::new(),
             multi_repo: false,
@@ -1084,15 +1085,15 @@ fn require_text(text: &str) -> Result<(), String> {
 }
 
 impl NmkState {
-    /// Branch of a K on a change, assigned on first use: `nmk/c84` for its first K, a
-    /// further K of an older multi-K change gets `nmk/c84-k5`. None for an unknown change.
-    pub fn assign_branch(&mut self, change_id: &str, worker: &str) -> Option<String> {
+    /// Branch of a K on a change in the older naming (v1 migration), assigned on first use:
+    /// `nmk/c84` for its first K, a further K gets `nmk/c84-k5`. None for an unknown change.
+    pub fn assign_legacy_branch(&mut self, change_id: &str, worker: &str) -> Option<String> {
         let change = self.changes.get_mut(change_id)?;
         if let Some(branch) = change.branches.get(worker) {
             return Some(branch.clone());
         }
         let taken = !change.branches.is_empty();
-        let branch = super::nmk_branch::branch_name(change_id, worker, taken);
+        let branch = super::nmk_branch::legacy_name(change_id, worker, taken);
         change.branches.insert(worker.to_owned(), branch.clone());
         Some(branch)
     }
@@ -1129,8 +1130,15 @@ impl NmkState {
             return None;
         }
         self.multi_repo = true;
-        let old_trial = self.integration.take().map(|trial| trial.path);
-        if let Some(trunk) = self.trunk.take() {
+        let old_trial = self.legacy_integration.take().map(|trial| trial.path);
+        if self
+            .environment_pause
+            .as_ref()
+            .is_some_and(|pause| pause.reported_by == TRUNK_ACTOR)
+        {
+            self.environment_pause = None;
+        }
+        if let Some(trunk) = self.legacy_trunk.take() {
             let key = LaneKey::new("", trunk.branch.clone());
             self.legacy_trunks
                 .insert(PathBuf::new(), trunk.branch.clone());

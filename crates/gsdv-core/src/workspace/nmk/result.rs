@@ -13,7 +13,7 @@ use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
 use crate::nmk_runs::Purpose;
 use crate::nmk_socket::Reply;
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState};
-use crate::{nmk_runs, nmk_trunk, nmk_worktree};
+use crate::{nmk_runs, nmk_trunk};
 use serde_json::{Value, json};
 
 /// Journal value of a result check's outcome.
@@ -104,9 +104,7 @@ pub(super) async fn run_probe(
     progress: &crate::nmk_socket::Progress,
 ) -> Reply {
     let run = async {
-        let repo = nmk_worktree::repo_root(&job.workspace)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
+        let repo = job.repo.clone();
         let head = nmk_trunk::branch_head(&repo, branch)
             .await?
             .ok_or_else(|| anyhow::anyhow!("assignment branch is missing"))?;
@@ -194,10 +192,11 @@ impl<D: Default> WorkspaceRuntime<D> {
             .cloned()
             .ok_or("this assignment has no branch yet")?;
         let trunk = state
-            .trunk
-            .as_ref()
-            .map(|trunk| trunk.branch.clone())
-            .ok_or("NMK has no trunk yet")?;
+            .changes
+            .get(change_id)
+            .and_then(|change| change.base.as_ref())
+            .map(|base| base.branch.clone())
+            .ok_or("this assignment has no target branch yet; wait for its worktree")?;
         if state.changes[change_id].kind == NmkTaskKind::Development {
             // The gate needs the step's committed cases; refuse early when it cannot run.
             self.nmk_suite_job(index, change_id, Purpose::Gate)?;
@@ -235,7 +234,10 @@ impl<D: Default> WorkspaceRuntime<D> {
             .ok_or("could not find the step document")?;
         Ok(nmk_runs::Job {
             workspace: workspace.path.clone(),
-            document: node.document.clone(),
+            repo: self.nmk_repo_path(index, &node.repo),
+            repo_key: self.nmk_repo_key(index, &node.repo),
+            spec_branch: self.nmk_spec_branch(index, &node.repo)?,
+            document: node.repo_document.clone(),
             step: target.rsplit('-').next().unwrap_or(target).to_owned(),
             change: change_id.to_owned(),
             purpose,
@@ -392,9 +394,10 @@ impl<D: Default> WorkspaceRuntime<D> {
                 let trunk = self.slots[index]
                     .data
                     .nmk
-                    .trunk
-                    .as_ref()
-                    .map(|t| t.branch.clone())
+                    .changes
+                    .get(change_id)
+                    .and_then(|change| change.base.as_ref())
+                    .map(|base| base.branch.clone())
                     .unwrap_or_default();
                 return Err(format!(
                     "{branch} conflicts with the trunk {trunk}: gsdv merged {trunk} into your worktree and left conflict markers in {}. Resolve them, commit the merge, then run result again.",

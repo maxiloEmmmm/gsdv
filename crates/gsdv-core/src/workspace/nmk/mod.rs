@@ -17,6 +17,7 @@ mod lane;
 mod mailbox;
 mod migrate;
 mod nodes;
+mod probe;
 mod profile;
 mod queue;
 mod repos;
@@ -36,6 +37,8 @@ pub struct SpecFacts {
     pub graph: Arc<crate::spec_graph::Graph>,
     /// Branch `origin/HEAD` names per repository (relative path), where it is set.
     pub origin_heads: Arc<BTreeMap<PathBuf, String>>,
+    /// A workflow load installed these facts (false before the first one).
+    pub loaded: bool,
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
@@ -92,8 +95,13 @@ pub enum RuntimeEvent {
     Tick(crate::nmk_guard::TickReport),
     /// A worker's private worktree is ready (or the workspace is not a git repo).
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
-    /// One lane job (landing or trial rebuild) finished.
-    Merged(PathBuf, lane::LaneJob, lane::LaneDone),
+    /// One lane job (landing, check-off or trial rebuild) of a lane finished.
+    Merged(
+        PathBuf,
+        crate::nmk_model::LaneKey,
+        lane::LaneJob,
+        lane::LaneDone,
+    ),
     /// A gate or landing Suite run recorded in the ledger finished.
     SuiteDone(Box<suite::SuiteDone>),
     /// The user clicked [Continue] on a block item: (workspace, change, item ID).
@@ -102,8 +110,8 @@ pub enum RuntimeEvent {
     GitChecked(PathBuf, Box<migrate::GitChecked>),
     /// Background cleanup of legacy Git data after persisting the migrated ledger.
     MigrationCleaned(PathBuf, Result<(), String>),
-    /// The periodic look at the shared checkout's branch, head and uncommitted paths.
-    TrunkProbed(PathBuf, migrate::TrunkProbe),
+    /// The on-demand look at lane heads and repositories' uncommitted paths.
+    ReposProbed(PathBuf, probe::RepoProbe),
     /// The git check of a K's branch for `result` finished; the caller is answered now.
     ResultChecked(Box<result::ResultCheck>),
     /// Finished reading the step requirements for a development submission.
@@ -321,7 +329,9 @@ impl<D: Default> WorkspaceRuntime<D> {
             RuntimeEvent::WorktreeReady(path, worker, result) => {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
-            RuntimeEvent::Merged(path, job, result) => self.nmk_merged(&path, job, result),
+            RuntimeEvent::Merged(path, key, job, result) => {
+                self.nmk_merged(&path, key, job, result)
+            }
             RuntimeEvent::SuiteDone(done) => self.nmk_suite_done(*done),
             RuntimeEvent::ContinueBlock(path, change, id) => {
                 self.nmk_continue_clicked(&path, &change, id)
@@ -330,7 +340,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             RuntimeEvent::MigrationCleaned(path, outcome) => {
                 self.nmk_migration_cleaned(&path, outcome)
             }
-            RuntimeEvent::TrunkProbed(path, probe) => self.nmk_trunk_probed(&path, probe),
+            RuntimeEvent::ReposProbed(path, probe) => self.nmk_repos_probed(&path, probe),
             RuntimeEvent::ResultChecked(check) => self.nmk_result_checked(*check),
             RuntimeEvent::SubmitChecked(check) => self.nmk_submit_checked(*check),
             RuntimeEvent::Audited(path, actor, findings) => {

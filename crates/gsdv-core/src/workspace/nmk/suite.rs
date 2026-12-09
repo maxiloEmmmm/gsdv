@@ -11,7 +11,7 @@ use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkDelivery, NmkMergeStatus};
 use crate::nmk_runs::Purpose;
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, purpose_name};
-use crate::{nmk_git, nmk_runs, nmk_trunk, nmk_worktree};
+use crate::{nmk_git, nmk_runs, nmk_trunk};
 use serde_json::json;
 
 /// Consecutive failed runs that wake M with their summaries (B17).
@@ -58,21 +58,15 @@ impl std::fmt::Debug for SuiteDone {
     }
 }
 
-/// Squash `heads` onto the trunk head and run the Suite on it; background only.
+/// Squash `heads` onto the head of the change's target branch and run the Suite on it in the
+/// change's repository; background only.
 /// Example: (main, [9f1e2a], gate c84) -> Ran(tree of the candidate, Passed).
-async fn run_candidate(
-    path: &Path,
-    trunk: &str,
-    heads: &[String],
-    job: &nmk_runs::Job,
-) -> SuiteOutcome {
+async fn run_candidate(trunk: &str, heads: &[String], job: &nmk_runs::Job) -> SuiteOutcome {
     let outcome = async {
-        let repo = nmk_worktree::repo_root(path)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
+        let repo = job.repo.clone();
         let old = nmk_trunk::branch_head(&repo, trunk)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("no NMK trunk head"))?;
+            .ok_or_else(|| anyhow::anyhow!("target branch {trunk} is gone"))?;
         let candidate =
             match nmk_trunk::squash_commit(&repo, &old, heads, "NMK suite candidate").await? {
                 nmk_trunk::Squashed::Commit(commit, _) => commit,
@@ -135,7 +129,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         {
             return;
         }
-        let Some(trunk) = state.trunk.as_ref().map(|t| t.branch.clone()) else {
+        let Some(trunk) = change.base.as_ref().map(|base| base.branch.clone()) else {
             return;
         };
         let heads = match run.purpose {
@@ -168,7 +162,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let change = change_id.to_owned();
         self.background_runtime.spawn(async move {
             let outcome = match job {
-                Ok(job) => run_candidate(&path, &trunk, &heads, &job).await,
+                Ok(job) => run_candidate(&trunk, &heads, &job).await,
                 Err(error) => SuiteOutcome::Error(error),
             };
             let done = SuiteDone {

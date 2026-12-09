@@ -1,5 +1,7 @@
-//! The trial worktree (the integration worktree of v1): the trunk head plus every branch
-//! awaiting a verdict, merged in order with `merge-tree`, for the user to try.
+//! A lane's trial worktree (the integration worktree of v1): the head of the lane's target
+//! branch plus every branch of that lane awaiting a verdict, merged in order with
+//! `merge-tree`, for the user to try. One per lane (G8=a), removed while nothing of the lane
+//! awaits a verdict (G9=a).
 //!
 //! The merges happen in memory and the worktree checks out the result once, so a rebuild only
 //! rewrites files whose content changes (warm builds stay warm). Gates never run here: one
@@ -61,17 +63,32 @@ pub struct Conflict {
 /// What a rebuild produced, e.g. two branches merged and one conflict.
 #[derive(Debug, Clone, Default)]
 pub struct Synced {
-    /// The trial worktree as it is now.
-    pub integration: NmkIntegration,
+    /// The trial worktree as it is now; None after it was removed (nothing awaits a verdict).
+    pub integration: Option<NmkIntegration>,
     /// Merged branches and the paths each changes, e.g. (c4, k2, ["src/a.rs"]).
     pub applied: Vec<Applied>,
     /// Branches left out.
     pub conflicts: Vec<Conflict>,
 }
 
-/// Where the trial worktree lives, e.g. ~/.gsdv/nmk/<ws>/integration.
-pub fn root(dir: &Path) -> PathBuf {
-    dir.join("integration")
+/// Where a lane's trial worktree lives (design 2.5): `<dir>/trial/<repo-key>/<branch-key>`,
+/// the branch key being the branch with `/` as `-` plus a short hash (no two branches meet).
+/// Example: (dir, "a-1f2e3d4c", "release/3.2") -> <dir>/trial/a-1f2e3d4c/release-3.2-5b1c.
+pub fn root(dir: &Path, repo_key: &str, branch: &str) -> PathBuf {
+    let hash = xxhash_rust::xxh3::xxh3_64(branch.as_bytes());
+    let key = format!("{}-{:04x}", branch.replace('/', "-"), hash >> 48);
+    dir.join("trial").join(repo_key).join(key)
+}
+
+/// Remove a trial worktree, e.g. when its lane has no delivery awaiting a verdict (G9=a).
+async fn remove(repo: &Path, path: &Path) -> Result<()> {
+    if path.exists() {
+        let target = path.to_string_lossy().into_owned();
+        let _ = git(repo, &["worktree", "remove", "--force", &target], &[]).await;
+        tokio::fs::remove_dir_all(path).await.ok();
+    }
+    let _ = git(repo, &["worktree", "prune"], &[]).await;
+    Ok(())
 }
 
 /// Paths a branch changes against the trunk (`trunk...head`), e.g. ["src/a.rs"].
@@ -93,22 +110,24 @@ pub fn tried(integration: &NmkIntegration) -> &[NmkIntegrated] {
 /// Progress callback of a long git job: (done, total, current item), e.g. (2, 5, "c71/k3").
 pub type Progress<'a> = &'a (dyn Fn(usize, usize, &str) + Send + Sync);
 
-/// Rebuild the trial worktree as `trunk + entries`, merged in order. Nothing is done when the
-/// trunk head and the entries are what `current` already holds. Branches that do not merge
-/// are reported and left out, marked `alone` when they still merge into the trunk by
-/// themselves. `workspace` is the shared folder (maybe a repo subfolder).
+/// Rebuild the trial worktree at `path` as `trunk + entries` (trunk = the lane's branch
+/// head), merged in order; with no entries it is removed (G9=a). Nothing is done when the head
+/// and the entries are what `current` already holds. Branches that do not merge are reported
+/// and left out, marked `alone` when they still merge into the branch by themselves.
 /// Example: main + [nmk/c4, nmk/c6] where c6 conflicts -> head = main + c4, conflicts = [c6/k3].
 pub async fn sync(
     repo: &Path,
-    dir: &Path,
-    workspace: &Path,
+    path: &Path,
     trunk: &str,
     current: Option<&NmkIntegration>,
     entries: &[Entry],
     progress: Progress<'_>,
 ) -> Result<Synced> {
-    let path = root(dir);
-    let subdir = workspace.strip_prefix(repo).unwrap_or(Path::new(""));
+    if entries.is_empty() {
+        remove(repo, current.map_or(path, |trial| trial.path.as_path())).await?;
+        return Ok(Synced::default());
+    }
+    let path = path.to_path_buf();
     let exists = path.join(".git").exists();
     let keys: Vec<NmkIntegrated> = entries.iter().map(Entry::key).collect();
     if let Some(current) =
@@ -118,7 +137,7 @@ pub async fn sync(
         let head = git(&path, &["rev-parse", "HEAD"], &[]).await.ok();
         if head.as_deref() == Some(current.head.as_str()) {
             return Ok(Synced {
-                integration: current.clone(),
+                integration: Some(current.clone()),
                 ..Synced::default()
             });
         }
@@ -184,20 +203,17 @@ pub async fn sync(
         // Only files whose content differs are rewritten; untracked files stay.
         git(&path, &["checkout", "--detach", "-f", &head], &[]).await?;
     } else {
-        tokio::fs::create_dir_all(dir).await?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
         let target = path.to_string_lossy().into_owned();
         // A stale registration from a deleted folder would block `worktree add`.
         let _ = git(repo, &["worktree", "prune"], &[]).await;
         git(repo, &["worktree", "add", "--detach", &target, &head], &[]).await?;
     }
-    // Joining "" would add a trailing slash to the path shown to the user.
-    let cwd = if subdir.as_os_str().is_empty() {
-        path.clone()
-    } else {
-        path.join(subdir)
-    };
+    let cwd = path.clone();
     Ok(Synced {
-        integration: NmkIntegration {
+        integration: Some(NmkIntegration {
             path,
             cwd,
             base: trunk.to_owned(),
@@ -212,7 +228,7 @@ pub async fn sync(
                 })
                 .collect(),
             tried: keys,
-        },
+        }),
         applied,
         conflicts,
     })

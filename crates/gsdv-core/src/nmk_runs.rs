@@ -27,7 +27,14 @@ pub enum Purpose {
 pub struct Job {
     /// Workspace using its own store.
     pub workspace: PathBuf,
-    /// Document path relative to the workspace.
+    /// Repository the candidate belongs to; its root holds the Makefile, e.g. /w/svc/a.
+    pub repo: PathBuf,
+    /// Directory name of the repository under `runs/` (design 2.5), e.g. "a-1f2e3d4c".
+    pub repo_key: String,
+    /// Spec branch of the repository: the step's cases are read there, not from the
+    /// candidate (a release line's documents may be old), e.g. "main".
+    pub spec_branch: String,
+    /// Step document relative to the repository root, e.g. "gsdv-spec/ps/p/t.md".
     pub document: PathBuf,
     /// Stable leaf step ID.
     pub step: String,
@@ -147,17 +154,24 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job, progress: &Progress) -
 struct Checkout {
     /// Slot reservation; dropping it lets the next queued run start.
     _slot: nmk_run_slots::Slot,
-    /// Root of the detached worktree, e.g. `<store>/runs/r2`.
+    /// Root of the detached worktree, e.g. `<store>/runs/a-1f2e3d4c/r2`.
     tree: PathBuf,
 }
 
 impl Checkout {
-    /// Wait for a free slot in FIFO order and check the candidate out there.
-    /// Example: three parallel runs use r1, r2 and r3.
-    async fn take(repo: &Path, candidate: &str, base: &Path, progress: &Progress) -> Result<Self> {
+    /// Wait for a free slot in FIFO order (one pool for the workspace) and check the candidate
+    /// out in that slot's directory of the repository, so each repository keeps its build
+    /// caches. Example: three parallel runs of svc/a use runs/a-…/r1, r2 and r3.
+    async fn take(
+        repo: &Path,
+        repo_key: &str,
+        candidate: &str,
+        base: &Path,
+        progress: &Progress,
+    ) -> Result<Self> {
         progress.send(b"Waiting for a Suite worktree slot\n");
         let slot = progress.wait(nmk_run_slots::take()).await?;
-        let runs = base.join("runs");
+        let runs = base.join("runs").join(repo_key);
         let tree = runs.join(format!("r{}", slot.number));
         let tree_path = tree.to_str().context("Suite checkout path is not UTF-8")?;
         tokio::fs::create_dir_all(&runs).await?;
@@ -187,8 +201,7 @@ async fn run_candidate(
     evidence: &Path,
     progress: &Progress,
 ) -> Result<nmk_contract::Report> {
-    let relative = job.workspace.strip_prefix(repo)?;
-    let mut checkout = Checkout::take(repo, candidate, base, progress).await?;
+    let mut checkout = Checkout::take(repo, &job.repo_key, candidate, base, progress).await?;
     tokio::fs::create_dir_all(evidence).await?;
     progress.send(
         format!(
@@ -198,14 +211,19 @@ async fn run_candidate(
         .as_bytes(),
     );
     let marker = nmk_procs::marker(&job.workspace, "suite", rand::random());
-    let cwd = checkout.tree.join(relative);
+    let cwd = checkout.tree.clone();
     let make = Make {
         cwd: &cwd,
         evidence,
         marker: &marker,
         progress,
     };
-    let document = tokio::fs::read_to_string(cwd.join(&job.document)).await?;
+    let document = job
+        .document
+        .to_str()
+        .context("step document path is not UTF-8")?;
+    let spec = format!("refs/heads/{}:{document}", job.spec_branch);
+    let document = String::from_utf8(nmk_git::git_raw(repo, &["show", &spec], &[]).await?)?;
     let cases = nmk_spec::cases(&document, &job.step)?;
     let catalog = make.run(nmk_contract::CATALOG_TARGET, &[], None).await?;
     tokio::fs::write(evidence.join("catalog.json"), &catalog.stdout).await?;
@@ -231,11 +249,11 @@ async fn run_candidate(
                     );
                 }
                 let claims = progress.wait(nmk_run_slots::claims(suite)).await?;
-                checkout = Checkout::take(repo, candidate, base, progress).await?;
+                checkout = Checkout::take(repo, &job.repo_key, candidate, base, progress).await?;
                 claims
             }
         };
-        let cwd = checkout.tree.join(relative);
+        let cwd = checkout.tree.clone();
         let make = Make {
             cwd: &cwd,
             evidence,

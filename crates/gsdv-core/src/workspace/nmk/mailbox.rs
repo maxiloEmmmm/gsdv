@@ -423,7 +423,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             if let Some(view) = self.slots[index].nmk.as_mut() {
                 view.tick_retry = true;
             }
-            self.nmk_probe_trunk(index);
+            self.nmk_probe_repos(index);
         }
         if let Some(turns) = trip {
             self.nmk_trip_breaker(

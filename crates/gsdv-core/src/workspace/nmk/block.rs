@@ -122,7 +122,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         // A continue is one of the moments the shared checkout is looked at (the user may have
         // committed or switched back) and a deferred check-off is tried.
         self.slots[index].nmk.get_or_insert_default().tick_retry = true;
-        self.nmk_probe_trunk(index);
+        self.nmk_probe_repos(index);
         match &block.action {
             BlockedAction::Land => {
                 self.slots[index]

@@ -1,13 +1,15 @@
-//! Worker worktrees, driven from the UI drain: one active change per tree (its branch), the
-//! cap and its queue, installation, removal and the processes left behind.
+//! Worker worktrees, driven from the UI drain: one active change per tree (its branch, in the
+//! change's repository, G10=a: a K follows its change into any repository), the cap and its
+//! queue, installation, removal and the processes left behind.
 //!
 //! Git runs on the background runtime; the drain only records outcomes.
 use super::*;
+use crate::nmk_block::BlockedAction;
 use crate::nmk_branch::Switch;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::NmkWorktree;
-use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_worktree};
+use crate::nmk_model::{LaneKey, NmkWorktree};
+use crate::{nmk_branch, nmk_journal, nmk_procs, nmk_scheduler, nmk_target, nmk_worktree};
 use serde_json::json;
 
 /// Idle time before a running K's tree may be taken for a queued K, e.g.
@@ -21,8 +23,31 @@ fn evict_idle() -> Duration {
     )
 }
 
+/// A prepared tree: the tree, files with conflict markers, the branch used and its lane.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The tree as installed.
+    tree: NmkWorktree,
+    /// Files still holding conflict markers after merging the target branch.
+    markers: Vec<String>,
+    /// Branch actually used, e.g. "nmk/3.2-upload-retry-k3f9aa" when the plain name was taken.
+    branch: String,
+    /// Lane the branch was cut from (or brought up to date with).
+    lane: LaneKey,
+}
+
+/// Why a tree could not be prepared.
+#[derive(Debug)]
+pub enum TreeFailed {
+    /// This change cannot get a tree in its repository yet (no target branch, no commit, the
+    /// name taken): a block item on the K's work, other repositories go on (design 2.4).
+    Blocked(String),
+    /// git failed for another reason; NMK pauses as for any delivery failure.
+    Error(String),
+}
+
 /// Outcome of preparing a worktree.
-pub(super) type WorktreeReady = Result<(NmkWorktree, Vec<String>), String>;
+pub(super) type WorktreeReady = Result<Prepared, TreeFailed>;
 impl<D: Default> WorkspaceRuntime<D> {
     /// Make sure `worker`'s tree is on the branch of its active change before it runs.
     /// Returns true when the K must wait: its tree is being prepared, or the cap is reached
@@ -37,7 +62,9 @@ impl<D: Default> WorkspaceRuntime<D> {
         let path = workspace.path.clone();
         let state = &workspace.nmk;
         // The git check (and migration) may still rebuild trees; it resumes every K when done.
-        if view.awaiting_tree(worker) || !view.git_ready {
+        // The first workflow load names the change's repository and target branch; it resumes
+        // the waiting Ks too.
+        if view.awaiting_tree(worker) || !view.git_ready || !view.facts.loaded {
             return true;
         }
         let Some(change) = state.active_assignment(worker).map(str::to_owned) else {
@@ -77,19 +104,132 @@ impl<D: Default> WorkspaceRuntime<D> {
         true
     }
 
-    /// Ledger decision for the K's next tree operation: its active change's branch and plan,
-    /// e.g. c4 returned (plan 1) -> nmk/c4, merge the trunk.
-    fn nmk_tree_switch(&mut self, index: usize, worker: &str) -> Option<Switch> {
+    /// The K's next tree operation: its active change's lane (resolved again at a new plan,
+    /// design 2.4), branch and plan. Err when the change has no lane yet (a block reason).
+    /// Example: c4 returned (plan 1) -> (svc/a · main, nmk/c4, merge the target branch).
+    fn nmk_tree_switch(
+        &mut self,
+        index: usize,
+        worker: &str,
+    ) -> Option<Result<(Switch, LaneKey), String>> {
+        let state = &self.slots[index].data.nmk;
+        let change_id = state.active_assignment(worker)?.to_owned();
+        let change = &state.changes[&change_id];
+        let plan = change.plan_round();
+        let base = change.base.clone();
+        let fresh = base.is_none();
+        let held_plan = state
+            .worktrees
+            .get(worker)
+            .filter(|tree| tree.change.as_deref() == Some(change_id.as_str()))
+            .and_then(|tree| tree.plan);
+        let node = self.nmk_requirement(index, change.target()).cloned();
+        // A new plan resolves the target again; the same plan keeps the lane it was cut from.
+        let lane = match (&base, held_plan == Some(plan), &node) {
+            (Some(base), true, _) => Ok(base.clone()),
+            (_, _, Some(node)) => self.nmk_node_lane(index, node),
+            (Some(base), false, None) => Ok(base.clone()),
+            (None, _, None) => Err(format!(
+                "gsdv cannot find the requirement of {change_id} in the workflow"
+            )),
+        };
+        let lane = match lane {
+            Ok(lane) => lane,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let branch = self.nmk_assign_branch(index, &change_id, worker)?;
+        let step = node
+            .as_ref()
+            .map(|node| node.id.rsplit('-').next().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        let fallbacks = vec![
+            format!("{branch}-{step}"),
+            format!("{}{change_id}", nmk_branch::BRANCH_PREFIX),
+        ]
+        .into_iter()
+        .filter(|name| name != &branch && nmk_branch::valid_ref(name))
+        .collect();
+        Some(Ok((
+            Switch {
+                plan,
+                change: change_id,
+                branch,
+                // Only branches that existed before merge; a new one starts at the target head.
+                merge_trunk: true,
+                fresh,
+                fallbacks,
+                repo: lane.repo.clone(),
+            },
+            lane,
+        )))
+    }
+
+    /// Branch of a K on a change, assigned on first use (2.9): `nmk/<line>-<intent>` when the
+    /// step has an intent, `-<step>` when another in-flight change of the repository holds that
+    /// name, else `nmk/<change>`; a further K of an older multi-K change gets `nmk/<change>-<k>`.
+    /// Example: c91 on release/3.2 with intent upload-retry -> "nmk/3.2-upload-retry".
+    pub(super) fn nmk_assign_branch(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        worker: &str,
+    ) -> Option<String> {
+        let state = &self.slots[index].data.nmk;
+        let change = state.changes.get(change_id)?;
+        if let Some(branch) = change.branches.get(worker) {
+            return Some(branch.clone());
+        }
+        let name = if !change.branches.is_empty() {
+            nmk_branch::legacy_name(change_id, worker, true)
+        } else {
+            let node = self.nmk_requirement(index, change.target());
+            let lane = node.and_then(|node| self.nmk_node_lane(index, node).ok());
+            match (node, lane) {
+                (Some(node), Some(lane)) => {
+                    let facts = self.nmk_facts(index);
+                    let intent = facts
+                        .graph
+                        .find(&node.spec_id)
+                        .and_then(|at| facts.graph.intent(at))
+                        .map(str::to_owned);
+                    let step = node.id.rsplit('-').next().unwrap_or_default();
+                    let taken = self.nmk_repo_branches(index, &node.repo, change_id);
+                    nmk_branch::name(intent.as_deref(), &lane.branch, step, change_id, &taken)
+                }
+                _ => nmk_branch::name(None, "", "", change_id, &[]),
+            }
+        };
         let state = &mut self.slots[index].data.nmk;
-        let change = state.active_assignment(worker)?.to_owned();
-        let branch = state.assign_branch(&change, worker)?;
-        Some(Switch {
-            plan: state.changes[&change].plan_round(),
-            change,
-            branch,
-            // Only branches that existed before merge; a new one starts at the trunk head.
-            merge_trunk: true,
-        })
+        state
+            .changes
+            .get_mut(change_id)?
+            .branches
+            .insert(worker.to_owned(), name.clone());
+        Some(name)
+    }
+
+    /// Branches of the other in-flight changes in one repository, e.g. svc/a -> ["nmk/main-x"].
+    fn nmk_repo_branches(&self, index: usize, repo: &Path, except: &str) -> Vec<String> {
+        let state = &self.slots[index].data.nmk;
+        state
+            .changes
+            .iter()
+            .filter(|(id, change)| {
+                id.as_str() != except && (!change.accepted() || state.landing(id))
+            })
+            .filter(|(_, change)| {
+                let repo_of = change
+                    .base
+                    .as_ref()
+                    .map(|base| base.repo.clone())
+                    .or_else(|| {
+                        self.nmk_requirement(index, change.target())
+                            .map(|node| node.repo.clone())
+                    });
+                repo_of.as_deref() == Some(repo)
+            })
+            .flat_map(|(_, change)| change.branches.values().cloned())
+            .collect()
     }
 
     /// Worktrees that exist or are being created, e.g. 2 installed + 1 preparing -> 3.
@@ -145,26 +285,43 @@ impl<D: Default> WorkspaceRuntime<D> {
             .map(|(_, id)| id.clone())
     }
 
-    /// Create or switch `worker`'s tree onto its change's branch in the background (merging the
-    /// trunk into an existing branch); the K starts when it is ready.
-    /// Example: k2 moves from delivered c4 to c6 -> wip kept on nmk/c4, tree on new nmk/c6.
+    /// Create or switch `worker`'s tree onto its change's branch in the background, in the
+    /// change's repository (a tree of another repository goes first, its work kept as wip on
+    /// its branch); the target branch is made local from `origin/<b>` when needed; the K starts
+    /// when it is ready. A change without a lane gets a block item on the K's work.
+    /// Example: k2 moves from delivered c4 (api) to c6 (web) -> api tree removed, web tree made.
     fn nmk_spawn_worktree(&mut self, index: usize, worker: &str) {
         let path = self.slots[index].data.path.clone();
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
-        let Some(trunk) = self.slots[index]
+        let (switch, lane) = match self.nmk_tree_switch(index, worker) {
+            None => return,
+            Some(Ok(found)) => found,
+            Some(Err(reason)) => {
+                if let Some(change) = self.slots[index]
+                    .data
+                    .nmk
+                    .active_assignment(worker)
+                    .map(str::to_owned)
+                {
+                    let action = BlockedAction::Work {
+                        agent: worker.to_owned(),
+                    };
+                    self.nmk_hold(index, &change, action, &reason);
+                }
+                return;
+            }
+        };
+        let old_repo = self.slots[index]
             .data
             .nmk
-            .trunk
-            .as_ref()
-            .map(|t| t.branch.clone())
-        else {
-            return;
-        };
-        let Some(switch) = self.nmk_tree_switch(index, worker) else {
-            return;
-        };
+            .worktrees
+            .get(worker)
+            .map(|tree| tree.repo.clone())
+            .filter(|repo| repo != &lane.repo)
+            .map(|repo| self.nmk_repo_path(index, &repo));
+        let repo = self.nmk_repo_path(index, &lane.repo);
         self.mark_workspace_store_dirty();
         let view = self.slots[index].nmk.get_or_insert_default();
         view.worktree_pending.insert(worker.to_owned());
@@ -174,20 +331,42 @@ impl<D: Default> WorkspaceRuntime<D> {
             &path,
             NmkEvent::WorktreePrepare,
             json!({"agent": worker, "change": switch.change, "plan": switch.plan,
-                "branch": switch.branch}),
+                "branch": switch.branch, "lane": lane.to_string()}),
         );
         let tx = self.app_event_tx.clone();
         let worker = worker.to_owned();
         self.background_runtime.spawn(async move {
             let result: WorktreeReady = async {
-                let repo = nmk_worktree::repo_root(&path)
+                if let Some(old) = &old_repo {
+                    // The tree belongs to another repository: keep its work, then drop it.
+                    nmk_worktree::remove(old, &dir, &worker)
+                        .await
+                        .map_err(|error| TreeFailed::Error(format!("{error:#}")))?;
+                }
+                nmk_target::ensure_local(&repo, &lane.branch)
                     .await
-                    .ok_or_else(|| anyhow::anyhow!("the shared directory is no git repository"))?;
-                let subdir = path.strip_prefix(&repo).unwrap_or(Path::new(""));
-                nmk_branch::switch(&repo, &dir, &worker, &trunk, subdir, &switch).await
+                    .map_err(|error| TreeFailed::Blocked(format!("{}: {error}", lane)))?;
+                let (tree, markers, branch) =
+                    nmk_branch::switch(&repo, &dir, &worker, &lane.branch, &switch)
+                        .await
+                        .map_err(|error| {
+                            let text = format!("{error:#}");
+                            if text.contains("is not an NMK branch")
+                                || text.contains("external worktree")
+                            {
+                                TreeFailed::Blocked(text)
+                            } else {
+                                TreeFailed::Error(text)
+                            }
+                        })?;
+                Ok(Prepared {
+                    tree,
+                    markers,
+                    branch,
+                    lane,
+                })
             }
-            .await
-            .map_err(|error: anyhow::Error| format!("{error:#}"));
+            .await;
             (tx)(RuntimeEvent::WorktreeReady(path, worker, result));
         });
     }
@@ -242,22 +421,26 @@ impl<D: Default> WorkspaceRuntime<D> {
         view.statuses.remove(worker);
         let mut conflicted = None;
         match result {
-            Ok((tree, markers)) => {
-                let branch = tree.change.as_ref().and_then(|change| {
-                    self.slots[index]
-                        .data
-                        .nmk
-                        .changes
-                        .get(change)?
-                        .branches
-                        .get(worker)
-                        .cloned()
-                });
+            Ok(Prepared {
+                tree,
+                markers,
+                branch,
+                lane,
+            }) => {
+                // The lane and the branch the tree really got are the change's from now on.
+                if let Some(change) = tree
+                    .change
+                    .as_ref()
+                    .and_then(|change| self.slots[index].data.nmk.changes.get_mut(change))
+                {
+                    change.base = Some(lane.clone());
+                    change.branches.insert(worker.to_owned(), branch.clone());
+                }
                 nmk_journal::record(
                     path,
                     NmkEvent::WorktreeReady,
                     json!({"agent": worker, "change": tree.change, "plan": tree.plan,
-                        "branch": branch,
+                        "branch": branch, "lane": lane.to_string(),
                         "markers": markers}),
                 );
                 if !markers.is_empty()
@@ -269,7 +452,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 let moved = state
                     .worktrees
                     .get(worker)
-                    .is_none_or(|old| old.cwd != tree.cwd);
+                    .is_none_or(|old| old.cwd != tree.cwd || old.repo != tree.repo);
                 state.worktrees.insert(worker.to_owned(), tree);
                 self.mark_workspace_store_dirty();
                 if moved && self.nmk_host_running(index, worker) {
@@ -277,7 +460,27 @@ impl<D: Default> WorkspaceRuntime<D> {
                     self.stop_nmk_node(index, worker);
                 }
             }
-            Err(error) => {
+            Err(TreeFailed::Blocked(reason)) => {
+                nmk_journal::record(
+                    path,
+                    NmkEvent::WorktreeFailed,
+                    json!({"agent": worker, "error": reason, "blocked": true}),
+                );
+                if let Some(change) = self.slots[index]
+                    .data
+                    .nmk
+                    .active_assignment(worker)
+                    .map(str::to_owned)
+                {
+                    let action = BlockedAction::Work {
+                        agent: worker.to_owned(),
+                    };
+                    self.nmk_hold(index, &change, action, &reason);
+                }
+                self.nmk_drain_worktree_queue(index);
+                return;
+            }
+            Err(TreeFailed::Error(error)) => {
                 nmk_journal::record(
                     path,
                     NmkEvent::WorktreeFailed,
@@ -335,16 +538,17 @@ impl<D: Default> WorkspaceRuntime<D> {
         if removed.is_some() {
             self.mark_workspace_store_dirty();
         }
+        let repo = removed
+            .as_ref()
+            .map(|tree| self.nmk_repo_path(index, &tree.repo));
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
         nmk_journal::record(&path, NmkEvent::WorktreeRemoved, json!({"agent": worker}));
         let worker = worker.to_owned();
         self.background_runtime.spawn(async move {
-            if removed.is_some() {
-                if let Some(repo) = nmk_worktree::repo_root(&path).await {
-                    let _ = nmk_worktree::remove(&repo, &dir, &worker).await;
-                }
+            if let Some(repo) = repo {
+                let _ = nmk_worktree::remove(&repo, &dir, &worker).await;
             } else {
                 // A K without a tree still owns its TMPDIR.
                 let _ = tokio::fs::remove_dir_all(nmk_worktree::tmp_dir(&dir, &worker)).await;

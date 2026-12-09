@@ -202,12 +202,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             .ok_or("unknown requirement")?;
         let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
-        let trunk = state
-            .trunk
-            .as_ref()
-            .ok_or("NMK trunk is not ready")?
-            .branch
-            .clone();
+        let trunk = self.nmk_spec_branch(index, &node.repo)?;
         let ids = state
             .changes
             .keys()

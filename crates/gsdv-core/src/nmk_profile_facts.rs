@@ -1,4 +1,5 @@
-//! K 画像的后台取数：各份工作改过的文件（git）、step 正文提到的路径、worktree 落后主干的提交数。
+//! K 画像的后台取数：各份工作改过的文件（git）、step 正文提到的路径、worktree 落后其车道分支的
+//! 提交数。文件以（仓库, 路径）为键，写成工作区相对路径（`仓库相对路径/仓库内路径`，设计 3.10）。
 //! 只在后台任务里调用；结果交给 `nmk_profile::assemble`。
 use super::nmk_git::{git, git_raw};
 use super::nmk_profile::{Facts, FileSource, Input};
@@ -13,21 +14,24 @@ pub async fn collect(input: &Input) -> Facts {
         let Some(source) = &work.source else {
             continue;
         };
-        let files = match (source, &input.repo) {
-            (FileSource::Listed(files), _) => files.iter().cloned().collect(),
-            (FileSource::Commits { base, head }, Some(repo)) => {
+        let files: BTreeSet<String> = match source {
+            FileSource::Listed(files) => files.iter().cloned().collect(),
+            FileSource::Commits { base, head } => {
                 let base = match base {
                     Some(base) => Some(base.clone()),
-                    None => merge_base(repo, &input.trunk, head).await,
+                    None => merge_base(&work.repo, &work.trunk, head).await,
                 };
                 match base {
-                    Some(base) => changed_between(repo, &base, head).await,
+                    Some(base) => changed_between(&work.repo, &base, head).await,
                     None => BTreeSet::new(),
                 }
             }
-            (FileSource::Tree { path }, _) => changed_in_tree(path, &input.trunk).await,
-            (FileSource::Commits { .. }, None) => BTreeSet::new(),
+            FileSource::Tree { path } => changed_in_tree(path, &work.trunk).await,
         };
+        let files: BTreeSet<String> = files
+            .into_iter()
+            .map(|file| keyed(&work.prefix, &file))
+            .collect();
         if !files.is_empty() {
             facts
                 .files
@@ -35,20 +39,42 @@ pub async fn collect(input: &Input) -> Facts {
         }
     }
     if let Some((document, step)) = &input.step_doc
-        && let Ok(text) = tokio::fs::read_to_string(document).await
+        && let Some(repo) = &input.repo
+        && let Some(text) = spec_text(repo, &input.spec_branch, document).await
         && let Some(body) = super::nmk_spec::step_body(&text, step)
     {
-        facts.step_paths = existing_paths(body, &input.workspace, input.repo.as_deref()).await;
+        facts.step_paths = existing_paths(body, repo)
+            .await
+            .into_iter()
+            .map(|path| keyed(&input.prefix, &path))
+            .collect();
     }
     for worker in &input.workers {
-        let Some((path, base)) = &worker.tree else {
+        let Some((path, trunk)) = &worker.tree else {
             continue;
         };
-        if let Some(count) = behind(path, base, &input.trunk).await {
+        if let Some(count) = behind(path, "HEAD", trunk).await {
             facts.trees.insert(worker.id.clone(), count);
         }
     }
     facts
+}
+
+/// 仓库内路径加上仓库前缀，成为工作区相对的（仓库, 路径）键。
+/// Example: ("svc/a", "src/x.rs") -> "svc/a/src/x.rs"；("", "src/x.rs") -> "src/x.rs"。
+fn keyed(prefix: &Path, path: &str) -> String {
+    if prefix.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        format!("{}/{path}", prefix.display())
+    }
+}
+
+/// 规格分支上的文档文本；读不到时 None。Example: (repo, "main", gsdv-spec/t.md) -> Some(text)。
+async fn spec_text(repo: &Path, branch: &str, document: &Path) -> Option<String> {
+    let spec = format!("refs/heads/{branch}:{}", document.to_str()?);
+    let raw = git_raw(repo, &["show", &spec], &[]).await.ok()?;
+    String::from_utf8(raw).ok()
 }
 
 /// Count cases implemented by the local Catalog of the exact current trunk source tree.
@@ -56,7 +82,6 @@ pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus
     let (document, step) = input.step_doc.as_ref()?;
     let repo = input.repo.as_ref()?;
     let base = super::nmk_worktree::workspace_dir(&input.workspace)?;
-    let relative = document.strip_prefix(repo).ok()?.to_str()?;
     let tree = git(
         repo,
         &["rev-parse", &format!("{}^{{tree}}", input.trunk)],
@@ -65,10 +90,8 @@ pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus
     .await
     .ok()?;
     let catalog = super::nmk_runs::cached_catalog(&base, &tree).await?;
-    let document = git_raw(repo, &["show", &format!("{}:{relative}", input.trunk)], &[])
-        .await
-        .ok()?;
-    let cases = super::nmk_spec::cases(std::str::from_utf8(&document).ok()?, step).ok()?;
+    let document = spec_text(repo, &input.spec_branch, document).await?;
+    let cases = super::nmk_spec::cases(&document, step).ok()?;
     let suites = catalog.select(&cases).ok()?;
     let implemented = cases
         .iter()
@@ -165,31 +188,17 @@ fn path_candidates(body: &str) -> Vec<&str> {
     .collect()
 }
 
-/// step 正文里提到、且在 workspace 或仓库里存在的路径，统一成相对仓库根。
-/// 目录以 `/` 结尾，匹配它下面的全部文件。
-/// Example: workspace=/r/app、正文写 src/a.rs 和 src/t -> {"app/src/a.rs", "app/src/t/"}。
-async fn existing_paths(body: &str, workspace: &Path, repo: Option<&Path>) -> BTreeSet<String> {
-    let prefix = repo
-        .and_then(|repo| workspace.strip_prefix(repo).ok())
-        .map(|sub| sub.to_string_lossy().into_owned())
-        .filter(|sub| !sub.is_empty());
+/// step 正文里提到、且在 step 所在仓库里存在的路径（相对仓库根）。目录以 `/` 结尾，匹配它下面的全部文件。
+/// Example: repo=/w/app、正文写 src/a.rs 和 src/t -> {"src/a.rs", "src/t/"}。
+async fn existing_paths(body: &str, repo: &Path) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for token in path_candidates(body) {
         let token = token.trim_end_matches('/');
-        let in_workspace = tokio::fs::metadata(workspace.join(token)).await.ok();
-        let (relative, meta) = match (&prefix, in_workspace) {
-            (Some(prefix), Some(meta)) => (format!("{prefix}/{token}"), meta),
-            (None, Some(meta)) => (token.to_owned(), meta),
-            (_, None) => match repo {
-                Some(repo) => match tokio::fs::metadata(repo.join(token)).await {
-                    Ok(meta) => (token.to_owned(), meta),
-                    Err(_) => continue,
-                },
-                None => continue,
-            },
+        let Ok(meta) = tokio::fs::metadata(repo.join(token)).await else {
+            continue;
         };
         let marker = if meta.is_dir() { "/" } else { "" };
-        paths.insert(format!("{relative}{marker}"));
+        paths.insert(format!("{token}{marker}"));
     }
     paths
 }

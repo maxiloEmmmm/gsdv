@@ -101,11 +101,12 @@ impl<D: Default> WorkspaceRuntime<D> {
             .collect();
         json!({"role":"m","changes":open,"accepted":accepted,"workers":workers,
         "pending_questions":questions,"pending_decisions":decisions,
-        "trunk":state.trunk.as_ref().map(|t| &t.branch),"land_queue":state.land_queue,
-        "trial":state.integration.as_ref().map(|i| {
-            json!({"path":i.cwd,"deliveries":i.entries.iter()
-                .map(|e| format!("{} by {}", e.change_id, e.worker)).collect::<Vec<_>>()})
-        })})
+        "land_queue":state.land_queue,
+        "lanes":state.lanes.iter().map(|lane| {
+            json!({"repo":lane.key.repo,"branch":lane.key.branch,
+                "trial":lane.trial.as_ref().map(|i| json!({"path":i.cwd,"deliveries":i.entries.iter()
+                    .map(|e| format!("{} by {}", e.change_id, e.worker)).collect::<Vec<_>>()}))})
+        }).collect::<Vec<_>>()})
     }
 
     /// K: its assignments (the active one, then its queue) with answers, and its peers.

@@ -1,18 +1,20 @@
-//! The git check every NMK start runs before any M, K or lane job, the one-time migration of
-//! a v1 ledger to branches, and the on-demand look at the shared checkout (no timer).
+//! The git check every NMK start runs before any M, K or lane job, and the one-time migration
+//! of a v1 ledger to branches.
 //!
-//! NMK v2 works on commits only (decision A): no git, no commit, no identity or a git older
-//! than 2.40 pauses NMK with the reason; N keeps running. A v1 ledger first needs the shared
-//! checkout committed once (its uncommitted state was the "truth" v1 moved around); then
-//! every open delivery and every K's unfinished work becomes a branch, deliveries that no
-//! longer apply go back to their K, the v1 trees and refs are removed (4.9).
+//! NMK works on commits only (decision A): no git, no identity or a git older than 2.40 pauses
+//! NMK with the reason; N keeps running. Whether a repository has commits and a usable target
+//! branch is checked when it is first used (a block item of that change, not a pause; design
+//! 2.4). A v1 ledger (always the workspace's own repo) first needs that checkout committed once
+//! (its uncommitted state was the "truth" v1 moved around); then every open delivery and every
+//! K's unfinished work becomes a branch, deliveries that no longer apply go back to their K,
+//! the v1 trees and refs are removed (4.9).
 use super::*;
 use crate::nmk_branch::{self, WIP_MESSAGE};
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
-use crate::nmk_model::{GIT_ACTOR, GSDV_ACTOR, NmkDelivery, NmkState, NmkTrunk, TRUNK_ACTOR};
+use crate::nmk_model::{GIT_ACTOR, GSDV_ACTOR, NmkDelivery, NmkState};
 use crate::nmk_startup::{StartupStep, StartupTask};
-use crate::{nmk_git, nmk_integration, nmk_journal, nmk_trunk, nmk_worktree};
+use crate::{nmk_git, nmk_journal, nmk_trunk, nmk_worktree};
 use serde_json::json;
 
 /// Test seam: while this file exists, the git check holds after announcing itself, so an
@@ -75,28 +77,13 @@ pub struct Migrated {
 /// What the git check found.
 #[derive(Debug)]
 pub enum GitChecked {
-    /// NMK can run: the trunk, and the migration when one ran.
+    /// NMK can run; the one-time v1 migration, when it ran now.
     Ready {
-        /// Trunk branch, e.g. "main".
-        branch: String,
-        /// Its head, e.g. "1b42a4e…".
-        head: String,
         /// The one-time migration, if it ran now.
         migrated: Option<Migrated>,
     },
     /// NMK cannot run here yet; the reason tells the user what to do.
     Blocked(String),
-}
-
-/// An on-demand look at the shared checkout (start, an N turn, a continue).
-#[derive(Debug)]
-pub struct TrunkProbe {
-    /// Branch it is on (None: detached), or the error.
-    branch: Result<Option<String>, String>,
-    /// Head of the trunk branch, e.g. "1b42a4e…".
-    head: Option<String>,
-    /// Uncommitted paths, e.g. ["notes.md"].
-    dirty: Vec<String>,
 }
 
 /// Wait while the hold file of [`HOLD_ENV`] exists (at most 60 s); no-op without it.
@@ -182,7 +169,7 @@ fn legacy_items(state: &mut NmkState) -> Vec<LegacyItem> {
     });
     for item in &mut items {
         item.branch = state
-            .assign_branch(&item.change, &item.worker)
+            .assign_legacy_branch(&item.change, &item.worker)
             .unwrap_or_default();
     }
     items
@@ -219,104 +206,77 @@ fn uncommitted_reason(dirty: &[String]) -> Option<String> {
     ))
 }
 
-/// The quick part of the check: git version, repository with a commit, identity and the
-/// current branch, each bounded by [`nmk_git::CHECK_TIMEOUT`]. Example: no commit -> Err(reason).
-async fn preflight(workspace: &Path) -> anyhow::Result<Result<(PathBuf, String), String>> {
-    use nmk_git::{CHECK_TIMEOUT, GitProblem};
+/// The quick part of the check: git version and commit identity, each bounded by
+/// [`nmk_git::CHECK_TIMEOUT`] (design 2.4: repositories are checked on first use).
+/// Example: no user.email -> Err(reason).
+async fn preflight(workspace: &Path) -> anyhow::Result<Result<(), String>> {
     let language = crate::data::load_app_language();
     let tr = |key| crate::i18n::text(language, key).to_owned();
-    let in_dir =
-        |key| crate::i18n::text_with_arg(language, key, "{dir}", workspace.display().to_string());
-    let timed_out = || GitProblem::Timeout.message(language);
     if let Err(problem) = nmk_git::require_version().await {
         return Ok(Err(problem.message(language)));
     }
-    let Ok(repo) = tokio::time::timeout(CHECK_TIMEOUT, nmk_worktree::repo_root(workspace)).await
-    else {
-        return Ok(Err(timed_out()));
-    };
-    let Some(repo) = repo else {
-        return Ok(Err(in_dir(
-            "Initialize a Git repository in {dir} (git init).",
-        )));
-    };
-    let Ok(head) = tokio::time::timeout(
-        CHECK_TIMEOUT,
-        nmk_git::git_exit(&repo, &["rev-parse", "--verify", "-q", "HEAD"], &[]),
-    )
-    .await
-    else {
-        return Ok(Err(timed_out()));
-    };
-    if !head?.0 {
-        return Ok(Err(in_dir("Create the first Git commit in {dir}.")));
+    match nmk_git::has_identity(workspace).await {
+        Ok(true) => Ok(Ok(())),
+        Ok(false) => Ok(Err(tr(
+            "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M.",
+        ))),
+        Err(problem) => Ok(Err(problem.message(language))),
     }
-    match nmk_git::has_identity(&repo).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return Ok(Err(tr(
-                "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M.",
-            )));
-        }
-        Err(problem) => return Ok(Err(problem.message(language))),
-    }
-    let Ok(branch) = tokio::time::timeout(CHECK_TIMEOUT, nmk_trunk::current_branch(&repo)).await
-    else {
-        return Ok(Err(timed_out()));
-    };
-    let Some(branch) = branch? else {
-        return Ok(Err(tr(
-            "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M.",
-        )));
-    };
-    Ok(Ok((repo, branch)))
 }
 
-/// The whole check in the background: [`preflight`], then the migration when the ledger is
-/// from v1.
+/// Remove the single trial worktree of a converted single-repo ledger (each lane rebuilds its
+/// own), e.g. <dir>/integration.
+async fn remove_old_trial(repo: &Path, path: &Path) {
+    let target = path.to_string_lossy().into_owned();
+    let _ = nmk_git::git(repo, &["worktree", "remove", "--force", &target], &[]).await;
+    let _ = tokio::fs::remove_dir_all(path).await;
+    let _ = nmk_git::git(repo, &["worktree", "prune"], &[]).await;
+}
+
+/// The whole check in the background: [`preflight`]; then, in the workspace's own repository
+/// (the only one older ledgers knew), the old trial worktree's removal and the v1 migration.
+/// `legacy` is that repository's old trunk branch, e.g. Some("main").
 async fn check(
     workspace: PathBuf,
     dir: PathBuf,
-    trunk: Option<NmkTrunk>,
+    legacy: Option<String>,
     migrate: Option<Vec<LegacyItem>>,
+    old_trial: Option<PathBuf>,
     progress: &(dyn Fn(StartupStep, usize, usize, &str) + Send + Sync),
 ) -> anyhow::Result<GitChecked> {
-    let (repo, branch) = match preflight(&workspace).await? {
-        Ok(found) => found,
-        Err(reason) => return Ok(GitChecked::Blocked(reason)),
-    };
-    let has_legacy_refs = has_v1_refs(&repo).await?;
-    if let Some(trunk) = &trunk
-        && trunk.branch != branch
-    {
-        // Only writes to the shared checkout need it on the trunk; each write checks that
-        // itself (a landing becomes a block item). The migration writes, so it waits.
-        if migrate.as_ref().is_some_and(|items| !items.is_empty()) || has_legacy_refs {
-            return Ok(GitChecked::Blocked(format!(
-                "The shared directory is on {branch}, not on the trunk {}. Switch back to {}, then confirm recovery in M.",
-                trunk.branch, trunk.branch
-            )));
-        }
-        let head = nmk_trunk::branch_head(&repo, &trunk.branch)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("trunk branch {} is gone", trunk.branch))?;
-        return Ok(GitChecked::Ready {
-            branch: trunk.branch.clone(),
-            head,
-            migrated: None,
-        });
+    if let Err(reason) = preflight(&workspace).await? {
+        return Ok(GitChecked::Blocked(reason));
     }
-    let mut migrated = None;
+    let Some(repo) = nmk_worktree::repo_root(&workspace).await else {
+        // No repository at the workspace root: nothing of the single-repo era to convert.
+        return Ok(GitChecked::Ready { migrated: None });
+    };
     let _trees = nmk_branch::lock_trees().await;
+    if let Some(path) = &old_trial {
+        remove_old_trial(&repo, path).await;
+    }
+    let has_legacy_refs = has_v1_refs(&repo).await?;
+    let mut migrated = None;
     match migrate {
         Some(items) if !items.is_empty() || has_legacy_refs => {
+            let branch = match legacy {
+                Some(branch) => branch,
+                None => match nmk_trunk::current_branch(&repo).await? {
+                    Some(branch) => branch,
+                    None => {
+                        return Ok(GitChecked::Blocked(
+                            "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M.".into(),
+                        ));
+                    }
+                },
+            };
             let dirty = nmk_trunk::status(&repo).await?;
             if let Some(reason) = uncommitted_reason(&dirty) {
                 return Ok(GitChecked::Blocked(reason));
             }
             let head = nmk_trunk::branch_head(&repo, &branch)
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("trunk branch {branch} is gone"))?;
+                .ok_or_else(|| anyhow::anyhow!("branch {branch} is gone"))?;
             migrated = Some(migrate_items(&repo, &dir, &head, items, progress).await?);
         }
         None if has_legacy_refs => {
@@ -325,14 +285,7 @@ async fn check(
         }
         _ => {}
     }
-    let head = nmk_trunk::branch_head(&repo, &branch)
-        .await?
-        .unwrap_or_default();
-    Ok(GitChecked::Ready {
-        branch,
-        head,
-        migrated,
-    })
+    Ok(GitChecked::Ready { migrated })
 }
 
 /// Whether v1 refs exist, e.g. refs/gsdv-nmk/snapshot -> true.
@@ -379,7 +332,7 @@ async fn cleanup_legacy(repo: &Path, dir: &Path) -> anyhow::Result<()> {
             let _ = tokio::fs::remove_dir_all(&path).await;
         }
     }
-    let trial = nmk_integration::root(dir);
+    let trial = dir.join("integration");
     if trial.exists() {
         let target = trial.to_string_lossy().into_owned();
         let _ = nmk_git::git(repo, &["worktree", "remove", "--force", &target], &[]).await;
@@ -500,9 +453,22 @@ impl<D: Default> WorkspaceRuntime<D> {
         };
         view.git_checking = true;
         let state = &mut self.slots[index].data.nmk;
-        let trunk = state.trunk.clone();
+        // Older single-repo ledgers become lanes once (migration 4.3); the tree is loaded
+        // again so the workspace repo's spec branch follows its old trunk.
+        let converting = !state.multi_repo;
+        let old_trial = state.convert_to_lanes();
+        let legacy = state.legacy_trunks.get(Path::new("")).cloned();
         let migrate = (!state.git_native).then(|| legacy_items(state));
         self.mark_workspace_store_dirty();
+        if converting {
+            nmk_journal::record(
+                &path,
+                NmkEvent::Migrated,
+                json!({"multi_repo": true, "legacy_trunks": self.slots[index].data.nmk.legacy_trunks,
+                    "lanes": self.slots[index].data.nmk.lanes.iter().map(|lane| lane.key.to_string()).collect::<Vec<_>>()}),
+            );
+            (self.present)(Presentation::Refresh(path.clone()));
+        }
         let tx = self.app_event_tx.clone();
         self.background_runtime.spawn(async move {
             startup_progress(tx.clone(), path.clone(), StartupStep::GitCheck)(0, 0, "");
@@ -514,7 +480,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                     startup_progress(tx.clone(), path.clone(), step)(done, total, item);
                 }
             };
-            let checked = check(path.clone(), dir, trunk, migrate, &report)
+            let checked = check(path.clone(), dir, legacy, migrate, old_trial, &report)
                 .await
                 .unwrap_or_else(|error| {
                     GitChecked::Blocked(format!("git check failed: {error:#}"))
@@ -553,21 +519,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 self.pause_nmk_environment(index, &manager, GIT_ACTOR, &reason, None);
                 return;
             }
-            GitChecked::Ready {
-                branch,
-                head,
-                migrated,
-            } => {
-                let state = &mut self.slots[index].data.nmk;
-                let first = state.trunk.is_none();
-                state.trunk = Some(NmkTrunk { branch, head });
-                if first {
-                    log::info!(
-                        "NMK trunk of {} is {:?}",
-                        path.display(),
-                        state.trunk.as_ref().map(|t| &t.branch)
-                    );
-                }
+            GitChecked::Ready { migrated } => {
                 self.slots[index].data.nmk.git_native = true;
                 self.mark_workspace_store_dirty();
                 if let Some(migrated) = migrated {
@@ -651,7 +603,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         // The start is one of the moments the shared checkout is looked at, and a deferred
         // check-off is tried.
         self.slots[index].nmk.get_or_insert_default().tick_retry = true;
-        self.nmk_probe_trunk(index);
+        self.nmk_probe_repos(index);
         self.nmk_advance_all(index);
         // Recorded gate and landing runs go on before the lane picks its next job (G8).
         self.nmk_suite_resume(index);
@@ -676,7 +628,9 @@ impl<D: Default> WorkspaceRuntime<D> {
         let mut returns: Vec<(String, String, String)> = Vec::new();
         let state = &mut self.slots[index].data.nmk;
         state.worktrees.clear();
-        state.integration = None;
+        for lane in &mut state.lanes {
+            lane.trial = None;
+        }
         for done in &migrated.items {
             let item = &done.item;
             rows.push(
@@ -772,123 +726,5 @@ impl<D: Default> WorkspaceRuntime<D> {
                 );
             }
         }
-    }
-
-    /// Look at the shared checkout's branch, trunk head and uncommitted paths in the
-    /// background. On demand only: the start, the end of an N turn and a continue ask for it;
-    /// nothing polls. Example: the user typed to N and committed -> the trial follows.
-    pub(super) fn nmk_probe_trunk(&mut self, index: usize) {
-        let path = self.slots[index].data.path.clone();
-        let Some(trunk) = self.slots[index].data.nmk.trunk.clone() else {
-            return;
-        };
-        let view = self.slots[index].nmk.get_or_insert_default();
-        if view.probing || view.git_checking {
-            return;
-        }
-        view.probing = true;
-        let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
-            let probe = async {
-                let repo = nmk_worktree::repo_root(&path)
-                    .await
-                    .ok_or_else(|| "not a git repository".to_owned())?;
-                let branch = nmk_trunk::current_branch(&repo)
-                    .await
-                    .map_err(|e| format!("{e:#}"))?;
-                let head = nmk_trunk::branch_head(&repo, &trunk.branch)
-                    .await
-                    .ok()
-                    .flatten();
-                let dirty = nmk_trunk::status(&repo).await.unwrap_or_default();
-                Ok::<_, String>((branch, head, dirty))
-            }
-            .await;
-            let probe = match probe {
-                Ok((branch, head, dirty)) => TrunkProbe {
-                    branch: Ok(branch),
-                    head,
-                    dirty,
-                },
-                Err(error) => TrunkProbe {
-                    branch: Err(error),
-                    head: None,
-                    dirty: Vec::new(),
-                },
-            };
-            (tx)(RuntimeEvent::TrunkProbed(path, probe));
-        });
-    }
-
-    /// Apply a look at the shared checkout: keep the uncommitted paths for hints (E9) and
-    /// follow a trunk the user committed to (the trial worktree is rebuilt on it). Another
-    /// checked-out branch pauses nothing: writes to the checkout check it themselves. An
-    /// older store's pause for a left trunk ends once the checkout is back.
-    pub(super) fn nmk_trunk_probed(&mut self, path: &Path, probe: TrunkProbe) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-        else {
-            return;
-        };
-        if let Some(view) = self.nmk_view_mut(path) {
-            view.probing = false;
-            view.shared_dirty = probe.dirty;
-        }
-        let Ok(branch) = probe.branch else {
-            return;
-        };
-        let state = &mut self.slots[index].data.nmk;
-        let Some(trunk) = state.trunk.clone() else {
-            return;
-        };
-        if let Some(head) = probe.head
-            && head != trunk.head
-            && let Some(trunk) = state.trunk.as_mut()
-        {
-            trunk.head = head;
-            self.mark_workspace_store_dirty();
-            self.nmk_run_merge(index);
-        }
-        let paused_here = self.slots[index]
-            .data
-            .nmk
-            .environment_pause
-            .as_ref()
-            .is_some_and(|pause| pause.reported_by == TRUNK_ACTOR);
-        if paused_here && branch.as_deref() == Some(trunk.branch.as_str()) {
-            nmk_journal::record(
-                path,
-                NmkEvent::TrunkSwitched,
-                json!({"trunk": trunk.branch, "now": trunk.branch, "paused": false}),
-            );
-            let manager = self.slots[index]
-                .data
-                .nmk
-                .environment_pause
-                .as_ref()
-                .map(|pause| pause.manager.clone())
-                .unwrap_or_default();
-            if let Err(error) = self.resume_nmk_environment(index, &manager) {
-                log::warn!("NMK could not resume after the trunk came back: {error}");
-            }
-        }
-    }
-
-    /// A one-line hint about uncommitted shared-checkout paths for submit and dispatch
-    /// replies (E9), e.g. "3 uncommitted paths (notes.md, …); Ks work from the trunk head
-    /// and do not see them". None when the checkout is clean.
-    pub(super) fn nmk_shared_dirty_hint(&self, index: usize) -> Option<String> {
-        let view = self.nmk_view(&self.slots[index].data.path)?;
-        if view.shared_dirty.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "The shared directory has {} uncommitted paths ({}); Ks work from the trunk head and do not see them until they are committed.",
-            view.shared_dirty.len(),
-            nmk_branch::sample(&view.shared_dirty)
-        ))
     }
 }

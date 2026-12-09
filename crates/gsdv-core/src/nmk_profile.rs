@@ -49,6 +49,12 @@ pub struct Work {
     pub change: String,
     /// 做这份工作的 K。
     pub worker: String,
+    /// 变更所在仓库的绝对路径，git 在这里跑。
+    pub repo: PathBuf,
+    /// 仓库相对工作区的路径；文件以它为前缀成为（仓库, 路径）键（设计 3.10），根仓库为空。
+    pub prefix: PathBuf,
+    /// 变更车道的分支 ref，交付从它与交付头的共同祖先算起，例如 "refs/heads/release/3.2"。
+    pub trunk: String,
     /// 文件来源；None 表示还没有可读的改动。
     pub source: Option<FileSource>,
 }
@@ -178,8 +184,10 @@ pub struct WorkerInput {
     pub same_task: Vec<String>,
     /// 最近参与的变更，新的在前，最多 `RECENT_CHANGES` 个。
     pub recent: Vec<String>,
-    /// worktree 根目录与起点提交；None 表示没有 worktree。
+    /// worktree 根目录与它所在车道的分支 ref（算落后几个提交）；None 表示没有 worktree。
     pub tree: Option<(PathBuf, String)>,
+    /// worktree 所在仓库（相对工作区），例如 "svc/a"；根仓库为空。
+    pub repo: Option<PathBuf>,
 }
 
 /// drain 里拷出的画像输入，后台任务只读它。Example: c84 / step marjie / k3、k5。
@@ -189,18 +197,22 @@ pub struct Input {
     pub change: String,
     /// step 的显示名。
     pub step: String,
-    /// workspace 根目录（step 正文里的路径相对它）。
+    /// workspace 根目录（store 目录由它决定）。
     pub workspace: PathBuf,
-    /// 仓库根；None 表示不是 git 仓库。
+    /// step 所在仓库的绝对路径（step 正文里的路径相对它）；None 表示找不到 step。
     pub repo: Option<PathBuf>,
-    /// 主干 ref，用于算 worktree 落后几个提交。
+    /// step 所在仓库相对工作区的路径，相关文件以它为前缀。
+    pub prefix: PathBuf,
+    /// step 车道的分支 ref，例如 "refs/heads/main"（case 状态读它的 Catalog）。
     pub trunk: String,
-    /// step 所在文档（绝对路径）与 step 的 6 位 ID。
+    /// step 所在仓库的规格分支，step 文档从这里读，例如 "main"。
+    pub spec_branch: String,
+    /// step 所在文档（相对仓库根）与 step 的 6 位 ID。
     pub step_doc: Option<(PathBuf, String)>,
     /// 同 step、同 task 的历史变更（不含本变更）。
     pub history: Vec<String>,
-    /// 其他在途变更及其 K。
-    pub open: Vec<(String, Vec<String>)>,
+    /// 其他在途变更、它的车道显示名（如 "svc/a · release/3.2"）及其 K。
+    pub open: Vec<(String, String, Vec<String>)>,
     /// 需要读文件集的（变更, K）工作。
     pub works: Vec<Work>,
     /// 该 M 的全部 K。
@@ -262,6 +274,8 @@ pub struct Row {
     pub overlap: Vec<(String, usize)>,
     /// worktree 情况。
     pub tree: TreeState,
+    /// worktree 所在仓库的显示名（根仓库为 "."）；None 表示没有 worktree。
+    pub repo: Option<String>,
     /// 上下文用量；None 显示“未知”。
     pub context: Option<Usage>,
 }
@@ -271,6 +285,8 @@ pub struct Row {
 pub struct Conflict {
     /// 在途变更。
     pub change: String,
+    /// 它的车道（仓库 · 目标分支），例如 "svc/a · release/3.2"。
+    pub lane: String,
     /// 持有它的 K。
     pub workers: Vec<String>,
     /// 重合路径，按目录聚合。
@@ -385,6 +401,13 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
                 same_task: worker.same_task.clone(),
                 overlap: group(&touched),
                 tree,
+                repo: worker.repo.as_ref().map(|repo| {
+                    if repo.as_os_str().is_empty() {
+                        ".".to_owned()
+                    } else {
+                        repo.display().to_string()
+                    }
+                }),
                 context: input.usage.get(&worker.id).copied(),
             }
         })
@@ -402,7 +425,7 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
     let mut conflicts: Vec<Conflict> = input
         .open
         .iter()
-        .filter_map(|(change, workers)| {
+        .filter_map(|(change, lane, workers)| {
             // 只列真正改到相关文件的 K，例如 c85 的 k5 碰了、k6 没碰 -> 只列 k5。
             let mut overlap = BTreeSet::<&str>::new();
             let mut holders = Vec::new();
@@ -422,6 +445,7 @@ pub fn assemble(input: &Input, facts: &Facts) -> Profiles {
             }
             (!overlap.is_empty()).then(|| Conflict {
                 change: change.clone(),
+                lane: lane.clone(),
                 workers: holders,
                 overlap: group(&overlap),
             })
@@ -495,7 +519,11 @@ fn row_line(row: &Row) -> String {
     let tree = match row.tree {
         TreeState::Missing => "无".to_owned(),
         TreeState::Present { behind } => {
-            behind.map_or_else(|| format!("落后{UNKNOWN}"), |n| format!("落后 {n}"))
+            let behind = behind.map_or_else(|| format!("落后{UNKNOWN}"), |n| format!("落后 {n}"));
+            match &row.repo {
+                Some(repo) => format!("{repo} {behind}"),
+                None => behind,
+            }
         }
     };
     let _ = write!(line, " · worktree：{tree}");
@@ -540,8 +568,9 @@ pub fn render(profiles: &Profiles) -> String {
         for conflict in &profiles.conflicts {
             let _ = write!(
                 text,
-                "\n- {}（{}）：{}",
+                "\n- {} · {} · {}：{}",
                 conflict.change,
+                conflict.lane,
                 conflict.workers.join(" "),
                 groups_text(&conflict.overlap)
             );

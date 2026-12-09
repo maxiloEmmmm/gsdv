@@ -1,5 +1,6 @@
-//! The trunk: the branch the shared checkout was on when NMK started (D3). Accepted changes
-//! reach it as one squash commit each (D1), and `advance` is the only way gsdv moves it.
+//! Moving NMK's branches: each lane's target branch gets accepted changes as one squash commit
+//! each (D1), each repository's spec branch gets document commits, and `advance` is the only
+//! way gsdv moves either, by who has the branch checked out (design 2.4).
 //!
 //! Everything here is plumbing (`merge-tree`, `commit-tree`, two-tree `read-tree`,
 //! `update-ref` with the old value), so the user's hooks and merge settings play no part and

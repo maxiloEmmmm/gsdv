@@ -51,11 +51,12 @@ pub struct WorkspaceNodes {
     pub(super) worktree_pending: BTreeSet<String>,
     /// Workers waiting for a free worktree slot (`GSDV_NMK_MAX_WORKTREES`), oldest first.
     pub(super) worktree_queue: VecDeque<String>,
-    /// A lane job (landing, trial rebuild) is running in the background.
-    pub(super) merging: bool,
-    /// The trial worktree was checked against the ledger and the trunk since gsdv started;
-    /// false makes the lane run one rebuild check (no-op when nothing moved).
-    pub(super) integration_checked: bool,
+    /// Lanes whose job (landing, check-off, trial rebuild) runs in the background (G8: one
+    /// job per lane, lanes in parallel).
+    pub(super) merging: BTreeSet<crate::nmk_model::LaneKey>,
+    /// Lanes whose trial worktree was checked against the ledger and the branch since gsdv
+    /// started; a lane missing here runs one rebuild check (no-op when nothing moved).
+    pub(super) trials_checked: BTreeSet<crate::nmk_model::LaneKey>,
     /// The git check (and the one-time migration) of this workspace is running; agents and
     /// the lane wait for it.
     pub(super) git_checking: bool,
@@ -65,8 +66,8 @@ pub struct WorkspaceNodes {
     pub(super) migration_cleanup: bool,
     /// The git check passed in this process: a repository on its trunk, migrated.
     pub(super) git_ready: bool,
-    /// A look at the shared checkout's branch, trunk head and uncommitted paths is running;
-    /// it runs on demand (start, an N turn, continue), never on a timer.
+    /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
+    /// (start, an N turn, continue), never on a timer.
     pub(super) probing: bool,
     /// Changes whose gate or landing Suite runs in a background task of this process.
     pub(super) suites_live: BTreeSet<String>,
@@ -79,13 +80,13 @@ pub struct WorkspaceNodes {
     pub(super) lane_error: Option<String>,
     /// Latest scheduling of the workspace evidence sweep.
     pub(super) evidence_swept: Option<Instant>,
-    /// Uncommitted paths of the shared checkout at the last probe, e.g. ["notes.md"]; Ks do
-    /// not see them (E9).
-    pub(super) shared_dirty: Vec<String>,
+    /// Uncommitted paths per repository directory at the last probe, e.g. svc/a ->
+    /// ["notes.md"]; Ks do not see them (E9).
+    pub(super) repo_dirty: BTreeMap<PathBuf, Vec<String>>,
     /// Startup work agents wait for, shown in the status area, e.g. migrating c70/k8 (3/7).
     pub startup: Option<crate::nmk_startup::StartupTask>,
-    /// After a failed lane job, the next try waits until then.
-    pub(super) lane_retry_at: Option<Instant>,
+    /// After a failed lane job, that lane's next try waits until then.
+    pub(super) lane_retry_at: BTreeMap<crate::nmk_model::LaneKey, Instant>,
     /// Workers with open work were resumed since the workspace last stopped every agent
     /// (gsdv start, workspace pause, settings change); reset by each of those.
     pub(super) resumed: bool,
@@ -405,7 +406,9 @@ impl<D: Default> WorkspaceRuntime<D> {
             view.preview_step = None;
         }
         view.requirements = requirements;
+        let first_load = !view.facts.loaded;
         view.facts = facts;
+        let resume = first_load && view.git_ready && view.resumed;
         view.canvas.invalidate();
         if let Some(index) = self
             .slots
@@ -414,6 +417,16 @@ impl<D: Default> WorkspaceRuntime<D> {
             .position(|w| w.path == path)
         {
             self.nmk_move_changes_to_steps(index);
+            if self.slots[index].data.nmk.enabled {
+                // A new graph may have completed parts: redo landings held for them (G4=b).
+                self.nmk_retry_prerequisites(index);
+                // Lanes wait for the first load (targets and prerequisites come from the graph).
+                self.nmk_run_merge(index);
+                if resume {
+                    // Ks that waited for the first load to learn their repository start now.
+                    self.nmk_resume_workers(index);
+                }
+            }
         }
     }
 

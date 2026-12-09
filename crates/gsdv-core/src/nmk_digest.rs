@@ -14,9 +14,13 @@ const WORKER_TAIL: &str = "Act on the current plan only; anything older was alre
 /// Closing instruction for a requirement digest.
 const REQUIREMENT_TAIL: &str = "Present these to the user in this conversation and record their verdicts with `gsdv nmk accept|return|answer`.";
 
-/// One-line state of a change for M, e.g. "c4 development plan 1 · k2 result ✓ merged".
+/// One-line state of a change for M, with its lane once cut (2.13), e.g.
+/// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree".
 pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
     let mut line = format!("{id} {} plan {}", change.kind, change.plan_round());
+    if let Some(base) = &change.base {
+        let _ = write!(line, " · {base}");
+    }
     if let Some(review) = change.reviews.last() {
         let status = match &review.status {
             NmkReviewStatus::Pending => "review pending",
@@ -276,13 +280,22 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
             .values()
             .any(|status| matches!(status, NmkMergeStatus::Integrated { .. }))
     });
-    let trunk = state.trunk.as_ref().map_or("", |t| t.branch.as_str());
-    match state.integration.as_ref().filter(|_| integrated) {
-        Some(integration) => format!(
-            "\nTry it in the trial worktree {}: the trunk {trunk} plus every delivery awaiting a verdict. Build and run there as in the shared directory. Accept squashes only this change into one commit on {trunk} and updates the shared directory; return takes it out of the trial worktree and keeps its branch.",
-            integration.cwd.display()
+    let base = state
+        .changes
+        .get(change_id)
+        .and_then(|change| change.base.as_ref());
+    let trial = base
+        .and_then(|base| state.lane(base))
+        .and_then(|lane| lane.trial.as_ref())
+        .filter(|_| integrated);
+    match (base, trial) {
+        (Some(base), Some(trial)) => format!(
+            "\nTry it in the trial worktree {}: {} plus every delivery of that lane awaiting a verdict. Build and run there as in the repository directory. Accept squashes only this change into one commit on {}; return takes it out of the trial worktree and keeps its branch.",
+            trial.cwd.display(),
+            base,
+            base.branch
         ),
-        None => String::new(),
+        _ => String::new(),
     }
 }
 
