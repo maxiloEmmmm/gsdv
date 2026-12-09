@@ -21,6 +21,7 @@
 //! - [`fx`]：一帧的参数（每个图元的透明度、循环时间）与终端上的透明度规则。
 //! - [`flow`]：边流动（沿路径弧长相位的虚线）；[`pulse`]：节点呼吸、涟漪。
 
+pub mod anim;
 pub mod flow;
 pub mod fx;
 pub mod grid;
