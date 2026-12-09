@@ -1,19 +1,22 @@
 //! K `result` on its branch (D14, R6): the ledger is checked in the drain, the branch in the
 //! background (committed, only its own commits, no force-added ignored files, merges into the
 //! trunk), and only then is the result recorded and the caller answered. A refusal leaves
-//! the ledger untouched, so the K fixes its branch and runs `result` again.
+//! the ledger untouched, so the K fixes its branch and runs `result` again. A development
+//! result is recorded once its Suite gate passed: the gate is written to the ledger first
+//! (`change.suite`) and runs in the background (suite.rs).
 use super::*;
 use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
 use crate::nmk_socket::Reply;
-use crate::{nmk_qa, nmk_runs, nmk_trunk, nmk_worktree};
+use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
+use crate::{nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::{Value, json};
 
 /// Journal value of a result check's outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResultOutcome {
+pub(super) enum ResultOutcome {
     /// Recorded; the branch waits for the trial worktree.
     Queued,
     /// Recorded; the branch changes nothing.
@@ -42,8 +45,6 @@ pub struct ResultCheck {
     command: Value,
     /// The caller waiting for the reply.
     reply: Option<tokio::sync::oneshot::Sender<Reply>>,
-    /// Gate evidence and the exact trunk it was tested against.
-    gate: Option<Result<(String, nmk_runs::Finished), String>>,
     /// What the check found, once it ran.
     outcome: Option<Result<Checked, String>>,
 }
@@ -92,37 +93,8 @@ pub struct ResultBegin {
     trunk: String,
     /// Other in-flight branches, e.g. [("c85", "nmk/c85")].
     others: Vec<(String, String)>,
-    /// Committed verification manifest for development.
-    gate: Option<nmk_runs::Job>,
 }
 
-/// Build an immutable trunk-plus-delivery candidate and run the committed suite contract.
-async fn run_development_gate(
-    trunk: &str,
-    head: &str,
-    job: &nmk_runs::Job,
-) -> Result<(String, nmk_runs::Finished), String> {
-    let run = async {
-        let repo = nmk_worktree::repo_root(&job.workspace)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("workspace is not a Git repository"))?;
-        let old = nmk_trunk::branch_head(&repo, trunk)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no NMK trunk head"))?;
-        let candidate =
-            match nmk_trunk::squash_commit(&repo, &old, &[head.to_owned()], "NMK suite candidate")
-                .await?
-            {
-                nmk_trunk::Squashed::Commit(commit, _) => commit,
-                nmk_trunk::Squashed::Conflict(files) => {
-                    anyhow::bail!("candidate conflicts: {}", files.join(", "))
-                }
-            };
-        let finished = nmk_runs::execute(&repo, &candidate, job, &Default::default()).await?;
-        Ok::<_, anyhow::Error>((old, finished))
-    };
-    run.await.map_err(|error| format!("{error:#}"))
-}
 /// Resolve the committed branch and answer the original K once, e.g. c4 -> verdict and evidence.
 pub(super) async fn run_probe(
     job: &nmk_runs::Job,
@@ -145,7 +117,7 @@ pub(super) async fn run_probe(
 
 impl ResultOutcome {
     /// `merge` row value, e.g. Refused -> "refused".
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Empty => "empty",
@@ -172,7 +144,9 @@ impl WorkspaceRuntime {
             .filter(|change| change.workers.contains(actor))
             .and_then(|change| state.blocking_change(change, actor))
         {
-            return Err(format!("This assignment is waiting for {blocker}"));
+            return Err(format!(
+                "This assignment is held by M: {blocker}. Wait until the user continues it."
+            ));
         }
         let duplicate = state.changes.get(change_id).is_some_and(|change| {
             change.plan_round() == plan
@@ -180,6 +154,23 @@ impl WorkspaceRuntime {
         });
         if duplicate {
             return Ok(None);
+        }
+        // The gate of this result is recorded and runs (or is held): a repeat is the same
+        // result, another text waits for the gate's verdict (G7).
+        if let Some(run) = state
+            .changes
+            .get(change_id)
+            .and_then(|change| change.suite.as_ref())
+            .filter(|run| {
+                run.purpose == SuitePurpose::Gate && run.worker == actor && run.plan == plan
+            })
+        {
+            if run.text == text {
+                return Ok(None);
+            }
+            return Err(format!(
+                "The Suite gate of your result {change_id} plan {plan} is still running; its verdict comes as a digest. End this turn."
+            ));
         }
         state.check_result(actor, change_id, text, plan)?;
         let tree = state
@@ -202,19 +193,16 @@ impl WorkspaceRuntime {
             .as_ref()
             .map(|trunk| trunk.branch.clone())
             .ok_or("NMK has no trunk yet")?;
-        let change = &state.changes[change_id];
-        let gate = if change.kind == NmkTaskKind::Development {
-            Some(self.nmk_suite_job(index, change_id, "gate")?)
-        } else {
-            None
-        };
+        if state.changes[change_id].kind == NmkTaskKind::Development {
+            // The gate needs the step's committed cases; refuse early when it cannot run.
+            self.nmk_suite_job(index, change_id, SuitePurpose::Gate)?;
+        }
         Ok(Some(ResultBegin {
             actor: actor.to_owned(),
             change_id: change_id.to_owned(),
             text: text.to_owned(),
             plan,
             others: state.other_branches(change_id, actor),
-            gate,
             branch,
             tree,
             trunk,
@@ -226,7 +214,7 @@ impl WorkspaceRuntime {
         &self,
         index: usize,
         change_id: &str,
-        purpose: &'static str,
+        purpose: SuitePurpose,
     ) -> Result<nmk_runs::Job, String> {
         let workspace = &self.workspaces[index];
         let target = workspace
@@ -272,37 +260,8 @@ impl WorkspaceRuntime {
             .get(actor)
             .cloned()
             .ok_or("assignment has no branch")?;
-        let job = self.nmk_suite_job(index, change_id, "probe")?;
+        let job = self.nmk_suite_job(index, change_id, SuitePurpose::Probe)?;
         Ok(Handled::Probe(job, branch))
-    }
-
-    /// Retry a held landing after its Suite environment was repaired.
-    pub(super) fn nmk_retry_landing(
-        &mut self,
-        index: usize,
-        actor: &str,
-        change_id: &str,
-        plan: u64,
-    ) -> Result<bool, String> {
-        let state = &mut self.workspaces[index].nmk;
-        if !state.landing(change_id) {
-            return Ok(false);
-        }
-        let change = state.changes.get_mut(change_id).ok_or("unknown change")?;
-        if !change.land_waiting_for_qa {
-            return Ok(false);
-        }
-        let assigned = change
-            .reviews
-            .last()
-            .is_some_and(|review| review.results.contains_key(actor));
-        if (change.manager != actor && !assigned) || change.plan_round() != plan {
-            return Err("only this landing's M or K may retry its current plan".into());
-        }
-        change.land_waiting_for_qa = false;
-        self.mark_nmk_topology_dirty(index);
-        self.nmk_run_merge(index);
-        Ok(true)
     }
 
     /// Run the git check of a `result` in the background; the reply waits for it.
@@ -315,21 +274,10 @@ impl WorkspaceRuntime {
     ) {
         let tx = self.app_event_tx.clone();
         self.background_runtime.spawn(async move {
-            let mut reply = Some(reply);
             let outcome =
                 nmk_branch::check_result(&begin.tree, &begin.branch, &begin.trunk, &begin.others)
                     .await
                     .map_err(|error| format!("{error:#}"));
-            let gate = match (&begin.gate, &outcome) {
-                (Some(job), Ok(Checked::Ready(head, _))) => {
-                    if let Some(reply) = reply.take() {
-                        let _ =
-                            reply.send(Ok(json!({"change_id": begin.change_id, "gate": "queued"})));
-                    }
-                    Some(run_development_gate(&begin.trunk, head, job).await)
-                }
-                _ => None,
-            };
             let check = ResultCheck {
                 path,
                 actor: begin.actor,
@@ -338,8 +286,7 @@ impl WorkspaceRuntime {
                 plan: begin.plan,
                 branch: begin.branch,
                 command,
-                reply,
-                gate,
+                reply: Some(reply),
                 outcome: Some(outcome),
             };
             (tx)(RuntimeEvent::ResultChecked(Box::new(check)));
@@ -347,7 +294,7 @@ impl WorkspaceRuntime {
     }
 
     /// Finish a `result` after its branch check: record it (the ledger is checked again, it
-    /// may have moved meanwhile) or refuse with what to fix, then answer the K.
+    /// may have moved meanwhile), queue its gate, or refuse with what to fix; answer the K.
     /// Example: k3's branch clean and merging -> queued for the trial worktree.
     pub(super) fn nmk_result_checked(&mut self, check: ResultCheck) {
         let ResultCheck {
@@ -359,7 +306,6 @@ impl WorkspaceRuntime {
             branch,
             command,
             reply,
-            gate,
             outcome,
         } = check;
         let result = match self.workspaces.iter().position(|w| w.path == path) {
@@ -371,7 +317,6 @@ impl WorkspaceRuntime {
                 &text,
                 plan,
                 &branch,
-                gate,
                 outcome.unwrap_or_else(|| Err("not checked".into())),
             ),
         };
@@ -405,7 +350,6 @@ impl WorkspaceRuntime {
         text: &str,
         plan: u64,
         branch: &str,
-        gate: Option<Result<(String, nmk_runs::Finished), String>>,
         outcome: Result<Checked, String>,
     ) -> Reply {
         let path = self.workspaces[index].path.clone();
@@ -446,70 +390,36 @@ impl WorkspaceRuntime {
         };
         let state = &mut self.workspaces[index].nmk;
         state.check_result(actor, change_id, text, plan)?;
-        if state
-            .changes
-            .get(change_id)
-            .and_then(|change| change.branches.get(actor))
-            .map(String::as_str)
-            != Some(branch)
-        {
+        let change = state.changes.get(change_id).expect("checked change");
+        if change.branches.get(actor).map(String::as_str) != Some(branch) {
             return Err("assignment branch changed while result was checked".into());
         }
-        let mut gate_trunk = None;
-        let mut suite_evidence = None;
-        if let Some(gate) = gate {
-            let (trunk, finished) = gate?;
-            let summary = finished.summary();
-            if finished.report.verdict != nmk_qa::Verdict::Passed {
-                let change = state.changes.get_mut(change_id).expect("checked change");
-                let manager = change.manager.clone();
-                let failure_notice = match finished.report.verdict {
-                    nmk_qa::Verdict::Failed | nmk_qa::Verdict::Missing => {
-                        change.gate_failures.push_back(summary.clone());
-                        (change.gate_failures.len() == 3).then(|| {
-                            let attempts = change
-                                .gate_failures
-                                .drain(..)
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            format!("{change_id} failed three consecutive Suite gates.\n{attempts}")
-                        })
-                    }
-                    nmk_qa::Verdict::Invalid => Some(format!(
-                        "{change_id} could not run its Suite after a retry.\n{summary}"
-                    )),
-                    nmk_qa::Verdict::Passed => None,
-                };
-                self.mark_workspace_store_dirty();
-                if let Some(notice) = failure_notice {
-                    self.nmk_notify(
-                        index,
-                        &manager,
-                        None,
-                        crate::nmk_mailbox::MailEntry::new(Some((change_id, plan)), notice),
-                    );
-                }
-                return Err(summary);
-            }
-            gate_trunk = Some(trunk);
-            suite_evidence = Some(summary);
+        if change.kind == NmkTaskKind::Development {
+            // The gate is in the ledger before it runs; the result is recorded once it passes.
+            let run = NmkSuiteRun {
+                purpose: SuitePurpose::Gate,
+                worker: actor.to_owned(),
+                plan,
+                head,
+                branch: branch.to_owned(),
+                text: text.to_owned(),
+                empty: files.is_empty(),
+                state: NmkSuiteState::Queued,
+                attempt: 0,
+            };
+            self.nmk_suite_queue(index, change_id, run);
+            return Ok(json!({"change_id":change_id,"branch":branch,"gate":"queued",
+                "next":"gsdv runs the Suite gate on the trunk plus your branch. A failure comes back as a digest; a pass records the result. End this turn."}));
         }
-        state.result(
-            actor,
-            change_id,
-            text,
-            Some(plan),
-            suite_evidence.as_deref(),
-        )?;
+        state.result(actor, change_id, text, Some(plan), None)?;
         let change = state.changes.get_mut(change_id).expect("checked change");
-        change.gate_failures.clear();
         change.deliveries.insert(
             actor.to_owned(),
             NmkDelivery {
                 plan,
                 branch: branch.to_owned(),
                 head,
-                gate_trunk,
+                tested_tree: None,
                 conflict: false,
                 legacy_base: None,
             },

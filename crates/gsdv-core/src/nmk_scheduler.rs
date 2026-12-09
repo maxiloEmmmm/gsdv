@@ -83,7 +83,7 @@ pub fn resume_blocker(state: &NmkState, worker: &str) -> Option<String> {
     }
     if blockers.iter().all(Option::is_some) {
         let waiting: Vec<&str> = blockers.into_iter().flatten().collect();
-        return Some(format!("waiting for prerequisite {}", waiting.join(", ")));
+        return Some(format!("held until the user continues: {}", waiting.join("; ")));
     }
     None
 }
@@ -207,7 +207,7 @@ pub fn route_result(state: &NmkState, change_id: &str) -> ResultRoute {
         && (change
             .deliveries
             .get(current[0])
-            .is_some_and(|delivery| delivery.gate_trunk.is_some())
+            .is_some_and(|delivery| delivery.tested_tree.is_some())
             || change
                 .evidence
                 .get(current[0])

@@ -58,7 +58,7 @@ impl Columns {
             };
             let width = 1 + display_width(row_label(node)) + 2;
             // Use the column's existing width budget when a prerequisite needs a visible label.
-            if !node.blocked_by.is_empty() || node.is_step && node.rechecking {
+            if !node.blocked.is_empty() || node.is_step && node.rechecking {
                 siblings.width = usize::from(MAX_COLUMN_WIDTH - 1);
             } else {
                 siblings.width = siblings.width.max(width + manager + 2 * badges);
@@ -338,18 +338,18 @@ fn draw_row(
             }
         })
         .flatten();
-    let blocked = if node.blocked_by.is_empty() {
+    let blocked = if node.blocked.is_empty() {
         None
     } else {
         let full = format!(
             " {} {}",
             gsdv_core::i18n::text(language, "Blocked"),
-            node.blocked_by
+            node.blocked
         );
         if reserve(&full) {
             Some(full)
         } else {
-            let short = format!(" ×{}", node.blocked_by);
+            let short = format!(" ×{}", node.blocked);
             if reserve(&short) {
                 Some(short)
             } else {

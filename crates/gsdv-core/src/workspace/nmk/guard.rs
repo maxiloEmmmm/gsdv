@@ -1,5 +1,5 @@
 //! Periodic NMK upkeep from the background probe: disk floor, idle parking, K queues, the
-//! merge lane, the trunk probe, retrying held mail and keeping the host awake while agents work.
+//! merge lane catch-all, retrying held mail and keeping the host awake while agents work.
 use super::*;
 use crate::nmk_guard::{self, TickReport, TickWatch};
 use crate::nmk_journal::NmkEvent;
@@ -102,13 +102,11 @@ impl WorkspaceRuntime {
             // Catch-all for Ks queued on the worktree cap: a K can become free without a
             // merge (review verdict, reassignment), which frees its slot only here.
             self.nmk_drain_worktree_queue(index);
-            // Catch-all for K queues (a K that went idle after delivering) and the lane
-            // (a verdict or amend that changed what the trial worktree should hold, a landing
-            // waiting for the user's uncommitted edits).
+            // Catch-all for K queues (a K that went idle after delivering) and the lane (a
+            // verdict or amend that changed what the trial worktree should hold). Held
+            // landings and Suite runs wait for the user's continue, not for this tick.
             self.nmk_advance_all(index);
             self.nmk_run_merge(index);
-            // The shared checkout's branch (a switch pauses NMK), trunk head and edits.
-            self.nmk_probe_trunk(index);
             self.nmk_sweep_evidence(index);
             self.nmk_prune_drafts(index);
             let waiting: Vec<String> = self

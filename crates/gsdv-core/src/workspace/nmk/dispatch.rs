@@ -334,19 +334,23 @@ impl WorkspaceRuntime {
             Command::Await { change_id } => self.nmk_await(index, actor, &change_id),
             Command::Block {
                 change_id,
-                blocker,
+                reason,
                 worker,
             } => {
-                let waiting = self.workspaces[index].nmk.wait_for_change(
+                // Validated by the ledger; the item itself is made like every other hold.
+                self.workspaces[index].nmk.check_block_work(
                     actor,
                     &change_id,
-                    &blocker,
                     worker.as_deref(),
+                    &reason,
                 )?;
-                if waiting {
-                    self.mark_nmk_topology_dirty(index);
-                }
-                Ok(json!({"change_id":change_id,"blocker":blocker,"waiting":waiting}))
+                let agent = worker.unwrap_or_else(|| actor.to_owned());
+                let action = crate::nmk_block::BlockedAction::Work {
+                    agent: agent.clone(),
+                };
+                self.nmk_hold(index, &change_id, action, reason.trim());
+                Ok(json!({"change_id":change_id,"held":agent,
+                    "next":"The change's N shows it as blocked; only the user releases it."}))
             }
             Command::Tell {
                 to,
@@ -381,18 +385,21 @@ impl WorkspaceRuntime {
                     })
                     .map(|change| change.manager.clone())
                     .ok_or("depend requires your active assignment and current plan")?;
-                let waiting = state.wait_for_change(&manager, &change_id, &fix, Some(actor))?;
-                if waiting {
-                    self.mark_nmk_topology_dirty(index);
+                if !state.changes.contains_key(&fix) {
+                    return Err("Unknown fix change".into());
                 }
-                Ok(json!({"change_id": change_id, "blocker": fix, "waiting": waiting}))
+                let reason = format!("{actor} waits for the fix {fix}");
+                state.check_block_work(&manager, &change_id, Some(actor), &reason)?;
+                // A generic hold like any other: the user continues it once the fix is in.
+                let action = crate::nmk_block::BlockedAction::Work {
+                    agent: actor.to_owned(),
+                };
+                self.nmk_hold(index, &change_id, action, &reason);
+                Ok(json!({"change_id": change_id, "held": actor, "reason": reason,
+                    "next": "End this turn; the user continues your work once the fix is in."}))
             }
             Command::Run { change_id, plan } => {
-                if self.nmk_retry_landing(index, actor, &change_id, plan)? {
-                    Ok(json!({"change_id": change_id, "land": "queued"}))
-                } else {
-                    return self.nmk_probe_suite(index, actor, &change_id, plan);
-                }
+                return self.nmk_probe_suite(index, actor, &change_id, plan);
             }
             Command::Result {
                 change_id,
@@ -728,7 +735,9 @@ impl WorkspaceRuntime {
             .get(change_id)
             .and_then(|change| state.blocking_change(change, worker))
         {
-            return Err(format!("This assignment is waiting for {blocker}"));
+            return Err(format!(
+                "This assignment is held: {blocker}. The user releases it from the pending list."
+            ));
         }
         // A redispatch of work the K already holds keeps its place in the queue.
         let open_before = state
@@ -809,7 +818,9 @@ impl WorkspaceRuntime {
             .filter(|change| change.manager == actor)
             .and_then(|change| state.blocking_change(change, actor))
         {
-            return Err(format!("This change is waiting for {blocker}"));
+            return Err(format!(
+                "This change is held: {blocker}. The user releases it from the pending list."
+            ));
         }
         if let Some((worker, _)) = state.changes.get(change_id).and_then(|change| {
             change
@@ -1023,29 +1034,6 @@ impl WorkspaceRuntime {
         Ok(json!({"question_id":id,"answered":true}))
     }
 
-    /// Wake affected managers after N accepts a prerequisite. Example: c2 accepted -> c1's M rechecks K2.
-    pub(super) fn notify_nmk_prerequisite_accepted(&mut self, index: usize, blocker: &str) {
-        let state = &self.workspaces[index].nmk;
-        let mut managers = BTreeMap::<String, String>::new();
-        for (id, change) in &state.changes {
-            if change.accepted() {
-                continue;
-            }
-            let plan = change.plan_round();
-            for (agent, dependency) in &change.dependencies {
-                if dependency.plan == plan && dependency.blocker == blocker {
-                    let message = managers.entry(change.manager.clone()).or_insert_with(|| {
-                        format!("prerequisite {blocker} accepted. Redispatch or continue the blocked work:")
-                    });
-                    message.push_str(&format!("\n{id} plan {plan}: {agent}"));
-                }
-            }
-        }
-        for (manager, message) in managers {
-            self.nmk_notify(index, &manager, None, MailEntry::new(None, message));
-        }
-    }
-
     /// Publish a recorded question to its source. Example: an offline N sees it when opened.
     fn notify_nmk_decision(&mut self, index: usize, actor: &str, id: &str) -> Value {
         let decision = &self.workspaces[index].nmk.decisions[id];
@@ -1067,7 +1055,7 @@ impl WorkspaceRuntime {
     }
 
     /// Apply a human verdict. Accept: ledger, then the change joins the land queue and is
-    /// squashed into the trunk (prerequisites are told once it is there). Return: the change
+    /// squashed into the trunk. Return: the change
     /// leaves the trial worktree, its branch stays; same K redispatched when the round had
     /// one K, else M is woken. Example: c1 round 2 returned -> k2 plan 3 on nmk/c1.
     pub(super) fn resolve_nmk_review(
@@ -1083,11 +1071,8 @@ impl WorkspaceRuntime {
         state.awaits.remove(change_id);
         self.mark_nmk_topology_dirty(index);
         let Some(feedback) = feedback else {
-            // Accepted: the change goes into the trunk now; dependents hear about it once it
-            // is there.
-            if !self.nmk_queue_land(index, change_id) {
-                self.notify_nmk_prerequisite_accepted(index, change_id);
-            }
+            // Accepted: the change goes into the trunk now (nothing to do without branches).
+            self.nmk_queue_land(index, change_id);
             return Ok(None);
         };
         // Returned: the change leaves the trial worktree; its other deliveries stay.

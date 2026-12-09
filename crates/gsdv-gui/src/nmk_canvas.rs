@@ -224,7 +224,7 @@ fn tree_row(
         None
     };
     let manager = other.then(|| format!("◇ {}", node.manager.to_uppercase()));
-    let blocked = !node.blocked_by.is_empty();
+    let blocked = !node.blocked.is_empty();
     let recheck = (node.is_step && node.rechecking)
         .then(|| gsdv_core::i18n::text(view.language, "Merge recheck"));
     let parts = [recheck, pending, manager.as_deref()];
@@ -278,7 +278,7 @@ fn tree_row(
             );
             let blocker_ids = blocked.then(|| {
                 ui.painter().layout_no_wrap(
-                    node.blocked_by.clone(),
+                    node.blocked.clone(),
                     metrics.font(ant::Size::Small),
                     theme.warning.normal,
                 )
@@ -328,10 +328,12 @@ fn tree_row(
                     rect.left_center() + vec2(size / 2.0, 0.0),
                     Vec2::splat(size),
                 );
+                // The hint lists every block item on this row and below, one per line.
                 let hint = format!(
-                    "{} · {}",
+                    "{} · {}\n{}",
                     gsdv_core::i18n::text(view.language, "Blocked"),
-                    node.blocked_by
+                    node.blocked,
+                    node.block_reasons
                 );
                 let icon = ant::OfficialIcon::find("stop", ant::IconStyle::Outlined)
                     .expect("bundled stop icon");

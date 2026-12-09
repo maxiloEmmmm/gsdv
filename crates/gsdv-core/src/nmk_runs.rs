@@ -22,7 +22,7 @@ pub struct Job {
     /// Change ID for evidence grouping.
     pub change: String,
     /// Run purpose for the evidence manifest.
-    pub purpose: &'static str,
+    pub purpose: crate::nmk_suite_run::SuitePurpose,
 }
 
 /// The report and its evidence location.
@@ -129,7 +129,7 @@ async fn attempt(
     };
     if !evidence.as_os_str().is_empty() {
         let mut metadata = json!({
-            "run_id": run_id, "purpose": job.purpose, "candidate": candidate,
+            "run_id": run_id, "purpose": job.purpose.as_str(), "candidate": candidate,
             "change": job.change, "step": job.step, "assessment": report,
         });
         if cancelled {
@@ -291,7 +291,7 @@ async fn run_make(make: &Make<'_>, job: &Job, run_id: &str, base: &Path) -> Resu
         results.push((suite, report));
     }
     let report = nmk_qa::judge(&cases, &results)?;
-    if job.purpose != "probe" && report.verdict == nmk_qa::Verdict::Passed {
+    if job.purpose != crate::nmk_suite_run::SuitePurpose::Probe && report.verdict == nmk_qa::Verdict::Passed {
         for (suite, run) in &results {
             let archive = evidence.join("archive").join(&suite.name).join(&run.run_id);
             let destination = history.join(&suite.name).join(&run.run_id);

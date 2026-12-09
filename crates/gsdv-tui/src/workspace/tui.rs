@@ -3164,8 +3164,7 @@ impl TuiState {
             return app.nmk_has_busy_node(app.active_workspace())
                 || app
                     .current_workspace()
-                    .and_then(|ws| app.common.workspace.nmk_views.get(&ws.path))
-                    .is_some_and(|view| view.canvas.rechecking());
+                    .is_some_and(|ws| gsdv_core::nmk_canvas::rechecking(&ws.nmk));
         }
         let pane_busy = self.visible_panes.iter().any(|pane| {
             let slots = if pane.tabs.is_empty() {

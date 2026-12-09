@@ -1,5 +1,5 @@
 //! The git check every NMK start runs before any M, K or lane job, the one-time migration of
-//! a v1 ledger to branches, and the periodic probe of the shared checkout's branch.
+//! a v1 ledger to branches, and the on-demand look at the shared checkout (no timer).
 //!
 //! NMK v2 works on commits only (decision A): no git, no commit, no identity or a git older
 //! than 2.40 pauses NMK with the reason; N keeps running. A v1 ledger first needs the shared
@@ -86,11 +86,9 @@ pub enum GitChecked {
     },
     /// NMK cannot run here yet; the reason tells the user what to do.
     Blocked(String),
-    /// The shared checkout is on another branch than the recorded trunk.
-    Switched(Option<String>),
 }
 
-/// The periodic look at the shared checkout.
+/// An on-demand look at the shared checkout (start, an N turn, a continue).
 #[derive(Debug)]
 pub struct TrunkProbe {
     /// Branch it is on (None: detached), or the error.
@@ -261,12 +259,27 @@ async fn check(
             "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M.".into(),
         ));
     };
+    let has_legacy_refs = has_v1_refs(&repo).await?;
     if let Some(trunk) = &trunk
         && trunk.branch != branch
     {
-        return Ok(GitChecked::Switched(Some(branch)));
+        // Only writes to the shared checkout need it on the trunk; each write checks that
+        // itself (a landing becomes a block item). The migration writes, so it waits.
+        if migrate.as_ref().is_some_and(|items| !items.is_empty()) || has_legacy_refs {
+            return Ok(GitChecked::Blocked(format!(
+                "The shared directory is on {branch}, not on the trunk {}. Switch back to {}, then confirm recovery in M.",
+                trunk.branch, trunk.branch
+            )));
+        }
+        let head = nmk_trunk::branch_head(&repo, &trunk.branch)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("trunk branch {} is gone", trunk.branch))?;
+        return Ok(GitChecked::Ready {
+            branch: trunk.branch.clone(),
+            head,
+            migrated: None,
+        });
     }
-    let has_legacy_refs = has_v1_refs(&repo).await?;
     let mut migrated = None;
     let _trees = nmk_branch::lock_trees().await;
     match migrate {
@@ -507,16 +520,6 @@ impl WorkspaceRuntime {
                 self.pause_nmk_environment(index, &manager, GIT_ACTOR, &reason, None);
                 return;
             }
-            GitChecked::Switched(now) => {
-                let trunk = self.workspaces[index]
-                    .nmk
-                    .trunk
-                    .as_ref()
-                    .map(|t| t.branch.clone())
-                    .unwrap_or_default();
-                self.nmk_trunk_switched(index, &trunk, now.as_deref());
-                return;
-            }
             GitChecked::Ready {
                 branch,
                 head,
@@ -592,15 +595,25 @@ impl WorkspaceRuntime {
 
     /// Open the Git gate after initialization, e.g. start queued dispatches on main.
     fn nmk_finish_git_start(&mut self, index: usize) {
-        let path = &self.workspaces[index].path;
-        if let Some(view) = self.nmk_views.get_mut(path) {
+        let path = self.workspaces[index].path.clone();
+        if let Some(view) = self.nmk_views.get_mut(&path) {
             view.git_ready = true;
         }
         (self.present)(Presentation::Resume(
             self.workspaces[index].path.clone(),
             None,
         ));
+        if self.workspaces[index].nmk.upgrade_dependencies() {
+            self.mark_workspace_store_dirty();
+            self.mark_nmk_topology_dirty(index);
+        }
+        // The start is one of the moments the shared checkout is looked at, and a deferred
+        // check-off is tried.
+        self.nmk_views.entry(path.clone()).or_default().tick_retry = true;
+        self.nmk_probe_trunk(index);
         self.nmk_advance_all(index);
+        // Recorded gate and landing runs go on before the lane picks its next job (G8).
+        self.nmk_suite_resume(index);
         self.nmk_run_merge(index);
     }
 
@@ -613,25 +626,6 @@ impl WorkspaceRuntime {
             .filter(|id| state.managers.contains_key(id))
             .or_else(|| state.managers.keys().next().cloned())
             .unwrap_or_else(|| crate::nmk_model::FIRST_MANAGER.into())
-    }
-
-    /// Pause NMK because the shared checkout left the trunk (D3); it resumes by itself once
-    /// the checkout is back. Example: user ran `git switch feature` -> M and K stop.
-    pub(super) fn nmk_trunk_switched(&mut self, index: usize, trunk: &str, now: Option<&str>) {
-        if self.workspaces[index].nmk.environment_pause.is_some() {
-            return;
-        }
-        let now = now.unwrap_or("a detached HEAD");
-        let reason = format!(
-            "The shared directory is on {now}, not on the trunk {trunk}. NMK works on {trunk} only; switch back to {trunk} and NMK resumes by itself."
-        );
-        nmk_journal::record(
-            &self.workspaces[index].path,
-            NmkEvent::TrunkSwitched,
-            json!({"trunk": trunk, "now": now, "paused": true}),
-        );
-        let manager = self.nmk_pause_manager(index);
-        self.pause_nmk_environment(index, &manager, TRUNK_ACTOR, &reason, None);
     }
 
     /// Record the migration in the ledger: branches and deliveries, returns for what did not
@@ -672,7 +666,7 @@ impl WorkspaceRuntime {
                     plan: *plan,
                     branch: item.branch.clone(),
                     head: head.clone(),
-                    gate_trunk: None,
+                    tested_tree: None,
                     conflict: delivery.conflict,
                     legacy_base: None,
                 };
@@ -739,24 +733,19 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Probe the shared checkout's branch, trunk head and uncommitted paths in the background,
-    /// at most every [`super::nodes::TRUNK_PROBE_EVERY`]. Example: from the periodic tick.
+    /// Look at the shared checkout's branch, trunk head and uncommitted paths in the
+    /// background. On demand only: the start, the end of an N turn and a continue ask for it;
+    /// nothing polls. Example: the user typed to N and committed -> the trial follows.
     pub(super) fn nmk_probe_trunk(&mut self, index: usize) {
         let path = self.workspaces[index].path.clone();
         let Some(trunk) = self.workspaces[index].nmk.trunk.clone() else {
             return;
         };
         let view = self.nmk_views.entry(path.clone()).or_default();
-        if view.probing
-            || view.git_checking
-            || view
-                .probed_at
-                .is_some_and(|at| at.elapsed() < super::nodes::TRUNK_PROBE_EVERY)
-        {
+        if view.probing || view.git_checking {
             return;
         }
         view.probing = true;
-        view.probed_at = Some(Instant::now());
         let tx = self.app_event_tx.clone();
         self.background_runtime.spawn(async move {
             let probe = async {
@@ -790,8 +779,10 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// Apply a probe: pause when the checkout left the trunk, resume when it is back, follow
-    /// a trunk the user committed to, keep the uncommitted paths for hints (E9).
+    /// Apply a look at the shared checkout: keep the uncommitted paths for hints (E9) and
+    /// follow a trunk the user committed to (the trial worktree is rebuilt on it). Another
+    /// checked-out branch pauses nothing: writes to the checkout check it themselves. An
+    /// older store's pause for a left trunk ends once the checkout is back.
     pub(super) fn nmk_trunk_probed(&mut self, path: &Path, probe: TrunkProbe) {
         let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
             return;
@@ -807,23 +798,20 @@ impl WorkspaceRuntime {
         let Some(trunk) = state.trunk.clone() else {
             return;
         };
-        let paused_here = state
-            .environment_pause
-            .as_ref()
-            .is_some_and(|pause| pause.reported_by == TRUNK_ACTOR);
-        if branch.as_deref() != Some(trunk.branch.as_str()) {
-            self.nmk_trunk_switched(index, &trunk.branch, branch.as_deref());
-            return;
-        }
         if let Some(head) = probe.head
             && head != trunk.head
             && let Some(trunk) = state.trunk.as_mut()
         {
-            // The user committed on the trunk: the trial worktree follows on its next run.
             trunk.head = head;
             self.mark_workspace_store_dirty();
+            self.nmk_run_merge(index);
         }
-        if paused_here {
+        let paused_here = self.workspaces[index]
+            .nmk
+            .environment_pause
+            .as_ref()
+            .is_some_and(|pause| pause.reported_by == TRUNK_ACTOR);
+        if paused_here && branch.as_deref() == Some(trunk.branch.as_str()) {
             nmk_journal::record(
                 path,
                 NmkEvent::TrunkSwitched,

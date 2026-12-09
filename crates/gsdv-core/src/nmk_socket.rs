@@ -195,12 +195,13 @@ pub enum Command {
         /// Change to watch.
         change_id: String,
     },
-    /// M: record that work waits for another requirement's change to be accepted.
+    /// M: hold unfinished work with a reason; it shows in the change's N pending list and
+    /// only the user releases it ([Continue] or `done`).
     Block {
-        /// Change containing the blocked work.
+        /// Change containing the held work.
         change_id: String,
-        /// Change that unblocks it once accepted.
-        blocker: String,
+        /// Why, in M's words, e.g. "wait for c4's API to land".
+        reason: String,
         /// Blocked worker, or M's own work when omitted.
         #[serde(default)]
         worker: Option<String>,
@@ -295,12 +296,12 @@ M (manager):
   gsdv nmk withdraw DECISION REASON
   gsdv nmk report CHANGE STEP TEXT             defect in another step found during CHANGE; its N decides
   gsdv nmk await CHANGE
-  gsdv nmk block CHANGE BLOCKER [--worker K]
+  gsdv nmk block CHANGE REASON [--worker K]    hold work; only the user releases it
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk depend FIX --change CHANGE --plan PLAN
-  gsdv nmk run CHANGE --plan PLAN             follow Suite progress until its verdict (Ctrl-C cancels)
+  gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE
   gsdv nmk discard TARGET
@@ -522,9 +523,9 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["await", change] => Command::Await {
             change_id: text(change),
         },
-        ["block", change, blocker, rest @ ..] => Command::Block {
+        ["block", change, reason, rest @ ..] => Command::Block {
             change_id: text(change),
-            blocker: text(blocker),
+            reason: text(reason),
             worker: flags(rest, &["--worker"])?.get("--worker").map(|v| text(v)),
         },
         ["tell", to, body, rest @ ..] => Command::Tell {

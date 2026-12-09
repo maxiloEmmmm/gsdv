@@ -14,6 +14,7 @@ pub use nmk_agent_config::{
     nmk_effort_levels,
 };
 pub use nmk_defaults::{NmkDefaults, RoleDefaults};
+use crate::nmk_block::Blocks;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -286,12 +287,23 @@ pub struct NmkChange {
     pub progress: BTreeMap<String, String>,
     /// Latest reported result for each participating worker.
     pub results: BTreeMap<String, String>,
-    /// Consecutive rejected Suite gates on the current delivery plan.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub gate_failures: VecDeque<String>,
-    /// Cross-requirement blockers keyed by the affected agent.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dependencies: BTreeMap<String, NmkDependency>,
+    /// Summaries of consecutive failed Suite runs (gate and landing), cleared only when the
+    /// change lands or a pending delivery is withdrawn; the third wakes M.
+    #[serde(
+        default,
+        alias = "gate_failures",
+        skip_serializing_if = "VecDeque::is_empty"
+    )]
+    pub suite_failures: VecDeque<String>,
+    /// Older stores only: M's `block CHANGE BLOCKER`, turned into block items once at start.
+    #[serde(default, rename = "dependencies", skip_serializing)]
+    pub legacy_dependencies: BTreeMap<String, NmkDependency>,
+    /// Held actions of this change, each with its reason, e.g. its landing (generic blocks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::nmk_block::NmkBlock>,
+    /// The gate or landing Suite run in flight, written before it starts (the only record of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<crate::nmk_suite_run::NmkSuiteRun>,
     /// Ordered acceptance rounds. Older changes start with no submission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
@@ -315,13 +327,10 @@ pub struct NmkChange {
     /// older multi-K change gives a further K "nmk/c4-k5").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub branches: BTreeMap<String, String>,
-    /// Accepted, but uncommitted edits in the shared checkout touch these paths: landing
-    /// waits for the user to commit or revert them, e.g. ["src/a.rs"].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blocked_paths: Vec<String>,
-    /// Landing is held until a worker or manager retries an invalid Suite.
+    /// Landed without checking off its step because the step document had uncommitted
+    /// edits; the check-off commit follows at the next landing, continue or start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub land_waiting_for_qa: bool,
+    pub tick_pending: bool,
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
@@ -345,9 +354,10 @@ pub struct NmkDelivery {
     pub branch: String,
     /// Branch head at `result`.
     pub head: String,
-    /// Trunk head included in a successful Suite gate.
+    /// Tree of the last candidate (trunk plus this delivery) whose Suite passed, e.g. "4be1…";
+    /// a landing whose candidate differs from it only in other steps' documents skips its Suite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gate_trunk: Option<String>,
+    pub tested_tree: Option<String>,
     /// The delivery went back to its K (it stopped merging into the trunk); the assignment
     /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -979,8 +989,22 @@ impl NmkState {
         change.evidence.remove(from);
         change.merges.remove(from);
         change.deliveries.remove(from);
-        if let Some(dependency) = change.dependencies.remove(from) {
-            change.dependencies.insert(to.to_owned(), dependency);
+        let held = crate::nmk_block::BlockedAction::Work {
+            agent: from.to_owned(),
+        };
+        for block in &mut change.blocks {
+            if block.action == held {
+                block.action = crate::nmk_block::BlockedAction::Work {
+                    agent: to.to_owned(),
+                };
+            }
+        }
+        // A gate of the previous K no longer counts; its late result is dropped.
+        if change.suite.as_ref().is_some_and(|run| run.worker == from) {
+            change.suite = None;
+            change
+                .blocks
+                .release(&crate::nmk_block::BlockedAction::Suite);
         }
         if let Some(worker) = self.workers.get_mut(from)
             && worker
@@ -1019,43 +1043,32 @@ impl NmkState {
         self.land_queue.iter().any(|id| id == change_id)
     }
 
-    /// Find the active unaccepted dependency. Example: c1/K2 waits for c2 on plan 1.
-    pub fn blocking_change(&self, change: &NmkChange, agent: &str) -> Option<&str> {
-        let dependency = change.dependencies.get(agent)?;
-        if dependency.plan == change.plan_round()
-            && self
-                .changes
-                .get(&dependency.blocker)
-                // Accepted but not yet in the trunk counts as open.
-                .is_some_and(|change| !change.accepted() || self.landing(&dependency.blocker))
-        {
-            Some(self.changes.get_key_value(&dependency.blocker)?.0.as_str())
-        } else {
-            None
-        }
+    /// The reason M holds an agent's work on a change, e.g. c84/k3 -> "wait for c80's API".
+    pub fn blocking_change<'a>(&self, change: &'a NmkChange, agent: &str) -> Option<&'a str> {
+        change
+            .blocks
+            .held(&crate::nmk_block::BlockedAction::Work {
+                agent: agent.to_owned(),
+            })
+            .map(|block| block.reason.as_str())
     }
 
-    /// Record a current-plan dependency between distinct N nodes. Example: c1/K2 waits for c2.
-    pub fn wait_for_change(
-        &mut self,
+    /// Whether M may hold a K's (or its own) unfinished work on the current plan; only the
+    /// user releases such a hold. Example: m1 block c1 "wait for c4's API" --worker k2 -> Ok.
+    pub fn check_block_work(
+        &self,
         manager: &str,
         change_id: &str,
-        blocker_id: &str,
         worker: Option<&str>,
-    ) -> Result<bool, String> {
+        reason: &str,
+    ) -> Result<(), String> {
+        require_text(reason)?;
         let change = self
             .changes
             .get(change_id)
             .ok_or("Unknown blocked change")?;
-        let blocker = self
-            .changes
-            .get(blocker_id)
-            .ok_or("Unknown prerequisite change")?;
-        if change.manager != manager || !self.managers.contains_key(manager) {
-            return Err("Only the owning manager may link a prerequisite".into());
-        }
-        if change.source_n == blocker.source_n {
-            return Err("The prerequisite must come from another requirement".into());
+        if change.manager != manager {
+            return Err("Only the owning manager may block this change".into());
         }
         let plan = change.plan_round();
         if change.accepted()
@@ -1071,42 +1084,52 @@ impl NmkState {
                         != plan
             })
         {
-            return Err(
-                "Only unfinished work on the current plan may wait for a prerequisite".into(),
-            );
+            return Err("Only unfinished work on the current plan can be blocked".into());
         }
-        if blocker.accepted() && !self.landing(blocker_id) {
-            return Ok(false);
-        }
-        let mut pending = vec![blocker_id];
-        let mut seen = BTreeSet::new();
-        while let Some(next) = pending.pop() {
-            if next == change_id {
-                return Err("This prerequisite would create a circular dependency".into());
+        Ok(())
+    }
+
+    /// Turn M's `block CHANGE BLOCKER` links of an older store into block items once; links
+    /// whose prerequisite is already in the trunk or whose plan moved on are dropped.
+    /// Example: c1/k2 waits for open c4 -> c1 Work{k2} "waits for c4". True when it changed.
+    pub fn upgrade_dependencies(&mut self) -> bool {
+        let mut moved = Vec::new();
+        for (id, change) in &self.changes {
+            for (agent, dependency) in &change.legacy_dependencies {
+                let open = self.changes.get(&dependency.blocker).is_some_and(|blocker| {
+                    !blocker.accepted() || self.landing(&dependency.blocker)
+                });
+                if open && dependency.plan == change.plan_round() && !change.accepted() {
+                    moved.push((id.clone(), agent.clone(), dependency.blocker.clone()));
+                }
             }
-            if seen.insert(next)
-                && let Some(change) = self.changes.get(next)
-            {
-                pending.extend(
-                    change
-                        .dependencies
-                        .keys()
-                        .filter_map(|agent| self.blocking_change(change, agent)),
+        }
+        let mut changed = false;
+        for change in self.changes.values_mut() {
+            changed |= !std::mem::take(&mut change.legacy_dependencies).is_empty();
+        }
+        for (id, agent, blocker) in moved {
+            if let Some(change) = self.changes.get_mut(&id) {
+                change.blocks.hold(
+                    crate::nmk_block::BlockedAction::Work { agent },
+                    &format!("waits for {blocker}"),
+                    crate::file_sink::now_ms(),
                 );
             }
         }
-        self.changes
-            .get_mut(change_id)
-            .expect("validated change")
-            .dependencies
-            .insert(
-                worker.unwrap_or(manager).to_owned(),
-                NmkDependency {
-                    blocker: blocker_id.to_owned(),
-                    plan,
-                },
-            );
-        Ok(true)
+        changed
+    }
+
+    /// Block items of every change in change order, e.g. [(c4, Land item), (c9, Suite item)].
+    pub fn blocks(
+        &self,
+    ) -> impl Iterator<Item = (&str, &NmkChange, &crate::nmk_block::NmkBlock)> {
+        self.changes.iter().flat_map(|(id, change)| {
+            change
+                .blocks
+                .iter()
+                .map(move |block| (id.as_str(), change, block))
+        })
     }
 
     /// Resolve a node's launch model. Example: a K without an override uses the workspace K model.
@@ -1483,8 +1506,10 @@ impl NmkState {
                 dispatch_rounds: Default::default(),
                 progress: Default::default(),
                 results: Default::default(),
-                gate_failures: Default::default(),
-                dependencies: Default::default(),
+                suite_failures: Default::default(),
+                legacy_dependencies: Default::default(),
+                blocks: Vec::new(),
+                suite: None,
                 reviews: Vec::new(),
                 node: None,
                 evidence: Default::default(),
@@ -1492,8 +1517,7 @@ impl NmkState {
                 dispatch_seq: Default::default(),
                 deliveries: Default::default(),
                 branches: Default::default(),
-                blocked_paths: Vec::new(),
-                land_waiting_for_qa: false,
+                tick_pending: false,
                 landed_at: None,
                 legacy_landing: false,
             },
@@ -1528,7 +1552,9 @@ impl NmkState {
             return Ok(false);
         }
         change.amendments.push(text.to_owned());
-        change.gate_failures.clear();
+        // A gate of the previous plan no longer decides anything (nor does its hold).
+        change.suite = None;
+        change.blocks.release(&crate::nmk_block::BlockedAction::Suite);
         if let Some(review) = change.reviews.last_mut()
             && review.status == NmkReviewStatus::Pending
         {
@@ -1794,7 +1820,10 @@ impl NmkState {
     pub fn fail_landing(&mut self, change_id: &str, feedback: &str) -> Option<u64> {
         self.land_queue.retain(|id| id != change_id);
         let change = self.changes.get_mut(change_id)?;
-        change.blocked_paths.clear();
+        // The landing and its Suite run are over; a late result of the run is dropped.
+        change.blocks.release(&crate::nmk_block::BlockedAction::Land);
+        change.blocks.release(&crate::nmk_block::BlockedAction::Suite);
+        change.suite = None;
         let review = change.reviews.last_mut()?;
         if review.status != NmkReviewStatus::Accepted {
             return None;
@@ -1825,6 +1854,8 @@ impl NmkState {
         };
         let round = review.round;
         let workers: Vec<String> = review.results.keys().cloned().collect();
+        // A withdrawal starts the consecutive Suite failure count over (G5).
+        change.suite_failures.clear();
         for worker in workers {
             if let Some(delivery) = change.deliveries.get_mut(&worker) {
                 delivery.conflict = true;

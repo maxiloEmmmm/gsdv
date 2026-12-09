@@ -52,13 +52,33 @@ impl Draft {
     }
 }
 
-impl Action {
-    /// Key used to replace an earlier draft for the same target.
-    pub fn key(&self) -> (&str, Option<u64>, bool) {
+/// What a draft decides about; a newer draft with the same key replaces the older one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKey<'a> {
+    /// A verdict on one review round, e.g. ("c84", 2).
+    Review(&'a str, u64),
+    /// Revised requirements of an open change, e.g. "c84".
+    Amend(&'a str),
+    /// The answer to a decision, e.g. "d3".
+    Answer(&'a str),
+}
+
+impl<'a> DraftKey<'a> {
+    /// The change or decision ID the user names in `discard`, e.g. Review("c84", 2) -> "c84".
+    pub fn target(self) -> &'a str {
         match self {
-            Self::Review { change, round, .. } => (change, Some(*round), false),
-            Self::Amend { change, .. } => (change, None, false),
-            Self::Answer { decision, .. } => (decision, None, true),
+            Self::Review(id, _) | Self::Amend(id) | Self::Answer(id) => id,
+        }
+    }
+}
+
+impl Action {
+    /// Key used to replace an earlier draft for the same target, e.g. Amend c84 -> Amend("c84").
+    pub fn key(&self) -> DraftKey<'_> {
+        match self {
+            Self::Review { change, round, .. } => DraftKey::Review(change, *round),
+            Self::Amend { change, .. } => DraftKey::Amend(change),
+            Self::Answer { decision, .. } => DraftKey::Answer(decision),
         }
     }
 

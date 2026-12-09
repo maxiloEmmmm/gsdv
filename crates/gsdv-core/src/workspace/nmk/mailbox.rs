@@ -376,6 +376,14 @@ impl WorkspaceRuntime {
         if busy != was {
             self.nmk_audit_turn(index, id, busy);
         }
+        if !busy && was && crate::nmk_model::NmkRole::of(id) == Some(crate::nmk_model::NmkRole::N) {
+            // An N turn ends after the user talked to it: one of the moments the shared
+            // checkout is looked at (commits, edits) and a deferred check-off is tried.
+            if let Some(view) = self.nmk_views.get_mut(&self.workspaces[index].path) {
+                view.tick_retry = true;
+            }
+            self.nmk_probe_trunk(index);
+        }
         if let Some(turns) = trip {
             self.nmk_trip_breaker(
                 index,

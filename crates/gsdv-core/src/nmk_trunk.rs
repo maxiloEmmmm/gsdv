@@ -288,6 +288,21 @@ pub async fn status(repo: &Path) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+/// Paths that differ between two trees or commits, e.g. ("4be1", "9c03") -> ["gsdv-spec/t.md"].
+pub async fn changed_paths(repo: &Path, a: &str, b: &str) -> Result<Vec<String>> {
+    let out = super::nmk_git::git_raw(
+        repo,
+        &["diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b],
+        &[],
+    )
+    .await?;
+    Ok(out
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
 /// Create a single-path commit from `old`, e.g. update a requirement document without
 /// reading or changing the shared index.
 pub async fn commit_document(

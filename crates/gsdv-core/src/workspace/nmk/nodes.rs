@@ -9,8 +9,6 @@ mod environment;
 mod step_sources;
 mod terminal;
 use terminal::NodeInput;
-/// Shortest time between two probes of a shared checkout's branch and uncommitted paths.
-pub(super) const TRUNK_PROBE_EVERY: Duration = Duration::from_secs(2);
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
@@ -63,10 +61,16 @@ pub struct WorkspaceNodes {
     pub(super) migration_cleanup: bool,
     /// The git check passed in this process: a repository on its trunk, migrated.
     pub(super) git_ready: bool,
-    /// A probe of the shared checkout's branch and uncommitted paths is running.
+    /// A look at the shared checkout's branch, trunk head and uncommitted paths is running;
+    /// it runs on demand (start, an N turn, continue), never on a timer.
     pub(super) probing: bool,
-    /// When the last probe started; probes run at most every [`TRUNK_PROBE_EVERY`].
-    pub(super) probed_at: Option<Instant>,
+    /// Changes whose gate or landing Suite runs in a background task of this process.
+    pub(super) suites_live: BTreeSet<String>,
+    /// Block items the user continued whose redo has not finished yet, e.g. {7313}.
+    pub(super) continuing: BTreeSet<u64>,
+    /// A deferred check-off of a landed step may be tried on the next lane pass; set by a
+    /// landing, a continue, an N turn end and the start, cleared by the try.
+    pub(super) tick_retry: bool,
     /// Latest scheduling of the workspace evidence sweep.
     pub(super) evidence_swept: Option<Instant>,
     /// Uncommitted paths of the shared checkout at the last probe, e.g. ["notes.md"]; Ks do
@@ -158,7 +162,7 @@ impl WorkspaceNodes {
         state: &'a crate::nmk_model::NmkState,
     ) -> BTreeSet<&'a str> {
         use crate::data::WorkflowAgentTargetKind::{Step, Task};
-        let mut titles: BTreeSet<_> = self.canvas.landing_step.as_deref().into_iter().collect();
+        let mut titles: BTreeSet<_> = crate::nmk_canvas::rechecking_steps(state);
         for (id, node) in &self.live {
             if !node.busy {
                 continue;

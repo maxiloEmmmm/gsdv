@@ -45,22 +45,29 @@ pub struct CanvasCache {
     graph: OnceCell<Graph>,
     /// All rows for the terminal's column browser.
     columns: OnceCell<Graph>,
-    /// Full requirement ID of the Step whose accepted candidate is being rechecked.
-    pub(crate) landing_step: Option<String>,
+}
+
+/// Steps whose landing Suite runs now, from the ledger, e.g. {"n-…-marjie"}.
+pub fn rechecking_steps(state: &NmkState) -> BTreeSet<&str> {
+    state
+        .changes
+        .values()
+        .filter(|change| {
+            change.suite.as_ref().is_some_and(|run| {
+                run.purpose == crate::nmk_suite_run::SuitePurpose::Land
+                    && run.state == crate::nmk_suite_run::NmkSuiteState::Running
+            })
+        })
+        .map(|change| change.target())
+        .collect()
+}
+
+/// Keep the visible workflow animating during a landing recheck, e.g. after all agent turns end.
+pub fn rechecking(state: &NmkState) -> bool {
+    !rechecking_steps(state).is_empty()
 }
 
 impl CanvasCache {
-    /// Update both trees at Suite boundaries, e.g. finishing c2 removes its recheck label.
-    pub(crate) fn set_landing_recheck(&mut self, step: Option<String>) {
-        self.landing_step = step;
-        self.invalidate();
-    }
-
-    /// Keep the visible workflow animating during a recheck, e.g. after all agent turns end.
-    pub fn rechecking(&self) -> bool {
-        self.landing_step.is_some()
-    }
-
     /// Prepare a view from the loaded workflow and active change data. Example: folded task -> one row.
     pub fn projection(
         &self,
@@ -68,20 +75,14 @@ impl CanvasCache {
         requirements: &[NmkRequirement],
         expanded: &BTreeSet<String>,
     ) -> &Graph {
-        self.graph.get_or_init(|| {
-            graph(
-                state,
-                requirements,
-                Some(expanded),
-                self.landing_step.as_deref(),
-            )
-        })
+        self.graph
+            .get_or_init(|| graph(state, requirements, Some(expanded)))
     }
 
     /// Reuse the unfiltered Workflow hierarchy. Example: a folded GUI project still has TUI columns.
     pub fn columns(&self, state: &NmkState, requirements: &[NmkRequirement]) -> &Graph {
         self.columns
-            .get_or_init(|| graph(state, requirements, None, self.landing_step.as_deref()))
+            .get_or_init(|| graph(state, requirements, None))
     }
 
     /// Ignore the previous projection after a topology change. Example: expanding a task reveals its steps.
@@ -152,8 +153,10 @@ pub struct Node {
     pub questions: usize,
     /// Pending delivery reviews addressed to this row.
     pub reviews: usize,
-    /// Active prerequisites for this workflow row, e.g. "c4" while c4 waits to land.
-    pub blocked_by: String,
+    /// Changes with a block item on this row or below it, e.g. "c84, c90" on their task.
+    pub blocked: String,
+    /// The block items behind `blocked`, one label per line, for a tooltip.
+    pub block_reasons: String,
     /// This Step's landing Suite is running.
     pub rechecking: bool,
     /// Decisions on descendants, surfaced by the column browser on unopened branches.
@@ -188,7 +191,6 @@ fn graph(
     state: &NmkState,
     requirements: &[NmkRequirement],
     expanded: Option<&BTreeSet<String>>,
-    landing_step: Option<&str>,
 ) -> Graph {
     let mut nodes: Vec<Node> = Vec::new();
     let mut questions = BTreeMap::<&str, usize>::new();
@@ -200,18 +202,8 @@ fn graph(
         *questions.entry(&decision.source_n).or_default() += 1;
     }
     let mut reviews = BTreeMap::<&str, usize>::new();
-    let mut blockers = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut assignments = BTreeMap::<&str, &str>::new();
     for change in state.changes.values() {
-        if !change.accepted() {
-            for blocker in change
-                .dependencies
-                .keys()
-                .filter_map(|agent| state.blocking_change(change, agent))
-            {
-                blockers.entry(change.target()).or_default().insert(blocker);
-            }
-        }
         if change.pending_review().is_some() {
             *reviews.entry(&change.source_n).or_default() += 1;
         }
@@ -222,6 +214,22 @@ fn graph(
             }
         }
     }
+    // Block items count on their step and on every row above it, e.g. a task shows c84.
+    let parents: BTreeMap<&str, &str> = requirements
+        .iter()
+        .filter_map(|r| Some((r.id.as_str(), r.parent.as_deref()?)))
+        .collect();
+    let mut blocked = BTreeMap::<&str, (BTreeSet<&str>, Vec<String>)>::new();
+    for (id, change, block) in state.blocks() {
+        let mut row = Some(change.target());
+        while let Some(current) = row {
+            let (ids, reasons) = blocked.entry(current).or_default();
+            ids.insert(id);
+            reasons.push(block.label(id));
+            row = parents.get(current).copied();
+        }
+    }
+    let rechecking = rechecking_steps(state);
     let mut index = BTreeMap::<&str, usize>::new();
     let mut hidden_under = BTreeMap::<&str, usize>::new();
     for requirement in requirements {
@@ -255,6 +263,15 @@ fn graph(
             1 => (requirement.label.clone(), "PROJECT"),
             _ => (requirement.label.clone(), ""),
         };
+        let (blocked, block_reasons) = blocked
+            .remove(id)
+            .map(|(ids, reasons)| {
+                (
+                    ids.into_iter().collect::<Vec<_>>().join(", "),
+                    reasons.join("\n"),
+                )
+            })
+            .unwrap_or_default();
         nodes.push(Node {
             id: id.to_owned(),
             label,
@@ -265,13 +282,11 @@ fn graph(
             manager: state.manager_for(id).to_owned(),
             branch: requirement.has_children,
             completed: requirement.completed,
-            rechecking: landing_step == Some(id),
+            rechecking: rechecking.contains(id),
             questions: own_questions,
             reviews: own_reviews,
-            blocked_by: blockers
-                .remove(id)
-                .map(|ids| ids.into_iter().collect::<Vec<_>>().join(", "))
-                .unwrap_or_default(),
+            blocked,
+            block_reasons,
             descendant_questions: 0,
             descendant_reviews: 0,
             hidden: 0,
@@ -350,7 +365,8 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         rechecking: false,
         questions: 0,
         reviews: 0,
-        blocked_by: String::new(),
+        blocked: String::new(),
+        block_reasons: String::new(),
         descendant_questions: 0,
         descendant_reviews: 0,
         hidden: 0,

@@ -49,6 +49,21 @@ pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
         };
         let _ = write!(line, " · {worker} {state}{merge}");
     }
+    if let Some(run) = &change.suite {
+        let _ = write!(
+            line,
+            " · {} Suite of {} {}",
+            run.purpose.as_str(),
+            run.worker,
+            match run.state {
+                crate::nmk_suite_run::NmkSuiteState::Queued => "queued",
+                crate::nmk_suite_run::NmkSuiteState::Running => "running",
+            }
+        );
+    }
+    for block in &change.blocks {
+        let _ = write!(line, " · blocked: {}", block.label(id));
+    }
     line
 }
 

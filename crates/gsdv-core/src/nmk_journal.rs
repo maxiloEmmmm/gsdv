@@ -72,9 +72,15 @@ pub enum NmkEvent {
     TrunkAdvance,
     /// Questions withdrawn in the same batch were dropped with their withdrawal.
     Cancelled,
-    /// A landing waits: uncommitted edits in the shared checkout touch its paths.
-    LandBlocked,
-    /// The shared checkout left the trunk branch (NMK paused) or came back (resumed).
+    /// A change's action became held, or its reason changed (change, action, reason, new).
+    Block,
+    /// A held action went through and its block item is gone.
+    Unblock,
+    /// The user continued a block item; its action is redone once.
+    Continue,
+    /// A gate or landing Suite run was queued or finished (change, purpose, verdict).
+    Suite,
+    /// An older pause of NMK because the shared checkout left the trunk ended.
     TrunkSwitched,
     /// The one-time migration of a v1 ledger to branches ran.
     Migrated,
@@ -123,7 +129,10 @@ impl NmkEvent {
             Self::ManagerDeleted => "manager_deleted",
             Self::TrunkAdvance => "trunk_advance",
             Self::Cancelled => "cancelled",
-            Self::LandBlocked => "land_blocked",
+            Self::Block => "block",
+            Self::Unblock => "unblock",
+            Self::Continue => "continue",
+            Self::Suite => "suite",
             Self::TrunkSwitched => "trunk_switched",
             Self::Migrated => "migrated",
             Self::Notify => "notify",

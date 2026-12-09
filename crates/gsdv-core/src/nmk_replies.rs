@@ -1,10 +1,13 @@
 //! Pending NMK replies for the desktop and terminal workspaces.
 use crate::data::AppLanguage;
+use crate::nmk_block::NmkBlock;
 use crate::nmk_model::{NmkDecision, NmkRequirement, NmkReview, NmkState};
 use std::collections::BTreeMap;
 /// An actionable reply in an N's inbox, e.g. a decision or an open review round.
 #[derive(Clone, Copy)]
 enum ReplyItem<'a> {
+    /// A held action of a change, continued by the user, keyed by change ID.
+    Block(&'a str, &'a NmkBlock),
     /// A question keyed by decision ID.
     Decision(&'a str, &'a NmkDecision),
     /// The current delivery keyed by change ID.
@@ -14,12 +17,13 @@ enum ReplyItem<'a> {
 }
 
 impl<'a> ReplyItem<'a> {
-    /// Keep decisions first and sort numeric IDs, e.g. d9 before d10, then c2 before c10.
+    /// Keep held work first, then decisions, and sort numeric IDs, e.g. d9 before d10.
     fn order(&self) -> (u8, usize, &'a str) {
         match self {
-            Self::Decision(id, _) => (0, id.len(), id),
-            Self::Review(id, _) => (1, id.len(), id),
-            Self::Drafts(id) => (2, id.len(), id),
+            Self::Block(id, _) => (0, id.len(), id),
+            Self::Decision(id, _) => (1, id.len(), id),
+            Self::Review(id, _) => (2, id.len(), id),
+            Self::Drafts(id) => (3, id.len(), id),
         }
     }
 }
@@ -50,6 +54,11 @@ fn pending_items(state: &NmkState) -> impl Iterator<Item = (&str, ReplyItem<'_>)
             let review = change.pending_review()?;
             Some((change.source_n.as_str(), ReplyItem::Review(id, review)))
         }))
+        .chain(
+            state
+                .blocks()
+                .map(|(id, change, block)| (change.source_n.as_str(), ReplyItem::Block(id, block))),
+        )
         .chain(
             state
                 .drafts
@@ -97,6 +106,14 @@ impl ReplyTab<'_> {
     pub fn description(&self, language: AppLanguage) -> String {
         match &self.first {
             ReplyItem::Drafts(_) => String::new(),
+            ReplyItem::Block(id, block) => {
+                let label = match language {
+                    AppLanguage::English => "Blocked",
+                    AppLanguage::Chinese => "阻塞",
+                    AppLanguage::Japanese => "ブロック",
+                };
+                format!("{label}  {}", block.label(id))
+            }
             ReplyItem::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();
                 format!("{id}  {first_line}")
@@ -112,4 +129,18 @@ impl ReplyTab<'_> {
             }
         }
     }
+}
+
+/// Block items an N continues, e.g. "n-…-marjie" -> [("c84", landing item)].
+pub fn blocks_for<'a>(state: &'a NmkState, id: &str) -> Vec<(&'a str, &'a NmkBlock)> {
+    state
+        .blocks()
+        .filter(|(_, change, _)| change.source_n == id)
+        .map(|(change, _, block)| (change, block))
+        .collect()
+}
+
+/// Block items of a workspace, for its rail entry, e.g. two held landings -> 2.
+pub fn block_count(state: &NmkState) -> usize {
+    state.blocks().count()
 }

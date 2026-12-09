@@ -63,7 +63,7 @@ impl WorkspaceRuntime {
                     "node":self.nmk_node_json(index, c.target()),"text":c.text,"amendments":c.amendments,
                     "workers":c.current_workers(),"instructions":c.instructions,"progress":c.progress,
                     "results":c.results,"evidence":c.evidence,"merges":c.merges,
-                    "reviews":c.reviews,"dependencies":c.dependencies,
+                    "reviews":c.reviews,"blocks":c.blocks,"suite":c.suite,
                     "awaited":state.awaits.contains(id)}))
             })
             .collect();
@@ -138,7 +138,7 @@ impl WorkspaceRuntime {
                     "instructions":c.instructions.get(worker).unwrap_or(&c.text),
                     "progress":c.progress.get(worker),"result":c.results.get(worker),
                     "merge":c.merges.get(worker),"answers":answers,
-                    "blocked_by":state.blocking_change(c, worker)}))
+                    "held":state.blocking_change(c, worker)}))
             })
             .collect();
         let peers: BTreeMap<_, _> = state

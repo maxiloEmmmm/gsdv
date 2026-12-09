@@ -1,0 +1,89 @@
+//! Generic block items: gsdv does not interpret why something is held, it only records
+//! which action of which change is held, the reason text, and redoes that action once when
+//! the user continues (a click on [Continue] or `done` in the change's N).
+//!
+//! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
+//! run without valid evidence, M's `block`. None of them is detected or released by itself.
+use serde::{Deserialize, Serialize};
+
+/// The held action of a change; continuing redoes exactly this once.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedAction {
+    /// Squash the accepted change into the trunk, e.g. c84 refused by an edited src/a.rs.
+    Land,
+    /// The change's queued Suite run (gate or landing), e.g. the runner was unavailable.
+    Suite,
+    /// An agent's work on the change, held by its M with `block`, e.g. k3 on c84.
+    Work {
+        /// The held K, or the M itself, e.g. "k3".
+        agent: String,
+    },
+}
+
+/// One block item on a change, shown in its N's pending list with [Continue].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkBlock {
+    /// Stable identity for clicks and `done`; kept while the reason is updated, e.g. 7313.
+    pub id: u64,
+    /// What is held.
+    pub action: BlockedAction,
+    /// Why, in the words of whoever produced it, e.g. "uncommitted edits touch src/a.rs".
+    pub reason: String,
+    /// Unix milliseconds when it was first produced.
+    pub since: u64,
+}
+
+/// Keep at most one item per action, e.g. a second refusal of c84's landing updates the first.
+pub trait Blocks {
+    /// The item holding `action`, e.g. Land -> the landing item.
+    fn held(&self, action: &BlockedAction) -> Option<&NmkBlock>;
+    /// Add or update the item for `action`; true when it is new.
+    /// Example: Land "src/a.rs" then Land "src/b.rs" -> true, then false with the new reason.
+    fn hold(&mut self, action: BlockedAction, reason: &str, now: u64) -> bool;
+    /// Remove the item for `action`; true when one was there.
+    fn release(&mut self, action: &BlockedAction) -> bool;
+}
+
+impl Blocks for Vec<NmkBlock> {
+    /// Find by action. Example: [Land] held(Suite) -> None.
+    fn held(&self, action: &BlockedAction) -> Option<&NmkBlock> {
+        self.iter().find(|block| &block.action == action)
+    }
+
+    /// Insert or refresh. Example: empty hold(Suite, "runner down") -> true.
+    fn hold(&mut self, action: BlockedAction, reason: &str, now: u64) -> bool {
+        if let Some(block) = self.iter_mut().find(|block| block.action == action) {
+            block.reason = reason.to_owned();
+            return false;
+        }
+        self.push(NmkBlock {
+            // 52 bits stay exact in the web frontend's JSON numbers.
+            id: rand::random::<u64>() >> 12,
+            action,
+            reason: reason.to_owned(),
+            since: now,
+        });
+        true
+    }
+
+    /// Drop by action. Example: [Land] release(Land) -> true, [] release(Land) -> false.
+    fn release(&mut self, action: &BlockedAction) -> bool {
+        let before = self.len();
+        self.retain(|block| &block.action != action);
+        before != self.len()
+    }
+}
+
+impl NmkBlock {
+    /// One-line label for pending lists, e.g. "c84 合入被挡：uncommitted edits touch src/a.rs".
+    pub fn label(&self, change: &str) -> String {
+        let what = match &self.action {
+            BlockedAction::Land => format!("{change} 合入被挡"),
+            BlockedAction::Suite => format!("{change} Suite 被挡"),
+            BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
+        };
+        let reason = self.reason.lines().next().unwrap_or_default();
+        format!("{what}：{reason}")
+    }
+}

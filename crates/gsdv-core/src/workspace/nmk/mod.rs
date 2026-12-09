@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod audit;
+mod block;
 mod dispatch;
 mod draft;
 mod guard;
@@ -20,6 +21,7 @@ mod profile;
 mod queue;
 mod result;
 mod spec;
+mod suite;
 mod worktree;
 pub use nodes::WorkspaceNodes;
 
@@ -77,8 +79,10 @@ pub enum RuntimeEvent {
     WorktreeReady(PathBuf, String, worktree::WorktreeReady),
     /// One lane job (landing or trial rebuild) finished.
     Merged(PathBuf, lane::LaneJob, lane::LaneDone),
-    /// The single merge lane entered or left its Suite recheck, e.g. Some(c2) -> None.
-    LandingRecheck(PathBuf, Option<String>),
+    /// A gate or landing Suite run recorded in the ledger finished.
+    SuiteDone(Box<suite::SuiteDone>),
+    /// The user clicked [Continue] on a block item: (workspace, change, item ID).
+    ContinueBlock(PathBuf, String, u64),
     /// The git check of a workspace (and its one-time migration) finished.
     GitChecked(PathBuf, Box<migrate::GitChecked>),
     /// Background cleanup of legacy Git data after persisting the migrated ledger.
@@ -269,20 +273,9 @@ impl WorkspaceRuntime {
                 self.nmk_worktree_ready(&path, &worker, result)
             }
             RuntimeEvent::Merged(path, job, result) => self.nmk_merged(&path, job, result),
-            RuntimeEvent::LandingRecheck(path, change) => {
-                if let Some(view) = self.nmk_views.get_mut(&path) {
-                    let step = change.and_then(|id| {
-                        self.workspaces
-                            .iter()
-                            .find(|ws| ws.path == path)?
-                            .nmk
-                            .changes
-                            .get(&id)
-                            .map(|change| change.target().to_owned())
-                    });
-                    view.canvas.set_landing_recheck(step);
-                    self.mark_render_dirty();
-                }
+            RuntimeEvent::SuiteDone(done) => self.nmk_suite_done(*done),
+            RuntimeEvent::ContinueBlock(path, change, id) => {
+                self.nmk_continue_clicked(&path, &change, id)
             }
             RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, *checked),
             RuntimeEvent::MigrationCleaned(path, outcome) => {

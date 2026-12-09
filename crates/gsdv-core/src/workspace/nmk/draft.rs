@@ -45,7 +45,7 @@ impl WorkspaceRuntime {
             return Err("No pending draft for this target".into());
         };
         let before = rows.len();
-        rows.retain(|draft| draft.action.key().0 != target);
+        rows.retain(|draft| draft.action.key().target() != target);
         if before == rows.len() {
             return Err("No pending draft for this target".into());
         }
@@ -138,14 +138,21 @@ impl WorkspaceRuntime {
                     input.line.clear();
                     input.uncertain = false;
                     let time = chrono::Utc::now();
-                    input.pending = state
+                    // Drafts are sent and this N's block items continued by the same done.
+                    let ids: Vec<u64> = state
                         .drafts
                         .get(actor)
-                        .filter(|rows| !rows.is_empty() && confirmable)
-                        .map(|rows| Candidate {
-                            time,
-                            ids: rows.iter().map(|draft| draft.id).collect(),
-                        });
+                        .into_iter()
+                        .flatten()
+                        .map(|draft| draft.id)
+                        .chain(
+                            state
+                                .blocks()
+                                .filter(|(_, change, _)| change.source_n == actor)
+                                .map(|(_, _, block)| block.id),
+                        )
+                        .collect();
+                    input.pending = (!ids.is_empty() && confirmable).then_some(Candidate { time, ids });
                     let Some(candidate) = &input.pending else {
                         continue;
                     };
@@ -234,10 +241,24 @@ impl WorkspaceRuntime {
                 true
             }
         });
-        if picked.is_empty() {
+        let held: Vec<(String, u64)> = self.workspaces[index]
+            .nmk
+            .blocks()
+            .filter(|(_, change, block)| {
+                change.source_n == actor && candidate.ids.contains(&block.id)
+            })
+            .map(|(id, _, block)| (id.to_owned(), block.id))
+            .collect();
+        if picked.is_empty() && held.is_empty() {
             return;
         }
         let mut results = Vec::new();
+        for (change, id) in held {
+            results.push(match self.nmk_continue(index, &change, id) {
+                Ok(label) => format!("已继续 {label}"),
+                Err(error) => format!("跳过 {change}（{error}）"),
+            });
+        }
         for action in picked {
             let label = action.label();
             let result = action

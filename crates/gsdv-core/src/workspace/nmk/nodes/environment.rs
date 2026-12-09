@@ -271,6 +271,8 @@ impl WorkspaceRuntime {
             };
             self.nmk_notify_news(index, &id, format!("[NMK workspace resumed]\n{text}"));
         }
+        // Gate and landing runs recorded while paused start now.
+        self.nmk_suite_resume(index);
         self.mark_workspace_store_dirty();
         (self.present)(Presentation::Resume(
             self.workspaces[index].path.clone(),
