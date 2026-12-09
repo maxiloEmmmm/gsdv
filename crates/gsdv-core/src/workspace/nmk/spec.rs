@@ -432,7 +432,18 @@ impl<D: Default> WorkspaceRuntime<D> {
             .by_rel(&rel)
             .cloned()
             .ok_or_else(|| format!("{} 不在任何 git 仓库里", rel.display()))?;
-        let branch = self.nmk_spec_branch(index, &rel)?;
+        // The first root.md's own `目标分支：` is the repository's declaration (it outranks
+        // origin/HEAD), so a local-only repository can get its first spec.
+        let declared = match &edit {
+            Edit::Init { body } => spec_refs::parse(body, Level::Repo)
+                .decl(spec_refs::DeclKey::TargetBranch)
+                .map(str::to_owned),
+            _ => None,
+        };
+        let branch = match declared {
+            Some(branch) => branch,
+            None => self.nmk_spec_branch(index, &rel)?,
+        };
         let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
         let ids = state

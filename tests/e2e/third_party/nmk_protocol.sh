@@ -26,7 +26,7 @@
 # migrated effort; M's `dispatch --provider` does not override the user's menu choice; spec
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
-# and blocks to run only the round of block items.
+# blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -128,6 +128,12 @@ end
 # Read the private ledger. Example: registry['changes']['c1'].
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
+end
+
+# The root repository's lane on main in the ledger (the old `trunk` and `integration`).
+# Example: lane['head'] -> "1b42…"; lane['trial'] -> the trial worktree record or nil.
+def lane(branch = 'main')
+  (registry['lanes'] || []).find { |item| item['key'] == {'repo' => '', 'branch' => branch} } || {}
 end
 
 # Fixture-recorded scope of a running agent. Example: identity('m1') -> its env.
@@ -338,7 +344,8 @@ def round7(tmp, binary)
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(spec + '/r001.root.md', "# Requirements\n")
+  # The repository's default (spec) branch is declared in its root.md.
+  File.write(spec + '/r001.root.md', "# Requirements\n\n目标分支：main\n")
   File.write(desktop + '/root.md', "# Desktop\n")
   # A `###` checkbox heading in a step body is body text, never a node of its own.
   File.write(desktop + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### [ ]dddddd Nested heading\n\n## [ ]bbbbbb Mouse\n")
@@ -375,8 +382,9 @@ def round7(tmp, binary)
     require 'json'
     case_name = 'aaaaaa/k3f9'
     abort 'gsdv injected a Cargo directory' if ENV.key?('CARGO_TARGET_DIR')
-    # Lease, heartbeat and pause files live in the NMK store directory, two levels above the run checkout.
-    store = File.expand_path('../..')
+    # Lease, heartbeat and pause files live in the NMK store directory, three levels above the
+    # run checkout (<nmk_dir>/runs/<repo-key>/rN).
+    store = File.expand_path('../../..')
     lease = File.join(store, 'fixture-desktop-lease')
     case ARGV.fetch(0)
     when 'acquire'
@@ -425,7 +433,7 @@ def round7(tmp, binary)
     File.write(File.join(ENV.fetch('NMK_OUTPUT_DIR'), 'report.txt'), "#{suite} #{outcome[:status]}\n")
     puts JSON.generate(cases: {(benchmark ? 'aaaaaa/b7q0' : case_name) => outcome})
   SUITE
-  git(@workspace, 'init', '-q')
+  git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
@@ -513,14 +521,17 @@ def round7(tmp, binary)
 
     node_menu('Touch', 'Stop agent')
     until_true('Touch stopped') { registry.dig('agent_configs', touch, 'stopped') }
-    node_menu('navigation', 'Schedule all unfinished steps')
+    # The Quick actions grid truncates long captions to its column width.
+    node_menu('navigation', 'Schedule all unfinished')
     until_true('Task menu resumed Touch and sent again') { count(touch, request) == 2 }
     abort 'duplicate start of Mouse' unless count(mouse, request) == 1
     node_menu('Shipped', 'Start agent')
     identity(shipped)
-    node_menu('navigation', 'Stop completed Step agents')
+    node_menu('navigation', 'Stop completed Step agen')
     until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
-    [task_n, touch, mouse, keyboard].each { |id| cli(identity(id), 'show') }
+    # Keyboard was already developing (c1): nothing to send, so its N was never started.
+    abort 'started a Step N with nothing to send' if File.exist?(prefix(keyboard) + '.json')
+    [task_n, touch, mouse].each { |id| cli(identity(id), 'show') }
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
     puts 'PASS Step context submit, Task chat and context start, completed-only stop'
@@ -533,9 +544,12 @@ def round7(tmp, binary)
   # other projects are in its ▾ picker.
   node_menu('[ ▤ ]', 'Start agent')
   identity(repo_n)
-  header = until_true('project picker') { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.first.then { |l| l if l.include?('▾') } }
+  # The workspace N's row sits above the repository row.
+  header, row = until_true('project picker') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.each_with_index.find { |l, _| l.include?('▤') && l.include?('▾') }
+  end
   x = header.index('▾', header.index('▤') + 1) + 1
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};1M\e[<0;#{x};1m")
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   node_menu('server', 'Start agent')
   identity(server_n)
   tmux('send-keys', '-t', 'nmk:0.0', 'Home')
@@ -742,7 +756,7 @@ def round7(tmp, binary)
   abort "unexpected probe attempts: #{statuses}" unless statuses.sort == %w[cancelled passed passed]
   abort 'probe completion woke K again' if digests(worker).any? { |digest| digest.include?("Suite probe #{change}") }
   puts 'PASS streamed probe progress, queue cancellation, lease handoff and evidence'
-  abort 'the second run slot was unused' unless File.exist?(File.join(@nmk_dir, 'runs', 'r2', '.git'))
+  abort 'the second run slot was unused' if Dir.glob(File.join(@nmk_dir, 'runs', 'workspace-*', 'r2', '.git')).empty?
   abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
   # The gate is in the ledger before it runs: hold it before its lease, then check the
   # record, a repeat (duplicate) and another text (refused while the gate is in flight).
@@ -793,8 +807,8 @@ def round7(tmp, binary)
   defect = 'Wheel scrolls twice per notch; repro: scroll the list once; impact: keyboard e2e flakes'
   rejected(kb, 'only a manager may report', 'report', change, 'bbbbbb', defect)
   rejected(m1, 'is the step of', 'report', change, 'aaaaaa', defect)
-  rejected(m1, 'no step p001', 'report', change, 'p001', defect)
-  rejected(m1, 'no step', 'report', change, task_n, defect)
+  rejected(m1, 'no node p001', 'report', change, 'p001', defect)
+  # A task N is a valid report target now (a companion change for its N to turn into a step).
   reported = cli(m1, 'report', change, 'bbbbbb', defect)
   report_id = reported.fetch('decision_id')
   abort "report #{reported}" unless reported['source_n'] == mouse && reported['running'] == false
@@ -805,7 +819,7 @@ def round7(tmp, binary)
                                         saved['change_id'] == change && saved['manager'] == 'm1' && saved['answer'].nil?
   abort "the change took on the fix: #{registry.dig('changes', change, 'workers')}" unless registry.dig('changes', change, 'workers') == [worker]
   row = until_true('report not journaled') { journal.drop(rows).find { |r| r['ev'] == 'report' } }
-  abort "report row #{row}" unless row['agent'] == 'm1' && row['step'] == mouse && row['decision'] == report_id && row['change'] == change
+  abort "report row #{row}" unless row['agent'] == 'm1' && row['node'] == mouse && row['decision'] == report_id && row['change'] == change
   sleep 1
   abort 'the report reached the keyboard N' if digests(keyboard).any? { |d| d.include?("report #{report_id}") }
   puts 'PASS round 8: M reports a defect to another step N by step ID; duplicates and wrong targets are refused'
@@ -886,10 +900,12 @@ def round7(tmp, binary)
   abort "overlap order: #{portrait}" unless rows[1].start_with?('- k2 ') && rows[1].include?('相关：keys.txt 1') &&
                                             rows[2].start_with?('- k3 ') && rows[2].include?('相关：src/keys/ 1')
   abort "k2 lacks the same-task change: #{rows[1]}" unless rows[1].include?("同 task：#{fix}")
-  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：落后')
+  abort "context/worktree columns: #{rows[1]}" unless rows[1].include?('上下文：10%') && rows[1].include?('worktree：. 落后')
   conflicts = portrait[portrait.index('在途冲突：')..]
-  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix}（k2）：keys.txt 1") && conflicts.include?("- #{fixes[1]}（k3）：src/keys/ 1") &&
-                                                  conflicts.include?("- #{change}（k1）：keys.txt 1")
+  # Each overlap names its lane (repository `.`, branch main).
+  abort "in-flight overlaps: #{conflicts}" unless conflicts.include?("- #{fix} · . · main · k2：keys.txt 1") &&
+                                                  conflicts.include?("- #{fixes[1]} · . · main · k3：src/keys/ 1") &&
+                                                  conflicts.include?("- #{change} · . · main · k1：keys.txt 1")
   abort "case status / hint: #{portrait}" unless portrait.include?('case 状态：2/2 已实现') && portrait.include?('（仅供参考）')
   row = until_true('profile not journaled') { journal.find { |r| r['ev'] == 'profile' && r['change'] == followup } }
   abort "profile row #{row}" unless row['rows'] == 6 && row['ms'].is_a?(Integer)
@@ -1142,6 +1158,11 @@ def round_blocks(tmp, binary)
   nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
          changes: changes, trunk: {branch: 'main', head: base}, land_queue: %w[c1 c2 c3 c4 c5 c6]}
+  # The old single trial worktree (`integration`): the conversion to lanes removes it, and
+  # each lane rebuilds its own under trial/<repo-key>/<branch>-<hash>.
+  old_trial = File.join(root, 'store', 'old-integration')
+  git(@workspace, 'worktree', 'add', '-q', '--detach', old_trial, base)
+  nmk[:integration] = {path: old_trial, cwd: old_trial, base: base, head: base, entries: []}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
                                    {path: other, agent_kind: 'codex'}]}.to_json)
@@ -1159,6 +1180,29 @@ def round_blocks(tmp, binary)
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
+
+  # Single-repo migration changes nothing for the user: the ledger with `trunk` and
+  # `integration` becomes lanes once (the root repo on its old trunk branch, which stays its
+  # default branch although root.md declares none), open changes get that lane as their base,
+  # branch names stay nmk/<change> and the old trial worktree is gone.
+  until_true('the old ledger was not converted to lanes') { registry['multi_repo'] }
+  ledger = registry
+  abort "legacy_trunks #{ledger['legacy_trunks']}" unless ledger['legacy_trunks'] == {'' => 'main'}
+  abort "lanes #{ledger['lanes']}" unless ledger['lanes'].map { |item| item['key'] } == [{'repo' => '', 'branch' => 'main'}]
+  abort 'the ledger kept trunk/integration' if ledger.key?('trunk') || ledger.key?('integration')
+  %w[c1 c2 c3 c4 c5 c6 c7 c8].each do |id|
+    abort "#{id} base #{ledger.dig('changes', id, 'base')}" unless ledger.dig('changes', id, 'base') == {'repo' => '', 'branch' => 'main'}
+  end
+  %w[c1 c2 c3 c4 c5 c6].each do |id|
+    abort "#{id} branch renamed" unless ledger.dig('changes', id, 'branches', 'k1') == "nmk/#{id}"
+  end
+  migrated = until_true('the conversion was not journaled') { journal.find { |row| row['ev'] == 'migrated' } }
+  abort "migrated row #{migrated}" unless migrated['multi_repo'] && migrated['lanes'] == ['. · main'] &&
+                                         migrated['legacy_trunks'] == {'' => 'main'}
+  until_true('the old trial worktree was not removed') do
+    !File.exist?(old_trial) && !git(@workspace, 'worktree', 'list', '--porcelain').include?(old_trial)
+  end
+  puts 'PASS round blocks: the single-repo ledger converts to lanes once (legacy trunk, bases, branch names, old trial removed)'
   # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
   open_tab = lambda do |tab|
     frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
@@ -1228,6 +1272,12 @@ def round_blocks(tmp, binary)
   until_true('the resumed gate did not record the result') { registry.dig('changes', 'c7', 'results', 'k2').to_s.start_with?("Gate ready\n\nSuite gate:\n") }
   abort 'the gate kept its ledger record' if registry.dig('changes', 'c7', 'suite')
   abort 'a passing gate cleared the failure count' unless registry.dig('changes', 'c7', 'suite_failures') == ['an earlier gate failure']
+  # c7's delivery awaits a verdict: the lane rebuilt its trial worktree at the new path.
+  trial = until_true('the lane did not rebuild its trial worktree') do
+    lane['trial'] if lane.dig('trial', 'entries').to_a.any? { |entry| entry['change_id'] == 'c7' }
+  end
+  abort "trial path #{trial['path']}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'ws-*', 'main-*'), trial['path']) &&
+                                             File.exist?(File.join(trial['path'], 'g.txt'))
   puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
 
   # The canvas and the rail show the held work: the steps, their task, the workspace entry.
@@ -1254,14 +1304,14 @@ def round_blocks(tmp, binary)
   # landing of c6 allowed one check-off try; it found the document edited and waits.
   until_true('the check-off of c6 was not tried') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c6' && row['outcome'] == 'check_waits' } }
   until_true('the ledger did not settle on the trunk head') do
-    registry.dig('trunk', 'head') == git(@workspace, 'rev-parse', 'HEAD').strip
+    lane['head'] == git(@workspace, 'rev-parse', 'HEAD').strip
   end
   git(@workspace, 'add', '--', t003)
   git(@workspace, 'commit', '-q', '-m', 'User note')
   user_head = git(@workspace, 'rev-parse', 'HEAD').strip
-  seen = registry.dig('trunk', 'head')
+  seen = lane['head']
   sleep 3
-  abort 'something polled the shared checkout' unless registry.dig('trunk', 'head') == seen && seen != user_head
+  abort 'something polled the shared checkout' unless lane['head'] == seen && seen != user_head
 
   # [Continue] on c1: its Suite runs once more, still without valid evidence: same item,
   # new reason. The continue also looks at the shared checkout (the user commit) and lets the
@@ -1275,7 +1325,7 @@ def round_blocks(tmp, binary)
       journal.drop(rows).any? { |row| row['ev'] == 'block' && row['change'] == 'c1' && row['new'] == false }
   end
   abort 'continue ran more than one Suite' unless journal.drop(rows).count { |row| row['ev'] == 'suite' && row['change'] == 'c1' && row['state'] == 'running' } == 1
-  until_true('the continue did not look at the shared checkout') { registry.dig('trunk', 'head') != seen }
+  until_true('the continue did not look at the shared checkout') { lane['head'] != seen }
 
   # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
   git(@workspace, 'checkout', '--', 'e.txt')
@@ -1289,8 +1339,11 @@ def round_blocks(tmp, binary)
   until_true('the deferred check-off did not go in') { !registry.dig('changes', 'c6', 'tick_pending') }
   abort 'c6 was not checked off' unless git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t003.task-third.md').include?('## [x]ffffff Foxtrot')
 
-  # `done` in the Echo N continues its block items with its drafts.
+  # `done` in the Echo N continues its block items with its drafts. The user has meanwhile
+  # switched the repository directory to a branch of their own: the directory no longer holds
+  # main, so the landing only moves main (one CAS) and leaves the directory as it is.
   git(@workspace, 'checkout', '--', 'e2.txt')
+  git(@workspace, 'switch', '-q', '-c', 'user-topic')
   echo = "#{second}-eeeeee"
   identity(echo)
   receipts = count(echo, '[NMK done]')
@@ -1301,8 +1354,15 @@ def round_blocks(tmp, binary)
   until_true('the Echo N did not receive done') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r") }
   until_true('done did not continue the landing') { landed.('c5') }
   until_true('done did not report the continue') { count(echo, '[NMK done]') > receipts }
-  abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
+  abort 'c5 did not land on main' unless git(@workspace, 'show', 'main:e.txt') == "echo\n"
+  abort 'c5 was not checked off on main' unless git(@workspace, 'show', 'main:gsdv-spec/ps/p001.desktop/t002.task-second.md').include?('## [x]eeeeee Echo')
+  abort 'the landing moved the directory off its branch' unless git(@workspace, 'branch', '--show-current').strip == 'user-topic'
+  abort 'the landing wrote into the directory on another branch' unless File.read(File.join(@workspace, 'e.txt')) == "base\n" &&
+                                                                       git(@workspace, 'status', '--porcelain').empty?
+  abort 'the landing was not a single ref move' unless lane['head'] == git(@workspace, 'rev-parse', 'main').strip
   abort "c5 kept its item: #{registry.dig('changes', 'c5', 'blocks')}" if registry.dig('changes', 'c5', 'blocks')&.any?
+  git(@workspace, 'switch', '-q', 'main')
+  abort 'c5 did not land' unless File.read(File.join(@workspace, 'e.txt')) == "echo\n"
   done = journal.reverse.find { |row| row['ev'] == 'done' && row['agent'] == echo }
   abort "done row #{done}" unless done && done['items'].any? { |item| item.include?('已继续') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
@@ -1315,7 +1375,7 @@ def round_blocks(tmp, binary)
   until_true('the rail does not count the remaining item') do
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
   end
-  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues; a hold is released'
+  puts 'PASS round blocks: no polling; [Continue] redoes once and refreshes the reason; done continues (only moving main while the directory is on another branch); a hold is released'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1326,10 +1386,13 @@ binary = File.realpath(ARGV.fetch(0))
 dir = Dir.mktmpdir('nmk-protocol', '/tmp')
 begin
   tmp = File.realpath(dir)
-  round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
-  exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
-  round_blocks(tmp, binary)
-  exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+  # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
+  unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
+    round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+    exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
+    round_blocks(tmp, binary)
+    exit if ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
+  end
   @workspace = File.join(tmp, 'workspace')
   project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
   @log = File.join(tmp, 'providers')
@@ -1344,7 +1407,7 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
-  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@test \"$$NMK_SUITE\" = keyboard && test -d \"$$NMK_OUTPUT_DIR\" || { echo 'nmk-run: NMK_SUITE must be keyboard and NMK_OUTPUT_DIR a directory' >&2; exit 2; }\n\t@exec ruby suite.rb run\n")
@@ -1374,7 +1437,7 @@ begin
   File.write(@workspace + '/.gitignore', "target/\n")
   FileUtils.mkdir_p(@workspace + '/target/debug')
   File.write(@workspace + '/target/debug/project-output', 'local')
-  git(@workspace, 'init', '-q')
+  git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
   git(@workspace, 'add', '-A')
@@ -1427,7 +1490,7 @@ begin
   # Integration status of one delivery, e.g. integrated.(c5, 'k3') -> {"files" => ["b.txt"]}.
   integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
   # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
-  entries = -> { (registry.dig('integration', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
+  entries = -> { (lane.dig('trial', 'entries') || []).map { |e| "#{e['change_id']}/#{e['worker']}" } }
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
@@ -1538,14 +1601,14 @@ begin
   received('m1', "result #{c2} plan 0")
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
-  @integration = registry.dig('integration', 'cwd')
-  abort "integration worktree at #{@integration}" unless @integration == File.join(@nmk_dir, 'integration')
+  @integration = lane.dig('trial', 'cwd')
+  abort "integration worktree at #{@integration}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'workspace-*', 'main-*'), @integration)
   abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
   abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
-  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', 'target-r*')).empty?
+  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', '**', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
@@ -1995,11 +2058,11 @@ k6 work
   git(@workspace, 'add', '--', 'e.txt')
   git(@workspace, 'commit', '-qm', 'Add e.txt on trunk while delivery is under review')
   verdict(n, 'accept', c8, 1)
-  received(leaf, "accepted #{c8} round 1 could not be squashed into the trunk")
+  received(leaf, "accepted #{c8} round 1 could not be squashed into main")
   until_true('the failed landing did not return the round') { registry.dig('changes', c8, 'reviews', -1, 'status').then { |s| s.is_a?(Hash) && s.key?('returned') } }
   abort 'the failed landing changed the shared checkout' unless File.read(File.join(@workspace, 'e.txt')) == "user e
 "
-  received('k6', 'Accepted, but gsdv could not squash it into the trunk')
+  received('k6', 'Accepted, but gsdv could not squash it into main')
   until_true("k6's tree not back on c8 with conflict markers") do
     registry.dig('worktrees', 'k6', 'change') == c8 && File.read(tree_file.('k6', 'e.txt')).include?('<<<<<<<')
   end

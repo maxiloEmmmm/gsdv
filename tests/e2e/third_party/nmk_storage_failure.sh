@@ -63,10 +63,10 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     raise 'sign fixture binary failed' unless system('codesign', '--force', '--sign', '-', @binary)
   end
   File.symlink(fixture, File.join(bin, 'codex'))
-  File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+  File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
   # NMK v2 starts workers only after it can read a committed trunk.
   git = ['git', '-C', workspace]
-  raise 'cannot initialize fixture trunk' unless system(*git, 'init', '-q') &&
+  raise 'cannot initialize fixture trunk' unless system(*git, 'init', '-q', '-b', 'main') &&
     system(*git, 'config', 'user.name', 'NMK Fixture') &&
     system(*git, 'config', 'user.email', 'nmk@example.test') &&
     system(*git, 'add', '--', 'gsdv-spec') &&
