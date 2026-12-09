@@ -822,23 +822,22 @@ pub async fn next_codex_user_input(
     session: &str,
     after: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    use tokio::io::{AsyncBufReadExt, AsyncSeekExt};
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    // The rollout is located once (a recursive scan of the sessions tree); only its tail is
+    // re-read while waiting.
+    let mut path = None;
     loop {
-        if let Some(path) = locate_session_file(AgentKind::Codex, session).await
-            && let Ok(file) = tokio::fs::File::open(path).await
-        {
-            let mut reader = tokio::io::BufReader::new(file);
-            let end = reader.seek(std::io::SeekFrom::End(0)).await.ok()?;
-            reader
-                .seek(std::io::SeekFrom::Start(end.saturating_sub(1024 * 1024)))
-                .await
-                .ok()?;
+        if path.is_none() {
+            path = locate_session_file(AgentKind::Codex, session).await;
+        }
+        if let Some(bytes) = match &path {
+            Some(path) => crate::nmk_usage::tail(path, crate::nmk_usage::TAIL_BYTES).await,
+            None => None,
+        } {
             // The byte window can start inside a UTF-8 character. Discard an invalid
             // record individually so subsequent complete user messages are still read.
-            let mut lines = reader.split(b'\n');
-            while let Some(line) = lines.next_segment().await.ok()? {
-                let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            for line in bytes.split(|byte| *byte == b'\n') {
+                let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
                     continue;
                 };
                 if event["type"] != "event_msg" {

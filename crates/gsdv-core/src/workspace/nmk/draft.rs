@@ -54,7 +54,7 @@ impl WorkspaceRuntime {
             return Err("No pending draft for this target".into());
         };
         let before = rows.len();
-        rows.retain(|draft| draft.action.key().0 != target);
+        rows.retain(|draft| draft.action.target() != target);
         if before == rows.len() {
             return Err("No pending draft for this target".into());
         }
@@ -96,7 +96,7 @@ impl WorkspaceRuntime {
                 Err(reason) => {
                     notices.push((
                         actor.clone(),
-                        format!("待发出项已失效：{}（{reason}）", draft.label()),
+                        format!("待发出项已失效：{}（{reason}）", draft.action.label()),
                     ));
                     false
                 }

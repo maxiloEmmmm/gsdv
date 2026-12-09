@@ -36,18 +36,57 @@ pub(super) fn current_item(
     }
 }
 
-/// Show current draft details above the N terminal and reserve the painted rows.
+/// Click targets of the painted pending items.
+#[derive(Default)]
+pub(super) struct DraftHits {
+    /// `[×]` buttons and the draft each discards.
+    pub(super) discard: Vec<(TuiRect, u64)>,
+    /// Item text rows and the draft each expands or collapses.
+    pub(super) toggle: Vec<(TuiRect, u64)>,
+}
+
+/// Show pending items above the N terminal and reserve the painted rows. A collapsed item
+/// shows its first line with `▸`; clicking it shows the whole text wrapped (`▾`), so the user
+/// reads everything before typing `done`. Example: a return with three feedback lines.
 pub(super) fn draw_drafts(
     language: AppLanguage,
     frame: &mut [RenderLine],
     area: TuiRect,
     drafts: &[gsdv_core::nmk_draft::Draft],
-    discard: &mut Vec<(TuiRect, u64)>,
+    expanded: &std::collections::BTreeSet<u64>,
+    hits: &mut DraftHits,
 ) -> u16 {
     if drafts.is_empty() || area.height < 3 {
         return 0;
     }
-    let width = area.height.saturating_sub(2).min(drafts.len() as u16 + 1);
+    // Leave at least two rows for the terminal below.
+    let budget = area.height.saturating_sub(2);
+    let text_width = area.width.saturating_sub(5).max(1);
+    let mut rows = Vec::new();
+    for draft in drafts {
+        let label = draft.action.label();
+        let open = expanded.contains(&draft.id);
+        let lines: Vec<String> = if open {
+            label
+                .lines()
+                .flat_map(|line| termframe::markdown::wrap_display_text(line, text_width))
+                .collect()
+        } else {
+            vec![label.lines().next().unwrap_or_default().to_owned()]
+        };
+        let more = label.lines().count() > 1
+            || termframe::text::display_width(&label) > usize::from(text_width);
+        let marker = match (open, more) {
+            (true, _) => "▾ ",
+            (false, true) => "▸ ",
+            (false, false) => "  ",
+        };
+        for (line_no, line) in lines.into_iter().enumerate() {
+            let prefix = if line_no == 0 { marker } else { "  " };
+            rows.push((draft.id, line_no == 0, format!("{prefix}{line}")));
+        }
+    }
+    let height = budget.min(rows.len() as u16 + 1);
     draw_text(
         frame,
         TuiRect::new(area.x, area.y, area.width, 1),
@@ -60,24 +99,18 @@ pub(super) fn draw_drafts(
         GOLD,
         SURFACE,
     );
-    for (offset, draft) in drafts.iter().take(usize::from(width - 1)).enumerate() {
-        let label = draft.label();
+    for (offset, (id, first, text)) in rows.iter().take(usize::from(height - 1)).enumerate() {
         let y = area.y + 1 + offset as u16;
         let body = TuiRect::new(area.x, y, area.width.saturating_sub(3), 1);
-        draw_text(
-            frame,
-            body,
-            label.lines().next().unwrap_or_default(),
-            TEXT,
-            SURFACE,
-        );
-        if area.width >= 4 {
+        draw_text(frame, body, text, TEXT, SURFACE);
+        hits.toggle.push((body, *id));
+        if *first && area.width >= 4 {
             let button = TuiRect::new(area.right() - 3, y, 3, 1);
             draw_text(frame, button, "[×]", GOLD, SURFACE);
-            discard.push((button, draft.id()));
+            hits.discard.push((button, *id));
         }
     }
-    width
+    height
 }
 
 impl ReplyTabs {

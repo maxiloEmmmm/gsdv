@@ -32,9 +32,9 @@ impl GsdvGuiApp {
                                 .on_hover_text(i18n::text(language, "Discard pending item"))
                                 .clicked()
                             {
-                                discard = Some(draft.id());
+                                discard = Some(draft.id);
                             }
-                            ui.label(draft.label());
+                            ui.label(draft.action.label());
                         });
                     }
                 },

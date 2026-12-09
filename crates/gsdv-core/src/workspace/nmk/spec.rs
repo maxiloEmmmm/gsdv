@@ -226,10 +226,35 @@ impl WorkspaceRuntime {
         })
     }
 
-    /// Commit a scoped edit in the background and return its commit to the caller.
-    pub(super) fn nmk_execute_spec(&self, job: Job, reply: tokio::sync::oneshot::Sender<Reply>) {
+    /// Commit a scoped edit in the background, journal it and return its commit to the caller.
+    /// Example: an edit that changes a ticked step's cases -> `cmd`, `spec` and `spec_untick` rows.
+    pub(super) fn nmk_execute_spec(
+        &self,
+        job: Job,
+        journal: Option<(PathBuf, String, serde_json::Value)>,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
+        use crate::nmk_journal::{NmkEvent, record};
         self.background_runtime.spawn(async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
+            if let Some((path, agent, command)) = journal {
+                record(
+                    &path,
+                    NmkEvent::Cmd,
+                    json!({"agent": agent, "command": command, "ok": result.is_ok(),
+                        "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
+                );
+                if let Ok(done) = &result
+                    && done.get("commit").is_some()
+                {
+                    let row =
+                        json!({"agent": agent, "node": done["node"], "commit": done["commit"]});
+                    record(&path, NmkEvent::Spec, row.clone());
+                    if done["unticked"] == true {
+                        record(&path, NmkEvent::SpecUntick, row);
+                    }
+                }
+            }
             let _ = reply.send(result);
         });
     }

@@ -79,7 +79,7 @@ impl WorkspaceRuntime {
                 return;
             }
             Handled::Spec(job) => {
-                self.nmk_execute_spec(job, reply);
+                self.nmk_execute_spec(job, journal, reply);
                 return;
             }
             Handled::Check(path, begin) => {
@@ -735,10 +735,22 @@ impl WorkspaceRuntime {
             .changes
             .get(change_id)
             .is_some_and(|change| change.worker_has_open_assignment(worker));
+        // The previous K stops only if it is working on this change right now; one busy with
+        // another change keeps going (B12).
+        let old_active = old_workers.first().is_some_and(|old| {
+            state
+                .workers
+                .get(old)
+                .and_then(|k| k.active.as_ref())
+                .is_some_and(|active| active.change == change_id)
+        });
         state.dispatch(manager, change_id, worker, plan)?;
         if let Some(old) = old_workers.first() {
             state.reassign_branch(change_id, old, worker);
-            self.stop_nmk_node(index, old);
+            if old_active {
+                self.stop_nmk_node(index, old);
+                self.nmk_advance_queue(index, old);
+            }
         }
         let state = &mut self.workspaces[index].nmk;
         let seq = (!open_before).then(|| state.next_dispatch_seq());

@@ -40,25 +40,33 @@ pub enum Action {
     },
 }
 
-impl Draft {
-    /// Identify this draft generation from its rendered row.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// The exact pending text for reply surfaces, e.g. a return with feedback.
-    pub fn label(&self) -> String {
-        self.action.label()
-    }
+/// What a draft decides about; a newer draft for the same key replaces the older one.
+/// Example: two returns of c84 round 1 -> one key, the later wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key<'a> {
+    /// One review round of a change.
+    Review(&'a str, u64),
+    /// The requirements of a change.
+    Amend(&'a str),
+    /// One decision.
+    Answer(&'a str),
 }
 
 impl Action {
     /// Key used to replace an earlier draft for the same target.
-    pub fn key(&self) -> (&str, Option<u64>, bool) {
+    pub fn key(&self) -> Key<'_> {
         match self {
-            Self::Review { change, round, .. } => (change, Some(*round), false),
-            Self::Amend { change, .. } => (change, None, false),
-            Self::Answer { decision, .. } => (decision, None, true),
+            Self::Review { change, round, .. } => Key::Review(change, *round),
+            Self::Amend { change, .. } => Key::Amend(change),
+            Self::Answer { decision, .. } => Key::Answer(decision),
+        }
+    }
+
+    /// The change or decision ID the user names to discard it, e.g. `discard c84`.
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Review { change, .. } | Self::Amend { change, .. } => change,
+            Self::Answer { decision, .. } => decision,
         }
     }
 

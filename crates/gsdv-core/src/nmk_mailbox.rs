@@ -22,6 +22,8 @@ pub struct MailEntry {
     pub request_development: bool,
     /// The question to N this entry asks or withdraws, if any, e.g. Asked("d14").
     pub question: Option<Question>,
+    /// False for a mention that only rides along with the next digest and never wakes anyone.
+    pub wake: bool,
 }
 
 /// What an entry says about a question to N, so a question withdrawn before N saw it cancels
@@ -83,6 +85,15 @@ impl MailEntry {
             dedupe: true,
             question: None,
             request_development: false,
+            wake: true,
+        }
+    }
+
+    /// A note for the agent's next digest that does not wake it, e.g. dirty paths after an N turn.
+    pub fn mention(text: String) -> Self {
+        Self {
+            wake: false,
+            ..Self::new(None, text)
         }
     }
 
@@ -104,6 +115,7 @@ impl MailEntry {
             dedupe: false,
             question: None,
             request_development: false,
+            wake: true,
         }
     }
 }
@@ -172,9 +184,9 @@ impl Mailbox {
         self.pending.iter().any(|entry| entry.hash == hash)
     }
 
-    /// Check for waiting work, e.g. an empty inbox -> false.
+    /// Check for waiting work that should wake the agent, e.g. only mentions -> false.
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending.iter().any(|entry| entry.wake)
     }
 
     /// Cancel an outstanding user start when stopping its recipient, e.g. a completed Step.
