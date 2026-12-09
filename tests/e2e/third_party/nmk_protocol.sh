@@ -521,14 +521,17 @@ def round7(tmp, binary)
 
     node_menu('Touch', 'Stop agent')
     until_true('Touch stopped') { registry.dig('agent_configs', touch, 'stopped') }
-    node_menu('navigation', 'Schedule all unfinished steps')
+    # The Quick actions grid truncates long captions to its column width.
+    node_menu('navigation', 'Schedule all unfinished')
     until_true('Task menu resumed Touch and sent again') { count(touch, request) == 2 }
     abort 'duplicate start of Mouse' unless count(mouse, request) == 1
     node_menu('Shipped', 'Start agent')
     identity(shipped)
-    node_menu('navigation', 'Stop completed Step agents')
+    node_menu('navigation', 'Stop completed Step agen')
     until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
-    [task_n, touch, mouse, keyboard].each { |id| cli(identity(id), 'show') }
+    # Keyboard was already developing (c1): nothing to send, so its N was never started.
+    abort 'started a Step N with nothing to send' if File.exist?(prefix(keyboard) + '.json')
+    [task_n, touch, mouse].each { |id| cli(identity(id), 'show') }
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
     puts 'PASS Step context submit, Task chat and context start, completed-only stop'
