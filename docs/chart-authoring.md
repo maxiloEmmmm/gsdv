@@ -583,6 +583,63 @@ For programs (not Markdown), the same spec drives `termchart::Chart`: replace ro
 `chart.set_data(table)` / append with `chart.push_rows(...)`, call `chart.set_animate_updates(true)`,
 and schedule frames with `chart.next_frame(now)`. See `crates/termchart/docs/recipes.md`.
 
+### 21b. A sequence of states (`timingKeyframe`)
+
+When the subject is a process whose states each hold several marks (a sort, a rolling update), put one
+complete view per state into a `timingKeyframe` composition. gsdv plays the children in order and
+morphs each into the next, matching marks by `encode.key` (G2 semantics: `duration` per step in ms,
+`iterationCount` a number or `"infinite"`, `direction` `normal` / `reverse` / `alternate` /
+`reverse-alternate`). The sequence starts when the chart is first drawn. Keep `key`, scales and
+encodings identical in every child and fix the scale domains, so only the data moves; give each
+child a `title` naming the state. Two identical consecutive children hold that state for one step.
+
+```chart
+{
+  "type": "timingKeyframe",
+  "height": 176,
+  "duration": 1000,
+  "iterationCount": "infinite",
+  "children": [
+    {"type": "interval", "title": "Before the deploy: 4 × v1",
+     "data": [{"pod": "p1", "v": "v1", "n": 1}, {"pod": "p2", "v": "v1", "n": 1}, {"pod": "p3", "v": "v1", "n": 1}, {"pod": "p4", "v": "v1", "n": 1}],
+     "encode": {"x": "pod", "y": "n", "color": "v", "key": "pod"},
+     "scale": {"y": {"domain": [0, 1]}, "color": {"domain": ["v1", "v2"]}}, "axis": {"y": false}},
+    {"type": "interval", "title": "Step 1: p1 replaced",
+     "data": [{"pod": "p1", "v": "v2", "n": 1}, {"pod": "p2", "v": "v1", "n": 1}, {"pod": "p3", "v": "v1", "n": 1}, {"pod": "p4", "v": "v1", "n": 1}],
+     "encode": {"x": "pod", "y": "n", "color": "v", "key": "pod"},
+     "scale": {"y": {"domain": [0, 1]}, "color": {"domain": ["v1", "v2"]}}, "axis": {"y": false}},
+    {"type": "interval", "title": "Step 2: p2 replaced",
+     "data": [{"pod": "p1", "v": "v2", "n": 1}, {"pod": "p2", "v": "v2", "n": 1}, {"pod": "p3", "v": "v1", "n": 1}, {"pod": "p4", "v": "v1", "n": 1}],
+     "encode": {"x": "pod", "y": "n", "color": "v", "key": "pod"},
+     "scale": {"y": {"domain": [0, 1]}, "color": {"domain": ["v1", "v2"]}}, "axis": {"y": false}}
+  ]
+}
+```
+
+### 21c. Parts in order (`enterDelay`)
+
+To bring marks in one after another when the chart first appears (in the order the text discusses
+them), give each row a delay in ms and map it with an identity scale. The reveal plays once.
+
+```chart
+{
+  "type": "interval",
+  "title": "Where 120 ms of a request goes",
+  "height": 160,
+  "data": [{"stage": "DNS", "ms": 10, "at": 0}, {"stage": "TLS", "ms": 30, "at": 900},
+           {"stage": "server", "ms": 60, "at": 1800}, {"stage": "transfer", "ms": 20, "at": 2700}],
+  "encode": {"x": "stage", "y": "ms", "key": "stage", "enterDelay": "at",
+             "enterDuration": {"type": "constant", "value": 600}},
+  "scale": {"x": {"domain": ["DNS", "TLS", "server", "transfer"]},
+            "enterDelay": {"type": "identity"}, "enterDuration": {"type": "identity"}},
+  "animate": {"enter": {"type": "growInY"}},
+  "labels": [{"text": "ms", "position": "top"}]
+}
+```
+
+When motion helps the reader and when a still figure serves better: the `motion.md` reference
+next to this guide in the `gsdv-chart` skill.
+
 ### 22. Wide rows → long rows (`fold`)
 
 G2 wants one row per (x, series, value). If your data has one column per series, `fold` it.

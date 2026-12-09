@@ -11,6 +11,8 @@ Choose the visual operation the reader needs to perform.
 | Locate a crossover, compare a distribution to a limit, follow how a total splits | `chart` (G2). Put competing series on shared axes, layer a reference line over observations, or encode additive flows as Sankey band widths. See `patterns.md` and `relations.md`. |
 | Work through a decision rule, or determine which party can act next from message order | `mermaid` flowchart or sequence diagram. Name the condition or message on the arrow. See `diagrams.md`. |
 
+When the point is a change itself (how one situation turns into another, a process running through states, the order in which parts come into play), a G2 chart can show it moving: the same marks morph to new rows, step through keyframes, or enter one after another. See `motion.md` for when that helps the reader and when a still figure serves better.
+
 Match each encoding to a stated meaning. A directed edge can be a dependency in G6, a quantity in a G2 Sankey, or a message in a sequence. For interaction, name an element to inspect and what should change. Use the local JSON examples and schema when translating an AntV Playground idea into gsdv. JavaScript event handlers in web demos require a local declarative equivalent. For arranging figures, see `layout.md` for Markdown or the gsdv-panel skill for Live Panels.
 
 A `chart` fence takes one G2-compatible JSON specification.
@@ -60,6 +62,7 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 ## References (read what you need)
 
 - `patterns.md` — bar, stacked / grouped, top-N, line, pie / donut, histogram, wide rows, live updates.
+- `motion.md` — showing a change as it happens: update morph (`encode.key`, fixed scales), `timingKeyframe` sequences, staggered entrance; when motion helps and when it gets in the way.
 - `files.md` — specs, rows and `.mmd` diagrams in files next to the Markdown (`file=`, `fetch` of
   csv / json).
 - `layout.md` — charts side by side in Markdown (`:::: row` / `::: col`).

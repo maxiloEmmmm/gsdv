@@ -42,7 +42,8 @@ Wide rows to series: `"data": {"value": [...], "transform": [{"type": "fold", "f
 "actual"], "key": "series", "value": "points"}]}`.
 
 Live updates: rewrite only `data` of the same block; set `encode.key` to the entity id and
-`"animate": {"update": {"duration": 400}}` so the preview morphs instead of redrawing.
+`"animate": {"update": {"duration": 400}}` so the preview morphs instead of redrawing. Sequences
+of states and staggered entrances: `motion.md`.
 
 Hierarchies, flows and networks (tree, partition, sankey, forceGraph, chord): `relations.md`.
 

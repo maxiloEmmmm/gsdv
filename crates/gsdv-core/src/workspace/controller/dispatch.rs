@@ -526,7 +526,11 @@ pub trait DispatchActions: WorkspaceHost {
                     && current.path == workspace_path
                 {
                     current.outline = outline;
-                    current.selected_file = selected_file;
+                    // 后台刷新带回的是派发时的快照（缺省时补第一个 Markdown）。期间用户打开的文件更新：
+                    // 只在仍未选择时补默认值，否则过期快照会盖掉新路径，外部改写后文档不再重载。
+                    if current.selected_file.is_none() {
+                        current.selected_file = selected_file;
+                    }
                     // TUI 只在标脏后出帧：外部增删文件后列表不能等到下一次按键才更新。
                     self.mark_render_dirty();
                 }

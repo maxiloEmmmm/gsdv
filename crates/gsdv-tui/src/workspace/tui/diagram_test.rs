@@ -208,3 +208,175 @@ fn build_errors_are_readable() {
     assert!(error.contains("line 1:1"), "{error}");
     assert!(error.contains("hint: "), "{error}");
 }
+
+/// 测试辅助：按请求在当前线程完成后台构建（含过渡），换入结果。示例：重写后 -> 动画器开始过渡。
+fn finish(blocks: &mut ChartBlocks) {
+    for request in blocks.diagrams.take_requests() {
+        let id = request.id;
+        let (result, _) = build_diagram_resolved(request, None);
+        blocks.apply_diagram_built(id, result);
+    }
+}
+
+/// 测试辅助：第一个图块的 id。示例：一个 mermaid 块的文档 -> 它的 id。
+fn first_id(blocks: &ChartBlocks) -> u64 {
+    blocks.diagrams.order[0]
+}
+
+const FLOWING: &str = "flowchart LR\n  a[Client] e1@--> b[API]\n  e1@{ animate: true }\n";
+
+const TREE: &str = r#"{"data": {"id": "app", "children": [
+  {"id": "ui", "children": [{"id": "panels"}, {"id": "editor"}]},
+  {"id": "core", "children": [{"id": "store"}]}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}, "labelPlacement": "right"}},
+ "layout": {"type": "indented", "direction": "LR", "indent": 60, "getHeight": {"expr": "16"}, "getWidth": {"expr": "16"}}}"#;
+
+#[test]
+fn edited_blocks_keep_their_identity_by_position_and_language() {
+    use DiagramLang::{G6, Mermaid};
+    // 改了内容：同一段里同语言的第 k 个块认回旧块。
+    let pairs = pair_blocks(&[(1, Mermaid), (2, Mermaid)], &[(1, Mermaid), (3, Mermaid)]);
+    assert_eq!(pairs, HashMap::from([(3, 2)]));
+    // 前面插入新块、旧块没变：没有配对。
+    assert!(pair_blocks(&[(1, Mermaid)], &[(9, Mermaid), (1, Mermaid)]).is_empty());
+    // 插入一块并改了后面的块：锚点分段，插入的新块不会抢走后面块的身份。
+    let pairs = pair_blocks(
+        &[(1, Mermaid), (2, Mermaid)],
+        &[(9, G6), (1, Mermaid), (3, Mermaid)],
+    );
+    assert_eq!(pairs, HashMap::from([(3, 2)]));
+    // 换了语言：是新块。
+    assert!(pair_blocks(&[(1, Mermaid)], &[(2, G6)]).is_empty());
+}
+
+#[test]
+fn rewriting_a_drawn_block_transitions_from_the_current_frame() {
+    let md = format!("```mermaid\n{FLOW}```\n");
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &md);
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    let edited = md.replace("D[Reject]", "D[Reject] --> E[Retry]");
+    assert!(blocks.sync(&edited));
+    let requests = blocks.diagrams.take_requests();
+    assert_eq!(requests.len(), 1);
+    let request = requests.into_iter().next().unwrap();
+    let id = request.id;
+    let morph = request
+        .morph
+        .as_ref()
+        .expect("drawn block sends its current frame");
+    assert_eq!(morph.change, Change::Data);
+    // 过渡在后台建好，随结果一起回来。
+    let (result, _) = build_diagram_resolved(request, None);
+    let Ok(built) = result.as_ref() else {
+        panic!("built");
+    };
+    assert!(built.morph.as_ref().is_some_and(|m| m.tween.is_some()));
+    blocks.apply_diagram_built(id, result);
+    let now = Instant::now();
+    assert!(blocks.diagrams.transitioning(id, now));
+    // 过渡中可见就唤醒（16 ms 一帧），结束后不再唤醒（没有循环动效）。
+    draw_preview(&mut blocks, &edited, TuiRect::new(0, 0, 100, 30), None);
+    assert!(blocks.next_frame(now).is_some());
+    assert!(blocks.animating());
+    let later = now + Duration::from_secs(5);
+    assert!(!blocks.diagrams.transitioning(id, later));
+    assert_eq!(blocks.next_frame(later), None);
+}
+
+#[test]
+fn stale_background_tweens_are_rebuilt_on_the_ui_thread_for_small_diagrams() {
+    let md = format!("```mermaid\n{FLOW}```\n");
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &md);
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    let edited = md.replace("D[Reject]", "D[Reject] --> E[Retry]");
+    blocks.sync(&edited);
+    let request = blocks.diagrams.take_requests().pop().expect("request");
+    let id = request.id;
+    let stale = request.morph.as_ref().map(|m| m.seq);
+    // 后台构建期间动画器换过几何（例如换档）：起点过期。
+    blocks.diagrams.entries.get_mut(&id).unwrap().seq += 1;
+    let (result, _) = build_diagram_resolved(request, None);
+    blocks.apply_diagram_built(id, result);
+    assert_ne!(stale, Some(blocks.diagrams.entries[&id].seq));
+    // 小图：UI 线程从当前画面重建过渡。
+    assert!(blocks.diagrams.transitioning(id, Instant::now()));
+}
+
+#[test]
+fn hidden_blocks_never_wake_the_loop() {
+    let md = format!("```mermaid\n{FLOWING}```\n");
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &md);
+    let now = Instant::now();
+    // 还没画过：没有动画器，也不唤醒。
+    assert_eq!(blocks.next_frame(now), None);
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    // 画出来了：流动的边每 33 ms 一帧，mermaid 不播 enter。
+    assert!(!blocks.diagrams.enter_pending(first_id(&blocks)));
+    assert!(blocks.next_frame(now).is_some());
+    assert!(blocks.animating());
+    // 下一帧没画它（滚出视口、切走预览、面板收起）：不推进、不唤醒。
+    blocks.begin_frame();
+    assert_eq!(blocks.next_frame(now), None);
+    assert!(!blocks.animating());
+}
+
+#[test]
+fn static_diagrams_add_no_frames() {
+    let md = format!("```mermaid\n{FLOW}```\n");
+    let mut blocks = ChartBlocks::default();
+    ready(&mut blocks, &md);
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    assert_eq!(blocks.next_frame(Instant::now()), None);
+    assert!(!blocks.animating());
+}
+
+#[test]
+fn g6_enter_waits_until_the_block_is_on_screen() {
+    let md = format!("```g6\n{TREE}\n```\n");
+    let mut blocks = ChartBlocks::default();
+    blocks.sync(&md);
+    finish(&mut blocks);
+    let id = first_id(&blocks);
+    assert!(blocks.diagrams.enter_pending(id));
+    let now = Instant::now();
+    assert!(!blocks.start_visible_enters(now), "not drawn yet");
+    // 第一帧留空，batch_end 开始 enter。
+    let (lines, _) = draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    assert!(!screen(&lines).contains("panels"), "{}", screen(&lines));
+    assert!(blocks.start_visible_enters(now));
+    assert!(blocks.diagrams.transitioning(id, now));
+    assert!(blocks.next_frame(now).is_some());
+}
+
+#[test]
+fn folding_a_tree_node_transitions_with_collapse() {
+    let md = format!("```g6\n{TREE}\n```\n");
+    let mut blocks = ChartBlocks::default();
+    blocks.sync(&md);
+    finish(&mut blocks);
+    let id = first_id(&blocks);
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    blocks.start_visible_enters(Instant::now());
+    draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 100, 30), None);
+    // 光标移到第一个节点（根），`c` 折叠。
+    blocks
+        .diagrams
+        .handle(id, DiagramInput::Graph(GraphKey::Next));
+    assert!(
+        blocks
+            .diagrams
+            .handle(id, DiagramInput::Graph(GraphKey::Collapse))
+    );
+    let requests = blocks.diagrams.take_requests();
+    assert_eq!(requests.len(), 1);
+    let change = requests[0].morph.as_ref().map(|m| m.change.clone());
+    assert!(matches!(change, Some(Change::Collapse(_))), "{change:?}");
+    for request in requests {
+        let (result, _) = build_diagram_resolved(request, None);
+        blocks.apply_diagram_built(id, result);
+    }
+    assert!(blocks.diagrams.transitioning(id, Instant::now()));
+}
