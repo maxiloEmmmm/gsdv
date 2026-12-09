@@ -17,25 +17,16 @@ pub const STEP_OPEN: &str = "## [ ]";
 const STEP_DONE: [&str; 2] = ["## [x]", "## [X]"];
 /// Any level-2 heading; it ends a step body.
 const SECTION: &str = "## ";
+/// Prefix of the Suite contract's make targets, e.g. `nmk-run`; cases never name them.
+const TARGET_PREFIX: &str = "nmk-";
 
 /// A case committed in the step document, e.g. `marjie/k3f9`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Case {
-    /// Fully qualified QA Feature name.
-    pub feature: String,
+    /// Catalog case name, e.g. `marjie/k3f9`.
+    pub name: String,
     /// Verbatim performance target when this is a benchmark.
     pub target: Option<String>,
-}
-
-impl Case {
-    /// Suite category that must run this case, e.g. a target -> Benchmark.
-    pub fn kind(&self) -> super::nmk_qa::SuiteKind {
-        if self.target.is_some() {
-            super::nmk_qa::SuiteKind::Benchmark
-        } else {
-            super::nmk_qa::SuiteKind::Business
-        }
-    }
 }
 
 /// A step's body in a task document: after its heading, up to the next level-2 heading.
@@ -64,7 +55,7 @@ pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
 }
 
 /// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
-/// in step `marjie` -> Feature `marjie/k3f9`.
+/// in step `marjie` -> case `marjie/k3f9`.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
@@ -103,8 +94,8 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
             } else {
                 bail!("invalid case title: {title}");
             };
-            let feature = format!("{step}/{id}");
-            if all.insert(id, Case { feature, target }).is_some() {
+            let name = format!("{step}/{id}");
+            if all.insert(id, Case { name, target }).is_some() {
                 bail!("duplicate case ID {id}");
             }
         }
@@ -269,14 +260,14 @@ fn lint(
         {
             bail!("line {} contains NMK ledger ID {term}", line_no + 1);
         }
-        // Paths and make targets keep their punctuation, e.g. `src/a.rs` or qa-run.
+        // Paths and make targets keep their punctuation, e.g. `src/a.rs` or nmk-run.
         let tokens = line
             .split(|ch: char| ch.is_whitespace() || "`'\"()[]<>,;:（），、：；".contains(ch))
             .map(|token| token.trim_end_matches(['.', '。']));
         if verification
             && tokens
                 .filter(|token| !token.is_empty())
-                .any(|token| paths.contains(token) || token.starts_with("qa-"))
+                .any(|token| paths.contains(token) || token.starts_with(TARGET_PREFIX))
         {
             bail!("line {} describes Suite implementation", line_no + 1);
         }

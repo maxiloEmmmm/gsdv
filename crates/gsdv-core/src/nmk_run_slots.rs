@@ -1,10 +1,10 @@
 //! Bound detached Suite worktrees and coordinate their occupied resources.
 
-use super::nmk_qa::{ClaimMode, Suite};
+use super::nmk_contract::Suite;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 
 /// Available Suite slots and their stable directory numbers.
 struct Pool {
@@ -90,56 +90,32 @@ pub async fn take() -> Slot {
     }
 }
 
-/// Keep local claims occupied for as long as the selected Suite runs.
-pub enum Claim {
-    /// Multiple shared holders may run together.
-    Shared {
-        /// Guard for this resource.
-        _guard: tokio::sync::OwnedRwLockReadGuard<()>,
-    },
-    /// Exclusive holders block shared and exclusive contenders.
-    Exclusive {
-        /// Guard for this resource.
-        _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
-    },
+/// Keeps one exclusive resource of the selected Suite for as long as it runs.
+pub struct Claim {
+    /// Guard of the process-wide lock for this resource.
+    _guard: OwnedMutexGuard<()>,
 }
 
-/// The process-wide lock of each claimed resource with the Suite's mode, in name order.
-/// Example: claims desktop (shared) and desktop (exclusive) -> [(desktop, exclusive)].
-fn locks(suite: &Suite) -> Vec<(Arc<RwLock<()>>, bool)> {
-    static RESOURCES: Mutex<BTreeMap<String, Arc<RwLock<()>>>> = Mutex::new(BTreeMap::new());
-    let mut unique = BTreeMap::new();
-    for claim in &suite.resource_claims {
-        let exclusive = claim.mode == ClaimMode::Exclusive;
-        unique
-            .entry(claim.resource.as_str())
-            .and_modify(|held| *held |= exclusive)
-            .or_insert(exclusive);
-    }
+/// The process-wide lock of each exclusive resource, in name order.
+/// Example: exclusive [desktop, adb] -> the locks of adb and desktop.
+fn locks(suite: &Suite) -> Vec<Arc<AsyncMutex<()>>> {
+    static RESOURCES: Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>> = Mutex::new(BTreeMap::new());
+    let names: BTreeSet<&str> = suite.exclusive.iter().map(String::as_str).collect();
     let mut resources = RESOURCES.lock().unwrap();
     resources.retain(|_, lock| Arc::strong_count(lock) > 1);
-    unique
+    names
         .into_iter()
-        .map(|(name, exclusive)| {
-            let lock = resources.entry(name.to_owned()).or_default().clone();
-            (lock, exclusive)
-        })
+        .map(|name| resources.entry(name.to_owned()).or_default().clone())
         .collect()
 }
 
-/// Take every claim now or none, e.g. a busy exclusive desktop -> None.
+/// Take every claim now or none, e.g. a busy desktop -> None.
 pub fn try_claims(suite: &Suite) -> Option<Vec<Claim>> {
     locks(suite)
         .into_iter()
-        .map(|(lock, exclusive)| {
-            Some(if exclusive {
-                Claim::Exclusive {
-                    _guard: lock.try_write_owned().ok()?,
-                }
-            } else {
-                Claim::Shared {
-                    _guard: lock.try_read_owned().ok()?,
-                }
+        .map(|lock| {
+            Some(Claim {
+                _guard: lock.try_lock_owned().ok()?,
             })
         })
         .collect()
@@ -147,17 +123,10 @@ pub fn try_claims(suite: &Suite) -> Option<Vec<Claim>> {
 
 /// Claim resources in name order to prevent circular waits.
 pub async fn claims(suite: &Suite) -> Vec<Claim> {
-    let locks = locks(suite);
-    let mut claims = Vec::with_capacity(locks.len());
-    for (lock, exclusive) in locks {
-        claims.push(if exclusive {
-            Claim::Exclusive {
-                _guard: lock.write_owned().await,
-            }
-        } else {
-            Claim::Shared {
-                _guard: lock.read_owned().await,
-            }
+    let mut claims = Vec::new();
+    for lock in locks(suite) {
+        claims.push(Claim {
+            _guard: lock.lock_owned().await,
         });
     }
     claims

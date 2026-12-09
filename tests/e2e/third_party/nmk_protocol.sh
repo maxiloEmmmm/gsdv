@@ -346,88 +346,85 @@ def round7(tmp, binary)
   File.write(server + '/t002.task-api.md', "# Api\n\n## [ ]cccccc Login\n")
   doc = desktop + '/t001.task-navigation.md'
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
-  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\nLegacy note: the runner is qa-run.\n\n### [ ]dddddd Nested heading"))
+  File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\nLegacy note: the runner is nmk-run.\n\n### [ ]dddddd Nested heading"))
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
     File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n## [x]ffffff Shipped\n") }
   end
+  # The Suite contract's sample project: nmk-run checks every required input itself and
+  # exits 2 on a bad one; `stale-catalog` makes the Catalog name a Suite nmk-run rejects.
   File.write(File.join(@workspace, 'Makefile'), <<~MAKE)
-    .PHONY: qa-catalog qa-run lease-acquire lease-hold lease-release
-    qa-catalog:
-    \t@ruby qa.rb catalog
-    qa-run:
-    \t@ruby qa.rb run
+    .PHONY: nmk-catalog nmk-run lease-acquire lease-hold lease-release
+    SUITES := keyboard keyboard-benchmark
+    nmk-catalog:
+    \t@exec ruby suite.rb catalog
+    nmk-run:
+    \t@case " $(SUITES) " in *" $$NMK_SUITE "*) ;; *) echo "nmk-run: unknown NMK_SUITE '$$NMK_SUITE'" >&2; exit 2;; esac
+    \t@case "$$NMK_OUTPUT_DIR" in /*) ;; *) echo "nmk-run: NMK_OUTPUT_DIR must be absolute" >&2; exit 2;; esac
+    \t@test -d "$$NMK_OUTPUT_DIR" && test -z "$$(ls -A "$$NMK_OUTPUT_DIR")" || { echo "nmk-run: NMK_OUTPUT_DIR must be an empty directory" >&2; exit 2; }
+    \t@if [ "$$NMK_SUITE" = keyboard ] && [ -z "$$NMK_LEASE" ]; then echo "nmk-run: keyboard needs NMK_LEASE" >&2; exit 2; fi
+    \t@if [ "$$NMK_SUITE" != keyboard ] && [ -n "$$NMK_LEASE" ]; then echo "nmk-run: $$NMK_SUITE holds no lease" >&2; exit 2; fi
+    \t@exec ruby suite.rb run
     lease-acquire:
-    \t@ruby qa.rb acquire
+    \t@exec ruby suite.rb acquire
     lease-hold:
-    \t@exec ruby qa.rb hold
+    \t@exec ruby suite.rb hold
     lease-release:
-    \t@ruby qa.rb release
+    \t@exec ruby suite.rb release
   MAKE
-  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+  File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
     require 'json'
-    require 'fileutils'
-    feature = 'aaaaaa/k3f9'
-    abort 'QA injected a Cargo directory' if ENV.key?('CARGO_TARGET_DIR')
-    evidence = ENV.fetch('QA_OUTPUT_DIR')
-    lease = File.join(File.dirname(File.dirname(File.dirname(evidence))), 'fixture-desktop-lease')
+    case_name = 'aaaaaa/k3f9'
+    abort 'gsdv injected a Cargo directory' if ENV.key?('CARGO_TARGET_DIR')
+    # Lease, heartbeat and pause files live in the NMK store directory, two levels above the run checkout.
+    store = File.expand_path('../..')
+    lease = File.join(store, 'fixture-desktop-lease')
     case ARGV.fetch(0)
     when 'acquire'
       File.open(lease, File::WRONLY | File::CREAT | File::EXCL) { |file| file.puts('fixture-desktop') }
       puts JSON.generate(lease_id: 'fixture-desktop')
       exit
     when 'hold'
-      File.write(File.join(evidence, 'hold.pid'), Process.pid.to_s)
+      File.write(File.join(store, 'fixture-hold.pid'), Process.pid.to_s)
       sleep
     when 'release'
       abort 'release without lease' unless File.read(lease).strip == ENV.fetch('LEASE')
       File.delete(lease)
       exit
-    end
-    # A run held before its lease, while this file exists: the test inspects the ledger meanwhile.
-    hold = File.join(File.dirname(lease), 'hold-catalog')
-    if ARGV.fetch(0) == 'catalog' && File.exist?(hold)
-      warn "catalog held pid=#{Process.pid}"
-      require 'timeout'
-      Timeout.timeout(40) { sleep 0.05 while File.exist?(hold) }
-    end
-    if ARGV.fetch(0) == 'catalog'
-      puts JSON.generate(schema_version: 1, project: 'nmk-fixture', suites: [
-        {name: 'keyboard', kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
-         features: (File.exist?('missing-suite') ? [] : [feature]), warmup_rounds: 0, measured_rounds: 1,
-         resource_claims: [{resource: 'desktop', mode: 'exclusive'}]},
-        {name: 'keyboard-benchmark', kind: 'benchmark', mode: 'controlled', tags: ['nmk:aaaaaa'],
-         features: ['aaaaaa/b7q0'], warmup_rounds: 0, measured_rounds: 1}
+    when 'catalog'
+      # A run held before its lease, while this file exists: the test inspects the ledger meanwhile.
+      hold = File.join(store, 'hold-catalog')
+      if File.exist?(hold)
+        warn "catalog held pid=#{Process.pid}"
+        require 'timeout'
+        Timeout.timeout(40) { sleep 0.05 while File.exist?(hold) }
+      end
+      benchmark = File.exist?('stale-catalog') ? 'keyboard-bench' : 'keyboard-benchmark'
+      puts JSON.generate(suites: [
+        {name: 'keyboard', cases: (File.exist?('missing-suite') ? [] : [case_name]), exclusive: ['desktop']},
+        {name: benchmark, cases: ['aaaaaa/b7q0']}
       ])
       exit
     end
-    benchmark = ENV.fetch('QA_SUITE') == 'keyboard-benchmark'
-    abort 'Suite started without its lease' unless benchmark || File.read(lease).strip == ENV.fetch('LEASE')
-    pause = File.join(File.dirname(lease), 'pause-fixture-probe')
+    suite = ENV.fetch('NMK_SUITE')
+    benchmark = suite == 'keyboard-benchmark'
+    abort 'Suite started without its lease' unless benchmark || File.read(lease).strip == ENV.fetch('NMK_LEASE')
+    pause = File.join(store, 'pause-fixture-probe')
     if !benchmark && File.exist?(pause)
-      warn "live case #{feature} pid=#{Process.pid}"
+      warn "live case #{case_name} pid=#{Process.pid}"
       require 'timeout'
       Timeout.timeout(25) { sleep 0.05 while File.exist?(pause) }
     end
     if File.exist?('invalid-suite')
       warn 'simulated unavailable Suite runner'
-      exit 2
+      exit 3
     end
-    run_id = ENV.fetch('QA_RUN_ID')
-    root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', ENV.fetch('QA_SUITE'), run_id)
-    FileUtils.mkdir_p(root)
-    status = benchmark || File.exist?('keys.txt') ? 'passed' : 'failed'
-    outcome = {name: benchmark ? 'aaaaaa/b7q0' : feature, status: status}
-    if benchmark
-      target = File.exist?('wrong-target') ? 'p95 ≤ 5s' : 'p95 ≤ 300ms'
-      outcome[:performance_assertions] = [{name: 'nmk-target', passed: true, message: target}]
-    end
-    result = {schema_version: 1, run_id: run_id, status: status,
-              rounds: [{index: 0, measured: true, status: status,
-                        features: [outcome]}]}
-    %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
-    File.write(File.join(root, 'result.json'), JSON.generate(result))
-    exit(status == 'passed' ? 0 : 1)
-  QA
+    passed = benchmark || File.exist?('keys.txt')
+    outcome = {status: passed ? 'passed' : 'failed'}
+    outcome[:detail] = 'keys.txt is missing' unless passed
+    outcome[:target] = File.exist?('wrong-target') ? 'p95 ≤ 5s' : 'p95 ≤ 300ms' if benchmark
+    File.write(File.join(ENV.fetch('NMK_OUTPUT_DIR'), 'report.txt'), "#{suite} #{outcome[:status]}\n")
+    puts JSON.generate(cases: {(benchmark ? 'aaaaaa/b7q0' : case_name) => outcome})
+  SUITE
   git(@workspace, 'init', '-q')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
   git(@workspace, 'config', 'user.email', 'nmk@example.test')
@@ -661,26 +658,32 @@ def round7(tmp, binary)
   rejected(k, 'uncommitted', 'result', change, 'Shortcuts done', '--plan', '0')
   git(worktree, 'add', '--', 'keys.txt')
   git(worktree, 'commit', '-m', 'Implement shortcuts')
+  # One contract outcome per flag; nmk-run exiting 2 on its input (stale-catalog) fails the gate.
   {
-    'missing-suite' => ['aaaaaa/k3f9', 'missing'],
-    'wrong-target' => ['aaaaaa/b7q0', 'failed']
-  }.each do |flag, (feature, verdict)|
+    'missing-suite' => ->(report) { report.dig('cases', 'aaaaaa/k3f9', 'verdict') == 'missing' },
+    'wrong-target' => lambda do |report|
+      report.dig('cases', 'aaaaaa/b7q0', 'verdict') == 'failed' &&
+        report.dig('cases', 'aaaaaa/b7q0', 'detail').include?('target mismatch')
+    end,
+    'stale-catalog' => lambda do |report|
+      report['verdict'] == 'failed' && report['detail'].include?('rejected its input') &&
+        report['detail'].include?("unknown NMK_SUITE 'keyboard-bench'")
+    end
+  }.each do |flag, expected|
     File.write(File.join(worktree, flag), flag)
     git(worktree, 'add', '--', flag)
     git(worktree, 'commit', '-m', "Exercise #{flag}")
     cli(k, 'result', change, flag, '--plan', '0')
-    assessment = until_true("the #{flag} gate was not classified") do
+    until_true("the #{flag} gate was not classified") do
       reports = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |file| JSON.parse(File.read(file)) }
-      reports.find { |report| report.dig('assessment', 'cases', feature, 'verdict') == verdict }
-    end
-    if flag == 'wrong-target'
-      abort 'the benchmark did not report its target mismatch' unless assessment.dig('assessment', 'cases', feature, 'detail').include?('target mismatch')
+      reports.any? { |report| expected.call(report['assessment']) }
     end
     git(worktree, 'rm', '--', flag)
     git(worktree, 'commit', '-m', "Clear #{flag}")
   end
 
   # Wait at a real recipe boundary so early progress is required for the test to proceed.
+  FileUtils.rm_f(File.join(@nmk_dir, 'fixture-hold.pid'))
   pause = File.join(@nmk_dir, 'pause-fixture-probe')
   File.write(pause, '')
   args = [k.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
@@ -701,7 +704,7 @@ def round7(tmp, binary)
       evidence = progress_line.call(first_log, /Checking out/)[/\(evidence (.+)\)/, 1]
       runner = progress_line.call(first_log, /live case/)[/pid=(\d+)/, 1].to_i
       heartbeat = until_true('missing heartbeat PID') do
-        pid_file = File.join(evidence, 'hold.pid')
+        pid_file = File.join(@nmk_dir, 'fixture-hold.pid')
         File.read(pid_file).to_i if File.size?(pid_file)
       end
       Open3.popen3(*args) do |_, second_out, second_log, second|
@@ -762,8 +765,18 @@ def round7(tmp, binary)
   end
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
-  evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
-  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 10 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 3
+  runs = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).to_h { |f| [File.dirname(f), JSON.parse(File.read(f))] }
+  evidence = runs.values
+  abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 11 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 3
+  # The passed gate's evidence: each Suite's stdout and the project's files in its NMK_OUTPUT_DIR.
+  gate_dir, = runs.find { |_, item| item['purpose'] == 'gate' && item.dig('assessment', 'verdict') == 'passed' }
+  abort "no passed gate evidence: #{runs.keys}" unless gate_dir
+  { 'keyboard' => 'aaaaaa/k3f9', 'keyboard-benchmark' => 'aaaaaa/b7q0' }.each do |suite, case_name|
+    stdout = JSON.parse(File.read(File.join(gate_dir, "#{suite}.stdout.json")))
+    abort "#{suite} stdout #{stdout}" unless stdout.dig('cases', case_name, 'status') == 'passed'
+    report = File.read(File.join(gate_dir, 'output', suite, 'report.txt'))
+    abort "#{suite} wrote no evidence into NMK_OUTPUT_DIR: #{report}" unless report == "#{suite} passed\n"
+  end
   abort 'the delivery reached the project N' if digests(project_n).any? { |d| d.include?("delivery #{change}") }
   user_submit_turn('navigation', task_n)
   smoke = cli(tn, 'submit', 'smoke', 'Walk the navigation flow')
@@ -928,9 +941,14 @@ def round7(tmp, binary)
   end
   commits = git(@workspace, 'log', '--format=%s', "#{before}..HEAD").lines
   abort "expected a squash and a checkbox commit: #{commits}" unless commits.length == 2 && commits.last.start_with?("#{change} ")
-  # Squash and check-off moved the trunk in one advance (one CAS).
-  landed = journal.select { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
-  abort "expected one trunk advance: #{landed}" unless landed.size == advances + 1 && landed.last['new'] == git(@workspace, 'rev-parse', 'HEAD').strip
+  # Squash and check-off moved the trunk in one advance (one CAS). The journal is written
+  # after the ref moves, so wait for its line.
+  head = git(@workspace, 'rev-parse', 'HEAD').strip
+  landed = until_true('the landing journaled no trunk advance') do
+    rows = journal.select { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
+    rows if rows.size > advances
+  end
+  abort "expected one trunk advance: #{landed}" unless landed.size == advances + 1 && landed.last['new'] == head
   abort "the landed change kept its block item: #{registry.dig('changes', change, 'blocks')}" if registry.dig('changes', change, 'blocks')&.any?
   abort 'the landing reset nothing' unless registry.dig('changes', change, 'suite_failures').to_a.empty?
   abort 'accepted step was not checked' unless File.read(doc).include?('## [x]aaaaaa Keyboard')
@@ -1037,38 +1055,26 @@ def round_blocks(tmp, binary)
                    step.('gggggg', 'Gate') + step.('hhhhhh', 'Hotel'))
   File.write(t002, "# Second\n\n" + step.('dddddd', 'Delta') + step.('eeeeee', 'Echo'))
   File.write(t003, "# Third\n\n" + step.('ffffff', 'Foxtrot'))
-  File.write(File.join(@workspace, 'Makefile'), ".PHONY: qa-catalog qa-run\nqa-catalog:\n\t@ruby qa.rb catalog\nqa-run:\n\t@ruby qa.rb run\n")
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@test -n \"$$NMK_SUITE\" && test -d \"$$NMK_OUTPUT_DIR\" || { echo 'nmk-run: NMK_SUITE and NMK_OUTPUT_DIR are required' >&2; exit 2; }\n\t@exec ruby suite.rb run\n")
   # One Suite per step; a candidate holding `invalid-suite` gives no valid evidence, and a
   # catalog waits while the hold file exists (before any lease or run).
-  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+  File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
     require 'json'
-    require 'fileutils'
     steps = %w[aaaaaa bbbbbb dddddd eeeeee ffffff gggggg hhhhhh]
     if ARGV.first == 'catalog'
-      hold = ENV.fetch('NMK_HOLD')
+      hold = ENV.fetch('FIXTURE_HOLD')
       require 'timeout'
       Timeout.timeout(60) { sleep 0.05 while File.exist?(hold) }
-      puts JSON.generate(schema_version: 1, project: 'nmk-blocks', suites: steps.map { |id|
-        {name: "s#{id}", kind: 'business', mode: 'controlled', tags: ["nmk:#{id}"],
-         features: ["#{id}/#{id[0]}001"], warmup_rounds: 0, measured_rounds: 1}
-      })
+      puts JSON.generate(suites: steps.map { |id| {name: "s#{id}", cases: ["#{id}/#{id[0]}001"]} })
       exit
     end
     if File.exist?('invalid-suite')
       warn 'simulated unavailable Suite runner'
-      exit 2
+      exit 3
     end
-    suite = ENV.fetch('QA_SUITE')
-    id = suite.delete_prefix('s')
-    run = ENV.fetch('QA_RUN_ID')
-    root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', suite, run)
-    FileUtils.mkdir_p(root)
-    result = {schema_version: 1, run_id: run, status: 'passed',
-              rounds: [{index: 0, measured: true, status: 'passed',
-                        features: [{name: "#{id}/#{id[0]}001", status: 'passed'}]}]}
-    %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
-    File.write(File.join(root, 'result.json'), JSON.generate(result))
-  QA
+    id = ENV.fetch('NMK_SUITE').delete_prefix('s')
+    puts JSON.generate(cases: {"#{id}/#{id[0]}001" => {status: 'passed'}})
+  SUITE
   %w[e.txt e2.txt].each { |name| File.write(File.join(@workspace, name), "base\n") }
   git(@workspace, 'init', '-q', '-b', 'main')
   git(@workspace, 'config', 'user.name', 'NMK Fixture')
@@ -1141,7 +1147,7 @@ def round_blocks(tmp, binary)
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
-         'GSDV_NMK_PARK_AFTER_SECS=600', "NMK_HOLD=#{hold}"]
+         'GSDV_NMK_PARK_AFTER_SECS=600', "FIXTURE_HOLD=#{hold}"]
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   @nmk_dir = until_true('journal folder missing') do
@@ -1336,29 +1342,17 @@ begin
   File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n")
   File.write(project + '/root.md', "# Desktop\n")
   File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
-  File.write(File.join(@workspace, 'Makefile'), ".PHONY: qa-catalog qa-run\nqa-catalog:\n\t@ruby qa.rb catalog\nqa-run:\n\t@ruby qa.rb run\n")
-  File.write(File.join(@workspace, 'qa.rb'), <<~'QA')
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@test \"$$NMK_SUITE\" = keyboard && test -d \"$$NMK_OUTPUT_DIR\" || { echo 'nmk-run: NMK_SUITE must be keyboard and NMK_OUTPUT_DIR a directory' >&2; exit 2; }\n\t@exec ruby suite.rb run\n")
+  File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
     require 'json'
-    require 'fileutils'
-    feature = 'aaaaaa/k3f9'
-    suite = 'keyboard'
-    abort 'QA lost the project build environment' unless ENV['CARGO_TARGET_DIR'] == 'project-defined'
+    case_name = 'aaaaaa/k3f9'
+    abort 'the Suite lost the project build environment' unless ENV['CARGO_TARGET_DIR'] == 'project-defined'
     if ARGV.first == 'catalog'
-      puts JSON.generate(schema_version: 1, project: 'nmk-broad-fixture', suites: [
-        {name: suite, kind: 'business', mode: 'controlled', tags: ['nmk:aaaaaa'],
-         features: [feature], warmup_rounds: 0, measured_rounds: 1}
-      ])
+      puts JSON.generate(suites: [{name: 'keyboard', cases: [case_name]}])
     else
-      run = ENV.fetch('QA_RUN_ID')
-      root = File.join(ENV.fetch('QA_OUTPUT_DIR'), 'archive', suite, run)
-      FileUtils.mkdir_p(root)
-      result = {schema_version: 1, run_id: run, status: 'passed',
-                rounds: [{index: 0, measured: true, status: 'passed',
-                          features: [{name: feature, status: 'passed'}]}]}
-      %w[manifest report].each { |name| File.write(File.join(root, name + '.json'), '{}') }
-      File.write(File.join(root, 'result.json'), JSON.generate(result))
+      puts JSON.generate(cases: {case_name => {status: 'passed'}})
     end
-  QA
+  SUITE
   File.write(@workspace + '/shared.txt', "line one\n")
   File.write(@workspace + '/legacy.txt', "legacy\n")
   # Bytes NMK must move verbatim from the committed blobs: a CRLF script, a
@@ -1546,7 +1540,7 @@ begin
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
   abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
-  abort 'NMK created a QA build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', 'target-r*')).empty?
+  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
