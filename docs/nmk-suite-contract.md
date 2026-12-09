@@ -5,10 +5,11 @@
 | 入口 | 输入及输出 |
 | --- | --- |
 | `qa-catalog` | 使用 `QA_OUTPUT_DIR` 和 `QA_PROFILE=0`。stdout 输出一个 schema 1 Catalog JSON。 |
-| `qa-prepare` | Catalog 声明 `campaign_prepare: true` 时执行，接收 `QA_CAMPAIGN_ID`。 |
-| `qa-run` | 接收 `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_RUNTIME_PROFILE`、`QA_OUTPUT_DIR`、`QA_HISTORY_DIR`、`BUILD_ERROR_FILE`。Catalog 生成 bundle 时另传 `QA_BUNDLE_DIR`。 |
+| `qa-run` | 接收 `QA_RUN_ID`、`QA_SUITE`、`QA_SUITE_MODE`、`QA_OUTPUT_DIR`、`QA_PROFILE=0`、`BUILD_ERROR_FILE`；恰好持有一个租约时另传 `LEASE`。 |
 
-`qa-run` 在 `$QA_OUTPUT_DIR/archive/$QA_SUITE/$QA_RUN_ID/` 发布 `manifest.json`、`result.json` 和 `report.json`。gsdv 匹配带 `nmk:<step>` 标签的本机 `controlled` Suite，使用 `<step>/<case>` 匹配 Feature。所需 Feature 必须在每次 measured round 通过。Benchmark 的 `nmk-target` 断言必须通过，消息必须包含 step 中约定的目标原文。
+`qa-run` 在 `$QA_OUTPUT_DIR/archive/$QA_SUITE/$QA_RUN_ID/` 发布 `result.json`，gsdv 只读这个文件。Makefile 符合 my_ci 的 Makefile 规范即可，与 my_ci 的实现无关。
+
+Catalog 或 `result.json` 不合规、写了 `BUILD_ERROR_FILE`、报告成功却非零退出，算 Suite 违反契约，判 `failed`，计入连续失败；make 起不来、被杀、超时或租约失败才判 `invalid` 并重跑一次。Suite 声明的资源正被占用时，它让出运行目录等待，后面不冲突的运行先跑。gsdv 匹配带 `nmk:<step>` 标签的本机 `controlled` Suite，使用 `<step>/<case>` 匹配 Feature。所需 Feature 必须在每次 measured round 通过。Benchmark 的 `nmk-target` 断言必须通过，消息必须包含 step 中约定的目标原文。
 
 K 用 `gsdv nmk run CHANGE --plan PLAN` 自测分支头。一次调用覆盖排队、执行和归档。项目可通过 `qa-run` 的 stderr 实时报告阶段或诊断。K 持续读取同一命令会话，stdout 最终返回一个 JSON，其中 `probe` 为用例判定，`candidate` 和 `evidence` 分别给出提交和证据目录。Ctrl-C 或结束调用进程会取消本次自测，并释放已取得的资源。切换界面时命令继续运行。
 
