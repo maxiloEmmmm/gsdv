@@ -24,6 +24,7 @@ and the reader scrolls the whole page sideways to reach the second half.
 | how a rule branches on a condition | `md` with a ```` ```mermaid ```` flowchart |
 | a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
 | how one situation turns into another, or a process runs through several states | a `chart` that moves: new rows via `set` on the same block, or a `timingKeyframe` sequence (gsdv-chart `motion.md`). Say in the passage what to watch. |
+| which way requests or traffic travel through a topology, where they go when a link or node fails | `md` with a ```` ```g6 ```` map (or a Mermaid flowchart) whose path in use flows and whose failed node pulses; `set` the block with the new state for a follow-up (gsdv-chart `motion.md`). Say in the passage what to watch. |
 | the point where one option overtakes another | a single `chart` with common axes for both series, followed by the calculation for the crossover |
 | how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
 

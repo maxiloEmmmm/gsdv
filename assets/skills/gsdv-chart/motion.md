@@ -1,19 +1,28 @@
-# Motion: showing a change as it happens
+# Motion: showing change and movement
 
-A chart in gsdv can move from one state to another, in the Markdown preview and in Live Panels,
-in the GUI and in the TUI (the terminal moves in cells at its frame rate). Motion keeps each mark's
-identity across states, so the reader sees *which* thing grew, shrank, moved, appeared or vanished
-instead of matching labels between two pictures. That is worth something when each state holds
-several marks and the reader must follow which one went where: items trading places, a load
-spreading over servers, pods switching version one by one. When the change is in one or two
-numbers, there is nothing to follow. Their sequence drawn on an axis lets the reader see every
-state at once, while an animation shows them one at a time.
+Charts and diagrams in gsdv can move, in the Markdown preview and in Live Panels, in the GUI and in
+the TUI (the terminal moves in cells at its frame rate). Motion shows two different things.
+
+- **A change between states.** Each mark or node keeps its identity from one state to the next,
+  so the reader sees *which* thing grew, moved, appeared or vanished instead of matching labels
+  between two pictures. That is worth something when each state holds several marks and the
+  reader must follow which one went where: items trading places, a load spreading over servers,
+  the links a route uses before and after a failure. When the change is in one or two numbers,
+  there is nothing to follow. Their sequence drawn on an axis lets the reader see every state at
+  once, while an animation shows them one at a time.
+- **Something that keeps moving through a structure.** Dashes flowing along an edge show which way
+  requests, packets or messages travel and which of the possible paths they take; a pulse on a node
+  marks where to look. These never stop, and they say something only by contrast with the still
+  parts of the figure.
 
 | What the reader is trying to see | Mechanism |
 |---|---|
 | how one situation turns into another: traffic shifting after a node fails, ranks reordering, a distribution after a policy change | **update morph**: the same chart receives new rows; marks are matched by `encode.key` |
 | a process running through several states: an array being sorted, replicas moving from v1 to v2, tasks moving between queues | **`timingKeyframe`**: one child view per state, played in order |
 | the order in which parts come into play: the stages a request passes, the terms that add up to a total | **staggered entrance**: a per-row `enterDelay` |
+| which way something travels through a topology or a flowchart, and along which of the available paths | **flowing edges** on the path in use: g6 `flow` / `ant-line`, mermaid `e1@{ animate: true }` |
+| the one place the text is about: the failed node, the hop in progress, the origin of an announcement | **a pulse** on that node: g6 `breathe` (it is active, in trouble) or `ripple` (something spreads out from it) |
+| what a failure, a cut link or an added node changes in a topology: which nodes and links are affected, where the path goes now | **the same diagram rewritten**: nodes and edges that keep their id move or change colour, new ones fade in, removed ones fade out |
 
 ## When motion gets in the way
 
@@ -25,6 +34,15 @@ state at once, while an animation shows them one at a time.
   the reader wait and tells them nothing new. `"animate": false` keeps a chart completely still.
 - A loop that never stops competes with the text beside it. Loop a cyclic process, or a short
   sequence that is meant to be watched more than once, and give each state time to be read.
+  Flows and pulses are quiet loops that describe a standing condition (traffic is on this path,
+  this node is down), so they can keep running, on the few elements the text discusses.
+- When every edge flows, nothing stands out, and the reader learns no more than the arrowheads
+  already say. Flow the path in use and leave the alternatives still. An edge that does not carry
+  anything (a dependency, ownership, containment, a step in a decision rule) stays still. Speed
+  reads only as faster or slower; for amounts, label the edge or use a Sankey (`relations.md`).
+- One pulsing node points at something; three compete and point at nothing. A pulse also does not
+  say what is wrong, and in the terminal it is a border that changes colour, so the node still
+  needs a colour and a label that state its condition.
 - A reader who needs exact before-and-after values needs both states visible at once: side by
   side, or as two series on shared axes. Motion can accompany that view, not replace it.
 - A transition plays when it happens, and a finite sequence stops on its last state. A reader who
@@ -35,10 +53,16 @@ state at once, while an animation shows them one at a time.
 ## Making a change legible
 
 - **Identity.** Use `encode.key` to name each entity with the same field in every state. A mark
-  whose key reappears moves; a new key enters, a missing key leaves.
+  whose key reappears moves; a new key enters, a missing key leaves. Diagram elements are matched
+  by id: g6 node ids and edge ids (an edge without one is `source-target`), mermaid node ids and
+  named edges (`A e1@--> B`).
 - **Fixed scales.** Cover every state in `scale.y.domain` (and in `scale.x.domain` for categories).
   Otherwise the axis rescales and unchanged values appear to move. Fix the category order the
   same way, unless reordering is what the reader should notice.
+- **Fixed positions.** A computed diagram layout can move every node when one edge disappears, and
+  then the reader cannot tell what changed. Give g6 nodes `style.x` / `style.y`, or keep the same
+  nodes and edges and change only their styles. A failed link or node that stays in place, marked
+  red and dashed, shows where the failure is; one that vanishes leaves the reader to guess.
 - **Pace.** 600 to 1200 ms per transition reads well. Repeat a keyframe to hold a state: two
   identical consecutive children show it still for one `duration`.
 - **Orientation.** Give each keyframe a `title` that names the state, such as "Pass 2: 4 settles", so
@@ -51,7 +75,9 @@ or replace an `md` block's text while its ```` ```chart ```` keeps the same spec
 rows. In a Markdown file, rewrite the block's data in place. The marks move to their new values
 when the update arrives, so this suits a follow-up the reader is watching, such as "what if
 backend B fails?". It replaces the earlier state. When the reader will also need that state
-later, keep it in its own block.
+later, keep it in its own block. A ```` ```g6 ```` or ```` ```mermaid ```` diagram in an `md` block
+updates the same way when its text is replaced by the diagram in the new state (see "Paths and
+faults in a diagram" below).
 
 ```sh
 "${GSDV_BIN:-gsdv}" panel send --id lb - <<'JSON'
@@ -137,3 +163,64 @@ final state must still read on its own.
 
 `stackEnter` (a transform) staggers stacked groups instead. Entrance types and easing: see
 "Components and interaction" in `chart-authoring.md`.
+
+## Paths and faults in a diagram
+
+A map of a network shows where things *could* go. Flowing edges show where they go now, and a
+pulse shows the place the text is talking about. Here parcels travel from the depot to the city
+through the north hub; the south hub is spare. The arrowheads give the direction of every link,
+and the flow singles out the route in use.
+
+```g6
+{"height": 240,
+ "data": {
+  "nodes": [
+   {"id": "depot", "style": {"x": 0, "y": 90}},
+   {"id": "north", "style": {"x": 200, "y": 0}},
+   {"id": "south", "style": {"x": 200, "y": 180}},
+   {"id": "city", "style": {"x": 400, "y": 90}}],
+  "edges": [
+   {"id": "dn", "source": "depot", "target": "north", "style": {"flow": true, "lineWidth": 3, "labelText": "in use"}},
+   {"id": "nc", "source": "north", "target": "city", "style": {"flow": true, "lineWidth": 3}},
+   {"id": "ds", "source": "depot", "target": "south", "style": {"labelText": "spare"}},
+   {"id": "sc", "source": "south", "target": "city"}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}, "size": 28}},
+ "edge": {"style": {"endArrow": true}}}
+```
+
+When the reader asks what happens if the north hub closes, write the same block again with the
+same ids and positions and change only what the closure changes: the north hub turns red and
+breathes, its two links turn red, dashed and still, and the flow moves to the south links. The
+reader watches the route leave the closed hub and take the detour. In a Live Panel, replace the
+`md` block's text (`set`); in a file, rewrite the block.
+
+```g6
+{"height": 240,
+ "data": {
+  "nodes": [
+   {"id": "depot", "style": {"x": 0, "y": 90}},
+   {"id": "north", "style": {"x": 200, "y": 0, "fill": "#dc2626", "breathe": true}},
+   {"id": "south", "style": {"x": 200, "y": 180}},
+   {"id": "city", "style": {"x": 400, "y": 90}}],
+  "edges": [
+   {"id": "dn", "source": "depot", "target": "north", "style": {"stroke": "#dc2626", "lineDash": [4, 4], "labelText": "closed"}},
+   {"id": "nc", "source": "north", "target": "city", "style": {"stroke": "#dc2626", "lineDash": [4, 4]}},
+   {"id": "ds", "source": "depot", "target": "south", "style": {"flow": true, "lineWidth": 3, "labelText": "detour"}},
+   {"id": "sc", "source": "south", "target": "city", "style": {"flow": true, "lineWidth": 3}}]},
+ "node": {"style": {"labelText": {"expr": "d.id"}, "size": 28}},
+ "edge": {"style": {"endArrow": true}}}
+```
+
+- Put `flow`, `breathe` and `ripple` on the elements that carry them, in their own `style`, or as
+  an expression on a data field (`"flow": {"expr": "d.data.active"}`). A key in `node.style` /
+  `edge.style` overrides the same key in an element's own `style` (G6's rule), so a global
+  `"flow": true` cannot be switched off for one edge.
+- Flow follows the arrow, from `source` to `target`. A negative speed (`"flow": -40`) runs
+  against it, for a reply travelling back along a request's edge.
+- `ripple` suits something that spreads out from one node: an announcement, a broadcast, a failure
+  whose effects are about to propagate. `breathe` suits a node that is active or in trouble.
+- In a Mermaid flowchart, name the edges on the path the text follows and animate those
+  (`A e1@--> B`, `e1@{ animate: true }`). Rewriting the block moves and fades the elements; its
+  layout is computed, so keep the nodes and change the edges' style (`linkStyle`, `-.->`) where
+  you can. Sequence diagrams do not animate: their vertical order already shows time.
+- Every option and its defaults: `graphs.md` (Animation) and `diagrams.md`.

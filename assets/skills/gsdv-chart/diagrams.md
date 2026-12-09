@@ -42,6 +42,7 @@ flowchart TD
 - Animated edges: name the edge (`A e1@--> B`), then `e1@{ animate: true }` (fast) or
   `e1@{ animation: slow }`; dashes `9,5` flow from source to target. `curve` can share the braces:
   `e1@{ animation: fast, curve: linear }`. Rewriting a block moves and fades its elements briefly.
+  Animate the edges of the path the text follows, not every edge (`motion.md`).
 
 ````markdown
 ```mermaid

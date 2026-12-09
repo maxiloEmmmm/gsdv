@@ -53,8 +53,10 @@ panel with a `layout` event, then extend it:
   or inside an existing block.
 - `set` revises one block in place (shallow merge; `"width": null` returns it to fitting the panel).
   New rows for a chart, or a replaced `md` text whose ```` ```chart ```` keeps its specification,
-  move the drawn marks to their new values instead of redrawing them. The reader then watches the
-  change itself, which suits a follow-up such as "what if this node fails?". The earlier state is
+  move the drawn marks to their new values instead of redrawing them. A ```` ```g6 ```` or
+  ```` ```mermaid ```` diagram in replaced `md` text does the same with its nodes and edges, matched
+  by id. The reader then watches the change itself, which suits a follow-up such as "what if this
+  node fails?". The earlier state is
   gone afterwards: when the reader will need both, give the new state its own block.
 - `remove` drops a block.
 - A new `layout` on the same panel id replaces the whole block list; blocks that keep their id keep

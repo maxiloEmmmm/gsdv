@@ -102,6 +102,10 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
 
 ## Animation
 
+Three kinds of motion: transitions when the block changes (a rewrite, a fold, a new layout), edges
+whose dashes flow, and nodes that pulse. `motion.md` covers when each helps the reader (the path in
+use, the node in trouble, what a failure changes) and when it is noise. The options:
+
 ````markdown
 ```g6
 {
@@ -144,7 +148,8 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
   "ripple-circle"` (5 rings, 5 s, 25 px out), or the style keys `"breathe": true | {"period",
   "width", "color"}` and `"ripple": true | {"period", "rings", "spread", "color"}` on any node type.
 - `flow`, `breathe` and `ripple` work in `data` styles, `node.style` / `edge.style` and `state`
-  styles, and may be expressions.
+  styles, and may be expressions. As for every style key, `node.style` / `edge.style` override the
+  element's own `style`: to flow some edges only, set `flow` on those edges or use an expression.
 
 ## Size and readability
 
