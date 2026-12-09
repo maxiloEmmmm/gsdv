@@ -17,6 +17,9 @@ pub const PX_PER_ROW: u32 = crate::chart_block::PX_PER_ROW as u32;
 pub const MIN_BLOCK_WIDTH_PX: u32 = 40;
 /// 块声明宽度上限（px）：防止写错的值撑出巨大画布。
 pub const MAX_BLOCK_WIDTH_PX: u32 = 8192;
+/// row 里有声明宽度的兄弟时，未声明宽度的子块至少分到的宽度（px，约 20 列）：
+/// 声明宽度挤占可见宽度时 row 向右延伸，而不是把这一列压成几个字宽。
+pub const MIN_SHARED_WIDTH_PX: u32 = 160;
 
 /// 一个前端的画布度量：px 换算与 row 间距。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,10 +49,12 @@ impl CanvasMetrics {
         self.declared(block).unwrap_or(available)
     }
 
-    /// row 子块宽度：声明宽度原样保留，其余按 `weights` 分剩余宽度（不少于 `min_flex`）。
-    /// 声明宽度之和超过 row 时 row 向右延伸，由画布横向滚动查看。
+    /// row 子块宽度：声明宽度原样保留，其余按 `weights` 分剩余宽度（不少于 `min_flex`；
+    /// 有声明宽度的兄弟时不少于 [`MIN_SHARED_WIDTH_PX`]）。宽度之和超过 row 时 row 向右延伸，
+    /// 由画布横向滚动查看。
     ///
-    /// 适用场景：绘制 / 测量 row。示例：GUI row 600、子块 `[200px, 未声明]`、间距 8 -> `[200, 392]`。
+    /// 适用场景：绘制 / 测量 row。示例：GUI row 600、子块 `[200px, 未声明]`、间距 8 -> `[200, 392]`；
+    /// row 400、`[480px, 未声明]` -> `[480, 160]`。
     pub fn row_widths(&self, block: &PanelBlock, width: f32) -> Vec<f32> {
         let count = block.children.len();
         if count == 0 {
@@ -77,14 +82,20 @@ impl CanvasMetrics {
             .map(weight)
             .sum::<f32>();
         let flex_count = declared.iter().filter(|width| width.is_none()).count() as f32;
-        let usable =
-            (width - self.gap * (count - 1) as f32 - fixed).max(flex_count * self.min_flex);
+        // 全部未声明时保持原有的按比例平分；混排时共享列保底可读宽度。
+        let min_flex = if declared.iter().any(Option::is_some) {
+            self.min_flex
+                .max((MIN_SHARED_WIDTH_PX as f32 * self.units_per_px).floor())
+        } else {
+            self.min_flex
+        };
+        let usable = (width - self.gap * (count - 1) as f32 - fixed).max(flex_count * min_flex);
         (0..count)
             .map(|index| {
                 declared[index].unwrap_or_else(|| {
                     (usable * weight(index) / flex_weight.max(f32::EPSILON))
                         .floor()
-                        .max(self.min_flex)
+                        .max(min_flex)
                 })
             })
             .collect()

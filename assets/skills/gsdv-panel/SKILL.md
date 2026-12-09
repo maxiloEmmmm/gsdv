@@ -41,7 +41,7 @@ Compose around what the reader should see together. Two figures that answer the 
 can share a row. A passage can sit beside the figure it explains. The next paragraph or figure can
 span the panel. Use `row` for side-by-side blocks, `col` for a vertical group inside a row, and
 ordinary top-level blocks for full-width sections. In a row, children with a `width` keep it and the
-others share the remaining width by `weights`. Put reasoning and calculations in wrapping Markdown
+others share the remaining width by `weights`, at least 160 px each. Put reasoning and calculations in wrapping Markdown
 beside or below the figures; use tables for short labels and values.
 
 ## Building a document over several commands

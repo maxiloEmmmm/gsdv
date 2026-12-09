@@ -51,7 +51,7 @@ Every event is a JSON object with `op`; optional `panel` (defaults to the watch/
 Blocks (`id` needed for anything you update later). Every block also accepts `width` (px, 40–8192):
 without it the block fits the width its parent gives it (the visible width at the top level); with it
 the block keeps that width and the panel scrolls sideways if it is wider than the screen. In a `row`,
-children with a `width` keep it and the rest share what remains by `weights`. `set` with
+children with a `width` keep it and the rest share what remains by `weights` (at least 160 px each beside declared widths). `set` with
 `"width": null` removes it.
 
 | type | fields |

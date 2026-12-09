@@ -145,7 +145,7 @@ watch 默认填自己的 id）。
 - `col`（显式纵向容器）可嵌套在 `row` 里。
 - 正文是双向延伸的画布：任何块可带 `width`（spec px，40–8192，与 chart 同一单位：TUI 8px = 1 列、
   16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块跟随父级宽度（顶层 = 可见宽度）；
-  `row` 里写了 `width` 的子块保留宽度，其余按 `weights` 分剩余宽度。宽度之和超过可见宽度时画布向右延伸：
+  `row` 里写了 `width` 的子块保留宽度，其余按 `weights` 分剩余宽度（混排时每个至少 160px）。宽度之和超过可见宽度时画布向右延伸：
   GUI `ScrollArea::both`，TUI 先画到离屏行再按列贴出可见部分（Shift+滚轮 / 横向滚轮 / modal 里 ← →），
   角落显示 `↔ 起-止/总列`。几何规则在 `gsdv-core/src/panel/canvas.rs`，两端共用。
 
