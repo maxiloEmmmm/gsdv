@@ -466,6 +466,9 @@ impl<D: Default> WorkspaceRuntime<D> {
                 .get_or_insert_default()
                 .entry
                 .leave(&mut slot.data.nmk);
+            // Leaving NMK: the workflow reads the repository directories again (G1 checkouts
+            // are an NMK-only source).
+            (self.present)(Presentation::Refresh(path.to_owned()));
             self.refresh_nmk_mode(index);
         }
     }

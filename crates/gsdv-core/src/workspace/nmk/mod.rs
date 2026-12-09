@@ -36,6 +36,8 @@ pub struct SpecFacts {
     pub graph: Arc<crate::spec_graph::Graph>,
     /// Branch `origin/HEAD` names per repository (relative path), where it is set.
     pub origin_heads: Arc<BTreeMap<PathBuf, String>>,
+    /// 各仓库解析好的规格分支（加载任务单一负责：root.md 声明 > legacy > origin/HEAD）。
+    pub spec_branches: Arc<BTreeMap<PathBuf, String>>,
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
@@ -145,6 +147,9 @@ pub enum Presentation {
     Models(PathBuf),
     /// Refresh the workflow of the addressed workspace.
     Refresh(PathBuf),
+    /// Rescan the workspace's repositories, then reload its workflow (an unknown repository
+    /// name was referenced; design 2.1).
+    Rescan(PathBuf),
     /// Resume managers if the workspace is visible and optionally restore its previously open N.
     Resume(PathBuf, Option<String>),
     /// Show a transient notification at this severity.

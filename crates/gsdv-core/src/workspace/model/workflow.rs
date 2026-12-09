@@ -50,10 +50,15 @@ pub struct WorkflowUiState {
     pub loading: bool,
     /// 最近一次 workflow tree 加载错误。
     pub load_error: Option<String>,
-    /// 是否已完成本次运行内的首次子 repo workflow 扫描。
-    pub sub_workflows_scanned: bool,
-    /// 最近一次扫描发现的子 repo 相对 workspace 路径。
-    pub sub_workflow_repo_paths: Vec<PathBuf>,
+    /// 最近一次扫描得到的仓库清单（单一所有者；None 表示下次加载先扫描）。
+    pub repos: Option<std::sync::Arc<crate::workspace_repos::Repos>>,
+    /// 最近一次加载里每个仓库的规格来源（编辑器提交检出时用）。
+    pub sources:
+        std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,
+    /// 最近一次加载的不致命提示（显示在 load_error 之外的提示行）。
+    pub notices: Vec<String>,
+    /// 加载中又来的刷新请求：加载完再来一次（Some(true) 表示那一次要先扫描仓库）。
+    pub reload_after_load: Option<bool>,
     /// 当前选中的 workflow 目标。
     pub selected: Option<WorkflowSelectionTarget>,
     /// 右侧工作台当前显示的 Workflow Agent；None 显示 Markdown。

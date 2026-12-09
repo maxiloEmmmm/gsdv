@@ -65,11 +65,24 @@ pub enum AppEvent {
         graph: std::sync::Arc<crate::spec_graph::Graph>,
         /// Branch `origin/HEAD` names per repository (relative path), where it is set.
         origin_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+        /// 各仓库解析好的规格分支（加载任务单一负责；拿不到的不放）。
+        spec_branches: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+        /// 树里每个仓库的规格来源（仓库目录或规格检出）。
+        sources:
+            std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,
+        /// 不致命的加载提示（顶层规格不参与 NMK、退回读目录的原因等）。
+        notices: Vec<String>,
         ws: WorkspaceId,
         workspace_path: PathBuf,
         /// 本次加载是否执行了子 repo 发现扫描。
         scanned_sub_workflows: bool,
         result: Result<WorkflowTree, String>,
+    },
+    /// 编辑器写入规格检出后，提交到规格分支的结果（Ok(None)：没有改动）。
+    SpecCheckoutCommitted {
+        ws: WorkspaceId,
+        workspace_path: PathBuf,
+        result: Result<Option<String>, String>,
     },
     /// 添加 workspace 的后台准备完成。
     WorkspaceAddPrepared {

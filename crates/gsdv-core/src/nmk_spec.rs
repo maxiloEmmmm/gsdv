@@ -119,15 +119,157 @@ pub enum Edit {
         /// New step body.
         body: String,
     },
+    /// Write the first root.md of a repository without a spec (workspace N).
+    Init {
+        /// root.md body.
+        body: String,
+    },
+    /// Create a project in a repository's spec (workspace N).
+    AddProject {
+        /// Project name, e.g. `upload`.
+        name: String,
+        /// Project root.md body.
+        body: String,
+    },
+    /// Create a task in a project (workspace N).
+    AddTask {
+        /// Task name, e.g. `retry`.
+        name: String,
+        /// Task file body (intro and an optional `## References` tail; no steps).
+        body: String,
+    },
+}
+
+impl Edit {
+    /// One-line summary for the commit message, e.g. AddStep { title: "上传" } -> "上传".
+    pub fn summary(&self) -> &str {
+        let text = match self {
+            Self::Replace { new, .. } => new
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("update requirements"),
+            Self::AddStep { title, .. } => title,
+            Self::Init { .. } => "init spec",
+            Self::AddProject { name, .. } | Self::AddTask { name, .. } => name,
+        };
+        text.trim()
+    }
+
+    /// Whether this edit creates files instead of changing one document, e.g. Init -> true.
+    pub fn creates(&self) -> bool {
+        matches!(
+            self,
+            Self::Init { .. } | Self::AddProject { .. } | Self::AddTask { .. }
+        )
+    }
+}
+
+/// Line where a task file's trailing `## References` starts, e.g. after the last step.
+fn references_start(doc: &str) -> Option<usize> {
+    let lines = doc.lines().map(str::to_owned).collect::<Vec<_>>();
+    super::workflow::task_references_line(&lines)
+}
+
+/// Byte offset of a line start, e.g. ("a\nb\n", 1) -> 2; past the end -> text length.
+fn line_offset(text: &str, line: usize) -> usize {
+    text.split_inclusive('\n').take(line).map(str::len).sum()
+}
+
+/// Files a create edit writes: (repository-relative path, bytes), e.g. one new task file.
+pub type SpecFiles = Vec<(String, Vec<u8>)>;
+
+/// Files to create for a new repository spec, project or task, and the new node's ID.
+///
+/// `paths` are the spec branch's files (repository-relative); `parent` is the repository-relative
+/// document of the target node: none for Init, the repository root.md for AddProject, the project
+/// root.md for AddTask. Example: AddTask { name: "retry" } under `gsdv-spec/ps/a1b2.p/root.md`
+/// -> ([("gsdv-spec/ps/a1b2.p/c3d4.task-retry.md", body)], "c3d4").
+pub fn create(
+    change: &Edit,
+    parent: Option<&std::path::Path>,
+    ledger: &std::collections::BTreeSet<String>,
+    paths: &std::collections::BTreeSet<String>,
+) -> Result<(SpecFiles, String)> {
+    use super::workflow::{
+        GSDV_SPEC_DIR, WORKFLOW_PROJECTS_DIR, is_repo_root_path, new_workflow_project_dir,
+        new_workflow_root_files, new_workflow_task_file,
+    };
+    let spec = format!("{GSDV_SPEC_DIR}/");
+    match change {
+        Edit::Init { body } => {
+            let rooted = paths.iter().any(|path| {
+                path.strip_prefix(&spec).is_some_and(|name| {
+                    !name.contains('/')
+                        && (name == "root.md" || is_repo_root_path(std::path::Path::new(name)))
+                })
+            });
+            if rooted {
+                bail!("this repository already has a spec root; edit it through its N");
+            }
+            lint(body, ledger, paths, Lint::Document)?;
+            let (root, ignore) = new_workflow_root_files();
+            let id = root.trim_end_matches(".root.md").to_owned();
+            let mut files = vec![(format!("{spec}{root}"), body.clone().into_bytes())];
+            let ignore_path = format!("{spec}.gitignore");
+            if !paths.contains(&ignore_path) {
+                files.push((ignore_path, ignore.into_bytes()));
+            }
+            Ok((files, id))
+        }
+        Edit::AddProject { name, body } => {
+            let projects = format!("{spec}{WORKFLOW_PROJECTS_DIR}/");
+            let existing = paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(&projects)?.strip_suffix("/root.md"))
+                .filter(|dir| !dir.contains('/'))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let dir = new_workflow_project_dir(&existing, name).map_err(anyhow::Error::msg)?;
+            lint(body, ledger, paths, Lint::Document)?;
+            let id = dir.split('.').next().unwrap_or_default().to_owned();
+            Ok((
+                vec![(
+                    format!("{projects}{dir}/root.md"),
+                    body.clone().into_bytes(),
+                )],
+                id,
+            ))
+        }
+        Edit::AddTask { name, body } => {
+            let project = parent
+                .and_then(std::path::Path::parent)
+                .and_then(std::path::Path::to_str)
+                .context("add-task needs a project")?;
+            let prefix = format!("{project}/");
+            let existing = paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(&prefix))
+                .filter(|name| !name.contains('/') && name.ends_with(".md") && *name != "root.md")
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let file = new_workflow_task_file(&existing, name).map_err(anyhow::Error::msg)?;
+            // A task body has no steps yet: step IDs are generated by add-step.
+            lint(body, ledger, paths, Lint::Document)?;
+            let id = file.split('.').next().unwrap_or_default().to_owned();
+            Ok((
+                vec![(format!("{prefix}{file}"), body.clone().into_bytes())],
+                id,
+            ))
+        }
+        Edit::Replace { .. } | Edit::AddStep { .. } => bail!("not a create edit"),
+    }
 }
 
 /// Apply a complete scoped edit, e.g. step `marjie` replaces one sentence in its body.
+/// `repo_steps` are the step IDs already used anywhere in the node's repository: a new step's
+/// ID is unique in the repository (design 0.2).
 pub fn edit(
     doc: &str,
     node: &super::nmk_model::NmkRequirement,
     change: &Edit,
     ledger: &std::collections::BTreeSet<String>,
     paths: &std::collections::BTreeSet<String>,
+    repo_steps: &std::collections::BTreeSet<String>,
 ) -> Result<(String, String, bool)> {
     use super::data::WorkflowAgentTargetKind::{Step, Task};
     let id = node.id.rsplit('-').next().unwrap_or(&node.id);
@@ -140,21 +282,26 @@ pub fn edit(
             lint(body, ledger, paths, Lint::Section)?;
             let step = loop {
                 let candidate = format!("{:06x}", rand::random::<u32>() & 0x00ff_ffff);
-                if !doc.contains(&candidate) {
+                if !doc.contains(&candidate) && !repo_steps.contains(&candidate) {
                     break candidate;
                 }
             };
             let body = assign_cases(body, "", ledger, paths)?;
-            Ok((
-                format!(
-                    "{}\n\n{STEP_OPEN}{step} {}\n{}\n",
-                    doc.trim_end(),
-                    title.trim(),
-                    body.trim_end()
-                ),
-                step,
-                false,
-            ))
+            let block = format!("{STEP_OPEN}{step} {}\n{}\n", title.trim(), body.trim_end());
+            // The new step goes before the task's trailing `## References` (or at the end).
+            let next = match references_start(doc) {
+                Some(line) => {
+                    let at = line_offset(doc, line);
+                    let head = doc[..at].trim_end();
+                    let separator = if head.is_empty() { "" } else { "\n\n" };
+                    format!("{head}{separator}{block}\n{}", &doc[at..])
+                }
+                None => format!("{}\n\n{block}", doc.trim_end()),
+            };
+            Ok((next, step, false))
+        }
+        Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
+            bail!("this edit creates files; it does not change one document")
         }
         Edit::Replace { old, new } => {
             if old.is_empty() {
@@ -162,28 +309,49 @@ pub fn edit(
                     lint(new, ledger, paths, Lint::Document)?;
                     return Ok((new.clone(), id.to_owned(), false));
                 }
+                // A task without a reference list gets one appended at the end of its file.
+                if node.kind == Task
+                    && references_start(doc).is_none()
+                    && new.lines().next().map(str::trim_end)
+                        == Some(super::spec_refs::DOC_REFERENCES)
+                {
+                    let (_, entries) = new.split_once('\n').unwrap_or((new, ""));
+                    lint(entries, ledger, paths, Lint::Section)?;
+                    let next = format!("{}\n\n{}\n", doc.trim_end(), new.trim_end());
+                    return Ok((next, id.to_owned(), false));
+                }
                 bail!("the old fragment must contain text");
             }
-            let scope = match node.kind {
-                Step => step_body(doc, id).context("step not found")?,
-                Task => doc
-                    .split_inclusive('\n')
-                    .scan(0, |offset, line| {
-                        let start = *offset;
-                        *offset += line.len();
-                        Some((start, line))
-                    })
-                    .find(|(_, line)| line.starts_with(SECTION))
-                    .map_or(doc, |(start, _)| &doc[..start]),
-                _ => doc,
+            // A task owns its introduction and its trailing `## References` (design 0.1).
+            let intro = doc
+                .split_inclusive('\n')
+                .scan(0, |offset, line| {
+                    let start = *offset;
+                    *offset += line.len();
+                    Some((start, line))
+                })
+                .find(|(_, line)| line.starts_with(SECTION))
+                .map_or(doc, |(start, _)| &doc[..start]);
+            let tail = references_start(doc)
+                .map(|line| &doc[line_offset(doc, line)..])
+                .filter(|_| node.kind == Task);
+            let candidates = match node.kind {
+                Step => vec![step_body(doc, id).context("step not found")?],
+                Task => std::iter::once(intro).chain(tail).collect(),
+                _ => vec![doc],
             };
-            let matches = scope.match_indices(old).collect::<Vec<_>>();
-            if matches.len() != 1 {
-                bail!(
-                    "fragment appears {} times in this node; expected exactly once",
-                    matches.len()
-                );
+            let found = candidates
+                .iter()
+                .map(|scope| scope.match_indices(old.as_str()).count())
+                .sum::<usize>();
+            if found != 1 {
+                bail!("fragment appears {found} times in this node; expected exactly once");
             }
+            let scope = candidates
+                .into_iter()
+                .find(|scope| scope.contains(old.as_str()))
+                .expect("exactly one match");
+            let matches = scope.match_indices(old).collect::<Vec<_>>();
             let at = matches[0].0;
             // A level-2 heading in a step or task would cut the node short.
             let rules = match node.kind {

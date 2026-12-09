@@ -31,6 +31,12 @@ impl GsdvGuiApp {
         {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
+        // 不致命的加载提示（顶层规格不参与 NMK、规格分支不可用的仓库等）。
+        if let Some(slot) = self.common.workspace.slots.get(index) {
+            for notice in &slot.workflow.notices {
+                egui_antd::typography(ui, egui_antd::TextKind::Warning, notice);
+            }
+        }
         let step_target = view
             .previewed_step()
             .and_then(|step| step.markdown_target());
@@ -209,6 +215,18 @@ impl GsdvGuiApp {
                     .position(|w| w.path == path)
                 {
                     self.request_workflow_tree_refresh(ctx, i);
+                }
+            }
+            Presentation::Rescan(path) => {
+                if let Some(i) = self
+                    .common
+                    .workspace
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.data)
+                    .position(|w| w.path == path)
+                {
+                    self.request_workflow_tree_refresh_with_scan(ctx, i, true);
                 }
             }
             Presentation::Resume(path, selected) => {

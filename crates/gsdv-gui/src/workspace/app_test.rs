@@ -1292,6 +1292,7 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
                 label: "a".to_string(),
                 path: task_path.clone(),
                 desc: "Task intro\n".to_string(),
+                references: String::new(),
                 steps: vec![WorkflowStepNode {
                     id: "step1".to_string(),
                     path: vec![0],

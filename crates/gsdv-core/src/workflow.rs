@@ -417,22 +417,19 @@ pub fn path_is_workflow_spec_path(workspace_root: &Path, path: &Path) -> bool {
         .any(|component| matches!(component, Component::Normal(value) if value == GSDV_SPEC_DIR))
 }
 
-/// 判断加载错误是否表示 workflow 根文件还没初始化。
-pub fn workflow_root_missing_error(workspace_root: &Path, error: &str) -> bool {
-    error == format!("{} not found", workspace_root.join(GSDV_SPEC_DIR).display())
+/// 工作区里还没有任何规格：主树是虚拟根且没有子仓库树，界面提供「创建 root.md」。
+///
+/// 适用场景：GUI 的空 Workflow 提示。例：新建的空仓库 -> true；只有子仓库有规格 -> false。
+pub fn workflow_root_missing(tree: Option<&WorkflowTree>) -> bool {
+    tree.is_some_and(|tree| tree.is_virtual() && tree.sub_workflows.is_empty())
 }
 
-/// Describe the root before its first save, e.g. opening NMK twice yields the same N and document.
-pub(crate) fn new_workflow_root(workspace_root: &Path) -> WorkflowTree {
+/// 工作区根 Repo 根文件的确定性 ID：首次初始化时用它命名 `<id>.root.md`。
+///
+/// 适用场景：`init_workflow_root`。例：同一路径两次 -> 同一个 ID。
+fn workspace_root_id(workspace_root: &Path) -> String {
     let hash = xxhash_rust::xxh3::xxh3_64(workspace_root.as_os_str().as_encoded_bytes());
-    let id = format!("{:04x}", hash as u16);
-    let spec_path = PathBuf::from(GSDV_SPEC_DIR);
-    WorkflowTree {
-        root_path: spec_path.join(format!("{id}.root.md")),
-        id,
-        spec_path,
-        ..WorkflowTree::default()
-    }
+    format!("{:04x}", hash as u16)
 }
 
 /// workflow 树加载结果。
@@ -457,6 +454,13 @@ pub struct WorkflowTree {
 }
 
 impl WorkflowTree {
+    /// 工作区根没有规格时的虚拟根：没有 root 文件、没有 ID，只承载子仓库树。
+    ///
+    /// 适用场景：非 git 顶层或根仓库没有 `gsdv-spec`。例：`WorkflowTree::default()` -> true。
+    pub fn is_virtual(&self) -> bool {
+        self.id.is_empty()
+    }
+
     /// A document of this tree relative to its repository root (the parent of `spec_path`),
     /// as git names it on the spec branch.
     ///
@@ -471,12 +475,15 @@ impl WorkflowTree {
     }
 }
 
-/// 遍历主 workflow 与已加载的子 repo workflow。
+/// 遍历主 workflow 与已加载的子 repo workflow；虚拟根不算。
 ///
 /// 适用场景：选择、校验和渲染需要统一查找所有 tree。
-/// 例：`主树 + 2 个子树 -> 3 个元素`。
+/// 例：`主树 + 2 个子树 -> 3 个元素`；`虚拟根 + 2 个子树 -> 2 个元素`。
 pub fn workflow_trees(tree: &WorkflowTree) -> impl Iterator<Item = &WorkflowTree> {
-    std::iter::once(tree).chain(tree.sub_workflows.iter())
+    // 虚拟根（工作区根没有规格）不是一棵真的树：只带子仓库。
+    std::iter::once(tree)
+        .filter(|tree| !tree.is_virtual())
+        .chain(tree.sub_workflows.iter())
 }
 
 /// 返回按可见路径排序的 Repo 列节点，并固定主 Repo 在首位。
@@ -604,6 +611,8 @@ pub struct WorkflowTaskNode {
     pub desc: String,
     /// task 文档内的 step 树。
     pub steps: Vec<WorkflowStepNode>,
+    /// 文件尾的 `## References` 段（含标题行）；没有时为空。
+    pub references: String,
 }
 
 /// workflow step 节点。
@@ -1169,6 +1178,56 @@ pub enum WorkflowMutationRequest {
     },
 }
 
+impl WorkflowMutationRequest {
+    /// 这次修改落在哪个路径下（决定它属于哪个仓库 / 规格检出）；`InitRoot` 没有。
+    ///
+    /// 例：`AddTask { spec_path: "svc/a/gsdv-spec", .. }` -> `Some("svc/a/gsdv-spec")`。
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::InitRoot => None,
+            Self::AddProject { spec_path, .. } | Self::AddTask { spec_path, .. } => Some(spec_path),
+            Self::RenameProject { project_path, .. } | Self::DeleteProject { project_path } => {
+                Some(project_path)
+            }
+            Self::AddStep { task_path, .. }
+            | Self::RenameTask { task_path, .. }
+            | Self::RenameStep { task_path, .. }
+            | Self::DeleteTask { task_path }
+            | Self::DeleteStep { task_path, .. }
+            | Self::MergeSteps { task_path, .. } => Some(task_path),
+        }
+    }
+
+    /// 把路径改成相对 `base`（不在 `base` 下的原样保留）。
+    ///
+    /// 适用场景：规格检出里的绝对路径交给只认相对路径的 `apply_workflow_mutation`。
+    /// 例：`base=<store>/spec`、`<store>/spec/a-1a2b/gsdv-spec/ps/x` -> `a-1a2b/gsdv-spec/ps/x`。
+    pub fn rebased(&self, base: &Path) -> Self {
+        let rebase = |path: &PathBuf| {
+            path.strip_prefix(base)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| path.clone())
+        };
+        let mut next = self.clone();
+        match &mut next {
+            Self::InitRoot => {}
+            Self::AddProject { spec_path, .. } | Self::AddTask { spec_path, .. } => {
+                *spec_path = rebase(spec_path);
+            }
+            Self::RenameProject { project_path, .. } | Self::DeleteProject { project_path } => {
+                *project_path = rebase(project_path);
+            }
+            Self::AddStep { task_path, .. }
+            | Self::RenameTask { task_path, .. }
+            | Self::RenameStep { task_path, .. }
+            | Self::DeleteTask { task_path }
+            | Self::DeleteStep { task_path, .. }
+            | Self::MergeSteps { task_path, .. } => *task_path = rebase(task_path),
+        }
+        next
+    }
+}
+
 /// 从已解析的 task 节点创建 task 说明编辑器状态。
 pub fn workflow_task_editor_from_node(node: &WorkflowTaskNode) -> WorkflowTaskEditor {
     WorkflowTaskEditor {
@@ -1199,39 +1258,78 @@ pub fn workflow_step_editor_from_node(
     }
 }
 
-/// 从 workspace 根目录加载 workflow tree。
+/// 从 workspace 根目录加载 workflow tree（会惰性迁移根仓库的旧结构）。
+///
+/// 适用场景：单仓库测试与工具。例：`/w`（`gsdv-spec/a1b2.root.md`）-> id `a1b2` 的树。
 pub fn load_workflow_tree(workspace_root: &Path) -> Result<WorkflowTree, String> {
     migrate_workflow_repo(workspace_root)?;
     load_workflow_tree_at_repo(workspace_root, Path::new(""))
 }
 
-/// 加载主 workflow，并按需扫描或复用已发现的子 repo。
+/// 一个仓库的规格从哪里读。
 ///
-/// 适用场景：首次打开传 `scan_sub_workflows=true`，文件刷新复用缓存路径。
-/// 例：`known=[services/api] -> 主树 + services/api 子树`。
-pub fn load_workflow_tree_with_sub_workflows(
+/// 适用场景：`load_workspace_workflow` 的输入；读仓库目录或 gsdv 自管的规格检出。
+/// 例：`{ rel: "svc/a", root: <store>/nmk/<ws>/spec/a-1a2b3c4d, migrate: false }`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecRead {
+    /// 仓库相对工作区的路径（树的身份）；工作区根为空。
+    pub rel: PathBuf,
+    /// 含 `gsdv-spec/` 的目录：仓库目录，或规格检出的根。
+    pub root: PathBuf,
+    /// 是否先惰性迁移旧结构（只对仓库目录做；检出只读）。
+    pub migrate: bool,
+}
+
+/// 按读取计划加载整个工作区的规格树：`rel` 为空的读取作为主树，没有时主树为虚拟根；其余作为子树。
+///
+/// 主树读不出来时整体失败（单仓库行为不变）；子树失败只记进第二个返回值，不拖垮别的仓库。
+/// 例：`[{rel: "core/a", ..}, {rel: "svc/b", ..}]` -> 虚拟根 + 2 棵子树，`[]`。
+pub fn load_workspace_workflow(
     workspace_root: &Path,
-    scan_sub_workflows: bool,
-    known_repo_paths: &[PathBuf],
-) -> Result<WorkflowTree, String> {
-    let mut tree = load_workflow_tree(workspace_root)?;
-    let repo_paths = if scan_sub_workflows {
-        discover_nested_git_repo_paths(workspace_root)?
-    } else {
-        known_repo_paths.to_vec()
-    };
-    for repo_path in repo_paths {
-        let repo_root = workspace_root.join(&repo_path);
-        if !workflow_repo_has_root(&repo_root.join(GSDV_SPEC_DIR))? {
-            continue;
+    reads: &[SpecRead],
+) -> Result<(WorkflowTree, Vec<(PathBuf, String)>), String> {
+    let mut tree = WorkflowTree::default();
+    let mut errors = Vec::new();
+    for read in reads {
+        let loaded = (|| {
+            if read.migrate {
+                migrate_workflow_repo(&read.root)?;
+            }
+            load_workflow_tree_from(workspace_root, &read.rel, &read.root)
+        })();
+        match loaded {
+            Ok(loaded) if read.rel.as_os_str().is_empty() => {
+                let subs = std::mem::take(&mut tree.sub_workflows);
+                tree = loaded;
+                tree.sub_workflows = subs;
+            }
+            Ok(loaded) => tree.sub_workflows.push(loaded),
+            Err(error) if read.rel.as_os_str().is_empty() => return Err(error),
+            Err(error) => errors.push((read.rel.clone(), error)),
         }
-        migrate_workflow_repo(&repo_root)?;
-        tree.sub_workflows
-            .push(load_workflow_tree_at_repo(workspace_root, &repo_path)?);
     }
     tree.sub_workflows
         .sort_by(|left, right| left.repo_path.cmp(&right.repo_path));
-    Ok(tree)
+    Ok((tree, errors))
+}
+
+/// 目录下规格的仓库根文件全文（稳定 `<id>.root.md`，没有时旧 `root.md`）；没有或读不了时 None。
+///
+/// 适用场景：读仓库级 `目标分支：` 声明。例：`/r`（`gsdv-spec/a1b2.root.md` 写着 `目标分支：main`）-> 它的全文。
+pub fn workflow_root_content(root: &Path) -> Option<String> {
+    let spec_root = root.join(GSDV_SPEC_DIR);
+    let path = workflow_root_file(&spec_root)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| spec_root.join(LEGACY_ROOT_MD));
+    fs::read_to_string(path).ok()
+}
+
+/// 目录下是否有可加载的规格（旧 `root.md` 或稳定 `<id>.root.md`）。
+///
+/// 适用场景：加载计划决定读不读这个仓库（G6=b：没有规格的仓库不进树）。例：`/r/gsdv-spec/a1b2.root.md` -> true。
+pub fn has_workflow_spec(root: &Path) -> bool {
+    workflow_repo_has_root(&root.join(GSDV_SPEC_DIR)).unwrap_or(false)
 }
 
 /// 从 workspace 内指定 repo 根加载一棵 workflow tree；只读，不做迁移。
@@ -1242,7 +1340,18 @@ pub fn load_workflow_tree_at_repo(
     workspace_root: &Path,
     repo_path: &Path,
 ) -> Result<WorkflowTree, String> {
-    let repo_root = workspace_root.join(repo_path);
+    load_workflow_tree_from(workspace_root, repo_path, &workspace_root.join(repo_path))
+}
+
+/// 从任意含 `gsdv-spec/` 的目录加载一棵树，身份（`repo_path`）仍是仓库相对工作区的路径；只读。
+///
+/// 目录在工作区外（规格检出）时，树里的文档路径是绝对路径，`Path::join` 遇到绝对路径直接取它。
+/// 例：`(/w, "svc/a", <store>/spec/a-1a2b3c4d)` -> `spec_path = <store>/spec/a-1a2b3c4d/gsdv-spec`。
+pub fn load_workflow_tree_from(
+    workspace_root: &Path,
+    repo_path: &Path,
+    repo_root: &Path,
+) -> Result<WorkflowTree, String> {
     let spec_root = repo_root.join(GSDV_SPEC_DIR);
     let root_md = workflow_root_file(&spec_root)?
         .ok_or_else(|| format!("{} not found", spec_root.display()))?;
@@ -1287,76 +1396,6 @@ pub fn load_workflow_tree_at_repo(
     Ok(tree)
 }
 
-/// 扫描 workspace 下最近一层嵌套 Git repo 的 workflow 路径。
-///
-/// 触发条件：首次打开 workflow 或用户手动扫描。
-/// 不能在命中 `.git` 后继续递归：一个 repo 可能包含大量依赖目录。
-/// 防止回归：嵌套 repo 内部再次扫描造成重复树和额外 IO。
-fn discover_nested_git_repo_paths(workspace_root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut repo_paths = Vec::new();
-    discover_nested_git_repo_paths_in(workspace_root, Path::new(""), &mut repo_paths)?;
-    repo_paths.sort();
-    repo_paths.dedup();
-    Ok(repo_paths)
-}
-
-/// 递归扫描尚未命中 Git 边界的目录。
-///
-/// 适用场景：workspace 根自身的 `.git` 不参与判断，只检查其子目录。
-/// 例：`services/api/.git -> services/api`，并停止进入 `services/api`。
-fn discover_nested_git_repo_paths_in(
-    workspace_root: &Path,
-    relative_dir: &Path,
-    repo_paths: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    let absolute_dir = workspace_root.join(relative_dir);
-    if !relative_dir.as_os_str().is_empty()
-        && fs::symlink_metadata(absolute_dir.join(".git")).is_ok()
-    {
-        if workflow_repo_has_root(&absolute_dir.join(GSDV_SPEC_DIR))? {
-            repo_paths.push(relative_dir.to_path_buf());
-        }
-        return Ok(());
-    }
-    let entries = match fs::read_dir(&absolute_dir) {
-        Ok(entries) => entries,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            // 子 workflow 发现是可选能力。扫描期间目录消失或不可读时，
-            // 主 workflow 仍必须可用，不能让一个旁支目录拖垮整棵 tree。
-            return Ok(());
-        }
-        Err(error) => {
-            return Err(format!(
-                "failed to read {}: {error}",
-                absolute_dir.display()
-            ));
-        }
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() || file_type.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let child_relative = relative_dir.join(&name);
-        discover_nested_git_repo_paths_in(workspace_root, &child_relative, repo_paths)?;
-    }
-    Ok(())
-}
-
 /// 从一个项目目录加载 task 文档列表。
 fn load_project_tasks(
     workspace_root: &Path,
@@ -1374,6 +1413,7 @@ fn load_project_tasks(
             path: relative_to_workspace(workspace_root, &path),
             desc: parse_task_desc(&content),
             steps,
+            references: parse_task_references(&content),
         });
     }
     Ok(tasks)
@@ -1654,7 +1694,7 @@ fn init_workflow_root(workspace_root: &Path) -> Result<(), String> {
     if legacy.exists() {
         return migrate_repo_root_file(&spec_root);
     }
-    let root_path = workspace_root.join(new_workflow_root(workspace_root).root_path);
+    let root_path = spec_root.join(format!("{}.root.md", workspace_root_id(workspace_root)));
     match fs::File::create_new(&root_path) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && root_path.is_file() => {
@@ -1664,6 +1704,55 @@ fn init_workflow_root(workspace_root: &Path) -> Result<(), String> {
     }
 }
 
+/// 新 project 的目录名 `<id>.<key>`：ID 在已有 project 里唯一，名字不能重复。
+///
+/// 适用场景：右键新建 project 与工作区 N 的 `spec add-project` 共用同一规则。
+/// 例：`(["a1b2.base"], "upload")` -> `Ok("c3d4.upload")`；`(["a1b2.base"], "base")` -> Err。
+pub fn new_workflow_project_dir(existing: &[String], key: &str) -> Result<String, String> {
+    let key = validate_workflow_key(key)?;
+    let identities = existing
+        .iter()
+        .filter_map(|name| split_stable_name(name, NODE_ID_LEN))
+        .collect::<Vec<_>>();
+    if identities.iter().any(|(_, label)| *label == key) {
+        return Err(format!("workflow project already exists: {key}"));
+    }
+    let id = generate_short_id(NODE_ID_LEN, identities.iter().map(|(id, _)| *id));
+    Ok(format!("{id}.{key}"))
+}
+
+/// 新 task 的文件名 `<id>.task-<key>.md`：ID 在 project 内唯一，名字不能重复。
+///
+/// 适用场景：右键新建 task 与工作区 N 的 `spec add-task` 共用同一规则。
+/// 例：`(["e5f6.task-a.md"], "b")` -> `Ok("a7b8.task-b.md")`。
+pub fn new_workflow_task_file(existing: &[String], key: &str) -> Result<String, String> {
+    let key = validate_workflow_key(key)?;
+    let identities = existing
+        .iter()
+        .filter_map(|name| task_identity_for_path(Path::new(name)).ok())
+        .collect::<Vec<_>>();
+    if identities.iter().any(|(_, label)| label == key) {
+        return Err(format!("task already exists: {key}"));
+    }
+    let id = generate_short_id(NODE_ID_LEN, identities.iter().map(|(id, _)| id.as_str()));
+    Ok(format!("{id}.{TASK_PREFIX}{key}.{MARKDOWN_EXT}"))
+}
+
+/// 新仓库规格的根文件名 `<id>.root.md` 与 `.gitignore` 内容（sidecar 规则）。
+///
+/// 适用场景：工作区 N 的 `spec init`。例：-> `("c3d4.root.md", ".gsdv-wf-agents\n.*.gsdv-wf-agents\n")`。
+pub fn new_workflow_root_files() -> (String, String) {
+    let id = generate_short_id(NODE_ID_LEN, std::iter::empty());
+    let ignore = WORKFLOW_GITIGNORE_RULES
+        .iter()
+        .map(|rule| format!("{rule}\n"))
+        .collect();
+    (format!("{id}.root.md"), ignore)
+}
+
+/// 规格目录下的项目目录名（`ps`）。例：`gsdv-spec/ps/a1b2.p` 的中间段。
+pub const WORKFLOW_PROJECTS_DIR: &str = PROJECTS_DIR;
+
 /// 创建 workflow project 根文件。
 fn add_workflow_project(
     workspace_root: &Path,
@@ -1671,26 +1760,13 @@ fn add_workflow_project(
     project_key: &str,
 ) -> Result<(), String> {
     validate_workflow_relative_path(spec_path)?;
-    let project_key = validate_workflow_key(project_key)?;
     let projects_dir = workspace_root.join(spec_path).join(PROJECTS_DIR);
-    let identities = sorted_dirs(&projects_dir)?
+    let existing = sorted_dirs(&projects_dir)?
         .into_iter()
         .filter(|path| path.join(LEGACY_ROOT_MD).is_file())
         .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
-        .filter_map(|name| {
-            split_stable_name(&name, NODE_ID_LEN)
-                .map(|(id, label)| (id.to_string(), label.to_string()))
-        })
         .collect::<Vec<_>>();
-    if identities.iter().any(|(_, label)| label == project_key) {
-        return Err(format!("workflow project already exists: {project_key}"));
-    }
-    let used = identities
-        .iter()
-        .map(|(id, _)| id.as_str())
-        .collect::<Vec<_>>();
-    let project_id = generate_short_id(NODE_ID_LEN, used.into_iter());
-    let project_dir = projects_dir.join(format!("{project_id}.{project_key}"));
+    let project_dir = projects_dir.join(new_workflow_project_dir(&existing, project_key)?);
     let root_path = project_dir.join(LEGACY_ROOT_MD);
     if root_path.exists() {
         return Err(format!("workflow project already exists: {project_key}"));
@@ -1718,15 +1794,11 @@ fn add_workflow_task(
     if !project_dir.is_dir() {
         return Err(format!("workflow project not found: {project_key}"));
     }
-    let identities = sorted_markdown_tasks(&project_dir)?
+    let existing = sorted_markdown_tasks(&project_dir)?
         .into_iter()
-        .filter_map(|path| task_identity_for_path(&path).ok())
+        .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
         .collect::<Vec<_>>();
-    if identities.iter().any(|(_, label)| label == task_key) {
-        return Err(format!("task already exists: {task_key}"));
-    }
-    let task_id = generate_short_id(NODE_ID_LEN, identities.iter().map(|(id, _)| id.as_str()));
-    let task_path = project_dir.join(format!("{task_id}.{TASK_PREFIX}{task_key}.{MARKDOWN_EXT}"));
+    let task_path = project_dir.join(new_workflow_task_file(&existing, task_key)?);
     if task_path.exists() {
         return Err(format!("task already exists: {task_key}"));
     }
@@ -1758,13 +1830,20 @@ fn add_workflow_step_content(content: &str, key: &str, desc: &str) -> Result<Str
         return Err(format!("step already exists at this level: {key}"));
     }
     let step_id = generate_short_id(STEP_ID_LEN, records.iter().map(|record| record.id.as_str()));
-    if !lines.is_empty() && lines.last().is_some_and(|line| !line.trim().is_empty()) {
-        lines.push(String::new());
+    // 新 step 插在 task 尾部 `## References` 之前，引用列表留在文件尾。
+    let tail = task_references_line(&lines).unwrap_or(lines.len());
+    let mut block = Vec::new();
+    if tail > 0 && !lines[tail - 1].trim().is_empty() {
+        block.push(String::new());
     }
-    lines.push(format!("## [ ]{step_id} {key}"));
+    block.push(format!("## [ ]{step_id} {key}"));
     if !desc.trim().is_empty() {
-        lines.extend(desc.lines().map(str::to_string));
+        block.extend(desc.lines().map(str::to_string));
     }
+    if tail < lines.len() {
+        block.push(String::new());
+    }
+    lines.splice(tail..tail, block);
     Ok(join_markdown_lines(&lines))
 }
 
@@ -1934,11 +2013,8 @@ fn delete_workflow_step_content(content: &str, step_path: &[usize]) -> Result<St
         .position(|record| record.path == step_path)
         .ok_or_else(|| "step not found".to_string())?;
     let record = records[index].clone();
-    let delete_end = records
-        .get(index + 1)
-        .map(|record| record.line_index)
-        .unwrap_or(lines.len());
-    lines.splice(record.line_index..delete_end, Vec::<String>::new());
+    // 最后一个 step 到 task 尾部 `## References` 为止，引用列表不随它删除。
+    lines.splice(record.line_index..record.desc_end, Vec::<String>::new());
     Ok(join_markdown_lines(&lines))
 }
 
@@ -1987,17 +2063,11 @@ fn merge_workflow_steps_content(
     let merged_id = generate_short_id(STEP_ID_LEN, records.iter().map(|record| record.id.as_str()));
     let replacement = merged_workflow_step_lines(selected_records, &merged_id, title);
     for index in selected_indices.iter().skip(1).rev() {
-        let delete_end = records
-            .get(*index + 1)
-            .map(|record| record.line_index)
-            .unwrap_or(lines.len());
-        lines.splice(records[*index].line_index..delete_end, Vec::<String>::new());
+        let record = &records[*index];
+        lines.splice(record.line_index..record.desc_end, Vec::<String>::new());
     }
-    let first_end = records
-        .get(first_index + 1)
-        .map(|record| record.line_index)
-        .unwrap_or(lines.len());
-    lines.splice(records[first_index].line_index..first_end, replacement);
+    let first = &records[first_index];
+    lines.splice(first.line_index..first.desc_end, replacement);
     Ok(join_markdown_lines(&lines))
 }
 
@@ -2070,6 +2140,52 @@ fn parse_task_desc(content: &str) -> String {
     lines[..desc_end].join("\n")
 }
 
+/// task 文件尾 `## References` 的行号：最后一个 step 之后、代码块外的第一个；没有 step 时不认
+/// （引言里的引用列表留在 task 说明里）。
+///
+/// 适用场景：最后一个 step 的结束、`AddStep` 的插入点、task 节点的引用列表。
+/// 例：`["## [ ]a1b2c3 x", "正文", "## References", "[1] …"]` -> `Some(2)`；没有 step -> `None`。
+pub fn task_references_start(lines: &[String]) -> Option<usize> {
+    let last_step = lines
+        .iter()
+        .rposition(|line| parse_step_line(line).is_some())?;
+    let mut fenced = false;
+    for (index, line) in lines.iter().enumerate().skip(last_step + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && line.trim_end() == crate::spec_refs::DOC_REFERENCES {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// task 的引用列表从哪一行开始（新 step 插在它前面）：最后一个 step 之后的 `## References`；还没有 step
+/// 时取文件里最后一个 `## References`（此时它仍算在 task 说明里）。
+///
+/// 适用场景：`AddStep` 的插入点、task N 编辑引用列表的范围。例：`["引言", "## References", "[1] …"]` -> `Some(1)`。
+pub fn task_references_line(lines: &[String]) -> Option<usize> {
+    task_references_start(lines).or_else(|| {
+        if lines.iter().any(|line| parse_step_line(line).is_some()) {
+            return None;
+        }
+        lines
+            .iter()
+            .rposition(|line| line.trim_end() == crate::spec_refs::DOC_REFERENCES)
+    })
+}
+
+/// task 文件尾的 `## References` 段（含标题行，到文件尾）；没有时为空。
+///
+/// 适用场景：task 节点的引用列表。例：`"…\n## References\n[1] a#b\n"` -> `"## References\n[1] a#b"`。
+fn parse_task_references(content: &str) -> String {
+    let lines = markdown_lines(content);
+    task_references_start(&lines)
+        .map(|start| lines[start..].join("\n").trim_end().to_string())
+        .unwrap_or_default()
+}
+
 /// 解析 task 文档中的 step 树。
 fn parse_task_steps(content: &str) -> Vec<WorkflowStepNode> {
     let records = parse_step_records(content);
@@ -2091,6 +2207,8 @@ fn parse_task_steps(content: &str) -> Vec<WorkflowStepNode> {
 fn parse_step_records(content: &str) -> Vec<StepRecord> {
     let lines = markdown_lines(content);
     let step_lines = collect_step_lines(&lines);
+    // 最后一个 step 到 task 尾部的 `## References` 为止（设计 0.1）。
+    let tail = task_references_start(&lines).unwrap_or(lines.len());
     step_lines
         .iter()
         .enumerate()
@@ -2098,7 +2216,7 @@ fn parse_step_records(content: &str) -> Vec<StepRecord> {
             let desc_end = step_lines
                 .get(index + 1)
                 .map(|next| next.line_index)
-                .unwrap_or(lines.len());
+                .unwrap_or(tail);
             StepRecord {
                 id: step.id.clone(),
                 path: vec![index],

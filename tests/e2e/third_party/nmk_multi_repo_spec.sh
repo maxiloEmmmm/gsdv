@@ -1,0 +1,312 @@
+#!/bin/sh
+# NMK 多仓库规格（设计 3.1 / 3.3，G1=a）端到端：非 git 顶层 + 两个子仓库，各自 `gsdv-spec` 在 main 上。
+#
+# 论证：
+# 1. NMK 开启时每个仓库有一份 gsdv 自管的规格检出（只含 gsdv-spec/，在规格分支头），用户把仓库目录切到
+#    别的分支、改了目录里的规格，检出与 NMK 读到的仍是 main 上的内容；仓库配置不变、没有注册 worktree。
+# 2. 顶层不属于任何仓库的旧规格不参与 NMK：Workflow 视图显示提示「顶层规格不参与 NMK」。
+# 3. task N 的 `spec add-step` 提交进它自己仓库的规格分支（不是工作区、不是另一个仓库），新 step 插在 task 尾部
+#    `## References` 之前；仓库目录（在 feature 上）不受影响；检出随之更新。
+# 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理。
+# 示例：sh tests/e2e/third_party/nmk_multi_repo_spec.sh target/debug/gsdv
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+require 'digest'
+
+# 轮询直到块返回真值；超时打印屏幕。示例：until_true('x') { File.exist?(path) }。
+def until_true(label, seconds = 30)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  abort "timed out: #{label}\nscreen:\n#{screen}"
+end
+
+# 只对私有 tmux server 发命令。示例：tmux('send-keys', '-t', 'nmk:0.0', 'F8')。
+def tmux(*args)
+  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# 当前屏幕文本。示例：screen.include?('Repo')。
+def screen
+  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+end
+
+# 在仓库里跑 git（不读用户全局配置）。示例：git(dir, 'rev-parse', 'HEAD')。
+def git(dir, *args)
+  env = {'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_CONFIG_NOSYSTEM' => '1'}
+  out, err, status = Open3.capture3(env, 'git', '-C', dir, *args)
+  abort "git #{args.join(' ')} in #{dir}: #{err}" unless status.success?
+  out
+end
+
+# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
+def column(line, text)
+  line[0, line.index(text)].each_char.sum do |char|
+    code = char.ord
+    code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
+      code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
+  end
+end
+
+# 右键一个可见标签并点菜单项。示例：node_menu('beta-one', 'Start agent')。
+def node_menu(label, item)
+  frame = until_true("missing #{label}") { text = screen; text if text.include?(label) }
+  row = frame.lines.index { |line| line.include?(label) }
+  x = column(frame.lines[row], label) + 2
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) }
+  row = menu.lines.index { |line| line.include?(item) }
+  x = column(menu.lines[row], item) + item.length / 2 + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# 由 provider fixture 记录的 agent 环境。示例：identity('n-…') -> {GSDV_NMK_TOKEN: …}。
+def identity(id)
+  path = File.join(@log, Digest::SHA256.hexdigest(id) + '.json')
+  until_true("provider #{id} did not start") { JSON.parse(File.read(path)) if File.size?(path) }
+end
+
+# 以 agent 身份跑 `gsdv nmk`，返回 (成功?, stdout, stderr)。示例：nmk(n, 'show')。
+def nmk(scope, *args)
+  env = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+  out, err, status = Open3.capture3(env, @binary, 'nmk', *args)
+  [status.success?, out, err]
+end
+
+# 写一个仓库：规格在 main 上提交；root.md 声明 `目标分支：main`（没有 origin 时靠它引导）。
+# 示例：make_repo(ws/svc/beta, 'b001', 'beta-one') -> 一个提交。
+def make_repo(dir, root_id, task)
+  spec = File.join(dir, 'gsdv-spec')
+  project = File.join(spec, 'ps', 'p001.app')
+  FileUtils.mkdir_p(project)
+  File.write(File.join(spec, "#{root_id}.root.md"), "# #{File.basename(dir)}\n\n目标分支：main\n")
+  File.write(File.join(spec, '.gitignore'), ".gsdv-wf-agents\n.*.gsdv-wf-agents\n")
+  File.write(File.join(project, 'root.md'), "# App\n")
+  File.write(File.join(project, "t001.task-#{task}.md"),
+             "# #{task}\n\n## [ ]aaaaa1 First\n\nfirst body\n\n## References\n[1] https://example.com/rfc\n")
+  File.write(File.join(dir, 'src.txt'), "base\n")
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'config', 'user.name', 'Spec E2E')
+  git(dir, 'config', 'user.email', 'spec@example.test')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-q', '-m', 'base')
+end
+
+binary = File.expand_path(ARGV.fetch(0, 'target/debug/gsdv'))
+# 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
+tmp = Dir.mktmpdir('gmr', '/tmp')
+@socket = "gsdv-nmk-multi-repo-#{Process.pid}"
+begin
+  root = File.join(tmp, 'm')
+  @workspace = File.join(root, 'ws')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  bin = File.join(root, 'bin')
+  FileUtils.mkdir_p([@workspace, @log, File.dirname(@store), home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  # 非 git 顶层的旧规格：不属于任何仓库。
+  FileUtils.mkdir_p(File.join(@workspace, 'gsdv-spec'))
+  File.write(File.join(@workspace, 'gsdv-spec', 't000.root.md'), "# Top\n")
+  alpha = File.join(@workspace, 'core', 'alpha')
+  beta = File.join(@workspace, 'svc', 'beta')
+  make_repo(alpha, 'a001', 'alpha-one')
+  make_repo(beta, 'b001', 'beta-one')
+  beta_task = 'gsdv-spec/ps/p001.app/t001.task-beta-one.md'
+  alpha_task = 'gsdv-spec/ps/p001.app/t001.task-alpha-one.md'
+  # 用户把 beta 的目录切到 feature，并在目录里改了规格：NMK 只认 main。
+  git(beta, 'switch', '-q', '-c', 'feature')
+  File.write(File.join(beta, beta_task), "# beta-one (feature copy)\n")
+  git(beta, 'commit', '-q', '-am', 'feature edit')
+  File.write(File.join(beta, 'src.txt'), "user edit on feature\n")
+  beta_config = File.read(File.join(beta, '.git', 'config'))
+  alpha_main = git(alpha, 'rev-parse', 'main').strip
+  beta_main = git(beta, 'rev-parse', 'main').strip
+
+  # 以全新的 NMK 开启台账启动 TUI（每次一个新 store）。示例：launch.('a')。
+  launch = lambda do |name|
+    @store = File.join(root, "store-#{name}", 'store.json')
+    FileUtils.mkdir_p(File.dirname(@store), mode: 0o700)
+    nmk = {enabled: true, git_native: true, managers: {m1: 'M1'}}
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+    env = ['env', '-i', "HOME=#{home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+           "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+           'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1']
+    command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  end
+  launch.('a')
+
+  # 1. 规格检出：每个仓库一份，只含 gsdv-spec，内容是 main 上的。
+  nmk_root = File.join(File.dirname(@store), 'nmk')
+  checkout = lambda do |name, path|
+    until_true("#{name} spec checkout missing") do
+      Dir.glob(File.join(nmk_root, '*', 'spec', "#{name}-*", path)).first
+    end
+  end
+  beta_doc = checkout.('beta', beta_task)
+  alpha_doc = checkout.('alpha', alpha_task)
+  abort 'beta checkout is not main' unless File.read(beta_doc).start_with?("# beta-one\n\n## [ ]aaaaa1 First")
+  beta_dir = File.dirname(beta_doc, 4)
+  abort "checkout holds more than gsdv-spec: #{Dir.children(beta_dir)}" unless Dir.children(beta_dir) == ['gsdv-spec']
+  head_file = Dir.glob(File.join(nmk_root, '*', 'spec', 'beta-*.head')).first
+  abort 'checkout head not recorded' unless head_file && File.read(head_file).strip == beta_main
+  abort 'repository config changed' unless File.read(File.join(beta, '.git', 'config')) == beta_config
+  abort 'a worktree was registered' unless git(beta, 'worktree', 'list', '--porcelain').scan(/^worktree /).size == 1
+  puts 'PASS spec checkouts follow main, hold only gsdv-spec, leave the repositories untouched'
+
+  # 2. 顶层规格不参与 NMK：Workflow 视图的提示行（load_error 之外）。
+  quick = 'source tests/e2e/fixtures/tui_quick_action.sh; tui_quick_action "$0" "$1" "$2"'
+  abort 'Workflow quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Workflow')
+  until_true('top-level notice not shown in Workflow') { screen.include?('顶层规格不参与 NMK') }
+  frame = screen
+  abort "Workflow lacks the repositories:\n#{frame}" unless frame.include?('core/alpha') && frame.include?('svc/beta')
+  puts 'PASS Workflow view shows the top-level notice and both repositories'
+
+  # 第二次启动：顶层换成一个没有规格的 git 仓库（当前基线的 NMK 入口检查还要求工作区根是仓库；
+  # 旧的顶层规格移走），两个子仓库与它们的检出不变。
+  tmux('kill-session', '-t', 'nmk')
+  FileUtils.rm_rf(File.join(@workspace, 'gsdv-spec'))
+  File.write(File.join(@workspace, 'README.md'), "workspace\n")
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'config', 'user.name', 'Spec E2E')
+  git(@workspace, 'config', 'user.email', 'spec@example.test')
+  git(@workspace, 'add', 'README.md')
+  git(@workspace, 'commit', '-q', '-m', 'workspace')
+  launch.('b')
+  nmk_root = File.join(File.dirname(@store), 'nmk')
+  beta_doc = checkout.('beta', beta_task)
+  alpha_doc = checkout.('alpha', alpha_task)
+  abort 'Agents quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Agents')
+  sleep 0.3
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
+  # 左键点文本里第 offset 个字符（0 起）。示例：click.(']▾', 1) 点 ▾。
+  click = lambda do |text, offset = 0|
+    frame = until_true("visible #{text}") { t = screen; t if t.include?(text) }
+    row = frame.lines.index { |line| line.include?(text) }
+    x = column(frame.lines[row], text) + 1 + offset
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  end
+  # 3. 每个 task N 的 add-step 进自己仓库的规格分支。
+  # 由 fixture 记录找到 N 的环境（N 的 ID 以 `-<root>-p001-t001` 结尾）。
+  task_n = lambda do |root_id|
+    until_true("task N of #{root_id} did not start") do
+      Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
+         .find { |scope| scope['GSDV_AGENT_ID'].to_s.end_with?("-#{root_id}-p001-t001") }
+    end
+  end
+  body = File.join(root, 'step.md')
+  File.write(body, "second body\n")
+  # 新 step 在 References 之前，References 仍在文件尾。
+  placed = lambda do |text, step|
+    at = text.index("## [ ]#{step} Second")
+    refs = text.index('## References')
+    at && refs && at < refs && text.rstrip.end_with?('[1] https://example.com/rfc')
+  end
+  node_menu('alpha-one', 'Start agent')
+  an = task_n.('a001')
+  ok, out, err = nmk(an, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
+  abort "alpha add-step failed: #{err}" unless ok
+  added = JSON.parse(out)
+  step = added.fetch('node')
+  abort "alpha add-step result #{added}" unless added['repo'] == 'alpha' && added['branch'] == 'main'
+  alpha_text = git(alpha, 'show', "main:#{alpha_task}")
+  abort "alpha step misplaced:\n#{alpha_text}" unless placed.(alpha_text, step)
+  abort 'alpha main did not move by one commit' unless git(alpha, 'rev-parse', 'main~1').strip == alpha_main
+  # alpha 的目录就在 main 上：两树更新带上了新文档；检出随之同步。
+  abort 'alpha directory not updated' unless placed.(File.read(File.join(alpha, alpha_task)), step)
+  until_true('alpha checkout did not follow main') { placed.(File.read(alpha_doc), step) }
+  abort 'beta main moved' unless git(beta, 'rev-parse', 'main').strip == beta_main
+  ok, _, err = nmk(an, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Other', '--file', body)
+  abort "alpha N wrote beta's task: #{ok} #{err}" if ok || !err.include?('outside your requirement scope')
+  puts 'PASS alpha task N add-step lands on alpha main before the References tail; checkout follows'
+
+  click.(']▾', 1)
+  click.('svc/beta/root.md')
+  node_menu('beta-one', 'Start agent')
+  bn = task_n.('b001')
+  ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)
+  abort "beta add-step failed: #{err}" unless ok
+  step = JSON.parse(out).fetch('node')
+  beta_text = git(beta, 'show', "main:#{beta_task}")
+  abort "beta step misplaced:\n#{beta_text}" unless placed.(beta_text, step)
+  abort 'beta main did not move by one commit' unless git(beta, 'rev-parse', 'main~1').strip == beta_main
+  # beta 的目录在 feature 上：分支、目录里的规格副本与用户改动都不变（只 CAS 了 refs/heads/main）。
+  abort 'beta directory left feature' unless git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
+  abort 'beta directory spec touched' unless File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n"
+  abort 'beta user edit touched' unless File.read(File.join(beta, 'src.txt')) == "user edit on feature\n"
+  until_true('beta checkout did not follow main') { placed.(File.read(beta_doc), step) }
+  abort 'repository config changed' unless File.read(File.join(beta, '.git', 'config')) == beta_config
+  puts 'PASS beta task N add-step (REPO#pppp/tttt target) lands on beta main while its directory stays on feature'
+
+  # 4. 编辑器保存检出里的文档 -> 以用户身份提交到规格分支（beta 目录仍在 feature 上）。
+  abort 'Workflow quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Workflow')
+  click.('svc/beta')
+  click.('app')
+  click.('beta-one')
+  until_true('task workbench shows the checkout copy') { screen.lines.any? { |l| l.include?('│beta-one') } }
+  abort 'workbench shows the directory copy' if screen.include?('feature copy')
+  before = git(beta, 'rev-parse', 'main').strip
+  click.('[Edit]', 1)
+  sleep 0.3
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'Edited in gsdv. ')
+  click.('[Save]', 1)
+  until_true('editor save did not commit to beta main') { git(beta, 'rev-parse', 'main').strip != before }
+  abort 'editor commit is not one commit on main' unless git(beta, 'rev-parse', 'main~1').strip == before
+  subject = git(beta, 'log', '-1', '--format=%s %ae', 'main').strip
+  abort "editor commit subject/author #{subject}" unless subject.start_with?('spec(user): edit ') && subject.end_with?('spec@example.test')
+  abort 'edited text not on main' unless git(beta, 'show', "main:#{beta_task}").include?('Edited in gsdv.')
+  abort 'beta directory touched by the editor commit' unless File.read(File.join(beta, beta_task)) == "# beta-one (feature copy)\n" &&
+    git(beta, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
+  head_file = Dir.glob(File.join(nmk_root, '*', 'spec', 'beta-*.head')).first
+  abort 'checkout head did not follow the editor commit' unless File.read(head_file).strip == git(beta, 'rev-parse', 'main').strip
+  puts 'PASS editor save in the spec checkout commits to beta main as the user'
+
+  # 5. 单仓库（根即仓库、规格在根）：NMK 开启时同样从检出加载，节点 ID 的 scope 仍是 root。
+  tmux('kill-session', '-t', 'nmk')
+  @workspace = File.join(root, 'single')
+  make_repo(@workspace, 'r001', 'solo')
+  solo_task = 'gsdv-spec/ps/p001.app/t001.task-solo.md'
+  solo_main = git(@workspace, 'rev-parse', 'main').strip
+  launch.('c')
+  nmk_root = File.join(File.dirname(@store), 'nmk')
+  solo_doc = checkout.('single', solo_task)
+  abort 'Agents quick action failed' unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Agents')
+  sleep 0.3
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  node_menu('solo', 'Start agent')
+  sn = identity('n-root-r001-p001-t001')
+  ok, out, err = nmk(sn, 'spec', 'add-step', 't001', '--title', 'Second', '--file', body)
+  abort "single-repo add-step failed: #{err}" unless ok
+  step = JSON.parse(out).fetch('node')
+  abort 'single-repo main did not move by one commit' unless git(@workspace, 'rev-parse', 'main~1').strip == solo_main
+  abort 'single-repo directory not updated' unless placed.(File.read(File.join(@workspace, solo_task)), step)
+  until_true('single-repo checkout did not follow main') { placed.(File.read(solo_doc), step) }
+  puts 'PASS single repository: NMK loads from its checkout, node IDs keep scope root, add-step lands on main'
+ensure
+  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  Timeout.timeout(8) do
+    begin
+      FileUtils.remove_entry_secure(tmp) if File.exist?(tmp)
+    rescue Errno::ENOTEMPTY
+      sleep 0.1
+      retry
+    end
+  end
+end
+RUBY

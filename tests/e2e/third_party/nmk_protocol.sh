@@ -976,19 +976,24 @@ def round7(tmp, binary)
   former = '#### Shortcut and menu open case {#k3f9}'
   latest = '#### Direct unapproved case {#k3f9}'
   edit = prefix(keyboard) + '.audit-edit'
+  # N's documents live in its repository's spec checkout (G1=a); the audit looks there.
+  spec_doc = until_true('spec checkout of the task missing') do
+    Dir.glob(File.join(@nmk_dir, 'spec', '*', 'gsdv-spec', 'ps', 'p001.desktop', 't001.task-navigation.md')).first
+  end
+  until_true('spec checkout did not follow the spec edit') { File.read(spec_doc).include?(former) }
   rows = journal.size
-  File.write(edit, {path: doc, old: former, new: latest}.to_json)
+  File.write(edit, {path: spec_doc, old: former, new: latest}.to_json)
   until_true('an attributed direct spec edit was not restored') do
     journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['restored']&.any? }
   end
-  abort 'the required text was not restored' unless File.read(doc).include?(former)
+  abort 'the required text was not restored' unless File.read(spec_doc).include?(former)
   rows = journal.size
-  File.write(edit, {path: doc, old: former, new: latest, external: "\nUser changed the same document\n"}.to_json)
+  File.write(edit, {path: spec_doc, old: former, new: latest, external: "\nUser changed the same document\n"}.to_json)
   until_true('an ambiguous edit was not reported') do
     journal.drop(rows).any? { |row| row['ev'] == 'audit' && row['agent'] == keyboard && row['observed']&.any? }
   end
-  abort 'the user edit was reverted' unless File.read(doc).include?('User changed the same document')
-  git(@workspace, 'restore', '--', doc)
+  abort 'the user edit was reverted' unless File.read(spec_doc).include?('User changed the same document')
+  File.write(spec_doc, git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t001.task-navigation.md'))
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 
   # The move runs once: an old-style change added afterwards stays where it is.

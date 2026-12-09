@@ -96,13 +96,38 @@ pub enum Command {
         /// Replacement fragment.
         new: String,
     },
-    /// N: add a sibling step to its task.
+    /// N: add a sibling step to its task; the workspace N adds to any task (`仓库名#pppp/tttt`).
     SpecAddStep {
         /// Target task.
         task: String,
         /// New step title.
         title: String,
         /// New step body.
+        body: String,
+    },
+    /// Workspace N: write the first root.md of a repository that has no spec yet.
+    SpecInit {
+        /// Repository name, e.g. `zettos-build`.
+        repo: String,
+        /// root.md body.
+        body: String,
+    },
+    /// Workspace N: add a project to a repository's spec.
+    SpecAddProject {
+        /// Repository name, e.g. `zettos-build`.
+        repo: String,
+        /// Project directory name (without the generated ID).
+        name: String,
+        /// Project root.md body.
+        body: String,
+    },
+    /// Workspace N: add a task to a project (`仓库名#pppp`).
+    SpecAddTask {
+        /// Target project.
+        project: String,
+        /// Task name (without the generated ID and `task-`).
+        name: String,
+        /// Task file body.
         body: String,
     },
     /// N: report a document edit for an open change; starts a new plan.
@@ -284,6 +309,13 @@ N (requirement):
   gsdv nmk start-steps                         task N: start all unfinished Steps
   gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
   gsdv nmk amend CHANGE TEXT
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE
+  gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
+Workspace N (no document; only creates, then hands off):
+  gsdv nmk spec init REPO --file FILE          first root.md of a repository without a spec
+  gsdv nmk spec add-project REPO --name NAME --file FILE
+  gsdv nmk spec add-task REPO#pppp --name NAME --file FILE
+  gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE
   gsdv nmk accept CHANGE ROUND
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
@@ -302,8 +334,6 @@ K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk depend FIX --change CHANGE --plan PLAN
   gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
-  gsdv nmk spec edit NODE --old-file FILE --new-file FILE
-  gsdv nmk spec add-step TASK --title TITLE --file FILE
   gsdv nmk discard TARGET
   gsdv nmk result CHANGE TEXT --plan PLAN
   gsdv nmk ask CHANGE QUESTION --plan PLAN
@@ -473,6 +503,29 @@ fn parse(args: &[&str]) -> Result<Command> {
                         .get("--title")
                         .context("--title TITLE is required")?,
                 ),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
+        ["spec", "init", repo, rest @ ..] => {
+            let options = flags(rest, &["--file"])?;
+            Command::SpecInit {
+                repo: text(repo),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
+        ["spec", "add-project", repo, rest @ ..] => {
+            let options = flags(rest, &["--name", "--file"])?;
+            Command::SpecAddProject {
+                repo: text(repo),
+                name: text(options.get("--name").context("--name NAME is required")?),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
+        ["spec", "add-task", project, rest @ ..] => {
+            let options = flags(rest, &["--name", "--file"])?;
+            Command::SpecAddTask {
+                project: text(project),
+                name: text(options.get("--name").context("--name NAME is required")?),
                 body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
             }
         }

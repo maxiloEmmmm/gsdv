@@ -601,6 +601,9 @@ pub trait DispatchActions: WorkspaceHost {
                 repos,
                 graph,
                 origin_heads,
+                spec_branches,
+                sources,
+                notices,
                 ws,
                 workspace_path,
                 scanned_sub_workflows,
@@ -614,9 +617,10 @@ pub trait DispatchActions: WorkspaceHost {
                         &workspace_path,
                         requirements,
                         crate::workspace::nmk::SpecFacts {
-                            repos,
+                            repos: repos.clone(),
                             graph,
                             origin_heads,
+                            spec_branches,
                         },
                     );
                 }
@@ -624,10 +628,25 @@ pub trait DispatchActions: WorkspaceHost {
                     ctx,
                     index,
                     workspace_path,
-                    scanned_sub_workflows,
+                    WorkflowLoadOutcome {
+                        scanned: scanned_sub_workflows,
+                        repos,
+                        sources,
+                        notices,
+                    },
                     result,
                 );
                 self.mark_render_dirty();
+            }
+            AppEvent::SpecCheckoutCommitted {
+                ws,
+                workspace_path,
+                result,
+            } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
+                self.apply_spec_checkout_committed(ctx, index, workspace_path, result);
             }
             AppEvent::WorkspaceAddPrepared { result } => {
                 self.apply_workspace_add_result(ctx, result);
@@ -674,6 +693,18 @@ pub trait DispatchActions: WorkspaceHost {
                 {
                     match result {
                         Ok(()) => {
+                            if let Some(index) = self.workspace.slot_index(ws) {
+                                self.commit_spec_checkout_after_save(index, &path);
+                            }
+                            let Some(document) = self
+                                .workspace
+                                .slots
+                                .iter_mut()
+                                .find(|slot| slot.id == ws)
+                                .map(|slot| &mut slot.document)
+                            else {
+                                return;
+                            };
                             if document.text == text {
                                 document.saved_text = text;
                             }
