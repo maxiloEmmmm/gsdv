@@ -3425,13 +3425,6 @@ impl TuiState {
         if app.tui_page() != TuiMainView::Agents {
             return false;
         }
-        let alt_fallback = key.modifiers.contains(KeyModifiers::ALT)
-            && matches!(key.code, KeyCode::Char('p' | 'P'));
-        if alt_fallback {
-            app.open_tui_layer(TuiLayer::Pomodoro);
-            self.dirty = true;
-            return false;
-        }
         if key.code == KeyCode::F(2) {
             app.set_spotlight_route(!app.common.router.current().spotlight);
             self.spotlight_rank_leader_agent_id = None;
@@ -7496,7 +7489,8 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             owner,
             kind,
         } => {
-            let name = directory_picker::entry_name(&form_text(form, 0), *kind)?;
+            let name = directory_picker::entry_name(&form_text(form, 0), *kind)
+                .map_err(|key| i18n::text(app.common.app_language, key).to_string())?;
             Ok(TuiAppAction::CreateDirectoryEntry {
                 path: parent.join(name),
                 owner: owner.clone(),

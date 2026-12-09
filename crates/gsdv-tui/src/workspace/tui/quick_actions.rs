@@ -88,7 +88,7 @@ impl QuickActions {
             for (page, label, icon, action) in [
                 (
                     TuiMainView::Directory,
-                    "[Dir]",
+                    "Dir",
                     icons::DIRECTORY,
                     HitAction::OpenDirectory,
                 ),
@@ -112,7 +112,7 @@ impl QuickActions {
                 ),
             ] {
                 if app.tui_page() != page {
-                    palette.add(tr(label).trim_matches(['[', ']']), icon, Some(action));
+                    palette.add(tr(label), icon, Some(action));
                 }
             }
         }

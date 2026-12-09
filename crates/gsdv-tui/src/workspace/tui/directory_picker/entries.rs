@@ -119,11 +119,13 @@ pub(super) fn create_form(
     }
 }
 
-/// Validate one entry name before any I/O. Example: Notes → Notes.md, ../Notes → error.
+/// Validate one entry name before any I/O; the error is an i18n key.
+///
+/// Example: Notes → Notes.md, ../Notes → `Err("Enter a single file or folder name.")`.
 pub(in crate::workspace::app::tui_runtime) fn entry_name(
     name: &str,
     kind: EntryKind,
-) -> Result<String, String> {
+) -> Result<String, &'static str> {
     let name = name.trim();
     if name.contains(['/', '\\'])
         || !matches!(
@@ -131,7 +133,7 @@ pub(in crate::workspace::app::tui_runtime) fn entry_name(
             Some(Component::Normal(_))
         )
     {
-        return Err("Enter a single file or folder name.".into());
+        return Err("Enter a single file or folder name.");
     }
     if kind == EntryKind::Markdown
         && !Path::new(name)
