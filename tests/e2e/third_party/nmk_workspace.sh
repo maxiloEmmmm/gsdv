@@ -233,7 +233,10 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
     nmk.merge!(git_native:true, trunk:{branch:'main',head:rev.call}, land_queue:['c1'],
       changes:{c1:{source_n:'n-root-r001-p001-t001-aaaaaa',manager:'m1',kind:'development',text:'Work',
         workers:['k1'],results:result, reviews:[{round:1,summary:'Done',results:result,status:'accepted'}],
-        merges:{k1:{integrated:{files:[]}}}, deliveries:{k1:{plan:0,head:verified,gate_trunk:verified}},land_waiting_for_qa:true}})
+        merges:{k1:{integrated:{files:[]}}}, deliveries:{k1:{plan:0,head:verified}},
+        # An earlier landing Suite had no valid evidence: the run waits for the user's continue.
+        suite:{purpose:'land',worker:'k1',plan:0,head:verified,state:'queued',attempt:1},
+        blocks:[{id:11,action:'suite',reason:'land Suite produced no valid evidence',since:1}]}})
   end
   if attention || activity || compact
     source = 'n-root-r001-p001-t001-aaaaaa'
@@ -385,7 +388,14 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
           rows.map { |r| title_ink(image,r).size >= 5 } == [true,true,false,false]
         end
         FileUtils.rm_f(prefix + '.hold-before-ready')
-        abort 'landing retry was refused' unless cli(identity('m1'),'run','c1','--plan','0')['land'] == 'queued'
+        # The user continues the held landing from the pending list (no `run` any more); the
+        # list sits below the canvas region read so far.
+        @ocr_flags = []
+        button = wait_for('[Continue] on the held landing') do
+          rendered_text(request('capture')).find { |r| r.first.strip == 'Continue' }
+        end
+        click(button[3], button[4])
+        @ocr_flags = ['153']
         wait_for('landing Suite entered the catalog') do
           meta = Dir[File.join(tmp,'**','evidence','c1','*','meta.json')].first
           abort File.read(meta) if meta && !File.exist?(latch + '.started')
@@ -456,7 +466,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         next
       end
       if attention
-        cli(identity('m1'),'block','c1','c4')
+        cli(identity('m1'),'block','c1','Wait for c4 to land')
         icon_x, icon_y = wait_for('decision and compact blocker on their own Step rows') do
           shot = request('capture')
           rows = rendered_text(shot)
@@ -464,7 +474,7 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
           decision = rows.any? { |text, _, _, _, y| text.include?('Decision') && (y-review[4]).abs < 5 }
           next unless decision && sibling
           line = rows.select { |_, left, _, _, y| left < 395 && (y-sibling[4]).abs < 5 }.map(&:first).join(' ')
-          next unless line.match?(/c4/i) && !line.include?('Blocked')
+          next unless line.match?(/c1/i) && !line.include?('Blocked')
           # Locate the amber glyph beside the prerequisite ID in the actual frame.
           left, top = sibling[1], sibling[4]-9
           mask, ok = Open3.capture2('magick',shot,'-resize','1560x980!','-crop',"180x18+#{left}+#{top}",'+repage',
@@ -475,14 +485,28 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
           [left+bounds[3].to_i+6, top+bounds[4].to_i+6]
         end
         request("pointer:#{icon_x},#{icon_y}")
-        wait_for('blocked icon tooltip names its prerequisite') do
+        wait_for('blocked icon tooltip names the held change and its reason') do
           shot = request('capture')
-          if rendered_text(shot).any? { |text,*_| text.match?(/Blocked.*c4/i) }
+          texts = rendered_text(shot).map(&:first)
+          if texts.any? { |text| text.match?(/Blocked.*c1/i) } && texts.any? { |text| text.include?('Wait for c4') }
             FileUtils.cp(shot,File.join(images,'attention-hover.png')) if images
             true
           end
         end
-        puts 'PASS GUI decision and active prerequisite on their workflow rows'
+        request('pointer:500,325')
+        wait_for('task row, pending list and rail show the block item') do
+          rows = rendered_text(request('capture'))
+          task = rows.find { |text, left, *_| left < 350 && text.match?(/navigation/i) }
+          task_line = task && rows.select { |_, left, _, _, y| left < 395 && (y-task[4]).abs < 5 }.map(&:first).join(' ')
+          task_line&.match?(/c1/) && rows.any? { |text, *_| text.match?(/Blocked\s+c1/) } &&
+            rows.any? { |text, *_| text.strip == 'Continue' } && rows.any? { |text, *_| text.match?(/Blocked 1/) }
+        end
+        FileUtils.cp(request('capture'),File.join(images,'attention-blocks.png')) if images
+        button = rendered_text(request('capture')).find { |r| r.first.strip == 'Continue' }
+        click(button[3], button[4])
+        wait_for('[Continue] released the hold') { JSON.parse(File.read(store)).dig('workspaces',0,'nmk','changes','c1','blocks').to_a.empty? }
+        wait_for('the rail no longer counts it') { rendered_text(request('capture')).none? { |text, *_| text.match?(/Blocked 1/) } }
+        puts 'PASS GUI block item on its step, task, pending list and rail; Continue releases it'
         next
       end
       if step_starts

@@ -5,12 +5,12 @@
 //! result is recorded once its Suite gate passed: the gate is written to the ledger first
 //! (`change.suite`) and runs in the background (suite.rs).
 use super::*;
+use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_branch::{self, Checked};
 use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
 use crate::nmk_socket::Reply;
-use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
 use crate::{nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::{Value, json};
@@ -409,8 +409,10 @@ impl WorkspaceRuntime {
                 attempt: 0,
             };
             self.nmk_suite_queue(index, change_id, run);
-            return Ok(json!({"change_id":change_id,"branch":branch,"gate":"queued",
-                "next":"gsdv runs the Suite gate on the trunk plus your branch. A failure comes back as a digest; a pass records the result. End this turn."}));
+            return Ok(
+                json!({"change_id":change_id,"branch":branch,"gate":"queued",
+                "next":"gsdv runs the Suite gate on the trunk plus your branch. A failure comes back as a digest; a pass records the result. End this turn."}),
+            );
         }
         state.result(actor, change_id, text, Some(plan), None)?;
         let change = state.changes.get_mut(change_id).expect("checked change");

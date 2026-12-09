@@ -9,12 +9,12 @@ use super::workflow::{
     WorkflowStepNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
     workflow_tasks_for_display, workflow_trees_for_display,
 };
+use crate::nmk_block::Blocks;
 pub use nmk_agent_config::{
     NmkAgentAction, NmkAgentConfig, NmkWorkspaceModels, default_effort, default_model,
     nmk_effort_levels,
 };
 pub use nmk_defaults::{NmkDefaults, RoleDefaults};
-use crate::nmk_block::Blocks;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1096,9 +1096,12 @@ impl NmkState {
         let mut moved = Vec::new();
         for (id, change) in &self.changes {
             for (agent, dependency) in &change.legacy_dependencies {
-                let open = self.changes.get(&dependency.blocker).is_some_and(|blocker| {
-                    !blocker.accepted() || self.landing(&dependency.blocker)
-                });
+                let open = self
+                    .changes
+                    .get(&dependency.blocker)
+                    .is_some_and(|blocker| {
+                        !blocker.accepted() || self.landing(&dependency.blocker)
+                    });
                 if open && dependency.plan == change.plan_round() && !change.accepted() {
                     moved.push((id.clone(), agent.clone(), dependency.blocker.clone()));
                 }
@@ -1121,9 +1124,7 @@ impl NmkState {
     }
 
     /// Block items of every change in change order, e.g. [(c4, Land item), (c9, Suite item)].
-    pub fn blocks(
-        &self,
-    ) -> impl Iterator<Item = (&str, &NmkChange, &crate::nmk_block::NmkBlock)> {
+    pub fn blocks(&self) -> impl Iterator<Item = (&str, &NmkChange, &crate::nmk_block::NmkBlock)> {
         self.changes.iter().flat_map(|(id, change)| {
             change
                 .blocks
@@ -1554,7 +1555,9 @@ impl NmkState {
         change.amendments.push(text.to_owned());
         // A gate of the previous plan no longer decides anything (nor does its hold).
         change.suite = None;
-        change.blocks.release(&crate::nmk_block::BlockedAction::Suite);
+        change
+            .blocks
+            .release(&crate::nmk_block::BlockedAction::Suite);
         if let Some(review) = change.reviews.last_mut()
             && review.status == NmkReviewStatus::Pending
         {
@@ -1821,8 +1824,12 @@ impl NmkState {
         self.land_queue.retain(|id| id != change_id);
         let change = self.changes.get_mut(change_id)?;
         // The landing and its Suite run are over; a late result of the run is dropped.
-        change.blocks.release(&crate::nmk_block::BlockedAction::Land);
-        change.blocks.release(&crate::nmk_block::BlockedAction::Suite);
+        change
+            .blocks
+            .release(&crate::nmk_block::BlockedAction::Land);
+        change
+            .blocks
+            .release(&crate::nmk_block::BlockedAction::Suite);
         change.suite = None;
         let review = change.reviews.last_mut()?;
         if review.status != NmkReviewStatus::Accepted {

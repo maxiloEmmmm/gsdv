@@ -1103,6 +1103,12 @@ def round_blocks(tmp, binary)
   # the change behind it waits for it.
   until_true('the recorded gate did not run again') { suite_rows.('c7').any? { |row| row['state'] == 'running' && row['attempt'] != 7 } }
   until_true('the queue head landing Suite did not start') { suite_rows.('c1').any? { |row| row['state'] == 'running' && row['purpose'] == 'land' } }
+  # While the gate is in flight, the same result is a duplicate and another text waits (G7).
+  k2 = identity('k2')
+  repeat = cli(k2, 'result', 'c7', 'Gate ready', '--plan', '0')
+  abort "a repeated result was not a duplicate: #{repeat}" unless repeat['duplicate']
+  rejected(k2, 'still running', 'result', 'c7', 'Gate ready, said differently', '--plan', '0')
+  abort 'a repeated result started another gate' unless suite_rows.('c7').count { |row| row['state'] == 'running' } == 1
   sleep 1.5
   abort 'c2 landed while the queue head was in its Suite' if landed.('c2') || File.exist?(File.join(@workspace, 'b.txt'))
   upgraded = registry.dig('changes', 'c8', 'blocks')
@@ -1164,7 +1170,9 @@ def round_blocks(tmp, binary)
   end
   puts 'PASS round blocks: steps, task, pending list and rail show the block items'
 
-  # Nothing polls the shared checkout: a user commit stays unseen without a trigger.
+  # Nothing polls the shared checkout: a user commit stays unseen without a trigger. The
+  # landing of c6 allowed one check-off try; it found the document edited and waits.
+  until_true('the check-off of c6 was not tried') { journal.any? { |row| row['ev'] == 'land' && row['change'] == 'c6' && row['outcome'] == 'check_waits' } }
   until_true('the ledger did not settle on the trunk head') do
     registry.dig('trunk', 'head') == git(@workspace, 'rev-parse', 'HEAD').strip
   end
@@ -1222,6 +1230,8 @@ def round_blocks(tmp, binary)
   # M's hold on c8: [Continue] releases it (gsdv cannot tell what it waited for).
   continue_tab.('first / Hotel')
   until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
+  # The held K was not resumed at the start; it starts now and hears why.
+  received('k3', 'The user released the hold on c8')
   until_true('the rail does not count the remaining item') do
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('b/ws Blocked 1') }
   end

@@ -152,7 +152,8 @@ impl WorkspaceRuntime {
                                 .map(|(_, _, block)| block.id),
                         )
                         .collect();
-                    input.pending = (!ids.is_empty() && confirmable).then_some(Candidate { time, ids });
+                    input.pending =
+                        (!ids.is_empty() && confirmable).then_some(Candidate { time, ids });
                     let Some(candidate) = &input.pending else {
                         continue;
                     };

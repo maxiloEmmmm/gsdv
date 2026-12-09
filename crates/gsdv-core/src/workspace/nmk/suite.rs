@@ -2,13 +2,13 @@
 //! starts, started in the background at most once per change, resumed after a restart and
 //! finished in the drain. A run without valid evidence becomes a generic block item; the
 //! user's continue runs it once more.
+use super::result::ResultOutcome;
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::{GSDV_ACTOR, NmkDelivery, NmkMergeStatus};
 use crate::nmk_qa::Verdict;
-use super::result::ResultOutcome;
 use crate::nmk_suite_run::{NmkSuiteRun, NmkSuiteState, SuitePurpose};
 use crate::{nmk_git, nmk_runs, nmk_trunk, nmk_worktree};
 use serde_json::json;
@@ -47,7 +47,12 @@ impl std::fmt::Debug for SuiteDone {
 
 /// Squash `heads` onto the trunk head and run the Suite on it; background only.
 /// Example: (main, [9f1e2a], gate c84) -> Ran(tree of the candidate, Passed).
-async fn run_candidate(path: &Path, trunk: &str, heads: &[String], job: &nmk_runs::Job) -> SuiteOutcome {
+async fn run_candidate(
+    path: &Path,
+    trunk: &str,
+    heads: &[String],
+    job: &nmk_runs::Job,
+) -> SuiteOutcome {
     let outcome = async {
         let repo = nmk_worktree::repo_root(path)
             .await
@@ -62,7 +67,8 @@ async fn run_candidate(path: &Path, trunk: &str, heads: &[String], job: &nmk_run
                     return Ok(SuiteOutcome::Conflict(files));
                 }
             };
-        let tree = nmk_git::git(&repo, &["rev-parse", &format!("{candidate}^{{tree}}")], &[]).await?;
+        let tree =
+            nmk_git::git(&repo, &["rev-parse", &format!("{candidate}^{{tree}}")], &[]).await?;
         let finished = nmk_runs::execute(&repo, &candidate, job, &Default::default()).await?;
         Ok::<_, anyhow::Error>(SuiteOutcome::Ran(tree, finished))
     }
@@ -318,7 +324,13 @@ impl WorkspaceRuntime {
 
     /// Count a failed run (the third in a row wakes M) and send the work back: a gate to its
     /// K, a landing as a returned round. Example: c84 gate failed -> k3 gets the summary.
-    fn nmk_suite_failed(&mut self, index: usize, change_id: &str, run: &NmkSuiteRun, summary: &str) {
+    fn nmk_suite_failed(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        run: &NmkSuiteRun,
+        summary: &str,
+    ) {
         let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
             return;
         };
@@ -401,7 +413,10 @@ impl WorkspaceRuntime {
                 )
             });
         if let Err(error) = current {
-            log::info!("NMK dropped the gate of {change_id}/{}: {error}", run.worker);
+            log::info!(
+                "NMK dropped the gate of {change_id}/{}: {error}",
+                run.worker
+            );
             return;
         }
         let change = state.changes.get_mut(change_id).expect("checked change");

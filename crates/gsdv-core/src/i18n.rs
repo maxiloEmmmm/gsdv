@@ -803,9 +803,7 @@ fn japanese_text(source: &'static str) -> &'static str {
             "ブロック中 · 続行か done で {count} 件を再試行"
         }
         "Continue" => "続行",
-        "Retry the blocked action once" => {
-            "ブロックされた操作を一度やり直す"
-        }
+        "Retry the blocked action once" => "ブロックされた操作を一度やり直す",
         "Pomodoro Settings" => "ポモドーロ設定",
         "Proxy URL" => "プロキシ URL",
         "Remove registration" => "登録を解除",

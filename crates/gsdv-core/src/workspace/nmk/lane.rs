@@ -31,6 +31,10 @@ enum LandOutcome {
     Landed,
     /// It no longer merges into the trunk; the round turns into a return.
     Conflict,
+    /// A deferred check-off went in (or is no longer needed).
+    Checked,
+    /// A deferred check-off still waits for its document.
+    CheckWaits,
 }
 
 /// One unit of lane work.
@@ -75,8 +79,8 @@ pub enum Landed {
 pub struct LaneOutput {
     /// Landing outcome.
     landed: Option<Landed>,
-    /// Changes whose deferred check-off is done (or no longer needed).
-    ticked: Vec<String>,
+    /// Deferred check-offs tried: (change, done), e.g. [("c6", false)].
+    ticked: Vec<(String, bool)>,
     /// Trial rebuild outcome.
     synced: Option<Synced>,
     /// Trunk head the job saw last, e.g. after its own squash commit.
@@ -274,19 +278,22 @@ async fn land(repo: &Path, trunk: &str, input: &LandInput) -> Result<Landed, any
     let Some(old) = nmk_trunk::branch_head(repo, trunk).await? else {
         anyhow::bail!("trunk branch {trunk} is gone");
     };
-    let (squash, files) = match nmk_trunk::squash_commit(repo, &old, &input.heads, &input.message)
-        .await?
-    {
-        Squashed::Conflict(files) => {
-            return Ok(Landed::Conflict(format!(
-                "conflicts in {}",
-                files.join(", ")
-            )));
-        }
-        Squashed::Commit(commit, files) => (commit, files),
-    };
+    let (squash, files) =
+        match nmk_trunk::squash_commit(repo, &old, &input.heads, &input.message).await? {
+            Squashed::Conflict(files) => {
+                return Ok(Landed::Conflict(format!(
+                    "conflicts in {}",
+                    files.join(", ")
+                )));
+            }
+            Squashed::Commit(commit, files) => (commit, files),
+        };
     // Nothing new for the trunk (e.g. a repeat after a restart): only the check-off is left.
-    let base = if files.is_empty() { old.clone() } else { squash };
+    let base = if files.is_empty() {
+        old.clone()
+    } else {
+        squash
+    };
     let mut document = None;
     let mut tip = None;
     if let Some(spec) = &input.spec {
@@ -383,6 +390,8 @@ impl LandOutcome {
         match self {
             Self::Landed => "landed",
             Self::Conflict => "conflict",
+            Self::Checked => "checked",
+            Self::CheckWaits => "check_waits",
         }
     }
 }
@@ -603,9 +612,8 @@ impl WorkspaceRuntime {
                     }
                 }
                 for (change, spec) in &specs {
-                    if tick_later(&repo, &trunk.branch, spec).await? {
-                        out.ticked.push(change.clone());
-                    }
+                    let done = tick_later(&repo, &trunk.branch, spec).await?;
+                    out.ticked.push((change.clone(), done));
                 }
                 let head = nmk_trunk::branch_head(&repo, &trunk.branch)
                     .await?
@@ -657,8 +665,20 @@ impl WorkspaceRuntime {
                 {
                     self.nmk_landed(index, change, landed);
                 }
-                for change in std::mem::take(&mut out.ticked) {
-                    if let Some(change) = self.workspaces[index].nmk.changes.get_mut(&change) {
+                for (change, done) in std::mem::take(&mut out.ticked) {
+                    let outcome = if done {
+                        LandOutcome::Checked
+                    } else {
+                        LandOutcome::CheckWaits
+                    };
+                    nmk_journal::record(
+                        path,
+                        NmkEvent::Land,
+                        json!({"change": change, "outcome": outcome.as_str()}),
+                    );
+                    if done
+                        && let Some(change) = self.workspaces[index].nmk.changes.get_mut(&change)
+                    {
                         change.tick_pending = false;
                         self.mark_workspace_store_dirty();
                     }

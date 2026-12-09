@@ -69,7 +69,13 @@ pub(super) fn draw_blocks(
         let y = area.y + 1 + offset as u16;
         let label = block.label(change);
         let body = TuiRect::new(area.x, y, area.width.saturating_sub(width + 1), 1);
-        draw_text(frame, body, label.lines().next().unwrap_or_default(), TEXT, SURFACE);
+        draw_text(
+            frame,
+            body,
+            label.lines().next().unwrap_or_default(),
+            TEXT,
+            SURFACE,
+        );
         if area.width > width {
             let hit = TuiRect::new(area.right() - width, y, width, 1);
             draw_text(frame, hit, &button, GOLD, SURFACE);

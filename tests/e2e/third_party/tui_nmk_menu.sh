@@ -124,6 +124,8 @@ begin
     File.write(lockfile,"delivery\n")
     git.call('commit','-qam','delivery')
     head = git.call('rev-parse','HEAD')
+    # The gate passed on this candidate (trunk plus the delivery): landing skips its Suite.
+    tested = git.call('rev-parse',"#{head}^{tree}")
     git.call('switch','-q','main')
     File.write(lockfile,"user edit\n")
     nmk.delete(:environment_pause)
@@ -131,7 +133,7 @@ begin
     base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
     nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
       branches:{k1:'nmk/c4'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
-      deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, gate_trunk:trunk}},
+      deliveries:{k1:{plan:0, branch:'nmk/c4', head:head, tested_tree:tested}},
       reviews:[{round:1,summary:'Ready',results:{k1:'Ready'},status:'pending'}])
     %w[bbbbbb cccccc dddddd].each_with_index do |step,i|
       nmk[:changes]["c#{i+1}"] = base.merge(source_n:"n-root-r001-p001-t001-#{step}")
@@ -162,8 +164,10 @@ begin
       abort "#{args.first} failed: #{err}" unless ok.success?
       JSON.parse(out)
     end
-    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'c4') }
-    until_true('three blocked steps') { screen.scan('Blocked c4').size == 3 }
+    # M holds three changes with a reason: generic block items, shown on their own steps.
+    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Wait for c4 to land') }
+    held = ->(text) { %w[c1 c2 c3].all? { |c| text.include?("Blocked #{c}") } }
+    until_true('three blocked steps') { held.(screen) }
     frame = screen
     row = frame.lines.rindex { |line| line.include?('Keyboard') }
     click(frame.lines[row].index('Keyboard')+2,row+1,0)
@@ -172,7 +176,10 @@ begin
     until_true('acceptance draft displayed') { screen.include?('type done') }
     tmux('send-keys','-l','-t','menu:0.0','done')
     tmux('send-keys','-t','menu:0.0','Enter')
-    until_true('accepted but not landed') { registry.dig('changes','c4','blocked_paths') == ['Cargo.lock'] && screen.scan('Blocked c4').size == 3 }
+    until_true('accepted but not landed') do
+      registry.dig('changes','c4','blocks')&.any? { |b| b['action'] == 'land' && b['reason'].include?('Cargo.lock') } &&
+        held.(screen) && screen.include?('Blocked c4')
+    end
     tmux('send-keys','-t','menu:0.0','Escape')
     question = 'Keep the local Cargo.lock edits?'
     id = invoke.call(KEYBOARD_N,'ask-n','c4',question).fetch('decision_id')
@@ -189,13 +196,33 @@ begin
     click(frame.lines[row].index('Keyboard')+2,row+1,0)
     at("#{id}  #{question}")
     invoke.call(KEYBOARD_N,'answer',id,'Restore the fixture file.')
-    until_true('only the question clears') { text=screen; !text.include?('Awaiting reply') && text.scan('Blocked c4').size == 3 && registry.dig('decisions',id,'answer') }
+    until_true('only the question clears') { text=screen; !text.include?(question) && held.(text) && registry.dig('decisions',id,'answer') }
     messages = Dir.glob(File.join(File.dirname(@store),'nmk','*','events.jsonl')).flat_map { |path| File.readlines(path).map { |line| JSON.parse(line) } }
     abort 'local decision generated peer mail' if messages.any? { |ev| ev['ev']=='mail' && ev['head'].to_s.match?(/(?:decision|answer) #{id}\b/) }
     git.call('restore','Cargo.lock')
-    until_true('landed prerequisite clears all three rows') { text=screen; text.include?('Gamma') && !text.include?('Blocked c4') && registry.dig('changes','c4','landed_at') }
+    # Nothing retries by itself: the user continues the landing from the pending list.
+    sleep 1
+    abort 'the landing retried without the user' if registry.dig('changes','c4','landed_at')
+    continue_for = lambda do |change|
+      frame = until_true("[Continue] for #{change}") do
+        text = screen
+        text if text.lines.any? { |line| line.include?("Blocked  #{change} ") && line.include?('[Continue]') }
+      end
+      row = frame.lines.index { |line| line.include?("Blocked  #{change} ") && line.include?('[Continue]') }
+      click(cells(frame.lines[row].split('[Continue]', 2).first) + 2, row + 1, 0)
+    end
+    tmux('send-keys','-t','menu:0.0','F7') if screen.include?('Typing is paused')
+    continue_for.('c4')
+    until_true('continued landing') { registry.dig('changes','c4','landed_at') && registry.dig('changes','c4','blocks').to_a.empty? }
     abort 'delivery missing from trunk' unless git.call('show','HEAD:Cargo.lock') == 'delivery'
-    puts 'PASS local confirmation, silent answer and three dependent steps in the TUI'
+    # M's holds stay until the user continues each of them; gsdv does not tie them to c4.
+    abort 'landing c4 released the holds' unless held.(screen)
+    %w[c1 c2 c3].each do |c|
+      continue_for.(c)
+      until_true("hold on #{c} released") { registry.dig('changes',c,'blocks').to_a.empty? }
+    end
+    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| text.include?("Blocked #{c}") } }
+    puts 'PASS local confirmation, silent answer, continued landing and three released holds in the TUI'
     exit
   end
   if ARGV[1] == 'i18n'

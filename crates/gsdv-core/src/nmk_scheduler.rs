@@ -83,7 +83,10 @@ pub fn resume_blocker(state: &NmkState, worker: &str) -> Option<String> {
     }
     if blockers.iter().all(Option::is_some) {
         let waiting: Vec<&str> = blockers.into_iter().flatten().collect();
-        return Some(format!("held until the user continues: {}", waiting.join("; ")));
+        return Some(format!(
+            "held until the user continues: {}",
+            waiting.join("; ")
+        ));
     }
     None
 }

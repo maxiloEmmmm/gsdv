@@ -291,7 +291,9 @@ async fn run_make(make: &Make<'_>, job: &Job, run_id: &str, base: &Path) -> Resu
         results.push((suite, report));
     }
     let report = nmk_qa::judge(&cases, &results)?;
-    if job.purpose != crate::nmk_suite_run::SuitePurpose::Probe && report.verdict == nmk_qa::Verdict::Passed {
+    if job.purpose != crate::nmk_suite_run::SuitePurpose::Probe
+        && report.verdict == nmk_qa::Verdict::Passed
+    {
         for (suite, run) in &results {
             let archive = evidence.join("archive").join(&suite.name).join(&run.run_id);
             let destination = history.join(&suite.name).join(&run.run_id);

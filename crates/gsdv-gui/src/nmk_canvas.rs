@@ -113,8 +113,7 @@ pub fn show(
                                         .color(ant::ButtonColor::Primary),
                                 );
                                 if ant::tooltip(button, hint).clicked() {
-                                    action =
-                                        Some(NmkCanvasAction::Continue(change.to_owned(), id));
+                                    action = Some(NmkCanvasAction::Continue(change.to_owned(), id));
                                 }
                             }
                         }

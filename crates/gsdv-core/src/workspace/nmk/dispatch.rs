@@ -395,8 +395,10 @@ impl WorkspaceRuntime {
                     agent: actor.to_owned(),
                 };
                 self.nmk_hold(index, &change_id, action, &reason);
-                Ok(json!({"change_id": change_id, "held": actor, "reason": reason,
-                    "next": "End this turn; the user continues your work once the fix is in."}))
+                Ok(
+                    json!({"change_id": change_id, "held": actor, "reason": reason,
+                    "next": "End this turn; the user continues your work once the fix is in."}),
+                )
             }
             Command::Run { change_id, plan } => {
                 return self.nmk_probe_suite(index, actor, &change_id, plan);

@@ -61,7 +61,12 @@ impl WorkspaceRuntime {
 
     /// Drop the item of an action that went through; true when there was one.
     /// Example: c84 landed -> its landing item disappears.
-    pub(super) fn nmk_unhold(&mut self, index: usize, change_id: &str, action: &BlockedAction) -> bool {
+    pub(super) fn nmk_unhold(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        action: &BlockedAction,
+    ) -> bool {
         let path = self.workspaces[index].path.clone();
         let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
             return false;
@@ -87,7 +92,12 @@ impl WorkspaceRuntime {
     /// until that try finishes (refreshed when still held, gone when it went through); M's
     /// hold on work is released, since gsdv cannot tell what it waited for.
     /// Example: c84 landing item continued -> the lane tries c84 again.
-    pub(super) fn nmk_continue(&mut self, index: usize, change_id: &str, id: u64) -> Result<String, String> {
+    pub(super) fn nmk_continue(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        id: u64,
+    ) -> Result<String, String> {
         let path = self.workspaces[index].path.clone();
         let change = self.workspaces[index]
             .nmk
@@ -114,11 +124,19 @@ impl WorkspaceRuntime {
         self.nmk_probe_trunk(index);
         match &block.action {
             BlockedAction::Land => {
-                self.nmk_views.entry(path).or_default().continuing.insert(id);
+                self.nmk_views
+                    .entry(path)
+                    .or_default()
+                    .continuing
+                    .insert(id);
                 self.nmk_run_merge(index);
             }
             BlockedAction::Suite => {
-                self.nmk_views.entry(path).or_default().continuing.insert(id);
+                self.nmk_views
+                    .entry(path)
+                    .or_default()
+                    .continuing
+                    .insert(id);
                 self.nmk_suite_dispatch(index, change_id);
             }
             BlockedAction::Work { agent } => {
@@ -137,7 +155,9 @@ impl WorkspaceRuntime {
                     if agent != &manager {
                         self.nmk_notify(index, &manager, None, MailEntry::new(None, text));
                     }
+                    // The held K was not resumed; it starts (or takes the change) now.
                     self.nmk_advance_queue(index, agent);
+                    self.nmk_resume_workers(index);
                 }
             }
         }

@@ -336,7 +336,7 @@ impl WorkspaceRuntime {
     /// Start every K that holds open work gsdv may resume and is not running; idempotent.
     /// Runs after a full stop and whenever M restarts, so M's recovery summary ("gsdv
     /// resumes k3, k7") is what happens. Example: second resume in one process -> k3 starts.
-    fn nmk_resume_workers(&mut self, index: usize) {
+    pub(super) fn nmk_resume_workers(&mut self, index: usize) {
         let state = &self.workspaces[index].nmk;
         if state.environment_pause.is_some() || *self.workspace_store_paused.borrow() {
             return;
