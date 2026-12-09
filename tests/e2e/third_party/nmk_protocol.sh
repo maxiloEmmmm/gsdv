@@ -77,6 +77,32 @@ def suite_limit(old_value, value)
   end
 end
 
+# The NMK settings table shows the project rows (K with its migrated effort) and the
+# per-role global defaults, and its [Cancel] button closes it unsaved.
+def settings_table_renders
+  target = 'nmk:0.0'
+  click = lambda do |text|
+    line, y = until_true("visible #{text}") do
+      tmux('capture-pane', '-p', '-t', target).lines.each_with_index.find { |row, _| row.include?(text) }
+    end
+    x = line.index(text) + text.length / 2 + 1
+    tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
+  end
+  click.call('NMK Settings')
+  table = until_true('settings table') do
+    screen = tmux('capture-pane', '-p', '-t', target)
+    screen if screen.include?('Shared Codex provider') && screen.include?('[Cancel]')
+  end
+  rows = table.lines
+  abort "project K row lacks its effort: #{table}" unless rows.any? { |l| l.match?(/\bK\s+D ▾\s+D\s+medium ▾/) }
+  %w[N M].each do |role|
+    abort "global #{role} defaults: #{table}" unless rows.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh ▾\s+opus-5\.5\s+high ▾/) }
+  end
+  abort "global K defaults: #{table}" unless rows.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high ▾\s+opus-5\.5\s+high ▾/) }
+  click.call('[Cancel]')
+  until_true('Cancel did not close the table') { !tmux('capture-pane', '-p', '-t', target).include?('Shared Codex provider') }
+end
+
 # Read the private ledger. Example: registry['changes']['c1'].
 def registry
   JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
@@ -622,6 +648,7 @@ def round7(tmp, binary)
       end
     end
   end
+  settings_table_renders
   suite_limit(2, 1)
   # Capture PIDs before Ctrl-C and verify both the recipe and the lease heartbeat exit.
   begin

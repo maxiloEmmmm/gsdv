@@ -5679,7 +5679,7 @@ impl TuiState {
             Outcome::Cancel => {
                 app.common.overlays.remove(id);
             }
-            Outcome::Open(layer) => app.open_tui_layer(layer),
+            Outcome::Open(layer) => app.open_tui_layer(*layer),
             Outcome::Submit => {
                 let language = app.common.app_language;
                 if let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)

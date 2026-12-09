@@ -112,7 +112,7 @@ pub(super) enum Outcome {
     /// Close without saving.
     Cancel,
     /// Open a popup layer, e.g. a dropdown.
-    Open(TuiLayer),
+    Open(Box<TuiLayer>),
 }
 
 /// Open settings draft for one workspace.
@@ -256,10 +256,10 @@ impl Table {
                     self.models.role_mut(role).models.get_mut(kind).effort = level;
                 }
             }
-            (Cell::Global(role, kind, Field::Effort), Value::Effort(level)) => {
-                if level.is_none_or(|level| level.supported(kind)) {
-                    self.defaults.roles[role.index()].get_mut(kind).effort = level;
-                }
+            (Cell::Global(role, kind, Field::Effort), Value::Effort(level))
+                if level.is_none_or(|level| level.supported(kind)) =>
+            {
+                self.defaults.roles[role.index()].get_mut(kind).effort = level;
             }
             (cell, Value::Text(text)) => {
                 if let Some(value) = self.text_mut(cell) {
@@ -589,7 +589,7 @@ impl Table {
                 if let Some(layer) =
                     at.and_then(|at| self.dropdown(parent, DropTarget::Cell(self.focus), at))
                 {
-                    return Outcome::Open(layer);
+                    return Outcome::Open(Box::new(layer));
                 }
             }
             KeyCode::Backspace => {
@@ -625,14 +625,14 @@ impl Table {
             Item::Button(Button::Cancel, _) => Outcome::Cancel,
             Item::Header(column @ (Column::Agent | Column::Effort)) => self
                 .dropdown(parent, DropTarget::Column(column), rect)
-                .map_or(Outcome::None, Outcome::Open),
+                .map_or(Outcome::None, |layer| Outcome::Open(Box::new(layer))),
             Item::Header(column) => self
                 .column_form(parent, column, language)
-                .map_or(Outcome::None, Outcome::Open),
+                .map_or(Outcome::None, |layer| Outcome::Open(Box::new(layer))),
             Item::Cell(cell) if self.editable(cell) => {
                 self.focus = cell;
                 self.dropdown(parent, DropTarget::Cell(cell), rect)
-                    .map_or(Outcome::None, Outcome::Open)
+                    .map_or(Outcome::None, |layer| Outcome::Open(Box::new(layer)))
             }
             _ => Outcome::None,
         }
