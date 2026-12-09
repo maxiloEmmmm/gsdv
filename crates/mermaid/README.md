@@ -52,6 +52,7 @@ GUI：`diagram::egui::layout(&parsed, Some(ctx), &eguidiagram::Style::mermaid())
 | 样式 | `classDef`（含 `default`）、`class a,b c`、`A:::c`、`style`（fill / stroke / color / stroke-width / stroke-dasharray / font-weight）、`linkStyle 0,1` / `linkStyle default` |
 | 文字 | `"引号"`、`` "`Markdown`" ``（粗体 / 斜体 / 代码 / 换行）、`<br>`、`<b>` `<i>` 等标签、`#quot;` `#9829;` `&amp;` 实体、CJK（按显示宽度） |
 | 曲线 | 默认 `basis`；`flowchart.curve`、`linkStyle … interpolate`、`e1@{ curve: … }`（矢量后端画曲线，终端是正交折线） |
+| 动画 | 边流动 `e1@{ animate: true }`（= fast）、`e1@{ animation: fast \| slow }`（虚线 9,5，fast 45 px/s、slow 18 px/s，从起点流向终点）→ `Flowchart::flows`；边 id 是显式 `e1@` 或 mermaid 默认 `L_起点_终点_n`（同一对端点第二条起 `n` 是"前面的条数 + 1"），撞了加 `_2`；同一个显式 id 归第一条边。flowchart 与序列图都带 gsdv 的默认过渡（`Motion::mermaid_default()`：重写时平移 / 淡入淡出，首次显示不播）。节点 `@{ animate / animation }` 静默忽略 |
 | 配置 | frontmatter `config:` 与 `%%{init: …}%%`：`curve`、`nodeSpacing`、`rankSpacing`、`wrappingWidth`、`theme`、`themeVariables` |
 | 其他 | `%%` 注释、`;` 分隔、YAML frontmatter 的 `title`、`accTitle` / `accDescr`（忽略） |
 
@@ -74,7 +75,8 @@ mermaid 仓库文档与测试里抽出的 785 个 flowchart、381 个 sequenceDi
 - `click` / `callback` / `href` 交互（终端没有链接目标）。
 - 配置里与布局 / 外观有关但没实现的键（`look: handDrawn`、`layout: elk`、`fontFamily` 等）：汇成一条警告。
 - 节点图标 / 图片（`icon:`、`img:` 只显示文字；`fa:fa-check` 这类有等价单宽符号的画成 `√` `×` `●` `★` 箭头等，
-  其余图标去掉）、边动画（`e1@{ animate: true }`）。
+  其余图标去掉）。
+- 用 `classDef` 写 `animation:` 的边动画（mermaid 文档的另一种写法）不解析，只认 `e1@{ animate / animation }`。
 - `flowchart-elk` / `layout: elk`、`look: handDrawn`：警告，按普通分层布局、普通外观画。
 
 序列图消息与便签的 `wrap:` / `nowrap:` 前缀逐条生效（`wrap:` 按 150px / 24 列折行）；没有任何折行设置时，

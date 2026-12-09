@@ -6,13 +6,14 @@
 
 use std::collections::HashMap;
 
-use super::shapes;
+use super::{edge_id, flow, shapes};
 use crate::source::Prepared;
 use diagram::diag::{Diagnostic, Error, Limits, WarningKind};
 use diagram::flowchart::{Cluster, Direction, Edge, EndRef, Flowchart, Node};
 use diagram::geom::{Curve, LineKind, Marker, Symbol};
 use diagram::style::StyleProps;
 use diagram::text::{Label, parse_label};
+use vizshape::motion::Flow;
 
 /// 解析 `TB` / `TD` / `BT` / `LR` / `RL`（以及 mermaid 的 `v` `^` `>` `<` 简写）。
 pub fn parse_direction(s: &str) -> Option<Direction> {
@@ -74,6 +75,10 @@ struct EdgeBuild {
     length: usize,
     id: Option<String>,
     line: usize,
+    /// `e1@{ animate: true }`（mermaid：没有 `animation` 时按 fast 流动）。
+    animate: bool,
+    /// `e1@{ animation: fast | slow }`：优先于 `animate`。
+    animation: Option<Flow>,
 }
 
 /// 一个连线记号。
@@ -633,9 +638,57 @@ impl<'a> Parser<'a> {
 
     // ---- 节点链 ----
 
+    /// `e1@{ … }` 的属性：`curve`（矢量后端的曲线）、`animate: true | false`、`animation: fast | slow`
+    /// （边流动，见 [`flow`]）；别的键与认不出的值给警告。同一条边可以写多次，后写的覆盖（mermaid 一样）。
+    ///
+    /// 示例：`animate: true, curve: linear` -> 边 0 流动（fast）、曲线 linear；`animation: medium` -> 警告。
+    fn edge_props(&mut self, edge: usize, id: &str, body: &str, start: usize) {
+        let mut ignored = Vec::new();
+        for part in body.split(',') {
+            let Some((k, v)) = part.split_once(':') else {
+                continue;
+            };
+            let (k, v) = (k.trim(), v.trim().trim_matches(|c| c == '"' || c == '\''));
+            match k {
+                "curve" => match Curve::from_name(v) {
+                    Some(c) => self.edge_curves.push((Some(edge), c)),
+                    None => ignored.push(k.to_string()),
+                },
+                "animate" => match v {
+                    "true" => self.edges[edge].animate = true,
+                    "false" => self.edges[edge].animate = false,
+                    _ => self.warn(
+                        WarningKind::Degraded,
+                        start,
+                        format!("`animate: {v}` of `{id}` is not true / false; ignored"),
+                        None,
+                    ),
+                },
+                "animation" => match flow::preset(v) {
+                    Some(f) => self.edges[edge].animation = Some(f),
+                    None => self.warn(
+                        WarningKind::Degraded,
+                        start,
+                        format!("edge animation `{v}` of `{id}` is unknown; ignored"),
+                        Some("use `animation: fast` or `animation: slow`"),
+                    ),
+                },
+                _ => ignored.push(k.to_string()),
+            }
+        }
+        if !ignored.is_empty() {
+            self.warn(
+                WarningKind::Ignored,
+                start,
+                format!("edge properties of `{id}` ignored: {}", ignored.join(", ")),
+                None,
+            );
+        }
+    }
+
     fn chain(&mut self) -> Result<(), Error> {
         let start = self.pos;
-        // `e1@{ animate: true }`：边的属性（动画、曲线），终端里用不上，整条跳过。
+        // `e1@{ animate: true, curve: linear }`：边的属性（流动动画、曲线）。
         if let Some(id) = self.read_id() {
             if let Some(&edge) = self.edge_ids.get(&id)
                 && self.at_props()
@@ -651,26 +704,7 @@ impl<'a> Parser<'a> {
                         rest.get(2..).unwrap_or("")
                     }
                 };
-                // `curve: linear` 给矢量后端；`animate` / `animation` 是动画，静态图里没有。
-                let mut ignored = Vec::new();
-                for part in body.split(',') {
-                    let Some((k, v)) = part.split_once(':') else {
-                        continue;
-                    };
-                    let (k, v) = (k.trim(), v.trim().trim_matches(|c| c == '"' || c == '\''));
-                    match (k, Curve::from_name(v)) {
-                        ("curve", Some(c)) => self.edge_curves.push((Some(edge), c)),
-                        _ => ignored.push(k.to_string()),
-                    }
-                }
-                if !ignored.is_empty() {
-                    self.warn(
-                        WarningKind::Ignored,
-                        start,
-                        format!("edge properties of `{id}` ignored: {}", ignored.join(", ")),
-                        None,
-                    );
-                }
+                self.edge_props(edge, &id, body, start);
                 return Ok(());
             }
             self.pos = start;
@@ -737,8 +771,9 @@ impl<'a> Parser<'a> {
                             )
                             .hint("split the diagram into smaller ones"));
                     }
+                    // 同一个 id 写在多条边上时归第一条（mermaid：后面的边改用默认 id）。
                     if let Some(id) = &link.id {
-                        self.edge_ids.insert(id.clone(), self.edges.len());
+                        self.edge_ids.entry(id.clone()).or_insert(self.edges.len());
                     }
                     self.edges.push(EdgeBuild {
                         from: a,
@@ -750,6 +785,8 @@ impl<'a> Parser<'a> {
                         length: link.length,
                         id: link.id.clone(),
                         line,
+                        animate: false,
+                        animation: None,
                     });
                 }
             }
@@ -1460,11 +1497,24 @@ impl<'a> Parser<'a> {
             })
             .collect();
         let node_cluster: Vec<Option<usize>> = kept.iter().map(|&i| self.node_cluster[i]).collect();
+        // 边 id 按源码里的端点名（接到子图上的边也是写下的名字），与 mermaid 一致。
+        let edge_ids = edge_id::assign(self.edges.iter().map(|e| {
+            (
+                self.nodes[e.from].id.as_str(),
+                self.nodes[e.to].id.as_str(),
+                e.id.as_deref(),
+            )
+        }));
         let mut edges: Vec<Edge> = Vec::with_capacity(self.edges.len());
-        for e in &self.edges {
+        let mut flows: Vec<(usize, Flow)> = Vec::new();
+        for (e, id) in self.edges.iter().zip(edge_ids) {
             let (Some(from), Some(to)) = (remap[e.from], remap[e.to]) else {
                 continue;
             };
+            // mermaid：`animation` 优先，否则 `animate: true` 是 fast。
+            if let Some(f) = e.animation.or(e.animate.then_some(flow::FAST)) {
+                flows.push((edges.len(), f));
+            }
             edges.push(Edge {
                 from,
                 to,
@@ -1474,7 +1524,7 @@ impl<'a> Parser<'a> {
                 end: e.end,
                 length: e.length,
                 style: StyleProps::default(),
-                id: e.id.clone(),
+                id,
                 line: e.line,
             });
         }
@@ -1545,6 +1595,8 @@ impl<'a> Parser<'a> {
             edges,
             clusters,
             edge_curves,
+            flows,
+            motion: None,
         })
     }
 }
