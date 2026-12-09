@@ -2300,7 +2300,7 @@ fn workspace_helix_reuse_respawns_for_different_workdir() {
     ));
 }
 
-/// 验证 reviewer 和 Agent 文件行打开必须完整目标一致。
+/// 验证 Agent 文件行打开 Helix 时，文件和行号都一致才复用。
 #[test]
 fn exact_helix_reuse_requires_file_and_line_to_match() {
     let workdir = PathBuf::from("/tmp/demo");

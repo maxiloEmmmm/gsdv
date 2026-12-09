@@ -1131,7 +1131,7 @@ fn terminal_ime_cursor_rect(
 
 /// 根据 egui IME 事件推导 Agent terminal 当前帧组合态。
 ///
-/// egui 0.37 不再转发 winit 的 Enabled/Disabled：非空 `Preedit` 表示正在组字，
+/// egui 0.37 起不再转发 winit 的 Enabled/Disabled：非空 `Preedit` 表示正在组字，
 /// 空 `Preedit` 表示输入法收起，`Commit` 是最终结果。
 /// 需要跨事件保留“这一帧仍由 IME 接管按键”的语义。例：`Commit("你")` -> 2 cells。
 fn terminal_ime_frame_state(
