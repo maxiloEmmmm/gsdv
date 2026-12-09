@@ -11,8 +11,7 @@ show the structure at a glance. Pick by the question the reader has:
 | who talks to whom (services, imports, people) | `forceGraph` |
 | how strongly each pair is linked (co-changes, traffic between teams) | `chord` |
 
-Each block below passes `chart-check --strict --render` and reads in a ~55-column TUI panel and in
-the GUI. In a panel, use the same spec in a `chart` block (`{"type":"chart","height":12,"spec":{…}}`)
+Each example can be checked with `chart-check --strict --render`. In a panel, use the same spec in a `chart` block (`{"type":"chart","height":12,"spec":{…}}`)
 or inside a `md` block's ```chart fence.
 
 Hierarchy: data is one root object (`name`, `children`, leaf `value`), wrapped as `{"value": …}`.
@@ -79,9 +78,9 @@ Pairwise strength: weighted `links` only; node names come from the links.
 
 ## Limits
 
-- Keep it small: about 4–12 nodes and short names (≤ 10 characters). In the TUI, sankey bands and
-  chord ribbons are told apart by color, and labels of crowded nodes overlap.
-- `forceGraph` places nodes by simulation: no arrows, no ranks, no left-to-right order. Flowcharts,
-  state machines, sequence diagrams and dependency DAGs with a direction are ```mermaid diagrams
-  instead (see `diagrams.md`).
+- In the TUI, color distinguishes sankey bands and chord ribbons. Check for overlapping labels
+  where many flows meet.
+- `forceGraph` places nodes by simulation. For a dependency DAG with labeled arrows or
+  interactive groups, use G6 (`graphs.md`). For the order of a particular exchange, use a
+  sequence diagram (`diagrams.md`).
 - A `sankey` must not contain cycles (A → B → A).

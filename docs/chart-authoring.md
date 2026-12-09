@@ -33,7 +33,7 @@ end of a task) — in a Markdown file or a `gsdv panel` next to the conversation
 4. `encode` maps channels to **field names that exist in the data** (exact spelling and case).
 5. `transform` is an **array**: `[{"type": "stackY"}]`. `coordinate` and every `scale.<channel>`
    are **objects**: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
-6. Set `height` in pixels: rows = height / 16 (default 16 rows). 160–256 suits most charts.
+6. Set `height` in spec pixels when the chart needs a particular height. In the TUI, 16 pixels correspond to roughly one row.
 7. Run the validator; fix what it reports (errors name the JSON path and the fix).
 
 ## Mental model
@@ -884,8 +884,9 @@ an expression evaluated to null, a `filter` removed every row, or y values are s
 
 ## Diagrams (Mermaid)
 
-Charts show amounts. For structure with arrows or an order — architecture, request paths, state /
-decision flows, protocol handshakes — write a `mermaid` fenced block instead. gsdv renders two
+Use a Mermaid flowchart to follow a decision rule, or a sequence diagram to trace the order of
+messages between parties. Use a G6 graph to inspect the available paths through a topology or
+a G2 Sankey chart to follow quantities as they split and rejoin. gsdv renders two
 Mermaid types with its own layout (TUI and GUI previews, Live Panel `md` blocks): `flowchart` /
 `graph` and `sequenceDiagram`.
 
@@ -915,7 +916,7 @@ sequenceDiagram
   which checks `mermaid` blocks next to `chart` blocks.
 - Wide diagrams: the GUI scales down to fit (text ≥ 10pt), then scrolls sideways; the TUI tries
   tighter spacing and wrapped labels, then scrolls sideways (click, then ←/→ or drag).
-- Keep labels short and diagrams to about 3–12 nodes; prefer `LR` for chains, `TD` for trees.
+- Choose the direction from the relationship being drawn. `LR` suits a chain and `TD` suits a tree.
 - Syntax summary and examples: the gsdv-chart skill's `diagrams.md`; supported syntax and limits:
   `crates/mermaid/README.md`.
 
@@ -926,9 +927,8 @@ Markdown preview (TUI and GUI) and `md` blocks in Live Panels render them; every
 (GitHub, editors) shows the `:::` lines as plain text and keeps all the content, so a report
 stays readable everywhere.
 
-A multi-column layout helps when two charts are meant to be compared, when a chart needs a short
-explanation next to it, or when a report summarises several areas at a glance. A single chart or
-a long narrative reads better in the normal top-to-bottom flow.
+Group charts that the reader should compare in a row, or give an explanation and its figure
+neighboring columns. Closing a row restores the full document width for the next passage or figure.
 
 ````text
 Intro paragraph…

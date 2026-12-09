@@ -7,17 +7,11 @@ output looks like gsdv rather than mermaid.js, but the syntax is Mermaid's.
 
 ## When a diagram helps
 
-Charts show amounts; diagrams show structure with a direction or an order:
-
-- architecture and data flow: which component calls which, where a request goes;
-- request paths and pipelines: gateway → auth → queue → workers → storage;
-- state and decision flows: retries, branches, a state machine;
-- protocol handshakes and call sequences: who sends what to whom, in which order, with
-  alternatives and loops (`sequenceDiagram`).
-
-They usually read better than an ASCII drawing in a ```text block, and they stay editable. For
-a plain ordered checklist a `steps` panel block or a list is enough; for who-talks-to-whom without
-a direction, see `relations.md` (`forceGraph`).
+Use a flowchart when a reader can work through a rule by following a labeled branch. Use a
+sequence diagram when participants act on messages and the vertical order explains what each
+knows at the time. For a map of possible paths through the same participants, G6 can keep
+the paths and their costs visible together (`graphs.md`). For how much travels along each path,
+G2 can encode volume as band width (`relations.md`).
 
 ## Flowchart
 
@@ -84,8 +78,7 @@ sequenceDiagram
   `-`, double-click), a minimap for the overflow, and a long sequence keeps its participant row
   pinned at the top. Size alone is therefore no reason to split a diagram; splitting pays off
   when the parts are separate ideas.
-- Short labels (a few words; `<br>` for a second line) read well everywhere, including a
-  ~55-column panel; about 3–12 nodes show at a glance without browsing.
+- Use `<br>` to break a long node label at a meaningful point.
 - `LR` suits chains and pipelines; `TD` suits trees and decision flows.
 - Diagrams work inside `:::: row` / `::: col` layouts (see `layout.md`), e.g. a diagram next to a
   bullet list of notes.

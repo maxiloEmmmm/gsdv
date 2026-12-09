@@ -1,32 +1,36 @@
 # Explaining and presenting with a panel
 
-A text-only panel (one Markdown block with an ASCII diagram) adds little over the chat reply. The
-panel's strength is mixing block types, each carrying the part it shows best:
+Choose the arrangement from the relationship between the material. For example, two route maps
+can share a row so the reader can compare where the paths diverge. A later row can pair a passage
+with a close-up of the junction it describes. A paragraph after either row spans the panel again.
+When two measurements need a common axis, put the series on the same plot.
+
+A panel's `layout` field chooses where it opens. Arrange content inside it with `blocks`, using a
+`row` with `children` for a comparison and optional `weights` for unequal column widths.
 
 | content | block |
 |---|---|
-| what it is, in two or three sentences | `md` intro (often in a `row` next to a chart) |
-| a flow, request path, lifecycle, sequence of phases | `steps` (states can mark the step the reply is talking about) |
-| options or components side by side | `table` |
+| a passage introducing or interpreting a figure | `md` before, beside or after the figure |
+| a checklist or progress through named phases | `steps` (mark the current step) |
+| options or components with short, comparable values | `table` for the values, wrapping `md` for their interpretation |
 | a few key numbers (limits, sizes, counts, before / after) | `stat` cards in a `row` |
 | any series of numbers: latencies, sizes, counts, shares, timelines | `chart` (bar, line, pie…; see gsdv-chart) |
 | a hierarchy: module / package tree, what a size or time is made of | `chart` with `tree`, `partition` or `treemap` |
 | a volume moving between stages: request routing, funnel, budget split | `chart` with `sankey` |
-| who talks to / depends on whom, without a direction or order | `chart` with `forceGraph` |
-| architecture, request path, state / decision flow with arrows | `md` with a ```` ```mermaid ```` flowchart |
+| which route is available, which components share a dependency, which group contains them | `md` with a ```` ```g6 ```` graph. Label the links, keep candidate paths visible together, and place the inference alongside it. |
+| how a rule branches on a condition | `md` with a ```` ```mermaid ```` flowchart |
 | a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
-| dependencies, a network, an org / module tree, clusters (relations without a fixed order) | `md` with a ```` ```g6 ```` graph (gsdv-chart's `graphs.md`) |
+| the point where one option overtakes another | a single `chart` with common axes for both series, followed by the calculation for the crossover |
 | how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
 
-The relation specs (verified in a ~55-column TUI panel and the GUI) are in gsdv-chart's
-`relations.md`; keep them to about 4–12 nodes. Directed flowcharts and sequence diagrams are
+Examples of relation specs are in gsdv-chart's `relations.md`. Directed flowcharts and sequence diagrams are
 ```` ```mermaid ```` blocks inside an `md` block (gsdv-chart's `diagrams.md`); they sit well next to a
 `table` of the parties or the numbers, e.g. a `row` with the sequence diagram and a table. In a
 panel they are browsable like in the preview (pan / zoom, minimap, pinned participant row in long
 sequences), so a long handshake can stay one diagram; the source is written inline in the `md`
 text (`file=` is not resolved in panels).
 
-A typical explanation layout, verified in the TUI and GUI panel (numbers here are illustrative):
+This example pairs a description of a write path with measured latency, then continues below the row.
 
 ```sh
 "${GSDV_BIN:-gsdv}" panel send --id explain - <<'JSON'
@@ -52,8 +56,7 @@ JSON
 ```
 
 Later turns can update single blocks (`panel set --id explain --block flow --json '{"patch":…}'`)
-instead of resending the layout. Keep block texts short: the panel is often ~55 columns wide in the
-TUI; long table cells and chart titles are cut.
+while preserving the surrounding layout.
 
 ## More layouts
 

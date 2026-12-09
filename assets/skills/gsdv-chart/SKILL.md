@@ -1,12 +1,19 @@
 ---
 name: gsdv-chart
-description: "Charts, diagrams and graphs for explaining or presenting in gsdv: data charts for latencies, sizes, counts, shares, timelines, comparisons, analysis results, reports, plans and dashboards (```chart, G2 v5 JSON); flowcharts and sequence diagrams for request paths, pipelines, state / decision flows and protocol handshakes (```mermaid); node-link graphs for relations, dependencies, networks, hierarchies, org trees and topologies, colored by data and explorable with hover, select, fold and zoom (```g6, G6 v5 JSON). They render in gsdv Live Panels beside the chat and in the Markdown preview; in gsdv this is usually clearer than ASCII charts or diagrams, images or a separate visualize skill."
+description: "Use only within gsdv. Create and validate native figures for Markdown and Live Panels. Use G6 to explore topology, groups and paths, G2 to compare values, thresholds and flows, and Mermaid to trace decisions or message order."
 ---
 
-Use this when numbers would read better as a picture: while explaining something to the user (put
-the chart in a Live Panel next to the chat, see the gsdv-panel skill), in a Markdown file you write
-(plan, report, dashboard, notes), or when the user asks for a chart. gsdv renders a fenced block
-whose info string is `chart` as a live chart; the block holds one AntV G2 v5 JSON spec:
+Choose the visual operation the reader needs to perform.
+
+| What can the reader do with the evidence? | Native figure |
+|---|---|
+| Trace competing routes, find what shares a dependency, inspect a boundary | `g6`. Keep alternatives on one topology. Label important edges, distinguish the chosen or failed link, group members with a combo or outline a set with a hull. See `graphs.md`. |
+| Locate a crossover, compare a distribution to a limit, follow how a total splits | `chart` (G2). Put competing series on shared axes, layer a reference line over observations, or encode additive flows as Sankey band widths. See `patterns.md` and `relations.md`. |
+| Work through a decision rule, or determine which party can act next from message order | `mermaid` flowchart or sequence diagram. Name the condition or message on the arrow. See `diagrams.md`. |
+
+Match each encoding to a stated meaning. A directed edge can be a dependency in G6, a quantity in a G2 Sankey, or a message in a sequence. For interaction, name an element to inspect and what should change. Use the local JSON examples and schema when translating an AntV Playground idea into gsdv. JavaScript event handlers in web demos require a local declarative equivalent. For arranging figures, see `layout.md` for Markdown or the gsdv-panel skill for Live Panels.
+
+A `chart` fence takes one G2-compatible JSON specification.
 
 ````markdown
 ```chart
@@ -29,8 +36,8 @@ whose info string is `chart` as a live chart; the block holds one AntV G2 v5 JSO
    legend), `size`, `shape`, `series`, `key`.
 5. `transform` is an array: `[{"type": "stackY"}]`. `coordinate` and `scale.<channel>` are
    objects: `{"type": "theta"}`, `{"y": {"type": "log"}}`.
-6. Set `height` in px: rows = height / 16 (default 16 rows). 160–256 for most charts.
-   Without `height` the TUI uses 16 rows and the GUI 320 px — set it when the size matters.
+6. A Markdown chart can specify `height` in spec pixels. In the TUI, 16 spec pixels correspond
+   to roughly one terminal row. Omit the height to use the renderer’s default.
 7. Callbacks are expressions: `{"expr": "d.done / d.total"}` (`d` = row, `i` = index; formatters
    use `value`). Formatters: `".1%"`, `",.0f"`, `"%Y-%m"`.
 
@@ -56,8 +63,8 @@ preview when a chart draws 0 marks (null expression, everything filtered, string
 - `layout.md` — charts side by side in Markdown (`:::: row` / `::: col`).
 - `relations.md` — structure instead of amounts: hierarchy (`tree`, `partition`, `treemap`), flows
   with volumes (`sankey`), who connects to whom (`forceGraph`), pairwise strength (`chord`).
-- `diagrams.md` — ```mermaid flowcharts and sequence diagrams (architecture, request paths, state /
-  decision flows, protocol handshakes): when they help, syntax, sizes (big ones are browsable
+- `diagrams.md` — ```mermaid flowcharts and sequence diagrams (branch conditions, state
+  transitions, protocol handshakes): when they help, syntax, sizes (big ones are browsable
   with pan / zoom), `.mmd` files, checking.
 - `graphs.md` — ```g6 node-link graphs (relations, dependencies, networks, hierarchies, topologies):
   which block fits (chart vs mermaid vs g6), data, layouts, legend / title / hull, interaction,

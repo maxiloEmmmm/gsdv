@@ -1,23 +1,23 @@
 ---
 name: gsdv-panel
-description: "Explain, teach or present things visually next to the chat in gsdv: how something works (architecture, protocol, design), option comparisons, plan reviews, analysis results, end-of-task summaries. Opens a Live Panel beside the reply with Markdown, charts, flowcharts and sequence diagrams, relation / network graphs, tables, step flows and stat cards (`gsdv panel`); in gsdv this is usually clearer than ASCII diagrams or a separate visualize/diagram skill. Also live progress, charts and logs for long-running commands (`gsdv watch`)."
+description: "Use only within gsdv. Open, arrange and update Live Panels beside the chat. Compose Markdown, charts, images and tables in rows and columns, or use gsdv watch to display command progress and logs."
 ---
 
-gsdv can show a **Live Panel** next to (or over) the agent chat: Markdown, charts, tables, step
-lists, stat cards, progress bars, logs and images. The user reads it side by side with your reply,
-so the reply can stay short. Nothing opens unless you send something; whether a panel helps is your
-call.
+Compose the panel around what the reader should see together. Two figures that answer the same
+question can share a row. A passage can sit beside the figure it explains. The next paragraph or
+figure can span the full panel. Use `row` for side-by-side blocks, `col` for a vertical group inside a
+row, and ordinary top-level blocks for full-width sections.
+Use tables for short labels and values. Put reasoning and worked calculations in wrapping
+Markdown beside or below the figures so each step stays readable in a narrow panel.
 
-Typical uses:
+Plan the composition as a canvas that can extend as far as the material calls for in either
+direction. If the host supplies the visible width and height, use them as an optional guide for
+individual labels, figures or comparisons. The current GUI and TUI scroll the document vertically
+and divide a row's visible width among its children. Large Mermaid and G6 figures also support
+panning within the figure.
 
-- **Explaining and presenting** — how a system or protocol works, a design or architecture,
-  options compared, analysis results, a plan for review, an end-of-task report. Mixing block types
-  (`md` intro, `steps` for flows, `table` for comparisons, `stat` for key numbers, `chart` for any
-  numbers, a ```` ```mermaid ```` diagram in `md` for arrows and sequences, a ```` ```g6 ```` graph in
-  `md` for relations and hierarchies) reads better than one
-  Markdown block with ASCII art: see `explain.md`.
-- **Progress of long or streaming work** — builds, test suites, migrations, benchmarks:
-  `gsdv watch` with progress, step list, live chart and log tail: see `watch.md`.
+For panel composition see `explain.md`. For the specification of an individual chart or diagram,
+see `../gsdv-chart/SKILL.md`. For live output from a command, see `watch.md`.
 
 ## Core commands
 

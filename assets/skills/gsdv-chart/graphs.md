@@ -9,14 +9,16 @@ options object as strict JSON; callbacks are expressions, as in ```chart blocks.
 | What the picture says | Block |
 |---|---|
 | amounts: sizes, counts, trends, shares, distributions | ```chart (G2) |
-| a flow with a direction or an order: request path, pipeline, decision / state flow, handshake | ```mermaid (`flowchart`, `sequenceDiagram`) |
-| relations: who depends on / talks to / owns whom; a network, a hierarchy or org tree, a topology, clusters; data-driven node colors and sizes; more nodes than you would hand-place | ```g6 |
+| branches of a rule or the order in which named participants exchange messages | ```mermaid (`flowchart`, `sequenceDiagram`) |
+| trace a route through a topology, compare candidate paths, or explore ownership, dependencies and shared failure domains | ```g6 |
 
-Mermaid is quick to write by hand for a dozen boxes in an order. G6 takes the data (nodes, edges,
-groups) and lays it out (force, tree, radial, grid, …), colors it by a data field and lets the
-reader explore it: hover highlights neighbours, click selects, double-click folds a group or
-subtree, the view pans and zooms. A chart's `forceGraph` / `tree` marks (see `relations.md`) are
-data views inside a chart; a ```g6 block is a standalone graph with groups, layouts and interaction.
+Use a node for each entity and give each edge one clear meaning. When exploring reachability,
+draw alternatives on the same map. An edge label can carry a cost or status. Stroke and a label
+can pick out the route the text asks the reader to follow. To compare two states, reuse coordinates
+or a stable layout. Choose a combo when folding a group should simplify the map, a hull when the
+boundary and its members should stay visible together, and degree-one highlighting when the
+reader needs to trace immediate neighbours. In the caption name a node or group to inspect and
+the relationship the reader should find. [G6 combo playground](https://g6.antv.antgroup.com/en/examples/behavior/combo/collapse-expand/) · [Neighbour highlighting](https://g6.antv.antgroup.com/en/examples/behavior/highlight-element/activate-relations/) · [Hull](https://g6.antv.antgroup.com/en/examples/plugin/hull/basic/)
 
 ## Example
 
@@ -103,8 +105,8 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
 - `width` / `height` (px) are the layout viewport (default 640×480); the figure itself is cropped
   to the content. A large graph fits the width first and stays browsable in place (pan, zoom,
   minimap), like big diagrams; size alone is no reason to split one.
-- Short labels read well in a ~55-column panel; long ones are better as `tooltip` text or in
-  `data` with a `legend`.
+- Use the node label for the name readers need while navigating. A `tooltip` or `legend` can carry
+  an explanation shared by several nodes.
 - `collapsed: true` on a combo (or `style.collapsed` on a tree node) starts it folded, which keeps
   a big structure readable until the reader opens a part.
 
