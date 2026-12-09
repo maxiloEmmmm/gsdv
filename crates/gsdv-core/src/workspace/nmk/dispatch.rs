@@ -13,6 +13,7 @@ mod target;
 
 use super::draft::Action;
 use super::result::Handled;
+use super::spec::SpecActor;
 use super::*;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_mailbox::MailEntry;
@@ -191,14 +192,17 @@ impl<D: Default> WorkspaceRuntime<D> {
             Command::Submit { kind, text } => {
                 let source = self.nmk_check_submitter(index, actor, kind)?;
                 if kind == NmkTaskKind::Development {
-                    let trunk = self.nmk_spec_branch(index, &source.repo)?;
+                    // Cases are read from the step's repository on its spec branch.
+                    let branch = self.nmk_spec_branch(index, &source.repo)?;
+                    let repo = self.nmk_repo_path(index, &source.repo);
                     return Ok(Handled::Submit(super::spec::SubmitJob {
                         workspace: req.workspace,
                         actor: req.agent_id,
                         token: req.token,
                         text,
                         node: source,
-                        trunk,
+                        repo,
+                        branch,
                         agent: None,
                     }));
                 }
@@ -219,7 +223,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 return self
                     .nmk_spec_job(
                         index,
-                        actor,
+                        SpecActor::Node(actor),
                         &node,
                         crate::nmk_spec::Edit::Replace { old, new },
                     )
@@ -229,9 +233,43 @@ impl<D: Default> WorkspaceRuntime<D> {
                 return self
                     .nmk_spec_job(
                         index,
-                        actor,
+                        SpecActor::Node(actor),
                         &task,
                         crate::nmk_spec::Edit::AddStep { title, body },
+                    )
+                    .map(Handled::Spec);
+            }
+            Command::SpecInit { repo, body } => {
+                return self
+                    .nmk_spec_job(
+                        index,
+                        SpecActor::Node(actor),
+                        &repo,
+                        crate::nmk_spec::Edit::Init { body },
+                    )
+                    .map(Handled::Spec);
+            }
+            Command::SpecAddProject { repo, name, body } => {
+                return self
+                    .nmk_spec_job(
+                        index,
+                        SpecActor::Node(actor),
+                        &repo,
+                        crate::nmk_spec::Edit::AddProject { name, body },
+                    )
+                    .map(Handled::Spec);
+            }
+            Command::SpecAddTask {
+                project,
+                name,
+                body,
+            } => {
+                return self
+                    .nmk_spec_job(
+                        index,
+                        SpecActor::Node(actor),
+                        &project,
+                        crate::nmk_spec::Edit::AddTask { name, body },
                     )
                     .map(Handled::Spec);
             }

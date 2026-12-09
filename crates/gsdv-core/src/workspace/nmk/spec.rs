@@ -1,120 +1,248 @@
-//! Apply scoped requirement changes on the Git trunk.
+//! Apply scoped requirement changes on each repository's spec branch (NMK multi-repo 3.3).
+//!
+//! A spec command writes the node's repository (`node.repo`) on its spec branch, never a
+//! working tree: `commit_document` / `spec_source::commit_files` + `nmk_trunk::advance`, then the
+//! repository's spec checkout follows and the workflow tree reloads.
 
 use super::*;
+use crate::nmk_model::{NmkRequirement, WORKSPACE_N};
 use crate::nmk_socket::Reply;
-use crate::{nmk_git, nmk_spec, nmk_trunk, nmk_worktree};
+use crate::spec_graph::RefError;
+use crate::spec_refs::{self, Level};
+use crate::workspace_repos::RepoLookupError;
+use crate::{nmk_git, nmk_spec, nmk_trunk, spec_source};
 use serde_json::json;
+
+/// Who issues a spec command, e.g. `Node("n-ws")` for the workspace N.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecActor<'a> {
+    /// Any N, including the workspace N ([`WORKSPACE_N`]).
+    Node(&'a str),
+    /// A plain agent after the user said ok (`gsdv spec add-step`): only `AddStep` into any task.
+    Agent,
+}
 
 /// Inputs captured before dispatching a spec edit to the background runtime.
 pub struct Job {
     /// Shared workspace.
     workspace: PathBuf,
-    /// Main branch selected by NMK.
-    trunk: String,
-    /// Authorized requirement document and scope.
-    node: crate::nmk_model::NmkRequirement,
+    /// Absolute path of the node's repository, e.g. /w/svc/a.
+    repo: PathBuf,
+    /// Repository name used in messages, e.g. `zettos-task`.
+    repo_name: String,
+    /// The repository's spec branch, e.g. `main`.
+    branch: String,
+    /// The repository's spec checkout, synced after a commit when it exists.
+    checkout: Option<spec_source::Checkout>,
+    /// Authorized requirement document and scope; None for `Init` (no spec yet).
+    node: Option<NmkRequirement>,
     /// Existing ledger IDs reserved in document fragments.
     ids: BTreeSet<String>,
+    /// Step IDs already used in the repository (a new step ID is unique there).
+    repo_steps: BTreeSet<String>,
+    /// Repositories and reference graph of the latest load (lint resolves part entries).
+    facts: SpecFacts,
     /// Requested document operation.
     edit: nmk_spec::Edit,
+    /// Frontend requests: reload the tree after a commit, rescan on an unknown repository.
+    present: Arc<dyn Fn(Presentation) + Send + Sync>,
 }
 
-/// Update one document against the latest trunk, e.g. return a commit and generated step ID.
-async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
-    let repo = nmk_worktree::repo_root(&job.workspace)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("workspace repository disappeared"))?;
-    let prefix = job.workspace.strip_prefix(&repo)?;
-    let document = prefix.join(&job.node.document);
-    let document_arg = document
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
-    for _ in 0..4 {
-        let old = nmk_trunk::branch_head(&repo, &job.trunk)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("missing NMK trunk"))?;
-        let names =
-            nmk_git::git_raw(&repo, &["ls-tree", "-r", "--name-only", "-z", &old], &[]).await?;
-        let paths: BTreeSet<String> = names
-            .split(|byte| *byte == 0)
-            .filter_map(|name| std::str::from_utf8(name).ok())
-            .map(str::to_owned)
-            .collect();
-        let text = if !paths.contains(document_arg)
-            && job.node.kind == data::WorkflowAgentTargetKind::Repo
-            && job.node.document == crate::workflow::new_workflow_root(&job.workspace).root_path
-        {
-            // A concurrent init, including an uncommitted root, owns the sole root slot.
-            let (spec_dir, _) = document_arg
-                .rsplit_once('/')
-                .expect("workspace-relative root document");
-            let local = nmk_git::git_raw(
-                &repo,
-                &[
-                    "--literal-pathspecs",
-                    "ls-files",
-                    "--cached",
-                    "--others",
-                    "-z",
-                    "--",
-                    spec_dir,
-                ],
-                &[],
-            )
-            .await?;
-            let local_paths = local
-                .split(|&b| b == 0)
-                .filter_map(|path| std::str::from_utf8(path).ok());
-            if paths
-                .iter()
-                .map(String::as_str)
-                .chain(local_paths)
-                .any(|name| {
-                    let path = Path::new(name);
-                    path.parent() == document.parent()
-                        && (crate::workflow::is_repo_root_path(path) || path.ends_with("root.md"))
-                })
-            {
-                anyhow::bail!("a workflow root already exists; use the existing root");
+/// Why the references of new text were refused.
+enum RefsProblem {
+    /// Format, numbering, citations, self first …: the lint messages.
+    Lint(String),
+    /// A part entry names a repository the latest scan did not know.
+    UnknownRepo(String),
+    /// A part entry does not resolve (ambiguous step ID, missing node, duplicate repo name).
+    Resolve(String),
+}
+
+/// Lint new text's declarations and references and resolve its part entries against the
+/// latest graph. Example: a task listing `[1] zettos-build#c77e01` that exists -> Ok.
+fn check_refs(text: &str, level: Level, facts: &SpecFacts) -> Result<(), RefsProblem> {
+    let refs = spec_refs::parse(text, level);
+    let errors = spec_refs::lint(&refs, level);
+    if !errors.is_empty() {
+        let joined = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(RefsProblem::Lint(joined));
+    }
+    for entry in refs.entries.iter().filter(|entry| entry.target.is_part()) {
+        match facts.graph.resolve(&facts.repos, &entry.text) {
+            Ok(_) => {}
+            Err(RefError::Repo(RepoLookupError::Unknown(name))) => {
+                return Err(RefsProblem::UnknownRepo(name));
             }
-            String::new()
-        } else {
-            let raw =
-                nmk_git::git_raw(&repo, &["show", &format!("{old}:{document_arg}")], &[]).await?;
-            String::from_utf8(raw)?
-        };
-        let (next, node, unticked) = nmk_spec::edit(&text, &job.node, &job.edit, &job.ids, &paths)?;
-        if next == text {
-            return Ok(json!({"node": node, "changed": false}));
+            Err(reason) => {
+                return Err(RefsProblem::Resolve(format!(
+                    "[{}] {}：{reason}",
+                    entry.no, entry.text
+                )));
+            }
         }
-        let summary = match &job.edit {
-            nmk_spec::Edit::Replace { new, .. } => new
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("update requirements"),
-            nmk_spec::Edit::AddStep { title, .. } => title,
+    }
+    Ok(())
+}
+
+/// The text and level the references check looks at for an edit, e.g. a step's new body.
+/// Example: Replace on a task -> (whole task file, Task).
+fn refs_scope<'a>(job: &Job, next: &'a str, node_id: &str) -> Option<(&'a str, Level)> {
+    use data::WorkflowAgentTargetKind::{Project, Repo, Step, Task};
+    let node = job.node.as_ref()?;
+    match (&job.edit, node.kind) {
+        (nmk_spec::Edit::AddStep { .. }, _) => {
+            Some((nmk_spec::step_body(next, node_id)?, Level::Step))
+        }
+        (nmk_spec::Edit::Replace { .. }, Step) => {
+            Some((nmk_spec::step_body(next, node_id)?, Level::Step))
+        }
+        (nmk_spec::Edit::Replace { .. }, Task) => Some((next, Level::Task)),
+        (nmk_spec::Edit::Replace { .. }, Project) => Some((next, Level::Project)),
+        (nmk_spec::Edit::Replace { .. }, Repo) => Some((next, Level::Repo)),
+        _ => None,
+    }
+}
+
+/// Turn a references problem into the command's error; an unknown repository is looked up once
+/// more on disk first (design 2.1: scan once, then judge). Example: a repo cloned a minute ago ->
+/// a rescan is requested and the caller retries.
+async fn refs_error(job: &Job, problem: RefsProblem) -> anyhow::Error {
+    match problem {
+        RefsProblem::Lint(text) => anyhow::anyhow!("References lint: {text}"),
+        RefsProblem::Resolve(text) => anyhow::anyhow!("引用解析失败：{text}"),
+        RefsProblem::UnknownRepo(name) => {
+            let root = job.workspace.clone();
+            let found =
+                tokio::task::spawn_blocking(move || crate::workspace_repos::discover(&root))
+                    .await
+                    .map(|repos| repos.by_name(&name).is_ok())
+                    .unwrap_or(false);
+            if found {
+                (job.present)(Presentation::Rescan(job.workspace.clone()));
+                anyhow::anyhow!("仓库 {name} 是新发现的：规格树正在重新扫描加载，完成后重试")
+            } else {
+                anyhow::anyhow!("{}", RepoLookupError::Unknown(name))
+            }
+        }
+    }
+}
+
+/// Every file of a commit, e.g. "gsdv-spec/ps/a1b2.p/root.md" (repository-relative).
+async fn tree_paths(repo: &Path, commit: &str) -> anyhow::Result<BTreeSet<String>> {
+    let names =
+        nmk_git::git_raw(repo, &["ls-tree", "-r", "--name-only", "-z", commit], &[]).await?;
+    Ok(names
+        .split(|byte| *byte == 0)
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Update one document (or create files) on the repository's spec branch, e.g. return the
+/// commit and the generated step ID. The repository directory may be on any branch.
+async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
+    for _ in 0..4 {
+        let old = nmk_trunk::branch_head(&job.repo, &job.branch)
+            .await?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{} 的规格分支 {} 还不存在（仓库没有提交？）",
+                    job.repo_name,
+                    job.branch
+                )
+            })?;
+        let paths = tree_paths(&job.repo, &old).await?;
+        let message;
+        let (new, node, unticked, created) = if job.edit.creates() {
+            let parent = job.node.as_ref().map(|node| node.repo_document.as_path());
+            let (files, node) = nmk_spec::create(&job.edit, parent, &job.ids, &paths)?;
+            let body = match &job.edit {
+                nmk_spec::Edit::Init { body }
+                | nmk_spec::Edit::AddProject { body, .. }
+                | nmk_spec::Edit::AddTask { body, .. } => body.as_str(),
+                _ => "",
+            };
+            let level = match &job.edit {
+                nmk_spec::Edit::Init { .. } => Level::Repo,
+                nmk_spec::Edit::AddProject { .. } => Level::Project,
+                _ => Level::Task,
+            };
+            if let Err(problem) = check_refs(body, level, &job.facts) {
+                return Err(refs_error(&job, problem).await);
+            }
+            message = format!(
+                "spec({node}): {}",
+                job.edit.summary().chars().take(100).collect::<String>()
+            );
+            let created = files
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>();
+            let new = spec_source::commit_files(&job.repo, &old, &files, &message).await?;
+            (new, node, false, created)
+        } else {
+            let target = job
+                .node
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("unknown requirement"))?;
+            let document = target.repo_document.clone();
+            let document_arg = document
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
+            let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[])
+                .await?;
+            let text = String::from_utf8(raw)?;
+            let (next, node, unticked) =
+                nmk_spec::edit(&text, target, &job.edit, &job.ids, &paths, &job.repo_steps)?;
+            if next == text {
+                return Ok(json!({"node": node, "changed": false}));
+            }
+            if let Some((scope, level)) = refs_scope(&job, &next, &node)
+                && let Err(problem) = check_refs(scope, level, &job.facts)
+            {
+                return Err(refs_error(&job, problem).await);
+            }
+            message = format!(
+                "spec({node}): {}",
+                job.edit.summary().chars().take(100).collect::<String>()
+            );
+            let new =
+                nmk_trunk::commit_document(&job.repo, &old, &document, next.into_bytes(), &message)
+                    .await?;
+            (new, node, unticked, vec![document_arg.to_owned()])
         };
-        let message = format!(
-            "spec({node}): {}",
-            summary.trim().chars().take(100).collect::<String>()
-        );
-        let new =
-            nmk_trunk::commit_document(&repo, &old, &document, next.into_bytes(), &message).await?;
-        match nmk_trunk::advance(&repo, &job.trunk, &old, &new).await? {
+        match nmk_trunk::advance(&job.repo, &job.branch, &old, &new).await? {
             nmk_trunk::Advanced::Done => {
-                return Ok(json!({"node": node, "commit": new, "unticked": unticked}));
+                // The checkout follows the spec branch; the next load creates it if it is new.
+                if let Some(checkout) = &job.checkout
+                    && checkout.current().await.is_some()
+                    && let Err(error) = spec_source::sync(&job.repo, checkout, &job.branch).await
+                {
+                    log::warn!("spec checkout sync after {new} failed: {error:#}");
+                }
+                (job.present)(Presentation::Refresh(job.workspace.clone()));
+                return Ok(json!({
+                    "node": node, "commit": new, "unticked": unticked,
+                    "repo": job.repo_name, "branch": job.branch, "paths": created,
+                }));
             }
             nmk_trunk::Advanced::Overlap(paths) => anyhow::bail!(
-                "uncommitted edits block this spec update: {}",
+                "uncommitted edits in {} block this spec update: {}",
+                job.repo.display(),
                 paths.join(", ")
             ),
             nmk_trunk::Advanced::Held(path) => {
-                anyhow::bail!("{} is checked out in {}", job.trunk, path.display())
+                anyhow::bail!("{} 在 {} 检出", job.branch, path.display())
             }
             nmk_trunk::Advanced::Moved(_) => continue,
         }
     }
-    anyhow::bail!("trunk kept moving while updating the requirement")
+    anyhow::bail!("{} kept moving while updating the requirement", job.branch)
 }
 
 /// A user-authorized development submission whose committed cases must be checked.
@@ -128,9 +256,11 @@ pub struct SubmitJob {
     /// User's development instructions.
     pub text: String,
     /// Source step and its Markdown path.
-    pub node: crate::nmk_model::NmkRequirement,
-    /// Current tracked trunk branch.
-    pub trunk: String,
+    pub node: NmkRequirement,
+    /// Absolute path of the step's repository, e.g. /w/svc/a.
+    pub repo: PathBuf,
+    /// The repository's spec branch, e.g. `main`.
+    pub branch: String,
     /// The plain agent that asked (2.11), when the step's N is not the caller; its `ok` turn
     /// is checked again after the read instead of the N's capability.
     pub agent: Option<String>,
@@ -156,17 +286,16 @@ impl std::fmt::Debug for SubmitChecked {
     }
 }
 
-/// Reject a step with no accepted case declarations before development is queued.
+/// Reject a step with no accepted case declarations before development is queued: read
+/// `refs/heads/<spec branch>:<repo_document>` in the step's repository.
 async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
-    let repo = nmk_worktree::repo_root(&job.workspace)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("workspace repository disappeared"))?;
-    let document = job.workspace.strip_prefix(&repo)?.join(&job.node.document);
-    let name = document
+    let name = job
+        .node
+        .repo_document
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
-    let tree = format!("refs/heads/{}:{name}", job.trunk);
-    let text = String::from_utf8(nmk_git::git_raw(&repo, &["show", &tree], &[]).await?)?;
+    let tree = format!("refs/heads/{}:{name}", job.branch);
+    let text = String::from_utf8(nmk_git::git_raw(&job.repo, &["show", &tree], &[]).await?)?;
     let step = job.node.id.rsplit('-').next().unwrap_or(&job.node.id);
     if nmk_spec::cases(&text, step)?.is_empty() {
         anyhow::bail!("step {step} has no committed verification cases; add them with spec edit");
@@ -174,38 +303,138 @@ async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
     Ok(())
 }
 impl<D: Default> WorkspaceRuntime<D> {
-    /// Resolve the N's authorized target, e.g. a step edits itself or adds a sibling.
+    /// A node named by a spec command: its N ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt` or a
+    /// step reference. An unknown repository asks the frontend for one rescan (design 2.1).
+    /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement.
+    fn nmk_spec_target(&self, index: usize, text: &str) -> Result<NmkRequirement, String> {
+        let nodes = self.nmk_requirements(index);
+        if let Some(node) = nodes.iter().find(|node| node.id == text) {
+            return Ok(node.clone());
+        }
+        let facts = self.nmk_facts(index);
+        let unknown = |name: String| {
+            (self.present)(Presentation::Rescan(self.slots[index].data.path.clone()));
+            format!("工作区里没有仓库 {name}：已重新扫描仓库，扫描完成后重试")
+        };
+        let spec_id = if text.contains('#') {
+            match facts.graph.resolve(&facts.repos, text) {
+                Ok(at) => facts.graph.nodes[at].id.clone(),
+                Err(RefError::Repo(RepoLookupError::Unknown(name))) => return Err(unknown(name)),
+                Err(error) => return Err(format!("{text}：{error}")),
+            }
+        } else {
+            match facts.repos.by_name(text) {
+                Ok(repo) => crate::spec_graph::repo_prefix(&facts.repos, &repo.name, &repo.rel),
+                Err(RepoLookupError::Unknown(name)) => return Err(unknown(name)),
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        nodes
+            .iter()
+            .find(|node| node.spec_id == spec_id)
+            .cloned()
+            .ok_or_else(|| format!("{text} 没有对应的节点（仓库还没有规格？）"))
+    }
+
+    /// Resolve the caller's authorized target and capture a background job (design 2.12, G14=a):
+    /// any N keeps its scope (Replace its own node, AddStep in its task); the workspace N only
+    /// creates (Init / AddProject / AddTask / AddStep, any repository); an ordinary agent only
+    /// adds steps. Example: (Node("n-ws"), "zettos-build", Init) -> a job on zettos-build's spec
+    /// branch.
     pub(super) fn nmk_spec_job(
         &self,
         index: usize,
-        actor: &str,
+        actor: SpecActor<'_>,
         target: &str,
         edit: nmk_spec::Edit,
     ) -> Result<Job, String> {
-        let nodes = self.nmk_requirements(index);
-        let own = nodes
-            .iter()
-            .find(|node| node.id == actor)
-            .ok_or("only an N may edit requirements")?;
-        let authorized = match &edit {
-            nmk_spec::Edit::Replace { .. } => &own.id,
-            nmk_spec::Edit::AddStep { .. } => own
-                .parent
-                .as_ref()
-                .filter(|_| own.kind == data::WorkflowAgentTargetKind::Step)
-                .unwrap_or(&own.id),
+        use data::WorkflowAgentTargetKind::{Project, Repo, Step, Task};
+        use nmk_spec::Edit;
+        let facts = self.nmk_facts(index);
+        // (node, repository relative path)
+        let (node, rel): (Option<NmkRequirement>, PathBuf) = match actor {
+            SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
+                Edit::Replace { .. } => {
+                    let node = self.nmk_spec_target(index, target)?;
+                    return Err(format!("工作区 N 只能新建：修改 {target} 交给 {}", node.id));
+                }
+                Edit::Init { .. } => {
+                    let repo = facts.repos.by_name(target).map_err(|error| match error {
+                        RepoLookupError::Unknown(_) => {
+                            (self.present)(Presentation::Rescan(
+                                self.slots[index].data.path.clone(),
+                            ));
+                            format!("{error}：已重新扫描仓库，扫描完成后重试")
+                        }
+                        other => other.to_string(),
+                    })?;
+                    (None, repo.rel.clone())
+                }
+                Edit::AddProject { .. } | Edit::AddTask { .. } | Edit::AddStep { .. } => {
+                    let node = self.nmk_spec_target(index, target)?;
+                    let wanted = match &edit {
+                        Edit::AddProject { .. } => Repo,
+                        Edit::AddTask { .. } => Project,
+                        _ => Task,
+                    };
+                    if node.kind != wanted {
+                        return Err(format!("{target} 不是 {wanted:?}：检查目标写法"));
+                    }
+                    let rel = node.repo.clone();
+                    (Some(node), rel)
+                }
+            },
+            SpecActor::Node(id) => {
+                let nodes = self.nmk_requirements(index);
+                let own = nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .ok_or("only an N may edit requirements")?;
+                let authorized = match &edit {
+                    Edit::Replace { .. } => &own.id,
+                    Edit::AddStep { .. } => own
+                        .parent
+                        .as_ref()
+                        .filter(|_| own.kind == Step)
+                        .unwrap_or(&own.id),
+                    Edit::Init { .. } | Edit::AddProject { .. } | Edit::AddTask { .. } => {
+                        return Err("只有工作区 N 新建仓库规格、project 与 task".into());
+                    }
+                };
+                let node = nodes
+                    .iter()
+                    .find(|node| &node.id == authorized)
+                    .cloned()
+                    .ok_or("unknown requirement")?;
+                if target != authorized
+                    && authorized.rsplit('-').next() != Some(target)
+                    && target != node.spec_id
+                {
+                    return Err("spec edit is outside your requirement scope".into());
+                }
+                let rel = node.repo.clone();
+                (Some(node), rel)
+            }
+            SpecActor::Agent => {
+                if !matches!(edit, Edit::AddStep { .. }) {
+                    return Err("an agent may only add steps".into());
+                }
+                let node = self.nmk_spec_target(index, target)?;
+                if node.kind != Task {
+                    return Err(format!("{target} 不是 task"));
+                }
+                let rel = node.repo.clone();
+                (Some(node), rel)
+            }
         };
-        if target != authorized && authorized.rsplit('-').next() != Some(target) {
-            return Err("spec edit is outside your requirement scope".into());
-        }
-        let node = nodes
-            .iter()
-            .find(|node| &node.id == authorized)
+        let repo = facts
+            .repos
+            .by_rel(&rel)
             .cloned()
-            .ok_or("unknown requirement")?;
+            .ok_or_else(|| format!("{} 不在任何 git 仓库里", rel.display()))?;
+        let branch = self.nmk_spec_branch(index, &rel)?;
         let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
-        let trunk = self.nmk_spec_branch(index, &node.repo)?;
         let ids = state
             .changes
             .keys()
@@ -215,12 +444,26 @@ impl<D: Default> WorkspaceRuntime<D> {
             .chain(state.managers.keys())
             .cloned()
             .collect();
+        let repo_steps = facts
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == crate::spec_graph::NodeKind::Step && node.repo == rel)
+            .filter_map(|node| node.id.rsplit('/').next().map(str::to_owned))
+            .collect();
         Ok(Job {
             workspace: workspace.path.clone(),
-            trunk,
+            repo: self.nmk_repo_path(index, &rel),
+            repo_name: repo.name.clone(),
+            branch,
+            checkout: crate::nmk_worktree::workspace_dir(&workspace.path)
+                .map(|dir| spec_source::Checkout::of(&dir, &repo)),
             node,
             ids,
+            repo_steps,
+            facts,
             edit,
+            present: self.present.clone(),
         })
     }
 

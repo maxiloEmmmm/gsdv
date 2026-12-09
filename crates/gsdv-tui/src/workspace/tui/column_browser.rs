@@ -3,7 +3,7 @@
 //! 导航列只从已有 outline/workflow 快照派生，不在绘制路径扫描文件系统。
 
 use super::*;
-use crate::render::draw_column_chrome;
+use crate::render::{draw_column_chrome, styled_overlay_text};
 
 /// 同步 Workflow 当前可见的 Markdown 工作台。
 ///
@@ -356,6 +356,38 @@ pub(super) fn draw_workflow_columns(
         body_height,
         hit_regions,
         images,
+    );
+    draw_workflow_notice(frame, size, state);
+}
+
+/// 在导航列底部一行显示不致命的加载提示（如「顶层规格不参与 NMK」），多条时注明余下条数。
+///
+/// 适用场景：Workflow 视图；load_error 之外的提示行。示例：一条提示 -> 琥珀色文字铺满导航列宽度。
+fn draw_workflow_notice(
+    frame: &mut [RenderLine],
+    size: (u16, u16),
+    state: Option<&WorkflowUiState>,
+) {
+    let Some(notices) = state.map(|state| &state.notices) else {
+        return;
+    };
+    let Some(first) = notices.first() else {
+        return;
+    };
+    let text = match notices.len() - 1 {
+        0 => first.clone(),
+        more => format!("{first}（另有 {more} 条）"),
+    };
+    let width = workflow_workbench_rect(size).x.saturating_sub(1);
+    let row = size.1.saturating_sub(2);
+    styled_overlay_text(
+        frame,
+        row,
+        0,
+        &termframe::text::pad_to_width(&text, width),
+        (251, 191, 36),
+        (15, 23, 42),
+        false,
     );
 }
 

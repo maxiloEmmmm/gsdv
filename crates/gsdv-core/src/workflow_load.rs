@@ -1,0 +1,273 @@
+//! 工作区规格树加载（NMK 多仓库 3.1）：由仓库发现驱动，只把有规格的仓库放进树（G6=b）。
+//!
+//! NMK 开启的工作区从 gsdv 自管的规格检出读（`spec_source`，树里的路径是检出里的绝对路径）；未开启的读仓库目录
+//! （行为不变，非 NMK 用户不产生检出）。顺序：git 同步（async）-> 读文件（`spawn_blocking`）。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::spec_refs::{self, DeclKey, Level};
+use crate::spec_source::{self, Checkout, Synced};
+use crate::workflow::{self, SpecRead, WorkflowTree};
+use crate::workspace_repos::{self, Repos};
+
+/// 非 git 顶层下不属于任何仓库的旧规格的提示（设计第 4 节第 6 条）。
+pub const TOP_LEVEL_NOTICE: &str = "顶层规格不参与 NMK：请交给工作区 N 移入某个仓库";
+
+/// 一次加载的输入（请求时从 controller 状态与台账取出）。
+#[derive(Debug, Clone)]
+pub struct LoadRequest {
+    /// 工作区根。
+    pub workspace: PathBuf,
+    /// 缓存的仓库清单；None 时先扫描（首次打开、用户重新扫描、遇到未知仓库名）。
+    pub repos: Option<Arc<Repos>>,
+    /// NMK 开启时的输入；None 表示读仓库目录。
+    pub nmk: Option<NmkLoad>,
+}
+
+/// NMK 开启的工作区加载规格检出所需的事实。
+#[derive(Debug, Clone)]
+pub struct NmkLoad {
+    /// 工作区自管目录 `<store>/nmk/<ws-hash>`；没有（测试里没设 store）时退回读仓库目录。
+    pub dir: Option<PathBuf>,
+    /// 迁移根仓库的旧主干（台账 `legacy_trunks`），例：`{"": "main"}`。
+    pub legacy: BTreeMap<PathBuf, String>,
+}
+
+/// 一个仓库的规格读自哪里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecSource {
+    /// 仓库目录（非 NMK、或规格分支不可用时的退回）。
+    Directory,
+    /// gsdv 自管的规格检出，跟随 `branch`。
+    Checkout {
+        /// 检出路径。
+        checkout: Checkout,
+        /// 它跟随的规格分支，例：`main`。
+        branch: String,
+    },
+}
+
+/// 一次加载的结果。
+#[derive(Debug)]
+pub struct Loaded {
+    /// 本次用到的仓库清单（扫描得到或缓存）。
+    pub repos: Arc<Repos>,
+    /// 本次是否扫描了仓库。
+    pub scanned: bool,
+    /// 各仓库 `origin/HEAD` 指向的分支（相对路径为键，没设的不放）。
+    pub origin_heads: BTreeMap<PathBuf, String>,
+    /// 各仓库解析好的规格分支（只在 NMK 开启时计算；拿不到的不放）。
+    pub spec_branches: BTreeMap<PathBuf, String>,
+    /// 树里每个仓库的规格来源（相对路径为键）。
+    pub sources: BTreeMap<PathBuf, SpecSource>,
+    /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、子仓库加载失败。
+    pub notices: Vec<String>,
+    /// 规格树；主树（工作区根）读不出来时 Err。
+    pub tree: Result<WorkflowTree, String>,
+}
+
+/// 一个仓库在磁盘上的规格事实（读文件得到，阻塞）。
+#[derive(Debug, Default)]
+struct DiskFacts {
+    /// 仓库目录里有规格。
+    dir_spec: bool,
+    /// 仓库目录 root.md 的 `目标分支：`（未提交也算）。
+    dir_decl: Option<String>,
+    /// 规格检出 root.md 的 `目标分支：`。
+    checkout_decl: Option<String>,
+}
+
+/// 加载工作区的规格树。
+///
+/// 例：`/w`（非 git）下 `core/a`、`svc/b` 各有规格，NMK 关闭 -> 虚拟根 + 2 棵读目录的子树，`sources` 全是 Directory。
+pub async fn load(request: LoadRequest) -> Loaded {
+    let LoadRequest {
+        workspace,
+        repos,
+        nmk,
+    } = request;
+    let (repos, scanned) = match repos {
+        Some(repos) => (repos, false),
+        None => {
+            let root = workspace.clone();
+            let found = tokio::task::spawn_blocking(move || workspace_repos::discover(&root))
+                .await
+                .unwrap_or_default();
+            (Arc::new(found), true)
+        }
+    };
+    // 各仓库 `origin/HEAD`（只读本地引用，G12）。
+    let mut origin_heads = BTreeMap::new();
+    for repo in &repos.list {
+        if let Ok(Some(branch)) = crate::nmk_target::origin_head(&repo.path).await {
+            origin_heads.insert(repo.rel.clone(), branch);
+        }
+    }
+    let dir = nmk.as_ref().and_then(|nmk| nmk.dir.clone());
+    let (top_spec, disk) = {
+        let workspace = workspace.clone();
+        let repos = repos.clone();
+        let dir = dir.clone();
+        tokio::task::spawn_blocking(move || disk_facts(&workspace, &repos, dir.as_deref()))
+            .await
+            .unwrap_or_default()
+    };
+    let mut plan = Vec::new();
+    let mut sources = BTreeMap::new();
+    let mut spec_branches = BTreeMap::new();
+    let mut notices = Vec::new();
+    if top_spec {
+        // 非 git 顶层的旧规格：照旧显示在树里，但不进 NMK（投影与图都跳过不属于仓库的树）。
+        plan.push(SpecRead {
+            rel: PathBuf::new(),
+            root: workspace.clone(),
+            migrate: true,
+        });
+        sources.insert(PathBuf::new(), SpecSource::Directory);
+        if nmk.is_some() {
+            notices.push(TOP_LEVEL_NOTICE.to_owned());
+        }
+    }
+    for (repo, facts) in repos.list.iter().zip(disk) {
+        let directory = SpecRead {
+            rel: repo.rel.clone(),
+            root: repo.path.clone(),
+            migrate: true,
+        };
+        let (Some(nmk), Some(dir)) = (nmk.as_ref(), dir.as_deref()) else {
+            if facts.dir_spec {
+                if nmk.is_some() {
+                    notices.push(format!("{}：没有 gsdv 存储目录，读仓库目录", repo.name));
+                }
+                plan.push(directory);
+                sources.insert(repo.rel.clone(), SpecSource::Directory);
+            }
+            continue;
+        };
+        let checkout = Checkout::of(dir, repo);
+        // 声明稳定读取：检出里有声明用它，否则读仓库目录里的 root.md（未提交也算，用来引导没有 origin 的仓库）。
+        let decl = facts.checkout_decl.clone().or(facts.dir_decl.clone());
+        let branch = match crate::nmk_target::pick_default(
+            decl.as_deref(),
+            nmk.legacy.get(&repo.rel).map(String::as_str),
+            origin_heads.get(&repo.rel).map(String::as_str),
+        ) {
+            Ok(branch) => branch,
+            Err(error) => {
+                if facts.dir_spec {
+                    notices.push(format!("{}：{error}；暂读仓库目录", repo.name));
+                    plan.push(directory);
+                    sources.insert(repo.rel.clone(), SpecSource::Directory);
+                }
+                continue;
+            }
+        };
+        spec_branches.insert(repo.rel.clone(), branch.clone());
+        let fallback = match spec_source::sync(&repo.path, &checkout, &branch).await {
+            Ok(Synced::Ready(_)) => None,
+            Ok(Synced::Blocked(paths)) => {
+                notices.push(format!(
+                    "{}：规格检出 {} 里的未提交改动挡住了同步（{}），显示的是旧提交的内容",
+                    repo.name,
+                    checkout.work.display(),
+                    paths.join(", ")
+                ));
+                None
+            }
+            Ok(Synced::NoBranch) => Some(format!(
+                "{}：规格分支 {branch} 还不存在（仓库没有提交？），暂读仓库目录",
+                repo.name
+            )),
+            Ok(Synced::NoSpec) => Some(format!(
+                "{}：规格分支 {branch} 上还没有 gsdv-spec，暂读仓库目录（提交到 {branch} 后 NMK 才看得见）",
+                repo.name
+            )),
+            Err(error) => Some(format!(
+                "{}：规格检出同步失败：{error:#}；暂读仓库目录",
+                repo.name
+            )),
+        };
+        match fallback {
+            None => {
+                plan.push(SpecRead {
+                    rel: repo.rel.clone(),
+                    root: checkout.root.clone(),
+                    migrate: false,
+                });
+                sources.insert(repo.rel.clone(), SpecSource::Checkout { checkout, branch });
+            }
+            Some(reason) if facts.dir_spec => {
+                notices.push(reason);
+                plan.push(directory);
+                sources.insert(repo.rel.clone(), SpecSource::Directory);
+            }
+            // 仓库目录也没有规格：这个仓库不进树（G6=b），留给工作区 N `spec init`。
+            Some(_) => {}
+        }
+    }
+    let loaded = {
+        let workspace = workspace.clone();
+        tokio::task::spawn_blocking(move || workflow::load_workspace_workflow(&workspace, &plan))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    };
+    let tree = loaded.map(|(tree, errors)| {
+        notices.extend(
+            errors
+                .into_iter()
+                .map(|(rel, error)| format!("{}：{error}", rel.display())),
+        );
+        tree
+    });
+    for notice in &notices {
+        log::info!("workflow load {}: {notice}", workspace.display());
+    }
+    Loaded {
+        repos,
+        scanned,
+        origin_heads,
+        spec_branches,
+        sources,
+        notices,
+        tree,
+    }
+}
+
+/// 读磁盘上的规格事实：顶层是否有不属于仓库的规格，以及每个仓库（与 `repos.list` 同序）的目录 / 检出声明。
+///
+/// 例：`/w`（非 git）有 `gsdv-spec/`、`svc/b` 有规格 -> `(true, [DiskFacts{dir_spec: true, ..}])`。
+fn disk_facts(workspace: &Path, repos: &Repos, dir: Option<&Path>) -> (bool, Vec<DiskFacts>) {
+    let top_spec = repos.by_rel(Path::new("")).is_none() && workflow::has_workflow_spec(workspace);
+    let decl = |root: &Path| {
+        workflow::workflow_root_content(root).and_then(|text| {
+            spec_refs::parse(&text, Level::Repo)
+                .decl(DeclKey::TargetBranch)
+                .map(str::to_owned)
+        })
+    };
+    let facts = repos
+        .list
+        .iter()
+        .map(|repo| DiskFacts {
+            dir_spec: workflow::has_workflow_spec(&repo.path),
+            dir_decl: decl(&repo.path),
+            checkout_decl: dir.and_then(|dir| decl(&Checkout::of(dir, repo).root)),
+        })
+        .collect();
+    (top_spec, facts)
+}
+
+/// NMK 看到的树：去掉不属于任何仓库的主树（非 git 顶层的旧规格），子仓库不变。
+///
+/// 适用场景：投影 `nmk_requirements` 前。例：非 git 顶层有旧规格 -> 虚拟根 + 原子树；根是仓库 -> 原样（借用）。
+pub fn nmk_tree<'a>(tree: &'a WorkflowTree, repos: &Repos) -> std::borrow::Cow<'a, WorkflowTree> {
+    if tree.is_virtual() || repos.by_rel(&tree.repo_path).is_some() {
+        return std::borrow::Cow::Borrowed(tree);
+    }
+    std::borrow::Cow::Owned(WorkflowTree {
+        sub_workflows: tree.sub_workflows.clone(),
+        ..WorkflowTree::default()
+    })
+}

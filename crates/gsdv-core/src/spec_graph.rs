@@ -573,9 +573,9 @@ pub fn repo_prefix(repos: &Repos, name: &str, rel: &Path) -> String {
     }
 }
 
-/// 由树里的 task 还原出可供 [`spec_refs::parse`] 解析的 task 文件文本（引言 + step 标题与正文）。
+/// 由树里的 task 还原出可供 [`spec_refs::parse`] 解析的 task 文件文本（引言 + step 标题与正文 + 文件尾 References）。
 ///
-/// 例：desc `意图：x`、step `k3f9aa 上传`（正文 `…\n## References\n[1] …`）->
+/// 例：desc `意图：x`、step `k3f9aa 上传`、references `## References\n[1] …` ->
 /// `"意图：x\n## [ ]k3f9aa 上传\n…\n## References\n[1] …"`。
 fn task_source(task: &WorkflowTaskNode) -> String {
     let mut out = task.desc.clone();
@@ -585,6 +585,10 @@ fn task_source(task: &WorkflowTaskNode) -> String {
             "\n## {checkbox}{} {}\n{}",
             step.id, step.title, step.desc
         ));
+    }
+    if !task.references.is_empty() {
+        out.push('\n');
+        out.push_str(&task.references);
     }
     out
 }

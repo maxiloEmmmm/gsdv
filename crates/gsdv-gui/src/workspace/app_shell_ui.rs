@@ -523,25 +523,21 @@ impl GsdvGuiApp {
                 {
                     self.set_outline_panel_tab(ui.ctx(), OutlinePanelTab::Outline);
                 }
-                let workflow_root_missing = self
-                    .current_workspace()
-                    .and_then(|workspace| {
-                        self.common
-                            .workspace
-                            .slots
-                            .get(self.active_workspace())
-                            .map(|slot| &slot.workflow)
-                            .and_then(|state| state.load_error.as_deref())
-                            .map(|error| workflow_root_missing_error(&workspace.path, error))
-                    })
-                    .unwrap_or(false);
+                let workflow_root_missing = workflow_root_missing(
+                    self.common
+                        .workspace
+                        .slots
+                        .get(self.active_workspace())
+                        .and_then(|slot| slot.workflow.tree.as_ref()),
+                );
+                // 虚拟根（工作区根没有规格）没有 gsdv-spec 可加 project。
                 let workflow_can_add_project = self
                     .common
                     .workspace
                     .slots
                     .get(self.active_workspace())
-                    .map(|slot| &slot.workflow)
-                    .is_some_and(|state| state.tree.is_some());
+                    .and_then(|slot| slot.workflow.tree.as_ref())
+                    .is_some_and(|tree| !tree.is_virtual());
                 let workflow_response = outline_header_tab(
                     ui,
                     active_tab == OutlinePanelTab::Workflow,
@@ -732,7 +728,7 @@ impl GsdvGuiApp {
         let tree_rect = ui.available_rect_before_wrap();
         let active_ws = self.active_workspace_id();
         self.outline_tree_rects.insert(active_ws, tree_rect);
-        let (loading, load_error, tree, selected, collapsed_project_keys) = self
+        let (loading, load_error, tree, selected, collapsed_project_keys, notices) = self
             .common
             .workspace
             .slots
@@ -745,17 +741,11 @@ impl GsdvGuiApp {
                     state.tree.clone(),
                     state.selected.clone(),
                     state.collapsed_project_keys.clone(),
+                    state.notices.clone(),
                 )
             })
             .unwrap_or_default();
-        let workflow_not_initialized = self
-            .current_workspace()
-            .and_then(|workspace| {
-                load_error
-                    .as_deref()
-                    .map(|error| workflow_root_missing_error(&workspace.path, error))
-            })
-            .unwrap_or(false);
+        let workflow_not_initialized = workflow_root_missing(tree.as_ref());
         if tree.is_none() && !loading && load_error.is_none() {
             self.request_workflow_tree_refresh(ui.ctx(), self.active_workspace());
         }
@@ -787,19 +777,25 @@ impl GsdvGuiApp {
                 } else if let Some(error) = load_error {
                     egui_antd::typography(ui, egui_antd::TextKind::Warning, error);
                 }
+                // 不致命的加载提示（如「顶层规格不参与 NMK」），load_error 之外单独成行。
+                for notice in &notices {
+                    egui_antd::typography(ui, egui_antd::TextKind::Secondary, notice);
+                }
                 let Some(tree) = tree.as_ref() else {
                     return;
                 };
-                self.render_workflow_root_node(
-                    ui,
-                    tree,
-                    selected.as_ref(),
-                    &mut target,
-                    &mut context_dialog,
-                    &mut copy_path,
-                    &mut scan_sub_workflows,
-                    &mut agent_action,
-                );
+                if !tree.is_virtual() {
+                    self.render_workflow_root_node(
+                        ui,
+                        tree,
+                        selected.as_ref(),
+                        &mut target,
+                        &mut context_dialog,
+                        &mut copy_path,
+                        &mut scan_sub_workflows,
+                        &mut agent_action,
+                    );
+                }
                 for project in &tree.projects {
                     let collapsed = collapsed_project_keys
                         .contains(&workflow_project_state_key(tree, &project.key));
@@ -852,7 +848,7 @@ impl GsdvGuiApp {
                         );
                     }
                 }
-                if workflow_projects(tree).next().is_none() {
+                if workflow_projects(tree).next().is_none() && !tree.is_virtual() {
                     let response = egui_antd::typography(
                         ui,
                         egui_antd::TextKind::Secondary,
@@ -2417,22 +2413,22 @@ impl GsdvGuiApp {
                 );
                 return;
             };
-            let root_missing = self
-                .current_workspace()
-                .is_some_and(|workspace| workflow_root_missing_error(&workspace.path, &error));
             ui.vertical_centered(|ui| {
                 egui_antd::typography(ui, egui_antd::TextKind::Danger, &error);
-                if root_missing {
-                    ui.add_space(10.0);
-                    if primary_action(ui, i18n::text(self.common.app_language, "Create root.md"))
-                        .clicked()
-                    {
-                        self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
-                    }
-                }
             });
             return;
         };
+        if workflow_root_missing(Some(&tree)) {
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                if primary_action(ui, i18n::text(self.common.app_language, "Create root.md"))
+                    .clicked()
+                {
+                    self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
+                }
+            });
+            return;
+        }
 
         let mut target = None;
         let mut toggled_project_key = None;

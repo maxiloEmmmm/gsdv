@@ -1,7 +1,9 @@
-//! Audit requirement edits using the same N's provider transcript and the shared checkout.
+//! Audit requirement edits using the same N's provider transcript and the N's repository's spec
+//! checkout (NMK multi-repo G1=a): a file the N changed there directly, not through a spec
+//! command, is a finding. Without a spec checkout the repository directory is audited.
 
-use super::{agent::AgentKind, nmk_git, nmk_trunk, nmk_worktree, session_stream};
-use anyhow::{Context, Result};
+use super::{agent::AgentKind, nmk_git, nmk_trunk, session_stream, spec_source};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,10 +12,61 @@ use std::path::{Component, Path, PathBuf};
 /// Bound reads of provider transcripts and requirement files.
 const AUDIT_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Shared checkout before an N turn, e.g. notes already modified by the user.
+/// What one N's turn is audited against.
+#[derive(Debug, Clone)]
+pub enum AuditTree {
+    /// The repository directory (no spec checkout): paths relative to the repository root.
+    Repo(PathBuf),
+    /// The repository's spec checkout: paths relative to its `gsdv-spec/` work tree.
+    Checkout {
+        /// Absolute repository path, e.g. /w/svc/a.
+        repo: PathBuf,
+        /// The repository's spec checkout.
+        checkout: spec_source::Checkout,
+    },
+}
+
+impl AuditTree {
+    /// Prefix that tool paths are made relative to, e.g. the checkout's `gsdv-spec/`.
+    fn root(&self) -> &Path {
+        match self {
+            Self::Repo(repo) => repo,
+            Self::Checkout { checkout, .. } => &checkout.work,
+        }
+    }
+
+    /// Directory every audited write must be below, e.g. /w/svc/a/gsdv-spec.
+    fn spec(&self) -> PathBuf {
+        match self {
+            Self::Repo(repo) => repo.join(crate::workflow::GSDV_SPEC_DIR),
+            Self::Checkout { checkout, .. } => checkout.work.clone(),
+        }
+    }
+
+    /// Uncommitted paths now, e.g. ["ps/x/root.md"] in a checkout.
+    async fn dirty(&self) -> Result<Vec<String>> {
+        match self {
+            Self::Repo(repo) => nmk_trunk::status(repo).await,
+            Self::Checkout { repo, checkout } => spec_source::dirty(repo, checkout).await,
+        }
+    }
+
+    /// The commit the tree's files are compared with, e.g. the checkout's recorded commit.
+    async fn head(&self) -> Result<String> {
+        match self {
+            Self::Repo(repo) => nmk_git::git(repo, &["rev-parse", "HEAD"], &[]).await,
+            Self::Checkout { checkout, .. } => checkout
+                .current()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("spec checkout is not built")),
+        }
+    }
+}
+
+/// The audited tree before an N turn, e.g. notes already modified by the user.
 pub struct Baseline {
-    /// Repository root used for all Git paths.
-    repo: PathBuf,
+    /// Repository directory or spec checkout of the N's repository.
+    tree: AuditTree,
     /// Paths already dirty before the provider wrote.
     dirty: BTreeSet<String>,
 }
@@ -27,13 +80,19 @@ pub struct Findings {
     pub observed: Vec<String>,
 }
 
-/// Capture branch and dirty state before work, without entering the app event loop.
-pub async fn baseline(workspace: &Path) -> Result<Baseline> {
-    let repo = nmk_worktree::repo_root(workspace)
-        .await
-        .context("missing workspace repo")?;
-    let dirty = nmk_trunk::status(&repo).await?.into_iter().collect();
-    Ok(Baseline { repo, dirty })
+/// Capture the dirty state before work, without entering the app event loop. The spec
+/// checkout is audited when it is built, else the repository directory.
+/// Example: (/w/svc/a, Some(checkout)) with a built checkout -> its dirty paths.
+pub async fn baseline(repo: &Path, checkout: Option<spec_source::Checkout>) -> Result<Baseline> {
+    let tree = match checkout {
+        Some(checkout) if checkout.current().await.is_some() => AuditTree::Checkout {
+            repo: repo.to_path_buf(),
+            checkout,
+        },
+        _ => AuditTree::Repo(repo.to_path_buf()),
+    };
+    let dirty = tree.dirty().await?.into_iter().collect();
+    Ok(Baseline { tree, dirty })
 }
 
 /// Review only new changes made during the authenticated live turn. The N's direct writes are
@@ -48,17 +107,18 @@ pub async fn inspect(
     end: DateTime<Utc>,
 ) -> Result<Findings> {
     let mut finding = Findings::default();
-    let changed = nmk_trunk::status(&before.repo).await?;
-    let edits = explicit_writes(workspace, &before.repo, kind, session, start, end).await;
-    let head = nmk_git::git(&before.repo, &["rev-parse", "HEAD"], &[]).await?;
+    let tree = &before.tree;
+    let changed = tree.dirty().await?;
+    let edits = explicit_writes(workspace, tree, kind, session, start, end).await;
+    let head = tree.head().await?;
     for path in changed
         .into_iter()
         .filter(|path| !before.dirty.contains(path))
     {
         let restored = if let Some(edits) = edits.get(&path)
-            && safe_document(workspace, &before.repo, &path)
+            && safe_document(tree, &path)
         {
-            restore_exact(&before.repo, &head, &path, edits)
+            restore_exact(tree, &head, &path, edits)
                 .await
                 .unwrap_or(false)
         } else {
@@ -91,7 +151,7 @@ enum Write {
 /// Read explicit Edit and Write calls from the turn's transcript in original order.
 async fn explicit_writes(
     workspace: &Path,
-    repo: &Path,
+    tree: &AuditTree,
     kind: AgentKind,
     session: &str,
     start: DateTime<Utc>,
@@ -121,7 +181,7 @@ async fn explicit_writes(
                 for item in content.iter().filter(|item| item["type"] == "tool_use") {
                     capture(
                         workspace,
-                        repo,
+                        tree,
                         item["name"].as_str(),
                         &item["input"],
                         &mut writes,
@@ -134,13 +194,13 @@ async fn explicit_writes(
                 && call["name"] == "apply_patch"
                 && let Some(patch) = call["input"].as_str()
             {
-                capture_patch(workspace, repo, patch, &mut writes);
+                capture_patch(workspace, tree, patch, &mut writes);
             }
             if call["type"] == "function_call"
                 && let Some(arguments) = call["arguments"].as_str()
                 && let Ok(input) = serde_json::from_str::<Value>(arguments)
             {
-                capture(workspace, repo, call["name"].as_str(), &input, &mut writes);
+                capture(workspace, tree, call["name"].as_str(), &input, &mut writes);
             }
         }
     }
@@ -150,7 +210,7 @@ async fn explicit_writes(
 /// Record an explicit file write with known contents, e.g. Claude Edit of a tracked spec.
 fn capture(
     workspace: &Path,
-    repo: &Path,
+    tree: &AuditTree,
     tool: Option<&str>,
     input: &Value,
     writes: &mut BTreeMap<String, Vec<Write>>,
@@ -159,10 +219,14 @@ fn capture(
         return;
     };
     let absolute = workspace.join(path);
-    let Some(relative) = absolute.strip_prefix(repo).ok().and_then(Path::to_str) else {
+    let Some(relative) = absolute
+        .strip_prefix(tree.root())
+        .ok()
+        .and_then(Path::to_str)
+    else {
         return;
     };
-    if !safe_document(workspace, repo, relative) {
+    if !safe_document(tree, relative) {
         return;
     }
     let write = match tool {
@@ -187,7 +251,7 @@ fn capture(
 /// Reproduce ordinary update hunks. Other edit shapes remain visible in the audit report.
 fn capture_patch(
     workspace: &Path,
-    repo: &Path,
+    tree: &AuditTree,
     patch: &str,
     applied: &mut BTreeMap<String, Vec<Write>>,
 ) {
@@ -211,8 +275,8 @@ fn capture_patch(
             if line.starts_with("*** ") {
                 path = line.strip_prefix("*** Update File: ").and_then(|name| {
                     let absolute = workspace.join(name);
-                    let relative = absolute.strip_prefix(repo).ok()?.to_str()?;
-                    safe_document(workspace, repo, relative).then(|| relative.to_owned())
+                    let relative = absolute.strip_prefix(tree.root()).ok()?.to_str()?;
+                    safe_document(tree, relative).then(|| relative.to_owned())
                 });
             }
             hunk = (String::new(), String::new());
@@ -235,20 +299,27 @@ fn capture_patch(
     }
 }
 
-/// Constrain writes to Markdown below the workspace's own requirement root.
-fn safe_document(workspace: &Path, repo: &Path, relative: &str) -> bool {
-    let documented = workspace.join("gsdv-spec");
+/// Constrain writes to Markdown below the N's repository's requirement root (its `gsdv-spec/`
+/// or the spec checkout). Example: "ps/x/root.md" in a checkout -> true; "../a.md" -> false.
+fn safe_document(tree: &AuditTree, relative: &str) -> bool {
     let path = Path::new(relative);
     path.components()
         .all(|component| matches!(component, Component::Normal(_)))
         && path.extension().is_some_and(|ext| ext == "md")
-        && repo.join(path).starts_with(documented)
+        && tree.root().join(path).starts_with(tree.spec())
 }
 
 /// Reproduce the provider's writes from the file committed at `head` and restore only an
 /// exact match. Example: one Edit of a tracked spec -> the committed bytes come back.
-async fn restore_exact(repo: &Path, head: &str, path: &str, writes: &[Write]) -> Result<bool> {
-    let committed = nmk_git::git_raw(repo, &["show", &format!("{head}:{path}")], &[]).await?;
+async fn restore_exact(tree: &AuditTree, head: &str, path: &str, writes: &[Write]) -> Result<bool> {
+    let committed = match tree {
+        AuditTree::Repo(repo) => {
+            nmk_git::git_raw(repo, &["show", &format!("{head}:{path}")], &[]).await?
+        }
+        AuditTree::Checkout { repo, checkout } => {
+            spec_source::committed(repo, checkout, path).await?
+        }
+    };
     if committed.len() as u64 > AUDIT_BYTES {
         return Ok(false);
     }
@@ -267,19 +338,30 @@ async fn restore_exact(repo: &Path, head: &str, path: &str, writes: &[Write]) ->
             }
         }
     }
-    let working = repo.join(path);
+    let root = tree.root();
+    let working = root.join(path);
     // An editor or another process may have changed the same file. Preserve those bytes.
     if !tokio::fs::symlink_metadata(&working)
         .await?
         .file_type()
         .is_file()
-        || !tokio::fs::canonicalize(&working).await?.starts_with(repo)
+        || !tokio::fs::canonicalize(&working)
+            .await?
+            .starts_with(tokio::fs::canonicalize(root).await?)
         || tokio::fs::metadata(&working).await?.len() != expected.len() as u64
         || tokio::fs::read(&working).await? != expected.as_bytes()
-        || nmk_git::git(repo, &["rev-parse", "HEAD"], &[]).await? != head
+        || tree.head().await? != head
     {
         return Ok(false);
     }
+    let repo = match tree {
+        AuditTree::Checkout { repo, checkout } => {
+            // The private index matches the checkout's commit: take the committed bytes back.
+            spec_source::restore(repo, checkout, path).await?;
+            return Ok(true);
+        }
+        AuditTree::Repo(repo) => repo,
+    };
     let (unstaged, _, _) =
         nmk_git::git_exit(repo, &["diff", "--cached", "--quiet", "--", path], &[]).await?;
     if !unstaged {

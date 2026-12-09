@@ -241,21 +241,14 @@ impl<D: Default> WorkspaceRuntime<D> {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
         match req.command {
-            Command::AgentAddStep { task, title, body } => {
-                let node = self.spec_agent_node(index, &task)?;
-                if node.kind != data::WorkflowAgentTargetKind::Task {
-                    return Err(format!(
-                        "{task} is not a task: add-step takes REPO#PPPP/TTTT"
-                    ));
-                }
-                self.nmk_spec_job(
+            Command::AgentAddStep { task, title, body } => self
+                .nmk_spec_job(
                     index,
-                    &node.id,
-                    &node.id,
+                    super::spec::SpecActor::Agent,
+                    &task,
                     crate::nmk_spec::Edit::AddStep { title, body },
                 )
-                .map(super::result::Handled::Spec)
-            }
+                .map(super::result::Handled::Spec),
             Command::AgentSubmit { step, text } => {
                 if self.slots[index].data.nmk.environment_pause.is_some() {
                     return Err("NMK is paused".into());
@@ -267,14 +260,16 @@ impl<D: Default> WorkspaceRuntime<D> {
                         crate::nmk_model::DEVELOPMENT_FROM_STEP
                     ));
                 }
-                let trunk = self.nmk_spec_branch(index, &node.repo)?;
+                let branch = self.nmk_spec_branch(index, &node.repo)?;
+                let repo = self.nmk_repo_path(index, &node.repo);
                 Ok(super::result::Handled::Submit(super::spec::SubmitJob {
                     workspace: req.workspace,
                     actor: node.id.clone(),
                     token: req.token,
                     text,
                     node,
-                    trunk,
+                    repo,
+                    branch,
                     agent: Some(req.agent_id),
                 }))
             }

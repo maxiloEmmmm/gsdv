@@ -41,8 +41,11 @@ pub(super) fn sync_browser(
     };
     let selection_exists = selected_markdown(tree, browser.selected.as_ref()).is_some();
     if !selection_exists {
-        browser.selected = Some(WorkflowSelectionTarget::WorkspaceRoot {
-            root_path: tree.root_path.clone(),
+        // 虚拟根（工作区根没有规格）不可选：取第一个有规格的仓库。
+        browser.selected = workflow_trees_for_display(tree).first().map(|repo| {
+            WorkflowSelectionTarget::WorkspaceRoot {
+                root_path: repo.root_path.clone(),
+            }
         });
         browser.content_scroll = 0;
         browser.task_scroll = 0;
@@ -59,11 +62,12 @@ pub(super) fn state_fingerprint(state: Option<&WorkflowUiState>) -> String {
         return "missing".to_string();
     };
     let mut value = format!(
-        "{}:{:?}:{}:{:?}",
+        "{}:{:?}:{}:{:?}:{:?}",
         state.loading,
         state.load_error,
         state.tree.is_some(),
         state.active_agent_target,
+        state.notices,
     );
     if let Some(tree) = state.tree.as_ref() {
         append_tree_fingerprint(&mut value, tree);

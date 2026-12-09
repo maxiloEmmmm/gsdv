@@ -12,6 +12,23 @@ pub struct Turn {
     baseline: tokio::sync::oneshot::Receiver<anyhow::Result<nmk_audit::Baseline>>,
 }
 impl<D: Default> WorkspaceRuntime<D> {
+    /// Repository and spec checkout an N's turn is audited in: the N's own repository (design
+    /// 1 #12). None for an N without a repository (the workspace N, a top-level spec outside any
+    /// repository). Example: "n-<h>-a1b2-c3d4" in svc/a -> (/w/svc/a, its checkout).
+    fn nmk_audit_target(
+        &self,
+        index: usize,
+        actor: &str,
+    ) -> Option<(PathBuf, Option<crate::spec_source::Checkout>)> {
+        let node = self.nmk_requirement(index, actor)?;
+        let facts = self.nmk_facts(index);
+        let repo = facts.repos.by_rel(&node.repo)?;
+        let workspace = &self.slots[index].data.path;
+        let checkout = crate::nmk_worktree::workspace_dir(workspace)
+            .map(|dir| crate::spec_source::Checkout::of(&dir, repo));
+        Some((self.nmk_repo_path(index, &node.repo), checkout))
+    }
+
     /// Record or inspect one N turn without doing filesystem work in the drain.
     pub(super) fn nmk_audit_turn(&mut self, index: usize, actor: &str, busy: bool) {
         if NmkRole::of(actor) != Some(NmkRole::N) {
@@ -36,8 +53,13 @@ impl<D: Default> WorkspaceRuntime<D> {
                 start: now,
                 baseline: receive,
             });
+            let Some((repo, checkout)) = self.nmk_audit_target(index, actor) else {
+                // Nothing to audit: the receiver sees a closed channel and skips the turn.
+                drop(send);
+                return;
+            };
             self.background_runtime.spawn(async move {
-                let _ = send.send(nmk_audit::baseline(&path).await);
+                let _ = send.send(nmk_audit::baseline(&repo, checkout).await);
             });
         } else if let Some(turn) = live.audit.take() {
             let tx = self.app_event_tx.clone();
@@ -84,13 +106,13 @@ impl<D: Default> WorkspaceRuntime<D> {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ");
-            text.push_str(&format!("\n共享目录有新增的未提交改动：{observed}。"));
+            text.push_str(&format!("\n规格目录有新增的未提交改动：{observed}。"));
             // Design 2.8: M hears about it in its next digest; it is not woken for it.
             let manager = self.slots[index].data.nmk.manager_for(actor).to_owned();
             self.nmk_mention(
                 index,
                 &manager,
-                format!("{actor} 结束轮次时检测到共享目录改动：{observed}。"),
+                format!("{actor} 结束轮次时检测到规格目录改动：{observed}。"),
             );
         }
         self.nmk_notify(index, actor, None, MailEntry::new(None, text));

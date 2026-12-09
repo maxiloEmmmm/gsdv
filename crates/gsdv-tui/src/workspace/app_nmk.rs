@@ -64,6 +64,18 @@ impl WorkspaceApp {
                     self.request_workflow_tree_refresh(ctx, i);
                 }
             }
+            Presentation::Rescan(path) => {
+                if let Some(i) = self
+                    .common
+                    .workspace
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.data)
+                    .position(|w| w.path == path)
+                {
+                    self.request_workflow_tree_refresh_with_scan(ctx, i, true);
+                }
+            }
             Presentation::Resume(path, selected) => {
                 let i = self.active_workspace();
                 if self

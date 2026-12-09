@@ -29,18 +29,15 @@ impl<D: Default> WorkspaceRuntime<D> {
             .find(|node| node.id == id)
     }
 
-    /// Default branch of a repository, which is also its spec branch (G2=c+a): root.md
-    /// `目标分支：` > the migrated old trunk > `origin/HEAD`; Err tells the user what to do.
-    /// Example: legacy {"": "main"} -> Ok("main") for the workspace's own repo.
+    /// Default branch of a repository, which is also its spec branch (G2=c+a), as the latest
+    /// workflow load resolved it (root.md `目标分支：` > the migrated old trunk > `origin/HEAD`);
+    /// Err tells the user what to do. Example: legacy {"": "main"} -> Ok("main").
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
-        let facts = self.nmk_facts(index);
-        let state = &self.slots[index].data.nmk;
-        crate::nmk_target::pick_default(
-            facts.graph.repo_branches.get(repo).map(String::as_str),
-            state.legacy_trunks.get(repo).map(String::as_str),
-            facts.origin_heads.get(repo).map(String::as_str),
-        )
-        .map_err(|error| error.to_string())
+        self.nmk_facts(index)
+            .spec_branches
+            .get(repo)
+            .cloned()
+            .ok_or_else(|| crate::nmk_target::TargetError::NoDefault.to_string())
     }
 
     /// Lane a node's work lands in: its repository and target branch (step `目标分支：` > the

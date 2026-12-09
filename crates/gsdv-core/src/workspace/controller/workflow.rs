@@ -624,20 +624,21 @@ pub trait WorkflowActions: WorkspaceHost {
             .clone()
             .or_else(|| first_workflow_task_target(state.tree.as_ref()?))
     }
-    /// 请求刷新指定 workspace 的 workflow tree。
+    /// 请求刷新指定 workspace 的 workflow tree；还没有仓库清单时先扫描。
     fn request_workflow_tree_refresh(&mut self, ctx: &Self::Context, index: usize) {
-        let scan_sub_workflows = self
+        let scan = self
             .workspace
             .slots
             .get(index)
             .map(|slot| &slot.workflow)
-            .is_some_and(|state| !state.sub_workflows_scanned);
-        self.request_workflow_tree_refresh_with_scan(ctx, index, scan_sub_workflows);
+            .is_some_and(|state| state.repos.is_none());
+        self.request_workflow_tree_refresh_with_scan(ctx, index, scan);
     }
     /// 按指定扫描策略请求 workflow tree 刷新。
     ///
-    /// 适用场景：首次/手动扫描发现 repo，普通 watcher 刷新复用缓存。
-    /// 例：`scan=false + cached=[api] -> 只加载主 repo 和 api`。
+    /// 适用场景：首次 / 手动扫描发现仓库，其余刷新复用缓存的仓库清单。加载中再来的请求不丢：记下，
+    /// 加载完再来一次（spec 提交后的刷新因此不会丢）。
+    /// 例：`scan=false + 缓存 [core/a, svc/b] -> 只读这两个仓库的规格`。
     fn request_workflow_tree_refresh_with_scan(
         &mut self,
         ctx: &Self::Context,
@@ -649,89 +650,81 @@ pub trait WorkflowActions: WorkspaceHost {
         };
         let state = &mut slot.workflow;
         if state.loading {
+            let again = state.reload_after_load.unwrap_or(false) || scan_sub_workflows;
+            state.reload_after_load = Some(again);
             return;
         }
         state.loading = true;
         state.load_error = None;
-        let known_repo_paths = state.sub_workflow_repo_paths.clone();
-        let path = slot.data.path.clone();
-        self.spawn_workflow_tree_load_task(ctx, index, path, scan_sub_workflows, known_repo_paths);
+        let repos = state.repos.clone().filter(|_| !scan_sub_workflows);
+        // NMK 开启的工作区从规格检出加载；未开启的读仓库目录（非 NMK 用户不产生检出）。
+        let nmk = slot
+            .data
+            .nmk
+            .enabled
+            .then(|| crate::workflow_load::NmkLoad {
+                dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
+                legacy: slot.data.nmk.legacy_trunks.clone(),
+            });
+        let request = crate::workflow_load::LoadRequest {
+            workspace: slot.data.path.clone(),
+            repos,
+            nmk,
+        };
+        self.spawn_workflow_tree_load_task(ctx, index, request);
     }
-    /// 后台加载 workflow tree。
+    /// 后台加载 workflow tree：git 同步规格检出在 async 里，读文件在 spawn_blocking 里，结果回投
+    /// `AppEvent::WorkflowTreeLoaded`。
     fn spawn_workflow_tree_load_task(
         &self,
         ctx: &Self::Context,
         index: usize,
-        workspace_path: PathBuf,
-        scan_sub_workflows: bool,
-        known_repo_paths: Vec<PathBuf>,
+        request: crate::workflow_load::LoadRequest,
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
         self.workspace.background_runtime.spawn(async move {
-            let event_workspace_path = workspace_path.clone();
-            let loaded = tokio::task::spawn_blocking(move || {
-                let repos = crate::workspace_repos::discover(&workspace_path);
-                let tree = crate::workflow::load_workflow_tree_with_sub_workflows(
-                    &workspace_path,
-                    scan_sub_workflows,
-                    &known_repo_paths,
-                );
-                (repos, tree)
-            })
-            .await;
-            let (repos, result) = match loaded {
-                Ok(loaded) => loaded,
-                Err(error) => (Default::default(), Err(error.to_string())),
-            };
-            // Each repository's `origin/HEAD` (local refs only, G12) feeds its default branch.
-            let mut origin_heads = BTreeMap::new();
-            for repo in &repos.list {
-                if let Ok(Some(branch)) = crate::nmk_target::origin_head(&repo.path).await {
-                    origin_heads.insert(repo.rel.clone(), branch);
-                }
-            }
-            let (requirements, graph) = match &result {
-                Ok(tree) => (
-                    crate::nmk_model::nmk_requirements(tree, &repos),
-                    crate::spec_graph::Graph::build(crate::workflow::workflow_trees(tree), &repos),
-                ),
-                Err(error)
-                    if crate::workflow::workflow_root_missing_error(
-                        &event_workspace_path,
-                        error,
-                    ) =>
-                {
-                    let root = crate::workflow::new_workflow_root(&event_workspace_path);
+            let workspace_path = request.workspace.clone();
+            let loaded = crate::workflow_load::load(request).await;
+            let (requirements, graph) = match &loaded.tree {
+                Ok(tree) => {
+                    // 不属于任何仓库的顶层规格不参与 NMK（投影与图都只看仓库里的树）。
+                    let nmk_tree = crate::workflow_load::nmk_tree(tree, &loaded.repos);
                     (
-                        crate::nmk_model::nmk_requirements(&root, &repos),
-                        Default::default(),
+                        crate::nmk_model::nmk_requirements(&nmk_tree, &loaded.repos),
+                        crate::spec_graph::Graph::build(
+                            crate::workflow::workflow_trees(&nmk_tree),
+                            &loaded.repos,
+                        ),
                     )
                 }
                 Err(_) => (Vec::new(), Default::default()),
             };
             let _ = tx.send(AppEvent::WorkflowTreeLoaded {
                 requirements,
-                repos: std::sync::Arc::new(repos),
+                repos: loaded.repos,
                 graph: std::sync::Arc::new(graph),
-                origin_heads: std::sync::Arc::new(origin_heads),
+                origin_heads: std::sync::Arc::new(loaded.origin_heads),
+                spec_branches: std::sync::Arc::new(loaded.spec_branches),
+                sources: std::sync::Arc::new(loaded.sources),
+                notices: loaded.notices,
                 ws,
-                workspace_path: event_workspace_path,
-                scanned_sub_workflows: scan_sub_workflows,
-                result,
+                workspace_path,
+                scanned_sub_workflows: loaded.scanned,
+                result: loaded.tree,
             });
             repaint_ctx.request_repaint();
         });
     }
-    /// 应用 workflow tree 加载结果。
+    /// 应用 workflow tree 加载结果；加载期间又有刷新请求时再来一次。
     fn apply_workflow_tree_loaded(
         &mut self,
         ctx: &Self::Context,
         index: usize,
         workspace_path: PathBuf,
-        scanned_sub_workflows: bool,
+        outcome: WorkflowLoadOutcome,
         result: Result<WorkflowTree, String>,
     ) {
         if !self.workflow_request_identity_matches(index, &workspace_path) {
@@ -749,6 +742,13 @@ pub trait WorkflowActions: WorkspaceHost {
             return;
         };
         state.loading = false;
+        // 仓库清单只由加载结果写入（单一所有者）；扫描过或之前没有时更新缓存。
+        if outcome.scanned || state.repos.is_none() {
+            state.repos = Some(outcome.repos);
+        }
+        state.sources = outcome.sources;
+        state.notices = outcome.notices;
+        let reload = state.reload_after_load.take();
         let mut pending_target = None;
         let mut pending_target_mode = WorkflowTargetOpenMode::Workspace;
         match result {
@@ -760,14 +760,6 @@ pub trait WorkflowActions: WorkspaceHost {
                             .map(|project| workflow_project_state_key(tree, &project.key))
                     })
                     .collect();
-                state.sub_workflow_repo_paths = tree
-                    .sub_workflows
-                    .iter()
-                    .map(|tree| tree.repo_path.clone())
-                    .collect();
-                if scanned_sub_workflows {
-                    state.sub_workflows_scanned = true;
-                }
                 let pending_task_restore = state.pending_task_restore_after_load.take();
                 state
                     .collapsed_project_keys
@@ -797,6 +789,83 @@ pub trait WorkflowActions: WorkspaceHost {
             self.open_workflow_target_now_with_mode(ctx, target, pending_target_mode);
         }
         self.sync_fs_watches();
+        if let Some(scan) = reload {
+            self.request_workflow_tree_refresh_with_scan(ctx, index, scan);
+        }
+    }
+    /// 规格检出里装着 `path` 的那个仓库：(仓库绝对路径, 检出, 规格分支)；不在任何检出里时 None。
+    ///
+    /// 适用场景：编辑器保存 / 增删改之后决定要不要提交到规格分支。
+    /// 例：`<store>/nmk/<ws>/spec/a-1a2b3c4d/gsdv-spec/ps/x/root.md` -> `(/w/svc/a, 检出, "main")`。
+    fn spec_checkout_for_path(
+        &self,
+        index: usize,
+        path: &Path,
+    ) -> Option<(PathBuf, crate::spec_source::Checkout, String)> {
+        let slot = self.workspace.slots.get(index)?;
+        let absolute = slot.data.path.join(path);
+        slot.workflow
+            .sources
+            .iter()
+            .find_map(|(rel, source)| match source {
+                crate::workflow_load::SpecSource::Checkout { checkout, branch }
+                    if checkout.contains(&absolute) =>
+                {
+                    let repo = if rel.as_os_str().is_empty() {
+                        slot.data.path.clone()
+                    } else {
+                        slot.data.path.join(rel)
+                    };
+                    Some((repo, checkout.clone(), branch.clone()))
+                }
+                _ => None,
+            })
+    }
+    /// 普通 Markdown 编辑器保存的文件在规格检出里时，以用户身份提交到规格分支（结果经事件回投）。
+    ///
+    /// 适用场景：NMK 工作区里打开 root.md / project root.md 保存之后。例：保存检出里的 root.md -> 一次提交。
+    fn commit_spec_checkout_after_save(&mut self, index: usize, path: &Path) {
+        let Some((repo, checkout, branch)) = self.spec_checkout_for_path(index, path) else {
+            return;
+        };
+        let ws = self.workspace.slots[index].id;
+        let workspace_path = self.workspace.slots[index].data.path.clone();
+        let tx = self.events.clone();
+        let repaint = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let message = spec_checkout_message(&checkout, path);
+        self.workspace.background_runtime.spawn(async move {
+            let result = crate::spec_source::commit_checkout(&repo, &checkout, &branch, &message)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(AppEvent::SpecCheckoutCommitted {
+                ws,
+                workspace_path,
+                result,
+            });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
+    /// 应用编辑器提交规格检出的结果：失败要可见，成功则重载树。
+    fn apply_spec_checkout_committed(
+        &mut self,
+        ctx: &Self::Context,
+        index: usize,
+        workspace_path: PathBuf,
+        result: Result<Option<String>, String>,
+    ) {
+        if !self.workflow_request_identity_matches(index, &workspace_path) {
+            return;
+        }
+        match result {
+            Ok(Some(_)) => self.request_workflow_tree_refresh(ctx, index),
+            Ok(None) => {}
+            Err(error) => self.push_toast(
+                format!("已写入规格检出，提交到规格分支失败：{error}"),
+                ToastLevel::Error,
+            ),
+        }
     }
     /// 用 sidecar 快照替换当前 workspace 的 Workflow Agent，同时保留运行态 activity。
     ///
@@ -1070,9 +1139,10 @@ pub trait WorkflowActions: WorkspaceHost {
             step_text,
         };
         let path = workspace.path.clone();
-        self.spawn_workflow_step_save_task(ctx, active_workspace, path, selected, request);
+        let commit = self.spec_checkout_for_path(active_workspace, &request.task_path);
+        self.spawn_workflow_step_save_task(ctx, active_workspace, path, selected, request, commit);
     }
-    /// 后台保存 workflow step 片段。
+    /// 后台保存 workflow step 片段；文档在规格检出里时随后提交到规格分支（`commit`）。
     fn spawn_workflow_step_save_task(
         &self,
         ctx: &Self::Context,
@@ -1080,6 +1150,7 @@ pub trait WorkflowActions: WorkspaceHost {
         workspace_path: PathBuf,
         selected: Option<WorkflowSelectionTarget>,
         request: WorkflowSaveRequest,
+        commit: Option<SpecCommitTarget>,
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
@@ -1090,11 +1161,17 @@ pub trait WorkflowActions: WorkspaceHost {
         });
         self.workspace.background_runtime.spawn(async move {
             let task_workspace_path = workspace_path.clone();
-            let result = tokio::task::spawn_blocking(move || {
+            let task_path = task_workspace_path.join(&request.task_path);
+            let mut result = tokio::task::spawn_blocking(move || {
                 crate::workflow::save_workflow_step_editor(&task_workspace_path, request)
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
+            if result.is_ok()
+                && let Err(error) = commit_spec_target(commit, &task_path).await
+            {
+                result = Err(error);
+            }
             let _ = tx.send(AppEvent::WorkflowStepSaved {
                 ws,
                 workspace_path,
@@ -1164,28 +1241,48 @@ pub trait WorkflowActions: WorkspaceHost {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
-        self.spawn_workflow_mutation_task(ctx, index, workspace.path.clone(), request);
+        let workspace_path = workspace.path.clone();
+        let commit = request
+            .path()
+            .and_then(|path| self.spec_checkout_for_path(index, path));
+        self.spawn_workflow_mutation_task(ctx, index, workspace_path, request, commit);
     }
-    /// 后台执行 workflow tree 文件修改。
+    /// 后台执行 workflow tree 文件修改；目标在规格检出里时在检出上改，再提交到规格分支（`commit`）。
     fn spawn_workflow_mutation_task(
         &self,
         ctx: &Self::Context,
         index: usize,
         workspace_path: PathBuf,
         request: WorkflowMutationRequest,
+        commit: Option<SpecCommitTarget>,
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
         self.workspace.background_runtime.spawn(async move {
-            let request_for_task = request.clone();
-            let task_workspace_path = workspace_path.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                crate::workflow::apply_workflow_mutation(&task_workspace_path, request_for_task)
+            // 检出里的路径是绝对路径：改成相对 `<dir>/spec` 再交给只认相对路径的 mutation。
+            let (root, request_for_task) = match commit.as_ref().and_then(|(_, checkout, _)| {
+                let base = checkout.root.parent()?;
+                Some((base.to_path_buf(), request.rebased(base)))
+            }) {
+                Some(rebased) => rebased,
+                None => (workspace_path.clone(), request.clone()),
+            };
+            let changed = request
+                .path()
+                .map(|path| workspace_path.join(path))
+                .unwrap_or_default();
+            let mut result = tokio::task::spawn_blocking(move || {
+                crate::workflow::apply_workflow_mutation(&root, request_for_task)
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
+            if result.is_ok()
+                && let Err(error) = commit_spec_target(commit, &changed).await
+            {
+                result = Err(error);
+            }
             let _ = tx.send(AppEvent::WorkflowMutationFinished {
                 ws,
                 workspace_path,
@@ -1221,6 +1318,8 @@ pub trait WorkflowActions: WorkspaceHost {
                 );
             }
             Err(error) => {
+                // 写入成功但提交失败时文件已经变了：照样重载，让树与磁盘一致。
+                self.request_workflow_tree_refresh(ctx, index);
                 self.set_active_app_dialog(Some(AppDialog::Message {
                     title: i18n::text(self.app_language, "Workflow Update Failed").to_string(),
                     message: error,
@@ -1818,3 +1917,40 @@ pub trait WorkflowActions: WorkspaceHost {
     }
 }
 impl<H: WorkspaceHost> WorkflowActions for H {}
+
+/// 一次 workflow 加载里除树以外、由 workflow 状态保管的结果。
+#[derive(Debug, Clone)]
+pub struct WorkflowLoadOutcome {
+    /// 本次是否扫描了仓库。
+    pub scanned: bool,
+    /// 本次用到的仓库清单。
+    pub repos: std::sync::Arc<crate::workspace_repos::Repos>,
+    /// 每个仓库的规格来源。
+    pub sources:
+        std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,
+    /// 不致命的加载提示。
+    pub notices: Vec<String>,
+}
+
+/// 规格检出里的改动要提交到哪里：(仓库绝对路径, 检出, 规格分支)。
+pub type SpecCommitTarget = (PathBuf, crate::spec_source::Checkout, String);
+
+/// 编辑器提交检出时的提交说明。例：`<检出>/gsdv-spec/ps/x/root.md` -> `spec(user): edit ps/x/root.md`。
+fn spec_checkout_message(checkout: &crate::spec_source::Checkout, path: &Path) -> String {
+    let shown = path.strip_prefix(&checkout.work).unwrap_or(path);
+    format!("spec(user): edit {}", shown.display())
+}
+
+/// 把编辑器写进检出的改动提交到规格分支；失败的说明带上「已写入检出」。
+///
+/// 例：`Some((/w/a, 检出, "main"))` 且有改动 -> `Ok(())`，`main` 前进一格；`None` -> `Ok(())`。
+async fn commit_spec_target(target: Option<SpecCommitTarget>, path: &Path) -> Result<(), String> {
+    let Some((repo, checkout, branch)) = target else {
+        return Ok(());
+    };
+    let message = spec_checkout_message(&checkout, path);
+    crate::spec_source::commit_checkout(&repo, &checkout, &branch, &message)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("已写入规格检出，提交到规格分支 {branch} 失败：{error:#}"))
+}
