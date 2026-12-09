@@ -119,7 +119,7 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
   # svc-b: a nested repository with a ticked and an open step; svc-c: a repository without spec.
   api = File.join(workspace, 'svc-b', 'gsdv-spec', 'ps', 'p002.api')
   FileUtils.mkdir_p(api)
-  File.write(File.join(workspace, 'svc-b', 'gsdv-spec', 'r002.root.md'), "# Service B\n")
+  File.write(File.join(workspace, 'svc-b', 'gsdv-spec', 'r002.root.md'), "# Service B\n\n目标分支：main\n")
   File.write(File.join(api, 'root.md'), "# API\n")
   File.write(File.join(api, 't002.task-del.md'), "# Delete\n\n## [x]bbbbbb Delete API\nDone.\n\n## [ ]eeeeee Delete UI\nOpen.\n")
   commit(File.join(workspace, 'svc-b'))
@@ -129,7 +129,7 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
   project = File.join(workspace, 'gsdv-spec', 'ps', 'p001.coord')
   FileUtils.mkdir_p(project)
   File.write(File.join(workspace, '.gitignore'), "svc-b/\nsvc-c/\n")
-  File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+  File.write(File.join(workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
   File.write(File.join(project, 'root.md'), "# Coord\n")
   File.write(File.join(project, 't001.task-fav.md'), <<~MD)
     # Fav
@@ -166,14 +166,14 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     # 1. The workspace row above the Repo scope; the coordination badge and the handoff mark.
     first = wait_for('workspace row, coordination badge and handoff mark') do
       frame = shot('01-workspace-row')
-      ws = row(frame, /Workspace orbitws/)
+      ws = row(frame, /Workspace or.itws/)
       # Small muted badges: OCR reads them loosely (e.g. "Handorr").
       fav = row(frame, /\A.av\b/)
       coord = row(frame, /oordination/)
       handoff = row(frame, /Hand/)
       frame if ws && fav && coord && handoff && (coord[2] - fav[2]).abs < 8 && (handoff[2] - fav[2]).abs < 8
     end
-    ws = row(first, /Workspace orbitws/)
+    ws = row(first, /Workspace or.itws/)
     scope = texts(first).select { |text, _, _| text.match?(/\bcoord\b/) }.min_by { |_, _, y| y }
     abort "workspace row must sit above the Repo / Project scope: #{ws} #{scope}" unless scope && ws[2] < scope[2]
     puts 'PASS the workspace row sits above the Repo scope; the task shows Coordination and Handoff'
