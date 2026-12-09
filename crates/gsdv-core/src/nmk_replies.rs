@@ -17,11 +17,11 @@ enum ReplyItem<'a> {
 }
 
 impl<'a> ReplyItem<'a> {
-    /// Keep held work first, then decisions, and sort numeric IDs, e.g. d9 before d10.
+    /// Keep questions first, then held work, and sort numeric IDs, e.g. d9 before d10.
     fn order(&self) -> (u8, usize, &'a str) {
         match self {
-            Self::Block(id, _) => (0, id.len(), id),
-            Self::Decision(id, _) => (1, id.len(), id),
+            Self::Block(id, _) => (1, id.len(), id),
+            Self::Decision(id, _) => (0, id.len(), id),
             Self::Review(id, _) => (2, id.len(), id),
             Self::Drafts(id) => (3, id.len(), id),
         }

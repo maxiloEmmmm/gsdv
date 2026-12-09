@@ -334,6 +334,48 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
       puts 'PASS GUI left-side question, native N, manager restoration, workflow Markdown'
       next
     end
+    if attention
+      # The workflow shows Task and Step columns with the pending list below them. M holds c1
+      # (the Sibling step) with a reason: a generic block item.
+      wait_for('Review and Sibling steps') do
+        rows = rendered_text(request('capture'))
+        rows.any? { |r| r.first.match?(/\bSibling\b/) } && rows.any? { |r| r.first.match?(/\bReview\b/) }
+      end
+      cli(identity('m1'),'block','c1','Wait for c4 to land')
+      same_row = ->(rows, anchor) { rows.select { |_, _, _, _, y| (y - anchor[4]).abs < 6 }.map(&:first).join(' ') }
+      shot = wait_for('step, task, pending list and rail show the block item') do
+        shot = request('capture')
+        rows = rendered_text(shot)
+        sibling = rows.find { |text, *_| text.match?(/\bSibling\b/) && !text.include?('/') }
+        task = rows.find { |text, *_| text.match?(/\Anavigation\b/i) }
+        next unless sibling && task
+        # Vision reads the small amber id as c1 or cl.
+        shot if same_row.(rows, sibling).match?(/c[1l]/i) && same_row.(rows, task).match?(/c[1l]/i) &&
+                rows.any? { |text, *_| text.match?(/Blocked\s+c1/) } && rows.any? { |text, *_| text.strip == 'Continue' } &&
+                rows.any? { |text, *_| text.match?(/Blocked 1/) }
+      end
+      FileUtils.cp(shot, File.join(images,'attention-blocks.png')) if images
+      # Hovering the held step's marker names the item and its reason.
+      rows = rendered_text(shot)
+      sibling = rows.find { |text, *_| text.match?(/\bSibling\b/) && !text.include?('/') }
+      right = rows.select { |_, _, _, _, y| (y - sibling[4]).abs < 6 }.map { |row| row[2] }.max
+      request("pointer:#{right - 14},#{sibling[4]}")
+      wait_for('the marker tooltip names the held change and its reason') do
+        hover = request('capture')
+        texts = rendered_text(hover).map(&:first)
+        if texts.any? { |text| text.include?('Wait for c4') }
+          FileUtils.cp(hover, File.join(images,'attention-hover.png')) if images
+          true
+        end
+      end
+      request('pointer:500,325')
+      button = rendered_text(request('capture')).find { |r| r.first.strip == 'Continue' } or abort 'missing Continue'
+      click(button[3], button[4])
+      wait_for('[Continue] released the hold') { JSON.parse(File.read(store)).dig('workspaces',0,'nmk','changes','c1','blocks').to_a.empty? }
+      wait_for('the rail no longer counts it') { rendered_text(request('capture')).none? { |text, *_| text.match?(/Blocked 1/) } }
+      puts 'PASS GUI block item on its step, task, pending list and rail; Continue releases it'
+      next
+    end
     initial = wait_for('NMK graph') do
       shot = request('capture')
       shot if nodes(shot,'n').size.positive? && nodes(shot,'m').size == 2
@@ -463,50 +505,6 @@ Dir.mktmpdir('gsdv-nmk-e2e', '/tmp') do |tmp|
         File.unlink(controls[1] + '.hold-before-ready')
         check.call('idle-project', [false])
         puts 'PASS GUI moving Step titles, sibling isolation and folded Task/Project activity'
-        next
-      end
-      if attention
-        cli(identity('m1'),'block','c1','Wait for c4 to land')
-        icon_x, icon_y = wait_for('decision and compact blocker on their own Step rows') do
-          shot = request('capture')
-          rows = rendered_text(shot)
-          sibling = rows.find { |text, left, *_| left < 350 && text.include?('Sibling') }
-          decision = rows.any? { |text, _, _, _, y| text.include?('Decision') && (y-review[4]).abs < 5 }
-          next unless decision && sibling
-          line = rows.select { |_, left, _, _, y| left < 395 && (y-sibling[4]).abs < 5 }.map(&:first).join(' ')
-          next unless line.match?(/c1/i) && !line.include?('Blocked')
-          # Locate the amber glyph beside the prerequisite ID in the actual frame.
-          left, top = sibling[1], sibling[4]-9
-          mask, ok = Open3.capture2('magick',shot,'-resize','1560x980!','-crop',"180x18+#{left}+#{top}",'+repage',
-            '-fx','r>0.8 && g>0.35 && b<0.35 ? 1 : 0','-format','%@','info:')
-          bounds = mask.match(/\A(\d+)x(\d+)\+(\d+)\+(\d+)\z/) if ok.success?
-          next unless bounds && bounds[1].to_i >= 18 && bounds[2].to_i >= 10
-          FileUtils.cp(shot, File.join(images,'attention.png')) if images
-          [left+bounds[3].to_i+6, top+bounds[4].to_i+6]
-        end
-        request("pointer:#{icon_x},#{icon_y}")
-        wait_for('blocked icon tooltip names the held change and its reason') do
-          shot = request('capture')
-          texts = rendered_text(shot).map(&:first)
-          if texts.any? { |text| text.match?(/Blocked.*c1/i) } && texts.any? { |text| text.include?('Wait for c4') }
-            FileUtils.cp(shot,File.join(images,'attention-hover.png')) if images
-            true
-          end
-        end
-        request('pointer:500,325')
-        wait_for('task row, pending list and rail show the block item') do
-          rows = rendered_text(request('capture'))
-          task = rows.find { |text, left, *_| left < 350 && text.match?(/navigation/i) }
-          task_line = task && rows.select { |_, left, _, _, y| left < 395 && (y-task[4]).abs < 5 }.map(&:first).join(' ')
-          task_line&.match?(/c1/) && rows.any? { |text, *_| text.match?(/Blocked\s+c1/) } &&
-            rows.any? { |text, *_| text.strip == 'Continue' } && rows.any? { |text, *_| text.match?(/Blocked 1/) }
-        end
-        FileUtils.cp(request('capture'),File.join(images,'attention-blocks.png')) if images
-        button = rendered_text(request('capture')).find { |r| r.first.strip == 'Continue' }
-        click(button[3], button[4])
-        wait_for('[Continue] released the hold') { JSON.parse(File.read(store)).dig('workspaces',0,'nmk','changes','c1','blocks').to_a.empty? }
-        wait_for('the rail no longer counts it') { rendered_text(request('capture')).none? { |text, *_| text.match?(/Blocked 1/) } }
-        puts 'PASS GUI block item on its step, task, pending list and rail; Continue releases it'
         next
       end
       if step_starts

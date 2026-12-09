@@ -154,8 +154,7 @@ begin
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '240', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
   if attention
-    at('Root')
-    tmux('send-keys','-t','menu:0.0','Home','Right','Right','Right')
+    # The column browser opens on the Task and Step columns (repo and project sit in its header).
     at('Gamma')
     invoke = lambda do |agent, *args|
       path = File.join(tmp,'providers',Digest::SHA256.hexdigest(agent)+'.json')
@@ -190,7 +189,8 @@ begin
     click(frame.lines[row].index('Keyboard')+2,row+1,0)
     at("#{id}  #{question}")
     tmux('send-keys','-t','menu:0.0','F7')
-    until_true('question survives switching away') { screen.include?('Awaiting reply') && !screen.include?(question) }
+    # The reply pane closes; the question stays only as its tab's description.
+    until_true('question survives switching away') { screen.include?('Awaiting reply') && screen.scan(question).size == 1 }
     frame = screen
     row = frame.lines.rindex { |line| line.include?('Keyboard') }
     click(frame.lines[row].index('Keyboard')+2,row+1,0)
