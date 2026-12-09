@@ -1,6 +1,6 @@
 ---
 name: gsdv-chart
-description: "Use only within gsdv. Create and validate native figures for Markdown and Live Panels. Use G6 to explore topology, groups and paths, G2 to compare values, thresholds and flows, and Mermaid to trace decisions or message order."
+description: "Use only within gsdv. Write and validate native figures for Markdown files and Live Panels in place of ASCII art: G6 graphs for topology, dependencies, groups and paths; G2 charts for values, thresholds and flows; Mermaid flowcharts and sequence diagrams for decisions and message order."
 ---
 
 Choose the visual operation the reader needs to perform.

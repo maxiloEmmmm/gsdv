@@ -1,7 +1,16 @@
 ---
 name: gsdv-panel
-description: "Use only within gsdv. Open, compose and update Live Panels beside the chat: Markdown, charts, images, tables and stats arranged in rows and columns on a canvas that scrolls both ways, built up over several commands. Also use gsdv watch to display command progress and logs."
+description: "Use only within gsdv. Whenever you would show the user something visual in chat (an ASCII sketch, a screen or UI layout, a structure, dependency, flow or impact diagram, an aligned comparison table, key numbers), put it in a Live Panel beside the chat instead. Covers composing Markdown, native figures, tables and stats on a canvas that scrolls both ways, updating it over several commands, and gsdv watch for command progress and logs."
 ---
+
+## When a panel helps
+
+In gsdv a panel is where visual material goes. Anything you would otherwise draw in the chat with
+text characters reads better as native content beside it: a G6 graph for what depends on what or
+what a change touches, a Mermaid flowchart or sequence diagram for steps and messages, a G2 chart
+for numbers, a table for exact values, and the panel's own rows and columns (one labeled block per
+region) for where things sit on a screen. The chat reply can then say in a sentence what the panel
+shows. Teaching a subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
 
 ## The canvas
 

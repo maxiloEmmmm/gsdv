@@ -1,6 +1,6 @@
 ---
 name: gsdv-ELI5
-description: "Use only within gsdv. For explanations, walkthroughs, tutorials and analyses, teach the subject from first principles as a substantial Live Panel article: one question developed section by section with interim conclusions, and native figures placed where the reasoning needs them. In chat, give just the conclusion in one short sentence. Builds on gsdv-panel for delivery and gsdv-chart for figures."
+description: "Use only within gsdv. When the user asks how or why something works, or for a walkthrough, tutorial or analysis, teach it from first principles as a substantial Live Panel article: one question developed section by section with interim conclusions, and native figures where the reasoning needs them. In chat, give just the conclusion in one short sentence. Builds on gsdv-panel for delivery and gsdv-chart for figures."
 ---
 
 Write the panel as a self-contained article for someone meeting the subject for the first time. ELI5 means starting with things the reader already understands and doing the work of explaining each new idea. Use everyday language, introduce the precise term once its purpose is clear, and keep going until the reader can reason with it. A short question about a large subject deserves a developed lesson. A request for a quick answer can narrow its scope.
@@ -31,7 +31,7 @@ The panel is a page larger than the screen. gsdv reports the size of one screen;
 
 A column of “paragraph, figure, paragraph, figure” makes the reader scroll back and forth to connect a sentence with the mark it describes. Wherever the reader must hold two things in view at once, put them side by side: the passage that reads a figure next to that figure, the before and after states of the same system, the figure that poses a question next to the one that answers it, a worked calculation next to the table it draws from. Prose that carries the argument from one spread to the next can span the visible width between them.
 
-Size each column for its content and let the row take the room it needs. A prose column reads well at roughly 320 to 560 px; a figure needs the width at which its labels stay legible. Keep each single column within one screen so it reads without scrolling inside it. The row that holds them can be wider than the screen, and the reader scrolls across it. The gsdv-panel skill describes the canvas, the visible size gsdv reports, and how blocks take a width.
+Size each column for its content. A prose column reads well at roughly 320 to 560 px; a figure needs the width at which its labels stay legible. Things placed side by side to be read together only help when they fit in one screen together, so check the pair against the visible width gsdv reports. When the screen cannot hold both at a readable size, put the passage directly under its figure instead; a docked side panel is often that narrow, while a `bottom` or `modal` panel gives a spread more room. A single figure or table that needs more than one screen can take it, and the reader scrolls across it. The gsdv-panel skill describes the canvas, the visible size gsdv reports, and how blocks take a width.
 
 ## Deliver the article
 
