@@ -9,6 +9,7 @@
 //!   ──▶ vizshape Geometry（每个节点 / 边 / combo 的图元带稳定下标的 Role）
 //! ```
 
+mod animate;
 mod edge;
 mod label;
 mod layout;
@@ -24,7 +25,9 @@ use graphlayout::{
     ForceAtlas2Layout, ForceLayout, FruchtermanLayout, GridLayout, LayeredLayout, MdsLayout,
     RadialLayout, SnakeLayout, TreeLayout,
 };
+use std::sync::Arc;
 use vizshape::geom::{Marker, Paint, Stroke, Symbol};
+use vizshape::motion::{Flow, Motion, Pulse};
 use vizshape::style::Rgb;
 
 /// 一张节点-边图。
@@ -49,6 +52,9 @@ pub struct Network {
     /// 折叠着的节点（[`Network::nodes`] 的下标）：画成节点的折叠 combo 与收起了子树的树节点，交互式宿主
     /// 据此让它们可以展开。
     pub folded: Vec<usize>,
+    /// 过渡配置（G6 图级 / 元素级 `animation` 合并后的结果）；`None` 是不做过渡（图级 `animation: false`）。
+    /// 布局原样放到 `Geometry::motion`。
+    pub motion: Option<Arc<Motion>>,
 }
 
 /// 静态可画的插件：标题、图例、轮廓。都是前端算好的纯外观数据（文字、颜色、成员下标），布局只负责摆放；
@@ -224,6 +230,9 @@ pub struct NetNode {
     pub halo: Option<(f64, Rgb)>,
     /// 连接桩（G6 `ports`）：边可以连到这些点上。
     pub ports: Vec<NetPort>,
+    /// 循环动效（G6 `breathing-circle` / `ripple-circle`、gsdv 样式键 `breathe` / `ripple`；长度单位 px），
+    /// 布局放到 `Geometry::pulses`（字符格换算到格）。呼吸取代静态光晕 [`NetNode::halo`]。
+    pub pulses: Vec<Pulse>,
 }
 
 /// 连接桩：节点框上的一个点（按比例定位），半径大于 0 时画成小圆。
@@ -378,6 +387,8 @@ pub enum End {
 /// 边。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetEdge {
+    /// 稳定 id（数据里的 `id`，没写时是 G6 的默认 id `source-target`，重复时加后缀；过渡按它配对）。
+    pub id: String,
     /// 起点。
     pub source: End,
     /// 终点。
@@ -400,6 +411,8 @@ pub struct NetEdge {
     pub control_points: Vec<(f64, f64)>,
     /// 光晕：沿边的宽描边（宽度 px, 已预混的颜色），画在边下面。
     pub halo: Option<(f64, Rgb)>,
+    /// 边流动（G6 `ant-line`、gsdv 样式键 `flow`；长度单位 px），布局放到 `Geometry::flows`（字符格换算到格）。
+    pub flow: Option<Flow>,
 }
 
 /// combo 的形状。

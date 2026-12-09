@@ -5,6 +5,8 @@ mod layout;
 use crate::geom::{LineKind, Marker, Symbol};
 use crate::style::StyleProps;
 use crate::text::Label;
+use std::sync::Arc;
+use vizshape::motion::{Flow, Motion};
 
 pub use layout::layout;
 
@@ -56,8 +58,8 @@ pub struct Edge {
     pub length: usize,
     /// `linkStyle` 样式。
     pub style: StyleProps,
-    /// 边 id（`A e1@--> B`）。
-    pub id: Option<String>,
+    /// 边 id：显式的 `A e1@--> B`，否则 mermaid 的默认 id（`L_A_B_0`）；前端保证唯一，过渡按它配对。
+    pub id: String,
     /// 所在行。
     pub line: usize,
 }
@@ -96,6 +98,10 @@ pub struct Flowchart {
     pub clusters: Vec<Cluster>,
     /// 单条边的曲线（`linkStyle … interpolate`、`e1@{ curve: … }`），按边下标。
     pub edge_curves: Vec<(usize, crate::geom::Curve)>,
+    /// 边流动（`e1@{ animate: true }`、`animation: fast | slow`；长度单位 px），按边下标。
+    pub flows: Vec<(usize, Flow)>,
+    /// 过渡配置（前端填，mermaid 是 `Motion::mermaid_default()`）；布局原样放到 `Geometry::motion`。
+    pub motion: Option<Arc<Motion>>,
 }
 
 impl Flowchart {

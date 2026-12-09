@@ -18,7 +18,8 @@ use super::{Direction, EndRef, Flowchart};
 use crate::LayoutOptions;
 use crate::diag::Error;
 use crate::geom::{
-    Align, Font, Geometry, LineKind, Paint, Point, Prim, Rect, Role, ShapeKind, Stroke, Symbol,
+    Align, Font, Geometry, Keys, LineKind, Paint, Point, Prim, Rect, Role, ShapeKind, Stroke,
+    Symbol,
 };
 use crate::metrics::{LayoutMetrics, NodeBox, Size};
 use crate::style::{Dash, StyleProps};
@@ -262,7 +263,41 @@ pub fn layout(
     geom.prims.append(&mut root.nodes);
     geom.prims.append(&mut root.texts);
     dodge_titles(&mut geom, m);
+    animate(&mut geom, chart, grid);
     Ok(geom)
+}
+
+/// 把模型里的动画放进几何：元素 id（Role 下标就是模型下标）、边流动（不可见的边不流动；字符格按
+/// [`crate::motion::MERMAID_PX_PER_COL`] 换算到格）与过渡配置。
+///
+/// 示例：`A e1@--> B`、`e1@{ animate: true }`、像素度量 -> `keys.edges = ["e1"]`、
+/// `flows = [(0, Flow { dash: [9, 5], speed: 45 })]`。
+fn animate(geom: &mut Geometry, chart: &Flowchart, grid: bool) {
+    let key = |s: &str| std::sync::Arc::<str>::from(s);
+    geom.keys = Keys {
+        nodes: chart.nodes.iter().map(|n| key(&n.id)).collect(),
+        edges: chart.edges.iter().map(|e| key(&e.id)).collect(),
+        clusters: chart.clusters.iter().map(|c| key(&c.id)).collect(),
+    };
+    geom.flows = chart
+        .flows
+        .iter()
+        .filter(|(i, _)| {
+            chart
+                .edges
+                .get(*i)
+                .is_some_and(|e| e.kind != LineKind::Invisible)
+        })
+        .map(|&(i, f)| {
+            let f = if grid {
+                crate::motion::flow_cells(f, crate::motion::MERMAID_PX_PER_COL)
+            } else {
+                f
+            };
+            (i, f)
+        })
+        .collect();
+    geom.motion = chart.motion.clone();
 }
 
 /// 子图标题被边穿过时，沿框的上沿横向挪到最近的空处（居中能放就不动）。
