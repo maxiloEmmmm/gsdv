@@ -78,8 +78,9 @@ pub trait CommandActions: WorkspaceHost {
         // These scoped ids must never replace the classic workspace session through cwd fallback.
         if self
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .any(|(index, ws)| {
                 ws.path == Path::new(&status.workspace)
@@ -94,7 +95,13 @@ pub trait CommandActions: WorkspaceHost {
         let mut render_changed = false;
         let mut session_changed = false;
         let mut workflow_sidecars = BTreeSet::new();
-        for (index, workspace) in self.workspace.workspaces.iter_mut().enumerate() {
+        for (index, workspace) in self
+            .workspace
+            .slots
+            .iter_mut()
+            .map(|slot| &mut slot.data)
+            .enumerate()
+        {
             if let Some(subagent) = workspace
                 .subagents
                 .iter_mut()
@@ -277,13 +284,13 @@ pub trait CommandActions: WorkspaceHost {
             }
             AgentTabAction::Start(slot) => {
                 self.queue_app_event(AppEvent::AgentStartRequested {
-                    workspace_index: self.active_workspace(),
+                    ws: self.active_workspace_id(),
                     agent_slot: slot,
                 });
             }
             AgentTabAction::Stop(slot) => {
                 self.queue_app_event(AppEvent::AgentStopRequested {
-                    workspace_index: self.active_workspace(),
+                    ws: self.active_workspace_id(),
                     agent_slot: slot,
                 });
             }
@@ -493,8 +500,13 @@ pub trait CommandActions: WorkspaceHost {
     }
     /// 记录最近通过 Agent 文件行打开的 Helix 目标。
     fn record_recent_agent_helix_target(&mut self, spec: HelixLaunchSpec) {
-        let active_index = self.router.current().workspace_index;
-        let Some(targets) = self.recent_agent_helix_targets.get_mut(active_index) else {
+        let active_index = self.active_workspace();
+        let Some(targets) = self
+            .workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.helix_recent)
+        else {
             return;
         };
         let target = RecentHelixTarget {

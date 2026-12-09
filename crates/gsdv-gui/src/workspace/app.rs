@@ -5,12 +5,11 @@ use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FsActions, FsWatchAppEvent, FsWatchDirtyState, FsWatcherService,
-    LifecycleActions, LocalImageActions, MarkdownOutlinePanelResult, NavigationActions,
-    NotificationsActions, OverlayActions, PanelActions, PomodoroActions, PomodoroClock,
-    PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
-    TerminalUiActions, Toast, WorkflowActions, WorkspaceHost, WorkspaceWatchSpec,
-    WorkspacesActions,
+    ExtraToolsActions, FsActions, FsWatchAppEvent, FsWatcherService, LifecycleActions,
+    LocalImageActions, MarkdownOutlinePanelResult, NavigationActions, NotificationsActions,
+    OverlayActions, PanelActions, PomodoroActions, PomodoroClock, PomodoroPhase,
+    RemoteServerActions, SpotlightActions, StoreActions, TasksActions, TerminalUiActions, Toast,
+    WorkflowActions, WorkspaceHost, WorkspaceId, WorkspaceWatchSpec, WorkspacesActions,
 };
 type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
@@ -366,9 +365,9 @@ struct GsdvGuiApp {
     live_panel_view: crate::workspace::live_panel::LivePanelView,
 
     /// 每个 workspace 最近一次绘制出的 outline tree 区域。
-    outline_tree_rects: Vec<Option<Rect>>,
-    /// 每个 workspace 的 outline 是否只显示收藏项。
-    outline_favorites_only: Vec<bool>,
+    outline_tree_rects: BTreeMap<WorkspaceId, Rect>,
+    /// outline 只显示收藏项的 workspace。
+    outline_favorites_only: BTreeSet<WorkspaceId>,
 
     /// 上次把 Markdown diff 上下文粘贴给 Agent 的 Unix 毫秒时间。
     markdown_diff_paste_since_ms: u128,
@@ -380,9 +379,9 @@ struct GsdvGuiApp {
     app_fullscreen: bool,
 
     /// 需要重建 Markdown 派生缓存的 workspace。
-    pending_markdown_reparse: BTreeSet<usize>,
+    pending_markdown_reparse: BTreeSet<WorkspaceId>,
     /// 需要折叠 Markdown 本地 outline 的 workspace。
-    pending_markdown_outline_collapse: BTreeSet<usize>,
+    pending_markdown_outline_collapse: BTreeSet<WorkspaceId>,
     /// IME fallback 输入是否请求了下一次 UI pass。
     pending_input_repaint: bool,
 
@@ -560,7 +559,7 @@ impl GsdvGuiApp {
             .set_wake(move || repaint.request_repaint(&chart_ctx));
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
-        for index in 0..self.common.workspace.workspaces.len() {
+        for index in 0..self.common.workspace.slots.len() {
             self.restore_nmk_mode(index);
         }
         self.restart_remote_server(ctx, false);
@@ -582,9 +581,6 @@ impl GsdvGuiApp {
             }
         }
 
-        let outline_tree_rects = (0..value.workspaces.len()).map(|_| None).collect();
-        let outline_favorites_only = (0..value.workspaces.len()).map(|_| false).collect();
-
         let background_runtime = Arc::new(build_background_runtime());
         if !cfg!(test) {
             // Log and NMK journal lines queued since startup are written from here on.
@@ -604,8 +600,8 @@ impl GsdvGuiApp {
         let mut app = Self {
             live_panel_view: crate::workspace::live_panel::LivePanelView::default(),
 
-            outline_tree_rects,
-            outline_favorites_only,
+            outline_tree_rects: BTreeMap::new(),
+            outline_favorites_only: BTreeSet::new(),
 
             markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
 
@@ -700,7 +696,7 @@ enum AppEvent {
     },
     /// 单个 workspace 文档的 Markdown 解析完成。
     MarkdownParsed {
-        index: usize,
+        ws: WorkspaceId,
         source_hash: u64,
         outline_entries: Vec<MarkdownOutlineEntry>,
         preview_blocks: Vec<markdown_preview::MarkdownBlock>,
@@ -727,7 +723,7 @@ enum AppEvent {
     },
     /// 预览绘制收集的 chart 块命令（构建、源码视图、交互动作）。
     MarkdownChartCommand {
-        index: usize,
+        ws: WorkspaceId,
         /// 块标识。
         id: u64,
         command: markdown_chart::MarkdownChartCommand,
@@ -753,7 +749,7 @@ enum AppEvent {
 
     /// 单个 workspace 的 Markdown 文件加载和解析完成。
     DocumentLoaded {
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
@@ -813,7 +809,7 @@ struct InputRuntimeRequest {
     /// 当前是否有 egui 文本控件需要键盘输入。
     wants_keyboard_input: bool,
     /// 输入快照对应的 active workspace。
-    active_workspace: usize,
+    active_workspace: WorkspaceId,
     /// 输入快照对应的 active agent slot。
     active_agent_slot: AgentSlotId,
     /// 当前 active Agent 是否处于 Busy 状态。
@@ -1212,11 +1208,10 @@ impl WorkspaceHost for GsdvGuiApp {
     fn apply_workspace_close_sidecar_result(
         &mut self,
         _ctx: &FrontendWake,
-        index: usize,
-        workspace_path: PathBuf,
+        ws: WorkspaceId,
         result: Result<(), String>,
     ) {
-        self.apply_workspace_close_sidecar_result(_ctx, index, workspace_path, result)
+        self.apply_workspace_close_sidecar_result(_ctx, ws, result)
     }
     fn close_overlay(&mut self, id: uiloop::OverlayId) {
         self.close_overlay(id)
@@ -1258,12 +1253,12 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn spawn_document_load_task(
         &self,
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
     ) {
-        self.spawn_document_load_task(index, path, absolute, markdown_outline_collapsed)
+        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
     fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         self.stop_agent_slot(index, slot)

@@ -12,20 +12,21 @@ impl GsdvGuiApp {
     /// Present one conversation beside the graph, e.g. a selected M leaves the other agents unrendered.
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
         let index = self.active_workspace();
-        let path = self.common.workspace.workspaces[index].path.clone();
+        let path = self.common.workspace.slots[index].data.path.clone();
         let selected = self
             .common
             .workspace
-            .nmk_views
-            .get(&path)
+            .nmk_view(&path)
             .and_then(|view| view.selected.clone());
         let empty = WorkspaceNodes::default();
-        let view = self.common.workspace.nmk_views.get(&path).unwrap_or(&empty);
-        let workspace = &self.common.workspace.workspaces[index];
+        let view = self.common.workspace.nmk_view(&path).unwrap_or(&empty);
+        let workspace = &self.common.workspace.slots[index].data;
         if let Some(error) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.workflow)
             .and_then(|s| s.load_error.as_ref())
         {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
@@ -68,14 +69,12 @@ impl GsdvGuiApp {
         let owner = self
             .common
             .workspace
-            .nmk_views
-            .get(&path)
+            .nmk_view(&path)
             .and_then(|v| v.workflow_node.clone())
             .or_else(|| {
                 self.common
                     .workspace
-                    .nmk_views
-                    .get(&path)?
+                    .nmk_view(&path)?
                     .requirements
                     .first()
                     .map(|r| r.id.clone())
@@ -118,12 +117,16 @@ impl GsdvGuiApp {
         if let Some(target) = step_target
             && self
                 .common
-                .workflow_states
+                .workspace
+                .slots
                 .get(index)
+                .map(|slot| &slot.workflow)
                 .and_then(|state| state.editor.as_ref())
                 .is_some_and(|editor| editor.target == target)
         {
-            let preview = self.common.workflow_states[index].preview_fragments;
+            let preview = self.common.workspace.slots[index]
+                .workflow
+                .preview_fragments;
             ui.horizontal(|ui| {
                 let language = self.common.app_language;
                 let toggle = if preview { "Edit" } else { "Preview" };
@@ -175,8 +178,9 @@ impl GsdvGuiApp {
                 if self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .any(|w| w.path == path)
                 {
                     self.common.overlays.push(ScopedLayer {
@@ -199,8 +203,9 @@ impl GsdvGuiApp {
                 if let Some(i) = self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .position(|w| w.path == path)
                 {
                     self.request_workflow_tree_refresh(ctx, i);
@@ -211,19 +216,18 @@ impl GsdvGuiApp {
                 if self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .get(i)
+                    .map(|slot| &slot.data)
                     .is_some_and(|w| w.path == path && w.nmk.enabled)
                 {
                     self.enter_nmk_workspace();
                     if let Some(id) = selected {
                         match self.common.workspace.start_nmk_node(i, &id) {
                             Ok(()) => {
-                                self.common
-                                    .workspace
-                                    .nmk_views
-                                    .entry(path)
-                                    .or_default()
+                                self.common.workspace.slots[i]
+                                    .nmk
+                                    .get_or_insert_default()
                                     .selected = Some(id)
                             }
                             Err(err) => self.push_toast(err, ToastLevel::Error),

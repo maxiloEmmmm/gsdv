@@ -326,7 +326,8 @@ impl GsdvGuiApp {
                                     scroll_y
                                 };
                                 if document_changed {
-                                    app.pending_markdown_reparse.insert(workspace_index);
+                                    let ws = app.common.workspace.slots[workspace_index].id;
+                                    app.pending_markdown_reparse.insert(ws);
                                 }
                                 if let Some(path) = edited_path {
                                     app.record_recent_markdown_access(workspace_index, path);
@@ -397,7 +398,7 @@ impl GsdvGuiApp {
             });
         if collapse_outline {
             self.pending_markdown_outline_collapse
-                .insert(active_workspace);
+                .insert(self.active_workspace_id());
         }
         next_scroll_y
     }

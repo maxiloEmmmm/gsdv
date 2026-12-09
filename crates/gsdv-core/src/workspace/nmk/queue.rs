@@ -5,11 +5,11 @@ use super::*;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_scheduler;
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Whether a K's tree may move to other work now: no tree operation and no running turn.
     /// Example: k2 mid-turn -> false; retried when it idles.
     pub(super) fn nmk_can_switch(&self, index: usize, worker: &str) -> bool {
-        let view = self.nmk_views.get(&self.workspaces[index].path);
+        let view = self.nmk_view(&self.slots[index].data.path);
         view.is_none_or(|view| {
             !view.awaiting_tree(worker) && view.live.get(worker).is_none_or(|live| !live.busy)
         })
@@ -20,11 +20,10 @@ impl WorkspaceRuntime {
     /// ledger's active assignment is the one already handed over, or while the K may not run
     /// (parked, stopped, breaker, waiting for a prerequisite; its recovery summary covers it).
     pub(super) fn nmk_advance_queue(&mut self, index: usize, worker: &str) {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         // Before the git check no tree may switch; it advances every K when done.
         let checked = self
-            .nmk_views
-            .get(&self.workspaces[index].path)
+            .nmk_view(&self.slots[index].data.path)
             .is_some_and(|view| view.git_ready);
         if state.environment_pause.is_some() || !checked {
             return;
@@ -43,7 +42,8 @@ impl WorkspaceRuntime {
         }
         let manager = state.changes[&next.change].manager.clone();
         let change = next.change.clone();
-        self.workspaces[index]
+        self.slots[index]
+            .data
             .nmk
             .workers
             .get_mut(worker)
@@ -55,7 +55,7 @@ impl WorkspaceRuntime {
 
     /// Advance every K of a workspace, e.g. from the periodic tick after a K went idle.
     pub(super) fn nmk_advance_all(&mut self, index: usize) {
-        let workers: Vec<String> = self.workspaces[index].nmk.workers.keys().cloned().collect();
+        let workers: Vec<String> = self.slots[index].data.nmk.workers.keys().cloned().collect();
         for worker in workers {
             self.nmk_advance_queue(index, &worker);
         }
@@ -71,7 +71,7 @@ impl WorkspaceRuntime {
         worker: &str,
         change_id: &str,
     ) {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let Some(change) = state.changes.get(change_id) else {
             return;
         };
@@ -110,7 +110,7 @@ impl WorkspaceRuntime {
         }
         // A new K's tree is still being prepared (or queued); name where it will be.
         let private = self.nmk_prepare_worktree(index, worker);
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let branch = state
             .changes
             .get(change_id)
@@ -122,7 +122,7 @@ impl WorkspaceRuntime {
             .as_ref()
             .map(|trunk| trunk.branch.clone())
             .unwrap_or_default();
-        let path = &self.workspaces[index].path;
+        let path = &self.slots[index].data.path;
         let worktree = state
             .worktrees
             .get(worker)

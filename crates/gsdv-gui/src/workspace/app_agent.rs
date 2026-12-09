@@ -28,8 +28,10 @@ impl GsdvGuiApp {
     pub(super) fn active_agent_host_is_running(&self) -> bool {
         let slot = self.active_agent_slot();
         self.common
-            .terminal_hosts
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.terminals)
             .and_then(|hosts| hosts.agents.get(&slot))
             .is_some_and(|slot| slot.host.is_some())
     }
@@ -42,7 +44,13 @@ impl GsdvGuiApp {
             return;
         }
         self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
-        if let Some(hosts) = self.common.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             let host_slot = hosts.agents.entry(slot.clone()).or_default();
             host_slot.manually_stopped = true;
             host_slot.error = None;
@@ -51,7 +59,13 @@ impl GsdvGuiApp {
             }
         }
         self.sync_spotlight_slot_stop_order(index, &slot);
-        if let Some(states) = self.common.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.remove(&slot);
         }
         self.request_app_repaint();
@@ -63,7 +77,7 @@ impl GsdvGuiApp {
         theme::set_mode(ctx, mode);
         // g6 图的颜色在解析时按主题定：重新解析打开的文档（mermaid 只在绘制时换色，复用布局缓存）。
         self.pending_markdown_reparse
-            .extend(0..self.common.documents.len());
+            .extend(self.common.workspace.slots.iter().map(|slot| slot.id));
         self.spawn_theme_mode_save(mode);
         self.queue_app_event(AppEvent::Workspace(
             WorkspaceEvent::SyncTerminalEventRepaintFlags,
@@ -74,16 +88,12 @@ impl GsdvGuiApp {
     /// Restarts the selected agent after a theme change requires a terminal reload.
     pub(super) fn restart_active_agent_after_theme_switch(&mut self, _ctx: &egui::Context) {
         let index = self.active_workspace();
-        let Some(hosts) = self.common.terminal_hosts.get_mut(index) else {
+        let Some(workspace_slot) = self.common.workspace.slots.get_mut(index) else {
             return;
         };
-        let slot = self
-            .common
-            .active_agent_slots
-            .get(index)
-            .cloned()
-            .unwrap_or(AgentSlotId::Main);
-        let Some(agent) = hosts
+        let slot = workspace_slot.agent_slot.clone();
+        let Some(agent) = workspace_slot
+            .terminals
             .agents
             .get_mut(&slot)
             .and_then(|slot| slot.host.as_mut())
@@ -91,12 +101,7 @@ impl GsdvGuiApp {
             return;
         };
         agent.request_graceful_exit();
-        if index >= self.common.pending_agent_theme_restarts.len() {
-            self.common
-                .pending_agent_theme_restarts
-                .resize_with(index + 1, || None);
-        }
-        self.common.pending_agent_theme_restarts[index] =
+        self.common.workspace.slots[index].theme_restart_at =
             Some(Instant::now() + AGENT_THEME_RESTART_DELAY);
         self.push_toast(
             i18n::text(
@@ -116,8 +121,10 @@ impl GsdvGuiApp {
     pub(super) fn restart_agent(&mut self, ctx: &egui::Context, index: usize, resume: bool) {
         let slot = self
             .common
-            .active_agent_slots
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
         self.restart_agent_slot(ctx, index, slot, resume);

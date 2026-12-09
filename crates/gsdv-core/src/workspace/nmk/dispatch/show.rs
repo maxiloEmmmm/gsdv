@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Build the caller's view, e.g. K -> its assignments, peers and answers.
     pub(in crate::workspace::nmk) fn nmk_show(
         &self,
@@ -10,7 +10,7 @@ impl WorkspaceRuntime {
         actor: &str,
         change: Option<&str>,
     ) -> Reply {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         if let Some(id) = change {
             let record = state.changes.get(id).ok_or("Unknown change")?;
             let related = record.source_n == actor
@@ -52,8 +52,8 @@ impl WorkspaceRuntime {
 
     /// M: open changes with plans, its K roster and queues, pending questions and integration.
     fn nmk_manager_view(&self, index: usize, manager: &str) -> Value {
-        let state = &self.workspaces[index].nmk;
-        let path = &self.workspaces[index].path;
+        let state = &self.slots[index].data.nmk;
+        let path = &self.slots[index].data.path;
         let open: BTreeMap<_, _> = state
             .changes
             .iter()
@@ -110,7 +110,7 @@ impl WorkspaceRuntime {
 
     /// K: its assignments (the active one, then its queue) with answers, and its peers.
     fn nmk_worker_view(&self, index: usize, worker: &str) -> Value {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let manager = &state.workers[worker].manager;
         let active = state.active_assignment(worker);
         let assignments: BTreeMap<_, _> = state
@@ -162,7 +162,7 @@ impl WorkspaceRuntime {
 
     /// N: its changes with review rounds, open decisions, and its node with the nodes below it.
     fn nmk_requirement_view(&self, index: usize, requirement: &str) -> Value {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let changes: BTreeMap<_, _> = state
             .changes
             .iter()

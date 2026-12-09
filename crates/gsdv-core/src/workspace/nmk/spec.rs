@@ -170,7 +170,7 @@ async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
     }
     Ok(())
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Resolve the N's authorized target, e.g. a step edits itself or adds a sibling.
     pub(super) fn nmk_spec_job(
         &self,
@@ -200,7 +200,7 @@ impl WorkspaceRuntime {
             .find(|node| &node.id == authorized)
             .cloned()
             .ok_or("unknown requirement")?;
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
         let trunk = state
             .trunk
@@ -289,7 +289,7 @@ impl WorkspaceRuntime {
         let result = outcome.and_then(|()| {
             let index = self.nmk_validate_caller(&job.workspace, &job.actor, &job.token)?;
             if *self.workspace_store_paused.borrow()
-                || self.workspaces[index].nmk.environment_pause.is_some()
+                || self.slots[index].data.nmk.environment_pause.is_some()
             {
                 return Err("NMK is paused".into());
             }

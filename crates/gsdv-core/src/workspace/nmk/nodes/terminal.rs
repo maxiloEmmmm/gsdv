@@ -5,20 +5,20 @@ use crate::nmk_journal::NmkEvent;
 /// Codex's own name for its default model provider (what "" resolves to).
 const CODEX_DEFAULT_PROVIDER: &str = "openai";
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
     pub fn nmk_node_busy(&self, path: &Path, id: &str) -> bool {
-        self.nmk_views
-            .get(path)
+        self.nmk_view(path)
             .and_then(|view| view.live.get(id))
             .is_some_and(|node| node.busy)
     }
 
     /// Check if the active NMK view needs animation frames, e.g. an unopened pane has no running turn.
     pub fn nmk_has_busy_node(&self, index: usize) -> bool {
-        self.workspaces
+        self.slots
             .get(index)
-            .and_then(|workspace| self.nmk_views.get(&workspace.path))
+            .map(|slot| &slot.data)
+            .and_then(|workspace| self.nmk_view(&workspace.path))
             .is_some_and(|view| view.live.values().any(|node| node.busy))
     }
 
@@ -30,8 +30,7 @@ impl WorkspaceRuntime {
         busy: bool,
     ) {
         if self
-            .nmk_views
-            .get(path)
+            .nmk_view(path)
             .and_then(|view| view.live.get(id))
             .is_some_and(|node| node.kind == AgentKind::Claude)
         {
@@ -41,33 +40,25 @@ impl WorkspaceRuntime {
 
     /// Get the same node grid used by both frontends. Example: K1 -> M -> K1 retains its output.
     pub fn nmk_host(&self, path: &Path, id: &str) -> Option<&WorkspaceTerminalHost> {
-        self.nmk_views.get(path)?.live.get(id)?.host.as_ref()
+        self.nmk_view(path)?.live.get(id)?.host.as_ref()
     }
 
     /// Get a node's interactive terminal. Example: the UI resizes a selected K's grid.
     pub fn nmk_host_mut(&mut self, path: &Path, id: &str) -> Option<&mut WorkspaceTerminalHost> {
-        self.nmk_views
-            .get_mut(path)?
-            .live
-            .get_mut(id)?
-            .host
-            .as_mut()
+        self.nmk_view_mut(path)?.live.get_mut(id)?.host.as_mut()
     }
 
     /// Inspect a launch failure or exit status. Example: provider executable missing.
     pub fn nmk_terminal_status(&self, path: &Path, id: &str) -> Option<&str> {
-        self.nmk_views
-            .get(path)?
-            .statuses
-            .get(id)
-            .map(String::as_str)
+        self.nmk_view(path)?.statuses.get(id).map(String::as_str)
     }
 
     /// A node counts as running while the OS is opening its PTY. Example: disable a duplicate Start.
     pub fn nmk_host_running(&self, index: usize, id: &str) -> bool {
-        self.workspaces
+        self.slots
             .get(index)
-            .and_then(|w| self.nmk_views.get(&w.path))
+            .map(|slot| &slot.data)
+            .and_then(|w| self.nmk_view(&w.path))
             .and_then(|v| v.live.get(id))
             .is_some_and(|node| node.host.as_ref().is_none_or(|h| !h.has_exited()))
     }
@@ -81,13 +72,15 @@ impl WorkspaceRuntime {
         found: Option<String>,
         configured: String,
     ) -> Option<(String, Option<String>)> {
-        let node = self
-            .nmk_views
-            .get_mut(path)?
+        let index = self.slot_index_by_path(path)?;
+        let slot = &mut self.slots[index];
+        let node = slot
+            .nmk
+            .as_mut()?
             .live
             .get_mut(id)
             .filter(|node| node.generation == generation)?;
-        let ws = self.workspaces.iter_mut().find(|ws| ws.path == path)?;
+        let ws = &mut slot.data;
         if let Some(owner) = found.as_deref() {
             ws.nmk.record_session_provider(id, node.kind, owner);
         }
@@ -118,16 +111,14 @@ impl WorkspaceRuntime {
 
     /// Revoke a capability before its host is dropped. Example: an old hook cannot bind a restarted node.
     pub(in crate::workspace::nmk) fn stop_nmk_node(&mut self, index: usize, id: &str) {
-        if let Some(view) = self
-            .workspaces
-            .get(index)
-            .and_then(|w| self.nmk_views.get_mut(&w.path))
+        if let Some(slot) = self.slots.get_mut(index)
+            && let Some(view) = slot.nmk.as_mut()
         {
             if let Some(mailbox) = view.mailboxes.get_mut(id) {
                 mailbox.cancel_development_request();
             }
             if view.live.remove(id).is_some() {
-                let path = &self.workspaces[index].path;
+                let path = &slot.data.path;
                 crate::nmk_journal::record(path, NmkEvent::Stop, serde_json::json!({"agent": id}));
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
@@ -142,7 +133,7 @@ impl WorkspaceRuntime {
         generation: u128,
         result: Result<WorkspaceTerminalHost, String>,
     ) {
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         let Some(live) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
@@ -174,7 +165,7 @@ impl WorkspaceRuntime {
         id: &str,
         generation: u128,
     ) {
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         let Some(node) = view.live.get_mut(id).filter(|n| n.generation == generation) else {
@@ -207,7 +198,7 @@ impl WorkspaceRuntime {
         generation: u128,
         error: String,
     ) {
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         if view
@@ -232,8 +223,7 @@ impl WorkspaceRuntime {
         inbox: Option<&Path>,
     ) {
         let Some(node) = self
-            .nmk_views
-            .get_mut(path)
+            .nmk_view_mut(path)
             .and_then(|v| v.live.get_mut(id))
             .filter(|n| {
                 n.kind == kind
@@ -261,7 +251,12 @@ impl WorkspaceRuntime {
         }
         let provider = node.provider.clone();
         let mut dirty = false;
-        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.path == path) {
+        if let Some(ws) = self
+            .slots
+            .iter_mut()
+            .map(|slot| &mut slot.data)
+            .find(|ws| ws.path == path)
+        {
             if ws.nmk.session(id, kind) != Some(session_id) {
                 ws.nmk.set_session(id, kind, session_id.to_owned());
                 dirty = true;

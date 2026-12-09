@@ -125,13 +125,17 @@ pub trait RemoteServerActions: WorkspaceHost {
             spotlight_rank_mode: self.spotlight_rank_mode,
             workspaces: self
                 .workspace
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .enumerate()
                 .map(|(workspace_index, workspace)| {
                     web_workspace_from_view_data(
                         workspace,
-                        self.terminal_hosts.get(workspace_index),
+                        self.workspace
+                            .slots
+                            .get(workspace_index)
+                            .map(|slot| &slot.terminals),
                         &self.spotlight_agents,
                         &self.spotlight_stopped_order,
                     )
@@ -322,8 +326,9 @@ pub trait RemoteServerActions: WorkspaceHost {
             return None;
         }
         self.workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .find_map(|(workspace_index, workspace)| {
                 let workspace_id = data::workspace_store_key(&workspace.path);
@@ -345,8 +350,10 @@ pub trait RemoteServerActions: WorkspaceHost {
         workspace_index: usize,
         slot_id: &AgentSlotId,
     ) -> Option<&mut WorkspaceTerminalHost> {
-        self.terminal_hosts
-            .get_mut(workspace_index)?
+        self.workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.terminals)?
             .agents
             .get_mut(slot_id)?
             .host
@@ -354,12 +361,16 @@ pub trait RemoteServerActions: WorkspaceHost {
     }
     /// 判断 remote 请求目标 agent 是否正在后台创建 terminal host。
     fn remote_agent_spawn_pending(&self, workspace_index: usize, slot_id: &AgentSlotId) -> bool {
-        self.pending_terminal_spawns.contains(&TerminalSpawnKey {
-            index: workspace_index,
+        let Some(slot) = self.workspace.slots.get(workspace_index) else {
+            return false;
+        };
+        slot.terminal_spawns.contains(&TerminalSpawnKey {
+            ws: slot.id,
             workspace_path: self
                 .workspace
-                .workspaces
+                .slots
                 .get(workspace_index)
+                .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone())
                 .unwrap_or_default(),
             kind: TerminalSurfaceKind::Agent,

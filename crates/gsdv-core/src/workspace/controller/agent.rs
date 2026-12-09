@@ -44,8 +44,10 @@ pub trait AgentActions: WorkspaceHost {
             return slot;
         }
         let slot = self
-            .active_agent_slots
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
         if self.ordinary_agent_slot_exists(self.active_workspace(), &slot) {
@@ -56,7 +58,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the focused Agent slot, or none when every Agent cell is folded.
     fn focused_agent_slot(&self, index: usize) -> Option<AgentSlotId> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         let focus = workspace.agent_focus?;
         if workspace.agent_rows.get(focus.row_index)?.collapsed {
             return None;
@@ -78,13 +80,18 @@ pub trait AgentActions: WorkspaceHost {
         if !self.ordinary_agent_slot_exists(index, &slot) {
             return;
         }
-        if let Some(active) = self.active_agent_slots.get_mut(index) {
+        if let Some(active) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.agent_slot)
+        {
             *active = slot;
         }
     }
     /// Checks whether an agent slot still exists in the workspace model.
     fn agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
-        let Some(workspace) = self.workspace.workspaces.get(index) else {
+        let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return false;
         };
         match slot {
@@ -99,7 +106,7 @@ pub trait AgentActions: WorkspaceHost {
     ///
     /// 适用场景：恢复当前槽位或处理普通 Agent 菜单。例：Workflow Agent -> false。
     fn ordinary_agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
-        let Some(workspace) = self.workspace.workspaces.get(index) else {
+        let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return false;
         };
         match slot {
@@ -114,8 +121,10 @@ pub trait AgentActions: WorkspaceHost {
     ///
     /// 适用场景：tab 和内容区选择停止态 UI。示例：stopped slot -> true。
     fn agent_slot_manually_stopped(&self, index: usize, slot: &AgentSlotId) -> bool {
-        self.terminal_hosts
+        self.workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.terminals)
             .and_then(|hosts| hosts.agents.get(slot))
             .is_some_and(|host_slot| host_slot.manually_stopped)
     }
@@ -126,7 +135,12 @@ pub trait AgentActions: WorkspaceHost {
         if !self.agent_slot_exists(index, &slot) {
             return;
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             let host_slot = hosts.agents.entry(slot.clone()).or_default();
             host_slot.manually_stopped = false;
             host_slot.error = None;
@@ -142,22 +156,28 @@ pub trait AgentActions: WorkspaceHost {
         }
         match slot {
             AgentSlotId::Main => {
-                if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+                if let Some(workspace) = self
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.data)
+                {
                     workspace.session_id = None;
                     workspace.activity = WorkspaceActivity::Unknown;
                 }
             }
             AgentSlotId::Subagent(id) => {
-                if let Some(subagent) =
-                    self.workspace
-                        .workspaces
-                        .get_mut(index)
-                        .and_then(|workspace| {
-                            workspace
-                                .subagents
-                                .iter_mut()
-                                .find(|subagent| &subagent.id == id)
-                        })
+                if let Some(subagent) = self
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.data)
+                    .and_then(|workspace| {
+                        workspace
+                            .subagents
+                            .iter_mut()
+                            .find(|subagent| &subagent.id == id)
+                    })
                 {
                     subagent.session_id = None;
                     subagent.activity = WorkspaceActivity::Unknown;
@@ -167,7 +187,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured agent kind for one slot.
     fn agent_slot_kind(&self, index: usize, slot: &AgentSlotId) -> Option<AgentKind> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => Some(workspace.agent_kind),
             AgentSlotId::Subagent(id) => workspace
@@ -179,7 +199,12 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Updates the configured agent kind and starts a fresh session for one slot.
     fn set_agent_slot_kind(&mut self, index: usize, slot: &AgentSlotId, next_kind: AgentKind) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match slot {
@@ -240,7 +265,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_model(index, &slot) == next_model {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -259,7 +289,12 @@ pub trait AgentActions: WorkspaceHost {
             }
         }
         self.persist_agent_slot_change(index, &slot);
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -287,7 +322,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_model_provider(index, &slot) == next_provider {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -311,7 +351,12 @@ pub trait AgentActions: WorkspaceHost {
             // on the next pass so the persisted provider follows the restarted process promptly.
             *dirty_at = Instant::now() - WORKSPACE_STORE_SAVE_DEBOUNCE;
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -344,7 +389,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_work_dir(index, &slot) == next_work_dir {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -363,7 +413,12 @@ pub trait AgentActions: WorkspaceHost {
             }
         }
         self.persist_agent_slot_change(index, &slot);
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -390,7 +445,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_helix_work_dir(index, &slot) == next_work_dir {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -431,7 +491,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_effort(index, &slot) == next_effort {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -450,7 +515,12 @@ pub trait AgentActions: WorkspaceHost {
             }
         }
         self.persist_agent_slot_change(index, &slot);
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -478,7 +548,12 @@ pub trait AgentActions: WorkspaceHost {
         if self.agent_slot_fast_mode(index, &slot) == next_fast_mode {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         match &slot {
@@ -497,7 +572,12 @@ pub trait AgentActions: WorkspaceHost {
             }
         }
         self.persist_agent_slot_change(index, &slot);
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -512,7 +592,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured model override for one agent slot.
     fn agent_slot_model(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_model.clone(),
             AgentSlotId::Subagent(id) => workspace
@@ -524,7 +604,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured model provider override for one agent slot.
     fn agent_slot_model_provider(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_model_provider.clone(),
             AgentSlotId::Subagent(id) => workspace
@@ -536,7 +616,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured working directory override for one agent slot.
     fn agent_slot_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_work_dir.clone(),
             AgentSlotId::Subagent(id) => workspace
@@ -548,7 +628,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured Helix lookup directory for one Agent slot.
     fn agent_slot_helix_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.helix_work_dir.clone(),
             AgentSlotId::Subagent(id) => workspace
@@ -560,7 +640,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured effort override for one agent slot.
     fn agent_slot_effort(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_effort.clone(),
             AgentSlotId::Subagent(id) => workspace
@@ -572,7 +652,7 @@ pub trait AgentActions: WorkspaceHost {
     }
     /// Returns the configured fast-mode override for one agent slot.
     fn agent_slot_fast_mode(&self, index: usize, slot: &AgentSlotId) -> Option<bool> {
-        let workspace = self.workspace.workspaces.get(index)?;
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_fast_mode,
             AgentSlotId::Subagent(id) => workspace
@@ -588,8 +668,9 @@ pub trait AgentActions: WorkspaceHost {
         let mut workspace_requests = Vec::new();
         let mut helix_requests = Vec::new();
 
-        for index in 0..self.terminal_hosts.len() {
-            let agent_slots = self.terminal_hosts[index]
+        for index in 0..self.workspace.slots.len() {
+            let agent_slots = self.workspace.slots[index]
+                .terminals
                 .agents
                 .iter()
                 .filter(|(_, slot)| slot.host.is_some())
@@ -601,21 +682,23 @@ pub trait AgentActions: WorkspaceHost {
                 }
             }
 
-            if self.terminal_hosts[index].workspace.is_some()
+            if self.workspace.slots[index].terminals.workspace.is_some()
                 && let Some(workspace) = self.terminal_metadata_for_workspace(index)
             {
                 workspace_requests.push((index, workspace));
             }
 
-            let helix_spec = self.terminal_hosts[index]
+            let helix_spec = self.workspace.slots[index]
+                .terminals
                 .helix
                 .as_ref()
                 .and_then(|host| host.helix_spec().cloned());
             if let Some(spec) = helix_spec
                 && let Some(workspace) = self
                     .workspace
-                    .workspaces
+                    .slots
                     .get(index)
+                    .map(|slot| &slot.data)
                     .map(TerminalWorkspaceMetadata::from_workspace)
             {
                 helix_requests.push((index, workspace, spec));
@@ -626,15 +709,17 @@ pub trait AgentActions: WorkspaceHost {
 
         for (index, slot_id, workspace) in agent_requests {
             if let Some(slot) = self
-                .terminal_hosts
+                .workspace
+                .slots
                 .get_mut(index)
+                .map(|slot| &mut slot.terminals)
                 .and_then(|hosts| hosts.agents.get_mut(&slot_id))
             {
                 slot.host = None;
                 slot.error = None;
             }
             let key = TerminalSpawnKey {
-                index,
+                ws: self.workspace.slots[index].id,
                 workspace_path: workspace.path.clone(),
                 kind: TerminalSurfaceKind::Agent,
                 agent_slot: slot_id,
@@ -643,12 +728,17 @@ pub trait AgentActions: WorkspaceHost {
         }
 
         for (index, workspace) in workspace_requests {
-            if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+            if let Some(hosts) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.terminals)
+            {
                 hosts.workspace = None;
                 hosts.workspace_error = None;
             }
             let key = TerminalSpawnKey {
-                index,
+                ws: self.workspace.slots[index].id,
                 workspace_path: workspace.path.clone(),
                 kind: TerminalSurfaceKind::Workspace,
                 agent_slot: AgentSlotId::Main,
@@ -657,12 +747,17 @@ pub trait AgentActions: WorkspaceHost {
         }
 
         for (index, workspace, spec) in helix_requests {
-            if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+            if let Some(hosts) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.terminals)
+            {
                 hosts.helix = None;
                 hosts.helix_error = None;
             }
             let key = TerminalSpawnKey {
-                index,
+                ws: self.workspace.slots[index].id,
                 workspace_path: workspace.path.clone(),
                 kind: TerminalSurfaceKind::Helix,
                 agent_slot: AgentSlotId::Main,
@@ -693,7 +788,12 @@ pub trait AgentActions: WorkspaceHost {
         self.clear_agent_slot_session(index, &slot, resume);
         self.persist_agent_slot_change(index, &slot);
 
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -719,7 +819,12 @@ pub trait AgentActions: WorkspaceHost {
         }
         self.set_agent_slot_kind(index, &slot, next_kind);
         self.persist_agent_slot_change(index, &slot);
-        if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(ctx, index, &slot);
@@ -736,7 +841,13 @@ pub trait AgentActions: WorkspaceHost {
     fn finish_pending_agent_theme_restarts(&mut self, ctx: &Self::Context) {
         let now = Instant::now();
         let mut restart_indexes = Vec::new();
-        for (index, pending) in self.pending_agent_theme_restarts.iter().enumerate() {
+        for (index, pending) in self
+            .workspace
+            .slots
+            .iter()
+            .map(|slot| &slot.theme_restart_at)
+            .enumerate()
+        {
             let Some(deadline) = *pending else {
                 continue;
             };
@@ -746,15 +857,27 @@ pub trait AgentActions: WorkspaceHost {
         }
         for index in restart_indexes {
             let slot = self
-                .active_agent_slots
+                .workspace
+                .slots
                 .get(index)
+                .map(|slot| &slot.agent_slot)
                 .cloned()
                 .unwrap_or(AgentSlotId::Main);
-            if let Some(hosts) = self.terminal_hosts.get_mut(index) {
+            if let Some(hosts) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.terminals)
+            {
                 hosts.agents.remove(&slot);
             }
             self.spawn_terminal_host_for_workspace(ctx, index, TerminalSurfaceKind::Agent);
-            if let Some(pending) = self.pending_agent_theme_restarts.get_mut(index) {
+            if let Some(pending) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.theme_restart_at)
+            {
                 *pending = None;
             }
             self.push_toast(

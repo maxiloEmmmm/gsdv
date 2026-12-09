@@ -38,7 +38,7 @@ impl WorkspaceApp {
     /// Dispatches Markdown file loading and parsing away from update.
     pub(super) fn spawn_document_load_task(
         &self,
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
@@ -58,7 +58,7 @@ impl WorkspaceApp {
                 Err(error) => Err(error.to_string()),
             };
             let _ = tx.send(AppEvent::DocumentLoaded {
-                index,
+                ws,
                 path,
                 absolute,
                 markdown_outline_collapsed,

@@ -103,10 +103,10 @@ fn worker_work(state: &NmkState, worker: &str) -> Option<(String, Phase)> {
             (id.clone(), phase)
         })
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// 从台账拷出画像输入（只拷需要的字段），e.g. c84 on step marjie -> m1 的 K、同 step 历史。
     fn nmk_profile_input(&self, index: usize, change_id: &str) -> Option<Input> {
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let state = &workspace.nmk;
         let change = state.changes.get(change_id)?;
         let requirements = self.nmk_requirements(index);
@@ -243,7 +243,7 @@ impl WorkspaceRuntime {
         change_id: &str,
         purpose: ProfileFor,
     ) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let Some(mut input) = self.nmk_profile_input(index, change_id) else {
             match purpose {
                 ProfileFor::Show(reply) => {
@@ -254,13 +254,13 @@ impl WorkspaceRuntime {
             return;
         };
         if let ProfileFor::Submit { manager, .. } = &purpose {
-            self.nmk_views
-                .entry(path.clone())
-                .or_default()
+            self.slots[index]
+                .nmk
+                .get_or_insert_default()
                 .profiling
                 .insert((manager.clone(), change_id.to_owned()));
         }
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let sessions: Vec<_> = input
             .workers
             .iter()
@@ -322,7 +322,12 @@ impl WorkspaceRuntime {
                 "rows": result.as_ref().map(|p| p.rows.len()).ok(),
                 "error": result.as_ref().err()}),
         );
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             if let ProfileFor::Show(reply) = purpose {
                 let _ = reply.send(Err("workspace closed before completion".into()));
             }
@@ -336,7 +341,7 @@ impl WorkspaceRuntime {
         };
         match purpose {
             ProfileFor::Submit { manager, text } => {
-                if let Some(view) = self.nmk_views.get_mut(path) {
+                if let Some(view) = self.nmk_view_mut(path) {
                     view.profiling
                         .remove(&(manager.clone(), change_id.to_owned()));
                 }
@@ -383,7 +388,8 @@ impl WorkspaceRuntime {
         if !self.nmk_node_exists(index, actor) {
             return Err("The calling agent is no longer registered in this workspace".into());
         }
-        let change = self.workspaces[index]
+        let change = self.slots[index]
+            .data
             .nmk
             .changes
             .get(change_id)

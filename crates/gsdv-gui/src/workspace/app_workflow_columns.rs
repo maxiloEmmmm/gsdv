@@ -44,8 +44,10 @@ impl GsdvGuiApp {
     pub(super) fn nmk_document_preview(&mut self, ui: &mut Ui, target: &WorkflowSelectionTarget) {
         let Some(tree) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|s| s.tree.as_ref())
         else {
             return;
@@ -67,8 +69,10 @@ impl GsdvGuiApp {
         }
         let (loading, load_error, selected, tree) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .map(|state| {
                 (
                     state.loading,
@@ -96,8 +100,10 @@ impl GsdvGuiApp {
         let selected_task = workflow_column_selected_task(selected_tree, selected.as_ref());
         let selected_step_paths = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .filter(|state| {
                 selected_task.is_some_and(|task| {
                     state.step_selection_task_path.as_deref() == Some(task.path.as_path())
@@ -116,8 +122,9 @@ impl GsdvGuiApp {
         let workflow_agent_targets = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
                     .subagents
@@ -129,8 +136,9 @@ impl GsdvGuiApp {
         let busy_workflow_agent_targets = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
                     .subagents

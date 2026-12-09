@@ -45,7 +45,11 @@ pub trait SpotlightActions: WorkspaceHost {
     ///
     /// Example: workspace 0 main slot -> `gsdv-abc`.
     fn spotlight_agent_id(&self, workspace_index: usize, slot: &AgentSlotId) -> Option<String> {
-        let workspace = self.workspace.workspaces.get(workspace_index)?;
+        let workspace = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => Some(workspace.agent_id.clone()),
             AgentSlotId::Subagent(id) => workspace
@@ -109,8 +113,9 @@ pub trait SpotlightActions: WorkspaceHost {
     fn initialize_spotlight_stopped_order(&mut self) {
         let stopped_ids = self
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .flat_map(|workspace| {
                 let main = std::iter::once((workspace.agent_id.clone(), workspace.activity));
                 let subagents = workspace
@@ -155,8 +160,9 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Example: a late Busy hook after manual stop -> true keeps its stop order.
     fn spotlight_agent_manually_stopped(&self, agent_id: &str) -> bool {
         self.workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .find_map(|(workspace_index, workspace)| {
                 if workspace.agent_id == agent_id {
@@ -244,7 +250,13 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Example: `[Busy A, Idle B]` -> `[Idle B, Busy A]`.
     fn spotlight_agents(&self) -> Vec<SpotlightAgentEntry> {
         let mut entries = Vec::new();
-        for (workspace_index, workspace) in self.workspace.workspaces.iter().enumerate() {
+        for (workspace_index, workspace) in self
+            .workspace
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .enumerate()
+        {
             if let Some(level) = self.spotlight_agents.get(&workspace.agent_id).copied() {
                 let slot = AgentSlotId::Main;
                 entries.push(SpotlightAgentEntry {
@@ -339,7 +351,12 @@ pub trait SpotlightActions: WorkspaceHost {
     fn prepare_spotlight_workspace(&mut self, workspace_index: usize, slot: AgentSlotId) {
         self.activate_workspace_route(workspace_index);
         self.replace_workspace_page(workspace_index, CenterMode::Agent);
-        if let Some(workspace) = self.workspace.workspaces.get_mut(workspace_index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.data)
+        {
             let column_slot = slot.to_column_slot();
             let location = workspace
                 .agent_rows

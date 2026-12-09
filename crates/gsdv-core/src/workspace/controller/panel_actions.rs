@@ -94,14 +94,16 @@ pub trait PanelActions: WorkspaceHost {
         let parts = &mut **self;
         let known = parts
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.path.as_path())
             .collect::<Vec<_>>();
         let active = parts
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.path.as_path());
         let before = parts.panels.rev();
         let work = parts.panels.handle(event, &known, active, Instant::now());
@@ -115,7 +117,11 @@ pub trait PanelActions: WorkspaceHost {
     }
     /// 当前 workspace 的面板。
     fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
-        let workspace = self.workspace.workspaces.get(self.active_workspace())?;
+        let workspace = self
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.data)?;
         self.panels.workspace(&workspace.path)
     }
     /// workspace 关闭：丢弃它的面板与连接，停止 md 轮询、释放 data URL 图片。

@@ -2,18 +2,20 @@ use super::*;
 /// A workspace history entry retaining its native location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppRoute<P> {
-    pub workspace_index: usize,
+    /// Workspace shown by this entry; [`NO_WORKSPACE`] before any workspace opens.
+    pub workspace: WorkspaceId,
     pub mode: CenterMode,
     pub spotlight: bool,
     pub page: P,
 }
 impl<P: Default> AppRoute<P> {
-    pub fn remembered(index: usize, workspaces: &[WorkspaceViewData]) -> Self {
+    /// Route to a workspace's last page. Example: entry 1 left in Editor -> `{ ws1, Editor }`.
+    pub fn remembered<D: Default>(index: usize, slots: &[WorkspaceSlot<D>]) -> Self {
         Self {
-            workspace_index: index,
-            mode: workspaces
+            workspace: slots.get(index).map_or(NO_WORKSPACE, |slot| slot.id),
+            mode: slots
                 .get(index)
-                .map_or(CenterMode::Agent, |w| w.center_mode),
+                .map_or(CenterMode::Agent, |slot| slot.data.center_mode),
             spotlight: false,
             page: Default::default(),
         }

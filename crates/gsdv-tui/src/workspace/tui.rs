@@ -571,7 +571,12 @@ impl WorkspaceApp {
                 slot,
             } => {
                 self.switch_workspace(workspace_index);
-                if let Some(workspace) = self.common.workspace.workspaces.get_mut(workspace_index)
+                if let Some(workspace) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get_mut(workspace_index)
+                    .map(|slot| &mut slot.data)
                     && let Some(column) = workspace
                         .agent_rows
                         .get_mut(row_index)
@@ -595,9 +600,9 @@ impl WorkspaceApp {
                 let existing = self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
-                    .map(|item| item.path.clone())
+                    .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
                 self.spawn_workspace_add_task(ctx, path, self.common.default_agent_kind, existing);
             }
@@ -605,7 +610,13 @@ impl WorkspaceApp {
                 directory_picker::spawn_create(self, path, owner, kind);
             }
             TuiAppAction::ExpandOutlineDirectory { index, key } => {
-                if let Some(workspace) = self.common.workspace.workspaces.get_mut(index) {
+                if let Some(workspace) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.data)
+                {
                     set_outline_directory_expanded(&mut workspace.outline, &key);
                 }
                 self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
@@ -638,7 +649,12 @@ impl WorkspaceApp {
                     click => {
                         self.queue_app_event(AppEvent::Workspace(
                             WorkspaceEvent::TerminalOutputPathClassified {
-                                workspace_index: index,
+                                ws: self
+                                    .common
+                                    .workspace
+                                    .slots
+                                    .get(index)
+                                    .map_or(shared::NO_WORKSPACE, |slot| slot.id),
                                 click,
                                 helix_work_dir: None,
                                 origin: TerminalOutputClickOrigin::Tui,
@@ -666,7 +682,7 @@ impl WorkspaceApp {
                 } else {
                     self.queue_app_event(AppEvent::Workspace(
                         WorkspaceEvent::TerminalOutputPathClassified {
-                            workspace_index: index,
+                            ws: self.active_workspace_id(),
                             click,
                             helix_work_dir: dir,
                             origin: TerminalOutputClickOrigin::Tui,
@@ -680,14 +696,26 @@ impl WorkspaceApp {
             }
             TuiAppAction::SaveMarkdown { index, path, text } => {
                 self.switch_workspace(index);
-                let loaded = self.common.documents.get(index).is_some_and(|document| {
-                    document.path.as_ref() == Some(&path) && document.loading_path.is_none()
-                });
+                let loaded = self
+                    .common
+                    .workspace
+                    .slots
+                    .get(index)
+                    .map(|slot| &slot.document)
+                    .is_some_and(|document| {
+                        document.path.as_ref() == Some(&path) && document.loading_path.is_none()
+                    });
                 if !loaded {
                     self.open_file_now(path);
                     return;
                 }
-                if let Some(document) = self.common.documents.get_mut(index) {
+                if let Some(document) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.document)
+                {
                     document.text = text;
                 }
                 self.save_active_document();
@@ -703,7 +731,13 @@ impl WorkspaceApp {
             } => {
                 self.switch_workspace(index);
                 self.open_workflow_target_now(ctx, target.clone());
-                if let Some(state) = self.common.workflow_states.get_mut(index) {
+                if let Some(state) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     match &target {
                         WorkflowSelectionTarget::Task { .. } => {
                             if let Some(editor) = state.task_editor.as_mut() {
@@ -741,7 +775,13 @@ impl WorkspaceApp {
                 self.destroy_workflow_agent(ctx, index, &target);
             }
             TuiAppAction::ChangeWorkspaceDirectory { index, path } => {
-                let Some(workspace) = self.common.workspace.workspaces.get(index) else {
+                let Some(workspace) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get(index)
+                    .map(|slot| &slot.data)
+                else {
                     return;
                 };
                 let old_path = workspace.path.clone();
@@ -749,14 +789,12 @@ impl WorkspaceApp {
                 let existing = self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
-                    .enumerate()
-                    .map(|(item_index, item)| (item_index, item.path.clone()))
+                    .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
-                self.spawn_workspace_directory_change_task(
-                    ctx, index, old_path, path, kind, existing,
-                );
+                let ws = self.common.workspace.slots[index].id;
+                self.spawn_workspace_directory_change_task(ctx, ws, old_path, path, kind, existing);
             }
             TuiAppAction::CloseWorkspace(index) => self.close_workspace(ctx, index),
             TuiAppAction::StartAgent { index, slot } => self.start_agent_slot(ctx, index, slot),
@@ -923,7 +961,13 @@ impl WorkspaceApp {
                 content_height,
             } => self.resize_tui_agent_rows(index, top_index, bottom_index, delta, content_height),
             TuiAppAction::ExpandAllAgents { index } => {
-                if let Some(workspace) = self.common.workspace.workspaces.get_mut(index) {
+                if let Some(workspace) = self
+                    .common
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.data)
+                {
                     termframe::widgets::grid::expand_all(&mut workspace.agent_rows);
                 }
                 self.normalize_agent_focus(index);
@@ -934,8 +978,10 @@ impl WorkspaceApp {
                 self.ensure_agent_terminal_host(ctx, index, &slot);
                 if let Some(host) = self
                     .common
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get_mut(index)
+                    .map(|slot| &mut slot.terminals)
                     .and_then(|hosts| hosts.agents.get_mut(&slot))
                     .and_then(|host_slot| host_slot.host.as_mut())
                 {
@@ -950,8 +996,10 @@ impl WorkspaceApp {
             } => {
                 if let Some(host) = self
                     .common
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get_mut(index)
+                    .map(|slot| &mut slot.terminals)
                     .and_then(|hosts| hosts.agents.get_mut(&slot))
                     .and_then(|host_slot| host_slot.host.as_mut())
                 {
@@ -965,8 +1013,10 @@ impl WorkspaceApp {
             } => {
                 if let Some(host) = self
                     .common
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get_mut(index)
+                    .map(|slot| &mut slot.terminals)
                     .and_then(|hosts| hosts.workspace.as_mut())
                 {
                     host.scroll_direct(delta, pointer_cell);
@@ -979,8 +1029,10 @@ impl WorkspaceApp {
             } => {
                 if let Some(host) = self
                     .common
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get_mut(index)
+                    .map(|slot| &mut slot.terminals)
                     .and_then(|hosts| hosts.helix.as_mut())
                 {
                     host.scroll_direct(delta, pointer_cell);
@@ -994,8 +1046,10 @@ impl WorkspaceApp {
             } => {
                 if let Some(host) = self
                     .common
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get_mut(index)
+                    .map(|slot| &mut slot.terminals)
                     .and_then(|hosts| hosts.helix.as_mut())
                 {
                     host.send_tui_primary_mouse_direct(kind, column, row);
@@ -1065,8 +1119,9 @@ impl WorkspaceApp {
         let Some(row) = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         else {
             return;
@@ -1093,7 +1148,13 @@ impl WorkspaceApp {
         delta: i16,
         content_height: u16,
     ) {
-        let Some(workspace) = self.common.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         if termframe::widgets::grid::drag_rows(
@@ -1270,21 +1331,21 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 Err(error) => self.fail(error, loop_ctx),
             },
             AppEvent::Workspace(WorkspaceEvent::TerminalOutputPathClassified {
-                workspace_index,
+                ws,
                 click,
                 helix_work_dir,
                 origin: TerminalOutputClickOrigin::Tui,
             }) => {
-                if workspace_index == self.app.active_workspace() {
+                if ws == self.app.active_workspace_id() {
                     if let Some(path) = self.app.apply_classified_tui_terminal_output_click(
                         self.ctx,
                         click,
                         helix_work_dir,
                     ) {
                         let browser = &mut self.tui.directory_browser;
-                        if browser.workspace_index != Some(workspace_index) {
+                        if browser.workspace != Some(ws) {
                             *browser = DirectoryBrowser::default();
-                            browser.workspace_index = Some(workspace_index);
+                            browser.workspace = Some(ws);
                         }
                         browser.selected_file = Some(path);
                         browser.content_scroll = 0;
@@ -1348,7 +1409,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                             .app
                             .current_workspace()
                             .filter(|ws| ws.path == *path)
-                            .and_then(|ws| self.app.common.workspace.nmk_views.get(&ws.path))
+                            .and_then(|ws| self.app.common.workspace.nmk_view(&ws.path))
                             .is_some_and(|view| view.selected.as_deref() == Some(id.as_str())),
                         _ => false,
                     };
@@ -2310,16 +2371,27 @@ impl TuiState {
         match app.tui_page() {
             TuiMainView::Workflow => {
                 let index = app.active_workspace();
-                let should_load = app.common.workflow_states.get(index).is_some_and(|state| {
-                    state.tree.is_none() && !state.loading && state.load_error.is_none()
-                });
+                let should_load = app
+                    .common
+                    .workspace
+                    .slots
+                    .get(index)
+                    .map(|slot| &slot.workflow)
+                    .is_some_and(|state| {
+                        state.tree.is_none() && !state.loading && state.load_error.is_none()
+                    });
                 if should_load {
                     app.request_workflow_tree_refresh(ctx, index);
                 }
-                let state = app.common.workflow_states.get(index);
+                let state = app
+                    .common
+                    .workspace
+                    .slots
+                    .get(index)
+                    .map(|slot| &slot.workflow);
                 sync_browser(
                     &mut self.workflow_browser,
-                    index,
+                    app.active_workspace_id(),
                     state.and_then(|state| state.tree.as_ref()),
                 );
                 if let Some(selected) = state.and_then(|state| state.selected.clone()) {
@@ -2337,8 +2409,9 @@ impl TuiState {
                     .and_then(|target| {
                         app.common
                             .workspace
-                            .workspaces
-                            .get(index)?
+                            .slots
+                            .get(index)
+                            .map(|slot| &slot.data)?
                             .subagents
                             .iter()
                             .find_map(|agent| {
@@ -2429,8 +2502,10 @@ impl TuiState {
             let terminal_cols = body.width.max(1);
             let Some(host) = app
                 .common
-                .terminal_hosts
+                .workspace
+                .slots
                 .get_mut(pane.target.workspace_index)
+                .map(|slot| &mut slot.terminals)
                 .and_then(|hosts| hosts.agents.get_mut(&pane.target.slot))
                 .and_then(|slot| slot.host.as_mut())
             else {
@@ -2484,8 +2559,9 @@ impl TuiState {
         }
         app.common
             .workspace
-            .workspaces
+            .slots
             .get(pane.target.workspace_index)
+            .map(|slot| &slot.data)
             .and_then(|workspace| workspace.agent_focus)
             .is_some_and(|focus| {
                 focus.row_index == pane.row_index && focus.column_index == pane.column_index
@@ -2517,17 +2593,20 @@ impl TuiState {
     fn sync_markdown_workbenches(&mut self, app: &WorkspaceApp) {
         let changed = match app.tui_page() {
             TuiMainView::Agents if app.tui_nmk_active() => {
-                let ws = &app.common.workspace.workspaces[app.active_workspace()];
+                let ws = &app.common.workspace.slots[app.active_workspace()].data;
                 app.common
                     .workspace
-                    .nmk_views
-                    .get(&ws.path)
+                    .nmk_view(&ws.path)
                     .and_then(|view| view.previewed_step()?.markdown_target())
                     .is_some_and(|target| {
                         column_browser::sync_step_workbench(
                             "nmk-step",
                             &target,
-                            app.common.workflow_states.get(app.active_workspace()),
+                            app.common
+                                .workspace
+                                .slots
+                                .get(app.active_workspace())
+                                .map(|slot| &slot.workflow),
                             &mut self.markdown_workbenches,
                             true,
                             &ws.path,
@@ -2536,19 +2615,28 @@ impl TuiState {
             }
             TuiMainView::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
-                app.common.workflow_states.get(app.active_workspace()),
+                app.common
+                    .workspace
+                    .slots
+                    .get(app.active_workspace())
+                    .map(|slot| &slot.workflow),
                 &mut self.markdown_workbenches,
                 true,
                 app.common
                     .workspace
-                    .workspaces
+                    .slots
                     .get(app.active_workspace())
+                    .map(|slot| &slot.data)
                     .map(|workspace| workspace.path.as_path())
                     .unwrap_or_else(|| Path::new(".")),
             ),
             TuiMainView::Directory => column_browser::sync_directory_workbench(
                 &self.directory_browser,
-                app.common.documents.get(app.active_workspace()),
+                app.common
+                    .workspace
+                    .slots
+                    .get(app.active_workspace())
+                    .map(|slot| &slot.document),
                 &mut self.markdown_workbenches,
             ),
             TuiMainView::Agents | TuiMainView::Terminal | TuiMainView::Helix => false,
@@ -2584,8 +2672,9 @@ impl TuiState {
                 item.markdown_file.as_deref(),
                 app.common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .map(|workspace| workspace.path.as_path()),
             );
             for request in item.charts.diagrams.take_requests() {
@@ -2883,8 +2972,10 @@ impl TuiState {
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app
             .common
-            .terminal_hosts
+            .workspace
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.terminals)
             .and_then(|hosts| hosts.workspace.as_mut())
         else {
             return;
@@ -2931,8 +3022,10 @@ impl TuiState {
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app
             .common
-            .terminal_hosts
+            .workspace
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.terminals)
             .and_then(|hosts| hosts.helix.as_mut())
         else {
             return;
@@ -3019,7 +3112,13 @@ impl TuiState {
                 restore_regions: Vec::new(),
             };
         }
-        let Some(workspace) = app.common.workspace.workspaces.get(app.active_workspace()) else {
+        let Some(workspace) = app
+            .common
+            .workspace
+            .slots
+            .get(app.active_workspace())
+            .map(|slot| &slot.data)
+        else {
             return AgentPaneLayout::default();
         };
         let mut grid = termframe::widgets::GridLayout::default();
@@ -3185,8 +3284,9 @@ impl TuiState {
         }
         app.common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .any(|(index, workspace)| {
                 (!app.common.focus_filter_enabled || workspace.focused)
@@ -3217,7 +3317,14 @@ impl TuiState {
                     .runtime_settings
                     .pomodoro_warning_remaining_percent,
             ));
-            for (index, workspace) in app.common.workspace.workspaces.iter().enumerate() {
+            for (index, workspace) in app
+                .common
+                .workspace
+                .slots
+                .iter()
+                .map(|slot| &slot.data)
+                .enumerate()
+            {
                 next.push_str(&format!(
                     "|{index}:{}:{:?}:{}:{}",
                     workspace.name,
@@ -3237,7 +3344,12 @@ impl TuiState {
                     next.push_str(&format!(":{}:{:?}", subagent.name, subagent.activity));
                 }
             }
-        } else if let Some(workspace) = app.common.workspace.workspaces.get(app.active_workspace())
+        } else if let Some(workspace) = app
+            .common
+            .workspace
+            .slots
+            .get(app.active_workspace())
+            .map(|slot| &slot.data)
         {
             next.push_str(&format!(":{}", workspace.name));
             if app.tui_page() == TuiMainView::Workflow {
@@ -3353,7 +3465,13 @@ impl TuiState {
                 } else if self.handle_live_panel_key(&key, app) {
                     // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
                 } else if key.code == KeyCode::F(8) && key.modifiers.is_empty() {
-                    if let Some(ws) = app.common.workspace.workspaces.get(app.active_workspace()) {
+                    if let Some(ws) = app
+                        .common
+                        .workspace
+                        .slots
+                        .get(app.active_workspace())
+                        .map(|slot| &slot.data)
+                    {
                         self.apply_hit_action(
                             HitAction::SetNmkMode(ws.path.clone(), !ws.nmk.enabled),
                             0,
@@ -3468,8 +3586,10 @@ impl TuiState {
             KeyCode::Up | KeyCode::Down => {
                 let Some(tree) = app
                     .common
-                    .workflow_states
+                    .workspace
+                    .slots
                     .get(app.active_workspace())
+                    .map(|slot| &slot.workflow)
                     .and_then(|state| state.tree.as_ref())
                 else {
                     return;
@@ -3692,7 +3812,12 @@ impl TuiState {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            workspace_index: target.workspace_index,
+            ws: app
+                .common
+                .workspace
+                .slots
+                .get(target.workspace_index)
+                .map_or(shared::NO_WORKSPACE, |slot| slot.id),
             target: TerminalSurfaceKind::Agent,
             agent_slot: target.slot,
             bytes,
@@ -3707,7 +3832,7 @@ impl TuiState {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            workspace_index: app.active_workspace(),
+            ws: app.active_workspace_id(),
             target: TerminalSurfaceKind::Workspace,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3722,7 +3847,7 @@ impl TuiState {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            workspace_index: app.active_workspace(),
+            ws: app.active_workspace_id(),
             target: TerminalSurfaceKind::Helix,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3905,8 +4030,9 @@ impl TuiState {
             && let Some((index, ws)) = app
                 .common
                 .workspace
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .enumerate()
                 .find(|(_, ws)| ws.path == path)
         {
@@ -4579,8 +4705,7 @@ impl TuiState {
             && app
                 .common
                 .workspace
-                .nmk_views
-                .get(path)
+                .nmk_view(path)
                 .is_some_and(|view| view.preview_step.as_ref() == Some(id))
         {
             return;
@@ -4630,8 +4755,9 @@ impl TuiState {
                 if let Some(index) = app
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .position(|ws| ws.path == path)
                 {
                     app.set_spotlight_route(false);
@@ -4729,12 +4855,12 @@ impl TuiState {
             }
             HitAction::OpenWorkflow => {
                 app.set_tui_page(TuiMainView::Workflow);
-                self.workflow_browser.workspace_index = None;
+                self.workflow_browser.workspace = None;
                 self.dirty = true;
             }
             HitAction::OpenDirectory => {
                 app.set_tui_page(TuiMainView::Directory);
-                self.directory_browser.workspace_index = None;
+                self.directory_browser.workspace = None;
                 self.dirty = true;
             }
             HitAction::OpenWorkspaceTerminal => {
@@ -4915,8 +5041,10 @@ impl TuiState {
         let index = app.active_workspace();
         let tree = app
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.as_ref());
         if let Some(tree) = tree {
             if let Some(binding) =
@@ -4925,8 +5053,9 @@ impl TuiState {
                 let existing =
                     app.common
                         .workspace
-                        .workspaces
+                        .slots
                         .get(index)
+                        .map(|slot| &slot.data)
                         .and_then(|workspace| {
                             workspace.subagents.iter().find(|agent| {
                                 agent.workflow_target.as_ref() == Some(&binding.target)
@@ -4952,8 +5081,9 @@ impl TuiState {
                     let kind = app
                         .common
                         .workspace
-                        .workspaces
+                        .slots
                         .get(index)
+                        .map(|slot| &slot.data)
                         .map(|workspace| workspace.agent_kind)
                         .unwrap_or(app.common.default_agent_kind);
                     items.push(MenuItem {
@@ -5070,7 +5200,7 @@ impl TuiState {
     /// 适用场景：rail 行右键。示例：本地 workspace -> Change directory。
     fn open_workspace_menu(&mut self, x: u16, y: u16, app: &mut WorkspaceApp, index: usize) {
         let tr = |key| i18n::text(app.common.app_language, key);
-        let Some(workspace) = app.common.workspace.workspaces.get(index) else {
+        let Some(workspace) = app.common.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         let mut items = vec![
@@ -5130,8 +5260,9 @@ impl TuiState {
             AgentSlotId::Subagent(id) => app
                 .common
                 .workspace
-                .workspaces
+                .slots
                 .get(target.workspace_index)
+                .map(|slot| &slot.data)
                 .and_then(|workspace| workspace.subagents.iter().find(|agent| agent.id == *id))
                 .and_then(|agent| agent.workflow_target.clone()),
             AgentSlotId::Main => None,
@@ -5297,7 +5428,13 @@ impl TuiState {
                 },
             ),
         ];
-        let Some(workspace) = app.common.workspace.workspaces.get(workspace_index) else {
+        let Some(workspace) = app
+            .common
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| &slot.data)
+        else {
             return items;
         };
         let column_count = workspace
@@ -5390,8 +5527,9 @@ impl TuiState {
         let Some(workspace) = app
             .common
             .workspace
-            .workspaces
+            .slots
             .get(context.target.workspace_index)
+            .map(|slot| &slot.data)
         else {
             return Vec::new();
         };
@@ -5501,8 +5639,9 @@ impl TuiState {
         let workspace_items = app
             .common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .filter(|(target_index, _)| *target_index != index)
             .map(|(target_index, target)| {
@@ -5816,8 +5955,16 @@ impl TuiState {
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.common.workflow_states.get(app.active_workspace()),
-                        app.common.workspace.workspaces.get(app.active_workspace()),
+                        app.common
+                            .workspace
+                            .slots
+                            .get(app.active_workspace())
+                            .map(|slot| &slot.workflow),
+                        app.common
+                            .workspace
+                            .slots
+                            .get(app.active_workspace())
+                            .map(|slot| &slot.data),
                         &mut self.hit_regions,
                         &app.common.local_images,
                     );
@@ -5833,9 +5980,17 @@ impl TuiState {
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.active_workspace(),
-                        app.common.workspace.workspaces.get(app.active_workspace()),
-                        app.common.documents.get(app.active_workspace()),
+                        app.active_workspace_id(),
+                        app.common
+                            .workspace
+                            .slots
+                            .get(app.active_workspace())
+                            .map(|slot| &slot.data),
+                        app.common
+                            .workspace
+                            .slots
+                            .get(app.active_workspace())
+                            .map(|slot| &slot.document),
                         &mut self.hit_regions,
                         &app.common.local_images,
                     );
@@ -5875,7 +6030,7 @@ impl TuiState {
 
     /// Report whether the current workspace can display a rail, e.g. a lone NMK canvas cannot.
     fn workspace_sidebar_available(app: &WorkspaceApp) -> bool {
-        !app.tui_nmk_active() || app.common.workspace.workspaces.len() != 1
+        !app.tui_nmk_active() || app.common.workspace.slots.len() != 1
     }
 
     /// Allocate the rail when visible, e.g. collapsing it returns its columns to the Agent view.
@@ -6007,8 +6162,9 @@ impl TuiState {
             let indices = app
                 .common
                 .workspace
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .enumerate()
                 .filter_map(|(index, workspace)| {
                     (!app.common.focus_filter_enabled || workspace.focused).then_some(index)
@@ -6023,7 +6179,7 @@ impl TuiState {
                 .take(available)
                 .enumerate()
             {
-                let workspace = &app.common.workspace.workspaces[*index];
+                let workspace = &app.common.workspace.slots[*index].data;
                 let y = list_start + screen_index as u16;
                 let selected = *index == app.active_workspace();
                 let prefix = if selected { "›" } else { " " };
@@ -6142,8 +6298,9 @@ impl TuiState {
         let workspace_name = app
             .common
             .workspace
-            .workspaces
+            .slots
             .get(app.active_workspace())
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.name.as_str())
             .unwrap_or("workspace");
         let available = self.size.0.saturating_sub(x).saturating_sub(10);
@@ -6412,8 +6569,10 @@ impl TuiState {
             }
             if let Some(error) = app
                 .common
-                .terminal_hosts
+                .workspace
+                .slots
                 .get(pane.target.workspace_index)
+                .map(|slot| &slot.terminals)
                 .and_then(|hosts| hosts.agents.get(&pane.target.slot))
                 .and_then(|slot| slot.error.as_deref())
             {
@@ -7340,8 +7499,9 @@ fn agent_text_menu(
             let text = app
                 .common
                 .workspace
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .find(|ws| ws.path == *path)
                 .and_then(|ws| {
                     let c = ws.nmk.agent_config(id);

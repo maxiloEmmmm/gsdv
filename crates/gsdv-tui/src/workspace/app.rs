@@ -7,7 +7,7 @@ use shared::{
     ExtraToolsActions, FsActions, LifecycleActions, LocalImageActions, NavigationActions,
     NotificationsActions, OverlayActions, PanelActions, PomodoroActions, PomodoroClock,
     PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
-    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspacesActions,
+    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId, WorkspacesActions,
 };
 type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
@@ -111,12 +111,6 @@ pub use tui_runtime::run_tui;
 struct WorkspaceApp {
     common: shared::WorkspaceState<Self>,
 
-    /// 每个 workspace 的 outline 是否只显示收藏项。
-    outline_favorites_only: Vec<bool>,
-
-    /// 需要重建 Markdown 派生缓存的 workspace。
-    pending_markdown_reparse: BTreeSet<usize>,
-
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
 
@@ -210,7 +204,7 @@ impl WorkspaceApp {
             .set_wake(move || repaint.request_repaint(&chart_ctx));
         self.set_fs_watch_repaint_context(ctx.clone());
         self.spawn_external_hook_server(ctx.clone());
-        for index in 0..self.common.workspace.workspaces.len() {
+        for index in 0..self.common.workspace.slots.len() {
             self.restore_nmk_mode(index);
         }
         self.restart_remote_server(ctx, false);
@@ -227,8 +221,6 @@ impl WorkspaceApp {
             }
         }
 
-        let outline_favorites_only = (0..value.workspaces.len()).map(|_| false).collect();
-
         let background_runtime = Arc::new(build_background_runtime());
         if !cfg!(test) {
             // Log and NMK journal lines queued since startup are written from here on.
@@ -242,10 +234,6 @@ impl WorkspaceApp {
             move |event| tx.send(AppEvent::Workspace(event))
         }));
         let mut app = Self {
-            outline_favorites_only,
-
-            pending_markdown_reparse: BTreeSet::new(),
-
             repaint_controller,
 
             chart_file_watch: chart_watch::ChartFileWatch::new(background_runtime.clone(), {
@@ -305,7 +293,7 @@ enum AppEvent {
 
     /// 单个 workspace 的 Markdown 文件加载和解析完成。
     DocumentLoaded {
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
@@ -446,11 +434,10 @@ impl WorkspaceHost for WorkspaceApp {
     fn apply_workspace_close_sidecar_result(
         &mut self,
         _ctx: &FrontendWake,
-        index: usize,
-        workspace_path: PathBuf,
+        ws: WorkspaceId,
         result: Result<(), String>,
     ) {
-        self.apply_workspace_close_sidecar_result(_ctx, index, workspace_path, result)
+        self.apply_workspace_close_sidecar_result(_ctx, ws, result)
     }
     fn close_overlay(&mut self, id: uiloop::OverlayId) {
         self.close_overlay(id)
@@ -491,12 +478,12 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn spawn_document_load_task(
         &self,
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
     ) {
-        self.spawn_document_load_task(index, path, absolute, markdown_outline_collapsed)
+        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
     fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         self.stop_agent_slot(index, slot)

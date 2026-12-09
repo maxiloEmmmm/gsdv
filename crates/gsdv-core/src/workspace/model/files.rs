@@ -1,5 +1,5 @@
 use crate::data::*;
-use crate::workspace::{agent_slots::AgentSlotId, terminal_host::*};
+use crate::workspace::{agent_slots::AgentSlotId, controller::WorkspaceId, terminal_host::*};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,8 +13,8 @@ pub enum HelixReusePolicy {
 /// Unique key for a pending terminal spawn request.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TerminalSpawnKey {
-    /// Workspace slot that will receive the host.
-    pub index: usize,
+    /// Workspace that will receive the host.
+    pub ws: WorkspaceId,
     /// Workspace path captured at spawn time，用于切换目录后正确归位。
     pub workspace_path: PathBuf,
     /// Terminal surface to create for that workspace.
@@ -27,8 +27,8 @@ pub struct TerminalSpawnKey {
 pub enum WorkspaceAddTaskResult {
     /// 已存在的 workspace，只需要切换过去。
     Existing {
-        /// 任务启动时匹配到的 workspace 下标。
-        index: usize,
+        /// 任务启动时匹配到的 workspace。
+        ws: WorkspaceId,
         /// 任务启动时匹配到的 workspace 路径。
         path: PathBuf,
     },
@@ -43,22 +43,22 @@ pub enum WorkspaceAddTaskResult {
 pub enum WorkspaceDirectoryChangeTaskResult {
     /// 选择的目录就是当前 workspace 目录。
     Unchanged {
-        /// 任务启动时捕获的 workspace 下标。
-        index: usize,
+        /// 发起切换的 workspace。
+        ws: WorkspaceId,
         /// 任务启动时捕获的 workspace 路径。
         old_path: PathBuf,
     },
     /// 目标目录已经在另一个 workspace 中。
     Existing {
-        /// 已存在 workspace 在任务启动时的下标。
-        index: usize,
+        /// 任务启动时已在该目录的 workspace。
+        ws: WorkspaceId,
         /// 已存在 workspace 在任务启动时的路径。
         path: PathBuf,
     },
     /// 目标目录已加载完成，可以刷新当前 workspace 的目录字段。
     Changed {
-        /// 任务启动时捕获的 workspace 下标。
-        index: usize,
+        /// 发起切换的 workspace。
+        ws: WorkspaceId,
         /// 任务启动时捕获的旧 workspace 路径。
         old_path: PathBuf,
         /// 新目录对应的目录派生渲染状态。
@@ -70,25 +70,25 @@ pub enum WorkspaceDirectoryChangeTaskResult {
 pub enum FileMutationResult {
     /// Markdown file creation result.
     CreateMarkdown {
-        index: usize,
+        ws: WorkspaceId,
         target: PathBuf,
         result: Result<(), String>,
     },
     /// Folder creation result.
     CreateFolder {
-        index: usize,
+        ws: WorkspaceId,
         result: Result<(), String>,
     },
     /// File or folder rename result.
     Rename {
-        index: usize,
+        ws: WorkspaceId,
         old_relative: PathBuf,
         new_relative: PathBuf,
         result: Result<(), String>,
     },
     /// File or directory deletion result.
     DeletePath {
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         is_dir: bool,
         result: Result<(), String>,
@@ -99,17 +99,20 @@ pub enum FileMutationResult {
 pub enum FileMutationTask {
     /// Create one Markdown file with prepared body text.
     CreateMarkdown {
-        index: usize,
+        ws: WorkspaceId,
         absolute_dir: PathBuf,
         absolute_file: PathBuf,
         target: PathBuf,
         content: String,
     },
     /// Create one folder.
-    CreateFolder { index: usize, absolute_dir: PathBuf },
+    CreateFolder {
+        ws: WorkspaceId,
+        absolute_dir: PathBuf,
+    },
     /// Rename one filesystem entry.
     Rename {
-        index: usize,
+        ws: WorkspaceId,
         absolute: PathBuf,
         target: PathBuf,
         old_relative: PathBuf,
@@ -117,7 +120,7 @@ pub enum FileMutationTask {
     },
     /// Delete one file or directory.
     DeletePath {
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         is_dir: bool,

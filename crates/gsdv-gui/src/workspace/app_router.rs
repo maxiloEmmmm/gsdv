@@ -7,7 +7,7 @@ impl GsdvGuiApp {
     pub(super) fn remembered_workspace_route(&self, index: usize) -> AppRoute {
         AppRoute {
             spotlight: self.common.router.current().spotlight,
-            ..AppRoute::remembered(index, &self.common.workspace.workspaces)
+            ..AppRoute::remembered(index, &self.common.workspace.slots)
         }
     }
 }

@@ -200,8 +200,8 @@ impl GsdvGuiApp {
                         .map(|workspace| workspace.path.clone())
                         .unwrap_or_default();
                     let targets = self.common
-                        .recent_agent_helix_targets
-                        .get(self.active_workspace())
+                        .workspace.slots
+                        .get(self.active_workspace()).map(|slot| &slot.helix_recent)
                         .cloned()
                         .unwrap_or_default();
                     if targets.is_empty() {
@@ -789,7 +789,7 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::CloseWorkspace { index } => {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
@@ -831,7 +831,7 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::CloseAgentColumn { index, column_id } => {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     let agent_count = workspace
                         .and_then(|workspace| {
                             workspace
@@ -887,7 +887,7 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::CloseAgentSubagent { index, id } => {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     let subagent_name = workspace
                         .and_then(|workspace| {
                             workspace
@@ -939,7 +939,7 @@ impl GsdvGuiApp {
                     id,
                     mut name,
                 } => {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     let subagent_exists = workspace.is_some_and(|workspace| {
                         workspace
                             .subagents
@@ -980,7 +980,7 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::CloseAgentRow { index, row_index } => {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     let agent_count = workspace
                         .and_then(|workspace| workspace.agent_rows.get(row_index))
                         .map(|row| {
@@ -1041,7 +1041,7 @@ impl GsdvGuiApp {
                     mut session_id,
                 } => {
                     egui_antd::AntScrollArea::vertical().id_salt("add-subagent-form").show(ui, |ui| {
-                    let workspace = self.common.workspace.workspaces.get(index);
+                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
                     typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "New subagent"));
                     if let Some(workspace) = workspace {
                         typography(ui, TextKind::Secondary, &workspace.name);
@@ -2189,7 +2189,9 @@ impl GsdvGuiApp {
                     .common
                     .pending_workflow_agent_binding
                     .take()
-                    .filter(|(binding_index, _)| *binding_index == index)
+                    .filter(|(binding_ws, _)| {
+                        self.common.workspace.slot_index(*binding_ws) == Some(index)
+                    })
                     .map(|(_, binding)| binding);
                 if let Some(binding) = workflow_binding {
                     self.add_workflow_agent(

@@ -100,7 +100,8 @@ impl GsdvGuiApp {
                 if response.clicked() || response.secondary_clicked() || action.is_some() {
                     self.queue_app_event(AppEvent::Workspace(
                         WorkspaceEvent::SelectSpotlightAgent {
-                            workspace: self.common.workspace.workspaces[entry.workspace_index]
+                            workspace: self.common.workspace.slots[entry.workspace_index]
+                                .data
                                 .path
                                 .clone(),
                             slot: entry.slot,
@@ -156,8 +157,9 @@ impl GsdvGuiApp {
         let workspace = self
             .common
             .workspace
-            .workspaces
-            .get(entry.workspace_index)?;
+            .slots
+            .get(entry.workspace_index)
+            .map(|slot| &slot.data)?;
         match &entry.slot {
             AgentSlotId::Main => Some((
                 workspace.agent_kind,

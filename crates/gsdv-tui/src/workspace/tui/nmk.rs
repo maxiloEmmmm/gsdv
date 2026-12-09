@@ -202,7 +202,7 @@ impl NmkTui {
                 ..Default::default()
             };
         }
-        let Some(view) = app.common.workspace.nmk_views.get(&ws.path) else {
+        let Some(view) = app.common.workspace.nmk_view(&ws.path) else {
             return;
         };
         let requirements = app.nmk_requirements(app.active_workspace());
@@ -253,7 +253,7 @@ impl NmkTui {
     ) -> Option<(u16, u16)> {
         self.sync(app);
         let ws = app.current_workspace()?;
-        let view = app.common.workspace.nmk_views.get(&ws.path)?;
+        let view = app.common.workspace.nmk_view(&ws.path)?;
         let requirements = app.nmk_requirements(app.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
         self.graph_rect = area;
@@ -459,8 +459,7 @@ impl NmkTui {
                     || app
                         .common
                         .workspace
-                        .nmk_views
-                        .get(&ws.path)
+                        .nmk_view(&ws.path)
                         .is_some_and(|view| view.selected.is_some())
             })
     }

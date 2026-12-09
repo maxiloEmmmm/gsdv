@@ -135,6 +135,24 @@ pub fn home_outline_key_watch_dir(key: &Path) -> Option<PathBuf> {
     key.strip_prefix("~").ok().map(|suffix| home.join(suffix))
 }
 
+/// Returns directories that are currently opened in one workspace.
+///
+/// Example: selected `docs/a.md` -> watch the workspace `docs` dir.
+pub fn opened_workspace_watch_dirs<D: Default>(slot: &WorkspaceSlot<D>) -> BTreeSet<PathBuf> {
+    let workspace = &slot.data;
+    let mut dirs = BTreeSet::new();
+    dirs.insert(workspace.path.clone());
+    if let Some(selected) = workspace.selected_file.as_deref() {
+        add_relative_file_parent(&mut dirs, &workspace.path, selected);
+    }
+    if let Some(document_path) = slot.document.path.as_deref() {
+        add_relative_file_parent(&mut dirs, &workspace.path, document_path);
+    }
+    add_workflow_watch_dirs(&mut dirs, &workspace.path, &slot.workflow);
+    collect_open_outline_watch_dirs(&workspace.path, &workspace.outline, &mut dirs);
+    dirs
+}
+
 /// Shared fs operations for a workspace event loop.
 pub trait FsActions: WorkspaceHost {
     /// Connects filesystem watcher callbacks to egui repaint wakeups.
@@ -146,7 +164,7 @@ pub trait FsActions: WorkspaceHost {
     /// 返回文件系统 dirty 防抖的最近截止时间。
     fn next_fs_watch_dirty_delay(&self) -> Option<Duration> {
         let mut next = None;
-        if let Some(dirty_at) = self.fs_watch_dirty.outline_dirty_at {
+        if let Some(dirty_at) = self.fs_watch_dirty_at {
             next =
                 min_optional_duration(next, Some(duration_until_due(dirty_at, FS_WATCH_DEBOUNCE)));
         }
@@ -156,8 +174,6 @@ pub trait FsActions: WorkspaceHost {
     fn sync_fs_watches(&mut self) {
         let watcher = Arc::clone(&self.fs_watcher);
         let workspace_specs = self.workspace_watch_specs();
-        let len = self.workspace.workspaces.len();
-        self.fs_watch_dirty.clamp_workspace_indexes(len);
         self.workspace.background_runtime.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Ok(mut watcher) = watcher.lock() {
@@ -167,47 +183,51 @@ pub trait FsActions: WorkspaceHost {
             .await;
         });
     }
+    /// Flag one workspace's outline or workflow for the next debounced dispatch.
+    ///
+    /// Example: `README.md` saved in workspace 1 -> outline dirty, debounce restarts.
+    fn mark_fs_dirty(&mut self, index: usize, outline: bool, workflow: bool) {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
+            return;
+        };
+        slot.fs_dirty.outline |= outline;
+        slot.fs_dirty.workflow |= workflow;
+        self.fs_watch_dirty_at = Some(Instant::now());
+    }
     /// 派发文件系统 watcher 防抖后的后台工作。
     fn process_fs_watch_dirty(&mut self, ctx: &Self::Context) {
         let now = Instant::now();
         if self
-            .fs_watch_dirty
-            .outline_dirty_at
+            .fs_watch_dirty_at
             .is_some_and(|dirty_at| now.duration_since(dirty_at) >= FS_WATCH_DEBOUNCE)
         {
-            let dirty_workspaces = std::mem::take(&mut self.fs_watch_dirty.outline_workspaces);
-            let workflow_dirty_workspaces =
-                std::mem::take(&mut self.fs_watch_dirty.workflow_workspaces);
-            self.fs_watch_dirty.outline_dirty_at = None;
+            self.fs_watch_dirty_at = None;
+            let mut dirty_workspaces = BTreeSet::new();
+            let mut workflow_dirty_workspaces = Vec::new();
+            for (index, slot) in self.workspace.slots.iter_mut().enumerate() {
+                let dirty = std::mem::take(&mut slot.fs_dirty);
+                if dirty.outline {
+                    dirty_workspaces.insert(index);
+                }
+                if dirty.workflow {
+                    workflow_dirty_workspaces.push(index);
+                }
+            }
             self.reload_clean_selected_documents(ctx, &dirty_workspaces);
             self.spawn_outline_refresh_tasks(ctx, dirty_workspaces);
             for index in workflow_dirty_workspaces {
-                let gui_workflow_visible = self
-                    .outline_panel_tabs
-                    .get(index)
-                    .is_some_and(|tab| *tab == OutlinePanelTab::Workflow);
-                let workflow_tree_loaded = self
-                    .workflow_states
-                    .get(index)
-                    .is_some_and(|state| state.tree.is_some());
+                let Some(slot) = self.workspace.slots.get(index) else {
+                    continue;
+                };
+                let gui_workflow_visible = slot.outline_tab == OutlinePanelTab::Workflow;
+                let workflow_tree_loaded = slot.workflow.tree.is_some();
                 // TUI 的 Workflow 视图不复用 GUI 左栏 tab，但会持有同一棵 tree。
                 // 已加载 tree 也必须响应文件变化，否则 Markdown 与 Step 列会展示不同快照。
-                if gui_workflow_visible
-                    || workflow_tree_loaded
-                    || self
-                        .workspace
-                        .workspaces
-                        .get(index)
-                        .is_some_and(|ws| ws.nmk.enabled)
-                {
-                    if self
-                        .workflow_states
-                        .get(index)
-                        .is_some_and(|state| state.loading)
-                    {
+                if gui_workflow_visible || workflow_tree_loaded || slot.data.nmk.enabled {
+                    if slot.workflow.loading {
                         // A step can be saved after the running scan read its task.
                         // Preserve the event until that scan can be followed by another.
-                        self.fs_watch_dirty.mark_workflow_dirty(index);
+                        self.mark_fs_dirty(index, false, true);
                         continue;
                     }
                     self.request_workflow_tree_refresh(ctx, index);
@@ -220,40 +240,14 @@ pub trait FsActions: WorkspaceHost {
     /// Example: a collapsed outline dir is omitted until the user expands it.
     fn workspace_watch_specs(&self) -> Vec<WorkspaceWatchSpec> {
         self.workspace
-            .workspaces
+            .slots
             .iter()
-            .enumerate()
-            .map(|(index, workspace)| WorkspaceWatchSpec {
-                root: workspace.path.clone(),
-                opened_dirs: self.opened_workspace_watch_dirs(index, workspace),
+            .map(|slot| WorkspaceWatchSpec {
+                ws: slot.id,
+                root: slot.data.path.clone(),
+                opened_dirs: opened_workspace_watch_dirs(slot),
             })
             .collect()
-    }
-    /// Returns directories that are currently opened in one workspace.
-    ///
-    /// Example: selected `docs/a.md` -> watch the workspace `docs` dir.
-    fn opened_workspace_watch_dirs(
-        &self,
-        index: usize,
-        workspace: &WorkspaceViewData,
-    ) -> BTreeSet<PathBuf> {
-        let mut dirs = BTreeSet::new();
-        dirs.insert(workspace.path.clone());
-        if let Some(selected) = workspace.selected_file.as_deref() {
-            add_relative_file_parent(&mut dirs, &workspace.path, selected);
-        }
-        if let Some(document_path) = self
-            .documents
-            .get(index)
-            .and_then(|document| document.path.as_deref())
-        {
-            add_relative_file_parent(&mut dirs, &workspace.path, document_path);
-        }
-        if let Some(state) = self.workflow_states.get(index) {
-            add_workflow_watch_dirs(&mut dirs, &workspace.path, state);
-        }
-        collect_open_outline_watch_dirs(&workspace.path, &workspace.outline, &mut dirs);
-        dirs
     }
 }
 impl<H: WorkspaceHost> FsActions for H {}

@@ -41,7 +41,7 @@ impl NmkInput {
     }
 }
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Observe and deliver user input in arrival order, e.g. a paste followed by Enter
     /// reaches the same provider, and `done` + Enter confirms N's pending items.
     pub(in crate::workspace::nmk) fn nmk_input(
@@ -52,8 +52,7 @@ impl WorkspaceRuntime {
         input: NmkInput,
     ) {
         let Some(busy) = self
-            .nmk_views
-            .get(path)
+            .nmk_view(path)
             .and_then(|v| v.live.get(id))
             .filter(|n| n.kind == kind)
             .map(|n| n.busy)
@@ -64,8 +63,7 @@ impl WorkspaceRuntime {
         let entered = keys.contains(&Key::Enter);
         self.nmk_observe_draft_keys(path, id, kind, &keys);
         let Some(live) = self
-            .nmk_views
-            .get_mut(path)
+            .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
         else {
             return;

@@ -35,7 +35,13 @@ pub trait DispatchActions: WorkspaceHost {
         let workspace_terminal_open = self.workspace_terminal_drawer_is_open();
         let helix_open = self.helix_drawer_is_open();
         let mode = self.workspace.theme_mode;
-        for (index, hosts) in self.terminal_hosts.iter_mut().enumerate() {
+        for (index, hosts) in self
+            .workspace
+            .slots
+            .iter_mut()
+            .map(|slot| &mut slot.terminals)
+            .enumerate()
+        {
             let is_active = index == active_workspace;
             for agent in hosts.agents.values() {
                 if let Some(host) = agent.host.as_ref() {
@@ -107,8 +113,10 @@ pub trait DispatchActions: WorkspaceHost {
         }
         if self.workspace_terminal_drawer_is_open()
             && self
-                .terminal_hosts
+                .workspace
+                .slots
                 .get(self.active_workspace())
+                .map(|slot| &slot.terminals)
                 .and_then(|hosts| hosts.workspace.as_ref())
                 .is_some_and(|host| host.id() == terminal_id)
         {
@@ -116,8 +124,10 @@ pub trait DispatchActions: WorkspaceHost {
         }
         self.helix_drawer_is_open()
             && self
-                .terminal_hosts
+                .workspace
+                .slots
                 .get(self.active_workspace())
+                .map(|slot| &slot.terminals)
                 .and_then(|hosts| hosts.helix.as_ref())
                 .is_some_and(|host| host.id() == terminal_id)
     }
@@ -127,13 +137,24 @@ pub trait DispatchActions: WorkspaceHost {
         let Some((index, slot)) = self.agent_terminal_slot_by_id(terminal_id) else {
             return;
         };
-        if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.entry(slot).or_default().record_output(now);
         }
     }
     /// 查找 terminal id 对应的 Agent slot。
     fn agent_terminal_slot_by_id(&self, terminal_id: u64) -> Option<(usize, AgentSlotId)> {
-        for (index, hosts) in self.terminal_hosts.iter().enumerate() {
+        for (index, hosts) in self
+            .workspace
+            .slots
+            .iter()
+            .map(|slot| &slot.terminals)
+            .enumerate()
+        {
             for (slot, agent) in hosts.agents.iter() {
                 if agent
                     .host
@@ -151,17 +172,18 @@ pub trait DispatchActions: WorkspaceHost {
         let now = Instant::now();
         let delay = agent_busy_auto_go_delay(&self.runtime_settings);
         let mut sends = Vec::new();
-        let workspace_count = self
-            .workspace
-            .workspaces
-            .len()
-            .min(self.agent_busy_watchdogs.len());
+        let workspace_count = self.workspace.slots.len();
 
         for index in 0..workspace_count {
-            let slots = agent_slots_for_workspace(&self.workspace.workspaces[index]);
+            let slots = agent_slots_for_workspace(&self.workspace.slots[index].data);
             for slot in slots {
                 let is_busy = self.agent_slot_activity(index, &slot) == WorkspaceActivity::Busy;
-                let Some(states) = self.agent_busy_watchdogs.get_mut(index) else {
+                let Some(states) = self
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.busy_watchdogs)
+                else {
                     continue;
                 };
                 let state = states.entry(slot.clone()).or_default();
@@ -185,8 +207,10 @@ pub trait DispatchActions: WorkspaceHost {
 
         for (index, slot) in sends {
             let Some(host) = self
-                .terminal_hosts
+                .workspace
+                .slots
                 .get_mut(index)
+                .map(|slot| &mut slot.terminals)
                 .and_then(|hosts| hosts.agents.get_mut(&slot))
                 .and_then(|slot| slot.host.as_mut())
             else {
@@ -319,15 +343,12 @@ pub trait DispatchActions: WorkspaceHost {
         for event in events {
             match event {
                 FsWatchAppEvent::WorkspaceChanged {
-                    index,
+                    ws,
                     outline,
                     workflow,
                 } => {
-                    if outline {
-                        self.fs_watch_dirty.mark_outline_dirty(index);
-                    }
-                    if workflow {
-                        self.fs_watch_dirty.mark_workflow_dirty(index);
+                    if let Some(index) = self.workspace.slot_index(ws) {
+                        self.mark_fs_dirty(index, outline, workflow);
                     }
                 }
                 FsWatchAppEvent::WatcherError(error) => log::warn!("filesystem watcher: {error}"),
@@ -336,16 +357,18 @@ pub trait DispatchActions: WorkspaceHost {
     }
     /// 应用文件系统修改结果里轻量的 UI 状态部分。
     fn apply_file_mutation_result(&mut self, ctx: &Self::Context, result: FileMutationResult) {
+        let (FileMutationResult::CreateMarkdown { ws, .. }
+        | FileMutationResult::CreateFolder { ws, .. }
+        | FileMutationResult::Rename { ws, .. }
+        | FileMutationResult::DeletePath { ws, .. }) = &result;
+        // 结果回来前 workspace 已关闭：丢弃。
+        let Some(index) = self.workspace.slot_index(*ws) else {
+            return;
+        };
         match result {
-            FileMutationResult::CreateMarkdown {
-                index,
-                target,
-                result,
-            } => match result {
+            FileMutationResult::CreateMarkdown { target, result, .. } => match result {
                 Ok(()) => {
-                    self.activate_workspace_route(
-                        index.min(self.workspace.workspaces.len().saturating_sub(1)),
-                    );
+                    self.activate_workspace_route(index);
                     self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.open_file_now(target);
@@ -359,7 +382,7 @@ pub trait DispatchActions: WorkspaceHost {
                     message: error,
                 })),
             },
-            FileMutationResult::CreateFolder { index, result } => match result {
+            FileMutationResult::CreateFolder { result, .. } => match result {
                 Ok(()) => {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.push_toast(
@@ -373,18 +396,26 @@ pub trait DispatchActions: WorkspaceHost {
                 })),
             },
             FileMutationResult::Rename {
-                index,
                 old_relative,
                 new_relative,
                 result,
+                ..
             } => match result {
                 Ok(()) => {
-                    if let Some(document) = self.documents.get_mut(index)
+                    if let Some(document) = self
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.document)
                         && document.path.as_ref() == Some(&old_relative)
                     {
                         document.path = Some(new_relative.clone());
                     }
-                    if let Some(workspace) = self.workspace.workspaces.get_mut(index)
+                    if let Some(workspace) = self
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.data)
                         && workspace.selected_file.as_ref() == Some(&old_relative)
                     {
                         workspace.selected_file = Some(new_relative.clone());
@@ -402,24 +433,37 @@ pub trait DispatchActions: WorkspaceHost {
                 })),
             },
             FileMutationResult::DeletePath {
-                index,
                 path,
                 is_dir,
                 result,
+                ..
             } => match result {
                 Ok(()) => {
                     let mut removed_recent_markdowns = false;
                     let deleted_selected_file = self
-                        .documents
+                        .workspace
+                        .slots
                         .get(index)
+                        .map(|slot| &slot.document)
                         .and_then(|document| document.path.as_ref())
                         .is_some_and(|selected| {
                             selected == &path || (is_dir && selected.starts_with(&path))
                         });
-                    if deleted_selected_file && let Some(document) = self.documents.get_mut(index) {
+                    if deleted_selected_file
+                        && let Some(document) = self
+                            .workspace
+                            .slots
+                            .get_mut(index)
+                            .map(|slot| &mut slot.document)
+                    {
                         *document = DocumentState::default();
                     }
-                    if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+                    if let Some(workspace) = self
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.data)
+                    {
                         if workspace.selected_file.as_ref().is_some_and(|selected| {
                             selected == &path || (is_dir && selected.starts_with(&path))
                         }) {
@@ -451,12 +495,15 @@ pub trait DispatchActions: WorkspaceHost {
     fn apply_input_terminal_bytes(
         &mut self,
         ctx: &Self::Context,
-        workspace_index: usize,
+        ws: WorkspaceId,
         target: TerminalSurfaceKind,
         agent_slot: AgentSlotId,
         bytes: Vec<u8>,
     ) {
-        if bytes.is_empty() || workspace_index >= self.terminal_hosts.len() {
+        let Some(workspace_index) = self.workspace.slot_index(ws) else {
+            return;
+        };
+        if bytes.is_empty() {
             return;
         }
         if target == TerminalSurfaceKind::Agent && terminal_agent_input_submit_bytes(&bytes) {
@@ -465,7 +512,12 @@ pub trait DispatchActions: WorkspaceHost {
         if target != TerminalSurfaceKind::Helix {
             self.spawn_terminal_host_for_workspace(ctx, workspace_index, target);
         }
-        let Some(hosts) = self.terminal_hosts.get_mut(workspace_index) else {
+        let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.terminals)
+        else {
             return;
         };
         let host = match target {
@@ -510,21 +562,26 @@ pub trait DispatchActions: WorkspaceHost {
             AppEvent::LocalImageLoaded { path, result } => {
                 self.apply_local_image_loaded(ctx, path, result);
             }
-            AppEvent::MemoSaved { index, error } => {
-                if let Some(slot) = self.memo_save_errors.get_mut(index) {
-                    *slot = error;
+            AppEvent::MemoSaved { ws, error } => {
+                if let Some(slot) = self.workspace.slots.iter_mut().find(|slot| slot.id == ws) {
+                    slot.memo_error = error;
                 }
             }
             AppEvent::WorkspaceOutlineRefreshed {
-                index,
+                ws,
                 workspace_path,
                 outline,
                 selected_file,
             } => {
-                self.outline_refreshes_in_flight.remove(&index);
-                if let Some(current) = self.workspace.workspaces.get_mut(index)
-                    && current.path == workspace_path
-                {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
+                let slot = &mut self.workspace.slots[index];
+                let again = slot.outline_refresh == RefreshState::RunningAgain;
+                slot.outline_refresh = RefreshState::Idle;
+                let current = &mut slot.data;
+                // 切换目录后 id 不变，旧 root 的结果按路径丢弃。
+                if current.path == workspace_path {
                     current.outline = outline;
                     // 后台刷新带回的是派发时的快照（缺省时补第一个 Markdown）。期间用户打开的文件更新：
                     // 只在仍未选择时补默认值，否则过期快照会盖掉新路径，外部改写后文档不再重载。
@@ -535,17 +592,20 @@ pub trait DispatchActions: WorkspaceHost {
                     self.mark_render_dirty();
                 }
                 self.sync_fs_watches();
-                if self.pending_outline_refreshes.remove(&index) {
+                if again {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                 }
             }
             AppEvent::WorkflowTreeLoaded {
                 requirements,
-                index,
+                ws,
                 workspace_path,
                 scanned_sub_workflows,
                 result,
             } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
                 if self.workflow_request_identity_matches(index, &workspace_path) {
                     self.install_nmk_requirements(&workspace_path, requirements);
                 }
@@ -587,13 +647,18 @@ pub trait DispatchActions: WorkspaceHost {
                 self.interrupt_extra_tool_action(ctx, key);
             }
             AppEvent::DocumentSaved {
-                index,
+                ws,
                 path,
                 text,
                 result,
                 diff_history_error,
             } => {
-                if let Some(document) = self.documents.get_mut(index)
+                if let Some(document) = self
+                    .workspace
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.id == ws)
+                    .map(|slot| &mut slot.document)
                     && document.path.as_ref() == Some(&path)
                 {
                     match result {
@@ -626,19 +691,25 @@ pub trait DispatchActions: WorkspaceHost {
                 }
             }
             AppEvent::WorkflowStepSaved {
-                index,
+                ws,
                 workspace_path,
                 target,
                 result,
             } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
                 self.apply_workflow_step_saved(ctx, index, workspace_path, target, result);
             }
             AppEvent::WorkflowMutationFinished {
-                index,
+                ws,
                 workspace_path,
                 request,
                 result,
             } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
                 self.apply_workflow_mutation_finished(ctx, index, workspace_path, request, result);
             }
             AppEvent::WorkflowAgentSidecarSaved {
@@ -694,16 +765,19 @@ pub trait DispatchActions: WorkspaceHost {
             AppEvent::FileMutationFinished(result) => {
                 self.apply_file_mutation_result(ctx, result);
             }
-            AppEvent::WorkspaceCloseSidecarsDeleted {
-                index,
-                workspace_path,
-                result,
-            } => {
-                self.apply_workspace_close_sidecar_result(ctx, index, workspace_path, result);
+            AppEvent::WorkspaceCloseSidecarsDeleted { ws, result } => {
+                self.apply_workspace_close_sidecar_result(ctx, ws, result);
             }
             AppEvent::TerminalHostSpawned { key, result } => {
                 let spawned = result.is_ok();
-                self.pending_terminal_spawns.remove(&key);
+                if let Some(slot) = self
+                    .workspace
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.id == key.ws)
+                {
+                    slot.terminal_spawns.remove(&key);
+                }
                 let bootstrap_key = key.clone();
                 self.apply_terminal_spawn_result(key, result);
                 if spawned {
@@ -711,18 +785,18 @@ pub trait DispatchActions: WorkspaceHost {
                     self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                 }
             }
-            AppEvent::AgentStopRequested {
-                workspace_index,
-                agent_slot,
-            } => {
-                self.stop_agent_slot(workspace_index, agent_slot);
+            AppEvent::AgentStopRequested { ws, agent_slot } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
+                self.stop_agent_slot(index, agent_slot);
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             }
-            AppEvent::AgentStartRequested {
-                workspace_index,
-                agent_slot,
-            } => {
-                self.start_agent_slot(ctx, workspace_index, agent_slot);
+            AppEvent::AgentStartRequested { ws, agent_slot } => {
+                let Some(index) = self.workspace.slot_index(ws) else {
+                    return;
+                };
+                self.start_agent_slot(ctx, index, agent_slot);
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             }
             AppEvent::TerminalRuntime(event) => {
@@ -730,21 +804,18 @@ pub trait DispatchActions: WorkspaceHost {
                 self.apply_terminal_runtime_event(ctx, event);
                 self.submit_workflow_agent_bootstrap_for_terminal(terminal_id);
             }
-            AppEvent::TerminalFileHelixSpecBuilt {
-                workspace_index,
-                spec,
-            } => {
-                if workspace_index == self.active_workspace() {
+            AppEvent::TerminalFileHelixSpecBuilt { ws, spec } => {
+                if ws == self.active_workspace_id() {
                     self.open_terminal_file_helix_drawer(ctx, spec);
                 }
             }
             AppEvent::TerminalOutputPathClassified {
-                workspace_index,
+                ws,
                 click,
                 helix_work_dir,
                 origin,
             } => {
-                if workspace_index == self.active_workspace() {
+                if ws == self.active_workspace_id() {
                     // TUI consumes its classified clicks in TuiLoop so it can update the directory selection.
                     if matches!(origin, TerminalOutputClickOrigin::Gui) {
                         self.apply_classified_terminal_output_click(ctx, click, helix_work_dir);
@@ -803,8 +874,9 @@ pub trait DispatchActions: WorkspaceHost {
                 if self.router.current().spotlight
                     && let Some(index) = self
                         .workspace
-                        .workspaces
+                        .slots
                         .iter()
+                        .map(|slot| &slot.data)
                         .position(|ws| ws.path == workspace)
                 {
                     self.prepare_spotlight_workspace(index, slot);
@@ -834,12 +906,12 @@ pub trait DispatchActions: WorkspaceHost {
             }
             AppEvent::ToggleWorkspaceFocusFilter => self.toggle_workspace_focus_filter(),
             AppEvent::InputTerminalBytes {
-                workspace_index,
+                ws,
                 target,
                 agent_slot,
                 bytes,
             } => {
-                self.apply_input_terminal_bytes(ctx, workspace_index, target, agent_slot, bytes);
+                self.apply_input_terminal_bytes(ctx, ws, target, agent_slot, bytes);
             }
             AppEvent::PomodoroInputDetected => {
                 self.process_pomodoro_input_detected(ctx);

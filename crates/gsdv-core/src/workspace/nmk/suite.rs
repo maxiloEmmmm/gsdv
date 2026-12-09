@@ -89,11 +89,11 @@ async fn run_candidate(
     outcome.unwrap_or_else(|error| SuiteOutcome::Error(format!("{error:#}")))
 }
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Record a gate or landing run and start it, e.g. k3's c84 result -> gate queued.
     pub(super) fn nmk_suite_queue(&mut self, index: usize, change_id: &str, run: NmkSuiteRun) {
-        let path = self.workspaces[index].path.clone();
-        let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+        let path = self.slots[index].data.path.clone();
+        let Some(change) = self.slots[index].data.nmk.changes.get_mut(change_id) else {
             return;
         };
         nmk_journal::record(
@@ -114,19 +114,19 @@ impl WorkspaceRuntime {
     /// by a block item the user did not continue, or the workspace waits (pause, git check).
     /// Example: c84 gate queued -> running.
     pub(super) fn nmk_suite_dispatch(&mut self, index: usize, change_id: &str) {
-        let path = self.workspaces[index].path.clone();
-        if self.workspaces[index].nmk.environment_pause.is_some() || !self.nmk_git_ready(index) {
+        let path = self.slots[index].data.path.clone();
+        if self.slots[index].data.nmk.environment_pause.is_some() || !self.nmk_git_ready(index) {
             // Resumed with the workspace or after the git check.
             return;
         }
-        let state = &self.workspaces[index].nmk;
+        let slot = &mut self.slots[index];
+        let (state, view) = (&slot.data.nmk, slot.nmk.get_or_insert_default());
         let Some(change) = state.changes.get(change_id) else {
             return;
         };
         let Some(run) = change.suite.clone() else {
             return;
         };
-        let view = self.nmk_views.entry(path.clone()).or_default();
         if change
             .blocks
             .held(&BlockedAction::Suite)
@@ -144,9 +144,10 @@ impl WorkspaceRuntime {
         };
         let job = self.nmk_suite_job(index, change_id, run.purpose);
         let attempt = rand::random::<u64>() >> 12;
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.suites_live.insert(change_id.to_owned());
-        if let Some(run) = self.workspaces[index]
+        if let Some(run) = self.slots[index]
+            .data
             .nmk
             .changes
             .get_mut(change_id)
@@ -183,14 +184,13 @@ impl WorkspaceRuntime {
     /// Start every recorded run again after a restart or a resumed workspace; a run that
     /// was running when gsdv stopped runs once more from the start (G8).
     pub(super) fn nmk_suite_resume(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let live = self
-            .nmk_views
-            .get(&path)
+            .nmk_view(&path)
             .map(|view| view.suites_live.clone())
             .unwrap_or_default();
         let mut queued = Vec::new();
-        for (id, change) in &mut self.workspaces[index].nmk.changes {
+        for (id, change) in &mut self.slots[index].data.nmk.changes {
             let Some(run) = change.suite.as_mut() else {
                 continue;
             };
@@ -214,15 +214,21 @@ impl WorkspaceRuntime {
             attempt,
             outcome,
         } = done;
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        self.nmk_views
-            .entry(path.clone())
-            .or_default()
+        self.slots[index]
+            .nmk
+            .get_or_insert_default()
             .suites_live
             .remove(&change);
-        let current = self.workspaces[index]
+        let current = self.slots[index]
+            .data
             .nmk
             .changes
             .get(&change)
@@ -240,7 +246,7 @@ impl WorkspaceRuntime {
             }
             SuiteOutcome::Conflict(files) => {
                 let detail = format!("conflicts in {}", files.join(", "));
-                if let Some(entry) = self.workspaces[index].nmk.changes.get_mut(&change) {
+                if let Some(entry) = self.slots[index].data.nmk.changes.get_mut(&change) {
                     entry.suite = None;
                 }
                 self.nmk_unhold(index, &change, &BlockedAction::Suite);
@@ -265,14 +271,14 @@ impl WorkspaceRuntime {
         );
         match verdict {
             Verdict::Passed => {
-                if let Some(entry) = self.workspaces[index].nmk.changes.get_mut(&change) {
+                if let Some(entry) = self.slots[index].data.nmk.changes.get_mut(&change) {
                     entry.suite = None;
                 }
                 self.nmk_unhold(index, &change, &BlockedAction::Suite);
                 let tree = tree.unwrap_or_default();
                 match run.purpose {
                     Purpose::Land => {
-                        if let Some(entry) = self.workspaces[index].nmk.changes.get_mut(&change) {
+                        if let Some(entry) = self.slots[index].data.nmk.changes.get_mut(&change) {
                             let plan = entry.plan_round();
                             for delivery in entry.deliveries.values_mut() {
                                 if delivery.plan == plan && !delivery.conflict {
@@ -287,14 +293,15 @@ impl WorkspaceRuntime {
                 }
             }
             Verdict::Failed | Verdict::Missing => {
-                if let Some(entry) = self.workspaces[index].nmk.changes.get_mut(&change) {
+                if let Some(entry) = self.slots[index].data.nmk.changes.get_mut(&change) {
                     entry.suite = None;
                 }
                 self.nmk_unhold(index, &change, &BlockedAction::Suite);
                 self.nmk_suite_failed(index, &change, &run, &summary);
             }
             Verdict::Invalid => {
-                if let Some(run) = self.workspaces[index]
+                if let Some(run) = self.slots[index]
+                    .data
                     .nmk
                     .changes
                     .get_mut(&change)
@@ -309,7 +316,8 @@ impl WorkspaceRuntime {
                 let held = self.nmk_hold(index, &change, BlockedAction::Suite, &reason);
                 if held {
                     // The K and M wait for this run; tell them who decides now.
-                    let manager = self.workspaces[index]
+                    let manager = self.slots[index]
+                        .data
                         .nmk
                         .changes
                         .get(&change)
@@ -344,7 +352,7 @@ impl WorkspaceRuntime {
         run: &NmkSuiteRun,
         summary: &str,
     ) {
-        let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+        let Some(change) = self.slots[index].data.nmk.changes.get_mut(change_id) else {
             return;
         };
         change.suite_failures.push_back(summary.to_owned());
@@ -369,7 +377,7 @@ impl WorkspaceRuntime {
         match run.purpose {
             Purpose::Land => {
                 let feedback = format!("Suite failed on the landing candidate.\n{summary}");
-                if let Some(round) = self.workspaces[index]
+                if let Some(round) = self.slots[index].data
                     .nmk
                     .fail_landing(change_id, &feedback)
                 {
@@ -402,8 +410,8 @@ impl WorkspaceRuntime {
         tree: String,
         summary: &str,
     ) {
-        let path = self.workspaces[index].path.clone();
-        let state = &mut self.workspaces[index].nmk;
+        let path = self.slots[index].data.path.clone();
+        let state = &mut self.slots[index].data.nmk;
         let current = state
             .check_result(&run.worker, change_id, &run.text, run.plan)
             .and_then(|()| {

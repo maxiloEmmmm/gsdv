@@ -14,7 +14,7 @@ pub(super) const PAUSED: &str = "NMK is paused pending workspace environment con
 /// Longest an agent that paused the workspace itself (`halt`) keeps running to finish its
 /// turn, for providers whose turn end is never reported. Example: Codex Ready -> stops sooner.
 const HALT_GRACE: Duration = Duration::from_secs(60);
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Revoke this workspace's live generations. Example: an ENOSPC report from K2 stops all K.
     /// `initiator` is an agent whose own command paused the workspace (`halt`): it keeps
     /// running until its turn ends, so the command result reaches its transcript.
@@ -26,11 +26,11 @@ impl WorkspaceRuntime {
         reason: &str,
         initiator: Option<&str>,
     ) {
-        let workspace = &mut self.workspaces[index];
+        let slot = &mut self.slots[index];
+        let (workspace, view) = (&mut slot.data, slot.nmk.get_or_insert_default());
         if workspace.nmk.environment_pause.is_some() {
             return;
         }
-        let view = self.nmk_views.entry(workspace.path.clone()).or_default();
         view.active_manager = Some(manager.to_owned());
         // An open N conversation stays on screen; an M or K terminal closes with its process.
         if view
@@ -105,8 +105,8 @@ impl WorkspaceRuntime {
         index: usize,
         turn_ended: Option<&str>,
     ) {
-        let path = self.workspaces[index].path.clone();
-        let Some(view) = self.nmk_views.get_mut(&path) else {
+        let path = self.slots[index].data.path.clone();
+        let Some(view) = self.nmk_view_mut(&path) else {
             return;
         };
         let Some((id, deadline)) = view.halting.clone() else {
@@ -116,13 +116,13 @@ impl WorkspaceRuntime {
             return;
         }
         view.halting = None;
-        if self.workspaces[index].nmk.environment_pause.is_none() {
+        if self.slots[index].data.nmk.environment_pause.is_none() {
             // Resumed before the turn ended: the agent simply keeps working.
             return;
         }
         self.stop_nmk_node(index, &id);
         self.nmk_reap(index, Some(&id));
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.statuses.insert(id, PAUSED.into());
         }
         self.mark_render_dirty();
@@ -148,14 +148,13 @@ impl WorkspaceRuntime {
         &mut self,
         index: usize,
     ) -> Result<(), String> {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         if state.environment_pause.is_some() {
             return Err("NMK is already paused".into());
         }
-        let path = &self.workspaces[index].path;
+        let path = &self.slots[index].data.path;
         let manager = self
-            .nmk_views
-            .get(path)
+            .nmk_view(path)
             .and_then(|view| view.active_manager.clone())
             .filter(|id| state.managers.contains_key(id))
             .or_else(|| state.managers.keys().next().cloned())
@@ -167,8 +166,8 @@ impl WorkspaceRuntime {
     /// A failed shared snapshot writer affects every NMK workbench on this store.
     /// Example: one ENOSPC pauses two open NMK workspaces.
     pub fn pause_nmk_for_store_failure(&mut self, error: &str) {
-        for index in 0..self.workspaces.len() {
-            if self.workspaces[index].nmk.enabled {
+        for index in 0..self.slots.len() {
+            if self.slots[index].data.nmk.enabled {
                 self.pause_nmk_environment(index, FIRST_MANAGER, STORE_ACTOR, error, None);
             }
         }
@@ -186,13 +185,14 @@ impl WorkspaceRuntime {
             return;
         }
         let Some(index) = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|workspace| workspace.path == path)
         else {
             return;
         };
-        let nmk = &self.workspaces[index].nmk;
+        let nmk = &self.slots[index].data.nmk;
         let manager = nmk
             .workers
             .get(actor)
@@ -214,7 +214,7 @@ impl WorkspaceRuntime {
         if *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
-        let workspace = &mut self.workspaces[index];
+        let workspace = &mut self.slots[index].data;
         if workspace
             .nmk
             .environment_pause
@@ -246,7 +246,7 @@ impl WorkspaceRuntime {
             serde_json::json!({"manager": manager, "notify": note.pending}),
         );
         let path = workspace.path.clone();
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        if let Some(view) = self.nmk_view_mut(&path) {
             // A still-draining initiator just carries on.
             view.halting = None;
         }
@@ -261,7 +261,7 @@ impl WorkspaceRuntime {
         for id in &running {
             note.pending.remove(id);
         }
-        self.workspaces[index].nmk.resume_note = (!note.pending.is_empty()).then_some(note);
+        self.slots[index].data.nmk.resume_note = (!note.pending.is_empty()).then_some(note);
         for id in running {
             // Not deduplicated: each resume is news. N never halts, so it gets no halt advice.
             let text = if NmkRole::of(&id) == Some(NmkRole::N) {
@@ -275,7 +275,7 @@ impl WorkspaceRuntime {
         self.nmk_suite_resume(index);
         self.mark_workspace_store_dirty();
         (self.present)(Presentation::Resume(
-            self.workspaces[index].path.clone(),
+            self.slots[index].data.path.clone(),
             None,
         ));
         Ok(())

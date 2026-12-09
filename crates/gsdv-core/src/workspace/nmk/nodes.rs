@@ -221,10 +221,10 @@ impl WorkspaceNodes {
         self.profiling.iter().any(|(manager, _)| manager == id)
     }
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Resume each manager when its NMK workspace is first visited, e.g. A -> B -> A audits A once.
     pub fn resume_nmk_workspace(&mut self, index: usize) {
-        let Some(workspace) = self.workspaces.get(index) else {
+        let Some(workspace) = self.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         if !workspace.nmk.enabled
@@ -239,7 +239,7 @@ impl WorkspaceRuntime {
         if !self.nmk_git_ready(index) {
             return;
         }
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let managers: Vec<_> = workspace
             .nmk
             .managers
@@ -256,8 +256,7 @@ impl WorkspaceRuntime {
         // pause, settings change), not on every visit; each gets one recovery summary
         // (queued by start_nmk_node) instead of a replay of its old messages. M's summary
         // lists the same verdicts.
-        let path = self.workspaces[index].path.clone();
-        let view = self.nmk_views.entry(path).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         if !std::mem::replace(&mut view.resumed, true) {
             self.nmk_resume_workers(index);
         }
@@ -270,16 +269,14 @@ impl WorkspaceRuntime {
         generation: u128,
         result: Result<(), crate::nmk_git::GitProblem>,
     ) {
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let slot = &mut self.slots[index];
+        let Some(view) = slot.nmk.as_mut() else {
             return;
         };
-        let Some(result) = view
-            .entry
-            .finish(&mut self.workspaces[index].nmk, generation, result)
-        else {
+        let Some(result) = view.entry.finish(&mut slot.data.nmk, generation, result) else {
             return;
         };
         match result {
@@ -307,19 +304,25 @@ impl WorkspaceRuntime {
 
     /// Apply workspace defaults and restore live work. Example: a model edit restarts M with its saved session.
     pub fn apply_nmk_workspace_models(&mut self, path: &Path, models: NmkWorkspaceModels) {
-        let Some(index) = self.workspaces.iter().position(|ws| ws.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|ws| ws.path == path)
+        else {
             return;
         };
         let models = models.normalized();
-        if self.workspaces[index].nmk.models == models {
+        if self.slots[index].data.nmk.models == models {
             return;
         }
-        let inherited = self.nmk_inherited_provider(&self.workspaces[index], AgentKind::Codex);
-        self.workspaces[index]
+        let inherited = self.nmk_inherited_provider(&self.slots[index].data, AgentKind::Codex);
+        self.slots[index]
+            .data
             .nmk
             .set_workspace_models(models, inherited.as_deref());
         self.mark_workspace_store_dirty();
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         let selected_n = view.selected.take().filter(|id| {
             NmkRole::of(id) == Some(NmkRole::N)
                 && view
@@ -340,7 +343,7 @@ impl WorkspaceRuntime {
     /// Runs after a full stop and whenever M restarts, so M's recovery summary ("gsdv
     /// resumes k3, k7") is what happens. Example: second resume in one process -> k3 starts.
     pub(super) fn nmk_resume_workers(&mut self, index: usize) {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         if state.environment_pause.is_some() || *self.workspace_store_paused.borrow() {
             return;
         }
@@ -367,12 +370,14 @@ impl WorkspaceRuntime {
 
     /// Borrow a running node mutably, e.g. to count `show` calls of k2.
     pub(super) fn nmk_live_mut(&mut self, path: &Path, id: &str) -> Option<&mut LiveNode> {
-        self.nmk_views.get_mut(path)?.live.get_mut(id)
+        self.nmk_view_mut(path)?.live.get_mut(id)
     }
 
     /// Install an immutable workflow projection, e.g. after a file rename.
     pub fn install_nmk_requirements(&mut self, path: &Path, requirements: Vec<NmkRequirement>) {
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let Some(view) = self.nmk_view_entry(path) else {
+            return;
+        };
         let ids: BTreeSet<&str> = requirements.iter().map(|n| n.id.as_str()).collect();
         view.expanded.retain(|id| ids.contains(id.as_str()));
         view.live
@@ -393,22 +398,26 @@ impl WorkspaceRuntime {
         }
         view.requirements = requirements;
         view.canvas.invalidate();
-        if let Some(index) = self.workspaces.iter().position(|w| w.path == path) {
+        if let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        {
             self.nmk_move_changes_to_steps(index);
         }
     }
 
     /// Return the topology used for dispatch, e.g. a collapsed branch still has children.
     pub fn nmk_requirements(&self, index: usize) -> &[NmkRequirement] {
-        self.nmk_views
-            .get(&self.workspaces[index].path)
+        self.nmk_view(&self.slots[index].data.path)
             .map(|view| view.requirements.as_slice())
             .unwrap_or_default()
     }
 
     /// Refresh graph geometry on topology change, e.g. a worker was created.
     pub(super) fn mark_nmk_topology_dirty(&mut self, index: usize) {
-        if let Some(view) = self.nmk_views.get_mut(&self.workspaces[index].path) {
+        if let Some(view) = self.slots[index].nmk.as_mut() {
             view.canvas.invalidate();
         }
         self.mark_workspace_store_dirty();
@@ -416,40 +425,48 @@ impl WorkspaceRuntime {
 
     /// Revalidate a stored mode before restoring the workspace, e.g. reopening after Git was removed.
     pub fn restore_nmk_mode(&mut self, index: usize) {
-        if std::mem::take(&mut self.workspaces[index].nmk.enabled) {
-            let path = self.workspaces[index].path.clone();
+        if std::mem::take(&mut self.slots[index].data.nmk.enabled) {
+            let path = self.slots[index].data.path.clone();
             self.set_nmk_mode(&path, true);
         }
     }
 
     /// Select the workspace's view, e.g. Agents -> N:M:K starts only the workflow scan.
     pub(super) fn set_nmk_mode(&mut self, path: &Path, enabled: bool) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let slot = &mut self.slots[index];
         if enabled {
             let tx = self.app_event_tx.clone();
             let path = path.to_owned();
-            view.entry.request(
-                &self.workspaces[index].nmk,
+            slot.nmk.get_or_insert_default().entry.request(
+                &slot.data.nmk,
                 self.background_runtime.handle(),
                 move |generation, result| {
                     (tx)(RuntimeEvent::ModeChecked(path, generation, result));
                 },
             );
         } else {
-            view.entry.leave(&mut self.workspaces[index].nmk);
+            slot.nmk
+                .get_or_insert_default()
+                .entry
+                .leave(&mut slot.data.nmk);
             self.refresh_nmk_mode(index);
         }
     }
 
     /// Refresh the current presentation, e.g. successful entry → show the workflow graph.
     fn refresh_nmk_mode(&mut self, index: usize) {
-        if self.workspaces[index].nmk.enabled {
-            (self.present)(Presentation::Refresh(self.workspaces[index].path.clone()));
+        if self.slots[index].data.nmk.enabled {
+            (self.present)(Presentation::Refresh(self.slots[index].data.path.clone()));
             (self.present)(Presentation::Resume(
-                self.workspaces[index].path.clone(),
+                self.slots[index].data.path.clone(),
                 None,
             ));
         }
@@ -460,8 +477,9 @@ impl WorkspaceRuntime {
     /// Resolve graph clicks in the drain, e.g. expanding a branch never creates a process.
     pub fn nmk_canvas_action(&mut self, path: &Path, action: NmkCanvasAction) {
         let Some(index) = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|w| w.path == path && w.nmk.enabled)
         else {
             return;
@@ -472,8 +490,8 @@ impl WorkspaceRuntime {
                 Ok(())
             }
             NmkCanvasAction::ActivateManager(id) => {
-                if self.workspaces[index].nmk.managers.contains_key(&id) {
-                    let view = self.nmk_views.entry(path.to_owned()).or_default();
+                if self.slots[index].data.nmk.managers.contains_key(&id) {
+                    let view = self.slots[index].nmk.get_or_insert_default();
                     view.active_manager = Some(id);
                     view.preview_step = None;
                 }
@@ -486,7 +504,7 @@ impl WorkspaceRuntime {
                 Ok(())
             }
             NmkCanvasAction::PreviewStep(step) => {
-                let view = self.nmk_views.entry(path.to_owned()).or_default();
+                let view = self.slots[index].nmk.get_or_insert_default();
                 if let Some(id) = step.as_ref() {
                     if !view.requirements.iter().any(|row| row.id == *id) {
                         return;
@@ -503,8 +521,9 @@ impl WorkspaceRuntime {
                 Ok(())
             }
             NmkCanvasAction::Select(id) => {
-                let view = self.nmk_views.entry(path.to_owned()).or_default();
-                if self.workspaces[index].nmk.managers.contains_key(&id) {
+                let slot = &mut self.slots[index];
+                let view = slot.nmk.get_or_insert_default();
+                if slot.data.nmk.managers.contains_key(&id) {
                     view.active_manager = Some(id.clone());
                 }
                 view.preview_step = None;
@@ -524,14 +543,15 @@ impl WorkspaceRuntime {
                 .nmk_stop_done_steps(index, &id)
                 .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Stopped(result)))),
             NmkCanvasAction::Toggle(id) => {
-                let view = self.nmk_views.entry(path.to_owned()).or_default();
+                let view = self.slots[index].nmk.get_or_insert_default();
                 view.canvas.invalidate();
                 if !view.expanded.remove(&id) {
                     view.expanded.insert(id);
                 }
                 Ok(())
             }
-            NmkCanvasAction::CreateManager => self.workspaces[index]
+            NmkCanvasAction::CreateManager => self.slots[index]
+                .data
                 .nmk
                 .create_manager("")
                 .map(|_| self.mark_nmk_topology_dirty(index)),
@@ -547,7 +567,8 @@ impl WorkspaceRuntime {
                 {
                     return;
                 }
-                self.workspaces[index]
+                self.slots[index]
+                    .data
                     .nmk
                     .assign_manager(&requirement, &manager)
                     .map(|_| self.mark_nmk_topology_dirty(index))
@@ -561,14 +582,14 @@ impl WorkspaceRuntime {
 
     /// Remove an unused scheduler and its process, e.g. an M2 created by a stray click.
     fn delete_nmk_manager(&mut self, index: usize, id: &str) -> Result<(), String> {
-        if let Some(reason) = self.workspaces[index].nmk.manager_undeletable(id) {
+        if let Some(reason) = self.slots[index].data.nmk.manager_undeletable(id) {
             return Err(reason.into());
         }
         self.stop_nmk_node(index, id);
         self.nmk_reap(index, Some(id));
-        self.workspaces[index].nmk.delete_manager(id)?;
-        let path = self.workspaces[index].path.clone();
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        self.slots[index].data.nmk.delete_manager(id)?;
+        let path = self.slots[index].data.path.clone();
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.statuses.remove(id);
             view.mailboxes.remove(id);
             view.digest_lines.remove(id);
@@ -601,13 +622,13 @@ impl WorkspaceRuntime {
         token: &str,
     ) -> Result<usize, String> {
         let index = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|w| w.path == path)
             .ok_or("Unknown workspace")?;
         let live = self
-            .nmk_views
-            .get(path)
+            .nmk_view(path)
             .and_then(|view| view.live.get(agent))
             .ok_or("Unknown live agent")?;
         if live.token != token || live.host.as_ref().is_some_and(|host| host.has_exited()) {
@@ -634,7 +655,7 @@ impl WorkspaceRuntime {
         if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {
             return Err("Waiting for the NMK git check".into());
         }
-        let ws = &self.workspaces[index];
+        let ws = &self.slots[index].data;
         // A K works only in its own tree on its change's branch, never in the shared checkout.
         if NmkRole::of(id) == Some(NmkRole::K) && !ws.nmk.worktrees.contains_key(id) {
             return Err("This worker gets its worktree with its next assignment".into());
@@ -661,7 +682,8 @@ impl WorkspaceRuntime {
         let inherited = self
             .nmk_defaults
             .inherited_provider(kind, workspace_provider.as_deref());
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let slot = &mut self.slots[index];
+        let (ws, view) = (&slot.data, slot.nmk.get_or_insert_default());
         if ws.nmk.agent_config(id).stopped {
             return Err("Agent is stopped".into());
         }
@@ -692,12 +714,12 @@ impl WorkspaceRuntime {
             .clone()
             .ok_or("Terminal context is not attached")?;
         let global_provider_changed = kind == AgentKind::Codex
-            && self.workspaces[index].nmk.prepare_global_codex_provider(
+            && self.slots[index].data.nmk.prepare_global_codex_provider(
                 id,
                 &self.nmk_defaults.provider,
                 workspace_provider.as_deref().unwrap_or_default(),
             );
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let pinned = state
             .agent_config(id)
             .model_provider
@@ -712,7 +734,7 @@ impl WorkspaceRuntime {
         if !resume {
             state.clear_session(id, kind);
         }
-        let ws = &self.workspaces[index];
+        let ws = &self.slots[index].data;
         let generation = rand::random::<u128>();
         let token = format!("{:032x}", rand::random::<u128>());
         let mut env: std::collections::HashMap<_, _> =
@@ -845,6 +867,8 @@ impl WorkspaceRuntime {
                 ));
             },
         );
+        let slot = &mut self.slots[index];
+        let (ws, view) = (&slot.data, slot.nmk.get_or_insert_default());
         view.statuses.insert(id.to_owned(), "Starting…".into());
         let id = id.to_owned();
         let sink_tx = self.app_event_tx.clone();
@@ -1012,15 +1036,15 @@ impl WorkspaceRuntime {
             }
         }
         if told_resume {
-            self.workspaces[index].nmk.forget_resume_note(&id);
+            self.slots[index].data.nmk.forget_resume_note(&id);
             self.mark_workspace_store_dirty();
         }
-        if informed && let Some(pause) = self.workspaces[index].nmk.environment_pause.as_mut() {
+        if informed && let Some(pause) = self.slots[index].data.nmk.environment_pause.as_mut() {
             pause.informed.push(id.clone());
             self.mark_workspace_store_dirty();
         }
         if handed {
-            let state = &mut self.workspaces[index].nmk;
+            let state = &mut self.slots[index].data.nmk;
             let active = state.active_marker(&id);
             if let Some(k) = state.workers.get_mut(&id) {
                 k.active = active;
@@ -1043,8 +1067,7 @@ impl WorkspaceRuntime {
 
     /// Keep displays and input attached to the launched generation, e.g. a live Claude N after a default change.
     fn nmk_live_node(&self, ws: &WorkspaceViewData, id: &str) -> Option<&LiveNode> {
-        self.nmk_views
-            .get(&ws.path)?
+        self.nmk_view(&ws.path)?
             .live
             .get(id)
             .filter(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
@@ -1122,9 +1145,13 @@ impl WorkspaceRuntime {
 
     /// Close only the view that emitted the event, e.g. closing K1 cannot hide K2 after switching.
     pub fn nmk_close(&mut self, path: &Path, id: &str, kind: AgentKind) {
-        if let Some(workspace) = self.workspaces.iter().find(|w| w.path == path)
+        if let Some(workspace) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .find(|w| w.path == path)
             && self.nmk_agent_kind(workspace, id) == kind
-            && let Some(view) = self.nmk_views.get_mut(path)
+            && let Some(view) = self.nmk_view_mut(path)
             && view.selected.as_deref() == Some(id)
         {
             view.selected = None;

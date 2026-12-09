@@ -8,7 +8,7 @@ impl WorkspaceApp {
         AppRoute {
             page: self.common.router.current().page,
             spotlight: self.common.router.current().spotlight,
-            ..AppRoute::remembered(index, &self.common.workspace.workspaces)
+            ..AppRoute::remembered(index, &self.common.workspace.slots)
         }
     }
 

@@ -16,7 +16,7 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
     let agent_escape_debug = std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some();
     if agent_escape_debug && agent_escape_pressed {
         eprintln!(
-            "[gsdv][agent-esc][input-snapshot] workspace={} slot={:?} wants_keyboard_input={} input_layer={:?} target={:?} kitty={}",
+            "[gsdv][agent-esc][input-snapshot] workspace={:?} slot={:?} wants_keyboard_input={} input_layer={:?} target={:?} kitty={}",
             request.active_workspace,
             request.active_agent_slot,
             request.wants_keyboard_input,
@@ -130,7 +130,7 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
                 && agent_escape_debug
             {
                 eprintln!(
-                    "[gsdv][agent-esc][input-runtime] workspace={} slot={:?} target={:?} busy={} kitty={} bytes={:?}",
+                    "[gsdv][agent-esc][input-runtime] workspace={:?} slot={:?} target={:?} busy={} kitty={} bytes={:?}",
                     request.active_workspace,
                     request.active_agent_slot,
                     target,
@@ -140,7 +140,7 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
                 );
             }
             events.push(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-                workspace_index: request.active_workspace,
+                ws: request.active_workspace,
                 target,
                 agent_slot: request.active_agent_slot,
                 bytes,
@@ -705,8 +705,8 @@ impl GsdvGuiApp {
     /// Example: release Alt in fullscreen -> remove the actions on the next drain.
     pub(super) fn enqueue_workspace_action_visibility(&self, ctx: &egui::Context) {
         let route = self.common.router.current();
-        let has_actions = route.spotlight
-            || (self.app_fullscreen && !self.common.workspace.workspaces.is_empty());
+        let has_actions =
+            route.spotlight || (self.app_fullscreen && !self.common.workspace.slots.is_empty());
         let visible = has_actions && ctx.input(|input| input.focused && input.modifiers.alt);
         if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
             self.queue_app_event(AppEvent::SetWorkspaceActionsVisible(visible));

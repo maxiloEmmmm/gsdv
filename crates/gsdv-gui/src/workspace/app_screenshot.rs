@@ -156,10 +156,13 @@ impl GsdvGuiApp {
 
     pub(super) fn toggle_markdown_editor_preview(&mut self) {
         if self.workflow_task_surface_visible() {
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
             {
                 state.preview_fragments = !state.preview_fragments;
             }

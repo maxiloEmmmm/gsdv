@@ -606,8 +606,9 @@ impl TuiState {
                 let Some(index) = app
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .position(|ws| ws.path == workspace)
                 else {
                     return;

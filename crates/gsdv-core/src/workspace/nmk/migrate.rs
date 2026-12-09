@@ -483,12 +483,12 @@ async fn migrate_item(
         conflict: None,
     })
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Whether the git check passed in this process; starts it otherwise (in the background).
     /// M, K and the lane wait for it. Example: first visit after start -> false.
     pub(super) fn nmk_git_ready(&mut self, index: usize) -> bool {
-        let path = self.workspaces[index].path.clone();
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let path = self.slots[index].data.path.clone();
+        let view = self.slots[index].nmk.get_or_insert_default();
         if view.git_ready {
             return true;
         }
@@ -499,7 +499,7 @@ impl WorkspaceRuntime {
             return false;
         };
         view.git_checking = true;
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let trunk = state.trunk.clone();
         let migrate = (!state.git_native).then(|| legacy_items(state));
         self.mark_workspace_store_dirty();
@@ -526,16 +526,23 @@ impl WorkspaceRuntime {
 
     /// Show or clear the startup work of a workspace, e.g. "Moving open changes to branches (2/5)".
     pub(super) fn nmk_startup_progress(&mut self, path: &Path, task: Option<StartupTask>) {
-        self.nmk_views.entry(path.to_owned()).or_default().startup = task;
+        if let Some(view) = self.nmk_view_entry(path) {
+            view.startup = task;
+        }
     }
 
     /// Apply the git check: record the trunk and the migration and let the waiting work start,
     /// or pause NMK with the reason (N keeps running). Example: dirty v1 checkout -> paused.
     pub(super) fn nmk_git_checked(&mut self, path: &Path, checked: GitChecked) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        if let Some(view) = self.nmk_views.get_mut(path) {
+        if let Some(view) = self.nmk_view_mut(path) {
             view.git_checking = false;
             view.startup = None;
         }
@@ -551,7 +558,7 @@ impl WorkspaceRuntime {
                 head,
                 migrated,
             } => {
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let first = state.trunk.is_none();
                 state.trunk = Some(NmkTrunk { branch, head });
                 if first {
@@ -561,11 +568,11 @@ impl WorkspaceRuntime {
                         state.trunk.as_ref().map(|t| &t.branch)
                     );
                 }
-                self.workspaces[index].nmk.git_native = true;
+                self.slots[index].data.nmk.git_native = true;
                 self.mark_workspace_store_dirty();
                 if let Some(migrated) = migrated {
                     self.nmk_migrated(index, migrated);
-                    let view = self.nmk_views.entry(path.to_owned()).or_default();
+                    let view = self.slots[index].nmk.get_or_insert_default();
                     view.git_checking = true;
                     view.migration_cleanup = true;
                     return;
@@ -578,11 +585,14 @@ impl WorkspaceRuntime {
     /// Start cleanup only after the workspace writer saved every pending edit.
     /// Example: a saved branch-based ledger starts background removal of v1 refs.
     pub fn nmk_finalize_saved_migrations(&mut self) {
-        for (path, view) in &mut self.nmk_views {
+        for slot in &mut self.slots {
+            let Some(view) = slot.nmk.as_mut() else {
+                continue;
+            };
             if !std::mem::take(&mut view.migration_cleanup) {
                 continue;
             }
-            let path = path.clone();
+            let path = slot.data.path.clone();
             let tx = self.app_event_tx.clone();
             self.background_runtime.spawn(async move {
                 let outcome = async {
@@ -604,10 +614,15 @@ impl WorkspaceRuntime {
     /// Finish startup after cleanup, or pause with the error for recovery.
     /// Example: legacy refs removed -> unlock the Git gate for M and K.
     pub(super) fn nmk_migration_cleaned(&mut self, path: &Path, outcome: Result<(), String>) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        if let Some(view) = self.nmk_views.get_mut(path) {
+        if let Some(view) = self.nmk_view_mut(path) {
             view.git_checking = false;
         }
         match outcome {
@@ -621,21 +636,21 @@ impl WorkspaceRuntime {
 
     /// Open the Git gate after initialization, e.g. start queued dispatches on main.
     fn nmk_finish_git_start(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        let path = self.slots[index].data.path.clone();
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.git_ready = true;
         }
         (self.present)(Presentation::Resume(
-            self.workspaces[index].path.clone(),
+            self.slots[index].data.path.clone(),
             None,
         ));
-        if self.workspaces[index].nmk.upgrade_dependencies() {
+        if self.slots[index].data.nmk.upgrade_dependencies() {
             self.mark_workspace_store_dirty();
             self.mark_nmk_topology_dirty(index);
         }
         // The start is one of the moments the shared checkout is looked at, and a deferred
         // check-off is tried.
-        self.nmk_views.entry(path.clone()).or_default().tick_retry = true;
+        self.slots[index].nmk.get_or_insert_default().tick_retry = true;
         self.nmk_probe_trunk(index);
         self.nmk_advance_all(index);
         // Recorded gate and landing runs go on before the lane picks its next job (G8).
@@ -645,9 +660,8 @@ impl WorkspaceRuntime {
 
     /// The manager whose tab shows a git pause, e.g. the open M, else m1.
     pub(super) fn nmk_pause_manager(&self, index: usize) -> String {
-        let state = &self.workspaces[index].nmk;
-        self.nmk_views
-            .get(&self.workspaces[index].path)
+        let state = &self.slots[index].data.nmk;
+        self.nmk_view(&self.slots[index].data.path)
             .and_then(|view| view.active_manager.clone())
             .filter(|id| state.managers.contains_key(id))
             .or_else(|| state.managers.keys().next().cloned())
@@ -657,10 +671,10 @@ impl WorkspaceRuntime {
     /// Record the migration in the ledger: branches and deliveries, returns for what did not
     /// apply, v1 trees gone, accepted-but-unlanded changes queued for the trunk.
     fn nmk_migrated(&mut self, index: usize, migrated: Migrated) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let mut rows = Vec::new();
         let mut returns: Vec<(String, String, String)> = Vec::new();
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.worktrees.clear();
         state.integration = None;
         for done in &migrated.items {
@@ -725,17 +739,18 @@ impl WorkspaceRuntime {
         );
         self.mark_nmk_topology_dirty(index);
         for (change, worker, text) in returns {
-            let in_review = self.workspaces[index]
+            let in_review = self.slots[index]
+                .data
                 .nmk
                 .changes
                 .get(&change)
                 .and_then(|c| c.pending_review())
                 .is_some_and(|review| review.results.contains_key(&worker));
-            if in_review || self.workspaces[index].nmk.landing(&change) {
+            if in_review || self.slots[index].data.nmk.landing(&change) {
                 self.nmk_bounce(index, &change, &worker, &text, &text);
                 continue;
             }
-            let state = &mut self.workspaces[index].nmk;
+            let state = &mut self.slots[index].data.nmk;
             if state
                 .changes
                 .get(&change)
@@ -763,11 +778,11 @@ impl WorkspaceRuntime {
     /// background. On demand only: the start, the end of an N turn and a continue ask for it;
     /// nothing polls. Example: the user typed to N and committed -> the trial follows.
     pub(super) fn nmk_probe_trunk(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
-        let Some(trunk) = self.workspaces[index].nmk.trunk.clone() else {
+        let path = self.slots[index].data.path.clone();
+        let Some(trunk) = self.slots[index].data.nmk.trunk.clone() else {
             return;
         };
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         if view.probing || view.git_checking {
             return;
         }
@@ -810,17 +825,22 @@ impl WorkspaceRuntime {
     /// checked-out branch pauses nothing: writes to the checkout check it themselves. An
     /// older store's pause for a left trunk ends once the checkout is back.
     pub(super) fn nmk_trunk_probed(&mut self, path: &Path, probe: TrunkProbe) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        if let Some(view) = self.nmk_views.get_mut(path) {
+        if let Some(view) = self.nmk_view_mut(path) {
             view.probing = false;
             view.shared_dirty = probe.dirty;
         }
         let Ok(branch) = probe.branch else {
             return;
         };
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let Some(trunk) = state.trunk.clone() else {
             return;
         };
@@ -832,7 +852,8 @@ impl WorkspaceRuntime {
             self.mark_workspace_store_dirty();
             self.nmk_run_merge(index);
         }
-        let paused_here = self.workspaces[index]
+        let paused_here = self.slots[index]
+            .data
             .nmk
             .environment_pause
             .as_ref()
@@ -843,7 +864,8 @@ impl WorkspaceRuntime {
                 NmkEvent::TrunkSwitched,
                 json!({"trunk": trunk.branch, "now": trunk.branch, "paused": false}),
             );
-            let manager = self.workspaces[index]
+            let manager = self.slots[index]
+                .data
                 .nmk
                 .environment_pause
                 .as_ref()
@@ -859,7 +881,7 @@ impl WorkspaceRuntime {
     /// replies (E9), e.g. "3 uncommitted paths (notes.md, …); Ks work from the trunk head
     /// and do not see them". None when the checkout is clean.
     pub(super) fn nmk_shared_dirty_hint(&self, index: usize) -> Option<String> {
-        let view = self.nmk_views.get(&self.workspaces[index].path)?;
+        let view = self.nmk_view(&self.slots[index].data.path)?;
         if view.shared_dirty.is_empty() {
             return None;
         }

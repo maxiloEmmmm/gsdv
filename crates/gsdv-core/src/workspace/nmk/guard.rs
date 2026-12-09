@@ -14,7 +14,7 @@ fn park_after() -> Duration {
             .unwrap_or(20 * 60),
     )
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Start the probe and the sleep guard once the agent socket is up.
     pub(super) fn start_nmk_guards(&mut self) {
         let tx = self.app_event_tx.clone();
@@ -32,8 +32,9 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_publish_tick_watch(&self) {
         let watch = TickWatch {
             paths: self
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .filter(|ws| ws.nmk.enabled)
                 .map(|ws| ws.path.clone())
                 .collect(),
@@ -48,8 +49,9 @@ impl WorkspaceRuntime {
     /// Hold `caffeinate` while any NMK agent is busy, e.g. k2 turn running -> awake.
     pub(super) fn nmk_publish_awake(&self) {
         let busy = self
-            .nmk_views
-            .values()
+            .slots
+            .iter()
+            .filter_map(|slot| slot.nmk.as_ref())
             .any(|view| view.live.values().any(|live| live.busy));
         self.nmk_awake.send_if_modified(|current| {
             let changed = *current != busy;
@@ -65,11 +67,17 @@ impl WorkspaceRuntime {
             let Some(free) = free.filter(|free| *free < floor) else {
                 continue;
             };
-            let Some(index) = self.workspaces.iter().position(|ws| ws.path == path) else {
+            let Some(index) = self
+                .slots
+                .iter()
+                .map(|slot| &slot.data)
+                .position(|ws| ws.path == path)
+            else {
                 continue;
             };
-            if self.workspaces[index].nmk.environment_pause.is_none() {
-                let manager = self.workspaces[index]
+            if self.slots[index].data.nmk.environment_pause.is_none() {
+                let manager = self.slots[index]
+                    .data
                     .nmk
                     .managers
                     .keys()
@@ -91,9 +99,9 @@ impl WorkspaceRuntime {
                 self.push_toast(reason, ToastLevel::Error);
             }
         }
-        for index in 0..self.workspaces.len() {
-            let path = self.workspaces[index].path.clone();
-            if !self.nmk_views.contains_key(&path) {
+        for index in 0..self.slots.len() {
+            let path = self.slots[index].data.path.clone();
+            if self.nmk_view(&path).is_none() {
                 continue;
             }
             // A halting agent whose provider never reported the turn end stops at its deadline.
@@ -110,8 +118,7 @@ impl WorkspaceRuntime {
             self.nmk_sweep_evidence(index);
             self.nmk_prune_drafts(index);
             let waiting: Vec<String> = self
-                .nmk_views
-                .get(&path)
+                .nmk_view(&path)
                 .map(|view| {
                     view.mailboxes
                         .iter()
@@ -128,10 +135,11 @@ impl WorkspaceRuntime {
 
     /// Reclaim evidence seven days after a change lands or leaves the ledger.
     fn nmk_sweep_evidence(&mut self, index: usize) {
-        let workspace = &self.workspaces[index];
-        let Some(view) = self.nmk_views.get_mut(&workspace.path) else {
+        let slot = &mut self.slots[index];
+        let Some(view) = slot.nmk.as_mut() else {
             return;
         };
+        let workspace = &slot.data;
         if view
             .evidence_swept
             .is_some_and(|last| last.elapsed() < Duration::from_secs(3600))
@@ -188,12 +196,12 @@ impl WorkspaceRuntime {
 
     /// Park Ks idle past the limit, e.g. k3 idle 20 min with no work -> parked and tree removed.
     fn nmk_park_idle(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
         let limit = park_after();
-        let state = &self.workspaces[index].nmk;
-        let Some(view) = self.nmk_views.get_mut(&path) else {
+        let slot = &mut self.slots[index];
+        let Some(view) = slot.nmk.as_mut() else {
             return;
         };
+        let state = &slot.data.nmk;
         // Start the idle clock for any running K without work; providers that never report
         // a busy turn (or a K that just delivered) are covered the same way.
         let workers: Vec<String> = view
@@ -230,11 +238,11 @@ impl WorkspaceRuntime {
     /// Stop and hide a K, keeping its ID and session for a later dispatch.
     /// Example: park k3 -> process stopped, worktree removed.
     pub(super) fn nmk_park(&mut self, index: usize, worker: &str) {
-        let path = self.workspaces[index].path.clone();
-        if let Some(k) = self.workspaces[index].nmk.workers.get_mut(worker) {
+        let path = self.slots[index].data.path.clone();
+        if let Some(k) = self.slots[index].data.nmk.workers.get_mut(worker) {
             k.parked = true;
         }
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.idle_since.remove(worker);
             view.mailboxes.remove(worker);
             if view.selected.as_deref() == Some(worker) {

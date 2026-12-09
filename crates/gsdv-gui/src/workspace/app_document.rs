@@ -176,14 +176,11 @@ impl GsdvGuiApp {
 
     /// 切换当前 workspace 的 outline 收藏过滤状态。
     pub(super) fn toggle_outline_favorites_only(&mut self) {
-        let Some(value) = self
-            .outline_favorites_only
-            .get_mut(self.common.router.current().workspace_index)
-        else {
-            return;
-        };
-        *value = !*value;
-        let enabled = *value;
+        let active_ws = self.active_workspace_id();
+        let enabled = !self.outline_favorites_only.remove(&active_ws);
+        if enabled {
+            self.outline_favorites_only.insert(active_ws);
+        }
         self.push_toast(
             if enabled {
                 i18n::text(self.common.app_language, "Outline favorites only")
@@ -306,7 +303,7 @@ impl GsdvGuiApp {
         let target = self.workspace_relative_or_absolute(&absolute_file);
         let content = format!("# {}\n", markdown_title(&name));
         self.spawn_file_mutation_task(FileMutationTask::CreateMarkdown {
-            index: self.active_workspace(),
+            ws: self.active_workspace_id(),
             absolute_dir,
             absolute_file,
             target,
@@ -318,7 +315,7 @@ impl GsdvGuiApp {
         let name = normalize_folder_name(&name);
         let absolute_dir = self.resolve_outline_target(&dir).join(&name);
         self.spawn_file_mutation_task(FileMutationTask::CreateFolder {
-            index: self.active_workspace(),
+            ws: self.active_workspace_id(),
             absolute_dir,
         });
     }
@@ -340,7 +337,7 @@ impl GsdvGuiApp {
         let old_relative = self.workspace_relative_or_absolute(&absolute);
         let new_relative = self.workspace_relative_or_absolute(&target);
         self.spawn_file_mutation_task(FileMutationTask::Rename {
-            index: self.active_workspace(),
+            ws: self.active_workspace_id(),
             absolute,
             target,
             old_relative,
@@ -370,7 +367,7 @@ impl GsdvGuiApp {
             return;
         }
         self.spawn_file_mutation_task(FileMutationTask::DeletePath {
-            index: self.active_workspace(),
+            ws: self.active_workspace_id(),
             path,
             absolute,
             is_dir,

@@ -32,10 +32,10 @@ struct Candidate {
     /// Draft IDs present on Enter.
     ids: Vec<u64>,
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Queue a validated N decision and replace its previous version for the same target.
     pub(super) fn nmk_draft(&mut self, index: usize, actor: &str, action: Action) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         action.validate(state, actor)?;
         let label = action.label();
         let rows = state.drafts.entry(actor.to_owned()).or_default();
@@ -50,7 +50,7 @@ impl WorkspaceRuntime {
 
     /// Discard an N's draft by target ID, e.g. `discard c84`.
     pub(super) fn nmk_discard(&mut self, index: usize, actor: &str, target: &str) -> Reply {
-        let Some(rows) = self.workspaces[index].nmk.drafts.get_mut(actor) else {
+        let Some(rows) = self.slots[index].data.nmk.drafts.get_mut(actor) else {
             return Err("No pending draft for this target".into());
         };
         let before = rows.len();
@@ -65,13 +65,14 @@ impl WorkspaceRuntime {
     /// Remove the exact draft the user clicked, preserving any later replacement.
     pub(super) fn nmk_discard_clicked(&mut self, path: &Path, actor: &str, id: u64) {
         let Some(index) = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|workspace| workspace.path == path)
         else {
             return;
         };
-        let Some(rows) = self.workspaces[index].nmk.drafts.get_mut(actor) else {
+        let Some(rows) = self.slots[index].data.nmk.drafts.get_mut(actor) else {
             return;
         };
         let before = rows.len();
@@ -84,7 +85,7 @@ impl WorkspaceRuntime {
 
     /// Drop draft actions whose review, plan, or decision stopped being current.
     pub(super) fn nmk_prune_drafts(&mut self, index: usize) {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if state.drafts.is_empty() {
             return;
         }
@@ -125,17 +126,18 @@ impl WorkspaceRuntime {
             return;
         }
         let Some(index) = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|workspace| workspace.path == path)
         else {
             return;
         };
-        let state = &self.workspaces[index].nmk;
-        let input = self
-            .nmk_views
-            .entry(path.to_owned())
-            .or_default()
+        let slot = &mut self.slots[index];
+        let state = &slot.data.nmk;
+        let input = slot
+            .nmk
+            .get_or_insert_default()
             .draft_input
             .entry(actor.to_owned())
             .or_default();
@@ -207,15 +209,15 @@ impl WorkspaceRuntime {
         prompt: &str,
     ) {
         let Some(index) = self
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|workspace| workspace.path == path)
         else {
             return;
         };
         let Some(input) = self
-            .nmk_views
-            .get_mut(path)
+            .nmk_view_mut(path)
             .and_then(|view| view.draft_input.get_mut(actor))
         else {
             return;
@@ -232,12 +234,13 @@ impl WorkspaceRuntime {
                 .signed_duration_since(candidate.time)
                 .num_seconds()
                 >= 10
-            || self.workspaces[index].nmk.environment_pause.is_some()
+            || self.slots[index].data.nmk.environment_pause.is_some()
             || *self.workspace_store_paused.borrow()
         {
             return;
         }
-        let rows = self.workspaces[index]
+        let rows = self.slots[index]
+            .data
             .nmk
             .drafts
             .entry(actor.to_owned())
@@ -251,7 +254,8 @@ impl WorkspaceRuntime {
                 true
             }
         });
-        let held: Vec<(String, u64)> = self.workspaces[index]
+        let held: Vec<(String, u64)> = self.slots[index]
+            .data
             .nmk
             .blocks()
             .filter(|(_, change, block)| {
@@ -272,7 +276,7 @@ impl WorkspaceRuntime {
         for action in picked {
             let label = action.label();
             let result = action
-                .validate(&self.workspaces[index].nmk, actor)
+                .validate(&self.slots[index].data.nmk, actor)
                 .and_then(|()| match action {
                     Action::Review {
                         change,

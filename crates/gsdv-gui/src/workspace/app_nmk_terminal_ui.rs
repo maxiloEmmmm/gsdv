@@ -11,8 +11,9 @@ impl GsdvGuiApp {
         if let Some(rows) = self
             .common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .find(|workspace| workspace.path == path)
             .and_then(|workspace| workspace.nmk.drafts.get(id))
             .filter(|rows| !rows.is_empty())
@@ -50,8 +51,9 @@ impl GsdvGuiApp {
         if let Some(workspace) = self
             .common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .find(|workspace| workspace.path == path)
         {
             let blocks = gsdv_core::nmk_replies::blocks_for(&workspace.nmk, id);
@@ -103,7 +105,7 @@ impl GsdvGuiApp {
             )
         });
         let kind = {
-            let workspace = &self.common.workspace.workspaces[self.active_workspace()];
+            let workspace = &self.common.workspace.slots[self.active_workspace()].data;
             self.nmk_agent_kind(workspace, id)
         };
         // Keys reach the PTY only through the NMK input event, which observes `done` and
@@ -131,7 +133,7 @@ impl GsdvGuiApp {
                 egui::Sense::click(),
             )
         };
-        let workspace = &self.common.workspace.workspaces[self.active_workspace()];
+        let workspace = &self.common.workspace.slots[self.active_workspace()].data;
         let config = workspace.nmk.agent_config(id);
         let mut slot_action = None;
         let mut pause_action = None;
@@ -192,7 +194,7 @@ impl GsdvGuiApp {
     /// Draw Agent settings for the addressed graph node. Example: right-click an unopened K to configure it.
     pub(super) fn nmk_node_agent_menu(&self, ui: &mut Ui, id: &str) -> Option<AgentTabAction> {
         let index = self.active_workspace();
-        let workspace = &self.common.workspace.workspaces[index];
+        let workspace = &self.common.workspace.slots[index].data;
         let state = &workspace.nmk;
         let config = state.agent_config(id);
         let kind = self.nmk_agent_kind(workspace, id);
@@ -233,7 +235,9 @@ impl GsdvGuiApp {
         ui: &mut Ui,
     ) -> Option<crate::workspace::nmk_canvas::NmkCanvasAction> {
         use crate::workspace::nmk_canvas::NmkCanvasAction;
-        let state = &self.common.workspace.workspaces[self.active_workspace()].nmk;
+        let state = &self.common.workspace.slots[self.active_workspace()]
+            .data
+            .nmk;
         let (label, action) = match &state.environment_pause {
             Some(pause) => (
                 "Resume workspace",

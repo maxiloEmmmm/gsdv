@@ -270,7 +270,13 @@ pub(super) fn draw_agent_tab(
 ///
 /// 适用场景：pane tab。示例：Main -> workspace name，subagent -> 自定义名称。
 pub(super) fn agent_title(app: &WorkspaceApp, target: &AgentTarget) -> String {
-    let Some(workspace) = app.common.workspace.workspaces.get(target.workspace_index) else {
+    let Some(workspace) = app
+        .common
+        .workspace
+        .slots
+        .get(target.workspace_index)
+        .map(|slot| &slot.data)
+    else {
         return "missing".to_string();
     };
     match &target.slot {

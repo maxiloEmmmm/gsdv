@@ -2600,16 +2600,25 @@ pub fn enable_home_store() {
     HOME_STORE_ENABLED.store(true, Ordering::Relaxed);
 }
 
+/// User-level `~/.gsdv` directory, only once [`enable_home_store`] ran.
+///
+/// Example: production main -> `Some(~/.gsdv)`; a bare `cargo test` -> `None`, so nothing under
+/// the user's real `~/.gsdv` (NMK ledgers, Claude profiles, extra tools) is read or written.
+pub fn home_gsdv_dir() -> Option<PathBuf> {
+    if !HOME_STORE_ENABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    home_dir().map(|home| home.join(".gsdv"))
+}
+
 /// Store file of this process, e.g. `GSDV_STORE_PATH=/t/store` -> `/t/store`.
 ///
 /// Without `GSDV_STORE_PATH`: `~/.gsdv/store` after [`enable_home_store`], otherwise `None`
 /// (tests: nothing is read or persisted unless the test sets `GSDV_STORE_PATH`).
 pub fn gsdv_store_path() -> Option<PathBuf> {
-    let explicit = env::var_os("GSDV_STORE_PATH").map(PathBuf::from);
-    if !HOME_STORE_ENABLED.load(Ordering::Relaxed) {
-        return explicit;
-    }
-    explicit.or_else(|| home_dir().map(|home| home.join(".gsdv").join("store")))
+    env::var_os("GSDV_STORE_PATH")
+        .map(PathBuf::from)
+        .or_else(|| home_gsdv_dir().map(|dir| dir.join("store")))
 }
 
 /// Returns the standalone Markdown file used for a workspace memo.

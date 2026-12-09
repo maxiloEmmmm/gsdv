@@ -36,8 +36,9 @@ impl GsdvGuiApp {
         let panel = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .and_then(|workspace| self.common.panels.workspace(&workspace.path))
             .and_then(|panels| panels.visible());
         let changed = self.live_panel_view.sync(rev, &scope, panel, &mut requests);
@@ -374,8 +375,9 @@ impl GsdvGuiApp {
         let Some(panels) = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .and_then(|workspace| self.common.panels.workspace(&workspace.path))
         else {
             return;
@@ -451,8 +453,9 @@ impl GsdvGuiApp {
         let Some(workspace) = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
         else {
             return;
         };

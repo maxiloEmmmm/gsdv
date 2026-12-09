@@ -20,32 +20,32 @@ impl GsdvGuiApp {
     pub(super) fn workspace_document_index(&self, workspace: &std::path::Path) -> Option<usize> {
         self.common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|candidate| candidate.path == workspace)
-            .filter(|index| *index < self.common.documents.len())
+            .filter(|index| *index < self.common.workspace.slots.len())
     }
 
     /// 按文档最新解析结果同步 chart 块（`MarkdownParsed` / `DocumentLoaded` 之后调用）。
     ///
     /// 只遍历已解析的 blocks；构建由预览绘制按需请求（Editor 模式与 TUI 不构建）。
     pub(super) fn sync_document_charts(&mut self, index: usize) {
-        if let Some(document) = self.common.documents.get_mut(index)
-            && document
+        if let Some(slot) = self.common.workspace.slots.get_mut(index)
+            && slot
+                .document
                 .native
                 .markdown_charts
-                .sync(&document.native.markdown_preview_blocks)
+                .sync(&slot.document.native.markdown_preview_blocks)
         {
-            invalidate_preview_metrics(document);
-            if let Some(workspace) = self.common.workspace.workspaces.get(index) {
-                let charts = &document.native.markdown_charts;
-                self.chart_file_watch.retain(
-                    &chart_watch::ChartWatchOwner::Markdown {
-                        workspace: workspace.path.clone(),
-                    },
-                    |id| charts.contains(id),
-                );
-            }
+            invalidate_preview_metrics(&mut slot.document);
+            let charts = &slot.document.native.markdown_charts;
+            self.chart_file_watch.retain(
+                &chart_watch::ChartWatchOwner::Markdown {
+                    workspace: slot.data.path.clone(),
+                },
+                |id| charts.contains(id),
+            );
         }
         self.watch_document_diagrams(index);
     }
@@ -56,8 +56,16 @@ impl GsdvGuiApp {
     /// 后台解析读文件时记下，重新解析后换成新戳，轮询才不会反复触发。
     fn watch_document_diagrams(&self, index: usize) {
         let (Some(document), Some(workspace)) = (
-            self.common.documents.get(index),
-            self.common.workspace.workspaces.get(index),
+            self.common
+                .workspace
+                .slots
+                .get(index)
+                .map(|slot| &slot.document),
+            self.common
+                .workspace
+                .slots
+                .get(index)
+                .map(|slot| &slot.data),
         ) else {
             return;
         };
@@ -89,7 +97,13 @@ impl GsdvGuiApp {
             }
             return;
         };
-        let Some(document) = self.common.documents.get_mut(index) else {
+        let Some(document) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        else {
             return;
         };
         let mut reparse = false;
@@ -102,7 +116,8 @@ impl GsdvGuiApp {
             }
         }
         if reparse {
-            self.pending_markdown_reparse.insert(index);
+            self.pending_markdown_reparse
+                .insert(self.common.workspace.slots[index].id);
         }
     }
 
@@ -113,16 +128,11 @@ impl GsdvGuiApp {
         id: u64,
         command: markdown_chart::MarkdownChartCommand,
     ) {
-        let Some(document) = self.common.documents.get_mut(index) else {
+        let Some(slot) = self.common.workspace.slots.get_mut(index) else {
             return;
         };
-        let workspace = self
-            .common
-            .workspace
-            .workspaces
-            .get(index)
-            .map(|workspace| workspace.path.clone())
-            .unwrap_or_default();
+        let workspace = slot.data.path.clone();
+        let document = &mut slot.document;
         if let markdown_chart::MarkdownChartCommand::Prepare { background } = command {
             if let Some(source) = document
                 .native
@@ -134,13 +144,15 @@ impl GsdvGuiApp {
                     .markdown_charts
                     .info(id)
                     .unwrap_or_else(|| Arc::from("chart"));
+                let absolute = document.absolute_path.clone();
                 // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
                 let origin = crate::workspace::chart_block::chart_origin(
-                    document.absolute_path.as_deref(),
+                    absolute.as_deref(),
                     self.common
                         .workspace
-                        .workspaces
+                        .slots
                         .iter()
+                        .map(|slot| &slot.data)
                         .map(|workspace| workspace.path.as_path()),
                 );
                 self.spawn_markdown_chart_build(
@@ -201,7 +213,13 @@ impl GsdvGuiApp {
         background: Arc<str>,
         result: Result<markdown_chart::PreparedChart, String>,
     ) -> bool {
-        let Some(document) = self.common.documents.get_mut(index) else {
+        let Some(document) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        else {
             return false;
         };
         if document
@@ -392,10 +410,13 @@ impl GsdvGuiApp {
         use markdown_chart::ChartSceneOwner;
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, .. } => {
-                let Some(document) = self
-                    .workspace_document_index(&workspace)
-                    .and_then(|index| self.common.documents.get_mut(index))
-                else {
+                let Some(document) = self.workspace_document_index(&workspace).and_then(|index| {
+                    self.common
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.document)
+                }) else {
                     return;
                 };
                 let accepted = document
@@ -427,10 +448,13 @@ impl GsdvGuiApp {
         use markdown_chart::ChartSceneOwner;
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, id } => {
-                let Some(document) = self
-                    .workspace_document_index(&workspace)
-                    .and_then(|index| self.common.documents.get_mut(index))
-                else {
+                let Some(document) = self.workspace_document_index(&workspace).and_then(|index| {
+                    self.common
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.document)
+                }) else {
                     return;
                 };
                 match scene {
@@ -466,7 +490,13 @@ impl GsdvGuiApp {
         src: &str,
         result: Result<termchart::image::LoadedImage, String>,
     ) {
-        if let Some(document) = self.common.documents.get_mut(index) {
+        if let Some(document) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        {
             document.native.markdown_charts.finish_image(src, result);
         }
     }
@@ -551,8 +581,11 @@ impl GsdvGuiApp {
         if ctx.will_discard() {
             return;
         }
+        let Some(ws) = self.common.workspace.slots.get(index).map(|slot| slot.id) else {
+            return;
+        };
         for (id, command) in commands {
-            self.queue_app_event(AppEvent::MarkdownChartCommand { index, id, command });
+            self.queue_app_event(AppEvent::MarkdownChartCommand { ws, id, command });
         }
         if let Some(at) = next_frame {
             // 动画唤醒：只请求重绘，不带业务状态。

@@ -40,11 +40,14 @@ pub enum AppEvent {
         result: Result<local_image::DecodedLocalImage, String>,
     },
     /// 单个 workspace 的 memo 保存完成。
-    MemoSaved { index: usize, error: Option<String> },
+    MemoSaved {
+        ws: WorkspaceId,
+        error: Option<String>,
+    },
     /// 单个 workspace 的 outline 刷新完成。
     WorkspaceOutlineRefreshed {
-        /// Workspace index captured when the refresh was scheduled.
-        index: usize,
+        /// Workspace that scheduled the refresh.
+        ws: WorkspaceId,
         /// Workspace path used to discard stale refresh results.
         workspace_path: PathBuf,
         /// Newly built visible outline tree.
@@ -56,7 +59,7 @@ pub enum AppEvent {
     WorkflowTreeLoaded {
         /// Prepared workflow projection shared by the NMK canvas and routing.
         requirements: Vec<crate::nmk_model::NmkRequirement>,
-        index: usize,
+        ws: WorkspaceId,
         workspace_path: PathBuf,
         /// 本次加载是否执行了子 repo 发现扫描。
         scanned_sub_workflows: bool,
@@ -92,7 +95,7 @@ pub enum AppEvent {
     ExtraToolInterruptRequested { key: ExtraToolKey },
     /// 单个 workspace 的 Markdown 文件保存完成。
     DocumentSaved {
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         text: String,
         result: Result<(), String>,
@@ -100,7 +103,7 @@ pub enum AppEvent {
     },
     /// workflow step 左右片段保存完成。
     WorkflowStepSaved {
-        index: usize,
+        ws: WorkspaceId,
         /// 保存请求发出时的 workspace 路径，用于丢弃过期结果。
         workspace_path: PathBuf,
         target: WorkflowSelectionTarget,
@@ -108,7 +111,7 @@ pub enum AppEvent {
     },
     /// workflow tree 右键菜单文件修改完成。
     WorkflowMutationFinished {
-        index: usize,
+        ws: WorkspaceId,
         /// mutation 发出时的 workspace 路径，用于隔离过期异步结果。
         workspace_path: PathBuf,
         request: WorkflowMutationRequest,
@@ -131,8 +134,7 @@ pub enum AppEvent {
     FileMutationFinished(FileMutationResult),
     /// workspace close 前的 sidecar 删除完成。
     WorkspaceCloseSidecarsDeleted {
-        index: usize,
-        workspace_path: PathBuf,
+        ws: WorkspaceId,
         result: Result<(), String>,
     },
     /// Terminal host 创建完成。
@@ -142,15 +144,15 @@ pub enum AppEvent {
     },
     /// 用户请求立即停止一个 Agent 进程，但保留 tab 和会话配置。
     AgentStopRequested {
-        /// Agent 所属 workspace 的当前索引。
-        workspace_index: usize,
+        /// Agent 所属 workspace。
+        ws: WorkspaceId,
         /// 需要停止的 main 或 subagent 槽位。
         agent_slot: AgentSlotId,
     },
     /// 用户请求重新启动一个手动停止的 Agent 进程。
     AgentStartRequested {
-        /// Agent 所属 workspace 的当前索引。
-        workspace_index: usize,
+        /// Agent 所属 workspace。
+        ws: WorkspaceId,
         /// 需要启动的 main 或 subagent 槽位。
         agent_slot: AgentSlotId,
     },
@@ -158,13 +160,13 @@ pub enum AppEvent {
     TerminalRuntime(TerminalRuntimeEvent),
     /// 终端文件点击的 Helix 启动参数构建完成。
     TerminalFileHelixSpecBuilt {
-        workspace_index: usize,
+        ws: WorkspaceId,
         spec: HelixLaunchSpec,
     },
     /// 终端路径点击的文件系统分类完成。
     TerminalOutputPathClassified {
         /// 目标 workspace。
-        workspace_index: usize,
+        ws: WorkspaceId,
         /// 后台分类后的输出目标。
         click: TerminalOutputClick,
         /// 可选 Helix 工作目录覆盖。
@@ -202,7 +204,7 @@ pub enum AppEvent {
     ToggleWorkspaceFocusFilter,
     /// input runtime 解析出的 terminal 输入字节。
     InputTerminalBytes {
-        workspace_index: usize,
+        ws: WorkspaceId,
         target: TerminalSurfaceKind,
         agent_slot: AgentSlotId,
         bytes: Vec<u8>,

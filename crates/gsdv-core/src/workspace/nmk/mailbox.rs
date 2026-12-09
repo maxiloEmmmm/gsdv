@@ -13,13 +13,13 @@ const COALESCE: Duration = Duration::from_millis(300);
 
 /// After handing over a digest, treat the agent as busy until its turn becomes visible.
 const SETTLE: Duration = Duration::from_secs(2);
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Add a mention to `agent`'s next digest without waking or starting it.
     /// Example: m1 hears about an N's dirty paths with its next real event.
     pub(super) fn nmk_mention(&mut self, index: usize, agent: &str, text: String) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let entry = MailEntry::mention(text);
-        let delivered = self.workspaces[index].nmk.was_delivered(agent, entry.hash);
+        let delivered = self.slots[index].data.nmk.was_delivered(agent, entry.hash);
         nmk_journal::record(
             &path,
             NmkEvent::Mail,
@@ -27,10 +27,9 @@ impl WorkspaceRuntime {
                 "head": entry.text.lines().next().unwrap_or_default()}),
         );
         // A repeated mention is simply dropped; it never trips the breaker of anyone.
-        let _ = self
-            .nmk_views
-            .entry(path)
-            .or_default()
+        let _ = self.slots[index]
+            .nmk
+            .get_or_insert_default()
             .mailboxes
             .entry(agent.to_owned())
             .or_default()
@@ -46,13 +45,13 @@ impl WorkspaceRuntime {
         from: Option<&str>,
         entry: MailEntry,
     ) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let live = self.nmk_host_running(index, agent);
         if NmkRole::of(agent) == Some(NmkRole::N) && !live {
             // An unopened N reads pending decisions and reviews from its startup prompt.
             return;
         }
-        let delivered = entry.dedupe && self.workspaces[index].nmk.was_delivered(agent, entry.hash);
+        let delivered = entry.dedupe && self.slots[index].data.nmk.was_delivered(agent, entry.hash);
         nmk_journal::record(
             &path,
             NmkEvent::Mail,
@@ -60,7 +59,7 @@ impl WorkspaceRuntime {
                 "change": entry.scope.as_ref().map(|(change, _)| change),
                 "head": entry.text.lines().next().unwrap_or_default()}),
         );
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         match view
             .mailboxes
             .entry(agent.to_owned())
@@ -83,7 +82,7 @@ impl WorkspaceRuntime {
         // M and K start after the git check (which then starts them); N right away. A K
         // without a tree keeps its mail until its next assignment brings one.
         let checking = !view.git_ready && NmkRole::of(agent) != Some(NmkRole::N);
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let unhealthy = state.unhealthy.contains_key(agent);
         let treeless =
             NmkRole::of(agent) == Some(NmkRole::K) && !state.worktrees.contains_key(agent);
@@ -94,9 +93,9 @@ impl WorkspaceRuntime {
             && !treeless
             && let Err(error) = self.start_nmk_node(index, agent)
         {
-            self.nmk_views
-                .entry(path.clone())
-                .or_default()
+            self.slots[index]
+                .nmk
+                .get_or_insert_default()
                 .statuses
                 .insert(agent.to_owned(), error.clone());
             self.push_toast(format!("{agent}: {error}"), ToastLevel::Error);
@@ -106,7 +105,9 @@ impl WorkspaceRuntime {
 
     /// Ask for one delayed flush per agent, e.g. three results within 300 ms -> one digest.
     pub(super) fn nmk_schedule_flush(&mut self, path: &Path, agent: &str) {
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let Some(view) = self.nmk_view_entry(path) else {
+            return;
+        };
         if !view.flush_scheduled.insert(agent.to_owned()) {
             return;
         }
@@ -122,30 +123,36 @@ impl WorkspaceRuntime {
     /// Hand all relevant pending entries to an idle, registered agent as one turn.
     /// Example: m1 idle with 3 entries -> "[NMK digest for m1 · 3 events]" + ledger delta.
     pub(super) fn nmk_flush(&mut self, path: &Path, agent: &str) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        if let Some(view) = self.nmk_views.get_mut(path) {
+        if let Some(view) = self.nmk_view_mut(path) {
             view.flush_scheduled.remove(agent);
         }
         // A pause holds M and K mail; an N keeps talking to the user and hears about it.
         if *self.workspace_store_paused.borrow()
-            || (self.workspaces[index].nmk.environment_pause.is_some()
+            || (self.slots[index].data.nmk.environment_pause.is_some()
                 && NmkRole::of(agent) != Some(NmkRole::N))
-            || self.workspaces[index].nmk.unhealthy.contains_key(agent)
+            || self.slots[index].data.nmk.unhealthy.contains_key(agent)
         {
             return;
         }
-        let state = &self.workspaces[index].nmk;
+        let slot = &mut self.slots[index];
+        let Some(view) = slot.nmk.as_mut() else {
+            return;
+        };
+        let state = &slot.data.nmk;
         let role = if state.managers.contains_key(agent) {
             NmkRole::M
         } else if state.workers.contains_key(agent) {
             NmkRole::K
         } else {
             NmkRole::N
-        };
-        let Some(view) = self.nmk_views.get_mut(path) else {
-            return;
         };
         // A K waits for its tree; an M waits for the portrait of a submit it is about to get.
         let pending_tree = view.awaiting_tree(agent) || view.awaiting_profile(agent);
@@ -229,9 +236,10 @@ impl WorkspaceRuntime {
         );
         view.mailboxes.get_mut(agent).unwrap().in_flight = true;
         if role == NmkRole::M
-            && let Some(last) = self.workspaces[index].nmk.log.back().map(|n| n.seq)
+            && let Some(last) = self.slots[index].data.nmk.log.back().map(|n| n.seq)
         {
-            self.workspaces[index]
+            self.slots[index]
+                .data
                 .nmk
                 .digest_seen
                 .insert(agent.to_owned(), last);
@@ -258,10 +266,15 @@ impl WorkspaceRuntime {
         entries: Vec<MailEntry>,
         result: Result<(), String>,
     ) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         if view
@@ -287,7 +300,7 @@ impl WorkspaceRuntime {
             Ok(()) => {
                 mailbox.failures = 0;
                 let more = mailbox.has_pending();
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
@@ -319,20 +332,20 @@ impl WorkspaceRuntime {
 
     /// Stop an agent that keeps replaying input, e.g. k1 ran one message 4 times -> stopped.
     pub(super) fn nmk_trip_breaker(&mut self, index: usize, agent: &str, reason: &str) {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if state.unhealthy.contains_key(agent) || !self.nmk_node_exists(index, agent) {
             return;
         }
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.unhealthy.insert(agent.to_owned(), reason.to_owned());
         let manager = state.workers.get(agent).map(|k| k.manager.clone());
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         nmk_journal::record(
             &path,
             NmkEvent::Breaker,
             json!({"agent": agent, "reason": reason}),
         );
-        if let Some(view) = self.nmk_views.get_mut(&path)
+        if let Some(view) = self.nmk_view_mut(&path)
             && let Some(mailbox) = view.mailboxes.get_mut(agent)
         {
             mailbox.clear();
@@ -341,9 +354,9 @@ impl WorkspaceRuntime {
         // A replaying agent may have started test runners or servers; stop them too.
         self.nmk_reap(index, Some(agent));
         let status = format!("Repeat breaker: {reason}. Restart this agent to clear it.");
-        self.nmk_views
-            .entry(path)
-            .or_default()
+        self.slots[index]
+            .nmk
+            .get_or_insert_default()
             .statuses
             .insert(agent.to_owned(), status.clone());
         self.push_toast(format!("{agent}: {status}"), ToastLevel::Error);
@@ -364,10 +377,15 @@ impl WorkspaceRuntime {
     /// Apply a turn-state change from either provider, e.g. Codex title Working -> busy.
     /// Idle flushes the inbox; repeated turns without new input trip the breaker.
     pub(super) fn nmk_set_busy(&mut self, path: &Path, id: &str, busy: bool) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         let Some(live) = view.live.get_mut(id) else {
@@ -402,7 +420,7 @@ impl WorkspaceRuntime {
         if !busy && was && crate::nmk_model::NmkRole::of(id) == Some(crate::nmk_model::NmkRole::N) {
             // An N turn ends after the user talked to it: one of the moments the shared
             // checkout is looked at (commits, edits) and a deferred check-off is tried.
-            if let Some(view) = self.nmk_views.get_mut(&self.workspaces[index].path) {
+            if let Some(view) = self.slots[index].nmk.as_mut() {
                 view.tick_retry = true;
             }
             self.nmk_probe_trunk(index);
@@ -419,7 +437,7 @@ impl WorkspaceRuntime {
             // A K whose change moved to a newer plan during this turn gets the latest shared
             // snapshot merged into its tree before the next digest (it waits for the tree).
             // (Switching to another change is the queue's job, right below.)
-            let state = &self.workspaces[index].nmk;
+            let state = &self.slots[index].data.nmk;
             let active = state.active_assignment(id);
             if active.is_some()
                 && state
