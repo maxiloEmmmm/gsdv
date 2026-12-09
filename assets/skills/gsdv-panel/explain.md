@@ -23,6 +23,7 @@ and the reader scrolls the whole page sideways to reach the second half.
 | which route is available, which components share a dependency, which group contains them | `md` with a ```` ```g6 ```` graph. Label the links, keep candidate paths visible together, and place the inference alongside it. |
 | how a rule branches on a condition | `md` with a ```` ```mermaid ```` flowchart |
 | a protocol handshake or call sequence between parties | `md` with a ```` ```mermaid ```` sequence diagram |
+| how one situation turns into another, or a process runs through several states | a `chart` that moves: new rows via `set` on the same block, or a `timingKeyframe` sequence (gsdv-chart `motion.md`). Say in the passage what to watch. |
 | the point where one option overtakes another | a single `chart` with common axes for both series, followed by the calculation for the crossover |
 | how strongly each pair is linked: co-changes, traffic between teams | `chart` with `chord` |
 
