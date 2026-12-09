@@ -2,6 +2,8 @@
 
 mod navigation;
 mod title_activity;
+mod workspace;
+pub use workspace::summary as workspace_summary;
 
 use egui::{
     Align, Align2, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -24,6 +26,9 @@ pub struct DesktopView<'a> {
     pub startup: Option<&'a gsdv_core::nmk_startup::StartupTask>,
     /// Requirement tree read from Workflow.
     pub requirements: &'a [NmkRequirement],
+    /// Repositories and reference graph of the same workflow load (coordination badges and the
+    /// workspace aggregate).
+    pub facts: &'a gsdv_core::workspace::nmk::SpecFacts,
     /// Last workflow node selected, e.g. keep its project visible when switching to a K.
     pub navigation: Option<&'a str>,
     /// Currently presented conversation.
@@ -41,7 +46,9 @@ pub fn show(
     busy: impl Fn(&str) -> bool,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
-    let graph = view.cache.columns(view.state, view.requirements);
+    let graph = view
+        .cache
+        .columns(view.state, view.requirements, view.facts);
     let mut action = None;
     let side = (ui.available_width() * 0.30)
         .clamp(220.0, 360.0)
@@ -199,7 +206,6 @@ fn tree_row(
     let document_row = node.depth >= 2;
     const BLOCK_ICON: f32 = 14.0;
     const ICON_GAP: f32 = 2.0;
-    let other = node.manager != view.active_manager;
     let fallback_label = (!node.description.is_empty()).then_some(node.description.as_str());
     let pending = if node.questions > 0 {
         Some(gsdv_core::i18n::text(view.language, "Decision"))
@@ -210,11 +216,23 @@ fn tree_row(
     } else {
         None
     };
-    let manager = other.then(|| format!("◇ {}", node.manager.to_uppercase()));
     let blocked = !node.blocked.is_empty();
     let recheck = (node.is_step && node.rechecking)
         .then(|| gsdv_core::i18n::text(view.language, "Merge recheck"));
-    let parts = [recheck, pending, manager.as_deref()];
+    let handoff = node
+        .handoff
+        .then(|| gsdv_core::i18n::text(view.language, "Handoff"));
+    // The narrow tree row shows done/total; the blocked count is in the workspace aggregate.
+    let coord = node.coord.map(|coord| {
+        gsdv_core::nmk_canvas::coord_label(
+            gsdv_core::workspace::nmk::coord::Coord {
+                blocked: 0,
+                ..coord
+            },
+            view.language,
+        )
+    });
+    let parts = [handoff, recheck, coord.as_deref(), pending];
     let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let trailing = if trailing.is_empty() {
         fallback_label.map(str::to_owned)
@@ -285,13 +303,11 @@ fn tree_row(
             // Match the tree item's side padding, indentation and optional leading icon.
             let indent =
                 8.0 + node.depth as f32 * INDENT + if node.completed { height } else { 0.0 };
+            // The title keeps at least half the row; long badges (handoff, coordination) are
+            // clipped at the row end instead of hiding the title.
+            let available = ui.available_width() - if document_row { height } else { 0.0 };
             let width = (indent + title.size().x.ceil())
-                .min(
-                    ui.available_width()
-                        - if document_row { height } else { 0.0 }
-                        - blocked_width
-                        - badge_width,
-                )
+                .min((available - blocked_width - badge_width).max(available * 0.5))
                 .max(1.0);
             let row = ui
                 .allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), label)
@@ -376,30 +392,21 @@ fn tree_row(
     }
     let mut action = None;
     ant::context_menu(ui, &response, |ui| {
-        if let Some(row) = view.requirements.iter().find(|row| row.id == node.id) {
-            for (label, command) in gsdv_core::nmk_canvas::step_menu(row, view.language) {
-                if ant::menu_action(ui, label).clicked() {
-                    action = Some(command);
-                    ui.close();
-                }
+        let commands = view
+            .requirements
+            .iter()
+            .find(|row| row.id == node.id)
+            .map(|row| gsdv_core::nmk_canvas::step_menu(row, view.language))
+            .unwrap_or_default();
+        for (label, command) in &commands {
+            if ant::menu_action(ui, label).clicked() {
+                action = Some(command.clone());
+                ui.close();
             }
         }
-        ant::submenu(
-            ui,
-            gsdv_core::i18n::text(view.language, "Assign scheduler"),
-            |ui| {
-                for (manager, name) in &view.state.managers {
-                    if ant::menu_option(ui, node.manager == *manager, name).clicked() {
-                        action = Some(NmkCanvasAction::AssignManager {
-                            requirement: node.id.clone(),
-                            manager: manager.clone(),
-                        });
-                        ui.close();
-                    }
-                }
-            },
-        );
-        ant::divider(ui, None);
+        if !commands.is_empty() {
+            ant::divider(ui, None);
+        }
         node_menu(ui, &node.id);
     });
     if response.clicked() {
@@ -426,28 +433,6 @@ fn manager_bar(
     let row = ui
         .horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let more = ui.add(
-                    ant::Button::new("⋯")
-                        .size(ant::Size::Small)
-                        .variant(ant::ButtonVariant::Text),
-                );
-                let entries = [ant::DropdownItem::new(gsdv_core::i18n::text(
-                    view.language,
-                    "New scheduler",
-                ))];
-                if ant::dropdown_on(
-                    ui,
-                    &more,
-                    &entries,
-                    ant::DropdownOptions {
-                        trigger: ant::DropdownTrigger::Click,
-                        ..Default::default()
-                    },
-                )
-                .is_some()
-                {
-                    action = Some(NmkCanvasAction::CreateManager);
-                }
                 if ui
                     .add(
                         ant::Button::new(gsdv_core::i18n::text(view.language, "NMK Settings"))

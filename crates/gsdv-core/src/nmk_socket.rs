@@ -173,14 +173,21 @@ pub enum Command {
         /// Impact, options and recommendation.
         question: String,
     },
-    /// M: tell another step's N about a defect found while working on a change; that N
-    /// decides whether to submit a fix and answers M.
+    /// M: tell another node's N about a defect or a needed companion change found while working
+    /// on a change; that N decides with the user (a fix, or a new step) and answers M.
     Report {
-        /// Change during which the defect was found.
+        /// Change during which it was found.
         change_id: String,
-        /// The defective step: its 6-character ID or its N's ID.
+        /// The node: a 6-character step ID, an N's ID, `仓库名` or `仓库名#id`.
         step: String,
         /// Symptom, reproduction and impact.
+        text: String,
+    },
+    /// Workspace N: hand a node it created over to that node's N with a note.
+    Handoff {
+        /// The node: `仓库名#id`, `仓库名` or the N's ID.
+        node: String,
+        /// Background, why it was split this way, what to discuss with the user next.
         text: String,
     },
     /// M: retire a decision that no longer needs an answer.
@@ -287,6 +294,8 @@ N (requirement):
   gsdv nmk accept CHANGE ROUND
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
+Workspace N (n-ws):
+  gsdv nmk handoff NODE TEXT                   hand a node you created (仓库名#id | 仓库名 | N ID) to its N
 M (manager):
   gsdv nmk dispatch CHANGE TEXT --plan PLAN (--to K | --new) [--label NAME] [--provider codex|claude]
                                                development needs --to or --new; smoke/research may omit both
@@ -294,7 +303,8 @@ M (manager):
   gsdv nmk escalate CHANGE QUESTION
   gsdv nmk answer QUESTION TEXT
   gsdv nmk withdraw DECISION REASON
-  gsdv nmk report CHANGE STEP TEXT             defect in another step found during CHANGE; its N decides
+  gsdv nmk report CHANGE TARGET TEXT           defect or companion change found during CHANGE; TARGET is a
+                                               step ID, N ID, 仓库名 or 仓库名#id; its N decides with the user
   gsdv nmk await CHANGE
   gsdv nmk block CHANGE REASON [--worker K]    hold work; only the user releases it
   gsdv nmk tell K TEXT [--change CHANGE]
@@ -518,6 +528,10 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["report", change, step, body] => Command::Report {
             change_id: text(change),
             step: text(step),
+            text: text(body),
+        },
+        ["handoff", node, body] => Command::Handoff {
+            node: text(node),
             text: text(body),
         },
         ["withdraw", decision, reason] => Command::Withdraw {

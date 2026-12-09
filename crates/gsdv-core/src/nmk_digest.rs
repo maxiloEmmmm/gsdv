@@ -342,5 +342,49 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
             ));
         }
     }
+    // Handoffs from the workspace N, each once (by content hash); delivered ones are dropped.
+    entries.extend(
+        state
+            .handoffs
+            .get(requirement)
+            .into_iter()
+            .flatten()
+            .map(handoff_entry),
+    );
     entries
+}
+
+/// The event an N receives for a handoff, the same text online and in the catch-up digest so
+/// it is delivered once. Example: from n-ws "背景…" -> "[交接 from n-ws] 背景…".
+pub fn handoff_entry(handoff: &crate::nmk_model::NmkHandoff) -> MailEntry {
+    MailEntry::new(
+        None,
+        format!(
+            "[交接 from {}] {}\nThe workspace N created your node and hands it over. Read your document, then continue with the user from this note.",
+            handoff.from,
+            handoff.text.trim()
+        ),
+    )
+}
+
+/// Remove the handoffs of `agent` that already reached it; true when one went away.
+/// Example: n-…-c3d4 got its handoff digest -> its 「交接」 mark disappears.
+pub fn drop_delivered_handoffs(state: &mut NmkState, agent: &str) -> bool {
+    let Some(list) = state.handoffs.get(agent) else {
+        return false;
+    };
+    let kept: Vec<_> = list
+        .iter()
+        .filter(|handoff| !state.was_delivered(agent, handoff_entry(handoff).hash))
+        .cloned()
+        .collect();
+    if kept.len() == list.len() {
+        return false;
+    }
+    if kept.is_empty() {
+        state.handoffs.remove(agent);
+    } else {
+        state.handoffs.insert(agent.to_owned(), kept);
+    }
+    true
 }

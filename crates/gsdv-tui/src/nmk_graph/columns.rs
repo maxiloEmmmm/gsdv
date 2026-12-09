@@ -35,7 +35,7 @@ pub(super) struct Columns {
 impl Columns {
     /// Index the loaded hierarchy and restore the most specific surviving selection.
     /// Example: if a selected step is removed, select its task.
-    pub(super) fn sync(&mut self, previous: &[Node], graph: &Graph, active: &str) {
+    pub(super) fn sync(&mut self, previous: &[Node], graph: &Graph) {
         let saved = self
             .path
             .iter()
@@ -51,17 +51,17 @@ impl Columns {
             let siblings = self.children.entry(node.parent).or_default();
             siblings.rows.push(index);
             let badges = row_badges(node, false).iter().filter(|b| b.0).count();
-            let manager = if node.manager == active {
-                0
-            } else {
-                display_width(&node.manager) + 3
-            };
             let width = 1 + display_width(row_label(node)) + 2;
-            // Use the column's existing width budget when a prerequisite needs a visible label.
-            if !node.blocked.is_empty() || node.is_step && node.rechecking {
+            // Use the column's existing width budget when a prerequisite, a coordination badge
+            // or a handoff needs a visible label.
+            if !node.blocked.is_empty()
+                || node.is_step && node.rechecking
+                || node.coord.is_some()
+                || node.handoff
+            {
                 siblings.width = usize::from(MAX_COLUMN_WIDTH - 1);
             } else {
-                siblings.width = siblings.width.max(width + manager + 2 * badges);
+                siblings.width = siblings.width.max(width + 2 * badges);
             }
         }
         self.path.clear();
@@ -123,7 +123,6 @@ impl Columns {
         area: TuiRect,
         nodes: &[Node],
         language: AppLanguage,
-        active_manager: &str,
         active_agent: Option<&str>,
         cursor: usize,
         follow_cursor: bool,
@@ -222,7 +221,6 @@ impl Columns {
                     node,
                     chosen,
                     focused,
-                    active_manager,
                     language,
                     busy_frame,
                     active_titles.contains(node.id.as_str()),
@@ -294,7 +292,6 @@ fn draw_row(
     node: &Node,
     chosen: bool,
     focused: bool,
-    active: &str,
     language: AppLanguage,
     busy_frame: usize,
     title_active: bool,
@@ -311,8 +308,6 @@ fn draw_row(
     let action = ">_";
     let action_width = display_width(action) as u16;
     let badges = row_badges(node, chosen);
-    let manager =
-        (node.manager != active).then(|| format!(" [{}]", node.manager.to_ascii_uppercase()));
     // Leave room for the action and at least the first wide title character before assigning badges.
     let mut title_area = content;
     title_area.width = title_area.width.saturating_sub(action_width + 1);
@@ -357,7 +352,33 @@ fn draw_row(
             }
         }
     };
-    let manager = manager.filter(|text| reserve(text));
+    // 「交接」 first: it asks the user to open this N.
+    let handoff = node
+        .handoff
+        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Handoff")))
+        .and_then(|full| {
+            if reserve(&full) {
+                Some(full)
+            } else {
+                reserve(" ⇢").then(|| " ⇢".to_owned())
+            }
+        });
+    // Full "协同 1/2 · 阻塞 1", then without the blocked count (the color still tells), then ⋈1/2.
+    let coord = node.coord.and_then(|coord| {
+        let full = format!(" {}", gsdv_core::nmk_canvas::coord_label(coord, language));
+        let medium = format!(
+            " {}",
+            gsdv_core::nmk_canvas::coord_label(
+                gsdv_core::workspace::nmk::coord::Coord {
+                    blocked: 0,
+                    ..coord
+                },
+                language
+            )
+        );
+        let short = format!(" ⋈{}/{}", coord.done, coord.total);
+        [full, medium, short].into_iter().find(|text| reserve(text))
+    });
     let badges = badges.map(|(show, text, ink)| (show && reserve(text), text, ink));
     let width = if title_active {
         active_title(frame, title_area, row_label(node), bg, focused, busy_frame)
@@ -376,14 +397,24 @@ fn draw_row(
         let width = print(frame, next, &blocked, GOLD, bg, true);
         next = after(next, width);
     }
+    if let Some(handoff) = handoff {
+        let width = print(frame, next, &handoff, CYAN, bg, true);
+        next = after(next, width);
+    }
+    if let Some(coord) = coord {
+        let ink = if node.coord.is_some_and(|coord| coord.blocked > 0) {
+            GOLD
+        } else {
+            MUTED
+        };
+        let width = print(frame, next, &coord, ink, bg, false);
+        next = after(next, width);
+    }
     for (show, text, ink) in badges {
         if show {
             let width = print(frame, next, text, ink, bg, false);
             next = after(next, width);
         }
-    }
-    if let Some(manager) = manager {
-        print(frame, next, &manager, MUTED, bg, false);
     }
     button
 }

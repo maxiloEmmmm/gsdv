@@ -872,7 +872,9 @@ fn workflow_agent_target_sidecar(
             let step_id = target.step_id.as_deref()?;
             workflow_step_id_exists(&task.steps, step_id).then_some(task_sidecar)
         }
-        WorkflowAgentTargetKind::Repo | WorkflowAgentTargetKind::Project => None,
+        WorkflowAgentTargetKind::Repo
+        | WorkflowAgentTargetKind::Project
+        | WorkflowAgentTargetKind::Workspace => None,
     }
 }
 
@@ -953,6 +955,7 @@ pub fn workflow_agent_runtime_id(workspace_scope: &Path, target: &WorkflowAgentT
             WorkflowAgentTargetKind::Project => "project",
             WorkflowAgentTargetKind::Task => "task",
             WorkflowAgentTargetKind::Step => "step",
+            WorkflowAgentTargetKind::Workspace => "workspace",
         }
     )
 }

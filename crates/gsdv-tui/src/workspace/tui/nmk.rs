@@ -233,7 +233,7 @@ impl NmkTui {
                 Focus::Graph
             };
         }
-        let graph = view.canvas.columns(&ws.nmk, requirements);
+        let graph = view.canvas.columns(&ws.nmk, requirements, &view.facts);
         self.graph.sync(
             graph,
             view.active_manager
@@ -265,6 +265,7 @@ impl NmkTui {
             &ws.nmk,
             view.startup.as_ref(),
             requirements,
+            &view.facts,
             view.active_manager
                 .as_deref()
                 .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
@@ -274,7 +275,9 @@ impl NmkTui {
                     .as_ref()
                     .map(|(id, _)| id.as_str())
             }),
-            preview.is_some() && self.reply.is_none(),
+            preview
+                .filter(|_| self.reply.is_none())
+                .map(|node| node.id.as_str()),
             !tabs.is_empty(),
             app.common.app_language,
             busy_frame,

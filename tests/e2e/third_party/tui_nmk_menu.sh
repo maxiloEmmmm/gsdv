@@ -1,7 +1,7 @@
 #!/bin/sh
 # Drive NMK context actions in a private tmux server: the canvas offers workspace actions,
 # nodes and terminals offer their own actions, and each Escape dismisses one modal.
-# Also check safe outside clicks, Workflow input, scheduler deletion and reply focus.
+# Also check safe outside clicks, Workflow input, no scheduler entries (one M) and reply focus.
 # Example: tui_nmk_menu.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -95,12 +95,11 @@ begin
     File.write(project + '/root.md', "# Desktop\n")
     File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
   end
-  # Fourteen Ks wrap into three rows at 240 columns; M2 was created by mistake and owns nothing.
+  # Fourteen Ks wrap into three rows at 240 columns; an older store's M2 owns nothing and stays
+  # until the workspace resumes (the one-time merge into m1 runs then).
   # The workspace is paused, so no click may start an agent unless it means to.
   workers = (1..14).to_h { |i| ["k#{i}", {manager: 'm1', label: "Worker#{i}"}] }
-  # The repo N is assigned to M2, so a stray assignment back to M1 shows in the ledger.
   nmk = {enabled: !git_entry, managers: {m1: 'M1', m2: 'M2'}, workers: workers, changes: {},
-         assignments: {ROOT_N => 'm2'},
          environment_pause: {manager: 'm1', reported_by: 'user', reason: 'Paused by the user'}}
   if git_entry
     nmk.delete(:environment_pause)
@@ -234,6 +233,7 @@ begin
       'chinese' => ['步骤','开始调度','指派调度','设置模型…'],
       'japanese' => ['ステップ','スケジューリングを開始','スケジューラを割り当て','モデルを設定…']
     }.fetch(locale)
+    # One M per workspace: the Step menu offers no scheduler assignment.
     until_true('localized Step was loaded') do
       frame = screen
       frame.include?(step) && frame.include?('Keyboard')
@@ -242,7 +242,7 @@ begin
     title = locale == 'chinese' ? '快捷操作' : 'クイック操作'
     until_true('localized Step Quick actions') do
       frame = screen
-      ["┌ #{title}", start, scheduler, model].all? { |item| frame.include?(item) }
+      ["┌ #{title}", start, model].all? { |item| frame.include?(item) } && !frame.include?(scheduler)
     end
     click_caption(model)
     submit = locale == 'chinese' ? '[提交]' : '[送信]'
@@ -388,15 +388,16 @@ begin
     click(column, row, 2)
     frame = until_true('canvas Quick actions did not open') do
       text = screen
-      text if text.include?('┌ Quick actions') && text.include?('New scheduler')
+      text if text.include?('┌ Quick actions') && text.include?('NMK Settings')
     end
+    abort 'canvas still offers New scheduler' if frame.include?('New scheduler')
     lines = frame.lines
     heading = lines.index { |line| line.include?('┌ Quick actions') }
     left = lines[heading].index('┌ Quick actions')
     divider = lines.each_index.find { |i| i > heading && lines[i][left, 2] == '├─' }
     abort 'missing Quick actions footer divider' unless divider
     context = lines[(heading + 1)...divider].join
-    %w[NMK\ Settings New\ scheduler Resume\ workspace].each do |label|
+    %w[NMK\ Settings Resume\ workspace].each do |label|
       abort "missing canvas action above the divider: #{label}" unless context.include?(label)
     end
     abort 'missing Terminal action below the divider' unless lines.drop(divider + 1).join.include?('Terminal')
@@ -424,22 +425,20 @@ begin
   sleep 1
   ledger = registry
   abort "typed text created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
-  abort "typed text changed an assignment: #{ledger['assignments']}" unless ledger['assignments'] == {ROOT_N => 'm2'}
   abort 'typed text confirmed recovery' unless ledger['environment_pause']
   # Enter opened the selected N, which is navigation; close it again.
   tmux('send-keys', '-t', 'menu:0.0', 'F7')
   until_true('opened N did not close') { screen.include?('M2') && !screen.include?('ignores typed text') }
-  puts 'PASS typed text on the Workflow creates no scheduler, keeps assignments and the pause'
+  puts 'PASS typed text on the Workflow creates no scheduler and keeps the pause'
 
-  # 6. The unused M2 can be deleted from its own menu.
+  # 6. One M per workspace: the older M2's menu offers no scheduler deletion either.
   x, y = at('M2')
   click(x, y, 2)
-  frame = until_true('M2 menu lacks Delete scheduler') { text = screen; text if text.include?('Delete scheduler') }
-  row = frame.lines.index { |line| line.include?('Delete scheduler') }
-  click(frame.lines[row].index('Delete scheduler') + 3, row + 1, 0)
-  until_true('M2 was not deleted') { registry['managers'].keys == ['m1'] }
-  until_true('M2 tab still painted') { !screen.include?('M2') }
-  puts 'PASS an unused scheduler is deleted from its menu'
+  frame = until_true('M2 menu did not open') { text = screen; text if text.include?('┌ Quick actions') }
+  abort 'M2 menu still offers Delete scheduler' if frame.include?('Delete scheduler')
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('M2 palette stayed open') { !screen.include?('┌ Quick actions') }
+  puts 'PASS no scheduler deletion is offered'
   tmux('kill-session', '-t', 'menu')
 
   # 7. The reply pane closes under the user (its N answered the last item) while the repo N's
@@ -453,7 +452,7 @@ begin
   reply_store = File.join(tmp, 'reply-store', 'store.json')
   FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
   change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
-  nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'}, assignments: {ROOT_N => 'm2'},
+  nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'},
          changes: {c1: change},
          decisions: {d1: {source_n: KEYBOARD_N, manager: 'm1', change_id: 'c1', question: 'Which key opens search?', answer: nil}}}
   File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -488,8 +487,8 @@ begin
   abort "held keys reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
   abort 'the notice went away while keys were held' unless screen.include?('Reply pane closed')
   ledger = registry
-  abort "held keys created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys.sort == %w[m1 m2]
-  abort "held keys changed an assignment: #{ledger['assignments']}" unless ledger['assignments'] == {ROOT_N => 'm2'}
+  # The resumed workspace merged the older M2 into m1 once; held keys created nothing.
+  abort "held keys created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
   tmux('send-keys', '-t', 'menu:0.0', 'Escape')
   until_true('Esc did not clear the notice') { !screen.include?('Reply pane closed') }
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')

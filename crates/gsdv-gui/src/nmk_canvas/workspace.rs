@@ -1,0 +1,155 @@
+//! Desktop controls of the workspace node (multi-repo 2.8): its row above the Repo level and
+//! the aggregate shown in the work pane when it is opened.
+use super::*;
+use gsdv_core::i18n::text as tr;
+
+/// Draw the workspace row: `◆ 工作区 <name>` previews the aggregate, `>_` opens the workspace
+/// N. Example: "◆ 工作区 orbit  >_".
+pub(super) fn row(
+    ui: &mut Ui,
+    view: &DesktopView<'_>,
+    graph: &Graph,
+    index: usize,
+    busy: &impl Fn(&str) -> bool,
+    node_menu: &mut impl FnMut(&mut Ui, &str),
+) -> Option<NmkCanvasAction> {
+    let node = &graph.nodes[index];
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let theme = ant::Theme::current(ui);
+        let selected = view.selected == Some(node.id.as_str());
+        let caption = format!("◆ {} {}", tr(view.language, "Workspace"), node.label);
+        let title = ui.add(
+            ant::Button::new(caption.as_str())
+                .size(ant::Size::Small)
+                .variant(if selected {
+                    ant::ButtonVariant::Filled
+                } else {
+                    ant::ButtonVariant::Text
+                }),
+        );
+        if title.clicked() {
+            action = Some(NmkCanvasAction::PreviewStep(Some(node.id.clone())));
+        }
+        let open = ui.add(
+            ant::Button::new(">_")
+                .size(ant::Size::Small)
+                .variant(ant::ButtonVariant::Text),
+        );
+        if ant::tooltip(open.clone(), tr(view.language, "Open Agent terminal")).clicked() {
+            action = Some(NmkCanvasAction::Select(node.id.clone()));
+        }
+        if busy(&node.id) {
+            paint_activity(
+                ui,
+                pos2(title.rect.left() + 3.0, title.rect.center().y),
+                true,
+                &theme,
+            );
+        }
+        if node.questions > 0 {
+            ant::typography(ui, ant::TextKind::Warning, tr(view.language, "Decision"));
+        }
+        ant::context_menu(ui, &title, |ui| node_menu(ui, &node.id));
+        ant::context_menu(ui, &open, |ui| node_menu(ui, &node.id));
+    });
+    action
+}
+
+/// Draw the workspace aggregate: per-repository steps, open changes and blocks, coordination
+/// nodes, unresolved references and name collisions. Example: one grid row per repository.
+pub fn summary(ui: &mut Ui, graph: &Graph, language: AppLanguage) {
+    let summary = &graph.summary;
+    ant::AntScrollArea::vertical()
+        .id_salt("nmk-workspace-summary")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // 8 px rhythm: the aggregate sits off the pane edge.
+            egui::Frame::new()
+                .inner_margin(8.0)
+                .show(ui, |ui| summary_body(ui, summary, language));
+        });
+}
+
+/// The aggregate's rows inside the padded frame. Example: header line, repo grid, coord list.
+fn summary_body(
+    ui: &mut Ui,
+    summary: &gsdv_core::workspace::nmk::coord::WorkspaceSummary,
+    language: AppLanguage,
+) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ant::typography(
+        ui,
+        ant::TextKind::Secondary,
+        format!(
+            "{} {} · {} {} · {} {}",
+            tr(language, "Repository"),
+            summary.repos.len(),
+            tr(language, "Unresolved references"),
+            summary.unresolved,
+            tr(language, "Handoff"),
+            summary.handoffs
+        ),
+    );
+    egui::Grid::new("nmk-workspace-repos")
+        .striped(true)
+        .spacing(vec2(16.0, 4.0))
+        .show(ui, |ui| {
+            for header in [
+                tr(language, "Repository"),
+                "Step",
+                tr(language, "In flight"),
+                tr(language, "Blocked parts"),
+            ] {
+                ui.strong(header);
+            }
+            ui.end_row();
+            for repo in &summary.repos {
+                let name = if repo.collision {
+                    format!("{}  ({})", repo.name, tr(language, "Name collision"))
+                } else {
+                    repo.name.clone()
+                };
+                ui.label(name).on_hover_text(repo.rel.display().to_string());
+                if repo.spec {
+                    ui.label(format!("{}/{}", repo.steps.0, repo.steps.1));
+                } else {
+                    ant::typography(ui, ant::TextKind::Secondary, tr(language, "No spec"));
+                }
+                ui.label(repo.changes.to_string());
+                if repo.blocks > 0 {
+                    ant::typography(ui, ant::TextKind::Warning, repo.blocks.to_string());
+                } else {
+                    ui.label("0");
+                }
+                ui.end_row();
+            }
+        });
+    if !summary.coord.is_empty() {
+        ui.strong(tr(language, "Coordination nodes"));
+        for item in &summary.coord {
+            ui.horizontal(|ui| {
+                let label = gsdv_core::nmk_canvas::coord_label(item.coord, language);
+                if item.coord.blocked > 0 {
+                    ant::typography(ui, ant::TextKind::Warning, label);
+                } else {
+                    ui.label(label);
+                }
+                ant::typography(ui, ant::TextKind::Secondary, &item.path);
+            });
+        }
+    }
+    for (name, paths) in &summary.collisions {
+        let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        ant::typography(
+            ui,
+            ant::TextKind::Warning,
+            format!(
+                "{}: {name} -> {}",
+                tr(language, "Name collision"),
+                paths.join(", ")
+            ),
+        );
+    }
+}

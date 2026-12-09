@@ -32,6 +32,8 @@ impl<D: Default> WorkspaceRuntime<D> {
             self.nmk_manager_view(index, actor)
         } else if state.workers.contains_key(actor) {
             self.nmk_worker_view(index, actor)
+        } else if actor == crate::nmk_model::WORKSPACE_N {
+            self.nmk_workspace_view(index)
         } else {
             self.nmk_requirement_view(index, actor)
         };
@@ -191,7 +193,28 @@ impl<D: Default> WorkspaceRuntime<D> {
             )
             .map(|id| self.nmk_node_json(index, id))
             .collect();
-        json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
-            "pending_decisions":decisions,"nodes":nodes})
+        let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
+            "pending_decisions":decisions,"nodes":nodes});
+        // A coordination node also sees its direct parts (2.7).
+        let parts = self.nmk_parts(index, requirement);
+        if !parts.is_empty() {
+            view["parts"] = json!(parts);
+        }
+        view
+    }
+
+    /// Workspace N: the repositories with their progress, coordination nodes, unresolved
+    /// references, name collisions and the handoffs still waiting (2.12). No document nodes:
+    /// `gsdv spec graph` shows the whole graph.
+    fn nmk_workspace_view(&self, index: usize) -> Value {
+        let state = &self.slots[index].data.nmk;
+        let facts = self.nmk_facts(index);
+        let summary =
+            super::super::coord::Index::new(state, self.nmk_requirements(index), &facts.graph)
+                .summary(&facts.repos);
+        json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
+            "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
+            "handoffs":state.handoffs,
+            "graph":"run `\"$GSDV_BIN\" spec graph` for every node and reference"})
     }
 }

@@ -50,6 +50,15 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Edit" => "编辑",
         "Preview" => "预览",
         "Merge recheck" => "合入复验中",
+        "Coordination" => "协同",
+        "Blocked parts" => "阻塞",
+        "Handoff" => "交接",
+        "Repository" => "仓库",
+        "In flight" => "在途",
+        "No spec" => "无 spec",
+        "Unresolved references" => "未解析引用",
+        "Name collision" => "仓库重名",
+        "Coordination nodes" => "协同项",
         "Initialize a Git repository in {dir} (git init)." => {
             "请在 {dir} 运行 git init，初始化当前目录。"
         }
@@ -764,6 +773,15 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Edit" => "編集",
         "Preview" => "プレビュー",
         "Merge recheck" => "マージ再検証中",
+        "Coordination" => "連携",
+        "Blocked parts" => "ブロック",
+        "Handoff" => "引き継ぎ",
+        "Repository" => "リポジトリ",
+        "In flight" => "進行中",
+        "No spec" => "spec なし",
+        "Unresolved references" => "未解決の参照",
+        "Name collision" => "リポジトリ名の重複",
+        "Coordination nodes" => "連携ノード",
         "Initialize a Git repository in {dir} (git init)." => {
             "{dir} で git init を実行してください。"
         }

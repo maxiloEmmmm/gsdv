@@ -1,6 +1,6 @@
-//! `gsdv nmk notify`: a repo, project or task N tells the Ns below it that its documents
-//! changed. Only Ns with a running process hear it; the others read the latest documents
-//! when they start.
+//! `gsdv nmk notify`: a repo, project or task N tells the Ns below it and the Ns of its direct
+//! parts that its documents changed. Only Ns with a running process hear it; the others read
+//! the latest documents when they start.
 use super::*;
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_journal::{self, NmkEvent};
@@ -9,8 +9,9 @@ use crate::nmk_model::nmk_descendants;
 use serde_json::json;
 
 impl<D: Default> WorkspaceRuntime<D> {
-    /// Queue "[文档变更 from N] TEXT" for every running descendant N, e.g. task N -> its
-    /// running step Ns; returns {"notified": [...]}. A step's N has nothing below it.
+    /// Queue "[文档变更 from N] TEXT" for every running descendant N and running direct-part N,
+    /// e.g. task N -> its running step Ns and the N of a part in another repo; returns
+    /// {"notified": [...]}. A step's N has nothing below it.
     pub(in crate::workspace::nmk) fn nmk_notify_descendants(
         &mut self,
         index: usize,
@@ -31,9 +32,22 @@ impl<D: Default> WorkspaceRuntime<D> {
         if text.is_empty() {
             return Err("notify needs the change in the documents".into());
         }
-        let (notified, idle): (Vec<String>, Vec<String>) = nmk_descendants(requirements, actor)
+        // The Ns below it, plus the Ns of its direct parts (2.7): a coordination document's
+        // contract changed; whether to pass it further down is theirs to judge.
+        let mut targets: Vec<String> = nmk_descendants(requirements, actor)
             .into_iter()
             .map(|n| n.id.clone())
+            .collect();
+        for part in self.nmk_parts(index, actor) {
+            if let Some(n) = part.n
+                && n != actor
+                && !targets.contains(&n)
+            {
+                targets.push(n);
+            }
+        }
+        let (notified, idle): (Vec<String>, Vec<String>) = targets
+            .into_iter()
             .partition(|id| self.nmk_host_running(index, id));
         for id in &notified {
             self.nmk_notify(

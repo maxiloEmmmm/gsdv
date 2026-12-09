@@ -44,6 +44,7 @@ impl GsdvGuiApp {
                 state: &workspace.nmk,
                 startup: view.startup.as_ref(),
                 requirements: &view.requirements,
+                facts: &view.facts,
                 navigation: view.workflow_node.as_deref(),
                 selected: selected.as_deref().or(view.preview_step.as_deref()),
                 active_manager: view
@@ -103,6 +104,12 @@ impl GsdvGuiApp {
         }
         if let Some(id) = selected.as_deref() {
             self.nmk_terminal_surface(ui, &path, id);
+        } else if view.preview_step.as_deref() == Some(crate::workspace::nmk_model::WORKSPACE_N) {
+            // The workspace node has no document: its aggregate takes the work pane.
+            let graph = view
+                .canvas
+                .columns(&workspace.nmk, &view.requirements, &view.facts);
+            crate::nmk_canvas::workspace_summary(ui, graph, self.common.app_language);
         }
         if let Some(target) = step_target.as_ref() {
             match target {

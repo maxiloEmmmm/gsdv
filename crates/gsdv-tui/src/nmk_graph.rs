@@ -8,12 +8,14 @@ use gsdv_core::{
     data::AppLanguage,
     nmk_canvas::{CanvasCache, NmkCanvasAction, Node},
     nmk_model::{NmkRequirement, NmkState},
+    workspace::nmk::SpecFacts,
 };
 use std::sync::Arc;
 use termframe::text::{clip_text_to, display_width};
 use termframe::{Line as RenderLine, Rect as TuiRect};
 mod columns;
 mod layout;
+mod workspace;
 
 /// Target for contextual actions, e.g. a worker card opens that Agent's actions.
 pub enum ContextTarget<'a> {
@@ -114,6 +116,8 @@ pub struct NmkGraph {
     pub lower_area: TuiRect,
     /// Visible interactive portions, ordered from least to most specific.
     hits: Vec<(TuiRect, Hit)>,
+    /// Index of the workspace node (`n-ws`), drawn as one row above the Repo level.
+    workspace: Option<usize>,
 }
 
 /// Print only complete display cells and return the occupied width, e.g. two columns for 中.
@@ -173,7 +177,7 @@ impl NmkGraph {
         if !changed && self.active_manager == active {
             return;
         }
-        self.columns.sync(&self.nodes, graph, active);
+        self.columns.sync(&self.nodes, graph);
         if changed {
             // Keep stable identities across async submissions, expansion, deletion and manager creation.
             let next = self
@@ -184,6 +188,7 @@ impl NmkGraph {
             self.cursor = next.unwrap_or(self.cursor.min(nodes.len().saturating_sub(1)));
             self.nodes = Arc::clone(nodes);
         }
+        self.workspace = graph.workspace;
         if self.active_manager != active {
             active.clone_into(&mut self.active_manager);
             self.worker_offset = 0;
@@ -207,6 +212,8 @@ impl NmkGraph {
     }
 
     /// Paint the shared projection and record cell targets. Example: a collapsed project shows its hidden review count.
+    /// `preview` is the node shown in the work pane: a Markdown node, or the workspace node,
+    /// whose aggregate is drawn here instead of a document.
     pub fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -215,16 +222,23 @@ impl NmkGraph {
         state: &NmkState,
         startup: Option<&gsdv_core::nmk_startup::StartupTask>,
         requirements: &[NmkRequirement],
+        facts: &SpecFacts,
         active_manager: &str,
         selected: Option<&str>,
-        previewing: bool,
+        preview: Option<&str>,
         pending: bool,
         language: AppLanguage,
         busy_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
         activity: impl Fn(&str) -> Activity,
     ) -> TuiRect {
-        let graph = cache.columns(state, requirements);
+        let graph = cache.columns(state, requirements, facts);
+        let workspace_preview = preview.is_some()
+            && self
+                .workspace
+                .or(graph.workspace)
+                .is_some_and(|index| Some(graph.nodes[index].id.as_str()) == preview);
+        let previewing = preview.is_some() && !workspace_preview;
         self.sync(graph, active_manager);
         self.rect = rect;
         self.hits.clear();
@@ -234,8 +248,21 @@ impl NmkGraph {
         }
         termframe::frame::fill(frame, rect, termframe::Style::new().bg(SURFACE));
         let width = (rect.width * 3 / 10).clamp(28, 45).min(rect.width / 2);
-        let top = TuiRect::new(rect.x, rect.y, width, rect.height / 2);
+        let mut top = TuiRect::new(rect.x, rect.y, width, rect.height / 2);
         self.lower_area = TuiRect::new(rect.x, top.bottom(), width, rect.height - top.height);
+        // The workspace node: one row above the Repo level, not a column of its own.
+        if let Some(index) = graph.workspace.filter(|_| top.height > 1) {
+            workspace::draw_row(
+                frame,
+                TuiRect::new(top.x, top.y, top.width, 1),
+                &graph.nodes[index],
+                index,
+                selected == Some(graph.nodes[index].id.as_str()) || workspace_preview,
+                language,
+                &mut self.hits,
+            );
+            top = TuiRect::new(top.x, top.y + 1, top.width, top.height - 1);
+        }
         let work = after(rect, width + 1);
         for y in rect.y..rect.bottom() {
             print(
@@ -252,7 +279,6 @@ impl NmkGraph {
             top,
             &self.nodes,
             language,
-            active_manager,
             selected,
             self.cursor,
             self.follow_cursor,
@@ -310,13 +336,16 @@ impl NmkGraph {
             self.hits
                 .push((TuiRect::new(slot.x, slot.y, w, 1), Hit::Open(index)));
         }
+        let body = TuiRect::new(
+            work.x,
+            work.y + 1,
+            work.width,
+            work.height.saturating_sub(1),
+        );
         if previewing {
-            self.preview_area = TuiRect::new(
-                work.x,
-                work.y + 1,
-                work.width,
-                work.height.saturating_sub(1),
-            );
+            self.preview_area = body;
+        } else if workspace_preview && selected.is_none() {
+            workspace::draw_summary(frame, body, graph, language);
         }
         self.follow_cursor = false;
         work
@@ -365,6 +394,17 @@ impl NmkGraph {
             Hit::Picker(level) => {
                 self.columns.picker = (self.columns.picker != Some(level)).then_some(level);
                 None
+            }
+            // The workspace row is outside the columns: it previews or opens without moving
+            // the column path.
+            Hit::Open(i) | Hit::Browse(i) | Hit::Preview(i) if Some(i) == self.workspace => {
+                self.columns.picker = None;
+                let id = self.nodes.get(i)?.id.clone();
+                Some(if matches!(hit, Hit::Open(_)) {
+                    NmkCanvasAction::Select(id)
+                } else {
+                    NmkCanvasAction::PreviewStep(Some(id))
+                })
             }
             Hit::Open(i)
             | Hit::Browse(i)

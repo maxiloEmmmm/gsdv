@@ -66,7 +66,8 @@ pub enum NmkEvent {
     Resume,
     /// A resumed session runs on another provider than configured.
     SessionProvider,
-    /// An unused scheduler was deleted.
+    /// A scheduler was removed: the one-time merge into the single M (2.13) moved its work
+    /// to m1.
     ManagerDeleted,
     /// The trunk moved to a new commit (squash of a change), with old and new heads.
     TrunkAdvance,
@@ -96,6 +97,8 @@ pub enum NmkEvent {
     Spec,
     /// That `spec` change altered a ticked step's cases and unticked it.
     SpecUntick,
+    /// The workspace N handed a node over to its N (target, delivered now or on its start).
+    Handoff,
 }
 
 impl NmkEvent {
@@ -145,6 +148,7 @@ impl NmkEvent {
             Self::Profile => "profile",
             Self::Spec => "spec",
             Self::SpecUntick => "spec_untick",
+            Self::Handoff => "handoff",
         }
     }
 }

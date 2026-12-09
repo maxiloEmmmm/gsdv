@@ -65,9 +65,6 @@ pub(super) fn for_menu(action: &MenuAction) -> Icon {
                 Canvas::PauseWorkspace => [" ▌▌", " ─ "],
                 Canvas::StopDoneSteps(..) => STOP,
                 Canvas::SubmitStep(..) => [" ↑ ", "─┴─"],
-                Canvas::CreateManager => ADD_TAB,
-                Canvas::DeleteManager(_) => CLOSE,
-                Canvas::AssignManager { .. } => NMK,
                 _ => COMMAND,
             }
         }

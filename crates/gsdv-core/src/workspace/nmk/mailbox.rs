@@ -304,6 +304,10 @@ impl<D: Default> WorkspaceRuntime<D> {
                 for entry in entries.iter().filter(|entry| entry.dedupe) {
                     state.remember_delivery(agent, entry.hash);
                 }
+                // A delivered handoff leaves the ledger and its 「交接」 mark goes away.
+                if nmk_digest::drop_delivered_handoffs(state, agent) {
+                    self.mark_nmk_topology_dirty(index);
+                }
                 self.mark_workspace_store_dirty();
                 if more {
                     self.nmk_schedule_flush(path, agent);
