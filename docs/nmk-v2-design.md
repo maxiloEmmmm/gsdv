@@ -313,7 +313,7 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 
 - gsdv 清除继承的 `QA_*`，具体执行命令由项目 Makefile 决定。
 - **只运行** `mode` 为 `controlled` 且没有 `ssh_targets` 的 Suite，其余对应 case 判为 `missing`。
-- Catalog 和 `result.json` 不合规（解析失败、同一 step 两个同类 Suite、round 不完整、报告成功却非零退出、写了 `BUILD_ERROR_FILE`）算 Suite 本身的问题，判 `failed`；环境问题（make 起不来、被杀、超时、租约失败）判 `invalid`。
+- Catalog 和 `result.json` 的内容不合规（解析失败、Suite 定义非法、同一 step 两个同类 Suite、run ID 或 round 不对、同一 round 重复或漏掉 Feature）算 K 写的 Suite 违反契约，判 `failed`；跑不出结果（make 失败、被杀、超时、写了 `BUILD_ERROR_FILE`、没发布 `result.json`、租约失败）判 `invalid`。
 
 **case 与 Suite 的对应**（用 Catalog 已有字段，不扩展 schema）：
 
@@ -338,8 +338,8 @@ func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_id
 | Catalog 有、文档没有 | 只警告，不参与判定（需求以文档为准） |
 | 所有 measured round 里该 Feature 的 `status` 都是 `passed` | `passed` |
 | 任一 round 为 `failed` 或 `suspect` | `failed`，附失败 assertion 的 `name` 和 `message` |
-| make 起不来、被信号杀死、超时、租约失败 | `invalid`（不算 K 的错，自动重跑一次） |
-| Catalog / `result.json` 不合规、有 `BUILD_ERROR_FILE`、报告成功却非零退出 | `failed`（K 写的 Suite 违反契约） |
+| make 失败、被信号杀死、超时、有 `BUILD_ERROR_FILE`、没有 `result.json`、租约失败 | `invalid`（不算 K 的错，自动重跑一次） |
+| Catalog / `result.json` 的内容违反契约 | `failed`（K 写的 Suite 违反契约，计入连续失败） |
 | benchmark case：`performance_assertions` 里没有名为 `nmk-target` 的项，或它的 `message` 不包含文档“需要达到”后的原文 | `failed: target mismatch`，防止实现悄悄放宽目标（E5） |
 | benchmark case：`nmk-target` 的 `passed` 为真 | `passed`；`metrics` 原样展示 |
 
