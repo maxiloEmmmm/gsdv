@@ -320,41 +320,6 @@ pub trait DispatchActions: WorkspaceHost {
             PomodoroPhase::Working | PomodoroPhase::ReturningToWork => {}
         }
     }
-    /// 将单个原始文件系统 watcher 事件转成粗粒度 dirty 状态。
-    fn apply_fs_watch_event(&mut self, event: notify::Result<notify::Event>) {
-        let mut events = Vec::new();
-        let mut watcher = match self.fs_watcher.try_lock() {
-            Ok(watcher) => watcher,
-            Err(std::sync::TryLockError::WouldBlock) => {
-                self.queue_app_event(AppEvent::FsWatch(event));
-                return;
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => return,
-        };
-        match event {
-            Ok(event) => watcher.map_notify_event(event, &mut events),
-            Err(error) => {
-                let error = error.to_string();
-                watcher.last_error = Some(error.clone());
-                events.push(FsWatchAppEvent::WatcherError(error));
-            }
-        }
-        drop(watcher);
-        for event in events {
-            match event {
-                FsWatchAppEvent::WorkspaceChanged {
-                    ws,
-                    outline,
-                    workflow,
-                } => {
-                    if let Some(index) = self.workspace.slot_index(ws) {
-                        self.mark_fs_dirty(index, outline, workflow);
-                    }
-                }
-                FsWatchAppEvent::WatcherError(error) => log::warn!("filesystem watcher: {error}"),
-            }
-        }
-    }
     /// 应用文件系统修改结果里轻量的 UI 状态部分。
     fn apply_file_mutation_result(&mut self, ctx: &Self::Context, result: FileMutationResult) {
         let (FileMutationResult::CreateMarkdown { ws, .. }
@@ -618,7 +583,6 @@ pub trait DispatchActions: WorkspaceHost {
                     // TUI 只在标脏后出帧：外部增删文件后列表不能等到下一次按键才更新。
                     self.mark_render_dirty();
                 }
-                self.sync_fs_watches();
                 if again {
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                 }
@@ -664,6 +628,7 @@ pub trait DispatchActions: WorkspaceHost {
                     },
                     result,
                 );
+                self.finish_deferred_workflow_reload(ctx, index);
                 self.mark_render_dirty();
             }
             AppEvent::SpecCheckoutCommitted {
@@ -711,6 +676,9 @@ pub trait DispatchActions: WorkspaceHost {
                 result,
                 diff_history_error,
             } => {
+                if result.is_ok() {
+                    self.refresh_after_own_write(ctx, ws, &path);
+                }
                 if let Some(document) = self
                     .workspace
                     .slots
@@ -930,9 +898,13 @@ pub trait DispatchActions: WorkspaceHost {
             AppEvent::RemoteAgentOutputClosed { target, session_id } => {
                 self.apply_remote_agent_output_closed(target, session_id);
             }
-            AppEvent::FsWatch(event) => {
-                self.apply_fs_watch_event(event);
-            }
+            AppEvent::CheckFiles { ws, mode } => self.check_files(ctx, ws, mode),
+            AppEvent::FilesChecked {
+                ws,
+                workspace_path,
+                mode,
+                stamps,
+            } => self.apply_files_checked(ctx, ws, workspace_path, mode, stamps),
             AppEvent::Notification(line) => {
                 self.push_notification_line(line);
             }
@@ -991,9 +963,6 @@ pub trait DispatchActions: WorkspaceHost {
             }
             AppEvent::ProcessPendingMemoSaves => {
                 self.process_pending_memo_saves(ctx);
-            }
-            AppEvent::ProcessFsWatchDirty => {
-                self.process_fs_watch_dirty(ctx);
             }
             AppEvent::FinishPendingAgentThemeRestarts => {
                 self.finish_pending_agent_theme_restarts(ctx);

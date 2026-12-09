@@ -116,7 +116,8 @@ codex 的 `exec_command` 跑 login shell，会重建 PATH，gsdv 前置的 shim 
   “no acknowledgement from gsdv”。不会挂住。
 - `gsdv watch` 不请求回执（热路径无延迟），结束时的无效事件行汇总不变。
 
-`--md-file` 让面板绑定一个 Markdown 文件：gsdv 监听文件变化自动刷新。LLM 用它本来就会的"写文件"工具
+`--md-file` 让面板绑定一个 Markdown 文件：gsdv 在明确时机（agent 写文件 hook、一轮结束、窗口重新获得焦点、
+刷新图标）stat 一次，变了才重读；不监听、不轮询。LLM 用它本来就会的"写文件"工具
 更新内容，不受单帧大小限制——这是"工作计划同步"场景最自然的写法。
 
 ## 6. 事件协议
@@ -232,7 +233,7 @@ watch 默认填自己的 id）。
 - 用户收起（Esc / F3）的面板：单次命令（`gsdv panel`）再改它的内容（`layout` 带 blocks、`set`、`append`、
   `insert`、`remove`）时重新显示并切到前台。用户收起 modal 往往是为了给 agent 打字，agent 的回答应当看得见；
   `gsdv watch` 的流式更新不会让它弹回来。
-- 关闭 workspace 时丢弃它的面板与连接，停止 md 文件轮询、释放 data URL 图片。
+- 关闭 workspace 时丢弃它的面板与连接、md 文件绑定，释放 data URL 图片。
 - gsdv 重启不恢复面板（是运行时状态）。"最近面板"（重新打开 `md.file` 绑定的面板）：**未实现（TODO）**。
 
 ### 8.4 渲染

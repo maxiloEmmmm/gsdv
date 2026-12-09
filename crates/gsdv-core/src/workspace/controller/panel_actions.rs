@@ -1,6 +1,5 @@
 use super::*;
-/// md 文件轮询间隔。
-pub const PANEL_FILE_POLL: Duration = Duration::from_millis(300);
+use termchart::source::stamp_of;
 
 /// Responsive split placements, computed by each frontend from available content space.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -26,6 +25,18 @@ pub fn read_md_file_bounded(path: &Path, max: usize) -> Result<String, String> {
         }
     }
     Ok(text)
+}
+
+/// Stat and read one panel-bound md file; blocking IO, background only.
+///
+/// Example: missing `notes.md` -> stamp `None`, text explains why it cannot be read.
+pub fn load_panel_file(path: &Path) -> (FsStamp, String) {
+    let stamp = stamp_of(path);
+    let max = crate::panel::model::PanelLimits::default().max_md_bytes;
+    // 读不到（不存在、不是普通文件）时显示原因，而不是一直 loading。
+    let text = read_md_file_bounded(path, max)
+        .unwrap_or_else(|error| format!("_cannot read `{}`: {error}_", path.display()));
+    (stamp, text)
 }
 
 /// `data:image/png;base64,...` 解码后写入私有目录里的新文件（已存在则跳过）。
@@ -90,6 +101,21 @@ pub trait PanelActions: WorkspaceHost {
     }
     /// 合并面板事件（drain 内：只改内存状态，慢工作派发到后台）。
     fn handle_panel_event(&mut self, event: PanelAppEvent) {
+        if let PanelAppEvent::FileLoaded {
+            workspace,
+            panel,
+            path,
+            stamp,
+            ..
+        } = &event
+        {
+            let key = (workspace.clone(), panel.clone(), path.clone());
+            match self.panel_files.get_mut(&key) {
+                Some(seen) => *seen = Some(*stamp),
+                // 读取期间面板已解绑：丢弃迟到的内容。
+                None => return,
+            }
+        }
         let index = self.active_workspace();
         let parts = &mut **self;
         let known = parts
@@ -124,85 +150,34 @@ pub trait PanelActions: WorkspaceHost {
             .map(|slot| &slot.data)?;
         self.panels.workspace(&workspace.path)
     }
-    /// workspace 关闭：丢弃它的面板与连接，停止 md 轮询、释放 data URL 图片。
+    /// workspace 关闭：丢弃它的面板与连接、md 文件绑定，释放 data URL 图片。
     fn close_workspace_panels(&mut self, workspace: &Path) {
         for item in self.panels.remove_workspace(workspace) {
             self.dispatch_panel_work(workspace.to_path_buf(), item);
         }
-        // 兜底：任何残留的该 workspace 轮询任务。
-        self.panel_file_watches.retain(|(ws, _, _), stop| {
-            let matches = ws == workspace;
-            if matches {
-                stop.store(true, Ordering::Relaxed);
-            }
-            !matches
-        });
+        // 兜底：任何残留的该 workspace 文件绑定。
+        self.panel_files.retain(|(ws, _, _), _| ws != workspace);
         self.render_dirty = true;
     }
     fn dispatch_panel_work(&mut self, workspace: PathBuf, work: PanelWork) {
         match work {
             PanelWork::WatchFile { panel, path } => {
-                let key = (workspace.clone(), panel.clone(), path.clone());
-                if self.panel_file_watches.contains_key(&key) {
-                    return;
-                }
-                let stop = Arc::new(AtomicBool::new(false));
-                self.panel_file_watches.insert(key, stop.clone());
-                let tx = self.events.clone();
-                let max = crate::panel::model::PanelLimits::default().max_md_bytes;
-                self.workspace.background_runtime.spawn(async move {
-                    let mut last = None;
-                    while !stop.load(Ordering::Relaxed) {
-                        let stamp = tokio::fs::metadata(&path)
-                            .await
-                            .map(|meta| (meta.modified().ok(), meta.len()))
-                            .map_err(|error| error.to_string());
-                        if last.as_ref() != Some(&stamp) {
-                            let read = {
-                                let path = path.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    read_md_file_bounded(&path, max)
-                                })
-                                .await
-                            };
-                            // 读不到（不存在、不是普通文件）时显示原因，而不是一直 loading。
-                            let text = match read.map_err(|error| error.to_string()) {
-                                Ok(Ok(text)) => text,
-                                Ok(Err(error)) | Err(error) => {
-                                    format!("_cannot read `{}`: {error}_", path.display())
-                                }
-                            };
-                            last = Some(stamp);
-                            let event = PanelAppEvent::FileLoaded {
-                                workspace: workspace.clone(),
-                                panel: panel.clone(),
-                                path: path.clone(),
-                                text,
-                            };
-                            if tx.send(AppEvent::Panel(event)).is_err() {
-                                return;
-                            }
-                        }
-                        tokio::time::sleep(PANEL_FILE_POLL).await;
-                    }
-                });
+                let key = (workspace, panel, path);
+                // 再次绑定同一文件（agent 重新 `panel open --md-file`）也是检查时机：变了才重读。
+                let mode = if self.panel_files.contains_key(&key) {
+                    FileCheckMode::Stat
+                } else {
+                    self.panel_files.insert(key.clone(), None);
+                    FileCheckMode::Force
+                };
+                self.spawn_panel_file_loads(vec![key], mode);
             }
             PanelWork::UnwatchPanel { panel } => {
-                self.panel_file_watches.retain(|(ws, id, _), stop| {
-                    let matches = *ws == workspace && *id == panel;
-                    if matches {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    !matches
-                });
+                self.panel_files
+                    .retain(|(ws, id, _), _| *ws != workspace || *id != panel);
             }
             PanelWork::UnwatchFile { panel, path } => {
-                if let Some(stop) =
-                    self.panel_file_watches
-                        .remove(&(workspace.clone(), panel, path))
-                {
-                    stop.store(true, Ordering::Relaxed);
-                }
+                self.panel_files.remove(&(workspace, panel, path));
             }
             PanelWork::LoadImage { path } => {
                 // 面板重新设置同一路径：后台按 mtime + 长度判断是否需要重新解码。
@@ -231,6 +206,57 @@ pub trait PanelActions: WorkspaceHost {
                 });
             }
         }
+    }
+    /// Re-read panel-bound md files at a check moment; `Stat` reads only changed ones.
+    ///
+    /// Example: Claude rewrote `plan.md` shown in a panel -> its hook check reloads that panel.
+    fn check_panel_files(&self, mode: FileCheckMode) {
+        if self.panel_files.is_empty() {
+            return;
+        }
+        let keys = self.panel_files.keys().cloned().collect();
+        self.spawn_panel_file_loads(keys, mode);
+    }
+    /// Read panel files off the UI thread; each result returns as `PanelAppEvent::FileLoaded`.
+    ///
+    /// Example: `Stat` with an unchanged stamp -> no read, no event.
+    fn spawn_panel_file_loads(&self, keys: Vec<(PathBuf, String, PathBuf)>, mode: FileCheckMode) {
+        let jobs: Vec<_> = keys
+            .into_iter()
+            .map(|key| {
+                let seen = self.panel_files.get(&key).copied().flatten();
+                (key, seen)
+            })
+            .collect();
+        let tx = self.events.clone();
+        self.workspace.background_runtime.spawn(async move {
+            let loaded = tokio::task::spawn_blocking(move || {
+                note_file_check("fs.check_panels");
+                jobs.into_iter()
+                    .filter(|(key, seen)| {
+                        mode == FileCheckMode::Force || *seen != Some(stamp_of(&key.2))
+                    })
+                    .map(|(key, _)| {
+                        let (stamp, text) = load_panel_file(&key.2);
+                        (key, stamp, text)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for ((workspace, panel, path), stamp, text) in loaded {
+                let event = PanelAppEvent::FileLoaded {
+                    workspace,
+                    panel,
+                    path,
+                    stamp,
+                    text,
+                };
+                if tx.send(AppEvent::Panel(event)).is_err() {
+                    return;
+                }
+            }
+        });
     }
 }
 impl<H: WorkspaceHost> PanelActions for H {}

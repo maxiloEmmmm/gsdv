@@ -21,7 +21,7 @@ GUI 与 TUI 共用同一个事件循环：`crates/uiloop` 的 `Runtime<AppEvent>
   可见 terminal 的新输出合并成 `AppEvent::TuiTerminalOutput`；没有空闲轮询。
 
 任何会影响界面可见状态的变化，都必须进入唯一 `AppEvent` 队列。
-callback、后台任务、watcher callback、terminal producer 都不能直接修改
+callback、后台任务、terminal producer 都不能直接修改
 `GsdvGuiApp` 的 UI 状态。
 
 `request_repaint` 和 `request_repaint_after` 只是唤醒 egui。它们不能承载业务语义。
@@ -34,11 +34,14 @@ Producer 可以在投递 `AppEvent` 前自行防抖、合并或丢弃高频信�
 
 典型来源：
 
-- filesystem watcher callback 投递 `AppEvent::FsWatch`
+- 文件检查：窗口 / 终端重新获得焦点（input 层）、路由变化（batch 结束时比较）、打开文件、
+  agent hook（`agent.files`：Claude 写文件、任意 agent 一轮结束）、NMK 合入或一轮结束、刷新图标
+  投递 `AppEvent::CheckFiles`；后台 stat 完成投递 `FilesChecked`，变了才重读大纲 / workflow /
+  文档。没有文件监听，也没有任何周期性 stat
 - 后台任务投递 `DocumentLoaded` 这类完成事件
 - 外置工具输出投递 `AppEvent::Notification`
 - input runtime 投递 `InputUiCommand`、`InputTerminalBytes`、`ScreenshotCaptured`
-- frame-local 到期检查投递 `ProcessFsWatchDirty` 这类轻量事件
+- frame-local 到期检查投递 `ProcessAgentBusyWatchdogs` 这类轻量事件
 
 producer 可以在投递事件后唤醒 egui，但 repaint 只表示“需要 update”，不表示业务状态。
 

@@ -118,7 +118,8 @@ for needle in '━ p99' 'p95 only'; do
   grep -F -- "$needle" <<<"$screen" >/dev/null || { printf 'FAIL: missing %s\n%s\n' "$needle" "$screen" >&2; exit 1; }
 done
 
-# Live reload: a new spec title and new data rows show up without touching report.md.
+# Live reload: a new spec title and new data rows show up without touching report.md, once the
+# terminal regains focus (nothing watches the disk).
 python3 - "$workspace" <<'EOF'
 import json, sys
 root = sys.argv[1]
@@ -129,6 +130,7 @@ json.dump(spec, open(path, "w"))
 with open(f"{root}/data/latency.csv", "a") as f:
     f.write("2026-11-29,90,400,900\n")
 EOF
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 wait_for 'API latency v2'
 sleep 1
 snapshot 02-reloaded

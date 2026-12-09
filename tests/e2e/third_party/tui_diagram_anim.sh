@@ -375,6 +375,8 @@ ${fence}
 
 End of rewrite.
 EOF
+# Focus-in is the moment gsdv checks the open file.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[I'
 burst rewrite Cache
 wait_for 'Cache'
 sleep 1

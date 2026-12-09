@@ -38,6 +38,19 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         events.push(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
     }
 
+    if request
+        .input
+        .events
+        .iter()
+        .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+    {
+        // 窗口重新获得焦点：外部编辑器可能改过可见文件，stat 一次。
+        events.push(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+            ws: request.active_workspace,
+            mode: FileCheckMode::Stat,
+        }));
+    }
+
     if request.input_layer.is_none() && !request.nmk_mode {
         // 同一帧可能包含多次侧键和文字输入。逐个读取按下事件，保留侧键顺序和本帧键盘输入。
         for event in &request.input.events {

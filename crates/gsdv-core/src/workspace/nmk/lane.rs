@@ -790,6 +790,8 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_nmk_topology_dirty(index);
         match result {
             Ok(mut out) => {
+                // 合入、勾选与同步都改仓库目录：gsdv 自己写完立即检查可见文件。
+                (self.present)(Presentation::CheckFiles(path.to_path_buf()));
                 let view = self.slots[index].nmk.get_or_insert_default();
                 view.lane_retry_at.remove(&key);
                 view.lane_error = None;

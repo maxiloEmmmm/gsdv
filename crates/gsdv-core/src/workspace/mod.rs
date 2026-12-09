@@ -1,6 +1,6 @@
 //! Workspace operations and data used by both frontends.
 pub mod agent_slots;
-pub mod chart_watch;
+pub mod chart_deps;
 pub mod controller;
 pub mod extra_tools;
 pub mod local_image;

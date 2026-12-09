@@ -171,10 +171,13 @@ Dir.mktmpdir('gsdv-anim-gui', '/tmp') do |tmp|
     @area = [420, 100, 1560, 980]
     baseline = ink(request('preview'))
     File.write(doc, "# Animation\n\n#{fence(bars([3, 7, 5, 9]))}")
+    # Nothing watches the disk: regaining window focus is the moment gsdv checks the open file.
+    request('focus:on')
     enter = series('preview-enter', 30, baseline)
     assert_transition('preview enter', enter)
     # Rewriting the same block's data morphs the bars (same keys) instead of redrawing them.
     File.write(doc, "# Animation\n\n#{fence(bars([9, 2, 8, 1]))}")
+    request('focus:on')
     morph = series('preview-morph', 30, enter.last)
     assert_transition('preview rewrite morph', morph)
 

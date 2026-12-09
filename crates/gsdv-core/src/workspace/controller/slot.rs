@@ -34,13 +34,17 @@ pub enum RefreshState {
     RunningAgain,
 }
 
-/// Debounced filesystem changes of one workspace waiting for the next dispatch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FsDirty {
-    /// The outline tree must be rebuilt.
-    pub outline: bool,
-    /// The workflow tree must be reloaded.
-    pub workflow: bool,
+/// File check progress of one workspace, e.g. focus returns during a check -> `pending = Stat`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileCheckState {
+    /// A background stat pass is running.
+    pub running: bool,
+    /// Strongest check requested while one was running; runs next.
+    pub pending: Option<FileCheckMode>,
+    /// Stamps from the last finished check; `None` before the first one.
+    pub stamps: Option<FileStamps>,
+    /// The workflow changed while its scan was running; reload once it lands.
+    pub workflow_reload: bool,
 }
 
 /// Everything owned by one open workspace, in rail order inside the runtime.
@@ -79,8 +83,8 @@ pub struct WorkspaceSlot<D: Default> {
     pub memo_save_pending: bool,
     /// Background outline refresh progress.
     pub outline_refresh: RefreshState,
-    /// Filesystem changes waiting for the debounce deadline.
-    pub fs_dirty: FsDirty,
+    /// On-demand file check of the visible outline, workflow and document.
+    pub file_check: FileCheckState,
 }
 
 impl<D: Default> WorkspaceSlot<D> {
@@ -108,7 +112,7 @@ impl<D: Default> WorkspaceSlot<D> {
             memo_error: None,
             memo_save_pending: false,
             outline_refresh: RefreshState::Idle,
-            fs_dirty: FsDirty::default(),
+            file_check: FileCheckState::default(),
         }
     }
 
@@ -140,6 +144,6 @@ impl<D: Default> WorkspaceSlot<D> {
         self.memo_error = None;
         self.memo_save_pending = false;
         self.outline_refresh = RefreshState::Idle;
-        self.fs_dirty = FsDirty::default();
+        self.file_check = FileCheckState::default();
     }
 }

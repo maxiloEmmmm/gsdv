@@ -208,8 +208,24 @@ pub enum AppEvent {
         target: remote::RemoteAgentTarget,
         session_id: u64,
     },
-    /// 文件系统 watcher 发出一个原始 notify 事件。
-    FsWatch(notify::Result<notify::Event>),
+    /// 明确时机（焦点回来、切换视图、agent 写文件或一轮结束、刷新图标）检查一个 workspace 的文件。
+    CheckFiles {
+        /// 被检查的 workspace。
+        ws: WorkspaceId,
+        /// stat 后变了才重读，或强制全部重读。
+        mode: FileCheckMode,
+    },
+    /// 后台 stat 完成，带回本次版本戳。
+    FilesChecked {
+        /// 被检查的 workspace。
+        ws: WorkspaceId,
+        /// 派发时的 root；切换目录后结果作废。
+        workspace_path: PathBuf,
+        /// 派发时的检查方式。
+        mode: FileCheckMode,
+        /// 本次 stat 得到的版本戳。
+        stamps: FileStamps,
+    },
     /// 外置工具产生一行通知。
     Notification(String),
     /// 鼠标侧键请求全局历史导航，例如前侧键前进一页。
@@ -234,8 +250,6 @@ pub enum AppEvent {
     ProcessPendingSettingsSideEffects,
     /// 派发 memo 保存任务。
     ProcessPendingMemoSaves,
-    /// 派发已防抖的文件系统工作。
-    ProcessFsWatchDirty,
     /// 完成主题变化触发的延迟 Agent 重启。
     FinishPendingAgentThemeRestarts,
     /// 更新当前 route 的终端 repaint gate。

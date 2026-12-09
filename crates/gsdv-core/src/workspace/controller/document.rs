@@ -33,7 +33,8 @@ pub trait DocumentActions: WorkspaceHost {
         }
         self.record_recent_markdown_access(index, path.clone());
         self.mark_workspace_store_dirty();
-        self.sync_fs_watches();
+        // 打开或重新打开文件是检查时机：外部改过的同一文件也会重读。
+        self.queue_active_file_check();
         if self.active_document().is_some_and(|document| {
             document.path.as_ref() == Some(&path)
                 && document.loading_path.is_none()

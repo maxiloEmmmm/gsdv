@@ -30,7 +30,7 @@ pub(in crate::workspace) struct TuiChartBuilt {
 /// 解析块引用的外部文件（`file=`、fetch 数据）得到的信息。
 #[derive(Debug, Default)]
 pub(in crate::workspace) struct ChartBuildMeta {
-    /// 读过的文件：登记到 `chart_watch`，改动后重建。
+    /// 读过的文件：登记到 `chart_deps`，改动后重建。
     pub deps: Vec<termchart::source::Dep>,
     /// 用了 `file=` 时合成 spec 的尺寸。
     pub size: Option<chart_block::SpecSizeHint>,

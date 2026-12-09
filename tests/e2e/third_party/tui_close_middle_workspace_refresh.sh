@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Close the middle of three workspaces, then change files on disk: the debounced filesystem refresh
-# (outline + workflow) must land on the workspace that owns the files, not on the one that took its
-# rail position. The workflow tree is the observable: its view redraws from the refreshed tree.
+# Close the middle of three workspaces, then change files on disk: the file check that runs when the
+# terminal regains focus (outline + workflow) must land on the workspace that owns the files, not on
+# the one that took its rail position. The workflow tree is the observable: its view redraws from the
+# refreshed tree. Nothing watches the disk, so the change stays invisible until that moment.
 # Example: bash tests/e2e/third_party/tui_close_middle_workspace_refresh.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -121,6 +122,9 @@ wait_label yes 'gamma-project'
 mkdir -p "$root/alpha/gsdv-spec/ps/c333.alpha-late" "$root/gamma/gsdv-spec/ps/b222.gamma-late"
 printf '# Project\n' >"$root/alpha/gsdv-spec/ps/c333.alpha-late/root.md"
 printf '# Project\n' >"$root/gamma/gsdv-spec/ps/b222.gamma-late/root.md"
+stays_absent 'gamma-late'
+# Returning to the terminal (focus-in report) is the check moment.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[I'
 wait_label yes 'gamma-late'
 stays_absent 'alpha-late'
 
