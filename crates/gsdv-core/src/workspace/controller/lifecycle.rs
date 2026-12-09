@@ -234,6 +234,22 @@ impl FsWatchDirtyState {
         self.outline_dirty_at = Some(Instant::now());
     }
 
+    /// Drops the closed workspace and shifts later indexes left.
+    ///
+    /// Example: dirty `{0, 2}` and closing 1 -> `{0, 1}`; closing 0 -> `{1}`.
+    pub fn forget_closed_workspace(&mut self, closed: usize) {
+        let shift = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
+            set.iter()
+                .filter_map(|&index| index_after_close(index, closed))
+                .collect()
+        };
+        self.outline_workspaces = shift(&self.outline_workspaces);
+        self.workflow_workspaces = shift(&self.workflow_workspaces);
+        if self.outline_workspaces.is_empty() && self.workflow_workspaces.is_empty() {
+            self.outline_dirty_at = None;
+        }
+    }
+
     /// Keeps workspace dirty indexes valid after workspace list changes.
     pub fn clamp_workspace_indexes(&mut self, len: usize) {
         self.outline_workspaces.retain(|index| *index < len);

@@ -2,8 +2,11 @@ use super::*;
 use crate::workspace::app::app_commands::normalize_helix_current_hook_data;
 use crate::workspace::app::app_dialogs::recent_helix_target_label;
 use crate::workspace::app::app_terminal_ui::helix_spec_needs_spawn;
-use crate::workspace::data::{OutlineRootKind, SubagentViewData};
+use crate::workspace::data::{
+    OutlineRootKind, SubagentViewData, WorkflowAgentTarget, WorkflowAgentTargetKind,
+};
 use crate::workspace::hook;
+use gsdv_core::workflow::WorkflowAgentBinding;
 
 /// Builds the default single main-agent row that loaded workspaces start with.
 fn test_agent_rows() -> Vec<crate::workspace::data::AgentRowViewData> {
@@ -1778,6 +1781,79 @@ fn close_left_workspace_shifts_active_index() {
     assert_eq!(app.active_workspace(), 0);
     assert_eq!(app.workspaces[0].name, "right");
     assert!(app.active_app_dialog().is_none());
+}
+
+/// 验证关闭左侧 workspace 后，按下标记录的脏标记与待建 Agent 目标跟着前移，被关闭的丢弃。
+#[test]
+fn close_workspace_shifts_index_keyed_state() {
+    let workspaces = ["left", "middle", "right"]
+        .into_iter()
+        .map(|name| {
+            let mut workspace = test_workspace();
+            workspace.name = name.to_string();
+            workspace.path = PathBuf::from(format!("/tmp/{name}"));
+            workspace
+        })
+        .collect();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 2,
+        workspaces,
+        rail_collapsed: false,
+    });
+    let binding = WorkflowAgentBinding {
+        selection: WorkflowSelectionTarget::WorkspaceRoot {
+            root_path: PathBuf::from("/tmp/right/gsdv-spec/root.md"),
+        },
+        target: WorkflowAgentTarget {
+            kind: WorkflowAgentTargetKind::Repo,
+            repo_path: PathBuf::new(),
+            repo_id: "r001".to_string(),
+            project_id: None,
+            task_id: None,
+            step_id: None,
+        },
+        sidecar_path: PathBuf::from("gsdv-spec/agents.json"),
+        label: "Repo r001".to_string(),
+    };
+    app.common.fs_watch_dirty.mark_outline_dirty(0);
+    app.common.fs_watch_dirty.mark_outline_dirty(2);
+    app.common.fs_watch_dirty.mark_workflow_dirty(1);
+    app.common.pending_workflow_agent_binding = Some((2, binding));
+
+    app.apply_workspace_close_sidecar_result(
+        &egui::Context::default(),
+        1,
+        PathBuf::from("/tmp/middle"),
+        Ok(()),
+    );
+
+    // right (old 2) is now 1; middle's workflow mark is gone.
+    let dirty = &app.common.fs_watch_dirty;
+    assert_eq!(dirty.outline_workspaces, BTreeSet::from([0, 1]));
+    assert!(dirty.workflow_workspaces.is_empty());
+    assert_eq!(
+        app.common
+            .pending_workflow_agent_binding
+            .as_ref()
+            .map(|(index, _)| *index),
+        Some(1)
+    );
+
+    // Closing the binding's own workspace drops it instead of pointing at a neighbour.
+    app.apply_workspace_close_sidecar_result(
+        &egui::Context::default(),
+        1,
+        PathBuf::from("/tmp/right"),
+        Ok(()),
+    );
+    assert!(app.common.pending_workflow_agent_binding.is_none());
+    assert_eq!(
+        app.common.fs_watch_dirty.outline_workspaces,
+        BTreeSet::from([0])
+    );
 }
 
 /// 验证终端文件 Helix workdir 优先使用文件最近的 git 根目录。

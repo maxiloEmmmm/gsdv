@@ -639,13 +639,16 @@ pub trait DispatchActions: WorkspaceHost {
                 self.apply_workflow_mutation_finished(ctx, index, workspace_path, request, result);
             }
             AppEvent::WorkflowAgentSidecarSaved {
-                index,
+                workspace_path,
                 sidecar_path,
                 revision,
                 result,
             } => {
-                let final_result =
-                    self.finish_workflow_agent_sidecar_save(index, sidecar_path.clone(), revision);
+                let final_result = self.finish_workflow_agent_sidecar_save(
+                    workspace_path,
+                    sidecar_path.clone(),
+                    revision,
+                );
                 if final_result && let Err(error) = result {
                     self.push_toast(
                         format!(
@@ -654,7 +657,7 @@ pub trait DispatchActions: WorkspaceHost {
                         ),
                         theme::danger(),
                     );
-                } else if final_result && index < self.workspace.workspaces.len() {
+                } else if final_result {
                     self.request_app_repaint();
                 }
             }
