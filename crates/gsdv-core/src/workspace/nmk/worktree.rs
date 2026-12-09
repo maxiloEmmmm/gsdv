@@ -124,11 +124,13 @@ impl<D: Default> WorkspaceRuntime<D> {
             .filter(|tree| tree.change.as_deref() == Some(change_id.as_str()))
             .and_then(|tree| tree.plan);
         let node = self.nmk_requirement(index, change.target()).cloned();
-        // A new plan resolves the target again; the same plan keeps the lane it was cut from.
-        let lane = match (&base, held_plan == Some(plan), &node) {
-            (Some(base), true, _) => Ok(base.clone()),
+        // The tree moving to a newer plan resolves the target again (a changed `目标分支：`
+        // applies from the next plan); otherwise the change keeps the lane it was cut from.
+        let new_plan = held_plan.is_some_and(|held| held < plan);
+        let lane = match (&base, new_plan, &node) {
+            (Some(base), false, _) => Ok(base.clone()),
             (_, _, Some(node)) => self.nmk_node_lane(index, node),
-            (Some(base), false, None) => Ok(base.clone()),
+            (Some(base), true, None) => Ok(base.clone()),
             (None, _, None) => Err(format!(
                 "gsdv cannot find the requirement of {change_id} in the workflow"
             )),
