@@ -31,7 +31,7 @@ impl WorkspaceApp {
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
-            Presentation::Toast(message, color) => self.push_toast(message, color),
+            Presentation::Toast(message, level) => self.push_toast(message, level.color()),
             Presentation::EntryError(path, message) => {
                 if self
                     .common

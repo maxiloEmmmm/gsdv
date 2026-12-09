@@ -76,7 +76,7 @@ impl WorkspaceRuntime {
                 .or_default()
                 .statuses
                 .insert(agent.to_owned(), error.clone());
-            self.push_toast(format!("{agent}: {error}"), theme::danger());
+            self.push_toast(format!("{agent}: {error}"), ToastLevel::Error);
         }
         self.nmk_schedule_flush(&path, agent);
     }
@@ -323,7 +323,7 @@ impl WorkspaceRuntime {
             .or_default()
             .statuses
             .insert(agent.to_owned(), status.clone());
-        self.push_toast(format!("{agent}: {status}"), theme::danger());
+        self.push_toast(format!("{agent}: {status}"), ToastLevel::Error);
         self.mark_nmk_topology_dirty(index);
         if let Some(manager) = manager {
             self.nmk_notify(
