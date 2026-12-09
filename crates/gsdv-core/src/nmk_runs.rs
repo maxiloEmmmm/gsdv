@@ -107,13 +107,6 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job, progress: &Progress) -
         .unwrap_or_default();
     let outcome = async {
         let base = base.context("NMK store directory is unavailable")?;
-        progress.send(
-            format!(
-                "Checking out {candidate} (evidence {})\n",
-                evidence.display()
-            )
-            .as_bytes(),
-        );
         run_candidate(repo, candidate, job, &run_id, &base, &evidence, progress).await
     }
     .await;
@@ -130,7 +123,8 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job, progress: &Progress) -
             detail: format!("{error:#}"),
         },
     };
-    if !evidence.as_os_str().is_empty() {
+    // A run cancelled while still queued for a slot never got an evidence directory.
+    if tokio::fs::try_exists(&evidence).await.unwrap_or(false) {
         let mut metadata = json!({
             "run_id": run_id, "purpose": job.purpose, "candidate": candidate,
             "change": job.change, "step": job.step, "assessment": report,
@@ -195,8 +189,15 @@ async fn run_candidate(
     progress: &Progress,
 ) -> Result<nmk_qa::Report> {
     let relative = job.workspace.strip_prefix(repo)?;
-    tokio::fs::create_dir_all(evidence).await?;
     let mut checkout = Checkout::take(repo, candidate, base, progress).await?;
+    tokio::fs::create_dir_all(evidence).await?;
+    progress.send(
+        format!(
+            "Checking out {candidate} (evidence {})\n",
+            evidence.display()
+        )
+        .as_bytes(),
+    );
     let marker = nmk_procs::marker(&job.workspace, "suite", rand::random());
     let cwd = checkout.tree.join(relative);
     let make = Make {
@@ -211,11 +212,10 @@ async fn run_candidate(
     tokio::fs::write(evidence.join("catalog.json"), &catalog.stdout).await?;
     tokio::fs::write(evidence.join("catalog.stderr.log"), &catalog.stderr).await?;
     if !catalog.status.success() {
-        return Err(nmk_qa::Violation(format!(
+        bail!(
             "qa-catalog failed: {}",
             String::from_utf8_lossy(&catalog.stderr).trim()
-        ))
-        .into());
+        );
     }
     let parsed: nmk_qa::Catalog = nmk_qa::decode_project(&catalog.stdout, "catalog")?;
     let suites = parsed.select(&job.step)?;
@@ -288,42 +288,25 @@ async fn run_suite(
             env.push(("LEASE", lease.id.as_str()));
         }
         let output = make.run("qa-run", &env, Some(&suite.name)).await?;
-        if tokio::fs::try_exists(&build_error).await? {
-            return Err(nmk_qa::Violation(format!(
-                "qa-run {} reported a build error (see {}.build-error)",
-                suite.name, suite.name
-            ))
-            .into());
-        }
-        if output.status.code().is_none() {
+        // A killed run, a build error or a missing result is the environment's (Invalid).
+        if output.status.code().is_none() || tokio::fs::try_exists(&build_error).await? {
             bail!(
-                "qa-run {} was killed (see {}.stderr.log)",
+                "qa-run {} did not complete (see {}.stderr.log)",
                 suite.name,
                 suite.name
             );
         }
         let archive = evidence.join("archive").join(&suite.name).join(&suite_id);
-        let bytes = match tokio::fs::read(archive.join("result.json")).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(nmk_qa::Violation(format!(
-                    "qa-run {} published no result.json",
-                    suite.name
-                ))
-                .into());
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let bytes = tokio::fs::read(archive.join("result.json"))
+            .await
+            .with_context(|| format!("qa-run {} published no result.json", suite.name))?;
+        // From here the Suite's own output is judged: breaking the contract fails it.
         let report: nmk_qa::RunResult = nmk_qa::decode_project(&bytes, "result")?;
         report.validate(suite, &suite_id)?;
         // GNU make reports any recipe error with status 2. A valid failed
         // archive distinguishes the runner's result from a broken recipe.
         if !output.status.success() && report.status == nmk_qa::Status::Passed {
-            return Err(nmk_qa::Violation(format!(
-                "qa-run {} failed after reporting success",
-                suite.name
-            ))
-            .into());
+            bail!("qa-run {} failed after reporting success", suite.name);
         }
         Ok::<_, anyhow::Error>(report)
     }

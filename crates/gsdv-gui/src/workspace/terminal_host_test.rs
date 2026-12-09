@@ -898,3 +898,37 @@ fn ime_preedit_then_commit_finishes_composition() {
     assert!(state.composing_for_keys);
     assert!(!state.composing_after);
 }
+
+/// An NMK node's keys and IME text go back to the caller for its AppEvent; nothing reaches
+/// the PTY directly, so the drain can observe `done` and the user's turn first.
+#[test]
+fn nmk_route_returns_keys_and_ime_without_writing_the_pty() {
+    let events = vec![
+        Event::Text("done".into()),
+        Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
+    ];
+    let keys = agent_input_bytes_from_events(&events, Modifiers::NONE, false);
+    let mut written = Vec::new();
+    let input = route_input(
+        InputRoute::Output,
+        keys,
+        "中".as_bytes().to_vec(),
+        &mut |chunk| written.extend_from_slice(chunk),
+    );
+    assert!(written.is_empty());
+    assert_eq!(input, "done\r中".as_bytes());
+    let plain = route_input(
+        InputRoute::Pty,
+        b"ls\r".to_vec(),
+        Vec::new(),
+        &mut |chunk| written.extend_from_slice(chunk),
+    );
+    assert!(plain.is_empty());
+    assert_eq!(written, b"ls\r");
+}

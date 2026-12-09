@@ -422,15 +422,17 @@ begin
     abort 'saving identical settings restarted the nodes' unless (pids_before - codex_children).empty?
     open_models
     defaults=screen
-    abort 'wrong Codex N/M default' unless defaults.match?(%r{Codex N/M model/effort\s+gpt-6\.2-astra\s+xhigh})
-    abort 'wrong Codex K default' unless defaults.match?(%r{Codex K model/effort\s+gpt-6\.2-sol\s+high})
-    abort 'wrong Claude default' unless defaults.match?(%r{Claude N/M/K model/effort\s+opus-5\.5\s+high})
+    # Global defaults, one row per role: Codex model and effort, then Claude model and effort.
+    %w[N M].each do |role|
+      abort "wrong #{role} defaults" unless defaults.lines.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh\b.*opus-5\.5\s+high\b/) }
+    end
+    abort 'wrong K defaults' unless defaults.lines.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high\b.*opus-5\.5\s+high\b/) }
     click_role_effort('M')
     shown('medium')
     key('Down')
     key('Enter')
     key('Enter')
-    until_true('Codex M effort override was not saved') { registry.dig('models','codex_m_effort') == 'medium' }
+    until_true('Codex M effort override was not saved') { registry.dig('models','roles',1,'codex','effort') == 'medium' }
     shown('Keyboard')
     open_models
     click_role_effort('M')
@@ -438,7 +440,7 @@ begin
     key('Up')
     key('Enter')
     key('Enter')
-    until_true('Codex M effort did not return to the default') { registry.dig('models','codex_m_effort').nil? }
+    until_true('Codex M effort did not return to the default') { registry.dig('models','roles',1,'codex','effort').nil? }
     shown('Keyboard')
     # The inherited name can already be the new backend while the old generation still runs.
     open_models

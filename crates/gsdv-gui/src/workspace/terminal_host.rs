@@ -362,16 +362,7 @@ impl DesktopTerminal for GuiTerminalHost {
                 ime_frame_state.anchor_extra_cells,
             );
             let ime = self.ime_commits(ui);
-            match route {
-                InputRoute::Pty => {
-                    self.write_bytes(&bytes);
-                    self.write_bytes(&ime);
-                }
-                InputRoute::Output => {
-                    input = bytes;
-                    input.extend_from_slice(&ime);
-                }
-            }
+            input = route_input(route, bytes, ime, &mut |chunk| self.write_bytes(chunk));
         } else {
             ui.data_mut(|data| data.remove::<bool>(egui::Id::unique(("terminal-ime", self.id()))));
         }
@@ -476,6 +467,29 @@ impl DesktopTerminal for GuiTerminalHost {
             .input(|input| ime_commit_texts_without_text_duplicates(&input.events))
             .concat()
             .into_bytes()
+    }
+}
+
+/// 按去向交付一帧的按键与 IME 文本：写 PTY，或原样交还调用方投递 AppEvent。
+///
+/// 示例：(Output, b"d", "中") -> 返回 b"d中"，不写 PTY；(Pty, ..) -> 写入并返回空。
+pub(crate) fn route_input(
+    route: InputRoute,
+    keys: Vec<u8>,
+    ime: Vec<u8>,
+    write: &mut dyn FnMut(&[u8]),
+) -> Vec<u8> {
+    match route {
+        InputRoute::Pty => {
+            write(&keys);
+            write(&ime);
+            Vec::new()
+        }
+        InputRoute::Output => {
+            let mut input = keys;
+            input.extend_from_slice(&ime);
+            input
+        }
     }
 }
 
