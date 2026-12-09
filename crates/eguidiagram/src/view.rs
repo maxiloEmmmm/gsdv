@@ -67,6 +67,9 @@ pub struct Options {
     pub frozen_header: bool,
     /// 有焦点时 Tab / Shift+Tab 留给内容（图控件用它们在节点间移光标），不让 egui 拿去切换焦点。
     pub lock_tab: bool,
+    /// 图看得见（面板展开、窗口有焦点）。`false` 时循环动效（边流动、呼吸、涟漪）不推进、不要求下一帧；
+    /// 过渡也不再要求下一帧（再次可见时直接是结束后的样子）。
+    pub visible: bool,
 }
 
 impl Default for Options {
@@ -93,6 +96,7 @@ impl Default for Options {
             minimap_opacity: 0.7,
             frozen_header: true,
             lock_tab: false,
+            visible: true,
         }
     }
 }
@@ -404,9 +408,36 @@ pub struct CpuContent<'a> {
 }
 
 impl Content for CpuContent<'_> {
-    /// 示例：`paint(p, tf)` -> `p.extend(shapes(p, geom, tf, style))`。
+    /// 示例：`paint(p, tf)` -> `p.extend(shapes(p, geom, tf, style))`；有流动 / 循环动效时按现在的循环时间画
+    /// （宿主按 [`crate::motion::looping`] 决定要不要约下一帧）。
     fn paint(&mut self, painter: &Painter, tf: Transform) {
-        painter.extend(shapes(painter, self.geom, tf, self.style));
+        if !crate::motion::looping(self.geom) {
+            painter.extend(shapes(painter, self.geom, tf, self.style));
+            return;
+        }
+        let t = vizcomp::anim_clock::loop_ms(std::time::Instant::now());
+        let mut out = Vec::new();
+        let mut starts = Vec::new();
+        crate::paint::shapes_with(
+            painter,
+            self.geom,
+            tf,
+            self.style,
+            &mut crate::paint::Emit::cpu(t / 1000.0),
+            &mut out,
+            &mut |_, at| starts.push(at),
+        );
+        let pal = self.style.palette_for(self.geom);
+        let mut rings = Vec::new();
+        crate::pulse::shapes_at(
+            &crate::pulse::pulsing(self.geom, &pal),
+            t,
+            tf.origin,
+            tf.scale,
+            &mut rings,
+        );
+        crate::motion::insert_pulses(self.geom, &starts, &mut out, rings);
+        painter.extend(out);
     }
 }
 

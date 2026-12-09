@@ -7,18 +7,26 @@
 //!
 //! 插件：`grid-line`（内容下面的网格）、`watermark`（平铺的淡字）、`tooltip`（悬停元素的标签）、`minimap`（浏览
 //! 自带；大图用缩略贴图，不每帧画几千个块）。
+//!
+//! 动画（[`crate::motion`]）：宿主换几何时控件按原因过渡——拖动松开（[`Action::DragEnd`]）是 `Layout`，被拖的元素
+//! 保持在落点直到重排的几何到达，再从"旧几何 + 落点"过渡；折叠 / 展开（[`Action::ToggleCollapse`]）是
+//! `Collapse` / `Expand`；其余默认 `Data`（宿主可 [`GraphView::set_cause`]）。过渡中命中与交互按目标几何。
+//! [`GraphResponse::next_frame`] 是下一帧的唤醒时间。
 
 use crate::interact::{GraphIndex, Look, look_of, looks, restyle};
-use crate::paint::{Transform, shapes_into};
+use crate::motion::{Animator, Hold, Scratch, paint_frame, spawn_tween};
+use crate::paint::Transform;
 use crate::style::Style;
 use crate::view::{Browse, Content, Options, minimap_items, show_with};
 use egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
 use std::sync::Arc;
+use std::time::Instant;
 use vizcomp::graph::{
     self, Action, Behaviors, Elem, Event, GraphKey, Mods, Region, State, Topology,
 };
 use vizcomp::pan_zoom::{Nav, View};
 use vizshape::geom::Geometry;
+use vizshape::tween::Cause;
 
 /// 插件开关（G6 `plugins` 里能对上的）。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -55,9 +63,17 @@ pub struct GraphView {
     /// GPU 缓存（没有时走 CPU）。
     #[cfg(feature = "gpu")]
     pub gpu: Option<crate::gpu::GpuDiagram>,
-    /// GPU 状态（修订号、元素表地址、状态）。
+    /// GPU 状态（修订号、元素表地址、有没有拖动保持、状态）。
     #[cfg(feature = "gpu")]
-    elem_state: Option<(u64, usize, Arc<crate::gpu::ElemState>)>,
+    elem_state: Option<(u64, usize, bool, Arc<crate::gpu::ElemState>)>,
+    /// 没有 GPU 时的动画时间线（有 GPU 时用 GPU 缓存里的）。
+    motion: Animator<()>,
+    /// CPU 帧的复用缓冲。
+    scratch: Scratch,
+    /// 循环时间（毫秒；不可见时停在最后的值）。
+    loop_ms: f32,
+    /// 测试 / 探针钉住的时刻（`None` = `Instant::now()`）。
+    pub now: Option<Instant>,
 }
 
 /// 控件的结果。
@@ -68,6 +84,8 @@ pub struct GraphResponse {
     pub actions: Vec<Action>,
     /// 这一帧画内容走了 GPU。
     pub gpu: bool,
+    /// 下一帧的唤醒时间（过渡中、或有循环动效且可见时才有；宿主交给 `request_repaint_after` / uiloop）。
+    pub next_frame: Option<Instant>,
 }
 
 impl GraphView {
@@ -101,6 +119,31 @@ impl GraphView {
             self.state = state;
             self.rev += 1;
         }
+    }
+
+    /// 下一次换几何的原因（宿主在换几何之前设；拖动松开、折叠 / 展开时控件自己设）。
+    ///
+    /// 示例：宿主改了数据 -> 默认 `Data`，不用设；切换布局 -> `set_cause(Cause::Layout)`。
+    pub fn set_cause(&mut self, cause: Cause) {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &mut self.gpu {
+            g.set_cause(cause);
+            return;
+        }
+        self.motion.set_cause(cause);
+    }
+
+    /// 等在跑的后台构建（过渡、GPU 编译）完成（测试、探针、关卡）；结果在下一帧换入。
+    ///
+    /// 示例：换几何后跑一帧、`wait(ctx)`、再跑一帧 -> 过渡从这一帧开始。
+    pub fn wait(&mut self, ctx: &egui::Context) {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &mut self.gpu {
+            g.wait(ctx);
+            return;
+        }
+        let _ = ctx;
+        self.motion.wait();
     }
 
     /// 应用一个动作（宿主也可以直接喂动作，例如脚本）。示例：`apply(&Action::Select(..))` -> 修订号加一。
@@ -144,7 +187,19 @@ struct GraphContent<'a> {
     gpu: Option<&'a mut crate::gpu::GpuDiagram>,
     /// GPU 状态缓存。
     #[cfg(feature = "gpu")]
-    elem_state: &'a mut Option<(u64, usize, Arc<crate::gpu::ElemState>)>,
+    elem_state: &'a mut Option<(u64, usize, bool, Arc<crate::gpu::ElemState>)>,
+    /// 没有 GPU 时的动画时间线。
+    motion: &'a mut Animator<()>,
+    /// CPU 帧的复用缓冲。
+    scratch: &'a mut Scratch,
+    /// 循环时间。
+    loop_ms: &'a mut f32,
+    /// 钉住的时刻。
+    pin: Option<Instant>,
+    /// 图看得见。
+    visible: bool,
+    /// 下一帧的唤醒时间。
+    next: Option<Instant>,
     /// 画内容走了 GPU。
     used_gpu: bool,
 }
@@ -185,6 +240,12 @@ pub fn show_graph(
         gpu: gv.gpu.as_mut(),
         #[cfg(feature = "gpu")]
         elem_state: &mut gv.elem_state,
+        motion: &mut gv.motion,
+        scratch: &mut gv.scratch,
+        loop_ms: &mut gv.loop_ms,
+        pin: gv.now,
+        visible: opts.visible,
+        next: None,
         used_gpu: false,
     };
     // 节点-边图没有时序图的表头：关掉冻结表头，省掉每帧扫一遍图元找参与者。
@@ -199,6 +260,7 @@ pub fn show_graph(
         response,
         actions: content.out,
         gpu: content.used_gpu,
+        next_frame: content.next,
     }
 }
 
@@ -212,6 +274,29 @@ impl GraphContent<'_> {
                 *self.rev += 1;
             }
             match &a {
+                Action::DragEnd { elems, offset, .. } => {
+                    // 松手：被拖的元素留在落点，直到宿主重排的几何到达，再从落点过渡过去。
+                    self.set_cause(Cause::Layout);
+                    let hold = Hold {
+                        elems: elems.clone(),
+                        offset: *offset,
+                    };
+                    #[cfg(feature = "gpu")]
+                    if let Some(g) = self.gpu.as_deref_mut() {
+                        g.hold(hold.clone());
+                    }
+                    self.motion.hold(hold);
+                    self.out.push(a.clone());
+                }
+                Action::ToggleCollapse(e) => {
+                    let target = GraphIndex::role(*e);
+                    self.set_cause(if self.state.collapsed.contains(e) {
+                        Cause::Collapse { target }
+                    } else {
+                        Cause::Expand { target }
+                    });
+                    self.out.push(a.clone());
+                }
                 Action::Pan(_) => *pan = true,
                 Action::Focus(e) => {
                     if let Some((x, y)) = self.index.center(*e) {
@@ -221,7 +306,7 @@ impl GraphContent<'_> {
                         });
                     }
                 }
-                Action::DragEnd { .. } | Action::ToggleCollapse(_) | Action::Select(_) => {
+                Action::Select(_) => {
                     self.out.push(a.clone());
                 }
                 _ => {}
@@ -254,75 +339,107 @@ impl GraphContent<'_> {
         }
     }
 
-    /// 内容：GPU 回调（有场景时）或按状态改过外观的 CPU 形状。示例：GPU 场景就绪 -> 一个 paint 回调。
-    fn content(&mut self, painter: &Painter, tf: Transform) {
+    /// 下一次换几何的原因（GPU 缓存或 CPU 时间线）。示例：拖动松开 -> `Layout`。
+    fn set_cause(&mut self, cause: Cause) {
         #[cfg(feature = "gpu")]
-        if self.gpu_content(painter, tf) {
-            self.used_gpu = true;
-            return;
+        if let Some(g) = self.gpu.as_deref_mut() {
+            g.set_cause(cause);
         }
-        let mut shapes = Vec::new();
-        let mut starts = Vec::with_capacity(self.geom.prims.len() + 1);
-        shapes_into(
-            painter,
-            self.geom,
-            tf,
-            self.style,
-            &mut shapes,
-            &mut |_, at| starts.push(at),
-        );
-        let drag = self.state.drag.clone();
-        for (i, prim) in self.geom.prims.iter().enumerate() {
-            let Some(e) = GraphIndex::elem(prim.role()) else {
-                continue;
-            };
-            let (Some(&a), Some(&b)) = (starts.get(i), starts.get(i + 1)) else {
-                break;
-            };
-            if let Some(look) = look_of(self.state, e, &self.looks) {
-                for s in &mut shapes[a..b] {
-                    restyle(s, &look, tf.scale);
-                }
-            }
-            if let Some(d) = &drag
-                && d.elems.contains(&e)
-            {
-                let v = vec2(d.offset.0 as f32, d.offset.1 as f32) * tf.scale;
-                for s in &mut shapes[a..b] {
-                    s.translate(v);
-                }
-            }
-        }
-        painter.extend(shapes);
+        self.motion.set_cause(cause);
     }
 
-    /// GPU 内容：场景就绪时加 paint 回调，状态变了才重建 `ElemState`。返回是否画了。
+    /// 内容：GPU 回调（有场景时）或按状态改过外观的 CPU 形状（过渡、流动、循环动效照样画）。
     ///
-    /// 示例：第一帧（后台编译中）-> `false`（这一帧走 CPU）；之后 -> `true`。
-    #[cfg(feature = "gpu")]
-    fn gpu_content(&mut self, painter: &Painter, tf: Transform) -> bool {
-        use crate::gpu::DiagramPaint;
-        let Some(gpu) = self.gpu.as_deref_mut() else {
-            return false;
-        };
+    /// 示例：GPU 场景就绪 -> 一个 paint 回调；没有 GPU -> CPU 时间线推进一帧、画这一帧的形状。
+    fn content(&mut self, painter: &Painter, tf: Transform) {
         let ctx = painter.ctx().clone();
-        let now = ctx.input(|i| i.time);
-        let Some(scene) = gpu.scene(&ctx, self.geom, self.style, tf.scale, now) else {
-            return false;
-        };
-        let key = (*self.rev, Arc::as_ptr(&scene) as usize);
+        let now = self.pin.unwrap_or_else(Instant::now);
+        #[cfg(feature = "gpu")]
+        if let Some(gpu) = self.gpu.as_deref_mut() {
+            gpu.now = self.pin;
+            let t = ctx.input(|i| i.time);
+            let drawn = gpu.frame(&ctx, self.geom, self.style, tf.scale, (t, self.visible));
+            self.next = gpu.next_wake();
+            match drawn {
+                crate::gpu::Drawn::Gpu { scene, clock, hold } => {
+                    self.gpu_content(painter, tf, scene, clock, hold);
+                    self.used_gpu = true;
+                }
+                crate::gpu::Drawn::Cpu => {
+                    let gpu = self.gpu.as_deref_mut().expect("gpu");
+                    let loop_ms = gpu.loop_ms();
+                    let crate::gpu::GpuDiagram { anim, scratch, .. } = gpu;
+                    let (state, looks) = (&*self.state, &self.looks);
+                    painter.extend(paint_frame(
+                        painter,
+                        anim.frame(now),
+                        tf,
+                        self.style,
+                        loop_ms,
+                        scratch,
+                        &mut |g, starts, shapes| decorate(state, looks, g, starts, shapes, tf),
+                    ));
+                }
+            }
+            return;
+        }
+        self.motion.update(self.geom, now, &mut spawn_tween(&ctx));
+        self.next = self.motion.next_frame(now, self.visible);
+        if self.visible {
+            *self.loop_ms = vizcomp::anim_clock::loop_ms(now);
+        }
+        let (state, looks) = (&*self.state, &self.looks);
+        painter.extend(paint_frame(
+            painter,
+            self.motion.frame(now),
+            tf,
+            self.style,
+            *self.loop_ms,
+            self.scratch,
+            &mut |g, starts, shapes| decorate(state, looks, g, starts, shapes, tf),
+        ));
+    }
+
+    /// GPU 内容：加 paint 回调，状态（或拖动保持）变了才重建 `ElemState`。
+    ///
+    /// 示例：选中节点 1 -> 这一帧的元素状态里节点 1 是选中；拖动松手后 -> 被拖的元素在拖动槽里留在落点。
+    #[cfg(feature = "gpu")]
+    fn gpu_content(
+        &mut self,
+        painter: &Painter,
+        tf: Transform,
+        scene: Arc<crate::gpu::GpuScene>,
+        clock: crate::gpu::Clock,
+        hold: Option<Hold>,
+    ) {
+        use crate::gpu::DiagramPaint;
+        let key = (*self.rev, Arc::as_ptr(&scene) as usize, hold.is_some());
         let st = match &*self.elem_state {
-            Some((r, s, st)) if (*r, *s) == key => st.clone(),
+            Some((r, s, h, st)) if (*r, *s, *h) == key => st.clone(),
             _ => {
-                let st = Arc::new(elem_state(self.state, &scene.elements));
-                *self.elem_state = Some((key.0, key.1, st.clone()));
+                let mut st = elem_state(self.state, &scene.elements);
+                if let Some(h) = &hold
+                    && self.state.drag.is_none()
+                {
+                    st.drag_elems = h
+                        .elems
+                        .iter()
+                        .filter_map(|e| scene.elements.id(GraphIndex::role(*e)))
+                        .collect();
+                    st.drag_offset = [h.offset.0 as f32, h.offset.1 as f32];
+                }
+                let st = Arc::new(st);
+                *self.elem_state = Some((key.0, key.1, key.2, st.clone()));
                 st
             }
         };
+        let Some(gpu) = self.gpu.as_deref_mut() else {
+            return;
+        };
         let frame = gpu.next_frame();
-        let paint = DiagramPaint::new(scene, st, [tf.origin.x, tf.origin.y], tf.scale, frame);
+        let mut paint = DiagramPaint::new(scene, st, [tf.origin.x, tf.origin.y], tf.scale, frame);
+        paint.clock = clock;
         painter.add(paint.into_shape(painter.clip_rect()));
-        true
     }
 
     /// 框选区域与 tooltip（内容上面）。示例：拖框时 -> 一个半透明的强调色矩形。
@@ -595,6 +712,41 @@ impl Content for GraphContent<'_> {
             ui.ctx().request_repaint();
         }
         out
+    }
+}
+
+/// CPU 路径：按交互状态改每个元素的外观，拖动中的元素平移（`starts` 是每个图元的形状起点）。
+///
+/// 示例：选中节点 1 -> 节点 1 的形状换成 selected 外观；拖动节点 2 -> 它的形状平移 `offset × 缩放`。
+fn decorate(
+    state: &State,
+    table: &[[Look; 4]; 4],
+    geom: &Geometry,
+    starts: &[usize],
+    shapes: &mut [Shape],
+    tf: Transform,
+) {
+    let drag = state.drag.as_ref();
+    for (i, prim) in geom.prims.iter().enumerate() {
+        let Some(e) = GraphIndex::elem(prim.role()) else {
+            continue;
+        };
+        let (Some(&a), Some(&b)) = (starts.get(i), starts.get(i + 1)) else {
+            break;
+        };
+        if let Some(look) = look_of(state, e, table) {
+            for s in &mut shapes[a..b] {
+                restyle(s, &look, tf.scale);
+            }
+        }
+        if let Some(d) = drag
+            && d.elems.contains(&e)
+        {
+            let v = vec2(d.offset.0 as f32, d.offset.1 as f32) * tf.scale;
+            for s in &mut shapes[a..b] {
+                s.translate(v);
+            }
+        }
     }
 }
 

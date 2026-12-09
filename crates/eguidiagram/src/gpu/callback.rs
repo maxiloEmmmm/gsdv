@@ -1,6 +1,7 @@
-//! egui-wgpu paint 回调：`prepare` 写视图统一变量与变了的状态，`paint` 按绘制表画进 egui 的 render pass。
+//! egui-wgpu paint 回调：`prepare` 写视图统一变量与变了的状态、派发这一帧的动画插值，`paint` 按绘制表画进
+//! egui 的 render pass。
 
-use super::scene::GpuScene;
+use super::scene::{Clock, GpuScene};
 use super::state::ElemState;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +22,8 @@ pub struct DiagramPaint {
     pub frame: u64,
     /// 不画文字（小地图）。
     pub skip_glyphs: bool,
+    /// 这一帧的动画时钟（过渡毫秒数、循环时间）。
+    pub clock: Clock,
     /// `prepare` 认领的视图槽。
     slot: AtomicUsize,
 }
@@ -41,6 +44,7 @@ impl DiagramPaint {
             zoom,
             frame,
             skip_glyphs: false,
+            clock: Clock::default(),
             slot: AtomicUsize::new(0),
         }
     }
@@ -51,6 +55,27 @@ impl DiagramPaint {
     pub fn into_shape(self, rect: egui::Rect) -> egui::Shape {
         egui_wgpu::Callback::new_paint_callback(rect, self).into()
     }
+
+    /// `prepare` 的内容（关卡直接调它量 UI 线程的每帧开销）：写视图与状态、派发动画插值、认领视图槽。
+    /// `screen_points` 是渲染目标的逻辑尺寸。返回槽号。
+    ///
+    /// 示例：静止的无动画场景 -> 不派发；过渡场景 -> 写 6 个参数、一个计算 pass。
+    pub fn prepare_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        screen_points: [f32; 2],
+        ppp: f32,
+    ) -> usize {
+        let view = self.scene.view(screen_points, ppp, self.origin, self.zoom);
+        self.scene.animate(queue, encoder, self.frame, self.clock);
+        let slot = self
+            .scene
+            .prepare(device, queue, self.frame, view, &self.state, self.clock);
+        self.slot.store(slot, Ordering::Relaxed);
+        slot
+    }
 }
 
 impl egui_wgpu::CallbackTrait for DiagramPaint {
@@ -60,7 +85,7 @@ impl egui_wgpu::CallbackTrait for DiagramPaint {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         _resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let ppp = screen.pixels_per_point;
@@ -68,11 +93,7 @@ impl egui_wgpu::CallbackTrait for DiagramPaint {
             screen.size_in_pixels[0] as f32 / ppp,
             screen.size_in_pixels[1] as f32 / ppp,
         ];
-        let view = self.scene.view(size, ppp, self.origin, self.zoom);
-        let slot = self
-            .scene
-            .prepare(device, queue, self.frame, view, &self.state);
-        self.slot.store(slot, Ordering::Relaxed);
+        self.prepare_with(device, queue, encoder, size, ppp);
         Vec::new()
     }
 

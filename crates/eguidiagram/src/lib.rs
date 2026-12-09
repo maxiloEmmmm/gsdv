@@ -23,15 +23,18 @@
 #[cfg(feature = "offscreen")]
 pub mod compare;
 pub mod curve;
+pub mod dash;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod graph_view;
 pub mod interact;
 pub mod metrics;
+pub mod motion;
 #[cfg(feature = "offscreen")]
 pub mod offscreen;
 pub mod outline;
 pub mod paint;
+pub mod pulse;
 #[cfg(feature = "offscreen")]
 mod raster;
 pub mod style;

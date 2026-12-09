@@ -7,8 +7,17 @@
 //!
 //! 绘制顺序：图元序列按"层"切开（[`layer_key`]：Role 种类 + 是不是折线相同的连续一段），层内按种类画
 //! （[`kind_order`]）。每个实例带元素号（[`Elements`]），交互状态按元素查。
+//!
+//! 动画（`docs/vizgpu-design.md` 第三轮）：
+//! - 虚线（点线边、虚线轮廓、边流动）一律出整条线段实例，带路径长度与虚线记录（vizgpu
+//!   `segment_flags::DASH`），着色器按长度做虚线——实例数不随长度变，流动每帧只写时间。
+//! - 节点循环动效（[`crate::pulse`]）编成两份实例（起点 / 终点）+ 循环记录，画在第一个节点层之前。
+//! - 过渡的两份编译用 [`CompileOpts::stable`]：实例结构只取决于图元结构；每种实例记下每个图元的实例区间
+//!   （[`SceneData::runs`]），`gpu::anim` 据此按下标配对并按图元取轨道。
 
-use crate::paint::{Transform, shapes_into};
+use crate::dash::Dash;
+use crate::paint::{Dashes, Emit, Transform, shapes_with};
+use crate::pulse::{Outline, Ring, RingEnd};
 use crate::style::Style;
 use egui::emath::GuiRounding;
 use egui::epaint::{
@@ -20,11 +29,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use vizgpu::instance::{
-    GlyphVertex, PointInstance, RectInstance, SegmentInstance, pack, point_shape,
+    GlyphVertex, PointInstance, RectInstance, SegmentInstance, pack, point_shape, segment_flags,
 };
-use vizgpu::paint::PaintTable;
+use vizgpu::paint::{PaintTable, dash_record};
 use vizgpu::state::ElemInfo;
 use vizshape::geom::{Geometry, Prim, Role, ShapeKind, Symbol};
+use vizshape::motion::Flow;
 
 /// 节点元素的状态槽（[`ElemInfo::meta`] 低 8 位）。
 pub const SLOT_NODE: u32 = 0;
@@ -38,6 +48,9 @@ pub const SLOT_OTHER: u32 = 3;
 pub const SLOT_DRAG: u32 = 4;
 /// 槽数。
 pub const SLOTS: usize = 5;
+
+/// 实例种类数（[`Kind::index`]：网格顶点、矩形、点、线段、文字底色、字形顶点）。
+pub const KINDS: usize = 6;
 
 /// 实例种类：一条绘制命令画一种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +68,27 @@ pub enum Kind {
     LabelRects,
     /// 字形四边形（三角形列表）。
     Glyphs,
+    /// 循环动效的环（矩形实例，起止两份 + 循环记录，见 [`PulseData`]）。
+    PulseRects,
+    /// 循环动效的环（点实例）。
+    PulsePoints,
+}
+
+impl Kind {
+    /// 实例种类的下标（[`SceneData::runs`] 等按它）；循环动效不是场景的实例种类，返回 `None`。
+    ///
+    /// 示例：`Kind::Segments.index() -> Some(3)`；`Kind::PulsePoints.index() -> None`。
+    pub fn index(self) -> Option<usize> {
+        Some(match self {
+            Kind::Mesh => 0,
+            Kind::Rects => 1,
+            Kind::Points => 2,
+            Kind::Segments => 3,
+            Kind::LabelRects => 4,
+            Kind::Glyphs => 5,
+            Kind::PulseRects | Kind::PulsePoints => return None,
+        })
+    }
 }
 
 /// 一条绘制命令：一种实例的一段（网格是索引范围，字形是顶点范围，其余是实例范围）。
@@ -215,6 +249,59 @@ fn prim_center(p: &Prim) -> (f64, f64) {
     }
 }
 
+/// 一组循环动效的环（一种实例）：起点 / 终点实例、每个实例的环（时序）与元素号（节点 + 1）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PulseSet<T> {
+    /// 起点实例。
+    pub from: Vec<T>,
+    /// 终点实例。
+    pub to: Vec<T>,
+    /// 每个实例的环（延迟、周期、往返、缓动）。
+    pub rings: Vec<Ring>,
+    /// 每个实例的 inst 字（节点元素号 + 1：拖动时跟着节点平移）。
+    pub ids: Vec<u32>,
+}
+
+impl<T> Default for PulseSet<T> {
+    /// 空集合。示例：`PulseSet::<PointInstance>::default().ids.is_empty() -> true`。
+    fn default() -> Self {
+        PulseSet {
+            from: Vec::new(),
+            to: Vec::new(),
+            rings: Vec::new(),
+            ids: Vec::new(),
+        }
+    }
+}
+
+/// 场景里的循环动效（[`crate::pulse`]）：圆节点画点实例，其他节点画矩形实例。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PulseData {
+    /// 圆节点的环。
+    pub points: PulseSet<PointInstance>,
+    /// 其他节点的环。
+    pub rects: PulseSet<RectInstance>,
+}
+
+impl PulseData {
+    /// 没有环。示例：几何没有 `pulses` -> `true`。
+    pub fn is_empty(&self) -> bool {
+        self.points.ids.is_empty() && self.rects.ids.is_empty()
+    }
+}
+
+/// 编译选项（[`compile_with`]）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompileOpts<'a> {
+    /// 结构稳定（过渡的两份编译）：实例的数量与种类只取决于图元结构——折线不去重点、不丢零宽或透明的
+    /// 线段 / 点 / 矩形、细矩形不改画成线段、曲线按固定点数采样（[`crate::paint::Emit::stable`]）。
+    pub stable: bool,
+    /// 覆盖几何里的边流动（过渡的起点用终点的流动编译）。
+    pub flows: Option<&'a [(usize, Flow)]>,
+    /// 编循环动效（静止场景要；过渡场景不画）。
+    pub pulses: bool,
+}
+
 /// 编译结果（CPU 侧数组，[`crate::gpu::GpuScene::upload`] 上传）。坐标是"档位空间"：内容坐标 × `scale`。
 #[derive(Default)]
 pub struct SceneData {
@@ -254,9 +341,29 @@ pub struct SceneData {
     pub ppp: f32,
     /// 图的尺寸（档位空间）。
     pub size: [f32; 2],
+    /// 每种实例（[`Kind::index`]）里每个图元的实例区间：`(图元下标, 区间终点)`，按图元顺序（网格按顶点数）。
+    pub runs: [Vec<(u32, u32)>; KINDS],
+    /// 循环动效。
+    pub pulses: PulseData,
+    /// 有着色器虚线（点线、虚线轮廓或流动）。
+    pub dashed: bool,
+    /// 有流动的虚线（每帧要写时间）。
+    pub flowing: bool,
 }
 
 impl SceneData {
+    /// 每种实例（[`Kind::index`]）的实例数（网格按顶点）。示例：一个圆节点 -> `[0, 0, 1, 0, 0, 0]`。
+    pub fn lens(&self) -> [usize; KINDS] {
+        [
+            self.mesh.vertices.len(),
+            self.rects.len(),
+            self.points.len(),
+            self.segments.len(),
+            self.label_rects.len(),
+            self.glyphs.len(),
+        ]
+    }
+
     /// 实例统计 `[矩形, 点, 线段, 网格顶点, 字形顶点]`。示例：一个圆节点 → `[0, 1, 0, 0, 0]`。
     pub fn counts(&self) -> [usize; 5] {
         [
@@ -317,16 +424,40 @@ pub fn kind_order(key: u8) -> [Kind; 6] {
     }
 }
 
-/// 编译一张图：`ctx` 提供字体（与屏幕同一像素密度），`scale` 是档位（CPU 路径在这个缩放下的形状）。
-/// 可在后台线程调用（只读 `ctx` 的字体，排版时可能往字体图集加字形）。
+/// 编译一张静止场景（含循环动效）：同 [`compile_with`]（`pulses = true`）。
 ///
 /// 示例：两个圆节点、一条带箭头的边、两个标签，`scale 1` -> 2 个点实例、若干线段、一个箭头网格、两段字形。
 pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) -> SceneData {
+    compile_with(
+        ctx,
+        geom,
+        style,
+        scale,
+        CompileOpts {
+            pulses: true,
+            ..CompileOpts::default()
+        },
+    )
+}
+
+/// 编译一张图：`ctx` 提供字体（与屏幕同一像素密度），`scale` 是档位（CPU 路径在这个缩放下的形状）。
+/// 可在后台线程调用（只读 `ctx` 的字体，排版时可能往字体图集加字形）。
+///
+/// 示例：`compile_with(ctx, &tween.from, &style, 1.0, CompileOpts { stable: true, .. })` 与同样选项编译的
+/// `tween.to` 每种实例数相同、`runs` 相同（实例按下标配对）。
+pub fn compile_with(
+    ctx: &egui::Context,
+    geom: &Geometry,
+    style: &Style,
+    scale: f32,
+    opts: CompileOpts<'_>,
+) -> SceneData {
     let ppp = ctx.pixels_per_point();
     let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
     let mut shapes = Vec::new();
     let mut starts = Vec::with_capacity(geom.prims.len() + 1);
-    shapes_into(
+    let mut marks: Vec<(usize, Dash)> = Vec::new();
+    shapes_with(
         &painter,
         geom,
         Transform {
@@ -334,6 +465,11 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
             scale,
         },
         style,
+        &mut Emit {
+            dashes: Dashes::Mark(&mut marks),
+            stable: opts.stable,
+            flows: opts.flows,
+        },
         &mut shapes,
         &mut |_, at| starts.push(at),
     );
@@ -341,9 +477,17 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
     let atlas = Arc::new(ctx.fonts(|f| f.image()));
     let elements = Elements::of(geom);
     let mut c = Compiler::new(ppp, atlas);
+    c.stable = opts.stable;
     c.data.scale = scale;
     c.data.ppp = ppp;
     c.data.size = [geom.width as f32 * scale, geom.height as f32 * scale];
+    if opts.pulses {
+        let pal = style.palette_for(geom);
+        let pulsing = crate::pulse::pulsing(geom, &pal);
+        c.data.pulses = pulse_data(&pulsing, &elements, scale);
+    }
+    let mut pulses_placed = c.data.pulses.is_empty();
+    let mut marks = marks.into_iter().peekable();
     let mut layer: Option<(u8, [u32; 6])> = None;
     for (i, prim) in geom.prims.iter().enumerate() {
         let (Some(&a), Some(&b)) = (starts.get(i), starts.get(i + 1)) else {
@@ -354,37 +498,98 @@ pub fn compile(ctx: &egui::Context, geom: &Geometry, style: &Style, scale: f32) 
             if let Some((k, at)) = layer {
                 c.close_layer(k, at);
             }
+            // 循环动效的环画在第一个节点层之前（节点盖住环的内侧，环在边之上）。
+            if !pulses_placed && matches!(prim.role(), Role::Node(_)) {
+                c.place_pulses();
+                pulses_placed = true;
+            }
             layer = Some((key, c.lens()));
         }
         let id = elements.id(prim.role()).map_or(0, |e| e + 1);
         let list = &shapes[a..b];
         c.in_text = matches!(prim, Prim::Text { .. });
-        if c.sdf_node(prim, list, scale, id) {
-            continue;
-        }
-        if key.is_multiple_of(2) && needs_strict(list) {
-            // 图元自己有"描边之后又填充"（叠放的文档、叠放的矩形）：层内按种类画会让后面的描边透过前面的
-            // 填充。这个图元按形状顺序逐个出绘制命令，之后重新开层。
-            if let Some((k, at)) = layer {
+        // 前面图元里没用上的虚线规格（SDF 节点不经形状）跳过。
+        while marks.next_if(|m| m.0 < a).is_some() {}
+        if !c.sdf_node(prim, list, scale, id) {
+            let strict = key.is_multiple_of(2) && needs_strict(list);
+            if strict && let Some((k, at)) = layer {
+                // 图元自己有"描边之后又填充"（叠放的文档、叠放的矩形）：层内按种类画会让后面的描边透过前面的
+                // 填充。这个图元按形状顺序逐个出绘制命令，之后重新开层。
                 c.close_layer(k, at);
             }
-            for s in list {
+            for (k, s) in list.iter().enumerate() {
+                // 这个形状是着色器虚线（GPU 编译时 `shapes_with` 记下的规格）。
+                c.dash = marks.next_if(|m| m.0 == a + k).map(|m| m.1);
                 let at = c.lens();
                 c.shape(s, id);
-                c.close_layer(0, at);
+                if strict {
+                    c.close_layer(0, at);
+                }
             }
-            layer = Some((key, c.lens()));
-            continue;
+            c.dash = None;
+            if strict {
+                layer = Some((key, c.lens()));
+            }
         }
-        for s in list {
-            c.shape(s, id);
-        }
+        c.mark_runs(i as u32);
     }
     if let Some((k, at)) = layer {
         c.close_layer(k, at);
     }
+    if !pulses_placed {
+        c.place_pulses();
+    }
     c.data.elements = elements;
     c.data
+}
+
+/// 循环动效的环 → 起止实例（档位空间）。示例：一个呼吸的圆节点 -> 一个点实例对，`ids` 是节点元素号 + 1。
+fn pulse_data(pulsing: &[crate::pulse::Pulsing], elements: &Elements, scale: f32) -> PulseData {
+    let mut out = PulseData::default();
+    for p in pulsing {
+        let id = elements.id(Role::Node(p.node)).map_or(0, |e| e + 1);
+        for ring in &p.rings {
+            match p.outline {
+                Outline::Circle { center, radius } => {
+                    let inst = |e: &RingEnd| PointInstance {
+                        center: [center.x * scale, center.y * scale],
+                        radius: (radius + e.grow) * scale,
+                        stroke_width: e.band * scale,
+                        fill: pack(e.fill),
+                        stroke: pack(e.stroke),
+                        shape: point_shape::CIRCLE,
+                    };
+                    out.points.from.push(inst(&ring.from));
+                    out.points.to.push(inst(&ring.to));
+                    out.points.rings.push(*ring);
+                    out.points.ids.push(id);
+                }
+                Outline::Rect { rect, corner } => {
+                    let inst = |e: &RingEnd| {
+                        let r = Rect::from_min_max(
+                            (rect.min.to_vec2() * scale).to_pos2(),
+                            (rect.max.to_vec2() * scale).to_pos2(),
+                        )
+                        .expand((e.grow + e.band) * scale);
+                        RectInstance {
+                            min: [r.min.x, r.min.y],
+                            max: [r.max.x, r.max.y],
+                            radius: [(corner + e.grow + e.band) * scale; 4],
+                            stroke_width: e.band * scale,
+                            fill: pack(e.fill),
+                            stroke: pack(e.stroke),
+                            paint: 0,
+                        }
+                    };
+                    out.rects.from.push(inst(&ring.from));
+                    out.rects.to.push(inst(&ring.to));
+                    out.rects.rings.push(*ring);
+                    out.rects.ids.push(id);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 编译状态：细分器、字体图集与输出。
@@ -399,6 +604,14 @@ struct Compiler {
     ppp: f32,
     /// 正在编译文字图元（矩形是文字底色，进 [`Kind::LabelRects`]）。
     in_text: bool,
+    /// 结构稳定（[`CompileOpts::stable`]）。
+    stable: bool,
+    /// 正在编译的形状是着色器虚线（规格，局部单位）。
+    dash: Option<Dash>,
+    /// 虚线规格 → 颜料表记录号（相同的共用）。
+    dash_recs: HashMap<[u32; 3], u32>,
+    /// 上一个图元结束时各种实例的长度（[`Compiler::mark_runs`]）。
+    run_end: [usize; KINDS],
 }
 
 impl Compiler {
@@ -415,7 +628,59 @@ impl Compiler {
             atlas,
             ppp,
             in_text: false,
+            stable: false,
+            dash: None,
+            dash_recs: HashMap::new(),
+            run_end: [0; KINDS],
         }
+    }
+
+    /// 图元 `prim` 编完：长了的每种实例记一段区间。示例：图元 3 出了 2 个点 -> `runs[2]` 加 `(3, 终点)`。
+    fn mark_runs(&mut self, prim: u32) {
+        let now = self.data.lens();
+        for (k, &n) in now.iter().enumerate() {
+            if n > self.run_end[k] {
+                self.data.runs[k].push((prim, n as u32));
+                self.run_end[k] = n;
+            }
+        }
+    }
+
+    /// 在这里出循环动效的两条绘制命令（矩形环、点环）。示例：3 个圆节点在呼吸 -> `Draw { PulsePoints, 0..3 }`。
+    fn place_pulses(&mut self) {
+        let (r, p) = (
+            self.data.pulses.rects.ids.len() as u32,
+            self.data.pulses.points.ids.len() as u32,
+        );
+        if r > 0 {
+            self.data.draws.push(Draw {
+                kind: Kind::PulseRects,
+                range: 0..r,
+            });
+        }
+        if p > 0 {
+            self.data.draws.push(Draw {
+                kind: Kind::PulsePoints,
+                range: 0..p,
+            });
+        }
+    }
+
+    /// 虚线规格的颜料表记录号（相同的共用；表满时 `None`，退回实线）。示例：两条 3 / 3 的点线 -> 同一个记录号。
+    fn dash_record(&mut self, d: Dash) -> Option<u32> {
+        let key = [d.on.to_bits(), d.off.to_bits(), d.speed.to_bits()];
+        if let Some(&r) = self.dash_recs.get(&key) {
+            return Some(r);
+        }
+        if self.data.paints.records_full() {
+            return None;
+        }
+        let r = self
+            .data
+            .paints
+            .push_record(&dash_record(d.on, d.off, d.speed));
+        self.dash_recs.insert(key, r);
+        Some(r)
     }
 
     /// 各种类当前的长度（层的起点）：`[网格索引, 矩形, 点, 线段, 文字底色, 字形顶点]`。示例：空 -> `[0; 6]`。
@@ -443,6 +708,7 @@ impl Compiler {
                 Kind::Segments => 3,
                 Kind::LabelRects => 4,
                 Kind::Glyphs => 5,
+                Kind::PulseRects | Kind::PulsePoints => continue,
             };
             if now[k] <= at[k] {
                 continue;
@@ -558,7 +824,10 @@ impl Compiler {
                 }
             }
             Shape::Circle(c) => {
-                if c.fill.a() == 0 && (c.stroke.width <= 0.0 || c.stroke.color.a() == 0) {
+                if !self.stable
+                    && c.fill.a() == 0
+                    && (c.stroke.width <= 0.0 || c.stroke.color.a() == 0)
+                {
                     return;
                 }
                 self.data.points.push(PointInstance {
@@ -638,21 +907,39 @@ impl Compiler {
     /// 折线 → 线段实例（与 eguichart `polyline` 相同：去掉重合点，相邻段做斜接，开放折线两端平头）。
     ///
     /// 示例：`[(0,0), (10,0), (10,10)]`、开放 -> 两个实例，第一个 flags 有"后一段"，第二个有"前一段"。
+    ///
+    /// 结构稳定时不去重点、不丢零宽 / 透明的线；着色器虚线（`self.dash`）时每段带路径起点到 `a` 的长度与
+    /// 虚线记录号。
     fn polyline(&mut self, pts: &[Pos2], closed: bool, width: f32, color: Color32, id: u32) {
-        if width <= 0.0 || color.a() == 0 {
+        if !self.stable && (width <= 0.0 || color.a() == 0) {
             return;
         }
         let mut pts: Vec<Pos2> = pts.to_vec();
-        pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
-        while closed && pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-4 {
-            pts.pop();
+        if !self.stable {
+            pts.dedup_by(|a, b| (*a - *b).length_sq() < 1e-6);
+            while closed && pts.len() > 2 && (pts[0] - pts[pts.len() - 1]).length_sq() < 1e-4 {
+                pts.pop();
+            }
         }
         if pts.len() < 2 {
             return;
         }
+        let dash = match self.dash {
+            Some(d) => self
+                .dash_record(d)
+                .map(|r| (segment_flags::DASH | (r << segment_flags::DASH_SHIFT), d)),
+            None => None,
+        };
+        if dash.is_some() {
+            self.data.dashed = true;
+        }
+        if dash.is_some_and(|(_, d)| d.speed != 0.0) {
+            self.data.flowing = true;
+        }
         let n = pts.len();
         let count = if closed && n > 2 { n } else { n - 1 };
         let p = |i: usize| [pts[i].x, pts[i].y];
+        let mut s0 = 0.0f32;
         for i in 0..count {
             let (ia, ib) = (i, (i + 1) % n);
             let mut flags = 0u32;
@@ -674,6 +961,11 @@ impl Compiler {
             } else {
                 p(ib)
             };
+            let (flags, paint) = match dash {
+                Some((bits, _)) => (flags | bits, s0.to_bits()),
+                None => (flags, 0),
+            };
+            s0 += (pts[ib] - pts[ia]).length();
             self.data.segments.push(SegmentInstance {
                 a: p(ia),
                 b: p(ib),
@@ -682,7 +974,7 @@ impl Compiler {
                 width,
                 color: pack(color),
                 flags,
-                paint: 0,
+                paint,
             });
             self.data.segment_ids.push(id);
         }
@@ -696,7 +988,11 @@ impl Compiler {
         let feather = 1.0 / self.ppp;
         let mut rect = rs.rect;
         if !(rect.width() >= 0.0 && rect.height() >= 0.0) {
-            return;
+            if !self.stable {
+                return;
+            }
+            // 结构稳定：负尺寸（过渡里从 0 长出来的框）画成空框，不丢实例。
+            rect = Rect::from_min_max(rect.min, rect.min.max(rect.max));
         }
         rect.min = rect.min.max(Pos2::new(-1e7, -1e7));
         rect.max = rect.max.min(Pos2::new(1e7, 1e7));
@@ -720,7 +1016,7 @@ impl Compiler {
                 kind = StrokeKind::Inside;
             }
         }
-        if stroke.is_empty() {
+        if stroke.is_empty() && !self.stable {
             if fill.a() == 0 {
                 return;
             }

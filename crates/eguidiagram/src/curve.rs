@@ -35,6 +35,67 @@ pub fn sample(pts: &[Pos2], curve: Curve, radius: f32) -> Vec<Pos2> {
     }
 }
 
+/// 结构稳定的采样（GPU 过渡编译）：输出点数只取决于输入点数与曲线，不取决于坐标——不去掉重合的点，
+/// 贝塞尔每段固定 [`STABLE_BEZIER_STEPS`] 段，圆角拐角总是出 7 个点（太短的拐角是 7 个重合点）。
+///
+/// 示例：`[(0,0), (0,0), (10,0)]` + `Linear` -> 原样 3 个点（`sample` 会去掉重合点）。
+pub fn sample_stable(pts: &[Pos2], curve: Curve, radius: f32) -> Vec<Pos2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    match curve {
+        Curve::Linear => pts.to_vec(),
+        Curve::Rounded => {
+            let mut out = vec![pts[0]];
+            for i in 1..pts.len() - 1 {
+                let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
+                let r = radius
+                    .min((b - a).length() / 2.0)
+                    .min((c - b).length() / 2.0);
+                let dir = |v: egui::Vec2| {
+                    let n = v.normalized();
+                    if n.is_finite() { n } else { egui::Vec2::ZERO }
+                };
+                let p1 = b + dir(a - b) * r.max(0.0);
+                let p2 = b + dir(c - b) * r.max(0.0);
+                for k in 0..=6 {
+                    let t = k as f32 / 6.0;
+                    let q = p1.to_vec2() * (1.0 - t) * (1.0 - t)
+                        + b.to_vec2() * 2.0 * t * (1.0 - t)
+                        + p2.to_vec2() * t * t;
+                    out.push(q.to_pos2());
+                }
+            }
+            out.push(pts[pts.len() - 1]);
+            out
+        }
+        Curve::Basis => basis(pts),
+        Curve::Step => step(pts),
+        Curve::Smooth => catmull_rom(pts),
+        Curve::Bezier => {
+            if !(pts.len() - 1).is_multiple_of(3) {
+                return pts.to_vec();
+            }
+            let mut out = vec![pts[0]];
+            for k in (0..pts.len() - 1).step_by(3) {
+                for i in 1..=STABLE_BEZIER_STEPS {
+                    let t = i as f32 / STABLE_BEZIER_STEPS as f32;
+                    let u = 1.0 - t;
+                    let v = pts[k].to_vec2() * (u * u * u)
+                        + pts[k + 1].to_vec2() * (3.0 * u * u * t)
+                        + pts[k + 2].to_vec2() * (3.0 * u * t * t)
+                        + pts[k + 3].to_vec2() * (t * t * t);
+                    out.push(v.to_pos2());
+                }
+            }
+            out
+        }
+    }
+}
+
+/// 结构稳定采样时每段贝塞尔的段数（[`sample`] 按长度自适应 8..=64 段）。
+pub const STABLE_BEZIER_STEPS: usize = 24;
+
 /// 三次贝塞尔链（`P0 C1 C2 P1 C3 C4 P2 …`）采样；点数不是 `3k + 1` 时原样当折线。
 ///
 /// 示例：`[(0,0), (0,10), (10,10), (10,20)]` -> 从 (0,0) 到 (10,20) 的 S 形，共 1 + 8 个点。

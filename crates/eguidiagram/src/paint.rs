@@ -2,6 +2,7 @@
 //! 与箭头；子图框；序列图的生命线、激活条、便签、片段。颜色来自 [`Palette`]，`style` / `classDef` /
 //! `linkStyle` 的颜色照用。只画与裁剪区相交的图元。
 
+use crate::dash::{self, Dash};
 use crate::style::{Palette, Style, mix, rgb};
 use egui::{
     self, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, epaint::Mesh, pos2, text::LayoutJob,
@@ -10,7 +11,60 @@ use egui::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use vizshape::geom::{self as g, Align, Curve, Geometry, LineKind, Marker, Prim, Role, ShapeKind};
+use vizshape::motion::Flow;
 use vizshape::text::Label;
+
+/// 虚线怎么出：CPU 按相位切成线段，或 GPU 编译时整条线出一个折线形状并记下规格（着色器按路径长度做虚线）。
+pub enum Dashes<'a> {
+    /// CPU：切成线段；`time` 是循环时间（秒），流动的边按 `速度 × time` 平移相位。
+    Cut {
+        /// 循环时间（秒）。
+        time: f32,
+    },
+    /// GPU 编译：每条虚线是一个开放的折线形状，`(形状下标, 规格)` 按形状顺序追加到这里。
+    Mark(&'a mut Vec<(usize, Dash)>),
+}
+
+/// 生成形状的选项（[`shapes_with`]）。
+pub struct Emit<'a> {
+    /// 虚线的出法。
+    pub dashes: Dashes<'a>,
+    /// 结构稳定（GPU 过渡编译）：形状的数量与种类只取决于图元的结构，不取决于坐标——曲线采样不去重点、
+    /// 箭头方向退化时照样出箭头。
+    pub stable: bool,
+    /// 覆盖几何里的边流动（过渡的起点几何用终点的流动编译，两边结构一致）；`None` 用几何自己的。
+    pub flows: Option<&'a [(usize, Flow)]>,
+}
+
+impl Emit<'_> {
+    /// CPU 的默认画法：在循环时间 `time`（秒）切虚线。示例：`Emit::cpu(0.0)` 与 [`shapes_into`] 相同。
+    pub fn cpu(time: f32) -> Emit<'static> {
+        Emit {
+            dashes: Dashes::Cut { time },
+            stable: false,
+            flows: None,
+        }
+    }
+
+    /// 出一条虚线：CPU 静止虚线用 egui `dashed_line`（与之前逐字节相同），流动的按相位切；GPU 编译出整条折线。
+    ///
+    /// 示例：`Mark` 模式、5 个点 -> 一个折线形状，`marks` 加一条 `(下标, dash)`。
+    fn dashed(&mut self, out: &mut Vec<Shape>, pts: Vec<Pos2>, stroke: Stroke, d: Dash) {
+        match &mut self.dashes {
+            Dashes::Cut { .. } if d.speed == 0.0 => {
+                out.extend(Shape::dashed_line(&pts, stroke, d.on, d.off));
+            }
+            Dashes::Cut { time } => dash::cut(&pts, d, d.phase(*time), stroke, out),
+            Dashes::Mark(marks) => {
+                if pts.len() < 2 {
+                    return;
+                }
+                marks.push((out.len(), d));
+                out.push(Shape::line(pts, stroke));
+            }
+        }
+    }
+}
 
 /// 屏幕变换：图坐标 → 屏幕坐标。
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +130,29 @@ pub fn shapes_into(
     out: &mut Vec<Shape>,
     mark: &mut dyn FnMut(usize, usize),
 ) {
+    shapes_with(painter, geom, tf, style, &mut Emit::cpu(0.0), out, mark);
+}
+
+/// 同 [`shapes_into`]，按 `emit` 出虚线（流动的边按相位切，或 GPU 编译时记下规格）与选择结构稳定的画法。
+///
+/// 示例：边 0 有 `Flow { dash: [9, 5], speed: 45 }`、`Emit::cpu(1.0)` -> 边 0 的虚线比 `time 0` 平移 45 单位 × 缩放。
+pub fn shapes_with(
+    painter: &Painter,
+    geom: &Geometry,
+    tf: Transform,
+    style: &Style,
+    emit: &mut Emit<'_>,
+    out: &mut Vec<Shape>,
+    mark: &mut dyn FnMut(usize, usize),
+) {
+    // 边下标 → 流动（覆盖这条边的线型）。
+    let mut flow_of: Vec<Option<Flow>> = Vec::new();
+    for &(i, f) in emit.flows.unwrap_or(&geom.flows) {
+        if flow_of.len() <= i {
+            flow_of.resize(i + 1, None);
+        }
+        flow_of[i] = Some(f);
+    }
     let palette = style.palette_for(geom);
     let pal = &palette;
     let clip = painter.clip_rect().expand(4.0);
@@ -117,7 +194,7 @@ pub fn shapes_into(
                 if !clip.intersects(r.expand(4.0)) {
                     continue;
                 }
-                shape_prim(out, r, *kind, paint, *role, tf.scale, pal);
+                shape_prim(out, emit, r, *kind, paint, *role, tf.scale, pal);
             }
             Prim::Path {
                 points,
@@ -135,10 +212,15 @@ pub fn shapes_into(
                     continue;
                 }
                 let curve = edge_curve(geom, *role);
+                let flow = match role {
+                    Role::Edge(i) => flow_of.get(*i).copied().flatten(),
+                    _ => None,
+                };
                 path_prim(
                     out,
+                    emit,
                     pts,
-                    stroke,
+                    (stroke, flow),
                     (*start, *end),
                     *role,
                     (tf.scale, curve),
@@ -251,6 +333,7 @@ fn stroke_width(paint: &g::Paint, base: f32, scale: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn shape_prim(
     out: &mut Vec<Shape>,
+    emit: &mut Emit<'_>,
     r: Rect,
     kind: ShapeKind,
     paint: &g::Paint,
@@ -281,7 +364,7 @@ fn shape_prim(
             );
             let rect = to_grect(r);
             let outline = crate::outline::node_outline(shape, rect);
-            draw_outline(out, &outline, fill, stroke, paint.dashed);
+            draw_outline(out, emit, &outline, fill, stroke, paint.dashed);
         }
         ShapeKind::Cluster => {
             out.push(Shape::rect_filled(
@@ -294,7 +377,7 @@ fn shape_prim(
                 paint.stroke.map(rgb).unwrap_or(pal.cluster_stroke),
             );
             if paint.dashed {
-                dashed_closed(out, &rect_points(r), stroke, scale);
+                dashed_closed(out, emit, &rect_points(r), stroke, scale);
             } else {
                 out.push(Shape::rect_stroke(
                     r,
@@ -389,6 +472,7 @@ fn gp(p: g::Point) -> Pos2 {
 /// 画形状轮廓：后面的叠层 → 主轮廓 → 前面的多边形 → 装饰线。
 fn draw_outline(
     out: &mut Vec<Shape>,
+    emit: &mut Emit<'_>,
     o: &crate::outline::Outline,
     fill: Color32,
     stroke: Stroke,
@@ -401,43 +485,50 @@ fn draw_outline(
         return;
     }
     let fill = if o.solid { stroke.color } else { fill };
-    let polygon = |out: &mut Vec<Shape>, poly: &[g::Point], fill: Color32| {
+    let polygon = |out: &mut Vec<Shape>, emit: &mut Emit<'_>, poly: &[g::Point], fill: Color32| {
         let pts: Vec<Pos2> = poly.iter().map(|p| gp(*p)).collect();
         fill_polygon(out, &pts, fill);
         if dashed {
-            dashed_closed(out, &pts, stroke, 1.0);
+            dashed_closed(out, emit, &pts, stroke, 1.0);
         } else {
             out.push(Shape::closed_line(pts, stroke));
         }
     };
     let behind = o.behind.min(o.polys.len().saturating_sub(1));
     for poly in o.polys.iter().skip(1).take(behind).rev() {
-        polygon(out, poly, fill);
+        polygon(out, emit, poly, fill);
     }
     if let Some(main) = o.polys.first() {
-        polygon(out, main, fill);
+        polygon(out, emit, main, fill);
     }
     for poly in o.polys.iter().skip(1 + behind) {
         // 前面的多边形（终点圆的实心内圆、沙漏的下半）。
         let inner_fill = if o.front_solid { stroke.color } else { fill };
-        polygon(out, poly, inner_fill);
+        polygon(out, emit, poly, inner_fill);
     }
     for line in &o.lines {
         out.push(Shape::line(line.iter().map(|p| gp(*p)).collect(), stroke));
     }
 }
 
-fn dashed_closed(out: &mut Vec<Shape>, pts: &[Pos2], stroke: Stroke, scale: f32) {
+/// 闭合轮廓的虚线（回到起点）。示例：矩形四个角 -> 五个点的折线按 5 / 3 切。
+fn dashed_closed(
+    out: &mut Vec<Shape>,
+    emit: &mut Emit<'_>,
+    pts: &[Pos2],
+    stroke: Stroke,
+    scale: f32,
+) {
     let mut closed = pts.to_vec();
     if let Some(first) = pts.first() {
         closed.push(*first);
     }
-    out.extend(Shape::dashed_line(
-        &closed,
+    emit.dashed(
+        out,
+        closed,
         stroke,
-        5.0 * scale.max(0.6),
-        3.0 * scale.max(0.6),
-    ));
+        Dash::fixed(5.0 * scale.max(0.6), 3.0 * scale.max(0.6)),
+    );
 }
 
 /// 填充多边形：凸多边形交给 egui（带抗锯齿），凹多边形用耳切法三角化（边由描边盖住）。
@@ -614,10 +705,13 @@ fn figure(out: &mut Vec<Shape>, r: Rect, kind: ShapeKind, scale: f32, pal: &Pale
     }
 }
 
+/// 折线图元：线（实线 / 点线 / 流动的虚线）、按曲线采样、两端标记。`flow` 覆盖线型（边流动）。
+#[allow(clippy::too_many_arguments)]
 fn path_prim(
     out: &mut Vec<Shape>,
+    emit: &mut Emit<'_>,
     mut pts: Vec<Pos2>,
-    stroke: &g::Stroke,
+    (stroke, flow): (&g::Stroke, Option<Flow>),
     (start, end): (Marker, Marker),
     role: Role,
     (scale, curve): (f32, Curve),
@@ -650,9 +744,13 @@ fn path_prim(
         } else {
             (pts[0], pts[1])
         };
-        let dir = (tip - prev).normalized();
+        let mut dir = (tip - prev).normalized();
         if !dir.is_finite() || dir == egui::Vec2::ZERO {
-            continue;
+            if !emit.stable {
+                continue;
+            }
+            // 结构稳定：退化的末段照样出标记（过渡里两端的形状数要一致）。
+            dir = egui::Vec2::X;
         }
         let back = match marker {
             Marker::Arrow | Marker::HalfArrow { .. } => arrow * 0.85,
@@ -670,23 +768,31 @@ fn path_prim(
         }
         heads.push((marker, tip, dir));
     }
-    let routed = if matches!(role, Role::Edge(_)) {
-        crate::curve::sample(&pts, curve, 6.0 * scale)
-    } else {
-        pts
+    let routed = match role {
+        Role::Edge(_) if emit.stable => crate::curve::sample_stable(&pts, curve, 6.0 * scale),
+        Role::Edge(_) => crate::curve::sample(&pts, curve, 6.0 * scale),
+        _ => pts,
     };
-    match stroke.kind {
-        LineKind::Dotted => out.extend(Shape::dashed_line(
-            &routed,
-            line,
-            if matches!(role, Role::Edge(_)) {
-                3.0
-            } else {
-                4.0
-            } * scale.max(0.6),
-            3.0 * scale.max(0.6),
-        )),
-        _ => out.push(Shape::line(routed, line)),
+    if let Some(f) = flow {
+        // 边流动：沿路径移动的虚线（内容单位 × 缩放），覆盖原来的线型。
+        let d = Dash {
+            on: f.dash[0] * scale,
+            off: f.dash[1] * scale,
+            speed: f.speed * scale,
+        };
+        emit.dashed(out, routed, line, d);
+    } else {
+        match stroke.kind {
+            LineKind::Dotted => {
+                let on = if matches!(role, Role::Edge(_)) {
+                    3.0
+                } else {
+                    4.0
+                } * scale.max(0.6);
+                emit.dashed(out, routed, line, Dash::fixed(on, 3.0 * scale.max(0.6)));
+            }
+            _ => out.push(Shape::line(routed, line)),
+        }
     }
     for (marker, tip, dir) in heads {
         marker_shape(out, marker, tip, dir, arrow, line);
