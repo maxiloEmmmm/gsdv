@@ -10,14 +10,14 @@ description: Write and maintain detailed gsdv-spec project, task, and step docum
 
 ## Layout and IDs
 
-`$GSDV_SPEC` is `./gsdv-spec`.
+`$GSDV_SPEC` is `./gsdv-spec` of one git repository. A workspace may hold many repositories (the top folder need not be one); each has its own `gsdv-spec`, and a repository without one has no documents. Refer to another repository by its directory name: `repo#pppp` (project), `repo#pppp/tttt` (task), `repo#ssssss` or `repo#pppp/tttt/ssssss` (step), `repo/path` (a file). Two repositories with the same directory name cannot be referenced by name until one is renamed.
 
 | Level | Path | ID |
 |---|---|---|
 | Root project (ROOT_MD) | `$GSDV_SPEC/<repo_id>.root.md` | 4 chars `[0-9a-z]`; exactly one root file, otherwise stop |
 | Project (P_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/root.md` | 4 chars, unique in the repo |
 | Task (P_TASK_MD) | `$GSDV_SPEC/ps/<project_id>.<name>/<task_id>.task-<name>.md` | 4 chars, unique in the project |
-| Step | `## [ ]<step_id> title` heading inside a task | 6 chars, unique in the task |
+| Step | `## [ ]<step_id> title` heading inside a task | 6 chars; new ones unique in the repository (older duplicates keep their ID and are referenced by full path) |
 
 A task file is an introduction followed by steps:
 
@@ -37,6 +37,31 @@ Behavior spec…
 - Generate new IDs randomly and retry until unique. Never change an existing ID or derive identity from a name.
 - Malformed checkboxes, invalid or duplicate IDs, several repo roots or mixed legacy/stable roots are invalid data: report them, do not parse around them. gsdv migrates legacy `root.md`, `ps/<name>`, `task-*.md` and `## [ ] title` lazily; never create legacy data.
 - Other docs or PRDs can be referenced from a task with `@path`.
+
+## Declarations and references
+
+Two declaration lines, one per line outside code blocks (full-width or ASCII colon); the first one counts:
+
+| Line | Where | Meaning |
+|---|---|---|
+| `目标分支：release/3.2` | a step; or the repository root file as the repository default | The branch the step's change lands in. Without it the repository default applies: the root file's line, else `origin/HEAD`. A repository with neither cannot run NMK work until one is written. |
+| `意图：upload-retry` | task, project (usually a coordination item) or step | Intent ID (`[a-z0-9._-]`): every repository's change branch for it is named `nmk/<line>-<intent>`, e.g. `nmk/3.2-upload-retry`. Agree on it with the user. |
+
+References use paper style: cite `[n]` in the text and list entries at the end — a step's `### References`, a task file's final `## References`, a project root's final `## References`:
+
+```markdown
+## References
+[1] zettos-build#c77e01 — artifact metadata
+[2] zettos-task#k3f9aa — read the metadata (前置：[1])
+[3] zettos-build/docs/artifact.md
+[4] https://example.com/rfc
+```
+
+- Entries are numbered from 1 without gaps; every cited `[n]` has an entry. `../`, `./` and absolute paths are refused.
+- A step, task or project target is a **part**. `（前置：[a]，[b]）` may follow a part entry and only names other part entries of the same list: this part lands only after those parts are done.
+- **Self first**: a step lists only documents, code and URLs. Coordination across parts is written in a task or project; a task or project that lists parts is a coordination item, done when its own children and every listed part are done.
+- Work owned by someone else outside gsdv is a plain reference (URL or document), never a part.
+- After changing references run `gsdv spec graph` and check two things before handing off: no cycle (two items waiting for each other), and no node with reference in-degree above 1 (two coordination items competing for one part). Fix a competition with the user: split the part, or lift both into one shared coordination item that the two lines reference.
 
 ## What each document says
 
@@ -63,7 +88,7 @@ Example: "fix the login screen" becomes: from an expired session, opening a prot
 
 Every document states the current rules: behavior, boundaries, constraints, acceptance criteria and settled decisions. It does not record how they came about: no change or decision IDs, rounds, who built or accepted what, evidence, logs, screenshots, debates or history. That record already lives in the work ledger, the conversation and git.
 
-- When acceptance passes, the step is ticked `[x]`. The tick is the conclusion. In an NMK workspace gsdv ticks it when the accepted change lands and every case passed, so do not edit the checkbox yourself; elsewhere tick it only when every acceptance condition passed. A smoke or research run that covers part of them leaves the step open.
+- When acceptance passes, the step is ticked `[x]`. The tick is the conclusion. In an NMK workspace gsdv ticks it on the repository's spec branch when the accepted change lands and every case passed, so do not edit the checkbox yourself; elsewhere tick it only when every acceptance condition passed. A smoke or research run that covers part of them leaves the step open.
 - When a requirement changes, rewrite the rule itself so the document reads as if it had always said so. Do not append revision notes.
 - A settled decision becomes part of the rule it settles, e.g. "deleting a referenced category shows the InUse prompt", not "decided in round 2 after …".
 
@@ -76,6 +101,15 @@ Propose separate steps under the right tasks — siblings in the same task, neve
 - outcomes in one step could be accepted or returned separately.
 
 Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
+
+## Outside NMK roles (a plain agent)
+
+A plain agent in a gsdv workspace may add a step or submit development for one only after the user replied exactly `ok` in this conversation to that proposal; the permission covers the user's current turn only:
+
+- `gsdv spec add-step repo#pppp/tttt --title T --file F` creates a step (ID unique in the repository, references checked).
+- `gsdv spec submit repo#ssssss TEXT` submits development for that step to its N's manager.
+
+Without that `ok` gsdv refuses both. `gsdv spec graph` needs no confirmation.
 
 <route>
 <r.next>

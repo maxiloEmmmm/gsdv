@@ -1,12 +1,12 @@
 # NMK Suite 契约
 
-gsdv 用项目根 Makefile 的两个入口验收 step：`make nmk-catalog` 列出 Suite，`make nmk-run` 跑其中一个。gsdv 只调用入口，不理解项目怎么构建、怎么测；项目也不需要知道 gsdv 的内部。step 文档描述 case 和通过条件，K 用项目自己的工具实现 Suite，并通过这两个入口暴露出来。
+gsdv 用 step 所在仓库根 Makefile 的两个入口验收 step（多仓库工作区里每个仓库各自提供自己的 Makefile，互不相干）：`make nmk-catalog` 列出 Suite，`make nmk-run` 跑其中一个。gsdv 只调用入口，不理解项目怎么构建、怎么测；项目也不需要知道 gsdv 的内部。step 文档描述 case 和通过条件，K 用项目自己的工具实现 Suite，并通过这两个入口暴露出来。
 
 实现：`crates/gsdv-core/src/nmk_contract.rs`（判别值与判定）、`crates/gsdv-core/src/nmk_runs.rs`（调用与证据）。
 
 ## 调用方式
 
-gsdv 在候选提交的独立 checkout（运行目录 `runs/rN`）里、工作区所在目录执行：
+gsdv 在候选提交的独立 checkout（运行目录 `runs/<repo-key>/rN`，每个仓库一组目录以复用构建缓存，槽位池全工作区共享）里、仓库根执行：
 
 ```sh
 make -s --no-print-directory <入口>
@@ -138,7 +138,8 @@ output/<suite>/            NMK_OUTPUT_DIR：项目写入的证据
 ## 何时运行
 
 - K 用 `gsdv nmk run CHANGE --plan PLAN` 自测分支头。一次调用覆盖排队、执行和判定；stderr 实时显示阶段和项目诊断，stdout 最终返回一个 JSON，其中 `probe` 为判定，`assessment` 为每个 case 的判定，`candidate` 和 `evidence` 分别是提交和证据目录。Ctrl-C 或结束调用进程会取消本次自测，并释放已取得的租约。
-- `result` 在「主干 + 交付」的候选提交上跑 gate。用户验收后，如果主干已前移，gsdv 在新的合入候选上复跑。
+- `result` 在「目标分支 + 交付」的候选提交上跑 gate。用户验收后，如果目标分支已前移，gsdv 在新的合入候选上复跑。
+- step 的 case 一律从该仓库规格分支上的文档读取，不从候选提交读（发版线上的文档可能过时）。
 - GUI 和 TUI 的「NMK 设置」可设置全局 Suite 并发数。留空时使用启动环境中的 `GSDV_NMK_RUN_DIRS`，未设置时为 3。保存立即作用于排队的运行，调低上限时已开始的 Suite 正常完成。
 
 ## 最小样例 Makefile
