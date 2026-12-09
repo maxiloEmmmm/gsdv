@@ -322,7 +322,7 @@ impl ChartBlocks {
         id: u64,
         result: super::diagram::DiagramBuild,
     ) -> bool {
-        let applied = self.diagrams.apply_built(id, result);
+        let applied = self.diagrams.apply_built(id, result, Instant::now());
         if applied {
             self.layout_generation = self.layout_generation.wrapping_add(1);
         }
@@ -373,12 +373,13 @@ impl ChartBlocks {
             .is_some_and(|entry| entry.state.apply(action))
     }
 
-    /// 可见图表里最早的动画帧时间。
+    /// 可见图表与图块（mermaid / g6 的过渡、循环动效）里最早的动画帧时间。
     pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
         self.entries
             .values()
             .filter(|entry| entry.visible)
             .filter_map(|entry| entry.chart()?.next_frame(now))
+            .chain(self.diagrams.next_frame(now))
             .min()
     }
 
@@ -392,7 +393,7 @@ impl ChartBlocks {
                     .rendered
                     .as_ref()
                     .is_some_and(|rendered| rendered.animating)
-        })
+        }) || self.diagrams.animating()
     }
 
     /// 上一帧出现在屏幕上、还没播 enter 动画的图表从现在开始播放。返回是否有图表开始。
@@ -411,6 +412,8 @@ impl ChartBlocks {
                 started = true;
             }
         }
+        // g6 图块同样等到第一次出现在屏幕上再播 enter。
+        started |= self.diagrams.start_visible_enters(now);
         started
     }
 
@@ -419,6 +422,7 @@ impl ChartBlocks {
         for entry in self.entries.values_mut() {
             entry.visible = false;
         }
+        self.diagrams.begin_frame();
     }
 }
 
@@ -982,11 +986,16 @@ impl TuiChartRenderer<'_> {
         }
         let focused = self.focused == Some(block.id);
         let max_rows = super::diagram::max_view_rows(self.viewport_rows);
-        if let Some(rect) =
-            self.charts
-                .diagrams
-                .draw(lines, block.id, area, skip, block.width, max_rows, focused)
-        {
+        if let Some(rect) = self.charts.diagrams.draw(
+            lines,
+            block.id,
+            area,
+            skip,
+            block.width,
+            max_rows,
+            focused,
+            self.now,
+        ) {
             self.hit_regions.push(HitRegion {
                 rect,
                 left: Some(HitAction::ChartArea(ChartRegion {

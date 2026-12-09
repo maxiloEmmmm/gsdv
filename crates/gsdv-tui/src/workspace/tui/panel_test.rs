@@ -518,3 +518,49 @@ fn md_blocks_render_mermaid_diagrams_through_the_shared_renderer() {
         "rendered, not shown as code"
     );
 }
+
+/// 测试辅助：在当前线程完成面板 md 块图的后台构建（含过渡）。示例：`set` 改了块文本后 -> 过渡开始。
+fn finish_diagrams(view: &mut PanelView) {
+    for (key, request, _) in std::mem::take(&mut view.diagram_requests) {
+        let id = request.id;
+        let (result, _) = super::super::diagram::build_diagram_resolved(request, None);
+        view.apply_diagram_built(&key, id, result);
+    }
+}
+
+#[test]
+fn md_block_diagram_updates_transition_and_hidden_panels_stay_idle() {
+    let before = "```mermaid\nflowchart LR\n  a[Client] --> b[API]\n```\n";
+    let after = "```mermaid\nflowchart LR\n  a[Client] --> b[API] --> c[Cache]\n```\n";
+    let mut panels = panels_with(&[json!({"op": "layout", "blocks": [
+        {"id": "m", "type": "md", "text": before}
+    ]})]);
+    let mut view = PanelView::default();
+    sync_view(&mut view, 1, &panels);
+    finish_diagrams(&mut view);
+    view.begin_frame();
+    render(&panels, &mut view, (120, 40));
+    assert!(!view.animating(), "static mermaid: no extra frames");
+    assert_eq!(view.next_frame(Instant::now()), None);
+    // 面板内容被更新：同一块（第 1 个 mermaid 块）从当前画面过渡到新图。
+    apply_event(&mut panels, json!({"op": "set", "id": "m", "text": after}));
+    sync_view(&mut view, 2, &panels);
+    assert!(
+        view.diagram_requests
+            .iter()
+            .all(|(_, request, _)| request.morph.is_some()),
+        "the drawn block sends its current frame"
+    );
+    finish_diagrams(&mut view);
+    view.begin_frame();
+    render(&panels, &mut view, (120, 40));
+    assert!(
+        view.animating(),
+        "a drawn diagram mid-transition needs frames"
+    );
+    assert!(view.next_frame(Instant::now()).is_some());
+    // 面板收起（下一帧没画）：不唤醒。
+    view.begin_frame();
+    assert!(!view.animating());
+    assert_eq!(view.next_frame(Instant::now()), None);
+}
