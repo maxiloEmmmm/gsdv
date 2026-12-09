@@ -23,7 +23,6 @@ fn ready(blocks: &mut ChartBlocks, markdown: &str) -> Vec<u64> {
         blocks.apply_built(
             *id,
             crate::workspace::chart_block::build_chart(source, Some("#0b1016")),
-            Instant::now(),
         );
     }
     // 静态断言：跳过 enter 动画（动画测试自己打开）。
@@ -156,7 +155,6 @@ fn editing_chart_in_place_morphs_existing_chart() {
     blocks.apply_built(
         new_id,
         crate::workspace::chart_block::build_chart(&requests[0].1, None),
-        now,
     );
     let entry = blocks.entries.get_mut(&new_id).unwrap();
     let ChartBody::Ready(chart) = &mut entry.body else {
@@ -179,7 +177,6 @@ fn stale_build_results_for_removed_blocks_are_dropped() {
     assert!(!blocks.apply_built(
         id,
         crate::workspace::chart_block::build_chart(&source, None),
-        Instant::now()
     ));
 }
 
@@ -609,7 +606,7 @@ fn ready_with_origin(
     let mut deps = Vec::new();
     for request in blocks.take_build_requests() {
         let (result, meta) = request.build(Some(origin), "#0b1016");
-        blocks.apply_built_meta(request.id, result, &meta, Instant::now());
+        blocks.apply_built_meta(request.id, result, &meta);
         deps.push((request.id, meta.deps));
     }
     for entry in blocks.entries.values_mut() {
@@ -696,7 +693,7 @@ fn changed_data_file_rebuilds_block_with_update_animation() {
     let requests = blocks.take_build_requests();
     assert_eq!(requests.len(), 1);
     let (result, meta) = requests[0].build(Some(&origin), "#0b1016");
-    blocks.apply_built_meta(id, result, &meta, now);
+    blocks.apply_built_meta(id, result, &meta);
     let ChartBody::Ready(chart) = &mut blocks.entries.get_mut(&id).unwrap().body else {
         panic!("chart ready");
     };

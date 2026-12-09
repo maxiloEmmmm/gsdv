@@ -33,5 +33,3 @@ impl WorkspaceApp {
         self.enter_nmk_workspace();
     }
 }
-
-pub(super) use shared::navigation::*;

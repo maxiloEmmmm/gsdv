@@ -116,8 +116,8 @@ pub enum AppEvent {
     },
     /// Workflow Agent 分层 sidecar 后台保存完成。
     WorkflowAgentSidecarSaved {
-        /// 所属 workspace。
-        index: usize,
+        /// 所属 workspace 的根路径（写入时的快照）。
+        workspace_path: PathBuf,
         /// 保存或删除的 workspace 相对 sidecar 路径。
         sidecar_path: PathBuf,
         /// 本次后台写入使用的快照代次。

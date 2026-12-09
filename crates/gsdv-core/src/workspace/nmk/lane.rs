@@ -570,7 +570,7 @@ impl WorkspaceRuntime {
         } else {
             self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);
         }
-        self.push_toast(format!("NMK lane: {error}"), theme::danger());
+        self.push_toast(format!("NMK lane: {error}"), ToastLevel::Error);
     }
 
     /// Install a rebuilt trial worktree. Checked or waiting deliveries that got in route now;

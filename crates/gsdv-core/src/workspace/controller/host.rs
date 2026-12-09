@@ -91,8 +91,10 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
     pub pending_workflow_agent_binding: Option<(usize, WorkflowAgentBinding)>,
-    /// 按 workspace 与 sidecar 合并的 Workflow Agent 后台写队列。
-    pub workflow_agent_sidecar_saves: BTreeMap<(usize, PathBuf), WorkflowAgentSidecarSaveState>,
+    /// 按 (workspace 路径, sidecar) 合并的 Workflow Agent 后台写队列。
+    ///
+    /// 用路径而不是下标做键：关闭左侧 workspace 后在途结果仍能对上。
+    pub workflow_agent_sidecar_saves: BTreeMap<(PathBuf, PathBuf), WorkflowAgentSidecarSaveState>,
     /// 每个 workspace 的左侧面板当前 tab。
     pub outline_panel_tabs: Vec<OutlinePanelTab>,
     /// 每个 workspace 的 workflow tree 和片段编辑状态。

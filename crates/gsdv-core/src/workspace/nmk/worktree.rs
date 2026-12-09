@@ -280,7 +280,7 @@ impl WorkspaceRuntime {
                 );
                 log::warn!("NMK worktree for {worker} failed: {error}");
                 self.pause_nmk_for_delivery_failure(path, worker, &error);
-                self.push_toast(format!("{worker} worktree: {error}"), theme::danger());
+                self.push_toast(format!("{worker} worktree: {error}"), ToastLevel::Error);
             }
         }
         let has_mail = self
@@ -297,7 +297,7 @@ impl WorkspaceRuntime {
             && !self.nmk_host_running(index, worker)
             && let Err(error) = self.start_nmk_node(index, worker)
         {
-            self.push_toast(format!("{worker}: {error}"), theme::danger());
+            self.push_toast(format!("{worker}: {error}"), ToastLevel::Error);
         }
         // After the start: a resumed K first gets its recovery summary, then these notes.
         if let Some((change, plan, markers)) = conflicted {

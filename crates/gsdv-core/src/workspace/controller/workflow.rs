@@ -253,8 +253,8 @@ pub trait WorkflowActions: WorkspaceHost {
         let Some(workspace) = self.workspace.workspaces.get(index) else {
             return;
         };
-        let key = (index, sidecar_path.clone());
         let workspace_path = workspace.path.clone();
+        let key = (workspace_path.clone(), sidecar_path);
         let agents = workspace.subagents.clone();
         let should_start = match self.workflow_agent_sidecar_saves.get_mut(&key) {
             Some(state) => {
@@ -265,7 +265,7 @@ pub trait WorkflowActions: WorkspaceHost {
             }
             None => {
                 self.workflow_agent_sidecar_saves.insert(
-                    key,
+                    key.clone(),
                     WorkflowAgentSidecarSaveState {
                         workspace_path,
                         agents,
@@ -277,14 +277,13 @@ pub trait WorkflowActions: WorkspaceHost {
             }
         };
         if should_start {
-            self.start_workflow_agent_sidecar_save(index, sidecar_path);
+            self.start_workflow_agent_sidecar_save(key);
         }
     }
     /// 启动一个 sidecar 当前最新快照的后台写入。
     ///
     /// 适用场景：首次 dirty 或上一代写完后仍有更新。例：revision 2 等 revision 1 完成后启动。
-    fn start_workflow_agent_sidecar_save(&mut self, index: usize, sidecar_path: PathBuf) {
-        let key = (index, sidecar_path.clone());
+    fn start_workflow_agent_sidecar_save(&mut self, key: (PathBuf, PathBuf)) {
         let Some(state) = self.workflow_agent_sidecar_saves.get_mut(&key) else {
             return;
         };
@@ -292,17 +291,18 @@ pub trait WorkflowActions: WorkspaceHost {
             return;
         }
         state.in_flight = true;
-        let workspace_path = state.workspace_path.clone();
+        let (workspace_path, sidecar_path) = key;
         let agents = state.agents.clone();
         let revision = state.revision;
         let tx = self.events.clone();
 
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
         self.workspace.background_runtime.spawn(async move {
+            let task_workspace = workspace_path.clone();
             let task_sidecar = sidecar_path.clone();
             let result = tokio::task::spawn_blocking(move || {
                 crate::workflow::save_local_workflow_agent_sidecar(
-                    &workspace_path,
+                    &task_workspace,
                     &task_sidecar,
                     &agents,
                 )
@@ -310,7 +310,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
             let _ = tx.send(AppEvent::WorkflowAgentSidecarSaved {
-                index,
+                workspace_path,
                 sidecar_path,
                 revision,
                 result,
@@ -325,18 +325,19 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 适用场景：后台 writer AppEvent。例：revision 1 完成但 latest=3 -> 直接写 revision 3。
     fn finish_workflow_agent_sidecar_save(
         &mut self,
-        index: usize,
+        workspace_path: PathBuf,
         sidecar_path: PathBuf,
         revision: u64,
     ) -> bool {
-        let key = (index, sidecar_path.clone());
+        let key = (workspace_path, sidecar_path);
         let Some(state) = self.workflow_agent_sidecar_saves.get_mut(&key) else {
             return false;
         };
         state.in_flight = false;
         let restart = state.revision > revision;
         if restart {
-            self.start_workflow_agent_sidecar_save(index, sidecar_path);
+            // 快照自带 workspace 路径：即使 workspace 已关闭也写完最新一代。
+            self.start_workflow_agent_sidecar_save(key);
         } else {
             self.workflow_agent_sidecar_saves.remove(&key);
         }
@@ -1248,9 +1249,14 @@ pub trait WorkflowActions: WorkspaceHost {
                 sidecars.insert(next);
             }
         }
+        let workspace_path = self
+            .workspace
+            .workspaces
+            .get(index)
+            .map(|workspace| workspace.path.clone());
         self.workflow_agent_sidecar_saves
-            .retain(|(workspace_index, path), _| {
-                *workspace_index != index || !path.starts_with(old_prefix)
+            .retain(|(workspace, path), _| {
+                Some(workspace) != workspace_path.as_ref() || !path.starts_with(old_prefix)
             });
         for sidecar in sidecars {
             self.request_workflow_agent_sidecar_save(index, sidecar);

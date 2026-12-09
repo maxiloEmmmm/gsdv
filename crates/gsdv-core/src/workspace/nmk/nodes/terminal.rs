@@ -126,7 +126,7 @@ impl WorkspaceRuntime {
             );
             self.push_toast(
                 super::session_provider_notice(id, &provider, &configured),
-                theme::warning(),
+                ToastLevel::Warning,
             );
         }
         Some((provider, session))
@@ -226,7 +226,7 @@ impl WorkspaceRuntime {
                 view.live.remove(id);
                 view.statuses.insert(id.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, id, &error);
-                self.push_toast(format!("{id}: {error}"), theme::danger());
+                self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
             }
         }
     }
@@ -281,7 +281,7 @@ impl WorkspaceRuntime {
         {
             view.statuses.insert(id.to_owned(), error.clone());
             self.pause_nmk_for_delivery_failure(path, id, &error);
-            self.push_toast(format!("{id}: {error}"), theme::danger());
+            self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
         }
     }
 

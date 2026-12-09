@@ -1,8 +1,7 @@
 //! Live Panel 事件合并与后台工作派发（TUI / GUI 共用）。
 
 use super::*;
-use crate::workspace::panel::host::PanelAppEvent;
-use crate::workspace::panel::model::{PanelWork, WorkspacePanels};
+use crate::workspace::panel::model::WorkspacePanels;
 
 impl GsdvGuiApp {
     /// Reconcile the current panel with its workspace's stack entry. Stream updates preserve its ID.

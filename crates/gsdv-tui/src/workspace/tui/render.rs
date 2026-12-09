@@ -81,8 +81,6 @@ fn mix_rgb(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     )
 }
 
-pub(super) use termframe::weighted_lengths;
-
 /// 生成 pane 布局的低成本比较摘要。
 ///
 /// 适用场景：避免每轮无意义重绘。示例：tab 变化 -> 不同字符串。
@@ -344,11 +342,6 @@ pub(super) fn draw_box(
 /// 按终端显示宽度裁剪文本。
 pub(super) fn clip_text(text: &str, width: u16) -> String {
     termframe::text::clip_text(text, width)
-}
-
-/// 按 usize 显示宽度裁剪文本。
-pub(super) fn clip_text_from_width(text: &str, width: usize) -> String {
-    termframe::text::clip_text_to(text, width).to_string()
 }
 
 /// 返回 pane header 下方的 terminal 正文矩形。

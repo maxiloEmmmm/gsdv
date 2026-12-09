@@ -88,7 +88,7 @@ impl WorkspaceRuntime {
                     &reason,
                     None,
                 );
-                self.push_toast(reason, theme::danger());
+                self.push_toast(reason, ToastLevel::Error);
             }
         }
         for index in 0..self.workspaces.len() {

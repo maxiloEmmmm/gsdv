@@ -11,7 +11,7 @@
 use crate::workspace::chart_image::{self, ChartImages};
 use crate::workspace::local_image::LocalImageStore;
 use crate::workspace::markdown_chart::{
-    self, ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
+    ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
 use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
@@ -20,7 +20,7 @@ use crate::workspace::panel::model::{
     BlockBuffer, ChartRows, Lifecycle, Panel, PanelBlock, WorkspacePanels, status_label,
 };
 use crate::workspace::panel::protocol::{
-    BlockKind, ChartBlock, MdBlock, PanelLayout, RunState, StepState, Tone,
+    BlockKind, ChartBlock, PanelLayout, RunState, StepState, Tone,
 };
 pub(crate) use crate::workspace::panel::sync::block_key;
 use crate::workspace::panel::sync::{

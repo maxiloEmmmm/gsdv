@@ -4,7 +4,6 @@
 //! 回到唯一事件队列。
 
 use super::*;
-use std::thread;
 
 impl GsdvGuiApp {
     pub(super) fn open_notifications(&mut self) {

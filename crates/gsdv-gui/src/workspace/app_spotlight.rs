@@ -6,17 +6,6 @@
 use super::*;
 
 impl GsdvGuiApp {
-    /// Checks whether one Agent belongs to spotlight mode.
-    ///
-    /// Example: persisted id present -> true.
-    pub(super) fn agent_slot_in_spotlight(
-        &self,
-        workspace_index: usize,
-        slot: &AgentSlotId,
-    ) -> bool {
-        self.spotlight_agent_level(workspace_index, slot).is_some()
-    }
-
     /// Draws the fixed dark spotlight sidebar and returns whether exit was requested.
     ///
     /// Example: click top back button -> true.

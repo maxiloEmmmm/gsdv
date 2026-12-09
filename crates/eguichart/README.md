@@ -315,5 +315,5 @@ P4 修正 CPU `fill_polygon` 的羽化法线之前：CPU 0.073 / 0.035 / 0.204 /
 ## 待做
 
 - **远程图片（http/https）**：termchart / eguichart 不发网络请求，图片由宿主通过 `Chart::provide_image` 提供；
-  gsdv 目前只加载本地文件与 `data:`，图表里的网络图片显示占位（`src/gui/chart_image.rs`）。
+  gsdv 目前只加载本地文件与 `data:`，图表里的网络图片显示占位（`crates/gsdv-gui/src/workspace/chart_image.rs`）。
   打开文档就对外请求涉及隐私与安全，实现时应默认关闭、由用户开启（或按文档 / 域名确认），在后台下载并缓存。
