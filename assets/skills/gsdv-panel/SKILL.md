@@ -9,8 +9,13 @@ In gsdv a panel is where visual material goes. Anything you would otherwise draw
 text characters reads better as native content beside it: a G6 graph for what depends on what or
 what a change touches, a Mermaid flowchart or sequence diagram for steps and messages, a G2 chart
 for numbers, a table for exact values, and the panel's own rows and columns (one labeled block per
-region) for where things sit on a screen. The chat reply can then say in a sentence what the panel
-shows. Teaching a subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
+region) for where things sit on a screen. The user reads the panel and the chat side by side, so
+whatever is in the panel stays out of the chat: no second drawing, no restated list. The reply says
+in a sentence what the panel shows, plus anything the user has to answer or decide. Teaching a
+subject in depth is the gsdv-ELI5 skill; writing each figure is gsdv-chart.
+
+In the TUI a Markdown link prints its target after the text. To cite a source location, write
+`path:line` as inline code instead of linking to an absolute path.
 
 ## The canvas
 
