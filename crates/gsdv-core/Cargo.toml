@@ -31,7 +31,3 @@ alacritty_terminal = "0.25.1"
 base64 = "0.22"
 futures = "0.3"
 webbrowser = "1.1"
-
-[features]
-# Frontend test binaries share the same isolated-store semantics as core tests.
-isolated-store = []
