@@ -37,7 +37,13 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：文档加载或 Markdown 重解析完成。示例：两张相对图片 -> 两个去重请求。
     pub(super) fn request_document_local_images(&mut self, index: usize) {
-        let Some(document) = self.common.documents.get(index) else {
+        let Some(document) = self
+            .common
+            .workspace
+            .slots
+            .get(index)
+            .map(|slot| &slot.document)
+        else {
             return;
         };
         let Some(path) = document.absolute_path.as_ref() else {
@@ -58,7 +64,13 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：图片加载完成或文档重解析。示例：source -> TextureId。
     pub(super) fn decorate_document_images(&mut self, index: usize) {
-        let Some(document) = self.common.documents.get_mut(index) else {
+        let Some(document) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        else {
             return;
         };
         let Some(markdown_path) = document.absolute_path.as_ref() else {
@@ -86,7 +98,7 @@ impl GsdvGuiApp {
             .common
             .local_images
             .finish_request(ctx, path.clone(), result);
-        for index in 0..self.common.documents.len() {
+        for index in 0..self.common.workspace.slots.len() {
             self.decorate_document_images(index);
         }
         self.live_panel_view

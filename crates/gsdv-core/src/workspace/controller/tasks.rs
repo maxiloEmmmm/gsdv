@@ -469,15 +469,20 @@ pub trait TasksActions: WorkspaceHost {
         dirty_workspaces: &BTreeSet<usize>,
     ) {
         for index in dirty_workspaces {
-            let Some(workspace) = self.workspace.workspaces.get(*index) else {
+            let Some(workspace) = self.workspace.slots.get(*index).map(|slot| &slot.data) else {
                 continue;
             };
             let Some(path) = workspace.selected_file.clone() else {
                 continue;
             };
-            let clean_selected_document = self.documents.get(*index).is_some_and(|document| {
-                document.path.as_ref() == Some(&path) && !document.is_dirty()
-            });
+            let clean_selected_document = self
+                .workspace
+                .slots
+                .get(*index)
+                .map(|slot| &slot.document)
+                .is_some_and(|document| {
+                    document.path.as_ref() == Some(&path) && !document.is_dirty()
+                });
             if !clean_selected_document {
                 continue;
             }
@@ -486,7 +491,8 @@ pub trait TasksActions: WorkspaceHost {
             // 防止: 外部保存后 editor/preview 继续显示旧内容。
             let absolute = resolve_workspace_path(&workspace.path, &path);
             let markdown_outline_collapsed = workspace.markdown_outline_collapsed;
-            self.spawn_document_load_task(*index, path, absolute, markdown_outline_collapsed);
+            let ws = self.workspace.slots[*index].id;
+            self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed);
         }
         self.request_app_repaint();
     }
@@ -497,14 +503,16 @@ pub trait TasksActions: WorkspaceHost {
         dirty_workspaces: BTreeSet<usize>,
     ) {
         for index in dirty_workspaces {
-            if !self.outline_refreshes_in_flight.insert(index) {
-                self.pending_outline_refreshes.insert(index);
-                continue;
-            }
-            let Some(workspace) = self.workspace.workspaces.get(index) else {
-                self.outline_refreshes_in_flight.remove(&index);
+            let Some(slot) = self.workspace.slots.get_mut(index) else {
                 continue;
             };
+            if slot.outline_refresh != RefreshState::Idle {
+                slot.outline_refresh = RefreshState::RunningAgain;
+                continue;
+            }
+            slot.outline_refresh = RefreshState::Running;
+            let ws = slot.id;
+            let workspace = &slot.data;
             let workspace_path = workspace.path.clone();
             let attached_outline_dirs = workspace.attached_outline_dirs.clone();
             let selected_file = workspace.selected_file.clone();
@@ -524,7 +532,7 @@ pub trait TasksActions: WorkspaceHost {
                 .await;
                 if let Ok((workspace_path, outline, selected_file)) = result {
                     let _ = tx.send(AppEvent::WorkspaceOutlineRefreshed {
-                        index,
+                        ws,
                         workspace_path,
                         outline,
                         selected_file,
@@ -536,12 +544,13 @@ pub trait TasksActions: WorkspaceHost {
     }
     /// 保存 memo 编辑器请求的 memo 修改。
     fn process_pending_memo_saves(&mut self, ctx: &Self::Context) {
-        let pending = std::mem::take(&mut self.pending_memo_saves);
-        for index in pending {
-            let Some(workspace) = self.workspace.workspaces.get(index) else {
+        for index in 0..self.workspace.slots.len() {
+            let slot = &mut self.workspace.slots[index];
+            if !std::mem::take(&mut slot.memo_save_pending) {
                 continue;
-            };
-            self.spawn_memo_save_task(ctx, index, workspace.path.clone(), workspace.memo.clone());
+            }
+            let (path, memo) = (slot.data.path.clone(), slot.data.memo.clone());
+            self.spawn_memo_save_task(ctx, index, path, memo);
         }
     }
     /// 后台规范化并加载待添加的 workspace。
@@ -550,7 +559,7 @@ pub trait TasksActions: WorkspaceHost {
         ctx: &Self::Context,
         path: PathBuf,
         agent_kind: AgentKind,
-        existing_paths: Vec<PathBuf>,
+        existing_paths: Vec<(WorkspaceId, PathBuf)>,
     ) {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
@@ -558,19 +567,16 @@ pub trait TasksActions: WorkspaceHost {
         self.workspace.background_runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 let path = path.canonicalize().unwrap_or(path);
-                if let Some((index, existing_path)) =
-                    existing_paths
-                        .into_iter()
-                        .enumerate()
-                        .find(|(_, existing_path)| {
-                            existing_path
-                                .canonicalize()
-                                .unwrap_or_else(|_| existing_path.clone())
-                                == path
-                        })
+                if let Some((ws, existing_path)) =
+                    existing_paths.into_iter().find(|(_, existing_path)| {
+                        existing_path
+                            .canonicalize()
+                            .unwrap_or_else(|_| existing_path.clone())
+                            == path
+                    })
                 {
                     return WorkspaceAddTaskResult::Existing {
-                        index,
+                        ws,
                         path: existing_path,
                     };
                 }
@@ -591,11 +597,11 @@ pub trait TasksActions: WorkspaceHost {
     fn spawn_workspace_directory_change_task(
         &self,
         ctx: &Self::Context,
-        index: usize,
+        ws: WorkspaceId,
         old_path: PathBuf,
         new_path: PathBuf,
         agent_kind: AgentKind,
-        existing_paths: Vec<(usize, PathBuf)>,
+        existing_paths: Vec<(WorkspaceId, PathBuf)>,
     ) {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
@@ -605,9 +611,9 @@ pub trait TasksActions: WorkspaceHost {
                 let canonical_new = new_path.canonicalize().unwrap_or(new_path);
                 let canonical_old = old_path.canonicalize().unwrap_or_else(|_| old_path.clone());
                 if canonical_new == canonical_old {
-                    return WorkspaceDirectoryChangeTaskResult::Unchanged { index, old_path };
+                    return WorkspaceDirectoryChangeTaskResult::Unchanged { ws, old_path };
                 }
-                if let Some((existing_index, existing_path)) =
+                if let Some((existing_ws, existing_path)) =
                     existing_paths.into_iter().find(|(_, existing_path)| {
                         existing_path
                             .canonicalize()
@@ -616,12 +622,12 @@ pub trait TasksActions: WorkspaceHost {
                     })
                 {
                     return WorkspaceDirectoryChangeTaskResult::Existing {
-                        index: existing_index,
+                        ws: existing_ws,
                         path: existing_path,
                     };
                 }
                 WorkspaceDirectoryChangeTaskResult::Changed {
-                    index,
+                    ws,
                     old_path,
                     directory: Box::new(data::new_workspace(canonical_new, agent_kind)),
                 }
@@ -641,8 +647,9 @@ pub trait TasksActions: WorkspaceHost {
         crate::chart_block::chart_origin(
             file,
             self.workspace
-                .workspaces
+                .slots
                 .iter()
+                .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.as_path()),
         )
     }
@@ -654,6 +661,7 @@ pub trait TasksActions: WorkspaceHost {
         workspace_path: PathBuf,
         memo: String,
     ) {
+        let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -671,7 +679,7 @@ pub trait TasksActions: WorkspaceHost {
                     .map(|error| error.to_string())
             }
             .await;
-            let _ = tx.send(AppEvent::MemoSaved { index, error });
+            let _ = tx.send(AppEvent::MemoSaved { ws, error });
             repaint_ctx.request_repaint();
         });
     }
@@ -685,6 +693,7 @@ pub trait TasksActions: WorkspaceHost {
         previous_text: String,
         text: String,
     ) {
+        let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
 
@@ -700,7 +709,7 @@ pub trait TasksActions: WorkspaceHost {
                 None
             };
             let _ = tx.send(AppEvent::DocumentSaved {
-                index,
+                ws,
                 path,
                 text,
                 result,
@@ -715,24 +724,19 @@ pub trait TasksActions: WorkspaceHost {
     fn spawn_workspace_close_sidecar_delete_task(
         &self,
         ctx: &Self::Context,
-        index: usize,
+        ws: WorkspaceId,
         workspace_path: PathBuf,
     ) {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
         self.workspace.background_runtime.spawn(async move {
-            let event_workspace_path = workspace_path.clone();
             let result = tokio::task::spawn_blocking(move || {
                 delete_workspace_close_sidecars(&workspace_path)
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
-            let _ = tx.send(AppEvent::WorkspaceCloseSidecarsDeleted {
-                index,
-                workspace_path: event_workspace_path,
-                result,
-            });
+            let _ = tx.send(AppEvent::WorkspaceCloseSidecarsDeleted { ws, result });
             repaint_ctx.request_repaint();
         });
     }
@@ -745,16 +749,18 @@ pub trait TasksActions: WorkspaceHost {
     ) {
         // NMK agents start through their provider runtime when opened. Route restores and
         // deferred work must not start a hidden legacy Agent for this workspace.
-        if key.kind == TerminalSurfaceKind::Agent
-            && self
-                .workspace
-                .workspaces
-                .get(key.index)
-                .is_some_and(|ws| ws.nmk.enabled)
-        {
+        let Some(slot) = self
+            .workspace
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == key.ws)
+        else {
+            return;
+        };
+        if key.kind == TerminalSurfaceKind::Agent && slot.data.nmk.enabled {
             return;
         }
-        if !self.pending_terminal_spawns.insert(key.clone()) {
+        if !slot.terminal_spawns.insert(key.clone()) {
             return;
         }
         let agent_launch = self.workspace.agent_launch.clone();
@@ -792,17 +798,18 @@ pub trait TasksActions: WorkspaceHost {
         key: TerminalSpawnKey,
         result: Result<WorkspaceTerminalHost, String>,
     ) {
-        let current_path_matches = self
+        let Some(slot) = self
             .workspace
-            .workspaces
-            .get(key.index)
-            .is_some_and(|workspace| workspace.path == key.workspace_path);
-        if key.kind == TerminalSurfaceKind::Agent && !current_path_matches {
-            return;
-        }
-        let Some(hosts) = self.terminal_hosts.get_mut(key.index) else {
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == key.ws)
+        else {
             return;
         };
+        if key.kind == TerminalSurfaceKind::Agent && slot.data.path != key.workspace_path {
+            return;
+        }
+        let hosts = &mut slot.terminals;
         match result {
             Ok(host) => match key.kind {
                 TerminalSurfaceKind::Agent => {
@@ -842,7 +849,15 @@ pub trait TasksActions: WorkspaceHost {
         workspace: TerminalWorkspaceMetadata,
         spec: HelixLaunchSpec,
     ) {
-        if !self.pending_terminal_spawns.insert(key.clone()) {
+        let Some(slot) = self
+            .workspace
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == key.ws)
+        else {
+            return;
+        };
+        if !slot.terminal_spawns.insert(key.clone()) {
             return;
         }
         let network_settings = self.workspace.network_settings.clone();
@@ -893,6 +908,14 @@ pub trait TasksActions: WorkspaceHost {
         line: usize,
         helix_work_dir: Option<PathBuf>,
     ) {
+        let Some(ws) = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| slot.id)
+        else {
+            return;
+        };
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -909,10 +932,7 @@ pub trait TasksActions: WorkspaceHost {
             })
             .await;
             if let Ok(spec) = spec {
-                let _ = tx.send(AppEvent::TerminalFileHelixSpecBuilt {
-                    workspace_index,
-                    spec,
-                });
+                let _ = tx.send(AppEvent::TerminalFileHelixSpecBuilt { ws, spec });
             }
             repaint_ctx.request_repaint();
         });
@@ -925,6 +945,14 @@ pub trait TasksActions: WorkspaceHost {
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
     ) {
+        let Some(ws) = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| slot.id)
+        else {
+            return;
+        };
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -934,7 +962,7 @@ pub trait TasksActions: WorkspaceHost {
                     .await;
             if let Ok(Some(click)) = click {
                 let _ = tx.send(AppEvent::TerminalOutputPathClassified {
-                    workspace_index,
+                    ws,
                     click,
                     helix_work_dir,
                     origin: TerminalOutputClickOrigin::Gui,
@@ -954,6 +982,14 @@ pub trait TasksActions: WorkspaceHost {
         helix_work_dir: Option<PathBuf>,
         workspace: TerminalWorkspaceMetadata,
     ) {
+        let Some(ws) = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| slot.id)
+        else {
+            return;
+        };
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -964,7 +1000,7 @@ pub trait TasksActions: WorkspaceHost {
             .await;
             if let Ok(Some(click)) = click {
                 let _ = tx.send(AppEvent::TerminalOutputPathClassified {
-                    workspace_index,
+                    ws,
                     click,
                     helix_work_dir,
                     origin: TerminalOutputClickOrigin::Tui,

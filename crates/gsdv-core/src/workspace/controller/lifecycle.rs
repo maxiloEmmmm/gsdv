@@ -82,15 +82,6 @@ pub struct MarkdownOutlinePanelResult {
     pub collapse_outline: bool,
 }
 
-pub struct FsWatchDirtyState {
-    /// Workspaces whose outline should be rebuilt after debounce.
-    pub outline_workspaces: BTreeSet<usize>,
-    /// Workspaces whose workflow tree should be rebuilt after debounce.
-    pub workflow_workspaces: BTreeSet<usize>,
-    /// First workspace event timestamp used for debounce.
-    pub outline_dirty_at: Option<Instant>,
-}
-
 pub struct FsWatcherService {
     /// 所有被观察 app 路径共享的 notify watcher。
     pub watcher: Option<notify::RecommendedWatcher>,
@@ -115,6 +106,8 @@ pub struct FsWatcherService {
 /// Example: root `/repo` plus opened `src` -> both are watched non-recursively.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceWatchSpec {
+    /// Workspace that receives the routed events.
+    pub ws: WorkspaceId,
     /// Workspace root used to route repository-local events.
     pub root: PathBuf,
     /// Directories that are currently opened by visible UI state.
@@ -138,7 +131,11 @@ pub fn normalize_workspace_watch_spec(spec: &WorkspaceWatchSpec) -> WorkspaceWat
             path == &root || !should_skip_workspace_watch_path(&root, path)
         })
         .collect::<BTreeSet<_>>();
-    WorkspaceWatchSpec { root, opened_dirs }
+    WorkspaceWatchSpec {
+        ws: spec.ws,
+        root,
+        opened_dirs,
+    }
 }
 
 /// 注册与匹配用的真实路径：macOS FSEvents 总是上报解析过符号链接的路径（`/tmp` ->
@@ -191,8 +188,8 @@ pub fn path_is_outline_refresh_path(root: &Path, path: &Path, kind: EventKind) -
 pub enum FsWatchAppEvent {
     /// A workspace file tree changed.
     WorkspaceChanged {
-        /// Workspace index affected by the event.
-        index: usize,
+        /// Workspace affected by the event.
+        ws: WorkspaceId,
         /// Whether the changed path can affect the Markdown outline tree.
         outline: bool,
         /// Whether the changed path is under the workflow spec directory.
@@ -206,54 +203,6 @@ pub enum FsWatchAppEvent {
 pub fn count_next_update_candidate(label: &'static str, duration: Option<Duration>) {
     if duration.is_some() {
         crate::perf_log::count(label);
-    }
-}
-
-impl FsWatchDirtyState {
-    /// Creates dirty state.
-    pub fn new() -> Self {
-        Self {
-            outline_workspaces: BTreeSet::new(),
-            workflow_workspaces: BTreeSet::new(),
-            outline_dirty_at: None,
-        }
-    }
-
-    /// Marks one workspace outline dirty from a filesystem event.
-    pub fn mark_outline_dirty(&mut self, index: usize) {
-        self.outline_workspaces.insert(index);
-        self.outline_dirty_at = Some(Instant::now());
-    }
-
-    /// Marks one workspace workflow tree dirty from a spec file event.
-    pub fn mark_workflow_dirty(&mut self, index: usize) {
-        self.workflow_workspaces.insert(index);
-        self.outline_dirty_at = Some(Instant::now());
-    }
-
-    /// Drops the closed workspace and shifts later indexes left.
-    ///
-    /// Example: dirty `{0, 2}` and closing 1 -> `{0, 1}`; closing 0 -> `{1}`.
-    pub fn forget_closed_workspace(&mut self, closed: usize) {
-        let shift = |set: &BTreeSet<usize>| -> BTreeSet<usize> {
-            set.iter()
-                .filter_map(|&index| index_after_close(index, closed))
-                .collect()
-        };
-        self.outline_workspaces = shift(&self.outline_workspaces);
-        self.workflow_workspaces = shift(&self.workflow_workspaces);
-        if self.outline_workspaces.is_empty() && self.workflow_workspaces.is_empty() {
-            self.outline_dirty_at = None;
-        }
-    }
-
-    /// Keeps workspace dirty indexes valid after workspace list changes.
-    pub fn clamp_workspace_indexes(&mut self, len: usize) {
-        self.outline_workspaces.retain(|index| *index < len);
-        self.workflow_workspaces.retain(|index| *index < len);
-        if self.outline_workspaces.is_empty() && self.workflow_workspaces.is_empty() {
-            self.outline_dirty_at = None;
-        }
     }
 }
 
@@ -325,6 +274,8 @@ impl FsWatcherService {
             .flat_map(|spec| spec.opened_dirs.iter().cloned())
             .collect::<BTreeSet<_>>();
         if self.workspace_roots == next_roots && self.watched_workspace_dirs == next_dirs {
+            // Same registrations; still route events to the current workspace ids.
+            self.workspace_watch_specs = next_specs;
             return;
         }
 
@@ -358,27 +309,27 @@ impl FsWatcherService {
         let mut workflow_indexes = BTreeSet::new();
         for path in event.paths {
             let path = comparable_watch_path(&path);
-            for (index, spec) in self.workspace_watch_specs.iter().enumerate() {
+            for spec in &self.workspace_watch_specs {
                 if workspace_watch_spec_matches(spec, &path) {
                     if path != spec.root && should_skip_workspace_watch_path(&spec.root, &path) {
                         continue;
                     }
                     let outline = path_is_outline_refresh_path(&spec.root, &path, event.kind);
                     workspace_indexes
-                        .entry(index)
+                        .entry(spec.ws)
                         .and_modify(|existing| *existing |= outline)
                         .or_insert(outline);
                     if path_is_workflow_spec_path(&spec.root, &path) {
-                        workflow_indexes.insert(index);
+                        workflow_indexes.insert(spec.ws);
                     }
                 }
             }
         }
-        for (index, outline) in workspace_indexes {
+        for (ws, outline) in workspace_indexes {
             events.push(FsWatchAppEvent::WorkspaceChanged {
-                index,
+                ws,
                 outline,
-                workflow: workflow_indexes.contains(&index),
+                workflow: workflow_indexes.contains(&ws),
             });
         }
     }
@@ -412,11 +363,17 @@ impl FsWatcherService {
 /// Shared lifecycle operations for a workspace event loop.
 pub trait LifecycleActions: WorkspaceHost {
     fn current_workspace(&self) -> Option<&WorkspaceViewData> {
-        self.workspace.workspaces.get(self.active_workspace())
+        self.workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.data)
     }
     fn current_workspace_mut(&mut self) -> Option<&mut WorkspaceViewData> {
-        let active_index = self.router.current().workspace_index;
-        self.workspace.workspaces.get_mut(active_index)
+        let active_index = self.active_workspace();
+        self.workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.data)
     }
     /// Returns the configured lower bound between application-driven frames.
     fn max_repaint_interval(&self) -> Duration {
@@ -539,8 +496,9 @@ pub trait LifecycleActions: WorkspaceHost {
         let now = Instant::now();
         let delay = agent_busy_auto_go_delay(&self.runtime_settings);
         self.workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .flat_map(|(index, workspace)| {
                 agent_slots_for_workspace(workspace)
@@ -549,8 +507,10 @@ pub trait LifecycleActions: WorkspaceHost {
                         if self.agent_slot_activity(index, &slot) != WorkspaceActivity::Busy {
                             return None;
                         }
-                        self.agent_busy_watchdogs
+                        self.workspace
+                            .slots
                             .get(index)
+                            .map(|slot| &slot.busy_watchdogs)
                             .and_then(|states| states.get(&slot))
                             .and_then(|state| state.next_due_delay(now, delay))
                     })
@@ -569,8 +529,10 @@ pub trait LifecycleActions: WorkspaceHost {
     /// 返回主题变化触发的 Agent 延迟重启最近时间。
     fn next_pending_agent_theme_restart_delay(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.pending_agent_theme_restarts
+        self.workspace
+            .slots
             .iter()
+            .map(|slot| &slot.theme_restart_at)
             .filter_map(|pending| pending.map(|deadline| deadline.saturating_duration_since(now)))
             .min()
     }

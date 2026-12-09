@@ -29,14 +29,12 @@ pub trait NotificationsActions: WorkspaceHost {
         self.restore_notification_return_context(context);
     }
     fn restore_notification_return_context(&mut self, context: NotificationReturnContext) {
-        if context.workspace_index >= self.workspace.workspaces.len() {
+        let Some(index) = self.workspace.slot_index(context.workspace) else {
             return;
-        }
-        self.activate_workspace_route(context.workspace_index);
-        self.replace_workspace_page(context.workspace_index, context.center_mode);
-        if let Some(workspace) = self.workspace.workspaces.get_mut(context.workspace_index) {
-            workspace.previous_center_mode = context.previous_center_mode;
-        }
+        };
+        self.activate_workspace_route(index);
+        self.replace_workspace_page(index, context.center_mode);
+        self.workspace.slots[index].data.previous_center_mode = context.previous_center_mode;
         // 有新抽屉时保留它的实例和栈位置；仅在旧抽屉被临时收起时恢复。
         if !self.workspace_terminal_drawer_is_open() && !self.helix_drawer_is_open() {
             if context.workspace_terminal_open {

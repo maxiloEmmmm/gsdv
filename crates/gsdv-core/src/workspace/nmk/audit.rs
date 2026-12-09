@@ -11,21 +11,20 @@ pub struct Turn {
     /// Previously dirty paths and the starting Git head.
     baseline: tokio::sync::oneshot::Receiver<anyhow::Result<nmk_audit::Baseline>>,
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Record or inspect one N turn without doing filesystem work in the drain.
     pub(super) fn nmk_audit_turn(&mut self, index: usize, actor: &str, busy: bool) {
         if NmkRole::of(actor) != Some(NmkRole::N) {
             return;
         }
-        let ws = &self.workspaces[index];
+        let ws = &self.slots[index].data;
         let path = ws.path.clone();
         let kind = self.nmk_agent_kind(ws, actor);
         let Some(session) = ws.nmk.session(actor, kind).map(str::to_owned) else {
             return;
         };
         let Some(live) = self
-            .nmk_views
-            .get_mut(&path)
+            .nmk_view_mut(&path)
             .and_then(|view| view.live.get_mut(actor))
         else {
             return;
@@ -57,7 +56,12 @@ impl WorkspaceRuntime {
 
     /// Notify the turn owner about edits gsdv could reproduce, and record unmatched paths.
     pub(super) fn nmk_audited(&mut self, path: &Path, actor: &str, findings: nmk_audit::Findings) {
-        let Some(index) = self.workspaces.iter().position(|ws| ws.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|ws| ws.path == path)
+        else {
             return;
         };
         nmk_journal::record(
@@ -82,7 +86,7 @@ impl WorkspaceRuntime {
                 .join(", ");
             text.push_str(&format!("\n共享目录有新增的未提交改动：{observed}。"));
             // Design 2.8: M hears about it in its next digest; it is not woken for it.
-            let manager = self.workspaces[index].nmk.manager_for(actor).to_owned();
+            let manager = self.slots[index].data.nmk.manager_for(actor).to_owned();
             self.nmk_mention(
                 index,
                 &manager,

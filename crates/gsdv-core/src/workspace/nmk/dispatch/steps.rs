@@ -4,7 +4,7 @@ use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_canvas::{StepStarts, StepStops};
 use crate::nmk_model::NmkAgentAction;
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Choose direct children by their Workflow checkbox, e.g. unchecked Steps of task A.
     fn nmk_task_steps(
         &self,
@@ -38,7 +38,7 @@ impl WorkspaceRuntime {
         id: &str,
         skip_active_change: bool,
     ) -> Result<bool, String> {
-        let ws = &self.workspaces[index];
+        let ws = &self.slots[index].data;
         if *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
@@ -59,7 +59,7 @@ impl WorkspaceRuntime {
                     && (!change.accepted() || ws.nmk.landing(change_id))
             });
         let entry = MailEntry::development_request();
-        let requested = self.nmk_views.get(&ws.path).is_some_and(|view| {
+        let requested = self.nmk_view(&ws.path).is_some_and(|view| {
             view.live
                 .get(id)
                 .is_some_and(|live| live.development_requested)

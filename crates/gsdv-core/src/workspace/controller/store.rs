@@ -65,7 +65,12 @@ pub trait StoreActions: WorkspaceHost {
     /// Spawn one snapshot write, e.g. a debounced edit or the final state at exit.
     fn start_workspace_store_save(&mut self, repaint: Option<FrontendWake>) {
         self.workspace_store_save_pending = repaint.is_some();
-        let workspaces = self.workspace.workspaces.clone();
+        let workspaces: Vec<WorkspaceViewData> = self
+            .workspace
+            .slots
+            .iter()
+            .map(|slot| slot.data.clone())
+            .collect();
         let active_workspace = self.active_workspace();
         let rail_collapsed = self.rail_collapsed;
         let focus_filter_enabled = self.focus_filter_enabled;

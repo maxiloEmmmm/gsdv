@@ -25,7 +25,7 @@ impl GsdvGuiApp {
     pub(super) fn capture_notification_return_context(&self) -> Option<NotificationReturnContext> {
         let workspace = self.current_workspace()?;
         Some(NotificationReturnContext {
-            workspace_index: self.active_workspace(),
+            workspace: self.active_workspace_id(),
             center_mode: workspace.center_mode,
             previous_center_mode: workspace.previous_center_mode,
             workspace_terminal_open: self.workspace_terminal_drawer_is_open(),

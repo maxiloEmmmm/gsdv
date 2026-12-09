@@ -40,8 +40,9 @@ impl WorkspaceApp {
                 if self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .any(|w| w.path == path)
                 {
                     self.common.overlays.push(ScopedLayer {
@@ -55,8 +56,9 @@ impl WorkspaceApp {
                 if let Some(i) = self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .iter()
+                    .map(|slot| &slot.data)
                     .position(|w| w.path == path)
                 {
                     self.request_workflow_tree_refresh(ctx, i);
@@ -67,19 +69,18 @@ impl WorkspaceApp {
                 if self
                     .common
                     .workspace
-                    .workspaces
+                    .slots
                     .get(i)
+                    .map(|slot| &slot.data)
                     .is_some_and(|w| w.path == path && w.nmk.enabled)
                 {
                     self.enter_nmk_workspace();
                     if let Some(id) = selected {
                         match self.common.workspace.start_nmk_node(i, &id) {
                             Ok(()) => {
-                                self.common
-                                    .workspace
-                                    .nmk_views
-                                    .entry(path)
-                                    .or_default()
+                                self.common.workspace.slots[i]
+                                    .nmk
+                                    .get_or_insert_default()
                                     .selected = Some(id)
                             }
                             Err(err) => self.push_toast(err, ToastLevel::Error),

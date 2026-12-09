@@ -128,7 +128,7 @@ impl ResultOutcome {
         }
     }
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Check a K's `result` against the ledger; Ok(None) for a repeat of the recorded result.
     /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check.
     pub(super) fn nmk_result(
@@ -139,7 +139,7 @@ impl WorkspaceRuntime {
         text: &str,
         plan: u64,
     ) -> Result<Option<ResultBegin>, String> {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         if let Some(blocker) = state
             .changes
             .get(change_id)
@@ -221,7 +221,7 @@ impl WorkspaceRuntime {
         change_id: &str,
         purpose: Purpose,
     ) -> Result<nmk_runs::Job, String> {
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let target = workspace
             .nmk
             .changes
@@ -250,7 +250,7 @@ impl WorkspaceRuntime {
         change_id: &str,
         plan: u64,
     ) -> Result<Handled, String> {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id).ok_or("unknown change")?;
         if change.kind != NmkTaskKind::Development
             || change.plan_round() != plan
@@ -313,7 +313,12 @@ impl WorkspaceRuntime {
             reply,
             outcome,
         } = check;
-        let result = match self.workspaces.iter().position(|w| w.path == path) {
+        let result = match self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        {
             None => Err("workspace closed before completion".to_owned()),
             Some(index) => self.nmk_result_record(
                 index,
@@ -334,7 +339,11 @@ impl WorkspaceRuntime {
         if let Some(reply) = reply {
             let _ = reply.send(result);
         } else if let Err(error) = result
-            && let Some(index) = self.workspaces.iter().position(|w| w.path == path)
+            && let Some(index) = self
+                .slots
+                .iter()
+                .map(|slot| &slot.data)
+                .position(|w| w.path == path)
         {
             self.nmk_notify(
                 index,
@@ -357,7 +366,7 @@ impl WorkspaceRuntime {
         branch: &str,
         outcome: Result<Checked, String>,
     ) -> Reply {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let journal = |outcome: ResultOutcome, files: usize| {
             nmk_journal::record(
                 &path,
@@ -380,7 +389,8 @@ impl WorkspaceRuntime {
             }
             Checked::Conflict(markers) => {
                 journal(ResultOutcome::Conflict, markers.len());
-                let trunk = self.workspaces[index]
+                let trunk = self.slots[index]
+                    .data
                     .nmk
                     .trunk
                     .as_ref()
@@ -393,7 +403,7 @@ impl WorkspaceRuntime {
             }
             Checked::Ready(head, files) => (head, files),
         };
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.check_result(actor, change_id, text, plan)?;
         let change = state.changes.get(change_id).expect("checked change");
         if change.branches.get(actor).map(String::as_str) != Some(branch) {

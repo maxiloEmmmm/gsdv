@@ -14,7 +14,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     ///
     /// 适用场景：workspace rail 右键菜单。例：`focused=false -> true`。
     fn toggle_workspace_focus(&mut self, index: usize) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         workspace.focused = !workspace.focused;
@@ -40,16 +45,18 @@ pub trait WorkspacesActions: WorkspaceHost {
         }
         if self
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .is_some_and(|workspace| workspace.focused)
         {
             return;
         }
         if let Some(index) = self
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .position(|workspace| workspace.focused)
         {
             self.switch_workspace(index);
@@ -76,65 +83,54 @@ pub trait WorkspacesActions: WorkspaceHost {
             }
         };
         match result {
-            WorkspaceDirectoryChangeTaskResult::Unchanged { index, old_path } => {
-                if self
+            WorkspaceDirectoryChangeTaskResult::Unchanged { ws, old_path } => {
+                if let Some(index) = self
                     .workspace
-                    .workspaces
-                    .get(index)
-                    .is_some_and(|workspace| workspace.path == old_path)
+                    .slot_index(ws)
+                    .filter(|&index| self.workspace.slots[index].data.path == old_path)
                 {
                     self.switch_workspace(index);
                 }
             }
-            WorkspaceDirectoryChangeTaskResult::Existing { index, path } => {
-                if self
+            WorkspaceDirectoryChangeTaskResult::Existing { ws, path } => {
+                if let Some(index) = self
                     .workspace
-                    .workspaces
-                    .get(index)
-                    .is_some_and(|workspace| workspace.path == path)
-                {
-                    self.switch_workspace(index);
-                } else if let Some(index) = self
-                    .workspace
-                    .workspaces
-                    .iter()
-                    .position(|workspace| workspace.path == path)
+                    .slot_index(ws)
+                    .filter(|&index| self.workspace.slots[index].data.path == path)
+                    .or_else(|| self.workspace.slot_index_by_path(&path))
                 {
                     self.switch_workspace(index);
                 }
             }
             WorkspaceDirectoryChangeTaskResult::Changed {
-                index,
+                ws,
                 old_path,
                 directory,
             } => {
                 let Some(index) = self
                     .workspace
-                    .workspaces
-                    .get(index)
-                    .is_some_and(|current| current.path == old_path)
-                    .then_some(index)
-                    .or_else(|| {
-                        self.workspace
-                            .workspaces
-                            .iter()
-                            .position(|current| current.path == old_path)
-                    })
+                    .slot_index(ws)
+                    .filter(|&index| self.workspace.slots[index].data.path == old_path)
+                    .or_else(|| self.workspace.slot_index_by_path(&old_path))
                 else {
                     return;
                 };
-                if let Some(existing_index) = self.workspace.workspaces.iter().enumerate().find_map(
-                    |(existing_index, current)| {
+                if let Some(existing_index) = self
+                    .workspace
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.data)
+                    .enumerate()
+                    .find_map(|(existing_index, current)| {
                         (existing_index != index && current.path == directory.path)
                             .then_some(existing_index)
-                    },
-                ) {
+                    })
+                {
                     self.switch_workspace(existing_index);
                     return;
                 }
                 self.overlays
                     .retain(|_, entry| entry.owner.as_ref() != Some(&old_path));
-                self.workspace.nmk_views.remove(&old_path);
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
                 self.restore_nmk_mode(index);
@@ -157,7 +153,12 @@ pub trait WorkspacesActions: WorkspaceHost {
         directory_workspace: WorkspaceViewData,
     ) {
         let state_parts = &mut **self;
-        let Some(workspace) = state_parts.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = state_parts
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         // 触发条件：用户对现有 workspace 执行“切换目录”。
@@ -181,25 +182,26 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Opens the destructive close confirmation for a workspace.
     fn request_close_workspace(&mut self, index: usize) {
-        if index >= self.workspace.workspaces.len() {
+        if index >= self.workspace.slots.len() {
             return;
         }
         self.set_active_app_dialog(Some(AppDialog::CloseWorkspace { index }));
     }
     /// 确认关闭 workspace 后派发 sidecar 删除任务。
     fn close_workspace(&mut self, ctx: &Self::Context, index: usize) {
-        if index >= self.workspace.workspaces.len() {
+        if index >= self.workspace.slots.len() {
             return;
         }
-        let workspace_path = self.workspace.workspaces[index].path.clone();
+        let workspace_path = self.workspace.slots[index].data.path.clone();
         self.set_active_app_dialog(Some(AppDialog::Message {
             title: i18n::text(self.app_language, "Close Workspace").to_string(),
             message: i18n::text(self.app_language, "Closing workspace...").to_string(),
         }));
-        self.spawn_workspace_close_sidecar_delete_task(ctx, index, workspace_path);
+        let ws = self.workspace.slots[index].id;
+        self.spawn_workspace_close_sidecar_delete_task(ctx, ws, workspace_path);
     }
     fn switch_workspace(&mut self, index: usize) {
-        if index < self.workspace.workspaces.len() && index != self.active_workspace() {
+        if index < self.workspace.slots.len() && index != self.active_workspace() {
             self.activate_workspace_route(index);
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
@@ -222,7 +224,12 @@ pub trait WorkspacesActions: WorkspaceHost {
         helix_work_dir: Option<PathBuf>,
         session_id: Option<String>,
     ) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let subagent = data::new_subagent(
@@ -272,10 +279,20 @@ pub trait WorkspacesActions: WorkspaceHost {
             });
         }
         workspace.agent_focus = next_focus;
-        if let Some(active) = self.active_agent_slots.get_mut(index) {
+        if let Some(active) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.agent_slot)
+        {
             *active = slot.clone();
         }
-        if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.entry(slot).or_default();
         }
         self.persist_workspaces();
@@ -283,7 +300,11 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Adds a visible Agent column to one row and returns its stable id.
     fn add_agent_column(&mut self, index: usize, row_index: usize) -> Option<String> {
-        let workspace = self.workspace.workspaces.get_mut(index)?;
+        let workspace = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)?;
         let row = workspace.agent_rows.get_mut(row_index)?;
         let id = new_agent_column_id(row.columns.len());
         row.columns.push(data::AgentColumnViewData {
@@ -299,7 +320,11 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Adds a visible Agent row below the given row and returns its first column id.
     fn add_agent_row(&mut self, index: usize, after_row: usize) -> Option<String> {
-        let workspace = self.workspace.workspaces.get_mut(index)?;
+        let workspace = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)?;
         let id = new_agent_column_id(0);
         let insert_at = (after_row + 1).min(workspace.agent_rows.len());
         workspace.agent_rows.insert(
@@ -322,8 +347,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Removes a non-primary Agent column and deletes all subagents inside it.
     fn remove_agent_column(&mut self, ctx: &Self::Context, index: usize, column_id: &str) {
-        let Some((row_index, column_index, slots)) =
-            self.workspace.workspaces.get(index).and_then(|workspace| {
+        let Some((row_index, column_index, slots)) = self
+            .workspace
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)
+            .and_then(|workspace| {
                 workspace
                     .agent_rows
                     .iter()
@@ -349,7 +378,12 @@ pub trait WorkspacesActions: WorkspaceHost {
                 self.remove_subagent(ctx, index, &id);
             }
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             if let Some(row) = workspace.agent_rows.get_mut(row_index) {
                 row.columns.retain(|column| column.id != column_id);
                 data::normalize_agent_column_widths(&mut row.columns);
@@ -368,8 +402,9 @@ pub trait WorkspacesActions: WorkspaceHost {
         }
         let Some(slots) = self
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .and_then(|workspace| workspace.agent_rows.get(row_index))
             .map(|row| {
                 row.columns
@@ -385,7 +420,11 @@ pub trait WorkspacesActions: WorkspaceHost {
                 self.remove_subagent(ctx, index, &id);
             }
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index)
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
             && row_index < workspace.agent_rows.len()
         {
             workspace.agent_rows.remove(row_index);
@@ -399,7 +438,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Removes one subagent and shuts down its terminal host.
     fn remove_subagent(&mut self, _ctx: &Self::Context, index: usize, id: &str) {
         let slot = AgentSlotId::Subagent(id.to_string());
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let before = workspace.subagents.len();
@@ -420,18 +464,31 @@ pub trait WorkspacesActions: WorkspaceHost {
                 }
             }
         }
-        if self.active_agent_slots.get(index) == Some(&slot)
-            && let Some(active) = self.active_agent_slots.get_mut(index)
+        if self.workspace.slots.get(index).map(|slot| &slot.agent_slot) == Some(&slot)
+            && let Some(active) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.agent_slot)
         {
             *active = AgentSlotId::Main;
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(index)
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
             && let Some(mut agent) = hosts.agents.remove(&slot)
             && let Some(host) = agent.host.as_mut()
         {
             host.request_graceful_exit();
         }
-        if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.remove(&slot);
         }
         self.persist_workspaces();
@@ -443,7 +500,12 @@ pub trait WorkspacesActions: WorkspaceHost {
         if name.is_empty() {
             return;
         }
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let Some(subagent) = workspace
@@ -506,12 +568,18 @@ pub trait WorkspacesActions: WorkspaceHost {
         column_id: &str,
         id: &str,
     ) {
-        let Some(column) = self.workspace.workspaces.get(index).and_then(|workspace| {
-            workspace
-                .agent_rows
-                .iter()
-                .find_map(|row| row.columns.iter().find(|column| column.id == column_id))
-        }) else {
+        let Some(column) = self
+            .workspace
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)
+            .and_then(|workspace| {
+                workspace
+                    .agent_rows
+                    .iter()
+                    .find_map(|row| row.columns.iter().find(|column| column.id == column_id))
+            })
+        else {
             return;
         };
         let Some(target) = column.tabs.len().checked_sub(1) else {
@@ -578,12 +646,13 @@ pub trait WorkspacesActions: WorkspaceHost {
         target_index: usize,
     ) {
         if source_index == target_index
-            || source_index >= self.workspace.workspaces.len()
-            || target_index >= self.workspace.workspaces.len()
+            || source_index >= self.workspace.slots.len()
+            || target_index >= self.workspace.slots.len()
         {
             return;
         }
-        if self.workspace.workspaces[target_index]
+        if self.workspace.slots[target_index]
+            .data
             .subagents
             .iter()
             .any(|subagent| subagent.id == id)
@@ -603,13 +672,15 @@ pub trait WorkspacesActions: WorkspaceHost {
         };
         let slot = AgentSlotId::Subagent(id.to_string());
         let column_slot = slot.to_column_slot();
-        let subagent = self.workspace.workspaces[source_index]
+        let subagent = self.workspace.slots[source_index]
+            .data
             .subagents
             .remove(source_position);
-        self.workspace.workspaces[target_index]
+        self.workspace.slots[target_index]
+            .data
             .subagents
             .push(subagent);
-        for row in &mut self.workspace.workspaces[source_index].agent_rows {
+        for row in &mut self.workspace.slots[source_index].data.agent_rows {
             for column in &mut row.columns {
                 column.tabs.retain(|tab| tab != &column_slot);
                 if column.active_slot == column_slot {
@@ -621,7 +692,8 @@ pub trait WorkspacesActions: WorkspaceHost {
                 }
             }
         }
-        if let Some(column) = self.workspace.workspaces[target_index]
+        if let Some(column) = self.workspace.slots[target_index]
+            .data
             .agent_rows
             .first_mut()
             .and_then(|row| row.columns.first_mut())
@@ -630,20 +702,41 @@ pub trait WorkspacesActions: WorkspaceHost {
             column.active_slot = column_slot;
         }
 
-        if self.active_agent_slots.get(source_index) == Some(&slot)
-            && let Some(active) = self.active_agent_slots.get_mut(source_index)
+        if self
+            .workspace
+            .slots
+            .get(source_index)
+            .map(|slot| &slot.agent_slot)
+            == Some(&slot)
+            && let Some(active) = self
+                .workspace
+                .slots
+                .get_mut(source_index)
+                .map(|slot| &mut slot.agent_slot)
         {
             *active = AgentSlotId::Main;
         }
-        if let Some(active) = self.active_agent_slots.get_mut(target_index) {
+        if let Some(active) = self
+            .workspace
+            .slots
+            .get_mut(target_index)
+            .map(|slot| &mut slot.agent_slot)
+        {
             *active = slot.clone();
         }
 
         let busy_state = self
-            .agent_busy_watchdogs
+            .workspace
+            .slots
             .get_mut(source_index)
+            .map(|slot| &mut slot.busy_watchdogs)
             .and_then(|states| states.remove(&slot));
-        if let Some(states) = self.agent_busy_watchdogs.get_mut(target_index) {
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(target_index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.insert(slot.clone(), busy_state.unwrap_or_default());
         }
 
@@ -651,13 +744,22 @@ pub trait WorkspacesActions: WorkspaceHost {
         // Why: an already-running child process cannot change its original cwd.
         // Prevents: a moved tab showing a target workspace while the PTY still
         // executes commands in the old workspace.
-        if let Some(hosts) = self.terminal_hosts.get_mut(source_index)
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(source_index)
+            .map(|slot| &mut slot.terminals)
             && let Some(mut agent) = hosts.agents.remove(&slot)
             && let Some(host) = agent.host.as_mut()
         {
             host.request_graceful_exit();
         }
-        if let Some(hosts) = self.terminal_hosts.get_mut(target_index) {
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(target_index)
+            .map(|slot| &mut slot.terminals)
+        {
             hosts.agents.remove(&slot);
         }
 
@@ -682,7 +784,12 @@ pub trait WorkspacesActions: WorkspaceHost {
             return;
         }
         let slot = data::AgentColumnSlot::Subagent(id.to_string());
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         if workspace
@@ -726,7 +833,12 @@ pub trait WorkspacesActions: WorkspaceHost {
             row_index: target_row_index,
             column_index: target_column_index,
         });
-        if let Some(active) = self.active_agent_slots.get_mut(index) {
+        if let Some(active) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.agent_slot)
+        {
             *active = AgentSlotId::from_column_slot(&slot);
         }
         self.persist_workspaces();
@@ -736,8 +848,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Returns the current subagent index inside one workspace.
     fn subagent_index(&self, index: usize, id: &str) -> Option<usize> {
         self.workspace
-            .workspaces
-            .get(index)?
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)?
             .subagents
             .iter()
             .position(|subagent| subagent.id == id)
@@ -746,8 +859,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     fn column_subagent_index(&self, index: usize, column_id: &str, id: &str) -> Option<usize> {
         let slot = data::AgentColumnSlot::Subagent(id.to_string());
         self.workspace
-            .workspaces
-            .get(index)?
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)?
             .agent_rows
             .iter()
             .find_map(|row| row.columns.iter().find(|column| column.id == column_id))?
@@ -767,7 +881,12 @@ pub trait WorkspacesActions: WorkspaceHost {
         let first_movable = self
             .column_first_movable_index(index, column_id)
             .unwrap_or(0);
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let slot = data::AgentColumnSlot::Subagent(id.to_string());
@@ -796,8 +915,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Returns the first movable tab index for one Agent column.
     fn column_first_movable_index(&self, index: usize, column_id: &str) -> Option<usize> {
         self.workspace
-            .workspaces
-            .get(index)?
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)?
             .agent_rows
             .iter()
             .enumerate()
@@ -810,7 +930,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Sets focus to a visible Agent grid cell and routes keyboard input there.
     fn set_agent_focus(&mut self, index: usize, row_index: usize, column_index: usize) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         if workspace
@@ -832,7 +957,12 @@ pub trait WorkspacesActions: WorkspaceHost {
         let slot = workspace.agent_rows[row_index].columns[column_index]
             .active_slot
             .clone();
-        if let Some(active) = self.active_agent_slots.get_mut(index) {
+        if let Some(active) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.agent_slot)
+        {
             *active = AgentSlotId::from_column_slot(&slot);
         }
         self.persist_workspaces();
@@ -840,7 +970,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Normalizes focus after a row or column becomes folded or removed.
     fn normalize_agent_focus(&mut self, index: usize) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         workspace.agent_focus =
@@ -851,7 +986,11 @@ pub trait WorkspacesActions: WorkspaceHost {
                 .get(focus.row_index)
                 .and_then(|row| row.columns.get(focus.column_index))
                 .map(|column| AgentSlotId::from_column_slot(&column.active_slot))
-            && let Some(active) = self.active_agent_slots.get_mut(index)
+            && let Some(active) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.agent_slot)
         {
             *active = slot;
         }
@@ -866,8 +1005,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     ) {
         if let Some(column) = self
             .workspace
-            .workspaces
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
             .and_then(|row| row.columns.get_mut(column_index))
         {
@@ -886,8 +1026,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     ) {
         if let Some(row) = self
             .workspace
-            .workspaces
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
             termframe::widgets::grid::collapse_other_columns(&mut row.columns, column_index);
@@ -902,8 +1043,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     fn equalize_agent_columns(&mut self, index: usize, row_index: usize) {
         if let Some(row) = self
             .workspace
-            .workspaces
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
             termframe::widgets::grid::equalize_columns(&mut row.columns);
@@ -915,8 +1057,9 @@ pub trait WorkspacesActions: WorkspaceHost {
     fn set_agent_row_collapsed(&mut self, index: usize, row_index: usize, collapsed: bool) {
         if let Some(row) = self
             .workspace
-            .workspaces
+            .slots
             .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
             row.collapsed = collapsed;
@@ -927,7 +1070,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// Folds every Agent row except the selected one.
     fn collapse_other_agent_rows(&mut self, index: usize, row_index: usize) {
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             termframe::widgets::grid::collapse_other_rows(&mut workspace.agent_rows, row_index);
         }
         self.normalize_agent_focus(index);
@@ -938,7 +1086,12 @@ pub trait WorkspacesActions: WorkspaceHost {
     ///
     /// 适用场景：用户从 Agent 右键菜单恢复多 row 高度。例：2 行 -> 1:1。
     fn equalize_agent_rows(&mut self, index: usize) {
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             termframe::widgets::grid::equalize_rows(&mut workspace.agent_rows);
         }
         self.persist_workspaces();

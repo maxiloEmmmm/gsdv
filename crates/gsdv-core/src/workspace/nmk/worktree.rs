@@ -23,7 +23,7 @@ fn evict_idle() -> Duration {
 
 /// Outcome of preparing a worktree.
 pub(super) type WorktreeReady = Result<(NmkWorktree, Vec<String>), String>;
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Make sure `worker`'s tree is on the branch of its active change before it runs.
     /// Returns true when the K must wait: its tree is being prepared, or the cap is reached
     /// and it queues for a slot. A tree already on that change and plan is kept as is; a tree
@@ -32,10 +32,10 @@ impl WorkspaceRuntime {
     /// switches branch, its unfinished work committed as wip on its own branch first.
     /// Example: 4th K with GSDV_NMK_MAX_WORKTREES=3 and no idle K -> queued, true.
     pub(super) fn nmk_prepare_worktree(&mut self, index: usize, worker: &str) -> bool {
-        let workspace = &self.workspaces[index];
+        let slot = &mut self.slots[index];
+        let (workspace, view) = (&slot.data, slot.nmk.get_or_insert_default());
         let path = workspace.path.clone();
         let state = &workspace.nmk;
-        let view = self.nmk_views.entry(path.clone()).or_default();
         // The git check (and migration) may still rebuild trees; it resumes every K when done.
         if view.awaiting_tree(worker) || !view.git_ready {
             return true;
@@ -56,7 +56,7 @@ impl WorkspaceRuntime {
             match self.nmk_worktree_victim(index, worker) {
                 Some(victim) => self.nmk_remove_worktree(index, &victim),
                 None => {
-                    let view = self.nmk_views.entry(path.clone()).or_default();
+                    let view = self.slots[index].nmk.get_or_insert_default();
                     view.worktree_queue.push_back(worker.to_owned());
                     let position = view.worktree_queue.len();
                     view.statuses.insert(
@@ -80,7 +80,7 @@ impl WorkspaceRuntime {
     /// Ledger decision for the K's next tree operation: its active change's branch and plan,
     /// e.g. c4 returned (plan 1) -> nmk/c4, merge the trunk.
     fn nmk_tree_switch(&mut self, index: usize, worker: &str) -> Option<Switch> {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let change = state.active_assignment(worker)?.to_owned();
         let branch = state.assign_branch(&change, worker)?;
         Some(Switch {
@@ -94,10 +94,9 @@ impl WorkspaceRuntime {
 
     /// Worktrees that exist or are being created, e.g. 2 installed + 1 preparing -> 3.
     fn nmk_worktree_slots_used(&self, index: usize) -> usize {
-        let workspace = &self.workspaces[index];
+        let workspace = &self.slots[index].data;
         let pending = self
-            .nmk_views
-            .get(&workspace.path)
+            .nmk_view(&workspace.path)
             .map(|view| {
                 view.worktree_pending
                     .iter()
@@ -114,8 +113,8 @@ impl WorkspaceRuntime {
     /// not running goes first, then the one idle longest.
     /// Example: k2 accepted and idle 5 min, k3 awaiting review -> k2.
     fn nmk_worktree_victim(&self, index: usize, worker: &str) -> Option<String> {
-        let state = &self.workspaces[index].nmk;
-        let view = self.nmk_views.get(&self.workspaces[index].path);
+        let state = &self.slots[index].data.nmk;
+        let view = self.nmk_view(&self.slots[index].data.path);
         let min_idle = evict_idle();
         state
             .worktrees
@@ -150,11 +149,12 @@ impl WorkspaceRuntime {
     /// trunk into an existing branch); the K starts when it is ready.
     /// Example: k2 moves from delivered c4 to c6 -> wip kept on nmk/c4, tree on new nmk/c6.
     fn nmk_spawn_worktree(&mut self, index: usize, worker: &str) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
-        let Some(trunk) = self.workspaces[index]
+        let Some(trunk) = self.slots[index]
+            .data
             .nmk
             .trunk
             .as_ref()
@@ -166,7 +166,7 @@ impl WorkspaceRuntime {
             return;
         };
         self.mark_workspace_store_dirty();
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.worktree_pending.insert(worker.to_owned());
         view.statuses
             .insert(worker.to_owned(), "Preparing worktree…".into());
@@ -195,20 +195,19 @@ impl WorkspaceRuntime {
     /// Start queued Ks in order while slots are free, evicting idle Ks' trees when needed.
     /// Example: k3 delivered (free) and k4 queued -> k3's tree removed, k4's prepared.
     pub(super) fn nmk_drain_worktree_queue(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
-        if self.workspaces[index].nmk.environment_pause.is_some() {
+        let path = self.slots[index].data.path.clone();
+        if self.slots[index].data.nmk.environment_pause.is_some() {
             // Paused Ks may not start; the queue resumes with the workspace.
             return;
         }
         loop {
             let Some(worker) = self
-                .nmk_views
-                .get(&path)
+                .nmk_view(&path)
                 .and_then(|view| view.worktree_queue.front().cloned())
             else {
                 return;
             };
-            let state = &self.workspaces[index].nmk;
+            let state = &self.slots[index].data.nmk;
             let wanted = state.workers.get(&worker).is_some_and(|k| !k.parked)
                 && !state.unhealthy.contains_key(&worker)
                 && state.active_assignment(&worker).is_some();
@@ -218,7 +217,7 @@ impl WorkspaceRuntime {
                 };
                 self.nmk_remove_worktree(index, &victim);
             }
-            let view = self.nmk_views.entry(path.clone()).or_default();
+            let view = self.slots[index].nmk.get_or_insert_default();
             view.worktree_queue.pop_front();
             view.statuses.remove(&worker);
             if wanted {
@@ -230,17 +229,23 @@ impl WorkspaceRuntime {
     /// Install a prepared worktree and start or restart the K in it.
     /// Example: k2 created on nmk/c4 -> started in worktrees/k2 with its session.
     pub(super) fn nmk_worktree_ready(&mut self, path: &Path, worker: &str, result: WorktreeReady) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.worktree_pending.remove(worker);
         view.statuses.remove(worker);
         let mut conflicted = None;
         match result {
             Ok((tree, markers)) => {
                 let branch = tree.change.as_ref().and_then(|change| {
-                    self.workspaces[index]
+                    self.slots[index]
+                        .data
                         .nmk
                         .changes
                         .get(change)?
@@ -260,7 +265,7 @@ impl WorkspaceRuntime {
                 {
                     conflicted = Some((change, tree.plan.unwrap_or_default(), markers));
                 }
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let moved = state
                     .worktrees
                     .get(worker)
@@ -284,12 +289,12 @@ impl WorkspaceRuntime {
             }
         }
         let has_mail = self
-            .nmk_views
-            .get(path)
+            .nmk_view(path)
             .and_then(|view| view.mailboxes.get(worker))
             .is_some_and(|mailbox| mailbox.has_pending());
         // A K resumed after a restart has no mail yet; its open work is reason enough.
-        let has_work = self.workspaces[index]
+        let has_work = self.slots[index]
+            .data
             .nmk
             .active_assignment(worker)
             .is_some();
@@ -321,12 +326,12 @@ impl WorkspaceRuntime {
     /// it started, since its working directory is about to disappear. Its unfinished work is
     /// committed as wip on the change's branch first.
     pub(super) fn nmk_remove_worktree(&mut self, index: usize, worker: &str) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         if self.nmk_host_running(index, worker) {
             self.stop_nmk_node(index, worker);
             self.nmk_reap(index, Some(worker));
         }
-        let removed = self.workspaces[index].nmk.worktrees.remove(worker);
+        let removed = self.slots[index].data.nmk.worktrees.remove(worker);
         if removed.is_some() {
             self.mark_workspace_store_dirty();
         }
@@ -350,14 +355,13 @@ impl WorkspaceRuntime {
     /// Stop every process an agent (or, with `None`, the whole workspace) started, including
     /// detached ones, except the live generations. Example: pause -> k10's nohup'ed ruby killed.
     pub(super) fn nmk_reap(&mut self, index: usize, agent: Option<&str>) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let prefixes = vec![match agent {
             Some(agent) => nmk_procs::agent_prefix(&path, agent),
             None => nmk_procs::workspace_prefix(&path),
         }];
         let keep: Vec<String> = self
-            .nmk_views
-            .get(&path)
+            .nmk_view(&path)
             .map(|view| {
                 view.live
                     .iter()

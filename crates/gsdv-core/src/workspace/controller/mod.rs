@@ -41,6 +41,8 @@ use tokio::sync::oneshot;
 
 pub mod document_state;
 pub use document_state::*;
+pub mod slot;
+pub use slot::*;
 pub mod events;
 pub use events::*;
 pub mod host;

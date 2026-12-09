@@ -24,7 +24,7 @@ const SHOW_LIMIT: u32 = 3;
 
 /// Rejection of a development dispatch that names no K (D9).
 const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Apply a command and answer its caller at once; delivery is asynchronous by design.
     /// Example: dispatch -> {"queued":true} even while the target K is busy.
     pub(super) fn reply_to_nmk_request(
@@ -127,7 +127,7 @@ impl WorkspaceRuntime {
         if !passive && *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
-        if !passive && self.workspaces[index].nmk.environment_pause.is_some() {
+        if !passive && self.slots[index].data.nmk.environment_pause.is_some() {
             return Err("NMK is paused pending workspace environment confirmation".into());
         }
         let reply = match req.command {
@@ -151,7 +151,7 @@ impl WorkspaceRuntime {
                 Ok(json!({}))
             }
             Command::ClaudePrompt { session_id, prompt } => {
-                if self.workspaces[index].nmk.session(actor, AgentKind::Claude)
+                if self.slots[index].data.nmk.session(actor, AgentKind::Claude)
                     == Some(session_id.as_str())
                 {
                     self.nmk_claude_activity(&req.workspace, actor, true);
@@ -168,7 +168,8 @@ impl WorkspaceRuntime {
             Command::Submit { kind, text } => {
                 let source = self.nmk_check_submitter(index, actor, kind)?;
                 if kind == NmkTaskKind::Development {
-                    let trunk = self.workspaces[index]
+                    let trunk = self.slots[index]
+                        .data
                         .nmk
                         .trunk
                         .as_ref()
@@ -213,7 +214,8 @@ impl WorkspaceRuntime {
                     .map(Handled::Spec);
             }
             Command::Amend { change_id, text } => {
-                let plan = self.workspaces[index]
+                let plan = self.slots[index]
+                    .data
                     .nmk
                     .changes
                     .get(&change_id)
@@ -252,13 +254,15 @@ impl WorkspaceRuntime {
                 },
             ),
             Command::Answer { id, text } => {
-                if self.workspaces[index]
+                if self.slots[index]
+                    .data
                     .nmk
                     .manager_questions
                     .contains_key(&id)
                 {
                     self.nmk_answer(index, actor, &id, &text)
-                } else if self.workspaces[index]
+                } else if self.slots[index]
+                    .data
                     .nmk
                     .decisions
                     .get(&id)
@@ -292,7 +296,8 @@ impl WorkspaceRuntime {
                 change_id,
                 question,
             } => {
-                let id = self.workspaces[index]
+                let id = self.slots[index]
+                    .data
                     .nmk
                     .ask(actor, &change_id, &question)?;
                 Ok(self.notify_nmk_decision(index, actor, &id))
@@ -307,12 +312,13 @@ impl WorkspaceRuntime {
                 reason,
             } => {
                 let source =
-                    self.workspaces[index]
+                    self.slots[index]
+                        .data
                         .nmk
                         .withdraw_decision(actor, &decision_id, &reason)?;
                 if let Some(source) = source {
                     self.mark_nmk_topology_dirty(index);
-                    if self.workspaces[index].nmk.decisions[&decision_id].kind
+                    if self.slots[index].data.nmk.decisions[&decision_id].kind
                         != NmkDecisionKind::LocalQuestion
                     {
                         self.nmk_notify(
@@ -338,7 +344,7 @@ impl WorkspaceRuntime {
                 worker,
             } => {
                 // Validated by the ledger; the item itself is made like every other hold.
-                self.workspaces[index].nmk.check_block_work(
+                self.slots[index].data.nmk.check_block_work(
                     actor,
                     &change_id,
                     worker.as_deref(),
@@ -362,7 +368,8 @@ impl WorkspaceRuntime {
                 text,
                 plan,
             } => {
-                let changed = self.workspaces[index]
+                let changed = self.slots[index]
+                    .data
                     .nmk
                     .report_progress(actor, &change_id, &text, plan)?;
                 if changed {
@@ -375,7 +382,7 @@ impl WorkspaceRuntime {
                 change_id,
                 plan,
             } => {
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let manager = state
                     .changes
                     .get(&change_id)
@@ -427,7 +434,7 @@ impl WorkspaceRuntime {
                 question,
                 plan,
             } => {
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let (id, created) = match plan {
                     Some(plan) => state.ask_source(actor, &change_id, &question, plan)?,
                     None => state.ask_local(actor, &change_id, &question)?,
@@ -444,7 +451,7 @@ impl WorkspaceRuntime {
 
     /// Count `show` calls in the current turn, e.g. the 4th call -> rejected with a nudge.
     pub(super) fn nmk_count_show(&mut self, index: usize, actor: &str) -> Result<(), String> {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let Some(live) = self.nmk_live_mut(&path, actor) else {
             return Ok(());
         };
@@ -459,7 +466,7 @@ impl WorkspaceRuntime {
 
     /// Stop the workspace for an environment failure, e.g. k2 reports ENOSPC.
     fn nmk_halt(&mut self, index: usize, actor: &str, reason: &str) -> Reply {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let manager = state
             .workers
             .get(actor)
@@ -479,9 +486,8 @@ impl WorkspaceRuntime {
 
     /// Detect a user-started turn, e.g. typing “开始全部” in the Task N.
     fn nmk_user_turn(&self, index: usize, actor: &str) -> bool {
-        let workspace = &self.workspaces[index];
-        self.nmk_views
-            .get(&workspace.path)
+        let workspace = &self.slots[index].data;
+        self.nmk_view(&workspace.path)
             .and_then(|view| view.live.get(actor))
             .is_some_and(|live| {
                 live.user_enter_at.is_some_and(|entered| {
@@ -509,8 +515,7 @@ impl WorkspaceRuntime {
         }
         let delegated = kind == NmkTaskKind::Development
             && self
-                .nmk_views
-                .get(&self.workspaces[index].path)
+                .nmk_view(&self.slots[index].data.path)
                 .and_then(|view| view.live.get(actor))
                 .is_some_and(|live| live.development_requested);
         if !delegated && !self.nmk_user_turn(index, actor) {
@@ -528,13 +533,13 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> Reply {
         let source = self.nmk_check_submitter(index, actor, kind)?;
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();
         if kind == NmkTaskKind::Development
-            && let Some(live) = self
-                .nmk_views
-                .get_mut(&self.workspaces[index].path)
+            && let Some(live) = self.slots[index]
+                .nmk
+                .as_mut()
                 .and_then(|view| view.live.get_mut(actor))
         {
             live.development_requested = false;
@@ -543,10 +548,10 @@ impl WorkspaceRuntime {
         if kind != NmkTaskKind::Development {
             // Smoke and research have one obvious owner; dispatch without an M turn.
             let worker =
-                match nmk_scheduler::pick_worker(&self.workspaces[index].nmk, &manager, &change_id)
+                match nmk_scheduler::pick_worker(&self.slots[index].data.nmk, &manager, &change_id)
                 {
                     Pick::Existing(worker) => worker,
-                    Pick::New => self.workspaces[index].nmk.create_worker(&manager, "")?,
+                    Pick::New => self.slots[index].data.nmk.create_worker(&manager, "")?,
                 };
             let instructions = format!(
                 "{text}\nRequirement: {} ({}).",
@@ -597,7 +602,7 @@ impl WorkspaceRuntime {
             .document
             .display()
             .to_string();
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let amended = state.amend_change(actor, change_id, text)?;
         let change = &state.changes[change_id];
         let plan = change.plan_round();
@@ -639,7 +644,7 @@ impl WorkspaceRuntime {
         label: Option<String>,
         provider: Option<AgentKind>,
     ) -> Result<String, String> {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let Some(change) = state
             .changes
             .get(change_id)
@@ -702,7 +707,8 @@ impl WorkspaceRuntime {
         if instructions.trim().is_empty() {
             return Err("assignment instructions must contain text".into());
         }
-        let old_workers = self.workspaces[index]
+        let old_workers = self.slots[index]
+            .data
             .nmk
             .changes
             .get(change_id)
@@ -720,10 +726,9 @@ impl WorkspaceRuntime {
             return Err("This legacy change has multiple branches; finish its existing deliveries before reassignment".into());
         }
         if let Some(old) = old_workers.first() {
-            let path = &self.workspaces[index].path;
+            let path = &self.slots[index].data.path;
             if self
-                .nmk_views
-                .get(path)
+                .nmk_view(path)
                 .is_some_and(|view| view.worktree_pending.contains(old))
             {
                 return Err(
@@ -731,7 +736,7 @@ impl WorkspaceRuntime {
                 );
             }
         }
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if let Some(blocker) = state
             .changes
             .get(change_id)
@@ -763,7 +768,7 @@ impl WorkspaceRuntime {
                 self.nmk_advance_queue(index, old);
             }
         }
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let seq = (!open_before).then(|| state.next_dispatch_seq());
         let change = state.changes.get_mut(change_id).unwrap();
         let round = change.plan_round();
@@ -793,7 +798,8 @@ impl WorkspaceRuntime {
                 .is_some_and(|held| held.change == change_id)
                 || self.nmk_can_switch(index, worker));
         if now {
-            self.workspaces[index]
+            self.slots[index]
+                .data
                 .nmk
                 .workers
                 .get_mut(worker)
@@ -824,7 +830,7 @@ impl WorkspaceRuntime {
         summary: &str,
         plan: u64,
     ) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if let Some(blocker) = state
             .changes
             .get(change_id)
@@ -859,7 +865,7 @@ impl WorkspaceRuntime {
         from: &str,
         summary: &str,
     ) -> String {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
@@ -871,7 +877,7 @@ impl WorkspaceRuntime {
 
     /// Register M's wake-up on a change, e.g. c4 already has every result -> ready now.
     fn nmk_await(&mut self, index: usize, actor: &str, change_id: &str) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let change = state.changes.get(change_id).ok_or("Unknown change")?;
         if change.manager != actor {
             return Err("Only the change's manager may await it".into());
@@ -902,7 +908,7 @@ impl WorkspaceRuntime {
         if text.trim().is_empty() {
             return Err("message must contain text".into());
         }
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if !state.can_tell(actor, to) {
             return Err("tell goes from M to its own K, or from K to a peer K of the same M. Use result or ask to reach M.".into());
         }
@@ -939,7 +945,7 @@ impl WorkspaceRuntime {
         change_id: &str,
         worker: &str,
     ) -> &'static str {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let Some(change) = state.changes.get(change_id) else {
             return "dropped";
         };
@@ -949,7 +955,7 @@ impl WorkspaceRuntime {
         match nmk_scheduler::route_result(state, change_id, worker) {
             ResultRoute::AutoReview => {
                 let summary = format!("{worker} delivered.\n{result}");
-                let Ok(round) = self.workspaces[index].nmk.ready_for_review(
+                let Ok(round) = self.slots[index].data.nmk.ready_for_review(
                     &manager,
                     change_id,
                     &summary,
@@ -965,7 +971,7 @@ impl WorkspaceRuntime {
                     "result {change_id} plan {plan} ({}):\n[{worker}] {result}\nSummarize with `gsdv nmk review {change_id} SUMMARY --plan {plan}`, or redispatch gaps.",
                     change.kind
                 );
-                self.workspaces[index].nmk.awaits.remove(change_id);
+                self.slots[index].data.nmk.awaits.remove(change_id);
                 self.nmk_notify(
                     index,
                     &manager,
@@ -987,7 +993,7 @@ impl WorkspaceRuntime {
         question: &str,
         plan: u64,
     ) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if state
             .changes
             .get(change_id)
@@ -1016,7 +1022,7 @@ impl WorkspaceRuntime {
 
     /// Answer a q* (M) or d* (N), e.g. m1 answers q2 -> k2 gets the answer.
     fn nmk_answer(&mut self, index: usize, actor: &str, id: &str, text: &str) -> Reply {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         if !state.manager_questions.contains_key(id) {
             self.answer_nmk_decision(index, actor, id, text)?;
             return Ok(json!({"decision_id":id, "answered":true}));
@@ -1042,7 +1048,7 @@ impl WorkspaceRuntime {
 
     /// Publish a recorded question to its source. Example: an offline N sees it when opened.
     fn notify_nmk_decision(&mut self, index: usize, actor: &str, id: &str) -> Value {
-        let decision = &self.workspaces[index].nmk.decisions[id];
+        let decision = &self.slots[index].data.nmk.decisions[id];
         let source = decision.source_n.clone();
         // Same text as N's catch-up digest, so a question reaches N exactly once.
         if let Some(entry) = crate::nmk_digest::decision_entry(id, decision) {
@@ -1054,7 +1060,7 @@ impl WorkspaceRuntime {
 
     /// Check membership in the current projection. Example: deleting a workflow node revokes its sending identity.
     pub fn nmk_node_exists(&self, index: usize, agent: &str) -> bool {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         state.managers.contains_key(agent)
             || state.workers.contains_key(agent)
             || self.nmk_requirements(index).iter().any(|n| n.id == agent)
@@ -1072,7 +1078,7 @@ impl WorkspaceRuntime {
         round: u64,
         feedback: Option<&str>,
     ) -> Result<Option<String>, String> {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.review_change(origin, change_id, round, feedback)?;
         state.awaits.remove(change_id);
         self.mark_nmk_topology_dirty(index);
@@ -1097,7 +1103,7 @@ impl WorkspaceRuntime {
         feedback: &str,
         origin: &str,
     ) -> Option<String> {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id)?;
         let manager = change.manager.clone();
         let plan = change.plan_round();
@@ -1153,7 +1159,7 @@ impl WorkspaceRuntime {
         id: &str,
         text: &str,
     ) -> Result<(), String> {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let decision = state.decisions.get(id).ok_or("unknown decision")?;
         if decision.source_n == origin && decision.answer.as_deref() == Some(text) {
             return Ok(());

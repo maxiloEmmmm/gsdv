@@ -9,10 +9,15 @@ fn setting_text(text: Option<String>) -> Option<String> {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Apply an action to its originating workspace. Example: a delayed M1 menu event cannot mutate the newly active workspace.
     pub fn apply_nmk_agent_action(&mut self, path: &Path, id: &str, action: NmkAgentAction) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
         if let Err(error) = self.nmk_agent_action(index, id, action) {
@@ -28,7 +33,11 @@ impl WorkspaceRuntime {
         action: NmkAgentAction,
     ) -> Result<(), String> {
         use NmkAgentAction::*;
-        let workspace = self.workspaces.get(index).ok_or("Unknown workspace")?;
+        let workspace = self
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)
+            .ok_or("Unknown workspace")?;
         if !self.nmk_node_exists(index, id) {
             return Err("Unknown NMK node".into());
         }
@@ -37,7 +46,7 @@ impl WorkspaceRuntime {
         match action {
             Start | Restart { .. } => {
                 config.stopped = false;
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 state.set_agent_config(id, config);
                 // An explicit user start is the only way to clear a tripped repeat breaker.
                 state.unhealthy.remove(id);
@@ -53,7 +62,7 @@ impl WorkspaceRuntime {
             }
             Stop => {
                 config.stopped = true;
-                self.workspaces[index].nmk.set_agent_config(id, config);
+                self.slots[index].data.nmk.set_agent_config(id, config);
                 self.mark_workspace_store_dirty();
                 self.stop_nmk_node(index, id);
                 return Ok(());
@@ -62,7 +71,7 @@ impl WorkspaceRuntime {
                 if next == kind {
                     return Ok(());
                 }
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 state.set_provider(id, next);
                 // A node's model override belongs to the CLI that was selected when it was set.
                 config.bind_model(kind);
@@ -77,7 +86,7 @@ impl WorkspaceRuntime {
             }
             Rename(name) => {
                 let label = setting_text(Some(name)).ok_or("Name must contain text")?;
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 if let Some(current) = state.managers.get_mut(id) {
                     *current = label;
                 } else if let Some(worker) = state.workers.get_mut(id) {
@@ -104,7 +113,7 @@ impl WorkspaceRuntime {
                 let live = self.nmk_node_codex_provider(workspace, id);
                 let running = self.nmk_host_running(index, id);
                 let inherited = self.nmk_inherited_provider(workspace, AgentKind::Codex);
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let pinned = provider.is_some();
                 let saved = state.set_agent_model_provider(id, provider, inherited.as_deref());
                 let desired = state.agent_codex_model_provider(id, inherited.as_deref());
@@ -120,7 +129,7 @@ impl WorkspaceRuntime {
             HelixWorkDir(value) => return self.request_nmk_directory(index, id, value),
         }
         if workspace.nmk.agent_config(id) != &config {
-            self.workspaces[index].nmk.set_agent_config(id, config);
+            self.slots[index].data.nmk.set_agent_config(id, config);
             self.mark_workspace_store_dirty();
             if self.nmk_host_running(index, id) {
                 self.stop_nmk_node(index, id);
@@ -137,11 +146,10 @@ impl WorkspaceRuntime {
         id: &str,
         value: Option<PathBuf>,
     ) -> Result<(), String> {
-        let workspace = self.workspaces[index].path.clone();
-        let requests = &mut self
-            .nmk_views
-            .entry(workspace.clone())
-            .or_default()
+        let workspace = self.slots[index].data.path.clone();
+        let requests = &mut self.slots[index]
+            .nmk
+            .get_or_insert_default()
             .directory_requests;
         let key = id.to_owned();
         let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) else {
@@ -181,7 +189,7 @@ impl WorkspaceRuntime {
         generation: u64,
         result: Result<PathBuf, String>,
     ) {
-        let Some(view) = self.nmk_views.get_mut(path) else {
+        let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
         let key = id.to_owned();
@@ -189,7 +197,12 @@ impl WorkspaceRuntime {
             return;
         }
         view.directory_requests.remove(&key);
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
         if !self.nmk_node_exists(index, id) {
@@ -207,7 +220,7 @@ impl WorkspaceRuntime {
         id: &str,
         value: Option<PathBuf>,
     ) -> Result<(), String> {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let mut config = state.agent_config(id).clone();
         if config.helix_work_dir != value {
             config.helix_work_dir = value;

@@ -14,7 +14,13 @@ impl WorkspaceApp {
             return;
         }
         self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
-        if let Some(hosts) = self.common.terminal_hosts.get_mut(index) {
+        if let Some(hosts) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
             let host_slot = hosts.agents.entry(slot.clone()).or_default();
             host_slot.manually_stopped = true;
             host_slot.error = None;
@@ -23,7 +29,13 @@ impl WorkspaceApp {
             }
         }
         self.sync_spotlight_slot_stop_order(index, &slot);
-        if let Some(states) = self.common.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .common
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.remove(&slot);
         }
         self.request_app_repaint();

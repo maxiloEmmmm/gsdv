@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationReturnContext {
-    pub workspace_index: usize,
+    /// Workspace that was on screen when the notifications opened.
+    pub workspace: crate::workspace::controller::WorkspaceId,
     pub center_mode: CenterMode,
     pub previous_center_mode: CenterMode,
     pub workspace_terminal_open: bool,

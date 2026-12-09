@@ -1,6 +1,7 @@
 //! NMK workspace processes, scheduler and background event dispatch.
 use crate::agent::{AgentKind, AgentLaunchConfig};
 use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceViewData};
+use crate::workspace::controller::{WorkspaceId, WorkspaceSlot};
 use crate::workspace::terminal_host::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -147,16 +148,14 @@ pub use crate::workspace::model::ToastLevel;
 /// Publishes events directly to the owning application's single event queue.
 pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;
 
-/// Process and ledger state for all open workspaces.
-pub struct WorkspaceRuntime {
+/// Process and ledger state for all open workspaces; `D` is the frontend's document buffer.
+pub struct WorkspaceRuntime<D: Default> {
     /// Store-wide NMK settings used when a new generation starts.
     pub nmk_defaults: crate::nmk_model::NmkDefaults,
     /// Include global overrides in the next atomic store write.
     pub(crate) nmk_defaults_dirty: bool,
-    /// Workspace records in tab order.
-    pub workspaces: Vec<WorkspaceViewData>,
-    /// Live nodes, keyed by workspace path.
-    pub nmk_views: BTreeMap<PathBuf, WorkspaceNodes>,
+    /// Open workspaces in rail order, each with its record and runtime state.
+    pub slots: Vec<WorkspaceSlot<D>>,
     /// Whether the agent command socket is accepting connections.
     pub nmk_socket_ready: bool,
     /// First unsaved workspace change.
@@ -182,7 +181,7 @@ pub struct WorkspaceRuntime {
     /// Holds the system awake while an agent is busy.
     nmk_awake: tokio::sync::watch::Sender<bool>,
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
     pub fn new(
         workspaces: Vec<WorkspaceViewData>,
@@ -195,13 +194,12 @@ impl WorkspaceRuntime {
         let nmk_defaults = crate::data::load_nmk_defaults();
         crate::nmk_run_slots::set_limit(nmk_defaults.suite_concurrency);
         Self {
-            workspaces,
+            slots: workspaces.into_iter().map(WorkspaceSlot::new).collect(),
             agent_launch,
             theme_mode,
             background_runtime,
             app_event_tx,
             present,
-            nmk_views: Default::default(),
             nmk_defaults,
             nmk_defaults_dirty: false,
             nmk_socket_ready: false,
@@ -212,6 +210,37 @@ impl WorkspaceRuntime {
             nmk_tick_watch: tokio::sync::watch::channel(Default::default()).0,
             nmk_awake: tokio::sync::watch::channel(false).0,
         }
+    }
+    /// Rail position of an open workspace. Example: id of the second entry -> `Some(1)`.
+    pub fn slot_index(&self, ws: WorkspaceId) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.id == ws)
+    }
+    /// Rail position of the workspace rooted at `path`. Example: `/repo/b` -> `Some(1)`.
+    pub fn slot_index_by_path(&self, path: &Path) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.data.path == path)
+    }
+    /// Live NMK nodes of the open workspace rooted at `path`; a closed one has none.
+    pub fn nmk_view(&self, path: &Path) -> Option<&WorkspaceNodes> {
+        self.slots
+            .iter()
+            .find(|slot| slot.data.path == path)
+            .and_then(|slot| slot.nmk.as_ref())
+    }
+    /// Mutable live NMK nodes of the open workspace rooted at `path`.
+    pub fn nmk_view_mut(&mut self, path: &Path) -> Option<&mut WorkspaceNodes> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.data.path == path)
+            .and_then(|slot| slot.nmk.as_mut())
+    }
+    /// Live NMK nodes of the open workspace at `path`, created on first use; a closed one has none.
+    ///
+    /// Example: first mention in `/repo` -> empty nodes stored in its slot.
+    pub fn nmk_view_entry(&mut self, path: &Path) -> Option<&mut WorkspaceNodes> {
+        self.slots
+            .iter_mut()
+            .find(|slot| slot.data.path == path)
+            .map(|slot| slot.nmk.get_or_insert_default())
     }
     /// Schedule a store snapshot after a ledger change.
     pub fn mark_workspace_store_dirty(&mut self) {

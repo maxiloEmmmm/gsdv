@@ -8,9 +8,7 @@ use super::*;
 impl WorkspaceApp {
     pub(super) fn open_helix_drawer_for_active_workspace(&mut self) {
         // 终端已在自己的 Helix 主路由绘制 PTY；后台启动完成不应再打开桌面抽屉。
-        if self.common.router.current().page.is_some()
-            || self.common.workspace.workspaces.is_empty()
-        {
+        if self.common.router.current().page.is_some() || self.common.workspace.slots.is_empty() {
             return;
         }
         self.set_layer(LayerKind::Terminal, None);

@@ -8,8 +8,8 @@ use std::borrow::Cow;
 /// 适用场景：在 Agent 与 Workflow 视图间切换。示例：重新打开同一 workspace -> 保留选择。
 #[derive(Debug, Clone, Default)]
 pub(super) struct WorkflowBrowser {
-    /// 当前浏览的 workspace 索引。
-    pub workspace_index: Option<usize>,
+    /// 当前浏览的 workspace。
+    pub workspace: Option<WorkspaceId>,
     /// 当前右侧预览目标。
     pub selected: Option<WorkflowSelectionTarget>,
     /// 右侧 Markdown 首个可见行。
@@ -27,12 +27,12 @@ pub(super) struct WorkflowBrowser {
 /// 适用场景：异步 WorkflowTreeLoaded 到达。示例：None -> 选中 root.md。
 pub(super) fn sync_browser(
     browser: &mut WorkflowBrowser,
-    workspace_index: usize,
+    ws: WorkspaceId,
     tree: Option<&WorkflowTree>,
 ) {
-    if browser.workspace_index != Some(workspace_index) {
+    if browser.workspace != Some(ws) {
         *browser = WorkflowBrowser {
-            workspace_index: Some(workspace_index),
+            workspace: Some(ws),
             ..WorkflowBrowser::default()
         };
     }

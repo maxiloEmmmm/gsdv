@@ -6,7 +6,7 @@ use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_journal::{self, NmkEvent};
 use serde_json::json;
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Record and deliver a report, e.g. m1 `report c86 lpsjl1 'EPERM …'` -> d20 for the N of
     /// step lpsjl1, online now or in its first digest once opened.
     pub(in crate::workspace::nmk) fn nmk_report(
@@ -17,11 +17,12 @@ impl WorkspaceRuntime {
         step: &str,
         text: &str,
     ) -> Reply {
-        if !self.workspaces[index].nmk.managers.contains_key(actor) {
+        if !self.slots[index].data.nmk.managers.contains_key(actor) {
             return Err("only a manager may report a defect to another step".into());
         }
         let target = self.nmk_step_target(index, step)?;
-        let (id, created) = self.workspaces[index]
+        let (id, created) = self.slots[index]
+            .data
             .nmk
             .report(actor, change_id, &target, text)?;
         if !created {
@@ -29,7 +30,7 @@ impl WorkspaceRuntime {
         }
         let running = self.nmk_host_running(index, &target);
         nmk_journal::record(
-            &self.workspaces[index].path,
+            &self.slots[index].data.path,
             NmkEvent::Report,
             json!({"agent": actor, "change": change_id, "step": target, "decision": id,
                 "running": running, "text": text}),

@@ -33,8 +33,9 @@ impl GsdvGuiApp {
         let exists = self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .is_some_and(|workspace| {
                 workspace
                     .subagents
@@ -91,8 +92,10 @@ impl GsdvGuiApp {
     ) -> bool {
         let active_target = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.active_agent_target.clone());
         let selected_binding = selected.and_then(|selection| {
             crate::workspace::workflow::workflow_agent_binding(tree, selection)
@@ -106,8 +109,9 @@ impl GsdvGuiApp {
             .and_then(|target| {
                 self.common
                     .workspace
-                    .workspaces
-                    .get(self.active_workspace())?
+                    .slots
+                    .get(self.active_workspace())
+                    .map(|slot| &slot.data)?
                     .subagents
                     .iter()
                     .find(|agent| agent.workflow_target.as_ref() == Some(&target))
@@ -181,10 +185,13 @@ impl GsdvGuiApp {
             },
         );
         if show_markdown {
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
                 && state.active_agent_target.as_ref() == Some(&target)
             {
                 state.active_agent_target = None;
@@ -208,10 +215,13 @@ impl GsdvGuiApp {
 
     /// 只切换左侧面板 tab，不改变右侧 surface。
     fn set_outline_panel_tab_only(&mut self, ctx: &egui::Context, tab: OutlinePanelTab) -> bool {
+        let active_index = self.active_workspace();
         let Some(current_tab) = self
             .common
-            .outline_panel_tabs
-            .get_mut(self.common.router.current().workspace_index)
+            .workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.outline_tab)
         else {
             return false;
         };
@@ -240,8 +250,10 @@ impl GsdvGuiApp {
         }
         let Some(current_tab) = self
             .common
-            .outline_panel_tabs
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.outline_tab)
             .copied()
         else {
             return;
@@ -265,12 +277,15 @@ impl GsdvGuiApp {
             return;
         }
         self.request_workflow_tree_refresh(ctx, self.active_workspace());
+        let active_index = self.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_quick_target(ctx, target);
         } else if let Some(state) = self
             .common
-            .workflow_states
-            .get_mut(self.common.router.current().workspace_index)
+            .workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.workflow)
         {
             state.pending_task_restore_after_load = Some(WorkflowTargetOpenMode::QuickModal);
             self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
@@ -295,12 +310,15 @@ impl GsdvGuiApp {
         workspace.previous_center_mode = CenterMode::Editor;
         self.set_workspace_mode(self.active_workspace(), CenterMode::Editor);
         self.persist_workspaces();
+        let active_index = self.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_target(ctx, target);
         } else if let Some(state) = self
             .common
-            .workflow_states
-            .get_mut(self.common.router.current().workspace_index)
+            .workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.workflow)
         {
             state.pending_task_restore_after_load = Some(WorkflowTargetOpenMode::Workspace);
         }
@@ -318,20 +336,23 @@ impl GsdvGuiApp {
                 && self
                     .common
                     .workspace
-                    .nmk_views
-                    .get(&ws.path)
+                    .nmk_view(&ws.path)
                     .is_some_and(|view| view.preview_step.is_some())
         }) {
             return true;
         }
         self.common
-            .outline_panel_tabs
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.outline_tab)
             .is_some_and(|tab| *tab == OutlinePanelTab::Workflow)
             && self
                 .common
-                .workflow_states
+                .workspace
+                .slots
                 .get(self.active_workspace())
+                .map(|slot| &slot.workflow)
                 .and_then(|state| state.selected.as_ref())
                 .is_some_and(|target| {
                     matches!(
@@ -358,7 +379,12 @@ impl GsdvGuiApp {
         if !self.workflow_copy_context_active() {
             return None;
         }
-        let state = self.common.workflow_states.get(self.active_workspace())?;
+        let state = self
+            .common
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?;
         let selected = state.selected.as_ref()?;
         let tree = state.tree.as_ref()?;
         match selected {
@@ -398,8 +424,10 @@ impl GsdvGuiApp {
             Some(AppDialog::WorkflowQuickModal)
         ) || self
             .common
-            .outline_panel_tabs
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.outline_tab)
             .is_some_and(|tab| *tab == OutlinePanelTab::Workflow)
     }
 
@@ -456,7 +484,13 @@ impl GsdvGuiApp {
 
     /// 判断切换目标是否会丢弃当前 workflow 未保存内容。
     fn workflow_switch_requires_save(&self, target: &WorkflowSelectionTarget) -> bool {
-        let Some(state) = self.common.workflow_states.get(self.active_workspace()) else {
+        let Some(state) = self
+            .common
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
+        else {
             return false;
         };
         if let Some(task_editor) = state.task_editor.as_ref()

@@ -396,12 +396,12 @@ impl LandOutcome {
         }
     }
 }
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Queue an accepted change for the trunk when its round has merged branches; false when
     /// there is nothing to squash (no branch changed anything). Example: c4 accepted -> queued.
     pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) -> bool {
-        let path = self.workspaces[index].path.clone();
-        let state = &mut self.workspaces[index].nmk;
+        let path = self.slots[index].data.path.clone();
+        let state = &mut self.slots[index].data.nmk;
         if landing_heads(state, change_id).is_empty() {
             return false;
         }
@@ -420,7 +420,7 @@ impl WorkspaceRuntime {
 
     /// Commit subject of a change's squash, e.g. "c84 marjie: Batch download" (D1).
     fn nmk_squash_message(&self, index: usize, change_id: &str) -> String {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let source = state
             .changes
             .get(change_id)
@@ -441,7 +441,7 @@ impl WorkspaceRuntime {
     /// The step a development change tests and checks off; None for other kinds or when
     /// the step is not in the workflow. Example: c84 -> (ws, "gsdv-spec/…/t001.md", marjie).
     fn nmk_step_spec(&self, index: usize, change_id: &str) -> Option<StepSpec> {
-        let change = self.workspaces[index].nmk.changes.get(change_id)?;
+        let change = self.slots[index].data.nmk.changes.get(change_id)?;
         if change.kind != crate::nmk_model::NmkTaskKind::Development {
             return None;
         }
@@ -451,7 +451,7 @@ impl WorkspaceRuntime {
             .iter()
             .find(|node| node.id == target)?;
         Some(StepSpec {
-            workspace: self.workspaces[index].path.clone(),
+            workspace: self.slots[index].data.path.clone(),
             document: node.document.clone(),
             step: target.rsplit('-').next().unwrap_or(target).to_owned(),
         })
@@ -459,7 +459,7 @@ impl WorkspaceRuntime {
 
     /// Everything a landing needs from the ledger, e.g. c84 -> heads, branches, step, tree.
     fn nmk_land_input(&self, index: usize, change_id: &str) -> LandInput {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id);
         let tested: Vec<Option<String>> = change
             .map(|change| {
@@ -489,7 +489,7 @@ impl WorkspaceRuntime {
     /// Whether the trial worktree differs from what the ledger wants, sits on an old trunk
     /// head, or was not checked since gsdv started. Example: c6 returned while merged -> true.
     fn nmk_integration_stale(&self, index: usize) -> bool {
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let wanted: Vec<NmkIntegrated> =
             integration_entries(state).iter().map(Entry::key).collect();
         let held = state
@@ -502,8 +502,7 @@ impl WorkspaceRuntime {
             _ => false,
         };
         let checked = self
-            .nmk_views
-            .get(&self.workspaces[index].path)
+            .nmk_view(&self.slots[index].data.path)
             .is_some_and(|view| view.integration_checked);
         wanted != held
             || (moved && !wanted.is_empty())
@@ -514,8 +513,8 @@ impl WorkspaceRuntime {
     /// last trigger allows, else a rebuild when the trial worktree is stale.
     /// Example: c4 accepted -> squash + check-off + advance + rebuild.
     pub(super) fn nmk_run_merge(&mut self, index: usize) {
-        let path = self.workspaces[index].path.clone();
-        if self.workspaces[index].nmk.environment_pause.is_some() {
+        let path = self.slots[index].data.path.clone();
+        if self.slots[index].data.nmk.environment_pause.is_some() {
             // Nothing writes to disk while paused (the disk guard may be why).
             return;
         }
@@ -523,16 +522,16 @@ impl WorkspaceRuntime {
             // The git check reruns this when it is done.
             return;
         }
-        if self.nmk_views.get(&path).is_some_and(|view| {
+        if self.nmk_view(&path).is_some_and(|view| {
             view.merging || view.lane_retry_at.is_some_and(|at| Instant::now() < at)
         }) {
             return;
         }
-        let state = &self.workspaces[index].nmk;
-        let Some(trunk) = state.trunk.clone() else {
+        let slot = &mut self.slots[index];
+        let Some(trunk) = slot.data.nmk.trunk.clone() else {
             return;
         };
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let (state, view) = (&slot.data.nmk, &*slot.nmk.get_or_insert_default());
         let ticks: Vec<String> = if view.tick_retry {
             state
                 .changes
@@ -555,7 +554,7 @@ impl WorkspaceRuntime {
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
             return;
         };
-        let state = &self.workspaces[index].nmk;
+        let state = &self.slots[index].data.nmk;
         let entries = integration_entries(state);
         let current = state.integration.clone();
         let input = match &job {
@@ -569,7 +568,7 @@ impl WorkspaceRuntime {
                 .collect(),
             _ => Vec::new(),
         };
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.merging = true;
         if matches!(job, LaneJob::Tick(_)) {
             // One try per trigger; the next landing, continue, N turn or start allows another.
@@ -642,10 +641,15 @@ impl WorkspaceRuntime {
     /// Apply a lane outcome, e.g. a landing done -> the change is in the trunk and its
     /// dependents are told; a rebuild -> waiting deliveries that got in go to review.
     pub(super) fn nmk_merged(&mut self, path: &Path, job: LaneJob, result: LaneDone) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        let view = self.nmk_views.entry(path.to_owned()).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.merging = false;
         // A startup lane step is over; the next job (still before the first full pass)
         // announces itself again.
@@ -657,14 +661,8 @@ impl WorkspaceRuntime {
         self.mark_nmk_topology_dirty(index);
         match result {
             Ok(mut out) => {
-                self.nmk_views
-                    .entry(path.to_owned())
-                    .or_default()
-                    .lane_retry_at = None;
-                self.nmk_views
-                    .entry(path.to_owned())
-                    .or_default()
-                    .lane_error = None;
+                self.slots[index].nmk.get_or_insert_default().lane_retry_at = None;
+                self.slots[index].nmk.get_or_insert_default().lane_error = None;
                 if let LaneJob::Land(change) = &job
                     && let Some(landed) = out.landed.take()
                 {
@@ -682,14 +680,14 @@ impl WorkspaceRuntime {
                         json!({"change": change, "outcome": outcome.as_str()}),
                     );
                     if done
-                        && let Some(change) = self.workspaces[index].nmk.changes.get_mut(&change)
+                        && let Some(change) = self.slots[index].data.nmk.changes.get_mut(&change)
                     {
                         change.tick_pending = false;
                         self.mark_workspace_store_dirty();
                     }
                 }
                 if let Some(head) = out.trunk_head.take()
-                    && let Some(trunk) = self.workspaces[index].nmk.trunk.as_mut()
+                    && let Some(trunk) = self.slots[index].data.nmk.trunk.as_mut()
                     && trunk.head != head
                 {
                     trunk.head = head;
@@ -709,7 +707,7 @@ impl WorkspaceRuntime {
     /// Record a lane error: journal, log, back off, pause on a full disk.
     /// Example: git index.lock held -> retried after 30 s.
     fn nmk_lane_failed(&mut self, index: usize, job: &LaneJob, error: &str) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         let change = match job {
             LaneJob::Land(change) => Some(change.clone()),
             LaneJob::Tick(_) | LaneJob::Sync => None,
@@ -720,10 +718,8 @@ impl WorkspaceRuntime {
             json!({"agent": GSDV_ACTOR, "change": change, "job": format!("{job:?}"), "error": error}),
         );
         log::warn!("NMK lane job {job:?} failed: {error}");
-        self.nmk_views
-            .entry(path.clone())
-            .or_default()
-            .lane_retry_at = Some(Instant::now() + RETRY_AFTER);
+        self.slots[index].nmk.get_or_insert_default().lane_retry_at =
+            Some(Instant::now() + RETRY_AFTER);
         if error.starts_with("NMK checkout rollback failed") {
             let manager = self.nmk_pause_manager(index);
             self.pause_nmk_environment(index, &manager, GSDV_ACTOR, error, None);
@@ -731,7 +727,7 @@ impl WorkspaceRuntime {
             self.pause_nmk_for_delivery_failure(&path, GSDV_ACTOR, error);
         }
         // A retry that fails the same way every 30 s is not news; a new error is.
-        let view = self.nmk_views.entry(path).or_default();
+        let view = self.slots[index].nmk.get_or_insert_default();
         if view.lane_error.as_deref() != Some(error) {
             view.lane_error = Some(error.to_owned());
             self.push_toast(format!("NMK lane: {error}"), ToastLevel::Error);
@@ -743,8 +739,8 @@ impl WorkspaceRuntime {
     /// longer merge into the trunk and go back to their K.
     /// Example: the user committed on the trunk where c4 also writes -> c4/k2 bounced.
     fn nmk_apply_synced(&mut self, index: usize, synced: Synced) {
-        let path = self.workspaces[index].path.clone();
-        let view = self.nmk_views.entry(path.clone()).or_default();
+        let path = self.slots[index].data.path.clone();
+        let view = self.slots[index].nmk.get_or_insert_default();
         view.integration_checked = true;
         nmk_journal::record(
             &path,
@@ -757,7 +753,7 @@ impl WorkspaceRuntime {
                 "waiting": synced.conflicts.iter().filter(|c| c.alone)
                     .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>()}),
         );
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         state.integration = Some(synced.integration);
         // Deliveries the rebuild let in for the first time: merged now, routed below.
         let mut admitted = Vec::new();
@@ -782,7 +778,7 @@ impl WorkspaceRuntime {
         }
         self.mark_workspace_store_dirty();
         for conflict in synced.conflicts {
-            let state = &mut self.workspaces[index].nmk;
+            let state = &mut self.slots[index].data.nmk;
             let Some(change) = state.changes.get_mut(&conflict.change_id) else {
                 continue;
             };
@@ -837,7 +833,7 @@ impl WorkspaceRuntime {
     /// Tell a K (and M, as a CC) that its delivered branch waits for other pending
     /// deliveries, e.g. c72 behind c71.
     fn nmk_tell_waiting(&mut self, index: usize, change_id: &str, worker: &str, behind: &[String]) {
-        let state = &mut self.workspaces[index].nmk;
+        let state = &mut self.slots[index].data.nmk;
         let plan = state
             .changes
             .get(change_id)
@@ -872,8 +868,8 @@ impl WorkspaceRuntime {
         text: &str,
         detail: &str,
     ) {
-        let path = self.workspaces[index].path.clone();
-        let state = &mut self.workspaces[index].nmk;
+        let path = self.slots[index].data.path.clone();
+        let state = &mut self.slots[index].data.nmk;
         let Some(change) = state.changes.get(change_id) else {
             return;
         };
@@ -933,7 +929,7 @@ impl WorkspaceRuntime {
     /// (a block item, until the user continues), or it no longer merges and its accepted
     /// round turns into a return. Example: c4 landed -> its landing item is gone.
     pub(super) fn nmk_landed(&mut self, index: usize, change_id: &str, landed: Landed) {
-        let path = self.workspaces[index].path.clone();
+        let path = self.slots[index].data.path.clone();
         match landed {
             Landed::Done {
                 old,
@@ -943,8 +939,8 @@ impl WorkspaceRuntime {
             } => {
                 self.nmk_unhold(index, change_id, &BlockedAction::Land);
                 // A landing is one of the moments a deferred check-off is tried.
-                self.nmk_views.entry(path.clone()).or_default().tick_retry = true;
-                let state = &mut self.workspaces[index].nmk;
+                self.slots[index].nmk.get_or_insert_default().tick_retry = true;
+                let state = &mut self.slots[index].data.nmk;
                 state.land_queue.retain(|id| id != change_id);
                 let Some(change) = state.changes.get_mut(change_id) else {
                     return;
@@ -992,7 +988,7 @@ impl WorkspaceRuntime {
                 self.mark_nmk_topology_dirty(index);
             }
             Landed::NeedsSuite => {
-                let state = &self.workspaces[index].nmk;
+                let state = &self.slots[index].data.nmk;
                 let Some(change) = state.changes.get(change_id) else {
                     return;
                 };
@@ -1028,7 +1024,8 @@ impl WorkspaceRuntime {
             }
             Landed::Moved => {}
             Landed::Switched(now) => {
-                let trunk = self.workspaces[index]
+                let trunk = self.slots[index]
+                    .data
                     .nmk
                     .trunk
                     .as_ref()
@@ -1042,7 +1039,7 @@ impl WorkspaceRuntime {
             }
             Landed::Conflict(detail) => {
                 self.nmk_unhold(index, change_id, &BlockedAction::Land);
-                let state = &mut self.workspaces[index].nmk;
+                let state = &mut self.slots[index].data.nmk;
                 let Some(change) = state.changes.get_mut(change_id) else {
                     return;
                 };

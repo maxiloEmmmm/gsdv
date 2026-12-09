@@ -2,11 +2,17 @@ use super::*;
 /// Shared document operations for a workspace event loop.
 pub trait DocumentActions: WorkspaceHost {
     fn active_document(&self) -> Option<&DocumentState<Self::Document>> {
-        self.documents.get(self.active_workspace())
+        self.workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.document)
     }
     fn active_document_mut(&mut self) -> Option<&mut DocumentState<Self::Document>> {
-        let active_index = self.router.current().workspace_index;
-        self.documents.get_mut(active_index)
+        let active_index = self.active_workspace();
+        self.workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.document)
     }
     fn request_open_file(&mut self, path: PathBuf) {
         let dirty = self
@@ -48,7 +54,7 @@ pub trait DocumentActions: WorkspaceHost {
         let markdown_outline_collapsed = self
             .current_workspace()
             .is_some_and(|workspace| workspace.markdown_outline_collapsed);
-        let index = self.active_workspace();
+        let ws = self.active_workspace_id();
         if let Some(document) = self.active_document_mut() {
             if document.loading_path.as_ref() == Some(&path) {
                 return;
@@ -58,7 +64,7 @@ pub trait DocumentActions: WorkspaceHost {
             document.load_error = None;
             document.loading_path = Some(path.clone());
         }
-        self.spawn_document_load_task(index, path, absolute, markdown_outline_collapsed);
+        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed);
     }
     fn save_active_document(&mut self) {
         let Some(workspace_root) = self
@@ -82,7 +88,12 @@ pub trait DocumentActions: WorkspaceHost {
     /// 记录当前 workspace 内一次 Markdown 查看或编辑。
     fn record_recent_markdown_access(&mut self, index: usize, path: PathBuf) {
         let edited_at_ms = current_unix_millis();
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let Some(position) = workspace
@@ -105,7 +116,12 @@ pub trait DocumentActions: WorkspaceHost {
     }
     /// 重命名后同步最近访问 Markdown 记录。
     fn rename_recent_markdown_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let mut changed = false;

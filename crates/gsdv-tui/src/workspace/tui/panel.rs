@@ -1727,8 +1727,9 @@ impl TuiState {
     fn active_workspace_key(app: &WorkspaceApp) -> String {
         app.common
             .workspace
-            .workspaces
+            .slots
             .get(app.active_workspace())
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.path.display().to_string())
             .unwrap_or_default()
     }
@@ -1828,8 +1829,9 @@ impl TuiState {
             workspace: app
                 .common
                 .workspace
-                .workspaces
+                .slots
                 .get(app.active_workspace())
+                .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone()),
             layouts: LayoutViewports {
                 auto: body(PanelLayout::Auto, None),

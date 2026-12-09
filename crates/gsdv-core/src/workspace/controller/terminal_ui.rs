@@ -46,22 +46,29 @@ pub trait TerminalUiActions: WorkspaceHost {
         workspace_index: usize,
         slot_id: &AgentSlotId,
     ) {
-        if workspace_index >= self.terminal_hosts.len() {
+        if workspace_index >= self.workspace.slots.len() {
             return;
         }
         let Some(workspace) = self.agent_metadata_for_slot(workspace_index, slot_id) else {
             return;
         };
         let exited = self
-            .terminal_hosts
+            .workspace
+            .slots
             .get(workspace_index)
+            .map(|slot| &slot.terminals)
             .and_then(|hosts| hosts.agents.get(slot_id))
             .and_then(|slot| slot.host.as_ref())
             .is_some_and(|host| host.has_exited());
         if exited {
             self.mark_agent_slot_idle_after_terminal_exit(workspace_index, slot_id);
         }
-        let Some(hosts) = self.terminal_hosts.get_mut(workspace_index) else {
+        let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.terminals)
+        else {
             return;
         };
         let slot = hosts.agents.entry(slot_id.clone()).or_default();
@@ -75,7 +82,7 @@ pub trait TerminalUiActions: WorkspaceHost {
             Some(host) => host.sync_workspace_metadata(&workspace),
             None => {
                 let key = TerminalSpawnKey {
-                    index: workspace_index,
+                    ws: self.workspace.slots[workspace_index].id,
                     workspace_path: workspace.path.clone(),
                     kind: TerminalSurfaceKind::Agent,
                     agent_slot: slot_id.clone(),
@@ -90,7 +97,11 @@ pub trait TerminalUiActions: WorkspaceHost {
         workspace_index: usize,
         slot: &AgentSlotId,
     ) -> Option<TerminalWorkspaceMetadata> {
-        let workspace = self.workspace.workspaces.get(workspace_index)?;
+        let workspace = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| &slot.data)?;
         let metadata = self.terminal_metadata_for_workspace(workspace_index)?;
         if let AgentSlotId::Subagent(id) = slot {
             let subagent = workspace
@@ -109,13 +120,19 @@ pub trait TerminalUiActions: WorkspaceHost {
         workspace_index: usize,
     ) -> Option<TerminalWorkspaceMetadata> {
         self.workspace
-            .workspaces
+            .slots
             .get(workspace_index)
+            .map(|slot| &slot.data)
             .map(TerminalWorkspaceMetadata::from_workspace)
     }
     /// Returns the last known activity for an agent slot.
     fn agent_slot_activity(&self, workspace_index: usize, slot: &AgentSlotId) -> WorkspaceActivity {
-        let Some(workspace) = self.workspace.workspaces.get(workspace_index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| &slot.data)
+        else {
             return WorkspaceActivity::Unknown;
         };
         match slot {
@@ -136,7 +153,12 @@ pub trait TerminalUiActions: WorkspaceHost {
         workspace_index: usize,
         slot: &AgentSlotId,
     ) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(workspace_index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         let changed = match slot {
@@ -177,7 +199,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         kind: TerminalSurfaceKind,
     ) {
         let _repaint_interval = self.max_repaint_interval();
-        if workspace_index >= self.terminal_hosts.len() {
+        if workspace_index >= self.workspace.slots.len() {
             return;
         }
         if kind == TerminalSurfaceKind::Helix {
@@ -186,8 +208,10 @@ pub trait TerminalUiActions: WorkspaceHost {
         match kind {
             TerminalSurfaceKind::Agent => {
                 let slot_id = self
-                    .active_agent_slots
+                    .workspace
+                    .slots
                     .get(workspace_index)
+                    .map(|slot| &slot.agent_slot)
                     .cloned()
                     .unwrap_or(AgentSlotId::Main);
                 let Some(workspace) = self.agent_metadata_for_slot(workspace_index, &slot_id)
@@ -195,15 +219,22 @@ pub trait TerminalUiActions: WorkspaceHost {
                     return;
                 };
                 let exited = self
-                    .terminal_hosts
+                    .workspace
+                    .slots
                     .get(workspace_index)
+                    .map(|slot| &slot.terminals)
                     .and_then(|hosts| hosts.agents.get(&slot_id))
                     .and_then(|slot| slot.host.as_ref())
                     .is_some_and(|host| host.has_exited());
                 if exited {
                     self.mark_agent_slot_idle_after_terminal_exit(workspace_index, &slot_id);
                 }
-                let Some(hosts) = self.terminal_hosts.get_mut(workspace_index) else {
+                let Some(hosts) = self
+                    .workspace
+                    .slots
+                    .get_mut(workspace_index)
+                    .map(|slot| &mut slot.terminals)
+                else {
                     return;
                 };
                 let slot = hosts.agents.entry(slot_id.clone()).or_default();
@@ -217,7 +248,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                     Some(host) => host.sync_workspace_metadata(&workspace),
                     None => {
                         let key = TerminalSpawnKey {
-                            index: workspace_index,
+                            ws: self.workspace.slots[workspace_index].id,
                             workspace_path: workspace.path.clone(),
                             kind,
                             agent_slot: slot_id,
@@ -230,7 +261,12 @@ pub trait TerminalUiActions: WorkspaceHost {
                 let Some(workspace) = self.terminal_metadata_for_workspace(workspace_index) else {
                     return;
                 };
-                let Some(hosts) = self.terminal_hosts.get_mut(workspace_index) else {
+                let Some(hosts) = self
+                    .workspace
+                    .slots
+                    .get_mut(workspace_index)
+                    .map(|slot| &mut slot.terminals)
+                else {
                     return;
                 };
                 if hosts
@@ -244,7 +280,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                     Some(host) => host.sync_workspace_metadata(&workspace),
                     None => {
                         let key = TerminalSpawnKey {
-                            index: workspace_index,
+                            ws: self.workspace.slots[workspace_index].id,
                             workspace_path: workspace.path.clone(),
                             kind,
                             agent_slot: AgentSlotId::Main,
@@ -263,19 +299,25 @@ pub trait TerminalUiActions: WorkspaceHost {
         spec: HelixLaunchSpec,
         reuse_policy: HelixReusePolicy,
     ) {
-        if self.active_workspace() >= self.terminal_hosts.len() {
+        if self.active_workspace() >= self.workspace.slots.len() {
             return;
         }
         let workspace_index = self.active_workspace();
         let Some(workspace) = self
             .workspace
-            .workspaces
+            .slots
             .get(workspace_index)
+            .map(|slot| &slot.data)
             .map(TerminalWorkspaceMetadata::from_workspace)
         else {
             return;
         };
-        let Some(hosts) = self.terminal_hosts.get_mut(workspace_index) else {
+        let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(workspace_index)
+            .map(|slot| &mut slot.terminals)
+        else {
             return;
         };
         let needs_spawn = helix_spec_needs_spawn(
@@ -289,7 +331,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
         hosts.helix = None;
         let key = TerminalSpawnKey {
-            index: workspace_index,
+            ws: self.workspace.slots[workspace_index].id,
             workspace_path: workspace.path.clone(),
             kind: TerminalSurfaceKind::Helix,
             agent_slot: AgentSlotId::Main,
@@ -297,7 +339,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         self.spawn_helix_host_task(ctx, key, workspace, spec);
     }
     fn copy_to_clipboard_and_paste_to_agent(&mut self, ctx: &Self::Context, text: &str) -> bool {
-        let active_index = self.router.current().workspace_index;
+        let active_index = self.active_workspace();
         crate::hook::hook_info(format_args!(
             "copy-to-agent start workspace={} slot={:?} text={}",
             self.active_workspace(),
@@ -310,8 +352,10 @@ pub trait TerminalUiActions: WorkspaceHost {
         self.wake(ctx).copy_text(text.to_string());
         self.ensure_agent_terminal_host(ctx, self.active_workspace(), &slot_id);
         let Some(host) = self
-            .terminal_hosts
+            .workspace
+            .slots
             .get_mut(active_index)
+            .map(|slot| &mut slot.terminals)
             .and_then(|hosts| hosts.agents.get_mut(&slot_id))
             .and_then(|slot| slot.host.as_mut())
         else {

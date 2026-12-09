@@ -49,16 +49,18 @@ impl GsdvGuiApp {
     /// 为 UI 输入中编辑过的文档重建 Markdown 派生数据。
     pub(super) fn process_pending_markdown_reparse(&mut self, ctx: &egui::Context) {
         let pending = std::mem::take(&mut self.pending_markdown_reparse);
-        for index in pending {
+        for ws in pending {
             let Some(text) = self
                 .common
-                .documents
-                .get(index)
-                .map(|document| document.text.clone())
+                .workspace
+                .slots
+                .iter()
+                .find(|slot| slot.id == ws)
+                .map(|slot| slot.document.text.clone())
             else {
                 continue;
             };
-            self.spawn_markdown_reparse_task(ctx, index, text);
+            self.spawn_markdown_reparse_task(ctx, ws, text);
         }
     }
 
@@ -66,13 +68,16 @@ impl GsdvGuiApp {
     pub(super) fn process_pending_markdown_outline_collapse(&mut self) {
         let pending = std::mem::take(&mut self.pending_markdown_outline_collapse);
         let mut changed = false;
-        for index in pending {
-            if let Some(document) = self.common.documents.get_mut(index) {
-                document.markdown_outline_collapsed = true;
-                changed = true;
-            }
-            if let Some(workspace) = self.common.workspace.workspaces.get_mut(index) {
-                workspace.markdown_outline_collapsed = true;
+        for ws in pending {
+            if let Some(slot) = self
+                .common
+                .workspace
+                .slots
+                .iter_mut()
+                .find(|slot| slot.id == ws)
+            {
+                slot.document.markdown_outline_collapsed = true;
+                slot.data.markdown_outline_collapsed = true;
                 changed = true;
             }
         }
@@ -118,7 +123,7 @@ impl GsdvGuiApp {
     pub(super) fn spawn_markdown_reparse_task(
         &self,
         ctx: &egui::Context,
-        index: usize,
+        ws: WorkspaceId,
         text: String,
     ) {
         let tx = self.app_event_tx.clone();
@@ -128,9 +133,11 @@ impl GsdvGuiApp {
         let dark = self.common.workspace.theme_mode == theme::ThemeMode::Dark;
         let origin = self.markdown_origin(
             self.common
-                .documents
-                .get(index)
-                .and_then(|document| document.absolute_path.as_deref()),
+                .workspace
+                .slots
+                .iter()
+                .find(|slot| slot.id == ws)
+                .and_then(|slot| slot.document.absolute_path.as_deref()),
         );
         self.common.workspace.background_runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
@@ -149,7 +156,7 @@ impl GsdvGuiApp {
             .await;
             if let Ok((source_hash, outline_entries, preview_blocks)) = result {
                 let _ = tx.send(AppEvent::MarkdownParsed {
-                    index,
+                    ws,
                     source_hash,
                     outline_entries,
                     preview_blocks,
@@ -162,7 +169,7 @@ impl GsdvGuiApp {
     /// Dispatches Markdown file loading and parsing away from update.
     pub(super) fn spawn_document_load_task(
         &self,
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
@@ -194,7 +201,7 @@ impl GsdvGuiApp {
                 Err(error) => Err(error.to_string()),
             };
             let _ = tx.send(AppEvent::DocumentLoaded {
-                index,
+                ws,
                 path,
                 absolute,
                 markdown_outline_collapsed,
@@ -240,7 +247,7 @@ impl GsdvGuiApp {
         self.common.workspace.background_runtime.spawn(async move {
             let event = match task {
                 FileMutationTask::CreateMarkdown {
-                    index,
+                    ws,
                     absolute_dir,
                     absolute_file,
                     target,
@@ -255,23 +262,16 @@ impl GsdvGuiApp {
                             .map_err(|error| error.to_string())
                     }
                     .await;
-                    FileMutationResult::CreateMarkdown {
-                        index,
-                        target,
-                        result,
-                    }
+                    FileMutationResult::CreateMarkdown { ws, target, result }
                 }
-                FileMutationTask::CreateFolder {
-                    index,
-                    absolute_dir,
-                } => {
+                FileMutationTask::CreateFolder { ws, absolute_dir } => {
                     let result = tokio::fs::create_dir_all(absolute_dir)
                         .await
                         .map_err(|error| error.to_string());
-                    FileMutationResult::CreateFolder { index, result }
+                    FileMutationResult::CreateFolder { ws, result }
                 }
                 FileMutationTask::Rename {
-                    index,
+                    ws,
                     absolute,
                     target,
                     old_relative,
@@ -281,14 +281,14 @@ impl GsdvGuiApp {
                         .await
                         .map_err(|error| error.to_string());
                     FileMutationResult::Rename {
-                        index,
+                        ws,
                         old_relative,
                         new_relative,
                         result,
                     }
                 }
                 FileMutationTask::DeletePath {
-                    index,
+                    ws,
                     path,
                     absolute,
                     is_dir,
@@ -303,7 +303,7 @@ impl GsdvGuiApp {
                     }
                     .map_err(|error| error.to_string());
                     FileMutationResult::DeletePath {
-                        index,
+                        ws,
                         path,
                         is_dir,
                         result,

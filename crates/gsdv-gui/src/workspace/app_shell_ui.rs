@@ -44,8 +44,10 @@ impl GsdvGuiApp {
         let md_state = i18n::text(language, if dirty { "[md]-Unsaved" } else { "[md]-Saved" });
         let memo_save_failed = self
             .common
-            .memo_save_errors
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.memo_error)
             .and_then(Option::as_ref)
             .is_some();
         let memo_state = if memo_save_failed {
@@ -355,7 +357,7 @@ impl GsdvGuiApp {
         let spacing = ui.spacing().item_spacing.y;
         let footer_height = toggle_height
             + 3.0 * (button_height + 2.0 + spacing)
-            + if self.common.workspace.workspaces.is_empty() {
+            + if self.common.workspace.slots.is_empty() {
                 0.0
             } else {
                 button_height + spacing
@@ -366,7 +368,14 @@ impl GsdvGuiApp {
             .auto_shrink([false, compact])
             .max_height(list_height)
             .show(ui, |ui| {
-                for (index, workspace) in self.common.workspace.workspaces.iter().enumerate() {
+                for (index, workspace) in self
+                    .common
+                    .workspace
+                    .slots
+                    .iter()
+                    .map(|slot| &slot.data)
+                    .enumerate()
+                {
                     if self.common.focus_filter_enabled && !workspace.focused {
                         continue;
                     }
@@ -453,8 +462,9 @@ impl GsdvGuiApp {
         if self
             .common
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .is_some_and(|workspace| workspace.outline_panel_collapsed)
         {
             if outline_panel_collapse_button(ui, false).clicked() {
@@ -472,8 +482,10 @@ impl GsdvGuiApp {
             ui.horizontal(|ui| {
                 let active_tab = self
                     .common
-                    .outline_panel_tabs
+                    .workspace
+                    .slots
                     .get(self.active_workspace())
+                    .map(|slot| &slot.outline_tab)
                     .copied()
                     .unwrap_or_default();
                 let outline_label = i18n::text(self.common.app_language, "Outline");
@@ -515,16 +527,20 @@ impl GsdvGuiApp {
                     .current_workspace()
                     .and_then(|workspace| {
                         self.common
-                            .workflow_states
+                            .workspace
+                            .slots
                             .get(self.active_workspace())
+                            .map(|slot| &slot.workflow)
                             .and_then(|state| state.load_error.as_deref())
                             .map(|error| workflow_root_missing_error(&workspace.path, error))
                     })
                     .unwrap_or(false);
                 let workflow_can_add_project = self
                     .common
-                    .workflow_states
+                    .workspace
+                    .slots
                     .get(self.active_workspace())
+                    .map(|slot| &slot.workflow)
                     .is_some_and(|state| state.tree.is_some());
                 let workflow_response = outline_header_tab(
                     ui,
@@ -602,8 +618,10 @@ impl GsdvGuiApp {
             ui.add_space(2.0);
             match self
                 .common
-                .outline_panel_tabs
+                .workspace
+                .slots
                 .get(self.active_workspace())
+                .map(|slot| &slot.outline_tab)
                 .copied()
                 .unwrap_or_default()
             {
@@ -617,12 +635,8 @@ impl GsdvGuiApp {
     fn outline_tree_panel(&mut self, ui: &mut Ui) {
         let tree_height = ui.available_height().max(120.0);
         let tree_rect = ui.available_rect_before_wrap();
-        if let Some(rect) = self
-            .outline_tree_rects
-            .get_mut(self.common.router.current().workspace_index)
-        {
-            *rect = Some(tree_rect);
-        }
+        let active_ws = self.active_workspace_id();
+        self.outline_tree_rects.insert(active_ws, tree_rect);
         let tree_panel_hovered = ui.ctx().input(|input| {
             input
                 .pointer
@@ -642,9 +656,7 @@ impl GsdvGuiApp {
                     .and_then(|workspace| workspace.selected_file.clone());
                 let favorites_only = self
                     .outline_favorites_only
-                    .get(self.active_workspace())
-                    .copied()
-                    .unwrap_or(false);
+                    .contains(&self.active_workspace_id());
                 let workspace_favorites = self
                     .current_workspace()
                     .map(|workspace| workspace.outline_favorites.clone())
@@ -718,16 +730,14 @@ impl GsdvGuiApp {
     fn workflow_tree_panel(&mut self, ui: &mut Ui) {
         let tree_height = ui.available_height().max(120.0);
         let tree_rect = ui.available_rect_before_wrap();
-        if let Some(rect) = self
-            .outline_tree_rects
-            .get_mut(self.common.router.current().workspace_index)
-        {
-            *rect = Some(tree_rect);
-        }
+        let active_ws = self.active_workspace_id();
+        self.outline_tree_rects.insert(active_ws, tree_rect);
         let (loading, load_error, tree, selected, collapsed_project_keys) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .map(|state| {
                 (
                     state.loading,
@@ -879,10 +889,13 @@ impl GsdvGuiApp {
                 ToastLevel::Success,
             );
         } else if let Some(key) = toggled_project_key {
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
                 && !state.collapsed_project_keys.remove(&key)
             {
                 state.collapsed_project_keys.insert(key);
@@ -1222,7 +1235,7 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn center_panel(&mut self, ui: &mut Ui) {
-        if self.common.workspace.workspaces.is_empty() {
+        if self.common.workspace.slots.is_empty() {
             self.empty_workspace_surface(ui);
             return;
         }
@@ -1237,14 +1250,15 @@ impl GsdvGuiApp {
         let ui = &mut content_ui;
 
         let location = self.common.router.current();
-        let index = location.workspace_index;
-        if self.common.workspace.workspaces[index].nmk.enabled {
+        let index = self.active_workspace();
+        if self.common.workspace.slots[index].data.nmk.enabled {
             self.nmk_surface(ui);
             return;
         }
         let current_mode = location.center_mode();
-        let markdown_outline_collapsed =
-            self.common.workspace.workspaces[index].markdown_outline_collapsed;
+        let markdown_outline_collapsed = self.common.workspace.slots[index]
+            .data
+            .markdown_outline_collapsed;
 
         let mut agent_tab_action = None;
         if self.app_fullscreen {
@@ -1268,7 +1282,8 @@ impl GsdvGuiApp {
                                         self.common.app_language,
                                         |mode| {
                                             self.queue_app_event(AppEvent::WorkspaceAction(
-                                                self.common.workspace.workspaces[index]
+                                                self.common.workspace.slots[index]
+                                                    .data
                                                     .path
                                                     .clone(),
                                                 WorkspaceAction::SetMode(mode),
@@ -1344,12 +1359,19 @@ impl GsdvGuiApp {
 
     /// Renders the route content that remains visible in F11 app fullscreen.
     pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
-        let workflow_context = (self.common.outline_panel_tabs.get(self.active_workspace())
+        let workflow_context = (self
+            .common
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.outline_tab)
             == Some(&OutlinePanelTab::Workflow))
         .then(|| {
             self.common
-                .workflow_states
+                .workspace
+                .slots
                 .get(self.active_workspace())
+                .map(|slot| &slot.workflow)
                 .and_then(|state| Some((state.tree.clone()?, state.selected.clone())))
         })
         .flatten();
@@ -1407,8 +1429,9 @@ impl GsdvGuiApp {
         let workspace_targets = self
             .common
             .workspace
-            .workspaces
+            .slots
             .iter()
+            .map(|slot| &slot.data)
             .enumerate()
             .filter(|(index, _)| *index != self.active_workspace())
             .map(|(index, workspace)| (index, workspace.name.clone()))
@@ -2147,11 +2170,13 @@ impl GsdvGuiApp {
         column_index: usize,
         slot: AgentSlotId,
     ) {
+        let active_index = self.active_workspace();
         let Some(workspace) = self
             .common
             .workspace
-            .workspaces
-            .get_mut(self.common.router.current().workspace_index)
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.data)
         else {
             return;
         };
@@ -2175,11 +2200,13 @@ impl GsdvGuiApp {
         delta_x: f32,
         content_width: f32,
     ) {
+        let active_index = self.active_workspace();
         let Some(workspace) = self
             .common
             .workspace
-            .workspaces
-            .get_mut(self.common.router.current().workspace_index)
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.data)
         else {
             return;
         };
@@ -2206,11 +2233,13 @@ impl GsdvGuiApp {
 
     /// Adjusts adjacent Agent row height weights from a splitter drag.
     fn resize_agent_rows(&mut self, top_index: usize, delta_y: f32, content_height: f32) {
+        let active_index = self.active_workspace();
         let Some(workspace) = self
             .common
             .workspace
-            .workspaces
-            .get_mut(self.common.router.current().workspace_index)
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.data)
         else {
             return;
         };
@@ -2236,8 +2265,10 @@ impl GsdvGuiApp {
     pub(super) fn workflow_task_surface(&mut self, ui: &mut Ui) {
         let Some(tree) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.clone())
         else {
             return;
@@ -2252,13 +2283,17 @@ impl GsdvGuiApp {
         };
         let selected = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.selected.clone());
         let selected_step_paths = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .filter(|state| state.step_selection_task_path.as_deref() == Some(task.path.as_path()))
             .map(|state| state.selected_step_paths.clone())
             .unwrap_or_default();
@@ -2347,19 +2382,25 @@ impl GsdvGuiApp {
     pub(super) fn workflow_quick_modal_surface(&mut self, ui: &mut Ui) {
         let (loading, load_error) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .map(|state| (state.loading, state.load_error.clone()))
             .unwrap_or((false, None));
         let selected = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.selected.clone());
         let tree = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.clone());
         let Some(tree) = tree else {
             if loading {
@@ -2406,8 +2447,10 @@ impl GsdvGuiApp {
             .as_ref()
             .and_then(|(_, _, task)| {
                 self.common
-                    .workflow_states
+                    .workspace
+                    .slots
                     .get(self.active_workspace())
+                    .map(|slot| &slot.workflow)
                     .filter(|state| {
                         state.step_selection_task_path.as_deref() == Some(task.path.as_path())
                     })
@@ -2507,10 +2550,13 @@ impl GsdvGuiApp {
         } else if scan_sub_workflows {
             self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
         } else if let Some(key) = toggled_project_key {
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
                 && !state.collapsed_project_keys.remove(&key)
             {
                 state.collapsed_project_keys.insert(key);
@@ -2542,8 +2588,10 @@ impl GsdvGuiApp {
     ) {
         let collapsed_project_keys = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .map(|state| state.collapsed_project_keys.clone())
             .unwrap_or_default();
         egui_antd::AntScrollArea::vertical()
@@ -2628,10 +2676,13 @@ impl GsdvGuiApp {
         task: &WorkflowTaskNode,
         select: WorkflowStepSelect,
     ) {
+        let active_index = self.active_workspace();
         let Some(state) = self
             .common
-            .workflow_states
-            .get_mut(self.common.router.current().workspace_index)
+            .workspace
+            .slots
+            .get_mut(active_index)
+            .map(|slot| &mut slot.workflow)
         else {
             return;
         };
@@ -2669,7 +2720,12 @@ impl GsdvGuiApp {
 
     /// 返回当前 workflow task 工作台对应的项目名和 task 节点。
     fn current_workflow_task_context(&self) -> Option<(PathBuf, String, WorkflowTaskNode)> {
-        let state = self.common.workflow_states.get(self.active_workspace())?;
+        let state = self
+            .common
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?;
         let selected = state.selected.as_ref()?;
         let task_path = match selected {
             WorkflowSelectionTarget::Task { task_path }
@@ -2707,8 +2763,10 @@ impl GsdvGuiApp {
     ) {
         let Some(editor) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.task_editor.as_ref())
             .cloned()
         else {
@@ -2723,8 +2781,10 @@ impl GsdvGuiApp {
         let save_error = editor.save_error.clone();
         let preview = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .is_some_and(|state| state.preview_fragments);
         let available = ui.available_size();
         if available.x <= 1.0 || available.y <= 1.0 {
@@ -2763,10 +2823,13 @@ impl GsdvGuiApp {
             if ime_dirty {
                 self.pending_input_repaint = true;
             }
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
                 && let Some(current) = state.task_editor.as_mut()
             {
                 current.task_text = next_task_text;
@@ -2786,8 +2849,10 @@ impl GsdvGuiApp {
     pub(super) fn workflow_step_editor_surface_inner(&mut self, ui: &mut Ui, interactive: bool) {
         let Some(editor) = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.editor.as_ref())
             .cloned()
         else {
@@ -2802,8 +2867,10 @@ impl GsdvGuiApp {
         let save_error = editor.save_error.clone();
         let preview = self
             .common
-            .workflow_states
+            .workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .is_some_and(|state| state.preview_fragments);
         let available = ui.available_size();
         if available.x <= 1.0 || available.y <= 1.0 {
@@ -2844,10 +2911,13 @@ impl GsdvGuiApp {
             if ime_dirty {
                 self.pending_input_repaint = true;
             }
+            let active_index = self.active_workspace();
             if let Some(state) = self
                 .common
-                .workflow_states
-                .get_mut(self.common.router.current().workspace_index)
+                .workspace
+                .slots
+                .get_mut(active_index)
+                .map(|slot| &mut slot.workflow)
                 && let Some(current) = state.editor.as_mut()
             {
                 current.step_text = next_step_text;
@@ -3062,7 +3132,7 @@ impl GsdvGuiApp {
                 });
 
             if memo_changed {
-                self.common.pending_memo_saves.insert(workspace_index);
+                self.common.workspace.slots[workspace_index].memo_save_pending = true;
             }
             if memo_ime_repaint {
                 self.pending_input_repaint = true;

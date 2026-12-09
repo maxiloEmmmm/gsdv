@@ -75,7 +75,7 @@ fn root_router_restores_painted_workspace_pages() {
         spotlight_rank_mode: false,
     });
     app.common.app_language = AppLanguage::English;
-    app.common.documents[1].text = "unsaved right draft".to_owned();
+    app.common.workspace.slots[1].document.text = "unsaved right draft".to_owned();
     let ctx = egui::Context::default();
     theme::configure(&ctx);
     let preview = "Select a markdown file to preview rendered content.";
@@ -104,8 +104,7 @@ fn root_router_restores_painted_workspace_pages() {
     // Removing the left workspace shifts B into slot zero. Both directions must still paint B.
     app.queue_app_event(AppEvent::Workspace(
         WorkspaceEvent::WorkspaceCloseSidecarsDeleted {
-            index: 0,
-            workspace_path: left_path,
+            ws: app.slots[0].id,
             result: Ok(()),
         },
     ));
@@ -141,8 +140,8 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         spotlight_rank_mode: false,
     });
     app.common.app_language = AppLanguage::English;
-    app.common.documents[0].text = "left unsaved draft".into();
-    app.common.documents[1].text = "right unsaved draft".into();
+    app.common.workspace.slots[0].document.text = "left unsaved draft".into();
+    app.common.workspace.slots[1].document.text = "right unsaved draft".into();
     let ctx = egui::Context::default();
     theme::configure(&ctx);
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
@@ -150,7 +149,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         RuntimeEvent::Mode(left_path.clone(), true),
     )));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.workspaces[0].nmk.enabled {
+    while !app.slots[0].data.nmk.enabled {
         app.process_logic_events(&ctx);
         assert!(Instant::now() < deadline, "NMK entry did not complete");
         std::thread::yield_now();
@@ -163,7 +162,13 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     assert!(request.terminal_input_target.is_none());
     assert!(process_input_runtime_request(request).is_empty());
     app.spawn_terminal_host_for_workspace(&ctx, 0, TerminalSurfaceKind::Agent);
-    assert!(app.common.pending_terminal_spawns.is_empty());
+    assert!(
+        app.common
+            .workspace
+            .slots
+            .iter()
+            .all(|slot| slot.terminal_spawns.is_empty())
+    );
     app.queue_app_event(AppEvent::WorkspaceAction(
         right_path,
         WorkspaceAction::Switch,

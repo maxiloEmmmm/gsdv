@@ -33,8 +33,7 @@ pub trait WorkspaceHost:
     fn apply_workspace_close_sidecar_result(
         &mut self,
         _ctx: &Self::Context,
-        index: usize,
-        workspace_path: PathBuf,
+        ws: WorkspaceId,
         result: Result<(), String>,
     );
     fn close_overlay(&mut self, id: uiloop::OverlayId);
@@ -54,7 +53,7 @@ pub trait WorkspaceHost:
     fn schedule_timed_update(&self, ctx: &Self::Context, duration: Duration);
     fn spawn_document_load_task(
         &self,
-        index: usize,
+        ws: WorkspaceId,
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
@@ -67,20 +66,11 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Send shared commands to the host's single queue.
     pub events: AppEventSender,
     /// Shared workspace records and live agent processes.
-    pub workspace: WorkspaceRuntime,
+    pub workspace: WorkspaceRuntime<H::Document>,
     /// 当前完整页面与前进、后退历史。
     pub router: uiloop::Router<AppRoute<H::Page>>,
     /// Active overlay instances in opening order.
     pub overlays: uiloop::OverlayStack<ScopedLayer<H::Overlay>>,
-    pub terminal_hosts: Vec<WorkspaceTerminalHosts>,
-    /// 每个 workspace 最近通过 Agent 文件行打开过的 Helix 目标。
-    pub recent_agent_helix_targets: Vec<Vec<RecentHelixTarget>>,
-    /// Active agent terminal slot for each workspace.
-    pub active_agent_slots: Vec<AgentSlotId>,
-    /// 每个 workspace 的 Agent Busy 无输出守护状态。
-    pub agent_busy_watchdogs: Vec<BTreeMap<AgentSlotId, AgentBusyWatchdogState>>,
-    pub pending_agent_theme_restarts: Vec<Option<Instant>>,
-    pub documents: Vec<DocumentState<H::Document>>,
     /// GUI/TUI 共用的本地图片解码与纹理缓存。
     pub local_images: H::Images,
     /// Live Panel：每个 workspace 的面板与生产者连接（运行时状态，不持久化）。
@@ -90,17 +80,11 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// md 文件监听任务的停止标记：(workspace, panel, file) -> stop。
     pub panel_file_watches: BTreeMap<(PathBuf, String, PathBuf), Arc<AtomicBool>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
-    pub pending_workflow_agent_binding: Option<(usize, WorkflowAgentBinding)>,
+    pub pending_workflow_agent_binding: Option<(WorkspaceId, WorkflowAgentBinding)>,
     /// 按 (workspace 路径, sidecar) 合并的 Workflow Agent 后台写队列。
     ///
-    /// 用路径而不是下标做键：关闭左侧 workspace 后在途结果仍能对上。
+    /// 不放进 slot：sidecar 在项目目录里，关闭 workspace 后也要写完最新一代。
     pub workflow_agent_sidecar_saves: BTreeMap<(PathBuf, PathBuf), WorkflowAgentSidecarSaveState>,
-    /// 每个 workspace 的左侧面板当前 tab。
-    pub outline_panel_tabs: Vec<OutlinePanelTab>,
-    /// 每个 workspace 的 workflow tree 和片段编辑状态。
-    pub workflow_states: Vec<WorkflowUiState>,
-    /// 每个 workspace 最近一次 memo 保存错误，用于底栏提示。
-    pub memo_save_errors: Vec<Option<String>>,
     pub rail_collapsed: bool,
     /// Whether the workspace rail only shows focused workspaces.
     pub focus_filter_enabled: bool,
@@ -121,9 +105,8 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
     pub claude_provider_names: Vec<String>,
     pub fs_watcher: Arc<Mutex<FsWatcherService>>,
-    pub fs_watch_dirty: FsWatchDirtyState,
-    /// 上一次 UI pass 中 memo 文本变化的 workspace。
-    pub pending_memo_saves: BTreeSet<usize>,
+    /// First filesystem event of the current debounce window; dirty flags live in each slot.
+    pub fs_watch_dirty_at: Option<Instant>,
     /// runtime settings 需要从事件阶段派发持久化。
     pub pending_runtime_settings_save: bool,
     /// 语言设置需要从事件阶段持久化。
@@ -149,12 +132,6 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub rendering_frame: bool,
     /// 后台任务完成后用于唤醒 app 的最近 egui context。
     pub app_repaint_ctx: Option<H::Context>,
-    /// 正在 UI 路径之外创建的 terminal host。
-    pub pending_terminal_spawns: BTreeSet<TerminalSpawnKey>,
-    /// 正在后台刷新 outline 的 workspace。
-    pub outline_refreshes_in_flight: BTreeSet<usize>,
-    /// 刷新期间再次收到 outline 请求的 workspace。
-    pub pending_outline_refreshes: BTreeSet<usize>,
     /// 当前是否正在检查 `hx --version`。
     pub helix_binary_check_in_flight: bool,
     /// 等待 Helix binary 可用性结果的打开请求。
@@ -175,13 +152,13 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub pomodoro: H::Pomodoro,
 }
 impl<H: WorkspaceHost> std::ops::Deref for WorkspaceState<H> {
-    type Target = WorkspaceRuntime;
-    fn deref(&self) -> &WorkspaceRuntime {
+    type Target = WorkspaceRuntime<H::Document>;
+    fn deref(&self) -> &WorkspaceRuntime<H::Document> {
         &self.workspace
     }
 }
 impl<H: WorkspaceHost> std::ops::DerefMut for WorkspaceState<H> {
-    fn deref_mut(&mut self) -> &mut WorkspaceRuntime {
+    fn deref_mut(&mut self) -> &mut WorkspaceRuntime<H::Document> {
         &mut self.workspace
     }
 }
@@ -196,70 +173,36 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
         workspace_events: AppEventSender,
         pomodoro: H::Pomodoro,
     ) -> Self {
-        let terminal_hosts = (0..value.workspaces.len())
-            .map(|_| WorkspaceTerminalHosts::default())
-            .collect();
-        let recent_agent_helix_targets = (0..value.workspaces.len()).map(|_| Vec::new()).collect();
-        let active_agent_slots = (0..value.workspaces.len())
-            .map(|_| AgentSlotId::Main)
-            .collect();
-        let agent_busy_watchdogs = (0..value.workspaces.len())
-            .map(|_| BTreeMap::from([(AgentSlotId::Main, AgentBusyWatchdogState::default())]))
-            .collect();
-        let pending_agent_theme_restarts = (0..value.workspaces.len()).map(|_| None).collect();
-        let documents = value
-            .workspaces
-            .iter()
-            .map(|workspace| DocumentState {
-                markdown_outline_collapsed: workspace.markdown_outline_collapsed,
-                ..DocumentState::default()
-            })
-            .collect();
-        let outline_panel_tabs = (0..value.workspaces.len())
-            .map(|_| OutlinePanelTab::Outline)
-            .collect();
-        let workflow_states = (0..value.workspaces.len())
-            .map(|_| WorkflowUiState::default())
-            .collect();
-        let memo_save_errors = (0..value.workspaces.len()).map(|_| None).collect();
+        let workspace = WorkspaceRuntime::new(
+            value.workspaces,
+            agent_launch.clone(),
+            mode,
+            background_runtime.clone(),
+            {
+                let tx = workspace_events.clone();
+                Arc::new(move |event| tx.send(AppEvent::Nmk(event)).is_ok())
+            },
+            {
+                let tx = workspace_events.clone();
+                Arc::new(move |event| {
+                    let _ = tx.send(AppEvent::NmkPresentation(event));
+                })
+            },
+        );
         Self {
             events: workspace_events.clone(),
             overlays: uiloop::OverlayStack::new(),
             router: uiloop::Router::new(AppRoute::remembered(
                 value.active_workspace,
-                &value.workspaces,
+                &workspace.slots,
             )),
-            workspace: WorkspaceRuntime::new(
-                value.workspaces,
-                agent_launch.clone(),
-                mode,
-                background_runtime.clone(),
-                {
-                    let tx = workspace_events.clone();
-                    Arc::new(move |event| tx.send(AppEvent::Nmk(event)).is_ok())
-                },
-                {
-                    let tx = workspace_events.clone();
-                    Arc::new(move |event| {
-                        let _ = tx.send(AppEvent::NmkPresentation(event));
-                    })
-                },
-            ),
-            terminal_hosts,
-            recent_agent_helix_targets,
-            active_agent_slots,
-            agent_busy_watchdogs,
-            pending_agent_theme_restarts,
-            documents,
+            workspace,
             local_images: Default::default(),
             panels: crate::panel::host::PanelHost::default(),
             panel_modal_fit: Default::default(),
             panel_file_watches: BTreeMap::new(),
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),
-            outline_panel_tabs,
-            workflow_states,
-            memo_save_errors,
             rail_collapsed: value.rail_collapsed,
             focus_filter_enabled: value.focus_filter_enabled,
             spotlight_agents: value.spotlight_agents,
@@ -271,8 +214,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             default_agent_kind: agent_launch.kind,
             claude_provider_names: crate::claude_provider::names(),
             fs_watcher: Arc::new(Mutex::new(FsWatcherService::new(workspace_events.clone()))),
-            fs_watch_dirty: FsWatchDirtyState::new(),
-            pending_memo_saves: BTreeSet::new(),
+            fs_watch_dirty_at: None,
             pending_runtime_settings_save: false,
             pending_language_settings_save: false,
             pending_network_settings_save: false,
@@ -285,9 +227,6 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,
-            pending_terminal_spawns: BTreeSet::new(),
-            outline_refreshes_in_flight: BTreeSet::new(),
-            pending_outline_refreshes: BTreeSet::new(),
             helix_binary_check_in_flight: false,
             pending_helix_open_request: None,
             helix_binary_available: false,

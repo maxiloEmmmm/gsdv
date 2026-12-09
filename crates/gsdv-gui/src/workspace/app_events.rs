@@ -135,7 +135,13 @@ impl GsdvGuiApp {
         if !self.pending_markdown_outline_collapse.is_empty() {
             self.queue_app_event(AppEvent::ProcessPendingMarkdownOutlineCollapse);
         }
-        if !self.common.pending_memo_saves.is_empty() {
+        if self
+            .common
+            .workspace
+            .slots
+            .iter()
+            .any(|slot| slot.memo_save_pending)
+        {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
         }
         if self.pending_input_repaint {
@@ -267,7 +273,7 @@ impl GsdvGuiApp {
             nmk_mode,
             input,
             wants_keyboard_input,
-            active_workspace,
+            active_workspace: self.active_workspace_id(),
             active_agent_slot,
             active_agent_busy,
             center_mode,
@@ -280,9 +286,8 @@ impl GsdvGuiApp {
             keyboard_layer_can_close_with_escape,
             outline_tree_rect: self
                 .outline_tree_rects
-                .get(active_workspace)
-                .copied()
-                .flatten(),
+                .get(&self.active_workspace_id())
+                .copied(),
             live_panel: (!nmk_mode || layer_kind == Some(LayerKind::LivePanel))
                 .then(|| self.live_panel_key_context(wants_keyboard_input))
                 .flatten(),
@@ -303,7 +308,13 @@ impl GsdvGuiApp {
         target: TerminalSurfaceKind,
         agent_slot: &AgentSlotId,
     ) -> bool {
-        let Some(hosts) = self.common.terminal_hosts.get(workspace_index) else {
+        let Some(hosts) = self
+            .common
+            .workspace
+            .slots
+            .get(workspace_index)
+            .map(|slot| &slot.terminals)
+        else {
             return false;
         };
         let host = match target {
@@ -366,7 +377,7 @@ impl GsdvGuiApp {
                 let target = self
                     .current_workspace()
                     .filter(|ws| ws.nmk.enabled && ws.path == path)
-                    .and_then(|_| self.common.workspace.nmk_views.get(&path))
+                    .and_then(|_| self.common.workspace.nmk_view(&path))
                     .and_then(|view| view.requirements.iter().find(|row| row.id == id))
                     .and_then(|row| row.markdown_target());
                 match target {
@@ -387,14 +398,16 @@ impl GsdvGuiApp {
             AppEvent::Workspace(event) => self.handle_workspace_event(ctx, event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
-                index,
+                ws,
                 source_hash,
                 outline_entries,
                 preview_blocks,
             } => {
-                if let Some(document) = self.common.documents.get_mut(index)
-                    && markdown_text_hash(&document.text) == source_hash
-                {
+                let Some(index) = self.common.workspace.slot_index(ws) else {
+                    return;
+                };
+                let document = &mut self.common.workspace.slots[index].document;
+                if markdown_text_hash(&document.text) == source_hash {
                     document.markdown_outline_entries = outline_entries;
                     document.native.markdown_preview_blocks = preview_blocks;
                     document.native.markdown_preview_metrics = None;
@@ -436,8 +449,10 @@ impl GsdvGuiApp {
                     self.apply_markdown_chart_image(index, &src, result);
                 }
             }
-            AppEvent::MarkdownChartCommand { index, id, command } => {
-                self.apply_markdown_chart_command(index, id, command);
+            AppEvent::MarkdownChartCommand { ws, id, command } => {
+                if let Some(index) = self.common.workspace.slot_index(ws) {
+                    self.apply_markdown_chart_command(index, id, command);
+                }
             }
             AppEvent::ChartGpuReady(gpu) => {
                 self.apply_chart_gpu_ready(*gpu);
@@ -462,19 +477,21 @@ impl GsdvGuiApp {
             }
 
             AppEvent::DocumentLoaded {
-                index,
+                ws,
                 path,
                 absolute,
                 markdown_outline_collapsed,
                 result,
             } => {
-                if let Some(document) = self.common.documents.get_mut(index)
-                    && document.loading_path.as_ref().map_or_else(
-                        // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
-                        || document.path.as_ref() == Some(&path) && !document.is_dirty(),
-                        |loading| loading == &path,
-                    )
-                {
+                let Some(index) = self.common.workspace.slot_index(ws) else {
+                    return;
+                };
+                let document = &mut self.common.workspace.slots[index].document;
+                if document.loading_path.as_ref().map_or_else(
+                    // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
+                    || document.path.as_ref() == Some(&path) && !document.is_dirty(),
+                    |loading| loading == &path,
+                ) {
                     document.markdown_outline_collapsed = markdown_outline_collapsed;
                     let same_document = document.path.as_ref() == Some(&path);
                     document.path = Some(path.clone());

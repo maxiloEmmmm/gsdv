@@ -171,7 +171,7 @@ pub(super) fn sync_directory_workbench(
 #[derive(Debug, Clone, Default)]
 pub(super) struct DirectoryBrowser {
     /// 当前状态所属 workspace。
-    pub workspace_index: Option<usize>,
+    pub workspace: Option<WorkspaceId>,
     /// 从 root 开始的已选目录 key。
     pub selected_dirs: Vec<PathBuf>,
     /// 当前打开的 Markdown 路径。
@@ -382,15 +382,15 @@ pub(super) fn draw_directory_columns(
     workbenches: &mut MarkdownWorkbenches,
     frame: &mut [RenderLine],
     size: (u16, u16),
-    workspace_index: usize,
+    ws: WorkspaceId,
     workspace: Option<&WorkspaceViewData>,
     document: Option<&DocumentState>,
     hit_regions: &mut Vec<HitRegion>,
     images: &local_image::LocalImageStore,
 ) {
-    if browser.workspace_index != Some(workspace_index) {
+    if browser.workspace != Some(ws) {
         *browser = DirectoryBrowser {
-            workspace_index: Some(workspace_index),
+            workspace: Some(ws),
             ..DirectoryBrowser::default()
         };
     }

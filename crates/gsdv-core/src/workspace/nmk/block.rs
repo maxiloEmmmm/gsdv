@@ -8,7 +8,7 @@ use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::NmkRole;
 use serde_json::json;
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Hold `action` of a change with a reason, or refresh the reason of its item; a new
     /// item tells the change's N. Returns true when it is new.
     /// Example: c84 landing refused by src/a.rs -> item in the N's pending list.
@@ -19,8 +19,8 @@ impl WorkspaceRuntime {
         action: BlockedAction,
         reason: &str,
     ) -> bool {
-        let path = self.workspaces[index].path.clone();
-        let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+        let path = self.slots[index].data.path.clone();
+        let Some(change) = self.slots[index].data.nmk.changes.get_mut(change_id) else {
             return false;
         };
         let fresh = change
@@ -33,7 +33,7 @@ impl WorkspaceRuntime {
             .map(|block| (block.label(change_id), block.id))
             .unwrap_or_default();
         // A continued action that is held again has had its one try.
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.continuing.remove(&id);
         }
         nmk_journal::record(
@@ -67,15 +67,15 @@ impl WorkspaceRuntime {
         change_id: &str,
         action: &BlockedAction,
     ) -> bool {
-        let path = self.workspaces[index].path.clone();
-        let Some(change) = self.workspaces[index].nmk.changes.get_mut(change_id) else {
+        let path = self.slots[index].data.path.clone();
+        let Some(change) = self.slots[index].data.nmk.changes.get_mut(change_id) else {
             return false;
         };
         let Some(id) = change.blocks.held(action).map(|block| block.id) else {
             return false;
         };
         change.blocks.release(action);
-        if let Some(view) = self.nmk_views.get_mut(&path) {
+        if let Some(view) = self.nmk_view_mut(&path) {
             view.continuing.remove(&id);
         }
         nmk_journal::record(
@@ -98,8 +98,9 @@ impl WorkspaceRuntime {
         change_id: &str,
         id: u64,
     ) -> Result<String, String> {
-        let path = self.workspaces[index].path.clone();
-        let change = self.workspaces[index]
+        let path = self.slots[index].data.path.clone();
+        let change = self.slots[index]
+            .data
             .nmk
             .changes
             .get(change_id)
@@ -120,21 +121,21 @@ impl WorkspaceRuntime {
         );
         // A continue is one of the moments the shared checkout is looked at (the user may have
         // committed or switched back) and a deferred check-off is tried.
-        self.nmk_views.entry(path.clone()).or_default().tick_retry = true;
+        self.slots[index].nmk.get_or_insert_default().tick_retry = true;
         self.nmk_probe_trunk(index);
         match &block.action {
             BlockedAction::Land => {
-                self.nmk_views
-                    .entry(path)
-                    .or_default()
+                self.slots[index]
+                    .nmk
+                    .get_or_insert_default()
                     .continuing
                     .insert(id);
                 self.nmk_run_merge(index);
             }
             BlockedAction::Suite => {
-                self.nmk_views
-                    .entry(path)
-                    .or_default()
+                self.slots[index]
+                    .nmk
+                    .get_or_insert_default()
                     .continuing
                     .insert(id);
                 self.nmk_suite_dispatch(index, change_id);
@@ -167,10 +168,15 @@ impl WorkspaceRuntime {
 
     /// Continue the item the user clicked, e.g. [Continue] on "c84 合入被挡".
     pub(super) fn nmk_continue_clicked(&mut self, path: &Path, change_id: &str, id: u64) {
-        let Some(index) = self.workspaces.iter().position(|w| w.path == path) else {
+        let Some(index) = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .position(|w| w.path == path)
+        else {
             return;
         };
-        if self.workspaces[index].nmk.environment_pause.is_some()
+        if self.slots[index].data.nmk.environment_pause.is_some()
             || *self.workspace_store_paused.borrow()
         {
             self.push_toast(

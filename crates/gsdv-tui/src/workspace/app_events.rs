@@ -16,7 +16,13 @@ impl WorkspaceApp {
                 WorkspaceEvent::ProcessPendingSettingsSideEffects,
             ));
         }
-        if !self.common.pending_memo_saves.is_empty() {
+        if self
+            .common
+            .workspace
+            .slots
+            .iter()
+            .any(|slot| slot.memo_save_pending)
+        {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
         }
         if self
@@ -81,13 +87,19 @@ impl WorkspaceApp {
             } => {}
             // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。
             AppEvent::DocumentLoaded {
-                index,
+                ws,
                 path,
                 absolute,
                 markdown_outline_collapsed,
                 result,
             } => {
-                if let Some(document) = self.common.documents.get_mut(index)
+                if let Some(document) = self
+                    .common
+                    .workspace
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.id == ws)
+                    .map(|slot| &mut slot.document)
                     && document.loading_path.as_ref().map_or_else(
                         // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
                         || document.path.as_ref() == Some(&path) && !document.is_dirty(),

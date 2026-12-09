@@ -17,8 +17,9 @@ pub trait WorkflowActions: WorkspaceHost {
             return false;
         };
         self.workspace
-            .workspaces
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.data)
             .into_iter()
             .flat_map(|workspace| workspace.subagents.iter())
             .filter(|agent| agent.activity == WorkspaceActivity::Busy)
@@ -52,10 +53,14 @@ pub trait WorkflowActions: WorkspaceHost {
         let AgentSlotId::Subagent(id) = &key.agent_slot else {
             return;
         };
+        let Some(index) = self.workspace.slot_index(key.ws) else {
+            return;
+        };
         let pending = self
             .workspace
-            .workspaces
-            .get(key.index)
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)
             .and_then(|workspace| {
                 workspace
                     .subagents
@@ -73,8 +78,10 @@ pub trait WorkflowActions: WorkspaceHost {
             return;
         };
         let path = self
-            .workflow_states
-            .get(key.index)
+            .workspace
+            .slots
+            .get(index)
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.as_ref())
             .and_then(|tree| workflow_agent_logical_path(tree, &target));
         let Some(path) = path else {
@@ -82,8 +89,10 @@ pub trait WorkflowActions: WorkspaceHost {
         };
         let prompt = WORKFLOW_AGENT_BOOTSTRAP_PROMPT_TEMPLATE.replace("$path", &path);
         let Some(host) = self
-            .terminal_hosts
-            .get_mut(key.index)
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
             .and_then(|hosts| hosts.agents.get_mut(&key.agent_slot))
             .and_then(|slot| slot.host.as_mut())
         else {
@@ -94,13 +103,14 @@ pub trait WorkflowActions: WorkspaceHost {
         }
         if let Some(agent) = self
             .workspace
-            .workspaces
-            .get_mut(key.index)
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.subagents.iter_mut().find(|agent| agent.id == *id))
         {
             agent.bootstrap_pending = false;
         }
-        self.request_workflow_agent_sidecar_save(key.index, sidecar_path);
+        self.request_workflow_agent_sidecar_save(index, sidecar_path);
     }
     /// 在 terminal runtime 更新后重试尚未发送的 Workflow Agent 首次提示词。
     ///
@@ -111,14 +121,15 @@ pub trait WorkflowActions: WorkspaceHost {
         };
         let Some(workspace_path) = self
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.path.clone())
         else {
             return;
         };
         self.submit_workflow_agent_bootstrap(&TerminalSpawnKey {
-            index,
+            ws: self.workspace.slots[index].id,
             workspace_path,
             kind: TerminalSurfaceKind::Agent,
             agent_slot,
@@ -130,28 +141,50 @@ pub trait WorkflowActions: WorkspaceHost {
     fn request_workflow_agent(&mut self, ctx: &Self::Context, target: WorkflowSelectionTarget) {
         let index = self.active_workspace();
         let binding = self
-            .workflow_states
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.as_ref())
             .and_then(|tree| crate::workflow::workflow_agent_binding(tree, &target));
         let Some(binding) = binding else {
             return;
         };
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             state.selected = Some(target.clone());
         }
-        let existing = self.workspace.workspaces.get(index).and_then(|workspace| {
-            workspace
-                .subagents
-                .iter()
-                .find(|agent| agent.workflow_target.as_ref() == Some(&binding.target))
-                .map(|agent| agent.id.clone())
-        });
+        let existing = self
+            .workspace
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)
+            .and_then(|workspace| {
+                workspace
+                    .subagents
+                    .iter()
+                    .find(|agent| agent.workflow_target.as_ref() == Some(&binding.target))
+                    .map(|agent| agent.id.clone())
+            });
         if let Some(id) = existing {
-            if let Some(state) = self.workflow_states.get_mut(index) {
+            if let Some(state) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.workflow)
+            {
                 state.active_agent_target = Some(binding.target);
             }
-            if let Some(tab) = self.outline_panel_tabs.get_mut(index) {
+            if let Some(tab) = self
+                .workspace
+                .slots
+                .get_mut(index)
+                .map(|slot| &mut slot.outline_tab)
+            {
                 *tab = OutlinePanelTab::Workflow;
             }
             self.set_workspace_mode(index, CenterMode::Editor);
@@ -161,11 +194,13 @@ pub trait WorkflowActions: WorkspaceHost {
         }
         let agent_kind = self
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.agent_kind)
             .unwrap_or(self.default_agent_kind);
-        self.pending_workflow_agent_binding = Some((index, binding.clone()));
+        self.pending_workflow_agent_binding =
+            Some((self.workspace.slots[index].id, binding.clone()));
         self.set_active_app_dialog(Some(AppDialog::AddSubagent {
             index,
             column_id: "main".to_string(),
@@ -200,7 +235,12 @@ pub trait WorkflowActions: WorkspaceHost {
         helix_work_dir: Option<PathBuf>,
         session_id: Option<String>,
     ) {
-        let Some(workspace) = self.workspace.workspaces.get_mut(index) else {
+        let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        else {
             return;
         };
         if workspace
@@ -230,15 +270,30 @@ pub trait WorkflowActions: WorkspaceHost {
         agent.workflow_sidecar_path = Some(binding.sidecar_path.clone());
         agent.bootstrap_pending = session_id.is_none();
         workspace.subagents.push(agent);
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             state.selected = Some(binding.selection.clone());
             state.active_agent_target = Some(binding.target);
         }
-        if let Some(tab) = self.outline_panel_tabs.get_mut(index) {
+        if let Some(tab) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.outline_tab)
+        {
             *tab = OutlinePanelTab::Workflow;
         }
         self.set_workspace_mode(index, CenterMode::Editor);
-        if let Some(states) = self.agent_busy_watchdogs.get_mut(index) {
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
             states.entry(AgentSlotId::Subagent(id.clone())).or_default();
         }
         self.request_workflow_agent_sidecar_save(index, binding.sidecar_path);
@@ -250,7 +305,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 适用场景：创建、session 更新、配置变更与销毁；AppEvent drain 不做 IO。
     /// 例：内存快照 -> atomic file。
     fn request_workflow_agent_sidecar_save(&mut self, index: usize, sidecar_path: PathBuf) {
-        let Some(workspace) = self.workspace.workspaces.get(index) else {
+        let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         let workspace_path = workspace.path.clone();
@@ -351,8 +406,9 @@ pub trait WorkflowActions: WorkspaceHost {
             return None;
         };
         self.workspace
-            .workspaces
-            .get(index)?
+            .slots
+            .get(index)
+            .map(|slot| &slot.data)?
             .subagents
             .iter()
             .find(|agent| agent.id == *id && agent.workflow_target.is_some())?
@@ -394,8 +450,9 @@ pub trait WorkflowActions: WorkspaceHost {
         }
         let removed = self
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
                     .subagents
@@ -423,7 +480,11 @@ pub trait WorkflowActions: WorkspaceHost {
         for (id, _, _) in &removed {
             self.remove_subagent(ctx, index, id);
         }
-        if let Some(state) = self.workflow_states.get_mut(index)
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
             && state
                 .active_agent_target
                 .as_ref()
@@ -444,8 +505,10 @@ pub trait WorkflowActions: WorkspaceHost {
         request: &WorkflowMutationRequest,
     ) -> BTreeSet<data::WorkflowAgentTarget> {
         let Some(tree) = self
-            .workflow_states
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.tree.as_ref())
         else {
             return BTreeSet::new();
@@ -461,8 +524,9 @@ pub trait WorkflowActions: WorkspaceHost {
                 }) {
                     for agent in self
                         .workspace
-                        .workspaces
+                        .slots
                         .get(index)
+                        .map(|slot| &slot.data)
                         .into_iter()
                         .flat_map(|workspace| workspace.subagents.iter())
                     {
@@ -488,8 +552,9 @@ pub trait WorkflowActions: WorkspaceHost {
                 }) {
                     for agent in self
                         .workspace
-                        .workspaces
+                        .slots
                         .get(index)
+                        .map(|slot| &slot.data)
                         .into_iter()
                         .flat_map(|workspace| workspace.subagents.iter())
                     {
@@ -541,8 +606,9 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 适用场景：切换 workspace 目录后丢弃旧结果。例：`same path -> true`。
     fn workflow_request_identity_matches(&self, index: usize, workspace_path: &Path) -> bool {
         self.workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .is_some_and(|workspace| workspace.path == workspace_path)
     }
     /// 返回指定 workspace 切回 workflow 时要恢复的 task 工作台目标。
@@ -550,7 +616,7 @@ pub trait WorkflowActions: WorkspaceHost {
         &self,
         index: usize,
     ) -> Option<WorkflowSelectionTarget> {
-        let state = self.workflow_states.get(index)?;
+        let state = self.workspace.slots.get(index).map(|slot| &slot.workflow)?;
         state
             .last_task_surface_target
             .clone()
@@ -559,8 +625,10 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 请求刷新指定 workspace 的 workflow tree。
     fn request_workflow_tree_refresh(&mut self, ctx: &Self::Context, index: usize) {
         let scan_sub_workflows = self
-            .workflow_states
+            .workspace
+            .slots
             .get(index)
+            .map(|slot| &slot.workflow)
             .is_some_and(|state| !state.sub_workflows_scanned);
         self.request_workflow_tree_refresh_with_scan(ctx, index, scan_sub_workflows);
     }
@@ -574,20 +642,17 @@ pub trait WorkflowActions: WorkspaceHost {
         index: usize,
         scan_sub_workflows: bool,
     ) {
-        let state_parts = &mut **self;
-        let Some(state) = state_parts.workflow_states.get_mut(index) else {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
+        let state = &mut slot.workflow;
         if state.loading {
             return;
         }
-        let Some(workspace) = state_parts.workspace.workspaces.get(index) else {
-            return;
-        };
         state.loading = true;
         state.load_error = None;
         let known_repo_paths = state.sub_workflow_repo_paths.clone();
-        let path = workspace.path.clone();
+        let path = slot.data.path.clone();
         self.spawn_workflow_tree_load_task(ctx, index, path, scan_sub_workflows, known_repo_paths);
     }
     /// 后台加载 workflow tree。
@@ -599,6 +664,7 @@ pub trait WorkflowActions: WorkspaceHost {
         scan_sub_workflows: bool,
         known_repo_paths: Vec<PathBuf>,
     ) {
+        let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -628,7 +694,7 @@ pub trait WorkflowActions: WorkspaceHost {
             };
             let _ = tx.send(AppEvent::WorkflowTreeLoaded {
                 requirements,
-                index,
+                ws,
                 workspace_path: event_workspace_path,
                 scanned_sub_workflows: scan_sub_workflows,
                 result,
@@ -651,7 +717,12 @@ pub trait WorkflowActions: WorkspaceHost {
         let result = result.inspect(|tree| {
             self.merge_loaded_workflow_agents(index, tree);
         });
-        let Some(state) = self.workflow_states.get_mut(index) else {
+        let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        else {
             return;
         };
         state.loading = false;
@@ -708,13 +779,13 @@ pub trait WorkflowActions: WorkspaceHost {
     ///
     /// 适用场景：Workflow 刷新或 Remote 重载。例：普通 subagent + 2 个 WF Agent -> 后两者按 target 更新。
     fn merge_loaded_workflow_agents(&mut self, index: usize, tree: &WorkflowTree) {
-        let state_parts = &mut **self;
         let loaded = workflow_trees(tree)
             .flat_map(|tree| tree.agents.iter().cloned())
             .collect::<Vec<_>>();
-        let Some(workspace) = state_parts.workspace.workspaces.get_mut(index) else {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
+        let (workspace, busy_watchdogs) = (&mut slot.data, &mut slot.busy_watchdogs);
         let existing = workspace
             .subagents
             .iter()
@@ -733,11 +804,9 @@ pub trait WorkflowActions: WorkspaceHost {
                 agent = existing.clone();
                 agent.workflow_sidecar_path = sidecar_path;
             }
-            if let Some(states) = state_parts.agent_busy_watchdogs.get_mut(index) {
-                states
-                    .entry(AgentSlotId::Subagent(agent.id.clone()))
-                    .or_default();
-            }
+            busy_watchdogs
+                .entry(AgentSlotId::Subagent(agent.id.clone()))
+                .or_default();
             workspace.subagents.push(agent);
         }
     }
@@ -752,16 +821,15 @@ pub trait WorkflowActions: WorkspaceHost {
         target: WorkflowSelectionTarget,
         open_mode: WorkflowTargetOpenMode,
     ) {
-        let active_index = self.router.current().workspace_index;
+        let active_index = self.active_workspace();
         if open_mode == WorkflowTargetOpenMode::QuickModal {
             self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
         }
         if open_mode == WorkflowTargetOpenMode::NmkStep {
-            let workspace = self.workspace.workspaces[active_index].path.clone();
+            let workspace = self.workspace.slots[active_index].data.path.clone();
             let Some(id) = self
                 .workspace
-                .nmk_views
-                .get(&workspace)
+                .nmk_view(&workspace)
                 .and_then(|view| {
                     view.requirements
                         .iter()
@@ -778,7 +846,12 @@ pub trait WorkflowActions: WorkspaceHost {
         }
         match target.clone() {
             WorkflowSelectionTarget::WorkspaceRoot { root_path } => {
-                if let Some(state) = self.workflow_states.get_mut(active_index) {
+                if let Some(state) = self
+                    .workspace
+                    .slots
+                    .get_mut(active_index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     state.selected = Some(target);
                     state.task_editor = None;
                     state.editor = None;
@@ -793,7 +866,12 @@ pub trait WorkflowActions: WorkspaceHost {
                 }
             }
             WorkflowSelectionTarget::Project { root_path } => {
-                if let Some(state) = self.workflow_states.get_mut(active_index) {
+                if let Some(state) = self
+                    .workspace
+                    .slots
+                    .get_mut(active_index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     state.selected = Some(target);
                     state.task_editor = None;
                     state.editor = None;
@@ -809,7 +887,12 @@ pub trait WorkflowActions: WorkspaceHost {
             }
             WorkflowSelectionTarget::Task { task_path } => {
                 let task_editor = self.reusable_or_fresh_workflow_task_editor(&task_path);
-                if let Some(state) = self.workflow_states.get_mut(active_index) {
+                if let Some(state) = self
+                    .workspace
+                    .slots
+                    .get_mut(active_index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     state.selected = Some(target);
                     state.last_task_surface_target = Some(WorkflowSelectionTarget::Task {
                         task_path: task_path.clone(),
@@ -830,8 +913,10 @@ pub trait WorkflowActions: WorkspaceHost {
                 if open_mode == WorkflowTargetOpenMode::NmkStep {
                     // Reopening the same fragment keeps any edits still in progress.
                     if self
-                        .workflow_states
+                        .workspace
+                        .slots
                         .get(active_index)
+                        .map(|slot| &slot.workflow)
                         .and_then(|state| state.editor.as_ref())
                         .is_some_and(|editor| editor.target == target)
                     {
@@ -846,7 +931,12 @@ pub trait WorkflowActions: WorkspaceHost {
                     );
                     return;
                 };
-                if let Some(state) = self.workflow_states.get_mut(active_index) {
+                if let Some(state) = self
+                    .workspace
+                    .slots
+                    .get_mut(active_index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     state.selected = Some(target);
                     state.last_task_surface_target = Some(WorkflowSelectionTarget::Step {
                         task_path: task_path.clone(),
@@ -869,8 +959,10 @@ pub trait WorkflowActions: WorkspaceHost {
         &self,
         task_path: &Path,
     ) -> Option<WorkflowTaskEditor> {
-        self.workflow_states
+        self.workspace
+            .slots
             .get(self.active_workspace())
+            .map(|slot| &slot.workflow)
             .and_then(|state| state.task_editor.as_ref())
             .filter(|editor| editor.task_path == task_path)
             .cloned()
@@ -878,7 +970,11 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 从已加载 tree 中查找 task 并构建说明编辑器。
     fn workflow_editor_for_task(&self, task_path: &Path) -> Option<WorkflowTaskEditor> {
-        let state = self.workflow_states.get(self.active_workspace())?;
+        let state = self
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?;
         let tree = state.tree.as_ref()?;
         workflow_tasks(tree)
             .find(|task| task.path == task_path)
@@ -890,7 +986,11 @@ pub trait WorkflowActions: WorkspaceHost {
         task_path: &Path,
         step_path: &[usize],
     ) -> Option<WorkflowStepEditor> {
-        let state = self.workflow_states.get(self.active_workspace())?;
+        let state = self
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?;
         let tree = state.tree.as_ref()?;
         for task in workflow_tasks(tree) {
             if task.path == task_path
@@ -921,13 +1021,10 @@ pub trait WorkflowActions: WorkspaceHost {
         pending_target_mode: WorkflowTargetOpenMode,
     ) {
         let active_workspace = self.active_workspace();
-        let state_parts = &mut **self;
-        let Some(workspace) = state_parts.workspace.workspaces.get(active_workspace) else {
+        let Some(slot) = self.workspace.slots.get_mut(active_workspace) else {
             return;
         };
-        let Some(state) = state_parts.workflow_states.get_mut(active_workspace) else {
-            return;
-        };
+        let (workspace, state) = (&slot.data, &mut slot.workflow);
         let selected = state.selected.clone();
         let Some(task_editor) = state.task_editor.as_mut() else {
             return;
@@ -961,6 +1058,7 @@ pub trait WorkflowActions: WorkspaceHost {
         selected: Option<WorkflowSelectionTarget>,
         request: WorkflowSaveRequest,
     ) {
+        let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -975,7 +1073,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
             let _ = tx.send(AppEvent::WorkflowStepSaved {
-                index,
+                ws,
                 workspace_path,
                 target,
                 result,
@@ -995,7 +1093,12 @@ pub trait WorkflowActions: WorkspaceHost {
         if !self.workflow_request_identity_matches(index, &workspace_path) {
             return;
         }
-        let Some(state) = self.workflow_states.get_mut(index) else {
+        let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        else {
             return;
         };
         if state.selected.as_ref() != Some(&target) {
@@ -1035,7 +1138,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 派发 workflow tree 右键菜单文件修改任务。
     fn request_workflow_mutation(&mut self, ctx: &Self::Context, request: WorkflowMutationRequest) {
         let index = self.active_workspace();
-        let Some(workspace) = self.workspace.workspaces.get(index) else {
+        let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         self.spawn_workflow_mutation_task(ctx, index, workspace.path.clone(), request);
@@ -1048,6 +1151,7 @@ pub trait WorkflowActions: WorkspaceHost {
         workspace_path: PathBuf,
         request: WorkflowMutationRequest,
     ) {
+        let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
@@ -1060,7 +1164,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
             let _ = tx.send(AppEvent::WorkflowMutationFinished {
-                index,
+                ws,
                 workspace_path,
                 request,
                 result,
@@ -1123,7 +1227,12 @@ pub trait WorkflowActions: WorkspaceHost {
                     .unwrap_or_else(|| PathBuf::from(format!("{project_id}.{new_key}")));
                 self.rename_workflow_document_prefix(index, &old_prefix, &new_prefix);
                 self.rename_workflow_agent_sidecars(index, &old_prefix, &new_prefix);
-                if let Some(state) = self.workflow_states.get_mut(index) {
+                if let Some(state) = self
+                    .workspace
+                    .slots
+                    .get_mut(index)
+                    .map(|slot| &mut slot.workflow)
+                {
                     let old_state_key = workflow_project_state_key_from_path(project_path);
                     let new_state_key = workflow_project_state_key_from_path(&new_prefix);
                     if let (Some(old_state_key), Some(new_state_key)) =
@@ -1174,7 +1283,12 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 在 AddStep 刷新 tree 后自动打开新追加的 step。
     fn select_newly_added_workflow_step_after_reload(&mut self, index: usize, task_path: &Path) {
-        let Some(state) = self.workflow_states.get_mut(index) else {
+        let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        else {
             return;
         };
         let Some(tree) = state.tree.as_ref() else {
@@ -1196,14 +1310,29 @@ pub trait WorkflowActions: WorkspaceHost {
         old_prefix: &Path,
         new_prefix: &Path,
     ) {
-        if let Some(document) = self.documents.get_mut(index) {
+        if let Some(document) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        {
             rewrite_optional_path_prefix(&mut document.path, old_prefix, new_prefix);
             rewrite_optional_path_prefix(&mut document.loading_path, old_prefix, new_prefix);
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             rewrite_optional_path_prefix(&mut workspace.selected_file, old_prefix, new_prefix);
         }
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             rewrite_workflow_selection_prefix(&mut state.selected, old_prefix, new_prefix);
             if let Some(editor) = state.task_editor.as_mut()
                 && let Some(next_task_path) =
@@ -1233,7 +1362,12 @@ pub trait WorkflowActions: WorkspaceHost {
         new_prefix: &Path,
     ) {
         let mut sidecars = BTreeSet::new();
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             for agent in workspace
                 .subagents
                 .iter_mut()
@@ -1251,8 +1385,9 @@ pub trait WorkflowActions: WorkspaceHost {
         }
         let workspace_path = self
             .workspace
-            .workspaces
+            .slots
             .get(index)
+            .map(|slot| &slot.data)
             .map(|workspace| workspace.path.clone());
         self.workflow_agent_sidecar_saves
             .retain(|(workspace, path), _| {
@@ -1264,14 +1399,29 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 重写指向已重命名 task 文件的文档和 workflow 状态路径。
     fn rename_workflow_document_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
-        if let Some(document) = self.documents.get_mut(index) {
+        if let Some(document) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
+        {
             rewrite_optional_exact_path(&mut document.path, old_path, new_path);
             rewrite_optional_exact_path(&mut document.loading_path, old_path, new_path);
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index) {
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
+        {
             rewrite_optional_exact_path(&mut workspace.selected_file, old_path, new_path);
         }
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             rewrite_workflow_selection_path(&mut state.selected, old_path, new_path);
             if let Some(editor) = state.task_editor.as_mut()
                 && editor.task_path == old_path
@@ -1296,7 +1446,12 @@ pub trait WorkflowActions: WorkspaceHost {
         task_path: &Path,
         step_path: &[usize],
     ) {
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             let selected_deleted = state.selected.as_ref().is_some_and(|selected| {
                 matches!(
                     selected,
@@ -1325,7 +1480,11 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 清理指向已删除路径前缀的文档和 workflow 状态。
     fn clear_workflow_document_under_prefix(&mut self, index: usize, prefix: &Path) {
-        if let Some(document) = self.documents.get_mut(index)
+        if let Some(document) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
             && document
                 .path
                 .as_ref()
@@ -1333,7 +1492,11 @@ pub trait WorkflowActions: WorkspaceHost {
         {
             *document = DocumentState::default();
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index)
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
             && workspace
                 .selected_file
                 .as_ref()
@@ -1341,7 +1504,12 @@ pub trait WorkflowActions: WorkspaceHost {
         {
             workspace.selected_file = None;
         }
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             state.task_editor = None;
             state.editor = None;
             state.selected = None;
@@ -1349,17 +1517,30 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 清理指向已删除单文件的文档和 workflow 状态。
     fn clear_workflow_document_path(&mut self, index: usize, path: &Path) {
-        if let Some(document) = self.documents.get_mut(index)
+        if let Some(document) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.document)
             && document.path.as_deref() == Some(path)
         {
             *document = DocumentState::default();
         }
-        if let Some(workspace) = self.workspace.workspaces.get_mut(index)
+        if let Some(workspace) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.data)
             && workspace.selected_file.as_deref() == Some(path)
         {
             workspace.selected_file = None;
         }
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             let selected_deleted = match state.selected.as_ref() {
                 Some(WorkflowSelectionTarget::Task { task_path }) => task_path == path,
                 Some(WorkflowSelectionTarget::Step { task_path, .. }) => task_path == path,
@@ -1474,8 +1655,10 @@ pub trait WorkflowActions: WorkspaceHost {
         key: &str,
     ) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         workflow_trees(tree)
@@ -1493,8 +1676,10 @@ pub trait WorkflowActions: WorkspaceHost {
         exclude_task_path: Option<&Path>,
     ) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         let project = workflow_projects(tree)
@@ -1515,8 +1700,10 @@ pub trait WorkflowActions: WorkspaceHost {
         exclude_step_path: Option<&[usize]>,
     ) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         let task = workflow_tasks(tree).find(|task| task.path == task_path)?;
@@ -1533,8 +1720,10 @@ pub trait WorkflowActions: WorkspaceHost {
         merged_step_paths: &[Vec<usize>],
     ) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         let task = workflow_tasks(tree).find(|task| task.path == task_path)?;
@@ -1546,8 +1735,10 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 返回指定 task path 当前对应的 task key。
     fn workflow_task_key_for_path(&self, task_path: &Path) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         workflow_tasks(tree)
@@ -1557,8 +1748,10 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 返回指定 step path 当前对应的 step title。
     fn workflow_step_title(&self, task_path: &Path, step_path: &[usize]) -> Option<String> {
         let tree = self
-            .workflow_states
-            .get(self.active_workspace())?
+            .workspace
+            .slots
+            .get(self.active_workspace())
+            .map(|slot| &slot.workflow)?
             .tree
             .as_ref()?;
         let task = workflow_tasks(tree).find(|task| task.path == task_path)?;
@@ -1571,7 +1764,12 @@ pub trait WorkflowActions: WorkspaceHost {
         task_path: &Path,
         step_paths: &[Vec<usize>],
     ) {
-        if let Some(state) = self.workflow_states.get_mut(index) {
+        if let Some(state) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.workflow)
+        {
             let selected_merged = state.selected.as_ref().is_some_and(|selected| {
                 matches!(
                     selected,

@@ -8,7 +8,7 @@ use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::nmk_descendants;
 use serde_json::json;
 
-impl WorkspaceRuntime {
+impl<D: Default> WorkspaceRuntime<D> {
     /// Queue "[文档变更 from N] TEXT" for every running descendant N, e.g. task N -> its
     /// running step Ns; returns {"notified": [...]}. A step's N has nothing below it.
     pub(in crate::workspace::nmk) fn nmk_notify_descendants(
@@ -44,7 +44,7 @@ impl WorkspaceRuntime {
             );
         }
         nmk_journal::record(
-            &self.workspaces[index].path,
+            &self.slots[index].data.path,
             NmkEvent::Notify,
             json!({"agent": actor, "notified": notified, "not_running": idle, "text": text}),
         );
