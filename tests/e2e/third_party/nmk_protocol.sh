@@ -1111,6 +1111,9 @@ begin
 
   # 2. Batch digest: a K question and an N submit inside one coalescing window -> one M turn.
   before = digests('m1').size
+  # M is in a turn while both arrive, so they wait in one mailbox whatever the machine load
+  # (the 300 ms window alone raced the background submit check under load).
+  long_turn('m1', 2)
   # Sent concurrently: two sequential CLI launches of a debug binary can exceed the 300 ms window.
   ask = Thread.new { cli(k1, 'ask', 'c1', 'Keep the legacy flag?', '--plan', '0') }
   c2 = cli(n, 'submit', 'development', 'Feature A').fetch('change_id')
