@@ -153,8 +153,8 @@ impl Probe {
     }
 
     /// 动画场景：几何带上 `dress` 的动画，右边的帧走 GPU 缓存的时间线。示例：`p.animate(dress_motion)`。
-    fn animate(&mut self, dress: fn(&Network, &mut Geometry)) {
-        self.dress = Some(dress);
+    fn animate(&mut self, dress: Option<fn(&Network, &mut Geometry)>) {
+        self.dress = dress;
         self.gd = self.gpu.clone().map(eguidiagram::gpu::GpuDiagram::new);
         self.relayout();
     }
@@ -273,7 +273,7 @@ impl Probe {
     /// 跑一帧。示例：`p.frame(vec![])` -> (CPU 帧, 宿主动作)。
     fn frame(&mut self, events: Vec<Event>) -> (Image, Vec<Action>) {
         self.time += 0.05;
-        if self.dress.is_some() {
+        if self.gd.is_some() {
             self.gv.now = Some(self.now());
         }
         let (geom, style, opts) = (self.geom.clone(), self.style.clone(), self.opts);
@@ -862,7 +862,7 @@ fn main() {
             anim_out.join(scene),
             false,
         );
-        p.animate(dress_motion);
+        p.animate(Some(dress_motion));
         p.anim_step("initial", vec![]);
         let a = p.at(Elem::Node(2));
         p.anim_step("press-node2", button(a, true, none));
@@ -890,7 +890,7 @@ fn main() {
             anim_out.join("anim-collapse"),
             false,
         );
-        p.animate(dress_motion);
+        p.animate(Some(dress_motion));
         p.anim_step("initial", vec![]);
         let ix = p.gv.index(&p.geom);
         let r = ix
@@ -928,12 +928,34 @@ fn main() {
             anim_out.join("anim-flow"),
             false,
         );
-        p.animate(dress_flow);
+        p.animate(Some(dress_flow));
         p.anim_step("t0", vec![]);
         p.settle();
         for k in 0..3 {
             p.anim_step(&format!("flow-{}ms", k * 250), vec![]);
             p.advance(250.0);
+        }
+    }
+    // 真实的 G6 动画示例（前端把 ant-line / 呼吸 / 涟漪解析进几何，不另加）：几个循环时刻。
+    for name in [
+        "animation-persistence-ant-line",
+        "animation-persistence-breathing-circle",
+        "animation-persistence-ripple-circle",
+    ] {
+        let scene = format!(
+            "anim-real-{}",
+            name.trim_start_matches("animation-persistence-")
+        );
+        if !run(&scene) && !run("anim-real") {
+            continue;
+        }
+        let mut p = Probe::new(gpu.clone(), load(&dir, name), anim_out.join(&scene), false);
+        p.animate(None);
+        p.anim_step("t0", vec![]);
+        p.settle();
+        for k in 0..3 {
+            p.anim_step(&format!("loop-{}ms", k * 400), vec![]);
+            p.advance(400.0);
         }
     }
     println!(

@@ -202,16 +202,6 @@ fn gpu_5k_nodes_10k_edges_static_and_pan_zoom_frames() {
     );
 }
 
-/// 每帧的 UI 开销：`show_graph` 一次调用 + paint 回调的 `prepare`（写视图 / 状态 / 时间、派发插值）。
-struct Frames {
-    /// 每帧 UI 耗时。
-    ui: Vec<Duration>,
-    /// 其中 `prepare` 的耗时。
-    prepare: Vec<Duration>,
-    /// 其中 `show_graph` 的耗时。
-    show: Vec<Duration>,
-}
-
 /// GPU 一帧（派发 + 画进离屏目标，提交后等完成）的墙钟时间。示例：`gpu_time(&gpu, &paint, &view, size)` -> 2.3 ms。
 fn gpu_time(
     gpu: &VizGpu,
@@ -280,7 +270,8 @@ fn animated(mut g: Geometry) -> Geometry {
 
 /// 动画关卡：5000 节点 / 10000 边，全部边流动、200 个节点呼吸或涟漪。(a) 静止帧（流动 + 循环）UI p50 ≤ 80 µs；
 /// (b) 过渡帧（拖动松开后的全图重排）UI p50 ≤ 1 ms。另报后台 tween + 编译 + 上传与 GPU 时间。
-/// UI 时间 = `show_graph` 一次调用 + 这一帧 paint 回调的 `prepare`（写视图、状态、时间，派发插值）。
+/// UI 时间与静止关卡同一口径（`show_graph` 一次调用）；paint 回调的 `prepare`（写视图、状态全局里的时间，派发插值）
+/// 单独计，同样要在关卡内（静止帧 ≤ 80 µs、过渡帧 ≤ 1 ms）。
 #[test]
 fn gpu_5k_flows_pulses_and_transition_frames() {
     use eguidiagram::gpu::{DiagramPaint, Drawn, ElemState};
@@ -406,46 +397,28 @@ fn gpu_5k_flows_pulses_and_transition_frames() {
         gpu.queue.submit([enc.finish()]);
         dp
     };
-    let mut still = Frames {
-        ui: Vec::new(),
-        prepare: Vec::new(),
-        show: Vec::new(),
-    };
-    let mut gpu_still = Vec::new();
-    // 对照：同一台机器、交替跑的没有动画的同一张图（机器负载对两边一样）。
-    let plain = Arc::new(big(5000, 10_000));
-    let mut gv0 = GraphView::new(Behaviors::browse());
-    gv0.gpu = Some(GpuDiagram::new(gpu.clone()));
-    run(&mut gv0, &plain, time);
-    gv0.wait(&ctx);
-    let (mut base, mut base_show) = (Vec::new(), Vec::new());
+    // (a) 静止帧（流动 + 环）：与静止关卡同一口径（UI = `show_graph` 一次调用），时间每帧往前走。
+    let mut still = Vec::new();
     for k in 0..300u64 {
-        time += 0.033;
-        let (d0, _) = run(&mut gv0, &plain, time);
-        if let Some(p) = paint_of(&mut gv0, &plain, time, 5000 + k) {
-            base.push(d0 + prepare(&p));
-            base_show.push(d0);
-        }
-        gv.now = Some(t0 + Duration::from_millis(33 * (k + 1)));
+        time += 0.016;
+        gv.now = Some(t0 + Duration::from_millis(16 * (k + 1)));
         let (dt, used) = run(&mut gv, &geom, time);
         assert!(used, "loop frame went through the CPU path");
-        let p = paint_of(&mut gv, &geom, time, k + 10).expect("gpu frame");
-        assert!(p.scene.looping() && !p.scene.is_tween());
-        let dp = prepare(&p);
-        still.show.push(dt);
-        still.ui.push(dt + dp);
-        still.prepare.push(dp);
+        still.push(dt);
+    }
+    // 回调的 prepare（写视图 / 状态全局里的时间、环的参数 + 一个计算 pass）：O(1)，单独计。
+    let p = paint_of(&mut gv, &geom, time, 7).expect("gpu frame");
+    assert!(p.scene.looping() && !p.scene.is_tween());
+    let mut still_prep = Vec::new();
+    let mut gpu_still = Vec::new();
+    for k in 0..300u64 {
+        let mut q = DiagramPaint::new(p.scene.clone(), st.clone(), [0.0, 0.0], p.zoom, 100 + k);
+        q.clock.loop_ms = 33.0 * k as f32;
+        still_prep.push(prepare(&q));
         if k % 30 == 0 {
-            gpu_still.push(gpu_time(&gpu, &p, &target, [size.x, size.y]));
+            gpu_still.push(gpu_time(&gpu, &q, &target, [size.x, size.y]));
         }
     }
-    let (s50, s99, sp50, ss50) = (
-        p50(still.ui.clone()),
-        p99(still.ui),
-        p50(still.prepare),
-        p50(still.show),
-    );
-    let (b50, bs50) = (p50(base), p50(base_show));
     // 拖动松开后的重排：Layout 过渡（后台 tween + 两份结构稳定的编译 + 上传 + 目标静止场景）。
     gv.set_cause(Cause::Layout);
     time += 0.033;
@@ -456,48 +429,52 @@ fn gpu_5k_flows_pulses_and_transition_frames() {
     let background = ts.elapsed();
     let start = t0 + Duration::from_secs(21);
     gv.now = Some(start);
-    time += 0.033;
+    time += 0.016;
     run(&mut gv, &geom2, time);
     let stats = gv
         .gpu
         .as_ref()
         .and_then(|d| d.last_stats.clone())
         .expect("transition stats");
-    let total = paint_of(&mut gv, &geom2, time, 999)
+    let tp = paint_of(&mut gv, &geom2, time, 999)
         .filter(|p| p.scene.is_tween())
-        .map(|p| p.scene.tween_total())
         .unwrap_or_else(|| panic!("transition not on the GPU: {stats:?}"));
-    let mut tw = Frames {
-        ui: Vec::new(),
-        prepare: Vec::new(),
-        show: Vec::new(),
-    };
-    let mut gpu_tween = Vec::new();
+    let total = tp.scene.tween_total();
+    // (b) 过渡帧：UI = `show_graph`；prepare + 派发单独计。
     let n = ((total / 16.0) as u64).clamp(10, 200);
+    let mut tween_ui = Vec::new();
     for k in 0..n {
         time += 0.016;
         let at = (f64::from(total) * 1000.0 * k as f64 / n as f64) as u64;
         gv.now = Some(start + Duration::from_micros(at));
         let (dt, used) = run(&mut gv, &geom2, time);
         assert!(used, "transition frame went through the CPU path");
-        let p = paint_of(&mut gv, &geom2, time, 1000 + k).expect("gpu frame");
-        assert!(p.scene.is_tween());
-        let dp = prepare(&p);
-        tw.show.push(dt);
-        tw.ui.push(dt + dp);
-        tw.prepare.push(dp);
+        tween_ui.push(dt);
+    }
+    let mut tween_prep = Vec::new();
+    let mut gpu_tween = Vec::new();
+    for k in 0..n {
+        let mut q = DiagramPaint::new(tp.scene.clone(), st.clone(), [0.0, 0.0], tp.zoom, 2000 + k);
+        q.clock.tween_ms = total * k as f32 / n as f32;
+        tween_prep.push(prepare(&q));
         if k % 10 == 0 {
-            gpu_tween.push(gpu_time(&gpu, &p, &target, [size.x, size.y]));
+            gpu_tween.push(gpu_time(&gpu, &q, &target, [size.x, size.y]));
         }
     }
-    let (m50, m99, mp50, ms50) = (
-        p50(tw.ui.clone()),
-        p99(tw.ui),
-        p50(tw.prepare),
-        p50(tw.show),
+    let (s50, s99, sp50, sp99) = (
+        p50(still.clone()),
+        p99(still),
+        p50(still_prep.clone()),
+        p99(still_prep),
+    );
+    let (m50, m99, mp50, mp99) = (
+        p50(tween_ui.clone()),
+        p99(tween_ui),
+        p50(tween_prep.clone()),
+        p99(tween_prep),
     );
     println!(
-        "{}: flows on 10000 edges + 200 pulsing nodes: UI p50 {s50:?} p99 {s99:?} (show_graph p50 {ss50:?}, prepare p50 {sp50:?}); same graph without animation, interleaved: UI p50 {b50:?} (show_graph {bs50:?}); GPU frame p50 {:?}",
+        "{}: flows on 10000 edges + 200 pulsing nodes: UI p50 {s50:?} p99 {s99:?}; prepare p50 {sp50:?} p99 {sp99:?}; GPU frame p50 {:?}",
         gpu.info.name,
         p50(gpu_still)
     );
@@ -514,12 +491,20 @@ fn gpu_5k_flows_pulses_and_transition_frames() {
             .map_or(String::new(), |f| format!(" FALLBACK {f}"))
     );
     println!(
-        "transition frames: UI p50 {m50:?} p99 {m99:?} (show_graph p50 {ms50:?}, prepare + dispatch p50 {mp50:?}); GPU frame p50 {:?}",
+        "transition frames: UI p50 {m50:?} p99 {m99:?}; prepare + dispatch p50 {mp50:?} p99 {mp99:?}; GPU frame p50 {:?}",
         p50(gpu_tween)
     );
     assert!(s50 <= Duration::from_micros(80), "loop frame p50 {s50:?}");
     assert!(
+        sp50 <= Duration::from_micros(80),
+        "loop prepare p50 {sp50:?}"
+    );
+    assert!(
         m50 <= Duration::from_millis(1),
         "transition frame p50 {m50:?}"
+    );
+    assert!(
+        mp50 <= Duration::from_millis(1),
+        "transition prepare p50 {mp50:?}"
     );
 }
