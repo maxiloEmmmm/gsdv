@@ -654,7 +654,24 @@ flows / pulses 的长度与速度除以"每列像素数"（G6 各档 8～16 px /
 （drag-element 只有边改道，drag-element-force 全图过渡）。`GraphView` 自己设原因（DragEnd → Layout，折叠 / 展开 →
 Collapse / Expand），宿主换几何前也可以 `set_cause`。
 
-### 12.5 性能（release）
+### 12.5 集成（gsdv GUI / TUI）
+
+| 环节 | 做法 |
+|---|---|
+| 块身份 | 围栏块 id 按内容算，改了内容 id 就变；GUI `diagram_view::inherit` 与 TUI `pair_blocks` 同一规则：新旧都有的 id 当锚点切段，段内同语言第 k 个新块认回第 k 个消失的旧块。认上的块沿用浏览状态与画家缓存（GUI `GpuDiagram` / `GraphView`，TUI `Animator`），新几何到达就从旧几何过渡；换文档时清空 |
+| 触发 | 编辑器改写、`file=` 文件变化、Live Panel 被 agent 更新 → `Cause::Data`；折叠 / 展开（`DiagramRelayout` / TUI 后台重排）→ Collapse / Expand；GUI 拖动松开 → Layout（`GraphView` 自己设，按块缓存、跨帧保留）。首次打开 g6 播 enter（TUI 等块第一次画出来才播），mermaid 不播 |
+| 后台 | GUI：tween + 编译在 eguidiagram 后台；TUI：派发构建时把当前画面带给后台，排好新图后按同一块宽度挑档、建好过渡，经 `TuiDiagramBuilt` 送回，UI 线程只 `set_tween`；起点过期时只在两边都 ≤ 2000 个图元时在 UI 线程补建（约 2 ms），否则直接换 |
+| 可见性 | 块上一帧真的画出来才算可见（滚出视口、Live Panel 收起、切走 workspace / 文件 / 中心模式都不可见）；GUI 窗口失焦时 `Options.visible = false`。不可见时不推进、不唤醒，没有动画零额外帧 |
+| 唤醒 | GUI 经图表已有的 `request_repaint_after`（`ChartRenderContext::wake_at`），CPU mermaid 按 `motion::looping` 约帧；TUI 汇总进 `ChartBlocks::next_frame` → uiloop `wake_at`。只是唤醒，状态变化仍走 AppEvent |
+| 调试 | GUI 截图调试命令 `focus:on|off|real`（写 egui `RawInput.focused`）：E2E 在机器被占用、窗口拿不到焦点时也能驱动动画 |
+
+E2E：`tests/e2e/third_party/gui_diagram_anim.sh`（证据 `~/.cache/gsdv-work/anim/e2e-gui/`）与 `tui_diagram_anim.sh`
+（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流动 / 呼吸 / 涟漪在不同时刻像素或字符不同（同屏静止图差 0）；改写 md 块、
+更新 Live Panel、折叠都截到与两端都不同的中途帧；不可见时 GUI 帧数降到截图轮询的底数（24 → 8 帧 / s，失焦两张截图
+逐像素相同），TUI 输出字节从 6166 B/s 降到 0。`gui_g6.sh`（加了一行 `focus:on`）、`tui_g6.sh`（折叠有动画后改成等
+折叠结束）、`tui_mermaid.sh`、`tui_markdown_charts.sh`、`tui_live_panel.sh` 照常通过。
+
+### 12.6 性能（release）
 
 | 项 | 数 | 关卡 |
 |---|---|---|
@@ -666,7 +683,7 @@ Collapse / Expand），宿主换几何前也可以 `set_cause`。
 
 原 P4 关卡（静止帧 54 µs）照常通过；eguichart 的 `gpu_parity` 14 项、`interact` 5 项不变（vizgpu 新位只在图示里设）。
 
-### 12.6 对照
+### 12.7 对照
 
 - GPU / CPU 动画对照（`eguidiagram/examples/gpu_parity --anim 80`，像素差 = 某通道差 > 32 级的占比）：t=0 ≤ 0.07%、t=total ≤ 0.07%、
   中途平均 0.08%～0.72%（最差 4.6%，文字边缘：CPU 在插值位置重新排版、GPU 插值两端已取整的字形顶点）；流动帧 0.11%（最差 0.6%）。
@@ -674,7 +691,7 @@ Collapse / Expand），宿主换几何前也可以 `set_cause`。
 - 静止对照（点线改为着色器虚线后）：mermaid 715 张平均 0.050%（之前 0.049%）、最差不变；G6 174 张平均 0.068%。
 - 终端：t=0 / t=total 帧与静态 from / to 逐格一致；mermaid 736 + G6 178 个语料的 4445 份几何，新旧静态画法 0 差异、视口画法与整张画完再裁 0 差异。
 
-### 12.7 有意偏离
+### 12.8 有意偏离
 
 | 偏离 | 理由 |
 |---|---|
@@ -690,7 +707,7 @@ Collapse / Expand），宿主换几何前也可以 `set_cause`。
 | 图级 `animation: false` 只关过渡，流动与循环照常 | G6 里持久动画也不受这个开关管 |
 | 终端：呼吸用边框色 + 粗线表现、涟漪环数 `min(rings, round(spread) − 1)`、透明度从 1 开始淡 | 字符格没有光晕宽度；5 环挤在 3 格里每格永远有环，看不出在动 |
 
-### 12.8 已知限制
+### 12.9 已知限制
 
 - 过渡中不画呼吸 / 涟漪的环（环属于静止场景，结束后按全局循环时间接着，不跳相位）。
 - 过渡结束换回静止场景时箭头附近可能轻跳（曲线先展平再裁箭头）。
@@ -699,3 +716,6 @@ Collapse / Expand），宿主换几何前也可以 `set_cause`。
 - 不支持：per-datum `animation`、状态切换的动画、作用于 `halo` / `badge` 等子图形的动效（整条丢弃并警告）；mermaid
   `classDef … animation:` 写法。
 - 集显上 5000 / 10000 规模的过渡每帧 GPU 约 20 ms（UI 线程不受影响）。
+- 集成：没有 GPU 时 GUI 里的 mermaid 只有循环动效、没有过渡；GPU 设备在首次显示后才到时 g6 的 enter 会重播一次；
+  折叠后块高度立刻变成新尺寸，过渡中的子节点会被裁掉一截；TUI 宽度变化换档时不过渡（直接换静态画面），放得下的图
+  按新图宽度居中，宽度一变旧画面在第一帧会整体横移；TUI 两次重写同时在后台跑时，起点取派发那一刻的画面（可能小跳）。
