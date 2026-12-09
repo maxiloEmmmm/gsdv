@@ -51,7 +51,8 @@ fn scope_control(
         );
         let mut title = ui.painter().layout_job(job);
         if active {
-            title_activity::paint(ui.ctx(), &mut title, theme.is_dark());
+            let id = egui::Id::unique(("nmk-title-activity-scope", &node.id));
+            title_activity::paint(ui.ctx(), id, &mut title, theme.is_dark());
         }
         if ui
             .add(scope_segment(title, height, radius, 0))
