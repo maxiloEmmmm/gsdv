@@ -110,6 +110,13 @@ impl<D: Default> WorkspaceRuntime<D> {
 
     /// Apply one command: a reply now, or a `result` whose branch is checked first.
     fn nmk_command(&mut self, req: Request) -> Result<Handled, String> {
+        if matches!(
+            req.command,
+            Command::AgentAddStep { .. } | Command::AgentSubmit { .. }
+        ) {
+            // A plain agent: its own capability and the user's `ok`, not an NMK node token.
+            return self.spec_agent_command(req);
+        }
         let actor = req.agent_id.as_str();
         let index = self.nmk_validate_caller(&req.workspace, actor, &req.token)?;
         if !self.nmk_node_exists(index, actor) {
@@ -176,6 +183,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                         text,
                         node: source,
                         trunk,
+                        agent: None,
                     }));
                 }
                 self.nmk_submit(index, actor, kind, &text)
@@ -188,6 +196,9 @@ impl<D: Default> WorkspaceRuntime<D> {
                     .map(|result| json!(result))
             }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
+            Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
+                unreachable!("plain agent commands are handled before node validation")
+            }
             Command::SpecEdit { node, old, new } => {
                 return self
                     .nmk_spec_job(

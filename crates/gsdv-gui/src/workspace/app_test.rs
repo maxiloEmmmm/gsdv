@@ -1665,6 +1665,7 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
         workspace: app.slots[0].data.path.display().to_string(),
         status: "busy".to_string(),
         session_id: "session-main".to_string(),
+        prompt: None,
     });
 
     assert_eq!(app.slots[0].data.activity, WorkspaceActivity::Busy);
@@ -1710,6 +1711,7 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         workspace: app.slots[0].data.path.display().to_string(),
         status: "idle".to_string(),
         session_id: "session-sub".to_string(),
+        prompt: None,
     });
 
     let subagent = &app.slots[0].data.subagents[0];

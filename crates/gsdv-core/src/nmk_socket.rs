@@ -105,6 +105,23 @@ pub enum Command {
         /// New step body.
         body: String,
     },
+    /// Plain agent, after the user's `ok` in this turn: add a step to any task (2.11).
+    AgentAddStep {
+        /// Target task, e.g. "zettos-task#a1b2/c3d4".
+        task: String,
+        /// New step title.
+        title: String,
+        /// New step body.
+        body: String,
+    },
+    /// Plain agent, after the user's `ok` in this turn: submit development for one step;
+    /// the step's N is the change's source.
+    AgentSubmit {
+        /// Target step, e.g. "zettos-task#k3f9aa".
+        step: String,
+        /// Development instructions.
+        text: String,
+    },
     /// N: report a document edit for an open change; starts a new plan.
     Amend {
         /// Existing change owned by the source N.
@@ -406,6 +423,34 @@ fn spec_fragment(path: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Parse a plain agent's `gsdv spec` write (2.11).
+/// Example: ["add-step", "api#p1/t1", "--title", "X", "--file", "f.md"] -> AgentAddStep.
+pub fn parse_agent(args: &[&str]) -> Result<Command> {
+    if args.iter().any(|arg| arg.trim().is_empty()) {
+        bail!("arguments must contain text");
+    }
+    Ok(match args {
+        ["add-step", task, rest @ ..] => {
+            let options = flags(rest, &["--title", "--file"])?;
+            Command::AgentAddStep {
+                task: (*task).to_owned(),
+                title: (*options
+                    .get("--title")
+                    .context("--title TITLE is required")?)
+                .to_owned(),
+                body: spec_fragment(options.get("--file").context("--file FILE is required")?)?,
+            }
+        }
+        ["submit", step, text] => Command::AgentSubmit {
+            step: (*step).to_owned(),
+            text: (*text).to_owned(),
+        },
+        _ => bail!(
+            "expected `add-step REPO#PPPP/TTTT --title T --file F` or `submit REPO#STEP TEXT`"
+        ),
+    })
+}
+
 /// Parse one action. Example: dispatch c1 "verify IME" --plan 0 -> Dispatch.
 fn parse(args: &[&str]) -> Result<Command> {
     if args.iter().any(|arg| arg.trim().is_empty()) {
@@ -588,6 +633,13 @@ fn parse(args: &[&str]) -> Result<Command> {
 /// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.
 #[cfg(unix)]
 pub fn call(command: Command) -> Result<Value> {
+    call_with(TOKEN_ENV, command)
+}
+
+/// Send one command with the capability in `token_env`, e.g. a plain agent's
+/// `GSDV_SPEC_TOKEN` for `gsdv spec add-step`.
+#[cfg(unix)]
+pub fn call_with(token_env: &str, command: Command) -> Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let required = |name| {
         std::env::var(name)
@@ -599,7 +651,7 @@ pub fn call(command: Command) -> Result<Value> {
     let request = Request {
         workspace: required("GSDV_WORKSPACE_DIR")?.into(),
         agent_id: required("GSDV_AGENT_ID")?,
-        token: required(TOKEN_ENV)?,
+        token: required(token_env)?,
         command,
     };
     let follow = matches!(request.command, Command::Run { .. });
@@ -630,6 +682,12 @@ pub fn call(command: Command) -> Result<Value> {
 /// Report the transport availability on other platforms, e.g. --help still works on Windows.
 #[cfg(not(unix))]
 pub fn call(_: Command) -> Result<Value> {
+    bail!("NMK requires a Unix socket")
+}
+
+/// Non-Unix builds have no socket.
+#[cfg(not(unix))]
+pub fn call_with(_: &str, _: Command) -> Result<Value> {
     bail!("NMK requires a Unix socket")
 }
 

@@ -91,6 +91,16 @@ pub trait CommandActions: WorkspaceHost {
         }
         let activity = workspace_activity_from_hook_status(&status.status);
         let workspace_path = PathBuf::from(&status.workspace);
+        // A plain agent's turn and user message feed its `ok` check for `gsdv spec` writes.
+        if let Some(prompt) = &status.prompt {
+            self.workspace
+                .spec_agent_prompt(&workspace_path, &status.agent_id, None, prompt);
+        }
+        self.workspace.spec_agent_activity(
+            &workspace_path,
+            &status.agent_id,
+            activity == crate::data::WorkspaceActivity::Busy,
+        );
         let normalized_workspace = workspace_path.canonicalize().unwrap_or(workspace_path);
         let mut render_changed = false;
         let mut session_changed = false;

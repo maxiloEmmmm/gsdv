@@ -23,9 +23,11 @@ mod queue;
 mod repos;
 mod result;
 mod spec;
+mod spec_agent;
 mod suite;
 mod worktree;
 pub use nodes::{NmkInput, WorkspaceNodes};
+pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 
 /// What one workflow load learned about the workspace's repositories, installed with the
 /// requirement projection (single owner: the latest load). Example: two repos, one graph.
@@ -123,6 +125,13 @@ pub enum RuntimeEvent {
         Option<chrono::DateTime<chrono::Utc>>,
         String,
     ),
+    /// A plain agent's first provider user message after the user's Enter (Codex rollout).
+    SpecPrompt(
+        PathBuf,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        String,
+    ),
     /// The user clicked the discard control for a pending draft.
     DiscardDraft(PathBuf, String, u64),
     /// Shared checkout audit of one N turn completed.
@@ -201,6 +210,8 @@ pub struct WorkspaceRuntime<D: Default> {
     nmk_tick_watch: tokio::sync::watch::Sender<crate::nmk_guard::TickWatch>,
     /// Holds the system awake while an agent is busy.
     nmk_awake: tokio::sync::watch::Sender<bool>,
+    /// Plain agents' prompt lines and `ok` turns for `gsdv spec` writes (2.11).
+    spec_agents: spec_agent::SpecAgents,
 }
 impl<D: Default> WorkspaceRuntime<D> {
     /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
@@ -230,6 +241,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             terminal_wake: None,
             nmk_tick_watch: tokio::sync::watch::channel(Default::default()).0,
             nmk_awake: tokio::sync::watch::channel(false).0,
+            spec_agents: Default::default(),
         }
     }
     /// Rail position of an open workspace. Example: id of the second entry -> `Some(1)`.
@@ -351,6 +363,9 @@ impl<D: Default> WorkspaceRuntime<D> {
             }
             RuntimeEvent::DraftPrompt(path, actor, time, prompt) => {
                 self.nmk_confirm_drafts(&path, &actor, time, &prompt)
+            }
+            RuntimeEvent::SpecPrompt(path, agent, time, prompt) => {
+                self.spec_agent_prompt(&path, &agent, time, &prompt)
             }
             RuntimeEvent::Profiled(path, change, purpose, took, result) => {
                 self.nmk_profiled(&path, &change, purpose, took, result)

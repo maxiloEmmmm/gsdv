@@ -30,11 +30,16 @@ const COLOR_CONTAINS: &str = "#cbd5e1";
 const USAGE: &str = "\
 usage:
   gsdv spec graph [--format json|g6]
+  gsdv spec add-step REPO#PPPP/TTTT --title TITLE --file FILE
+  gsdv spec submit REPO#STEP TEXT
 
 Read-only relation graph of every repository's gsdv-spec under the workspace
 ($GSDV_WORKSPACE_DIR, else the current directory). json (default) is for machines; g6 prints
 options that go straight into a ```g6 block: nodes referenced more than once are red, unresolved
 entries are amber diamonds, done nodes are green.
+
+add-step and submit are for a plain Agent terminal: they run only after the user replied `ok`
+in this conversation, and only within the turn that reply opened.
 ";
 
 /// 输出格式。
@@ -61,6 +66,13 @@ pub struct Loaded {
 ///
 /// 例：`["graph", "--format", "g6"]` -> 打印 g6 options，0；`["graph", "--format", "svg"]` -> 2。
 pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
+    let args: Vec<String> = args.into_iter().collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("add-step" | "submit")
+    ) {
+        return run_agent(&args);
+    }
     let format = match parse_args(args) {
         Ok(Some(format)) => format,
         Ok(None) => {
@@ -92,6 +104,26 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
         }
         Err(error) => {
             eprintln!("gsdv spec: {error}");
+            1
+        }
+    }
+}
+
+/// 普通 agent 的 spec 写命令：经 socket 交给 gsdv，凭 `GSDV_SPEC_TOKEN`，且用户须在本轮回复过 ok（2.11）。
+///
+/// 例：`["submit", "api#k3f9aa", "修复"]` -> 打印 `{"change":"c91"}`，0；没有 ok -> 打印原因，1。
+fn run_agent(args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = crate::nmk_socket::parse_agent(&words).and_then(|command| {
+        crate::nmk_socket::call_with(crate::workspace::nmk::SPEC_TOKEN_ENV, command)
+    });
+    match result {
+        Ok(value) => {
+            println!("{value}");
+            0
+        }
+        Err(error) => {
+            eprintln!("gsdv spec: {error:#}");
             1
         }
     }

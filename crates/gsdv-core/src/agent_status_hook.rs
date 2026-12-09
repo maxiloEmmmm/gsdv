@@ -96,12 +96,18 @@ fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, 
         HookStatus::Busy => "busy",
         HookStatus::Error => "error",
     };
-    let data = json!({
+    let mut data = json!({
         "agent_id": agent_id,
         "workspace": workspace_dir,
         "status": status,
         "session_id": payload.get("session_id").and_then(Value::as_str).unwrap_or(""),
     });
+    // Claude's user message of a new turn: the plain agent's `ok` check reads it (2.11).
+    if payload.get("hook_event_name").and_then(Value::as_str) == Some("UserPromptSubmit")
+        && let Some(prompt) = payload.get("prompt").and_then(Value::as_str)
+    {
+        data["prompt"] = json!(prompt);
+    }
     let endpoint =
         env::var("GSDV_HOOK_ENDPOINT").unwrap_or_else(|_| crate::hook::app_hook_endpoint());
     let _ =

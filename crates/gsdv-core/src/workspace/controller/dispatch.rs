@@ -509,6 +509,33 @@ pub trait DispatchActions: WorkspaceHost {
         if target == TerminalSurfaceKind::Agent && terminal_agent_input_submit_bytes(&bytes) {
             crate::perf_log::count("app.input_terminal_submitted");
         }
+        if target == TerminalSurfaceKind::Agent {
+            // The plain agent's prompt line feeds its `ok` check for `gsdv spec` writes.
+            let data = &self.workspace.slots[workspace_index].data;
+            let found = match &agent_slot {
+                AgentSlotId::Main => Some((
+                    data.agent_id.clone(),
+                    data.agent_kind,
+                    data.session_id.clone(),
+                )),
+                AgentSlotId::Subagent(id) => data
+                    .subagents
+                    .iter()
+                    .find(|agent| &agent.id == id)
+                    .map(|agent| {
+                        (
+                            agent.agent_id.clone(),
+                            agent.agent_kind,
+                            agent.session_id.clone(),
+                        )
+                    }),
+            };
+            if let Some((agent, kind, session)) = found {
+                let path = data.path.clone();
+                self.workspace
+                    .spec_agent_input(&path, &agent, kind, session, &bytes);
+            }
+        }
         if target != TerminalSurfaceKind::Helix {
             self.spawn_terminal_host_for_workspace(ctx, workspace_index, target);
         }

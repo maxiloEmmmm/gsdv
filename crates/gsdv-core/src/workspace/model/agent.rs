@@ -29,6 +29,9 @@ pub struct AgentStatusHookData {
     pub status: String,
     /// 可选 session id。
     pub session_id: String,
+    /// Claude `UserPromptSubmit` 的用户原文（普通 agent 的 ok 校验用）；其他事件没有。
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 /// Agent grid location used by the terminal context menu.

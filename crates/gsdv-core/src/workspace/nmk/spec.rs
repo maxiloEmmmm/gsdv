@@ -131,6 +131,9 @@ pub struct SubmitJob {
     pub node: crate::nmk_model::NmkRequirement,
     /// Current tracked trunk branch.
     pub trunk: String,
+    /// The plain agent that asked (2.11), when the step's N is not the caller; its `ok` turn
+    /// is checked again after the read instead of the N's capability.
+    pub agent: Option<String>,
 }
 
 /// Completion of the background requirement read.
@@ -282,13 +285,19 @@ impl<D: Default> WorkspaceRuntime<D> {
             reply,
         } = checked;
         let result = outcome.and_then(|()| {
-            let index = self.nmk_validate_caller(&job.workspace, &job.actor, &job.token)?;
+            let index = match &job.agent {
+                Some(agent) => self.spec_agent_authorize(&job.workspace, agent, &job.token)?,
+                None => self.nmk_validate_caller(&job.workspace, &job.actor, &job.token)?,
+            };
             if *self.workspace_store_paused.borrow()
                 || self.slots[index].data.nmk.environment_pause.is_some()
             {
                 return Err("NMK is paused".into());
             }
-            self.nmk_submit(index, &job.actor, NmkTaskKind::Development, &job.text)
+            match &job.agent {
+                Some(_) => self.spec_agent_submit(index, &job.node, &job.text),
+                None => self.nmk_submit(index, &job.actor, NmkTaskKind::Development, &job.text),
+            }
         });
         crate::nmk_journal::record(
             &job.workspace,

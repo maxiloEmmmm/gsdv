@@ -210,6 +210,11 @@ pub fn terminal_env(
     );
     if kind == TerminalSurfaceKind::Agent {
         env.insert("GSDV_AGENT_ID".to_string(), workspace.agent_id.clone());
+        // `gsdv spec add-step|submit` capability; the user's `ok` still has to open the turn.
+        env.insert(
+            crate::workspace::nmk::SPEC_TOKEN_ENV.to_string(),
+            crate::workspace::nmk::spec_token(&workspace.path, &workspace.agent_id),
+        );
         env.insert(
             "GSDV_AGENT_KIND".to_string(),
             workspace.agent_kind.env_name().to_string(),
