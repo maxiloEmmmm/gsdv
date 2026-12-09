@@ -23,10 +23,14 @@ impl GsdvGuiApp {
             self.common.pending_language_settings_save = false;
             self.spawn_app_language_save(self.common.app_language);
         }
-        if self.common.pending_font_settings_save {
-            self.common.pending_font_settings_save = false;
+        if self.pending_font_settings_save {
+            self.pending_font_settings_save = false;
             self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
-            self.spawn_font_settings_save(self.font_settings.clone());
+            let settings = self.font_settings.clone();
+            self.common.workspace.background_runtime.spawn(async move {
+                let _ =
+                    tokio::task::spawn_blocking(move || data::save_font_settings(&settings)).await;
+            });
         }
         if self.common.pending_network_settings_save {
             self.common.pending_network_settings_save = false;

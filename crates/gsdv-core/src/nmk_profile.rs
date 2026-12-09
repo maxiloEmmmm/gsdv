@@ -149,7 +149,7 @@ pub struct Usage {
 /// 本 step 的 case 在主干 Catalog 里的实现情况（第 2 批提供）。Example: 2 / 3。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CaseStatus {
-    /// 已有 Feature 的 case 数。
+    /// Catalog 里有 Suite 声明的 case 数。
     pub implemented: usize,
     /// 本 step 的 case 总数。
     pub total: usize,

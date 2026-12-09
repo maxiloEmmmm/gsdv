@@ -3,6 +3,7 @@ pub(crate) use gsdv_core::chart_block;
 mod chart_image;
 mod diagram;
 mod diagram_view;
+mod fonts;
 mod frame_stats;
 mod gpu;
 mod gravity_lens;

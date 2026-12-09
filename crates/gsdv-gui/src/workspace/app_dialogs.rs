@@ -1905,7 +1905,7 @@ impl GsdvGuiApp {
                                 &mut self.editor_fallback_font_filter,
                                 language,
                             ) {
-                                self.common.pending_font_settings_save = true;
+                                self.pending_font_settings_save = true;
                             }
                             ui.add_space(6.0);
                             if network_settings_editor(ui, &mut self.common.workspace.network_settings, language) {

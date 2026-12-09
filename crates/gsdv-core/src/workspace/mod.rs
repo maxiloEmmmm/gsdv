@@ -3,7 +3,6 @@ pub mod agent_slots;
 pub mod chart_watch;
 pub mod controller;
 pub mod extra_tools;
-pub mod fonts;
 pub mod local_image;
 pub mod markdown_outline;
 pub mod model;

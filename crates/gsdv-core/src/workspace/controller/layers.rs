@@ -86,8 +86,8 @@ pub struct ScopedLayer<O> {
 pub struct Toast {
     /// 展示给用户的提示文字。
     pub message: String,
-    /// 状态圆点与边框使用的语义色。
-    pub color: Color32,
+    /// 状态圆点与边框使用的语义等级，颜色由前端决定。
+    pub level: ToastLevel,
     /// 消费显示事件的时刻，用于计算这个实例的到期时间。
     pub created_at: Instant,
 }

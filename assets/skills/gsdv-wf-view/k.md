@@ -16,7 +16,7 @@
 - `progress CHANGE TEXT --plan P` 保存阶段进展，不唤醒其他节点。
 - 用 `run CHANGE --plan P` 在分支头自测当前 step 的 Suite。只启动一次，持续读同一个命令会话的 stderr，直到拿到最终 JSON 中的 `probe` 判定和 `evidence` 路径。工具返回运行中的 session ID 时，本回合继续读取它（Codex 用 `write_stdin`），包括排队和暂时没有新输出时。拿到最终判定后再汇报。发现异常需要中断时，在该会话按 Ctrl-C 或终止这次命令。gsdv 负责归还租约。
 - 提交分支改动后，用 `result CHANGE TEXT --plan P` 交付，正文说明行为和取舍。gsdv 先记下门槛并回复 `gate: queued`，再在主干与交付组成的候选上跑验收门槛：结束本轮，结论作为 digest 到来。失败时修好、提交、再 `result`；门槛还在跑时不要换文本重交。通过的交付进入试用目录，用户验收后压成一个提交合入主干。环境故障导致门槛停住时，gsdv 生成阻塞项交给用户，你不需要 `run` 或重交。
-- Suite 证据由 gsdv 保存到仓库外。项目代码和 Suite 定义照常进 Git。
+- Suite 按 `gsdv nmk --help` 末尾的契约实现：项目根 Makefile 的 `nmk-catalog` 列出 Suite 及其 case 全名 `<step>/<case>`；`nmk-run` 先校验 `NMK_SUITE` 等输入（非法时退出 2），跑完把每个 case 的最终结论打印成一个 JSON，日志走 stderr，证据写进 `NMK_OUTPUT_DIR`。多轮测量、benchmark 基线由项目自己判定。证据由 gsdv 保存到仓库外；项目代码和 Suite 定义照常进 Git。
 - 分支与主干冲突时，按消息解决标记并提交。仅与其他待验变更重叠时，gsdv 等待对方的裁定。
 - 当前变更必须等另一 step 的修复时，用 `depend FIX --change CHANGE --plan P`，然后结束本轮。它生成一条阻塞项，用户确认修复已进主干后点 [继续]，你会收到继续的通知。
 - 新 plan 到来时，gsdv 把最新主干合入本分支，保留你的工作。
@@ -42,7 +42,7 @@
 
 ## 独占资源
 
-在真实桌面或虚拟桌面上跑 GUI 或 E2E 时，必须持有对应的租约。Suite 经 gsdv 运行时，由 gsdv 按 Catalog 的 exclusive claim 持有租约。只用辅助功能定向、开独立窗口的场景也算：别人的场景随时会抢焦点、全屏或弹系统面板，证据因此失真。临时手动用桌面时，走项目的租约入口。
+在真实桌面或虚拟桌面上跑 GUI 或 E2E 时，必须持有对应的租约。Suite 经 gsdv 运行时，由 gsdv 按 Catalog 的 `exclusive` 持有租约，经 `NMK_LEASE` 传给 `nmk-run`。只用辅助功能定向、开独立窗口的场景也算：别人的场景随时会抢焦点、全屏或弹系统面板，证据因此失真。临时手动用桌面时，走项目的租约入口。
 
 - 项目的测试入口自己会申请租约时，直接用测试入口。
 - 否则用项目根 Makefile 的 `lease-acquire` / `lease-hold` / `lease-release`（协议见 gsdv 的 docs/lease-protocol.md）。`lease-acquire KIND=…` 阻塞排队直到拿到，这段等待就是协议要的公平排队；`NOWAIT=1` 会跳过排队。拿到后，用你会话自己的后台任务机制运行 `lease-hold LEASE=…`，它随你的会话一起结束；同一条 shell 命令里的 `&` 会随那个 shell 退出而释放租约。用完立即 `lease-release LEASE=…`。

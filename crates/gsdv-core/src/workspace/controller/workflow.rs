@@ -842,7 +842,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 let Some(editor) = self.workflow_editor_for_step(&task_path, &step_path) else {
                     self.push_toast(
                         i18n::text(self.app_language, "Workflow step not found"),
-                        theme::warning(),
+                        ToastLevel::Warning,
                     );
                     return;
                 };
@@ -1016,7 +1016,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 }
                 self.push_toast(
                     i18n::text(self.app_language, "Workflow saved"),
-                    theme::success(),
+                    ToastLevel::Success,
                 );
                 self.request_workflow_tree_refresh(ctx, index);
             }
@@ -1027,7 +1027,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 }
                 self.push_toast(
                     i18n::text(self.app_language, "Workflow save failed"),
-                    theme::danger(),
+                    ToastLevel::Error,
                 );
             }
         }
@@ -1090,7 +1090,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 self.request_workflow_tree_refresh(ctx, index);
                 self.push_toast(
                     i18n::text(self.app_language, "Workflow updated"),
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
             Err(error) => {

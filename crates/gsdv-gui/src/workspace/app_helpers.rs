@@ -82,16 +82,7 @@ pub(super) fn agent_custom_quick_reply_lines(value: &str) -> Vec<&str> {
 /// 在右下角提示栈绘制 Message，例如保存成功显示勾选图标。
 pub(super) fn toast_card(ui: &mut Ui, toast: &Toast) {
     ui.set_max_width(304.0_f32.min(ui.available_width()));
-    ant::message_card(
-        ui,
-        theme::toast_status(Color32::from_rgba_unmultiplied(
-            toast.color.r(),
-            toast.color.g(),
-            toast.color.b(),
-            toast.color.a(),
-        )),
-        &toast.message,
-    );
+    ant::message_card(ui, theme::toast_status(toast.level), &toast.message);
 }
 
 /// 显示终端后端错误，点击 Retry 时返回 true。

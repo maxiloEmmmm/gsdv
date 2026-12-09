@@ -386,15 +386,14 @@ pub fn primary_soft() -> Color32 {
 }
 
 /// 从事件携带的颜色恢复提示类型，例如亮色主题发出的错误在切换暗色后仍显示错误图标。
-pub fn toast_status(color: Color32) -> egui_antd::Status {
-    if color == egui_color(LIGHT.danger) || color == egui_color(DARK.danger) {
-        egui_antd::Status::Error
-    } else if color == egui_color(LIGHT.warning) || color == egui_color(DARK.warning) {
-        egui_antd::Status::Warning
-    } else if color == egui_color(LIGHT.success) || color == egui_color(DARK.success) {
-        egui_antd::Status::Success
-    } else {
-        egui_antd::Status::Info
+/// Message card status of a toast level, e.g. `Error` -> red error icon.
+pub fn toast_status(level: gsdv_core::workspace::model::ToastLevel) -> egui_antd::Status {
+    use gsdv_core::workspace::model::ToastLevel;
+    match level {
+        ToastLevel::Info => egui_antd::Status::Info,
+        ToastLevel::Success => egui_antd::Status::Success,
+        ToastLevel::Warning => egui_antd::Status::Warning,
+        ToastLevel::Error => egui_antd::Status::Error,
     }
 }
 
@@ -559,7 +558,7 @@ const EDITOR_SYSTEM_FAMILY: &str = "gsdv_editor_system";
 const MARKDOWN_BODY_FAMILY: &str = "gsdv_markdown_body";
 
 /// Convert the shared sRGB token to an egui paint color, e.g. red → Color32::RED.
-pub(super) fn egui_color(value: colors::Color32) -> Color32 {
+pub(super) fn egui_color(value: colors::Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(value.r(), value.g(), value.b(), value.a())
 }
 

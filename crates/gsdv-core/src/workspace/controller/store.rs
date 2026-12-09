@@ -56,7 +56,7 @@ pub trait StoreActions: WorkspaceHost {
                     self.pause_nmk_for_store_failure(&error);
                     self.push_toast(
                         format!("Save workspace: {error}. NMK paused."),
-                        theme::danger(),
+                        ToastLevel::Error,
                     );
                 }
             }
@@ -139,12 +139,6 @@ pub trait StoreActions: WorkspaceHost {
         self.workspace.background_runtime.spawn(async move {
             let _ = tokio::task::spawn_blocking(move || data::save_default_agent_kind(agent_kind))
                 .await;
-        });
-    }
-    /// Dispatches font settings persistence away from update.
-    fn spawn_font_settings_save(&self, settings: FontSettings) {
-        self.workspace.background_runtime.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || data::save_font_settings(&settings)).await;
         });
     }
     /// Dispatches network settings persistence away from update.

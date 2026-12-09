@@ -1,7 +1,7 @@
 //! Run the project Makefile’s Suite targets from a committed candidate.
 
 mod make;
-use super::{nmk_git, nmk_procs, nmk_qa, nmk_run_slots, nmk_spec};
+use super::{nmk_contract, nmk_git, nmk_procs, nmk_run_slots, nmk_spec};
 use crate::nmk_socket::Progress;
 use anyhow::{Context, Result, bail};
 use make::Make;
@@ -41,8 +41,8 @@ pub struct Job {
 #[derive(Debug)]
 pub struct Finished {
     /// Status and per-case assessment.
-    pub report: nmk_qa::Report,
-    /// Evidence directory containing the published archives.
+    pub report: nmk_contract::Report,
+    /// Evidence directory: catalog, Suite logs, stdout and output directories.
     pub evidence: PathBuf,
 }
 
@@ -85,7 +85,7 @@ pub async fn execute(
     progress: &Progress,
 ) -> Result<Finished> {
     let mut result = attempt(repo, candidate, job, progress).await?;
-    if result.report.verdict == nmk_qa::Verdict::Invalid {
+    if result.report.verdict == nmk_contract::Verdict::Invalid {
         progress
             .send(format!("{}\nRetrying invalid Suite run once\n", result.summary()).as_bytes());
         if progress.is_cancelled() {
@@ -107,17 +107,17 @@ async fn attempt(repo: &Path, candidate: &str, job: &Job, progress: &Progress) -
         .unwrap_or_default();
     let outcome = async {
         let base = base.context("NMK store directory is unavailable")?;
-        run_candidate(repo, candidate, job, &run_id, &base, &evidence, progress).await
+        run_candidate(repo, candidate, job, &base, &evidence, progress).await
     }
     .await;
     let cancelled = progress.is_cancelled();
     let report = match outcome {
         Ok(report) => report,
-        Err(error) => nmk_qa::Report {
-            verdict: if error.downcast_ref::<nmk_qa::Violation>().is_some() {
-                nmk_qa::Verdict::Failed
+        Err(error) => nmk_contract::Report {
+            verdict: if error.downcast_ref::<nmk_contract::Violation>().is_some() {
+                nmk_contract::Verdict::Failed
             } else {
-                nmk_qa::Verdict::Invalid
+                nmk_contract::Verdict::Invalid
             },
             cases: BTreeMap::new(),
             detail: format!("{error:#}"),
@@ -159,7 +159,7 @@ impl Checkout {
         let slot = progress.wait(nmk_run_slots::take()).await?;
         let runs = base.join("runs");
         let tree = runs.join(format!("r{}", slot.number));
-        let tree_path = tree.to_str().context("QA checkout path is not UTF-8")?;
+        let tree_path = tree.to_str().context("Suite checkout path is not UTF-8")?;
         tokio::fs::create_dir_all(&runs).await?;
         if tokio::fs::try_exists(tree.join(".git")).await? {
             nmk_git::git(&tree, &["switch", "--detach", "--force", candidate], &[]).await?;
@@ -183,11 +183,10 @@ async fn run_candidate(
     repo: &Path,
     candidate: &str,
     job: &Job,
-    run_id: &str,
     base: &Path,
     evidence: &Path,
     progress: &Progress,
-) -> Result<nmk_qa::Report> {
+) -> Result<nmk_contract::Report> {
     let relative = job.workspace.strip_prefix(repo)?;
     let mut checkout = Checkout::take(repo, candidate, base, progress).await?;
     tokio::fs::create_dir_all(evidence).await?;
@@ -208,31 +207,24 @@ async fn run_candidate(
     };
     let document = tokio::fs::read_to_string(cwd.join(&job.document)).await?;
     let cases = nmk_spec::cases(&document, &job.step)?;
-    let catalog = make.run("qa-catalog", &[], None).await?;
+    let catalog = make.run(nmk_contract::CATALOG_TARGET, &[], None).await?;
     tokio::fs::write(evidence.join("catalog.json"), &catalog.stdout).await?;
     tokio::fs::write(evidence.join("catalog.stderr.log"), &catalog.stderr).await?;
-    if !catalog.status.success() {
-        bail!(
-            "qa-catalog failed: {}",
-            String::from_utf8_lossy(&catalog.stderr).trim()
-        );
-    }
-    let parsed: nmk_qa::Catalog = nmk_qa::decode_project(&catalog.stdout, "catalog")?;
-    let suites = parsed.select(&job.step)?;
+    let stdout = completed(&catalog, nmk_contract::CATALOG_TARGET)?;
+    let parsed: nmk_contract::Catalog = nmk_contract::decode_project(stdout, "catalog")?;
+    let suites = parsed.select(&cases)?;
     let tree = nmk_git::git(&cwd, &["rev-parse", "HEAD^{tree}"], &[]).await?;
-    cache_catalog(base, &tree, &catalog.stdout).await?;
+    cache_catalog(base, &tree, stdout).await?;
     let mut results = Vec::new();
     for suite in suites {
         let claims = match nmk_run_slots::try_claims(suite) {
             Some(claims) => claims,
             None => {
                 drop(checkout);
-                for claim in &suite.resource_claims {
+                for resource in &suite.exclusive {
                     progress.send(
                         format!(
-                            "Waiting for {} resource {} ({})\n",
-                            claim.mode.as_str(),
-                            claim.resource,
+                            "Waiting for exclusive resource {resource} ({})\n",
                             suite.name
                         )
                         .as_bytes(),
@@ -250,65 +242,78 @@ async fn run_candidate(
             marker: &marker,
             progress,
         };
-        let report = run_suite(&make, suite, run_id, evidence).await;
+        let report = run_suite(&make, suite, evidence).await;
         drop(claims);
         results.push((suite, report?));
     }
-    Ok(nmk_qa::judge(&cases, &results)?)
+    Ok(nmk_contract::judge(&cases, &results))
+}
+
+/// The stdout of an entry that ran to the end, by its exit code: 2 (input rejected) fails the
+/// run as a contract violation; any other failure is an environment error (Invalid).
+/// Example: `make: *** [nmk-run] Error 2` after "NMK_SUITE is required" -> Violation.
+fn completed<'a>(output: &'a std::process::Output, target: &str) -> Result<&'a [u8]> {
+    match make::exit(output) {
+        nmk_contract::Exit::Completed => Ok(&output.stdout),
+        nmk_contract::Exit::Rejected => Err(nmk_contract::Violation(format!(
+            "{target} rejected its input (exit {}): {}",
+            nmk_contract::EXIT_REJECTED,
+            make::stderr_detail(output)
+        ))
+        .into()),
+        nmk_contract::Exit::NoResult => bail!(
+            "{target} produced no result ({}): {}",
+            output.status,
+            make::stderr_detail(output)
+        ),
+    }
 }
 
 /// Run one Suite under its project leases, e.g. exclusive desktop -> lease-acquire first.
+/// Its evidence goes to `<evidence>/output/<suite>`, its stdout to `<suite>.stdout.json`.
 async fn run_suite(
     make: &Make<'_>,
-    suite: &nmk_qa::Suite,
-    run_id: &str,
+    suite: &nmk_contract::Suite,
     evidence: &Path,
-) -> Result<nmk_qa::RunResult> {
+) -> Result<nmk_contract::RunResult> {
     let mut leases = Vec::new();
-    let suite_id = format!("{run_id}-{}", suite.name);
-    let build_error = evidence.join(format!("{}.build-error", suite.name));
-    let build_error_value = build_error.to_str().context("invalid build error path")?;
+    let output_dir = evidence.join("output").join(&suite.name);
     let run = async {
-        let resources: BTreeSet<_> = suite
-            .resource_claims
-            .iter()
-            .filter(|claim| claim.mode == nmk_qa::ClaimMode::Exclusive)
-            .map(|claim| claim.resource.as_str())
-            .collect();
+        tokio::fs::create_dir_all(&output_dir).await?;
+        let output_value = output_dir.to_str().context("evidence path is not UTF-8")?;
+        // Acquire in name order like the local claims, so two Suites never wait on each other.
+        let resources: BTreeSet<_> = suite.exclusive.iter().map(String::as_str).collect();
         for resource in resources {
             make.acquire(resource, &mut leases).await?;
         }
+        let lease_ids = suite
+            .exclusive
+            .iter()
+            .filter_map(|resource| leases.iter().find(|lease| &lease.resource == resource))
+            .map(|lease| lease.id.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         let mut env = vec![
-            ("QA_RUN_ID", suite_id.as_str()),
-            ("QA_SUITE", suite.name.as_str()),
-            ("QA_SUITE_MODE", nmk_qa::SuiteMode::Controlled.as_str()),
-            ("BUILD_ERROR_FILE", build_error_value),
+            (nmk_contract::ENV_SUITE, suite.name.as_str()),
+            (nmk_contract::ENV_OUTPUT_DIR, output_value),
         ];
-        if let [lease] = leases.as_slice() {
-            env.push(("LEASE", lease.id.as_str()));
+        if !lease_ids.is_empty() {
+            env.push((nmk_contract::ENV_LEASE, lease_ids.as_str()));
         }
-        let output = make.run("qa-run", &env, Some(&suite.name)).await?;
-        // A killed run, a build error or a missing result is the environment's (Invalid).
-        if output.status.code().is_none() || tokio::fs::try_exists(&build_error).await? {
-            bail!(
-                "qa-run {} did not complete (see {}.stderr.log)",
-                suite.name,
-                suite.name
-            );
-        }
-        let archive = evidence.join("archive").join(&suite.name).join(&suite_id);
-        let bytes = tokio::fs::read(archive.join("result.json"))
-            .await
-            .with_context(|| format!("qa-run {} published no result.json", suite.name))?;
+        let output = make
+            .run(nmk_contract::RUN_TARGET, &env, Some(&suite.name))
+            .await?;
+        tokio::fs::write(
+            evidence.join(format!("{}.stdout.json", suite.name)),
+            &output.stdout,
+        )
+        .await?;
+        let stdout = completed(
+            &output,
+            &format!("{} {}", nmk_contract::RUN_TARGET, suite.name),
+        )?;
         // From here the Suite's own output is judged: breaking the contract fails it.
-        let report: nmk_qa::RunResult = nmk_qa::decode_project(&bytes, "result")?;
-        report.validate(suite, &suite_id)?;
-        // GNU make reports any recipe error with status 2. A valid failed
-        // archive distinguishes the runner's result from a broken recipe.
-        if !output.status.success() && report.status == nmk_qa::Status::Passed {
-            bail!("qa-run {} failed after reporting success", suite.name);
-        }
-        Ok::<_, anyhow::Error>(report)
+        Ok::<_, anyhow::Error>(nmk_contract::decode_project(stdout, "nmk-run result")?)
     }
     .await;
     make.release(leases).await?;
@@ -316,11 +321,11 @@ async fn run_suite(
 }
 
 /// Resolve the Catalog for a precise source tree, e.g. a candidate that later became trunk.
-pub async fn cached_catalog(base: &Path, tree: &str) -> Option<nmk_qa::Catalog> {
+pub async fn cached_catalog(base: &Path, tree: &str) -> Option<nmk_contract::Catalog> {
     let bytes = tokio::fs::read(base.join("catalog").join(format!("{tree}.json")))
         .await
         .ok()?;
-    nmk_qa::decode(&bytes, "cached catalog").ok()
+    nmk_contract::decode(&bytes, "cached catalog").ok()
 }
 
 /// Save a Catalog parsed from that exact candidate without exposing a partial file.

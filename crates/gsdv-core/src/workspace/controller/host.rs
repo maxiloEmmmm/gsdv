@@ -16,7 +16,7 @@ pub trait WorkspaceHost:
         id: uiloop::OverlayId,
         command: crate::panel::host::PanelUiCommand,
     );
-    fn apply_theme(&self, ctx: &Self::Context, mode: theme::ThemeMode);
+    fn apply_theme(&self, ctx: &Self::Context, mode: ThemeMode);
     fn wake(&self, ctx: &Self::Context) -> FrontendWake;
     fn apply_local_image_loaded(
         &mut self,
@@ -101,8 +101,6 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub workflow_states: Vec<WorkflowUiState>,
     /// 每个 workspace 最近一次 memo 保存错误，用于底栏提示。
     pub memo_save_errors: Vec<Option<String>>,
-    pub screenshot_sequence: u64,
-    pub last_screenshot_path: Option<PathBuf>,
     pub rail_collapsed: bool,
     /// Whether the workspace rail only shows focused workspaces.
     pub focus_filter_enabled: bool,
@@ -117,7 +115,7 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// First sorted Agent observed by rank mode before the latest ordering change.
     pub spotlight_leader_agent_id: Option<String>,
     /// Theme restored when spotlight mode exits after forcing its dark surface.
-    pub spotlight_return_theme: Option<theme::ThemeMode>,
+    pub spotlight_return_theme: Option<ThemeMode>,
     /// 用户设置的新 workspace 默认 agent。
     pub default_agent_kind: AgentKind,
     /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
@@ -130,16 +128,12 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub pending_runtime_settings_save: bool,
     /// 语言设置需要从事件阶段持久化。
     pub pending_language_settings_save: bool,
-    /// font settings 需要从事件阶段应用并派发持久化。
-    pub pending_font_settings_save: bool,
     /// network settings 需要从事件阶段派发持久化。
     pub pending_network_settings_save: bool,
     /// remote server 设置变化后需要从事件阶段重启 listener。
     pub pending_remote_server_restart: bool,
     /// 默认 agent 类型需要从事件阶段持久化。
     pub pending_default_agent_kind_save: bool,
-    /// debug 截图请求文件轮询是否启用。
-    pub screenshot_request_poll_enabled: bool,
     /// Current snapshots of recently closed paths, including changes not yet saved by the writer.
     pub pending_closed_nmk: BTreeMap<PathBuf, Arc<crate::nmk_model::NmkState>>,
     /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
@@ -148,8 +142,6 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
     pub workspace_store_retry_at: Option<Instant>,
-    /// 最近一次检查可选截图请求文件的时间。
-    pub last_screenshot_request_poll: Instant,
     /// 最近一次完整 UI frame 完成绘制的时间。
     /// 当前 frame 之后是否还需要再绘制一个完整 frame。
     pub render_dirty: bool,
@@ -199,11 +191,10 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
     pub fn new(
         value: InitialGuiData,
         agent_launch: crate::agent::AgentLaunchConfig,
-        mode: theme::ThemeMode,
+        mode: ThemeMode,
         background_runtime: Arc<tokio::runtime::Runtime>,
         workspace_events: AppEventSender,
         pomodoro: H::Pomodoro,
-        screenshot_request_poll_enabled: bool,
     ) -> Self {
         let terminal_hosts = (0..value.workspaces.len())
             .map(|_| WorkspaceTerminalHosts::default())
@@ -269,8 +260,6 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             outline_panel_tabs,
             workflow_states,
             memo_save_errors,
-            screenshot_sequence: 0,
-            last_screenshot_path: None,
             rail_collapsed: value.rail_collapsed,
             focus_filter_enabled: value.focus_filter_enabled,
             spotlight_agents: value.spotlight_agents,
@@ -286,16 +275,13 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             pending_memo_saves: BTreeSet::new(),
             pending_runtime_settings_save: false,
             pending_language_settings_save: false,
-            pending_font_settings_save: false,
             pending_network_settings_save: false,
             pending_remote_server_restart: false,
             pending_default_agent_kind_save: false,
-            screenshot_request_poll_enabled,
             pending_closed_nmk: BTreeMap::new(),
             workspace_store_writer: None,
             workspace_store_save_pending: false,
             workspace_store_retry_at: None,
-            last_screenshot_request_poll: Instant::now(),
             render_dirty: true,
             rendering_frame: false,
             app_repaint_ctx: None,

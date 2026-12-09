@@ -197,4 +197,4 @@ pub(super) fn fuzzy_subsequence_match(value: &str, filter: &str) -> bool {
     filter.chars().all(|needle| chars.any(|ch| ch == needle))
 }
 
-pub(super) use gsdv_core::workspace::fonts::*;
+pub(super) use crate::workspace::fonts::*;

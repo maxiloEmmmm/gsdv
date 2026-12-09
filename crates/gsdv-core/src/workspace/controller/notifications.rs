@@ -14,8 +14,8 @@ pub trait NotificationsActions: WorkspaceHost {
             })
     }
     /// 提交提示给 drain，例如保存按钮点击后显示「已保存」。
-    fn push_toast(&self, message: impl Into<String>, color: Color32) {
-        self.queue_app_event(AppEvent::ShowToast(message.into(), color));
+    fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
+        self.queue_app_event(AppEvent::ShowToast(message.into(), level));
     }
     fn close_notifications_without_restore(&mut self) {
         self.set_layer(LayerKind::Notifications, None);

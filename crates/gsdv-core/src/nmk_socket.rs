@@ -314,6 +314,13 @@ K or M:
 
 Run inside a gsdv-managed N, M or K. Quote each message as one argument.
 Successful commands print one JSON value. Errors go to stderr.
+
+Suites (run, result gate, landing) call two targets of the project's root Makefile:
+  make nmk-catalog                             stdout: {\"suites\":[{\"name\",\"cases\":[\"STEP/CASE\"],\"exclusive\":[KIND]}]}
+  make nmk-run                                 env NMK_SUITE, NMK_OUTPUT_DIR, NMK_LEASE (held lease IDs)
+                                               stdout: {\"cases\":{\"STEP/CASE\":{\"status\":\"passed|failed\",\"detail\",\"target\"}}}
+Logs go to stderr. Exit 0 = ran (verdict in the JSON), 2 = input rejected (fails), other = no result
+(retried once, then held for the user). Full contract: gsdv docs/nmk-suite-contract.md.
 ";
 
 /// CLI entry point. Example: gsdv nmk show prints the caller's slice of the ledger.
