@@ -1,0 +1,642 @@
+# NMK 多仓库设计
+
+状态：设计稿，待用户拍板第 7 节后实施。工作区以 `WorkspaceId` 标识（按 controller M2 完成后的形态写）。代码位置相对 `crates/gsdv-core/src/`。
+
+贯穿示例：工作区 `/w/zettos`（不是 git 仓库）；仓库 `core/zettos-build`、`svc/zettos-task`；协同 task `zettos-task#a1b2/c3d4`（意图 `upload-retry`）引用 `zettos-build#c77e01` 与 `zettos-task#k3f9aa`；变更 c90（c77e01）、c91（k3f9aa，目标分支 `release/3.2`）；默认分支 `main`。
+
+---
+
+## 0. 需求核对（先指出的事实问题）
+
+1. **task 没有 root.md**。task 是一个文件（引言 + 若干 `## [ ]id` step）。本设计把 task 的引用列表放在**文件尾**的 `## References`：解析器把这一行当作最后一个 step 的结束，`spec add-step` 插在它之前。project 仍放在 `root.md` 尾部。
+2. **step ID 只在 task 内唯一**（`workflow.rs:1745`、`nmk_spec.rs:141`），`仓库名#stepid` 可能指向多个 step。处理：新 step ID 改为仓库内唯一；已有的重复 ID 不改（ID 不可变），引用它们时报「歧义」，要求写全路径 `仓库名#项目ID/taskID/stepid`。不猜。
+3. **仓库目录常被切分支**，而现行 NMK 的文档、勾选、合入都要求「共享目录在主干上」。多仓库下这个前提不成立，规格从哪里读、写到哪里必须拍板（G1）。
+4. **现有子仓库支持是半成品**：顶层没有 `gsdv-spec` 时 `load_workflow_tree` 直接失败，一个子仓库也加载不出来（`workflow.rs:1188-1220`）；子仓库的 spec 命令会提交进工作区根的仓库（`workspace/nmk/spec.rs:24`），也就是提交到错的仓库。
+
+---
+
+## 1. 现状差距：单仓库假设
+
+| # | 假设 | 位置 | 多仓库下的问题 |
+|---|---|---|---|
+| 1 | 工作区根必须有 spec 根，否则整棵树失败；第一次写文档时在工作区根建 root | `workflow.rs:426-436`（`new_workflow_root`）、`workflow.rs:1188-1220`；`workspace/controller/workflow.rs:619-625` | 顶层不放 spec，子仓库全部丢失 |
+| 2 | 只扫有 spec 的子仓库，且只扫一次 | `workflow.rs:1280-1340`；`workspace/controller/workflow.rs:561-565` | 看不到没有 spec 的仓库和新克隆的仓库；不处理重名 |
+| 3 | 工作区根就是仓库根 | `nmk_git.rs:168-172`（`--git-dir=.git`）；`nmk_worktree.rs:7-13` | 非 git 顶层直接被判为「请 git init」 |
+| 4 | 只有一个主干：启动时共享目录所在的分支（D3） | `nmk_model.rs:419-426`（`NmkTrunk`）、`nmk_model.rs:877-882`；`workspace/nmk/migrate.rs:223-320` | 目标分支按 step 声明；默认用远端 HEAD，不跟随目录当前分支 |
+| 5 | 合入和勾选要求共享目录在主干上 | `workspace/nmk/lane.rs:274-278,374-377`；`nmk_trunk.rs:156`（`Advanced::Switched`） | 用户把目录当槽位切分支时，合入会一直被挡 |
+| 6 | 只有一条合并车道 | `workspace/nmk/lane.rs:516-640`；`LaneJob` 不带仓库 | 不同仓库、不同分支互不相干，却串行执行 |
+| 7 | 只有一棵试用树 | `nmk_model.rs:428-447`；`nmk_integration.rs:73,101` | 不同（仓库, 目标分支）的候选基不同 |
+| 8 | K worktree 来自工作区仓库，从主干切出 | `workspace/nmk/worktree.rs:152-195`；`nmk_branch.rs:72`；`nmk_model.rs:405-417` | K 在哪个仓库工作由 step 决定 |
+| 9 | 分支名固定为 `nmk/<change>` | `nmk_branch.rs:11,21` | 需要按意图 ID 生成跨仓库同名的分支 |
+| 10 | Suite 运行目录和 case 文档都取自同一仓库的候选树 | `nmk_runs.rs:157-208`；`workspace/nmk/suite.rs:63-85` | 运行目录应按仓库分；发版线候选里的文档可能过时 |
+| 11 | spec 命令和提交校验都在工作区仓库的主干上 | `workspace/nmk/spec.rs:22-120,156-170,196-210` | 应写进 step 所在仓库的规格分支 |
+| 12 | 审计只看工作区仓库的 `gsdv-spec/` | `nmk_audit.rs:31-36,239-246` | 应审计各 N 自己的仓库 |
+| 13 | 共享目录探测和未提交提示只有一份 | `workspace/nmk/migrate.rs:762-870`；`mailbox.rs:403-420`；`block.rs:121`；`dispatch.rs:562,787` | 应按变更所在的仓库 |
+| 14 | 画像、结果校验、K 队列读取唯一的 trunk/repo | `workspace/nmk/profile.rs:219,281`；`nmk_profile_facts.rs:57-68`；`workspace/nmk/result.rs:107,197,283,385`；`workspace/nmk/queue.rs:121-134`；`dispatch.rs:173-182` | 应按变更所在的车道 |
+| 15 | lane 里把 `gsdv-spec` 写死为相对工作区的路径 | `workspace/nmk/lane.rs:25,95-120` | 应相对 step 所在的仓库 |
+| 16 | `report` 只能指向 step | `workspace/nmk/dispatch/report.rs:42-60` | 配套改动需要报给仓库或 task 的 N 去建 step |
+| 17 | N 的 cwd 是工作区根；没有工作区级 N，顶层节点是仓库 N | `workspace/nmk/nodes.rs:816-832`；`nmk_model.rs:94-121` | 需要一个没有文档的工作区 N |
+| 18 | 可以有多个 M（新建调度器、需求指派） | `nmk_model.rs:835-839`（`managers`、`assignments`）、`nmk_model.rs:1345,1363`；`workspace/nmk/nodes.rs:552` | 一个工作区只有一个 M |
+| 19 | 迁移按单仓库全量提交 | `workspace/nmk/migrate.rs:220-320,498-600` | 只对旧台账的根仓库做一次 |
+
+ID 方案保留：根仓库的 scope 为 `root`，嵌套仓库为路径哈希（`nmk_model.rs:94-110`）。仓库名可能重名，不能作为内部 ID；旧台账的 ID 因此不变。
+
+---
+
+## 2. 设计
+
+### 2.1 仓库发现
+
+- **规则**：从工作区根递归。目录里有 `.git`（目录或文件）就是仓库，记为 `Repo{ rel, name = basename, path }`，不再往下扫（工作区根本身是仓库时例外，以兼容现有子仓库）。`.git` 文件指向 `…/worktrees/…` 的是某个仓库的链接 worktree，不算仓库。跳过符号链接、隐藏目录和固定的产物目录名集合（`SKIP_DIRS` 常量）。深度和跳过集合见 G7。
+- **非 git 顶层**：正常情况。顶层只有工作区 N（没有文档）和聚合视图。
+- **仓库名**：取目录名，按名字建索引；重名的名字放进 `collisions`。重名仓库自己照常工作，但任何「按名引用」它们的地方都报冲突并列出路径，不猜。
+- **性能**：在后台任务里扫描（`spawn_blocking`），结果投 `AppEvent::WorkspaceReposScanned`。触发时机：第一次打开、用户点「重新扫描」、引用解析遇到未知仓库名时（扫一次再判断）。不定时扫描，也不监视整棵目录树。台账事件 `repo_scan` 记数量、耗时和冲突。
+
+### 2.2 文档语法
+
+**声明行**（一行一个，写在代码块外；第一次出现的有效，重复出现是 lint 错误）：
+
+| 行 | 位置 | 含义 |
+|---|---|---|
+| `目标分支：release/3.2` | 仅 step | 合入哪个分支；不写就用该仓库的默认分支（2.4） |
+| `意图：upload-retry` | task、project（通常是协同项）、step | 意图 ID：同一意图在各仓库的变更分支同名（2.9）。由 N 建协同文档时和用户一起起；只是一个短字符串，gsdv 不解释其含义 |
+
+冒号全角、半角都认：`^(目标分支|意图)[:：]\s*(\S+)\s*$`。意图 ID 只允许 `[a-z0-9._-]`，以便直接放进分支名。
+
+**引用（论文格式）**：正文里写 `[1]`；引用列表放在 step 正文尾的 `### References`、task 文件尾的 `## References`，或 project `root.md` 尾的 `## References`。
+
+```markdown
+意图：upload-retry
+
+## References
+[1] zettos-build#c77e01 — 构建产物写入 task 元数据
+[2] zettos-task#k3f9aa — 任务端读取元数据（前置：[1]）
+[3] zettos-build/docs/artifact.md
+[4] https://example.com/rfc
+```
+
+- 条目格式：`[n] <目标>`，可选 ` — 说明`，可选行尾 `（前置：[a]，[b]）`（半角括号和逗号也认）。`n` 从 1 开始连续编号。
+- 目标分类：含 `://` 的是 URL；`名#xxxxxx`（6 位）或 `名#pppp/tttt/ssssss` 是 step；`名#pppp` 是 project；`名#pppp/tttt` 是 task；`名/路径` 是文档或代码。`../`、`./` 和绝对路径一律拒绝。step、task、project 这三类目标统称**部分**。
+- **前置**只能写在部分条目上，也只能指向同一列表里的部分条目，意思是「本条目的部分要等这些部分完成后才合入」。
+- **self first**：step 的 References 只能列文档、代码和 URL；列了部分就是 lint 错误（「step 不引用其他部分，协同写在 task 或 project 里」）。
+- 列有部分条目的 task / project 就是一个**协同项**。这只是它在这一层关系里的位置：它引用的是部分，它自己可能又是别人的部分。协同是相对的，不是角色，N 的类型也不变。
+
+lint 在 `spec edit` 和 `add-step` 里执行，检查：语法、编号、正文里的 `[n]` 都有条目、前置指向部分、目标可以解析（遇到未知仓库先重扫一次；重名、歧义 step、不存在的节点都拒绝并说明原因）。写入之后目标才消失的（被删除、仓库改名），只在图和进度里显示为「未解析」，不回头拒绝。
+
+### 2.3 关系图、递归完成与检查
+
+- **图**：节点是所有仓库里的 project / task / step，ID 用引用写法（如 `zettos-task#a1b2/c3d4`）。边有三类：`contains`（层级）、`ref`（引用，带所在文档和编号）、`before`（前置，带所在文档）。每个节点带**引用入度**（只数 `ref` 边）。
+- **完成（递归）**：step 完成 = 在规格分支上已勾选。task / project 完成 = 有工作，且全部子节点完成、全部直接部分完成。子协同项是否完成由它自己的引用决定，每一层只看直接部分。
+- **遍历保护**：所有递归（完成、进度、等待集合）都带 `seen`，遇到已访问的节点就停止，这一支视为未完成。这只是为了防止死循环：gsdv 不识别、也不报告环。真有环时，表现就是两条普通阻塞项互相等待。
+- **入度 > 1（竞争）**：这是设计错误，但 gsdv 不判断、不拦截，只在图里如实画出入度。N 看图发现后和用户商量：要么拆成各归一方的部分，要么上提到一个共同的协同项统一引用，两条线再去引用这个协同项。
+- **`gsdv spec graph [--format json|g6]`**：只读，在 CLI 进程内直接计算（读磁盘和 git，不经过 app），所有 N、M、K 和普通 agent 都能用。JSON 给机器读；`g6` 输出的规格可以直接放进 Markdown 的 ```` ```g6 ```` 块或 Live Panel，入度 > 1 的节点和未解析条目会着色。
+- skill（`gsdv-wf`、`n.md`）写明两项检查：成环和竞争。每次改完引用后看一次图。
+
+### 2.4 目标分支、默认分支与车道
+
+- **目标分支**：取 step 的 `目标分支：`；没写就用仓库默认分支，即 `refs/remotes/origin/HEAD` 所指的分支（读本地，不联网）；拿不到时见 G2。**不跟随仓库目录当前所在的分支。**目标分支在本地不存在、但 `origin/<b>` 存在时，从它建本地分支；两者都没有就生成阻塞项。
+- **规格分支**：每个仓库的 `gsdv-spec` 以该仓库的默认分支为准。spec 命令、勾选和 case 读取都在规格分支上进行（具体读写点见 G1）。目标分支不是规格分支时，代码合入目标分支，勾选另起一个提交进规格分支。
+- **车道键** `LaneKey{ repo, branch }`（取舍见 G8，推荐这个粒度）：同一车道串行（一个 ref 一次 CAS），不同车道并行。`land_queue` 仍是一条按验收顺序排列的队列，每条车道取「队列里第一个属于自己的变更」，所以同一车道内的顺序不变。
+- **变更记下切出时的车道**：`NmkChange.base: LaneKey` 是运行状态，记录分支是从哪里切出来的。文档改了目标分支，只在下一个 plan 生效：新 plan 开始时 gsdv 重新解析，在新目标上合入，冲突由 K 处理。
+- **`advance` 按检出情况处理**：目标分支没有被任何工作树检出时，只做 `update-ref` CAS；被用户的仓库目录检出时，沿用现有的两树更新（与未提交改动重叠时照旧生成阻塞项）；被其他非 gsdv 工作树检出时，生成阻塞项「分支在 <path> 检出」。仓库目录在哪个分支上都不再挡合入，也不再暂停 NMK。
+- **环境检查分两级**：启动时只查 git 版本和提交身份；每个仓库第一次被用到（派工、spec 写入）时再查「有提交、目标分支可用」。失败时变成该变更的阻塞项或该命令的错误，不影响别的仓库。
+
+### 2.5 K worktree、试用树、Suite 运行目录
+
+| 对象 | 位置 | 规则 |
+|---|---|---|
+| K worktree | `<store>/nmk/<ws>/worktrees/<k>` | 来自活动变更所在的仓库。换到另一个仓库的变更时，先做 wip 提交、删除旧 worktree、在新仓库 `worktree add`，K 以原会话在新 cwd 里重启（沿用现有的 cwd 变化逻辑）。是否允许 K 跨仓库见 G10 |
+| 试用树 | `<store>/nmk/<ws>/trial/<repo-key>/<branch-key>` | 每条车道一棵：目标分支头 + 该车道里门槛已过、等待裁决的分支。生命周期见 G9 |
+| Suite 运行目录 | `<store>/nmk/<ws>/runs/<repo-key>/rN` | 槽位池仍是全局的（并发设置不变），目录按仓库分开以复用构建缓存；`make` 在该仓库根执行 |
+| 证据 | 不变 | 变更 ID 在工作区内唯一 |
+
+`repo-key` = `<名字>-<相对路径哈希的前 8 位>`，仓库重名时也不冲突。Suite 契约不变，只是每个仓库根各自提供 `nmk-catalog` / `nmk-run`。case 从规格分支上的文档读取，不从候选树读取。K 的分支改动了 `gsdv-spec/` 时，`result` 拒绝交付（文档只能经 N 的 spec 命令修改），否则发版线上会长出分叉的文档。
+
+### 2.6 前置 → 阻塞项
+
+- **等待集合** `waits(step)`：从 step 出发，沿 `contains` 父边和 `ref` 入边向上走（带 `seen`），收集沿途每个节点在各文档里的 `before` 入边的起点。这样「父层把子协同项整体当作一个部分」自然成立：task T 是 [2] 且前置 [1] 时，T 下面的所有 step（它的子节点和它引用的部分）都要等 [1]。同一个 step 被多处引用时取并集，各文档里的前置各自生效。
+- **生效点**：合入。车道轮到某个变更时先算 `waits`；有未完成的前置，就生成通用阻塞项 `Land`，原因写「前置未完成：zettos-build#c77e01（zettos-task#a1b2/c3d4 [1]）」，然后跳过它，不挡后面的变更。被引用的 step 不需要知情。
+- 前置是否也挡派工见 G3；如何解除见 G4（默认语义：用户点 [继续] 时重做合入，届时再算一次）。
+
+### 2.7 协同项的状态与进度视图
+
+协同项没有单独的状态字段，状态全部由图和台账算出：
+
+```text
+未开始（直接部分都没有在途变更，也都没完成）
+ └ 进行中（任一直接部分有在途变更或已完成）
+     └ 受阻（任一直接部分的变更有阻塞项）      ← 与「进行中」并存，只是一个标记
+ └ 完成（全部直接部分完成，且自身的子节点完成）  ← 文档改动可能让它回到「进行中」
+```
+
+进度视图的数据（纯函数，`show` 和 UI 共用）：
+
+```text
+PartRow {
+  no: 2, target: "zettos-task#k3f9aa",
+  resolved: Ok | Unresolved(原因),
+  done: false, steps: (0, 1),                 // 子树里可达 step 的去重计数
+  changes: [("c91", Phase::Review)],          // 子树内的在途变更及其阶段
+  blocks: 1, before: [1], in_refs: 1,
+}
+```
+
+- 每个 task / project 的 N 只看自己的直接部分：子协同项显示汇总后的数字，不展开孙层。
+- `show` 对有部分的 N 增加 `parts` 字段。`notify` 的对象从「后代里在跑的 N」扩大为「后代 ∪ 直接部分里在跑的 N」：协同文档的契约变了，直接部分需要知道；要不要再往下传，由它们自己判断。
+- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分（self first）。
+
+### 2.8 gsdv-wf 树形态
+
+```text
+工作区 zettos（工作区 N，无文档；聚合视图）
+├─ zettos-build（Repo N，gsdv-spec 在仓库里）
+│   └─ project → task → step
+├─ zettos-task
+│   └─ project a1b2
+│       └─ task c3d4  [协同 1/2 · 阻塞 1]
+└─ …（没有 spec 的仓库是否显示见 G6）
+```
+
+- 聚合视图：每个仓库的 step 完成数、在途变更数、阻塞数；所有协同项的完成度；图里未解析条目的数量；仓库重名。TUI 在 Repo 列上方加一行工作区节点，不新增列。
+- 对有部分的节点，`NmkRequirement.completed` 改用递归完成（2.3）。
+- 单仓库工作区同样有这个工作区节点和工作区 N；不用它也不影响什么。
+
+### 2.9 分支命名
+
+- **意图 ID 的查找顺序**：step → 它的引用方链（只在入度恰好为 1 时往上走）→ task → task 的引用方链 → project → project 的引用方链。第一个 `意图：` 生效。
+- **格式**：有意图时为 `nmk/<line>-<意图>`，其中 `<line>` 是目标分支的最后一段（`release/3.2` → `3.2`，`main` → `main`）；没有意图时为 `nmk/<change>`。同一意图在各仓库、同一条发版线上的分支同名，例如 `nmk/3.2-upload-retry`。用户的意图 ID 如果本身就是自己习惯的命名，gsdv 也只把它当普通字符串。是否允许自定义格式见 G13。
+- 同一仓库里已有另一个在途变更占用这个名字时，追加 `-<stepid>`。名字已存在但不是 NMK 建的分支时，见 G5。`git check-ref-format` 不通过时，退回 `nmk/<change>` 并在派工回复里说明。
+- 归档 tag 不变：`nmk/archive/<change>`。
+
+### 2.10 配套改动
+
+K 发现需要别的仓库里的一行配套改动时：K `ask` M → M `report CHANGE TARGET TEXT`。`TARGET` 新增 `仓库名` 和 `仓库名#id`（repo / project / task）两种写法，投给那个节点的 N，作为 `kind: report` 的待决项；那个 N 和用户确认后用 `spec add-step` 建一个小 step，由新 step 的 N 提交。K 需要等它时，照旧用 `depend` 或由 M `block`。
+
+### 2.11 bug agent（普通 agent）入口
+
+- **身份**：普通 Agent 终端启动时注入 `GSDV_SPEC_TOKEN`（由槽位持有，每次启动随机生成）。请求带 `GSDV_WORKSPACE_DIR`、`GSDV_AGENT_ID` 和这个 token。
+- **命令**（`gsdv spec …`，与 N 的 `gsdv nmk spec …` 共用实现）：
+  - `gsdv spec graph`（只读，不需要确认）
+  - `gsdv spec add-step 仓库名#pppp/tttt --title T --file F`
+  - `gsdv spec submit 仓库名#stepid TEXT`（development；变更的来源 N 是该 step 的 N，它不在线时按现有的离线补投机制收到交付）
+- **「用户 ok」校验**（照搬 `done` 的两个条件）：
+  1. 输入路由为普通 Agent 终端维护同样的行缓冲；agent 空闲时用户按 Enter，就记下一个候选（时刻、这一行、是否可靠）。
+  2. 写命令到达时，取 provider 记录里候选时刻之后的第一条用户消息（Codex 读 rollout，即 `session_stream::next_codex_user_input`；Claude 由普通 hook 的 `UserPromptSubmit` 转来原文）。去掉首尾空白后等于 `ok`（不区分大小写），并且行缓冲可靠时它也等于 `ok`，才执行。
+  3. 一次 ok 授权的范围见 G11。不走待确认区，也不需要 `done`。
+
+### 2.12 工作区 N
+
+- **是什么**：每个 gsdv 工作区（左侧栏打开的顶层目录，可能不是 git 仓库）有一个 N，ID 为 `n-ws`，角色是 N，**没有文档**。用户有了还没想好落在哪里的跨仓库想法时，就在这里聊。它帮用户决定拆到哪些仓库、协同文档放在哪个仓库，在那些仓库里把文档建好，再交给对应那一级的 N。顶层不留下任何文档。
+- **启动注入**：cwd 为工作区根；角色提示里写明 scope `workspace`、没有自己的文档，附上仓库清单（名字、相对路径、有没有 spec、重名冲突），以及 `gsdv spec graph` 的用法；角色规则取 `n.md` 的「工作区 N」一节。
+- **命令权限**：
+
+| 命令 | 工作区 N | 说明 |
+|---|---|---|
+| `spec graph`、`show` | 可以 | 只读 |
+| `spec init 仓库名 --file F` | 可以 | 给没有 spec 的仓库写首份 root.md |
+| `spec add-project 仓库名 --name N --file F`、`spec add-task 仓库名#pppp --name N --file F`、`spec add-step 仓库名#pppp/tttt --title T --file F` | 可以，任一仓库 | 只能新建；lint 与其他 N 相同 |
+| `spec edit` 已有节点 | 见 G14 | 默认语义：拒绝，提示「交给 <N>」 |
+| `handoff 节点 TEXT` | 可以 | 见下 |
+| `submit`（任何类型）、`accept` / `return` / `amend`、`notify`、`start-steps` | 不可以 | 它没有节点；development 只由 step 的 N 提交 |
+
+- **交接**：`handoff 仓库名#id TEXT` 把一段交接说明（背景、拆分理由、下一步要和用户谈什么）存进台账 `handoffs[目标 N]`。目标 N 在跑时立即投递；不在线时，作为它启动后第一条 digest 的一项补投（按内容哈希只投一次），投递后删除。目标节点在树上显示「交接」标记，提醒用户去打开那个 N。交接说明是运行状态，不进文档；文档里只有建好的结论。
+
+### 2.13 M 的范围
+
+- 一个工作区只有一个 M（`m1`），调度该工作区下所有仓库的 K。删除新建调度器、需求指派到其他 M 的入口（`assignments`），`manager_for` 恒返回 `m1`。
+- 全局视角：K 画像的「相关度」和「在途冲突」按（仓库, 路径）计算；在途冲突列出**同一仓库**里所有在途变更，不论它们的目标分支，并标出车道（如 `c88 · release/3.2 · k5 · src/upload/`）。M 因此能看到多条线同时在改同一个仓库，派工时避开冲突（例如派给持有冲突变更的 K，让它排队）。
+- `Ledger delta` 和恢复摘要里的变更行带上「仓库 · 目标分支」。
+
+---
+
+## 3. 伪代码
+
+### 3.1 发现与加载
+
+```code
+-> crates/gsdv-core/src/workspace_repos.rs（新增）
+func discover(root="/w/zettos") -> Repos
+  walk(rel="", depth=0):
+    depth > MAX_DEPTH -> return                                   // 默认值见 G7
+    root/rel/.git 存在:
+      .git 是文件且 gitdir 含 "/worktrees/" -> return              // 链接 worktree 不是独立仓库
+      repos.push(Repo{ rel, name: basename(root/rel), path })
+      rel != "" -> return                                          // 仓库内不再往下扫；根仓库例外
+    for d in 子目录（非符号链接、非隐藏、不在 SKIP_DIRS）: walk(rel/d, depth+1)
+  by_name = 按 name 分组；组大小 > 1 的放进 collisions
+  return Repos{ list, by_name, collisions }
+
+func by_name(repos, "zettos-build") -> Result<&Repo, RefError>
+  0 个 -> UnknownRepo ; 1 个 -> Ok ; 多个 -> Ambiguous(["core/zettos-build","old/zettos-build"])
+
+-> crates/gsdv-core/src/workflow.rs
+func load_workflow_tree_with_sub_workflows(root="/w/zettos", scan=true, known=[])
+  改：repos = scan ? workspace_repos::discover(root) : known     // 删除 discover_nested_git_repo_paths
+  改：工作区根没有 spec 时不再报错，主树为虚拟根（id 为空、没有 root_path）
+  for repo in repos:
+    spec = spec_source::root(repo)                                // G1 决定的唯一读取点
+    没有 root 文件 -> 按 G6 跳过，或产出空的 Repo 树
+    // 浓缩：migrate_workflow_repo、load_workflow_tree_at_repo（现有）
+    新增：tree.repo_name = repo.name
+  // 浓缩：排序
+
+-> crates/gsdv-core/src/workspace/controller/workflow.rs
+spawn_workflow_tree_load_task(ws=WorkspaceId(3), path="/w/zettos", scan, known)
+  // 浓缩：后台加载
+  删除：workflow_root_missing_error 分支里用 new_workflow_root(工作区根) 生成的占位
+  新增：graph = spec_graph::build(&tree, &repos)
+  改：requirements = nmk_model::nmk_requirements(&tree, &graph)      // 新增工作区节点 n-ws；completed 用递归完成
+  send AppEvent::WorkflowTreeLoaded{ ws, tree, repos, graph, requirements }
+```
+
+### 3.2 引用解析与图
+
+```code
+-> crates/gsdv-core/src/spec_refs.rs（新增）
+func parse(text="意图：upload-retry\n…[1][2]…\n## References\n[1] zettos-build#c77e01 — 产物元数据\n[2] zettos-task#k3f9aa（前置：[1]）\n[3] zettos-build/docs/artifact.md", level=Task) -> Refs
+  decls = 代码块外匹配 ^(目标分支|意图)[:：]\s*(\S+)\s*$ 的行，按键收集   // {意图: "upload-retry"}
+  section = level==Step ? "### References" : "## References"（task 在文件尾）之后的行
+  for line in section:
+    ^\[(\d+)\]\s+(\S+)(\s+—\s+.*?)?(\s*[（(]前置[:：](\[\d+\]([，,]\s*\[\d+\])*)[）)])?$
+      -> Entry{ no: 2, target: classify("zettos-task#k3f9aa") = Part(Step), before: [1] }
+  cited = 正文里出现的 [n]
+  return Refs{ decls, entries, cited }
+
+func lint(refs, level=Step) -> Vec<LintError>
+  编号重复或不连续；cited 里没有条目的 [n]；before 指向不存在的条目或非部分条目
+  level==Step 且有 Part 条目 -> "step 不引用其他部分，协同写在 task 或 project 里"
+  level!=Step 且 decls 含 目标分支 -> "目标分支只写在 step 里"
+  decls.意图 不匹配 [a-z0-9._-]+ -> "意图 ID 只用小写字母、数字、. _ -"
+  target 含 "../" "./" 或以 "/" 开头 -> "不用相对路径：写 仓库名/仓库内路径"
+
+-> crates/gsdv-core/src/spec_graph.rs（新增）
+func build(tree, repos) -> Graph
+  for 每个仓库树里的 project/task/step: nodes["zettos-task#a1b2/c3d4"] = {kind, title, checked, repo, decls}
+  edges += contains
+  for (doc, refs) in 各 task/project 的 spec_refs::parse(...):
+    for e in refs.entries where Part:
+      match resolve(repos, tree, e.target):
+        Ok(to) -> edges += Ref{doc, no: e.no, to}; in_refs[to] += 1
+        Err(r) -> problems += Unresolved{doc, no: e.no, reason: r}     // UnknownRepo / Ambiguous / NoNode
+      for b in e.before: edges += Before{doc, from: target_of(b), to: target_of(e)}
+
+func resolve(repos, tree, "zettos-build#c77e01") -> Result<NodeId, RefError>
+  repo = workspace_repos::by_name(repos, "zettos-build")?
+  6 位 -> 在仓库内按 step ID 匹配：0 个 -> NoNode ; 多个 -> Ambiguous（提示写全路径）
+
+func done(g, id="zettos-task#a1b2/c3d4", seen) -> bool
+  !seen.insert(id) -> false                                       // 遍历保护，不是环判断
+  step -> g.checked(id)
+  task/project -> has_work(id) && children(id).all(done) && refs_out(id).all(done)
+
+func progress(g, id, seen) -> (done, total)                       // 可达 step 去重计数
+func waits(g, step="zettos-task#k3f9aa") -> Vec<(NodeId, DocNo)>
+  ups = 从 step 沿 contains 父边和 Ref 入边向上的全部节点（含自身，seen 保护）
+  return ups 上每条 Before 入边的 (from, (doc, no))                 // [(zettos-build#c77e01, (…/c3d4, 1))]
+func intent(g, step="zettos-task#k3f9aa") -> Option<String>
+  沿 [step, 唯一引用方链…, task, 唯一引用方链…, project, 唯一引用方链…]（seen 保护）取第一个 decls.意图
+  // 入度 > 1 的节点不走引用方链，只走层级
+
+-> crates/gsdv-core/src/cli.rs
+gsdv spec graph --format json   (GSDV_WORKSPACE_DIR=/w/zettos)
+  repos = workspace_repos::discover("/w/zettos")
+  tree  = workflow::load_workflow_tree_with_sub_workflows("/w/zettos", scan=false, known=repos)
+  g = spec_graph::build(&tree, &repos)
+  print {nodes:[{id, kind, repo, title, done: spec_graph::done(&g, id, {}), in_refs}],
+         edges:[{from, to, kind, doc, no}], problems, collisions}
+  --format g6 -> 同一份数据转成 g6 规格；in_refs>1 的节点和 problems 着色
+```
+
+### 3.3 spec 写入
+
+```code
+-> crates/gsdv-core/src/workspace/nmk/spec.rs
+func nmk_spec_job(ws=WorkspaceId(3), actor="n-<h>-a1b2-c3d4", target="c3d4", edit)
+  // 浓缩：作用域校验（step/task/project/repo 的 N 不变）
+  新增：actor == "n-ws" -> 只允许 Init / AddProject / AddTask / AddStep，目标为任意仓库；Replace 按 G14
+  改：repo = repos.of(node.document)                             // 原：repo_root(工作区)
+  改：branch = nmk_target::spec_branch(repo)?                    // 原：state.trunk
+  新增：Job 带上 repos 和 graph 快照（lint 解析引用时用）
+
+func commit(job{repo: svc/zettos-task, branch: "main", node, edit})
+  // 浓缩：读规格分支上的文档
+  改：(next, node, unticked) = nmk_spec::edit(&text, &node, &edit, &ids, &paths, &job.refs_ctx)?
+  // 浓缩：commit_document
+  改：nmk_trunk::advance(repo, "main", old, new)                 // 不再要求仓库目录在 main 上
+  改：spec_source::sync(repo, new)                                // G1：同步规格读取点
+
+-> crates/gsdv-core/src/nmk_spec.rs
+func edit(doc, node, Edit::AddStep{title, body}, ledger, paths, refs_ctx)
+  改：step ID 在 refs_ctx.repo_step_ids 里唯一（原：只在本文档内唯一）
+  改：插入点 = 文件尾 "## References" 之前（没有就插在文件尾）
+  新增：refs = spec_refs::parse(body, Step); spec_refs::lint(&refs, Step)?; 每个部分目标 spec_graph::resolve(...)?
+  // 浓缩：分配 case ID
+func edit(doc, node, Edit::AddProject | AddTask | Init, …)                // 新增：工作区 N 用，复用 workflow.rs 的 add_workflow_project/task 生成 ID 与路径
+func edit(doc, node, Edit::Replace{old, new}, …)
+  // 浓缩：片段替换、ID lint、复选框、case
+  新增：对替换后的节点正文做 spec_refs::parse + lint + resolve；UnknownRepo -> Err(RescanThenRetry)
+```
+
+### 3.4 派工：目标分支、分支名、worktree
+
+```code
+-> crates/gsdv-core/src/nmk_target.rs（新增）
+func target(repo=svc/zettos-task, decl=Some("release/3.2"), legacy=None) -> Result<String, String>
+  decl -> Ok("release/3.2")
+  legacy（迁移的根仓库，旧 trunk）-> Ok                          // 迁移兼容，见第 4 节
+  git symbolic-ref -q refs/remotes/origin/HEAD = "refs/remotes/origin/main" -> Ok("main")
+  -> Err("无法确定默认分支")                                       // G2
+func spec_branch(repo) = target(repo, None, legacy(repo))
+func ensure_local(repo, "release/3.2")
+  refs/heads/release/3.2 存在 -> Ok ; refs/remotes/origin/release/3.2 存在 -> 建本地分支 ; 否则 Err
+
+-> crates/gsdv-core/src/nmk_branch.rs
+func name(intent=Some("upload-retry"), target="release/3.2", step="k3f9aa", change="c91", taken=[…]) -> String
+  删除：branch_name(change, worker, taken)
+  s = intent ? "nmk/" + last_segment("release/3.2") + "-" + "upload-retry" : "nmk/c91"   // "nmk/3.2-upload-retry"
+  s ∈ taken（同仓库其他在途变更）-> s + "-k3f9aa"
+  refs/heads/s 已存在且不是 NMK 的分支 -> G5
+  check-ref-format 不通过 -> "nmk/c91"
+
+-> crates/gsdv-core/src/workspace/nmk/worktree.rs
+func nmk_spawn_worktree(ws=WorkspaceId(3), worker="k3")
+  // 浓缩：上限与回收
+  新增：c = "c91"; step = state.changes["c91"].step_node; repo = repos.of(step)
+  新增：target = nmk_target::target(repo, decl(step, 目标分支), legacy(repo))
+          Err -> change.blocks.hold(Work{"k3"}, 原因); return
+        nmk_target::ensure_local(repo, target)?
+  新增：branch = state.assign_branch("c91", "k3",
+          nmk_branch::name(spec_graph::intent(&graph, step), target, "k3f9aa", "c91", taken(repo)))
+  新增：worktrees["k3"].repo != repo -> nmk_worktree::remove(旧仓库, dir, "k3")   // wip 提交留在旧分支上
+  改：nmk_branch::switch(repo, tree, Switch{branch, from: target, merge_trunk: plan 变了})
+  新增：state.changes["c91"].base = LaneKey{repo: "svc/zettos-task", branch: "release/3.2"}
+  // 浓缩：cwd 变了就以原会话重启 K（现有）
+```
+
+### 3.5 车道、前置与合入
+
+```code
+-> crates/gsdv-core/src/workspace/nmk/lane.rs
+func nmk_run_merge(ws=WorkspaceId(3))
+  // 浓缩：暂停、退避
+  改：for key in 空闲车道:                                        // 原：整个工作区一次只跑一个作业
+        job = Land(land_queue 里第一个 base==key 的变更) > Tick(该车道) > Sync(该车道试用树过期)
+        新增（Land "c91"）：w = spec_graph::waits(&graph, "zettos-task#k3f9aa")
+              w 里有 !done 的 -> change.blocks.hold(Land, "前置未完成：zettos-build#c77e01（zettos-task#a1b2/c3d4 [1]）")
+                                 ; 跳过它，取下一个
+        spawn land(repo=svc/zettos-task, key, input)
+
+func land(repo, key{branch: "release/3.2"}, input)
+  删除：current_branch(repo) != trunk -> Switched
+  // 浓缩：squash_commit、冲突、NeedsSuite（spec_dir 改为该仓库的 gsdv-spec/）
+  改：key.branch == spec_branch(repo) -> tip = tick_commit(squash)    // 同一次推进
+      否则 -> tip = squash；成功后把 Tick(LaneKey{repo, spec_branch}) 入队   // 勾选进规格分支
+  match nmk_trunk::advance(repo, "release/3.2", old, tip):
+    Held(path) -> Landed::Blocked(["release/3.2 在 <path> 检出"])
+    // 浓缩：Done / Overlap / Moved 照旧
+
+-> crates/gsdv-core/src/nmk_trunk.rs
+func advance(repo="/w/zettos/svc/zettos-task", branch="release/3.2", old, new) -> Advanced
+  holders = git worktree list --porcelain 里检出了 refs/heads/release/3.2 的工作树
+  改：holders 为空 -> git update-ref refs/heads/release/3.2 new old -> Done | Moved
+      holders == [repo] -> 现有的两树 read-tree -m -u + update-ref   -> Done | Overlap | Moved
+      其他 -> Held(holder)                                           // 删除 Advanced::Switched
+
+-> crates/gsdv-core/src/workspace/nmk/block.rs
+func nmk_continue(ws, change="c91", block=Land)
+  // 浓缩：现有的「重做一次」
+  改：探测的是 c91 所在的仓库（原：唯一的共享目录）
+  G4=b 时新增：任一 step 完成（落地或勾选）时，对所有「前置未完成」的 Land 阻塞项各重做一次合入
+```
+
+### 3.6 Suite 与试用树
+
+```code
+-> crates/gsdv-core/src/nmk_runs.rs
+func run_candidate(repo=svc/zettos-task, candidate, job{change: "c91", document, step: "k3f9aa"})
+  改：checkout = runs/<repo-key>/rN（槽位仍从全局池取）
+  改：document 文本 = git show <spec_branch>:<document>（原：候选树里的文件）
+  // 浓缩：catalog、选 Suite、租约、判定
+
+-> crates/gsdv-core/src/nmk_integration.rs
+func sync(repo, dir, key{repo, branch: "release/3.2"}, current, entries, progress)
+  改：path = dir/trial/<repo-key>/<branch-key>（原：dir/integration）
+  改：base = refs/heads/release/3.2 的头；entries 只含 base==key 的交付
+  // 浓缩：merge-tree 逐个合入、checkout -f
+
+-> crates/gsdv-core/src/nmk_branch.rs
+func check_result(tree, branch, trunk="release/3.2", others)
+  // 浓缩：已提交、没有外来提交、没有强制加入的忽略文件
+  新增：diff --name-only release/3.2...branch 含 gsdv-spec/ -> Refused("文档只能经 N 的 spec 命令修改")
+```
+
+### 3.7 协同进度、show、notify、report
+
+```code
+-> crates/gsdv-core/src/workspace/nmk/coord.rs（新增）
+func nmk_parts(ws=WorkspaceId(3), n="n-<h>-a1b2-c3d4") -> Vec<PartRow>
+  node = 节点(n)；refs = spec_refs::parse(正文(node), node.kind)
+  for e in refs.entries where Part:
+    id = spec_graph::resolve(...)
+    rows.push(PartRow{ no, target, resolved,
+       done: spec_graph::done(&g, id, {}), steps: spec_graph::progress(&g, id, {}),
+       changes: 子树里各 step 的 N 的在途变更与阶段（台账）, blocks: 这些变更的阻塞项数,
+       before: e.before, in_refs: g.in_refs(id) })
+
+-> crates/gsdv-core/src/workspace/nmk/dispatch/show.rs
+show(actor="n-<h>-a1b2-c3d4")
+  // 浓缩：现有切片
+  新增：rows = nmk_parts(ws, actor); rows 非空 -> reply["parts"] = rows
+
+-> crates/gsdv-core/src/workspace/nmk/dispatch/notify.rs
+notify(actor="n-<h>-a1b2-c3d4", text)
+  改：targets = 在跑的后代 N ∪ 在跑的「直接部分的 N」（取 nmk_parts 里 resolved 的）
+
+-> crates/gsdv-core/src/workspace/nmk/dispatch/report.rs
+nmk_report(ws, actor="m1", change="c91", target="zettos-build", text)
+  改：nmk_step_target -> nmk_node_target：接受 6 位 step ID、N 的 ID、"仓库名"、"仓库名#id"
+      目标不是 step -> 照样建 kind: report 的待决项，投给那个节点的 N；正文附「与用户确认后在本节点下建 step」
+  // 浓缩：去重、离线补投（不变）
+```
+
+### 3.8 bug agent
+
+```code
+-> crates/gsdv-core/src/terminal_launch.rs
+agent_env(kind=Agent, workspace)
+  新增：env GSDV_SPEC_TOKEN = 槽位 token（每次启动随机生成）
+
+-> crates/gsdv-core/src/agent_status_hook.rs
+run_with_input(payload{hook_event_name: "UserPromptSubmit", prompt: "ok"})   // 普通 agent（没有 NMK token）
+  新增：转发 Command::AgentPrompt{agent: $GSDV_AGENT_ID, prompt}            // Claude 的用户原文
+
+-> crates/gsdv-core/src/workspace/spec_agent.rs（新增）
+func observe_input(ws=WorkspaceId(3), agent="a2", keys=[o,k,Enter], busy=false)
+  line = inputs["a2"].feed(keys)                                 // 复用 workspace/nmk/draft.rs 的 Input 行缓冲
+  Enter && !busy -> candidates["a2"] = Candidate{ at: now, text: "ok", reliable: true }
+  kind==Codex -> spawn: p = session_stream::next_codex_user_input(session("a2"), at)
+                        send RuntimeEvent::AgentPrompt(ws, "a2", Some(at), p)
+
+func agent_prompt(ws, agent="a2", at, prompt="ok")               // Claude 来自 hook，Codex 来自 rollout
+  c = candidates["a2"]; at 与 c.at 不符 -> return
+  c.confirmed = prompt.trim().eq_ignore_ascii_case("ok") && (!c.reliable || c.text.trim().eq_ignore_ascii_case("ok"))
+
+func spec_command(ws, agent="a2", token, cmd=AddStep{task: "zettos-task#a1b2/c3d4", title, body})
+  token != slots["a2"].spec_token -> Err("unknown agent")
+  c = candidates["a2"]；没有、!c.confirmed 或超出 G11 的窗口 -> Err("先请用户在本对话回复 ok")
+  AddStep -> nmk_spec_job(ws, actor=None, target="zettos-task#a1b2/c3d4", Edit::AddStep{…})   // 同 3.3，作用域为任意 task
+             -> reply {step: "k3f9aa", commit}
+  Submit{step: "zettos-task#k3f9aa", text} ->
+             check_submission(规格分支上的文档有 case)               // 现有，改为读规格分支
+             change = state.submit(source_n = step_n("zettos-task#k3f9aa"), Development, text)
+             self.nmk_profile_request(ws, "m1", change, step)        // 现有：画像算好后投给 M
+             -> reply {change: "c91"}
+
+-> crates/gsdv-core/src/cli.rs
+gsdv spec add-step|submit …  -> nmk_socket::call(Request{workspace, agent_id, token: $GSDV_SPEC_TOKEN, command: Spec…})
+```
+
+### 3.9 工作区 N
+
+```code
+-> crates/gsdv-core/src/nmk_model.rs
+func nmk_requirements(tree, graph)
+  新增：out.push(NmkRequirement{ id: "n-ws", kind: Workspace, label: 工作区目录名, parent: None, document: "" })
+  改：各仓库节点 parent = Some("n-ws")
+  // 浓缩：project/task/step 投影（不变）；completed 用 spec_graph::done
+
+-> crates/gsdv-core/src/workspace/nmk/nodes.rs
+func nmk_launch(ws=WorkspaceId(3), id="n-ws", role=N)
+  // 浓缩：env、token、provider
+  新增：id == "n-ws" -> cwd = 工作区根；scope = "workspace"
+        role_prompt 追加：仓库清单（名字、相对路径、有无 spec、重名）+ "你没有文档；只能新建，交给对应 N 用 handoff"
+        role_rules = n.md 的「工作区 N」一节
+  // 浓缩：backlog、启动
+
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
+handle_nmk_request(req{agent_id: "n-ws", command})
+  新增：Submit | Accept | Return | Amend | Notify | StartSteps 且 actor=="n-ws" -> Err("工作区 N 没有节点：在对应仓库建好文档后 handoff")
+  新增：Handoff{target: "zettos-task#a1b2/c3d4", text} ->
+          n = 节点的 N ID; state.handoffs[n].push(Handoff{from: "n-ws", text, at})
+          n 在跑 -> self.nmk_notify(ws, n, None, MailEntry::new(None, "[交接 from 工作区 N] " + text))
+          mark_nmk_topology_dirty(ws)                              // 树上显示「交接」标记
+
+-> crates/gsdv-core/src/nmk_digest.rs
+func requirement_backlog(state, n="n-<h>-a1b2-c3d4")
+  // 浓缩：待验交付、待答问题
+  新增：+ state.handoffs[n] 各一项（同一内容哈希只投一次；投递后由 delivered 回调删除）
+```
+
+### 3.10 单 M 与跨仓库画像
+
+```code
+-> crates/gsdv-core/src/nmk_model.rs
+func manager_for(n="n-<h>-a1b2-c3d4") -> &str
+  改：恒返回 FIRST_MANAGER（"m1"）                                // 删除 assignments 查询
+删除：assign_manager、managers 的新增与删除
+
+-> crates/gsdv-core/src/nmk_profile_facts.rs
+func facts(input{change: "c91", repo: svc/zettos-task, lane: release/3.2, workers})
+  改：文件集合以 (repo, path) 为键；对每个变更用它自己的 base 车道算 merge-base
+  改：conflicts = 同一仓库里所有在途变更（不论目标分支）∩ 相关文件
+        -> [("c88", "release/3.2", "k5", ["src/upload/"]), ("c86", "main", "k2", ["src/upload/retry.rs"])]
+  // 浓缩：上下文用量、case 状态
+
+-> crates/gsdv-core/src/nmk_profile.rs
+func render(profiles)
+  改：在途冲突行带「仓库 · 目标分支」；K 行带当前 worktree 所在仓库
+```
+
+---
+
+## 4. 迁移：单仓库是特例
+
+现有的单仓库工作区（如 reader）：工作区根就是仓库，`gsdv-spec` 在仓库里，不需要改任何文档或仓库。
+
+1. 发现：根仓库 `rel=""`，名字为目录名；N 的 ID scope 仍为 `root`，台账的键不变。多出的工作区节点 `n-ws` 不影响已有节点。
+2. 目标分支：旧台账有 `trunk` 时，它成为根仓库的 `legacy` 默认分支，优先于远端 HEAD（否则 origin/HEAD 与旧主干不同的仓库会悄悄换分支）。step 写了 `目标分支：` 的以文档为准。
+3. 台账一次性转换（在启动时进行，标记 `multi_repo`）：`trunk` → `heads[LaneKey{"", trunk.branch}]` 与 `legacy_trunks[""]`；`integration` → `trials[同一键]`（`integration/` 目录删除，按新路径重建）；`NmkWorktree` 补 `repo=""`；在途变更的 `base` 补为同一键；其他 M 名下的开放变更、K、会话归 `m1`，删除多余的 M（记 `manager_deleted`）。旧字段读取时接受，写回时用新字段。
+4. 分支名：在途变更保留已有的 `nmk/<change>`，只有新派工才按意图命名。
+5. 行为变化（单仓库也适用）：仓库目录切到别的分支时不再挡合入，只更新分支引用；目录在主干上时与现在相同。
+6. 非 git 顶层下如果有旧的 `gsdv-spec`（不属于任何仓库）：NMK 忽略它，树上显示一条提示「顶层规格不参与 NMK：请交给工作区 N 移入某个仓库」。
+
+---
+
+## 5. 删除 / 新增
+
+| 类别 | 内容 |
+|---|---|
+| 删除 | `workflow::new_workflow_root`（工作区根占位）及 controller 的回退分支；`discover_nested_git_repo_paths(_in)`；`nmk_git::repo_root(workspace)` 的所有调用；`NmkTrunk` 与 `NmkState.trunk`、`integration`（转为按车道）；`TRUNK_ACTOR` 暂停、`Landed::Switched`、`Advanced::Switched`；`migrate.rs` preflight 中的「工作区根是仓库 / 分离 HEAD / 记 D3 主干」；只有一份的 `shared_dirty`；`lane.rs` 的 `SPEC_DIR` 与 `StepSpec.workspace`；`nmk_branch::branch_name`；`report` 的「只能指向 step」限制；多 M（`assignments`、`assign_manager`、新建 / 删除调度器的菜单）；文档中的 D3 |
+| 新增模块 | `workspace_repos.rs`（发现、名字索引）、`spec_refs.rs`（声明行与 References 解析、lint）、`spec_graph.rs`（图、解析、递归完成、进度、等待集合、意图查找）、`nmk_target.rs`（目标 / 默认 / 规格分支）、`spec_source.rs`（G1 的读写点）、`workspace/nmk/coord.rs`（部分的进度）、`workspace/spec_agent.rs`（普通 agent 的 spec 命令与 ok 校验） |
+| 改模块 | `workflow.rs`、`nmk_model.rs`、`nmk_spec.rs`、`nmk_trunk.rs`（advance）、`nmk_branch.rs`（name、check_result）、`nmk_runs.rs`、`nmk_integration.rs`、`nmk_worktree.rs`、`nmk_audit.rs`、`nmk_profile.rs`、`nmk_profile_facts.rs`、`nmk_digest.rs`、`agent_status_hook.rs`、`workspace/nmk/{lane,spec,worktree,suite,result,queue,profile,migrate,block,mailbox,nodes,dispatch}.rs`、`dispatch/{show,notify,report}.rs`、`terminal_launch.rs`、`cli.rs`、`nmk_socket.rs` |
+| 命令 | `gsdv spec graph`、`gsdv spec add-step`、`gsdv spec submit`；工作区 N 的 `spec init / add-project / add-task / add-step`、`handoff`；`report` 的目标扩展；`notify` 的对象扩展；`show` 增加 `parts` |
+| 台账 | `NmkChange.base: LaneKey`；`NmkState.heads`、`trials`、`legacy_trunks`、`handoffs`、`multi_repo`；`NmkWorktree.repo` |
+| 事件 | `repo_scan`、`spec_ok`（普通 agent 的 ok 校验结果）、`handoff` |
+| 文档 / skill | `gsdv-wf`：声明行（目标分支、意图）、References、self first、协同项、`spec graph` 的成环与竞争检查、普通 agent 在用户回复 ok 后 add-step / submit；`n.md`：协同项的 N 只管直接部分、改契约后 notify、看图，新增「工作区 N」一节（只新建、和用户定意图 ID、handoff）；`m.md`：一个 M 管全部仓库、看跨车道冲突、配套改动用 `report 仓库名`；`k.md`：文档以派工给出的规格路径为准、不改 `gsdv-spec/`、配套改动走 `ask`；`nmk-workflow.md`、`nmk-suite-contract.md`（每个仓库各自的 Makefile，case 读规格分支） |
+| E2E | 按现有体系扩展 `nmk_protocol.sh`（另起一个独立 gsdv 段）：非 git 顶层下两个仓库、引用与前置阻塞、目录在别的分支时合入目标分支、同意图同名分支、仓库重名报冲突、普通 agent 没有 ok 被拒、工作区 N 新建与 handoff 补投、工作区 N submit 被拒；新增 `tests/e2e/third_party/git_advance_unchecked.sh`，论证未检出分支的 CAS，以及分支被其他工作树检出时的行为 |
+
+---
+
+## 6. 风险
+
+- **文档和代码分处两条分支**：发版线上的 `gsdv-spec` 会过时，只有规格分支上的才算数。K 拿到的是规格路径，不是它自己 worktree 里的那份。
+- **NMK 只写本地分支**：不 fetch、不 push（G12）。本地 `main` 落后远端时，K 会从旧的头切出；用户 push 时可能要先合并。
+- **扫描**：顶层很大时第一次扫描慢；深度和跳过集合（G7）是唯一的阀门。
+- **仓库重名**：按名引用一律失败，只能靠改目录名解决。
+- **跨仓库集成验证不在范围内**：每个 Suite 只跑一个仓库的候选；需要联调时，由某个仓库 step 自己的 Suite 去拉取别的仓库的目标分支。
+- **前置靠人工 [继续]**（G4=a 时）：几十个仓库的长依赖链意味着很多次点击。
+- **单 M 负载**：几十个仓库、多条线都由一个 M 调度，它的上下文消耗更快；画像替它承担取数，但跨仓库的裁决仍然全部集中在它身上。
+- **K 跨仓库**：每次换仓库都要重启进程、重建 worktree，耗时几百毫秒到几秒。
+- **试用树数量**：每条活跃车道一份完整检出。
+- **已有的重复 step ID**：只能用全路径引用。
+
+---
+
+## 7. 灰色区域（需要拍板）
+
+| # | 问题 | 选项与影响 |
+|---|---|---|
+| G1 | 仓库目录常切分支，规格（树、N 的读写、审计、编辑器）从哪里读、写到哪里 | **a** gsdv 自管的规格检出 `<store>/nmk/<ws>/spec/<repo-key>`：sparse 只检出 `gsdv-spec/`，分离 HEAD，始终在规格分支头；树、N 的文档路径、审计、编辑器都用它，编辑器保存即以用户身份提交到规格分支。稳定，不受目录分支影响；代价是用户在 IDE 里直接改仓库目录下的 `gsdv-spec`，只有提交到规格分支后 NMK 才看得见。**b** 仍用仓库目录：目录在规格分支上时读写它；不在时，树从规格分支的引用只读显示，spec 命令照常走 `commit_document` + `update-ref`，并告诉 N 文档以 `git show main:路径` 为准。改动小，但 N 用文件工具读到的可能是别的分支上的文档。**c** 维持现状：树跟随目录当前所在的分支。与用户把目录当槽位的用法冲突，不推荐 |
+| G2 | 拿不到仓库默认分支（没有 remote，或 `origin/HEAD` 未设置） | **a** 生成阻塞，提示执行 `git remote set-head origin -a` 或在 step 写目标分支；**b** 回退为第一次用到该仓库时目录所在的分支，并记进台账（即现在的 D3，与「台账只存运行状态」相悖）；**c** 允许仓库的 `root.md` 写 `目标分支：` 作为仓库级默认（文档驱动，但多一层继承）。另：迁移的根仓库，旧 trunk 是否优先于远端 HEAD（第 4 节按「优先」写） |
+| G3 | 前置挡什么 | **a** 只挡合入：后者可以并行开发、交付、验收，只是合入排在前者之后；**b** 也挡派工：前者完成前后者不开工（K 拿不到前者的代码时更符合实际，但更串行、更慢） |
+| G4 | 前置阻塞如何解除 | **a** 通用阻塞项，只有用户点 [继续] 才重试（与现有规则一致，不自动）；**b** 某个部分完成（落地或勾选）这一事件发生时，gsdv 对所有「前置未完成」的阻塞项各重做一次合入（事件驱动，不轮询），用户仍可 [继续] |
+| G5 | 生成的分支名已存在，但不是 NMK 建的（如用户手建的同名分支） | **a** 追加 `-<stepid>` 另建；**b** 接管：把该分支作为变更分支，K 在它上面继续；**c** 生成阻塞项，由用户处理 |
+| G6 | 没有 `gsdv-spec` 的仓库是否出现在树里 | **a** 全部显示为空的 Repo 节点，可以直接打开它的 Repo N 写首份文档（几十个仓库时树会很长）；**b** 只显示有 spec 的仓库，没有 spec 的由工作区 N 用 `spec init` 建（或放在扫描结果列表里） |
+| G7 | 扫描边界 | **a** 不限深度，只跳过隐藏目录、符号链接和 `SKIP_DIRS`（`node_modules`、`target`、`build`、`dist` 等）；**b** 另加深度上限（如 6）；**c** 由用户在工作区设置里列出扫描根 |
+| G8 | 车道粒度 | **a** 每个（仓库, 目标分支）一条：同一个 ref 串行，其余并行，试用树按同一键；**b** 每个仓库一条：同一仓库的不同发版线也串行，状态少一维，但一条发版线上很慢的合入 Suite 会挡住同仓库的另一条线 |
+| G9 | 每条车道的试用树的生命周期 | **a** 车道没有待验交付就删除（省磁盘，下次重建需要完整检出）；**b** 保留，计入 worktree 上限和磁盘护栏 |
+| G10 | K 能否跨仓库 | **a** 不绑定：M 可以把任意仓库的变更派给任何 K，换仓库时 K 以原会话在新 cwd 重启；**b** K 绑定它第一个变更所在的仓库：画像只列同仓库的 K，跨仓库只能 `--new` |
+| G11 | 普通 agent 一次 ok 的授权范围 | **a** 只在用户输入 ok 开启的这一轮内有效，轮次结束即失效（add-step 与 submit 要在同一轮里完成）；**b** ok 之后若干分钟内有效（可以跨轮，但能被 agent 复用的范围更大） |
+| G12 | 是否联网同步目标分支 | **a** 从不联网：只用本地分支，由用户自己 pull / push；**b** 派工切分支前 `git fetch origin <target>`，从 `origin/<target>` 切出（合入仍写本地分支，push 仍归用户）；联网失败时退回本地，并在派工回复里说明 |
+| G13 | 分支名格式 | **a** 固定为 `nmk/<line>-<意图>`（无意图时为 `nmk/<change>`）；**b** 另外允许在协同项上写 `分支格式：<前缀>/{line}-{intent}` 这样的模板，只提供 `{line}`、`{intent}`、`{step}`、`{change}` 四个占位符，用户可以得到自己习惯的前缀 |
+| G14 | 工作区 N 能否修改已有节点 | **a** 只能新建，已有节点一律交给它的 N 修改；**b** 还可以修改它在本会话里新建、且还没有任何变更的节点（需要在台账里记「由 n-ws 新建」，交接或首次提交后失效） |
+
+---
+
+## 8. 已定（协调者按用户授权拍板，2026-12-10；用户可随时推翻）
+
+依据：self first、协同相对且递归、单一所有权、gsdv 只出图不做语义判断、文档驱动、事件驱动不轮询、不引入 jira。
+
+| # | 决定 | 理由 |
+|---|---|---|
+| G1 | **a** gsdv 自管的规格检出（sparse `gsdv-spec/`，始终在规格分支头）；树、N、审计、编辑器都用它 | 规格只有一个控制者；不受用户把仓库目录当槽位切分支影响 |
+| G2 | **c + a**：仓库 `root.md` 可写 `目标分支：` 作为仓库级默认；没写取 `origin/HEAD`；都没有则生成阻塞项并提示。迁移的根仓库旧 trunk 优先 | 文档驱动；拿不到时不猜 |
+| G3 | **a** 前置只挡合入 | 并行开发；确需先拿到代码时由 M 排序派工 |
+| G4 | **b** 某个部分完成时事件驱动重做一次相关合入，用户仍可 [继续] | 事件驱动、不轮询，长依赖链不必逐个点 |
+| G5 | **a** 追加 `-<stepid>` | 不接管、不打扰用户自建分支 |
+| G6 | **b** 只显示有 spec 的仓库；其余在工作区 N 的仓库清单里 | 几十个仓库时树保持可读 |
+| G7 | **a** 不限深度，跳过隐藏目录、符号链接与 `SKIP_DIRS` | 用户目录层级任意 |
+| G8 | **a** 车道 = (仓库, 目标分支) | 同一 ref 串行，其余并行 |
+| G9 | **a** 车道没有待验交付就删除试用树 | 磁盘优先 |
+| G10 | **a** K 不绑定仓库 | 由 M 的全局视角决定 |
+| G11 | **a** ok 只在用户开启的这一轮有效 | 授权范围最小 |
+| G12 | **a** 从不联网，只用本地分支 | push / pull 归用户，单一控制者 |
+| G13 | **a** 固定 `nmk/<line>-<意图>` | 不引入模板语言 |
+| G14 | **a** 工作区 N 只能新建 | 已有节点只有它自己的 N 一个控制者 |
+
+## 9. 实施顺序
+
+1. **P1 纯库**（不碰 controller）：`workspace_repos`、`spec_refs`、`spec_graph`、`nmk_target`、`gsdv spec graph`。
+2. **P2 NMK 运行时**（在 controller M2 与事件驱动刷新之后）：车道按 (仓库, 目标分支)、advance 按检出情况、分支命名、worktree / 试用树 / Suite 按仓库、规格检出（G1）、迁移。
+3. **P3 角色**：工作区 N 与 handoff、单 M、协同部分的进度 / show / notify / report、普通 agent 的 spec 命令与 ok 校验、skill。
+4. **P4 体验**：在 `~/Downloads/code/_TEST/demo/orbit` 以用户方式推进，发现设计问题即修，循环到需求完成。
