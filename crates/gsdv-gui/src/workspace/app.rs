@@ -28,7 +28,7 @@ struct DesktopDocument {
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
     self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
-    RemoteServerSettings, RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
+    RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
 };
 use crate::workspace::hook;
 use crate::workspace::i18n;
@@ -39,14 +39,11 @@ use crate::workspace::markdown_preview;
 #[cfg(test)]
 use crate::workspace::outline::tree_row_content_width_from_label_width;
 use crate::workspace::outline::{
-    OutlineAction, TreeRowMarker, collapse_outline_to_first_level, compact_tree_row,
-    outline_path_is_global, recent_markdown_outline_dialog_content, recent_markdown_outline_nodes,
+    OutlineAction, collapse_outline_to_first_level, outline_path_is_global,
+    recent_markdown_outline_dialog_content, recent_markdown_outline_nodes,
     render_favorite_outline_node, render_outline_node, toggle_path_in_set,
 };
 use crate::workspace::repaint_gate;
-use crate::workspace::session_stream::{
-    SessionStreamDescriptor, SessionStreamHub, SessionStreamMessage,
-};
 use crate::workspace::terminal_host::{
     AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, TerminalFileLineClick,
     TerminalHost, TerminalInputShortcutScope, TerminalOutputClick, TerminalRemoteKey,
@@ -58,33 +55,29 @@ use crate::workspace::terminal_host::{
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{
-    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSaveRequest,
-    WorkflowSaveSuccess, WorkflowSelectionTarget, WorkflowStepEditor, WorkflowStepNode,
-    WorkflowTaskEditor, WorkflowTaskNode, WorkflowTree, path_is_workflow_spec_path,
-    workflow_project_state_key, workflow_project_state_key_from_path, workflow_projects,
-    workflow_projects_for_display, workflow_root_missing_error, workflow_step_editor_from_node,
-    workflow_steps_for_display, workflow_task_editor_from_node, workflow_tasks,
-    workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
+    WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget, WorkflowStepEditor,
+    WorkflowStepNode, WorkflowTaskEditor, WorkflowTaskNode, WorkflowTree,
+    workflow_project_state_key, workflow_projects, workflow_projects_for_display,
+    workflow_root_missing_error, workflow_steps_for_display, workflow_tasks_for_display,
+    workflow_trees, workflow_trees_for_display,
 };
 use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::fonts::SystemFontEntry;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
-use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent, WorkspaceRuntime};
-use gsdv_core::workspace::terminal_sessions::{AgentHostSlot, WorkspaceTerminalHosts};
+use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent};
+use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
 
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel,
-    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
+    self, Align, Align2, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel, Rect,
+    RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Size, StripBuilder};
-use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
-use notify::{RecursiveMode, Watcher};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use notify::Watcher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},

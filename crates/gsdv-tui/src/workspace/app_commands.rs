@@ -4,7 +4,6 @@
 //! 它只做轻量状态切换或派发后台任务。
 
 use super::*;
-use crate::workspace::hook;
 
 impl WorkspaceApp {
     pub(super) fn open_helix_drawer_for_active_workspace(&mut self) {
@@ -21,5 +20,3 @@ impl WorkspaceApp {
         ));
     }
 }
-
-pub(super) use shared::commands::*;

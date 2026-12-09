@@ -6,13 +6,13 @@
 use super::*;
 use crate::workspace::nmk_model::{NmkAgentAction, NmkDefaults, NmkWorkspaceModels};
 use crate::workspace::terminal_host::{
-    TerminalTuiCursor, TerminalTuiFrame, TerminalTuiMouseKind, TerminalTuiOutputMatch,
-    TerminalTuiOutputSource, TerminalTuiOutputState, TerminalTuiOutputWatch,
+    TerminalTuiFrame, TerminalTuiMouseKind, TerminalTuiOutputMatch, TerminalTuiOutputSource,
+    TerminalTuiOutputState, TerminalTuiOutputWatch,
 };
 use anyhow::{Context, Result};
 use crossterm::event::{
-    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
-    MouseEvent, MouseEventKind,
+    Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use crossterm::queue;
 use crossterm::style::Print;

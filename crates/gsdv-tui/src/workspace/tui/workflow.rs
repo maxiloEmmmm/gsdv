@@ -1,7 +1,6 @@
 //! TUI 只读 Workflow 浏览器与轻量 Markdown 渲染。
 
 use super::*;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 

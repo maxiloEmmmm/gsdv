@@ -3,7 +3,6 @@
 //! 该模块负责 terminal host 的绘制、点击输出处理和 Helix 抽屉启动 glue。
 
 use super::*;
-pub(super) use gsdv_core::workspace::model::files::helix_spec_needs_spawn;
 
 impl WorkspaceApp {
     /// 应用 TUI 后台分类后的终端输出点击，并请求对应字符视图导航。

@@ -5,12 +5,10 @@ use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FsActions, FsWatchAppEvent, FsWatchDirtyState, FsWatcherService,
-    LifecycleActions, LocalImageActions, MarkdownOutlinePanelResult, NavigationActions,
+    ExtraToolsActions, FsActions, LifecycleActions, LocalImageActions, NavigationActions,
     NotificationsActions, OverlayActions, PanelActions, PomodoroActions, PomodoroClock,
     PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
-    TerminalUiActions, Toast, WorkflowActions, WorkspaceHost, WorkspaceWatchSpec,
-    WorkspacesActions,
+    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspacesActions,
 };
 type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
@@ -22,58 +20,38 @@ use shared::LayerKind;
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
     self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
-    RemoteServerSettings, RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
+    WorkspaceActivity, WorkspaceViewData,
 };
-use crate::workspace::hook;
 use crate::workspace::i18n;
 use crate::workspace::local_image;
 use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::fonts::SystemFontEntry;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
-use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent, WorkspaceRuntime};
-use gsdv_core::workspace::terminal_sessions::{AgentHostSlot, WorkspaceTerminalHosts};
+use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent};
+use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
 
-use crate::workspace::outline::OutlineAction;
 use crate::workspace::repaint_gate;
-use crate::workspace::session_stream::{
-    SessionStreamDescriptor, SessionStreamHub, SessionStreamMessage,
-};
 use crate::workspace::terminal_host::{
-    AgentProcessExit, HelixLaunchSpec, TerminalFileLineClick, TerminalHost,
-    TerminalInputShortcutScope, TerminalOutputClick, TerminalRemoteKey, TerminalRemoteOutputSource,
-    TerminalRemoteOutputState, TerminalRemoteSnapshot, TerminalRemoteUpdate, TerminalRuntimeEvent,
-    TerminalRuntimeEventKind, TerminalRuntimeEventSink, TerminalSessionMetadata,
-    TerminalSessionSource, TerminalSurfaceKind, TerminalWorkspaceMetadata, WorkspaceTerminalHost,
-    classify_terminal_output_path_click, classify_tui_terminal_output_path_click,
-    terminal_agent_input_submit_bytes,
+    TerminalHost, TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind,
+    TerminalSurfaceKind, TerminalWorkspaceMetadata, WorkspaceTerminalHost,
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{
-    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSaveRequest,
-    WorkflowSaveSuccess, WorkflowSelectionTarget, WorkflowStepEditor, WorkflowStepNode,
-    WorkflowTaskEditor, WorkflowTaskNode, WorkflowTree, path_is_workflow_spec_path,
-    workflow_project_state_key, workflow_project_state_key_from_path, workflow_projects,
-    workflow_projects_for_display, workflow_root_missing_error, workflow_step_editor_from_node,
-    workflow_steps_for_display, workflow_task_editor_from_node, workflow_tasks,
+    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget,
+    WorkflowStepNode, WorkflowTaskNode, WorkflowTree, workflow_project_state_key,
+    workflow_projects_for_display, workflow_steps_for_display, workflow_tasks,
     workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
 };
 
 use crate::workspace::frontend::Color32;
 
-use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
-use notify::{RecursiveMode, Watcher};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::{self, BufRead, BufReader, Read};
+use notify::Watcher;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, Sender},
-};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 #[path = "app_overlay.rs"]
@@ -84,12 +62,9 @@ mod app_dialogs;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
-use gsdv_core::workspace::nmk_field as app_nmk_terminal;
 
 #[path = "app_panel.rs"]
 mod app_panel;
-
-use shared::document as app_document;
 
 #[path = "app_events.rs"]
 mod app_events;
@@ -99,10 +74,7 @@ mod app_commands;
 
 mod app_extra_tools {
     use super::*;
-    pub(super) use gsdv_core::workspace::extra_tools::*;
-    pub(super) use shared::extra_tools::*;
 }
-use app_extra_tools::*;
 
 #[path = "app_agent.rs"]
 mod app_agent;
@@ -113,7 +85,6 @@ use gsdv_core::workspace::agent_slots as app_chrome;
 use app_fonts::*;
 use gsdv_core::workspace::fonts as app_fonts;
 
-use app_helpers::*;
 use gsdv_core::workspace::model::helpers as app_helpers;
 
 use gsdv_core::workspace::markdown_outline as app_markdown;
@@ -126,12 +97,8 @@ use gsdv_core::workspace::chart_watch;
 
 use shared::notifications as app_notifications;
 
-use shared::pomodoro as app_pomodoro;
-
 #[path = "app_remote_server.rs"]
 mod app_remote_server;
-
-use shared::spotlight as app_spotlight;
 
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
@@ -142,15 +109,11 @@ mod app_router;
 #[path = "app_workspace.rs"]
 mod app_workspace;
 
-use shared::store as app_store;
-
 #[path = "app_tasks.rs"]
 mod app_tasks;
 
 mod app_workflow {
     use super::*;
-    pub(super) use gsdv_core::workspace::model::workflow::*;
-    pub(super) use shared::workflow::*;
 }
 
 #[path = "tui.rs"]

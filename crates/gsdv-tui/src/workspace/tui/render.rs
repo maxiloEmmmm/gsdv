@@ -81,8 +81,6 @@ fn mix_rgb(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     )
 }
 
-pub(super) use termframe::weighted_lengths;
-
 /// 生成 pane 布局的低成本比较摘要。
 ///
 /// 适用场景：避免每轮无意义重绘。示例：tab 变化 -> 不同字符串。

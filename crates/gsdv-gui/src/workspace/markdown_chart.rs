@@ -28,8 +28,7 @@ use crate::workspace::chart_image::{self, ChartImages};
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
 use crate::workspace::{chart_block, theme};
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Frame, Label, Layout, Margin, Rect, RichText, Sense,
-    Stroke, Ui, UiBuilder, Vec2,
+    self, Color32, FontId, Frame, Label, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;

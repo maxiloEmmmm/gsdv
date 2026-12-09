@@ -7,7 +7,6 @@ use super::*;
 use egui_antd as ant;
 pub(super) use gsdv_core::workspace::extra_tools::*;
 use tokio::io::AsyncReadExt;
-use tokio::sync::oneshot;
 
 impl GsdvGuiApp {
     /// 切换外置工具 modal，只允许在 Agent 主界面打开。

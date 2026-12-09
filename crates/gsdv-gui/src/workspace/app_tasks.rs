@@ -5,9 +5,7 @@
 
 use super::*;
 use crate::workspace::hook;
-use similar::TextDiff;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 impl GsdvGuiApp {
     /// 派发设置 UI 控件请求的持久化任务。

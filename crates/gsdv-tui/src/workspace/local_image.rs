@@ -4,7 +4,7 @@
 
 use super::app::FrontendWake;
 pub(crate) use gsdv_core::workspace::local_image::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 /// Frontend-owned rendering resources paired with the shared image cache.
 #[derive(Default)]
 pub(crate) struct LocalImageStore(gsdv_core::workspace::local_image::LocalImageStore<()>);

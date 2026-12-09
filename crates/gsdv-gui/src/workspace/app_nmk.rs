@@ -1,7 +1,6 @@
 //! Workspace ownership of the N:M:K canvas and the selected structured conversation.
 use super::*;
 use gsdv_core::nmk_canvas::NmkCanvasAction;
-use gsdv_core::nmk_model::NmkRole;
 pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl GsdvGuiApp {
     /// Resume agents for the desktop workspace after selection, e.g. tab A → tab B.

@@ -1,7 +1,5 @@
 //! Workspace ownership of the N:M:K canvas and the selected structured conversation.
 use super::*;
-use gsdv_core::nmk_model::NmkRole;
-pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl WorkspaceApp {
     /// Expose the workspace mode in the terminal Agents page, e.g. auxiliary Terminal remains independent.
     pub(super) fn tui_nmk_active(&self) -> bool {

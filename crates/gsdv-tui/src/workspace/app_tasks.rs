@@ -4,10 +4,6 @@
 //! 后台，并在完成后投递 `AppEvent`；不能直接从后台修改 UI 状态。
 
 use super::*;
-use crate::workspace::hook;
-use similar::TextDiff;
-use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 impl WorkspaceApp {
     /// 派发设置 UI 控件请求的持久化任务。

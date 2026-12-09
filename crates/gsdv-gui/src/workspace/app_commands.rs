@@ -4,7 +4,6 @@
 //! 它只做轻量状态切换或派发后台任务。
 
 use super::*;
-use crate::workspace::hook;
 
 impl GsdvGuiApp {
     /// Returns whether the center workspace surface may consume keyboard text.
