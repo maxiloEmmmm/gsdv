@@ -9,6 +9,11 @@
 //! ```
 //!
 //! 输出：`<out>/<场景>/NN-<步骤>.png` 与 `<out>/<场景>/steps.txt`（每步的选中 / 悬停 / 折叠 / 拖动与宿主动作）。
+//!
+//! 动画场景（`--anim-out DIR`，默认 `~/.cache/gsdv-work/anim/gpu`）：`anim-drag`（拖动松开：落点保持 → 只有边
+//! 改道的过渡）、`anim-drag-force`（松开后重跑力导向：全图过渡）、`anim-collapse`（折叠 / 展开 combo 的过渡）、
+//! `anim-flow`（全部边流动 + 呼吸 / 涟漪，三个时刻）。时间钉住（控件与 GPU 缓存的 `now`），过渡在 t = 0、
+//! total / 2、total 各出一帧；右边是 GPU 缓存（`GpuDiagram::frame`，同一套原因 / 保持）画的离屏帧。
 
 use diagram::Diagram;
 use diagram::network::Network;
@@ -23,8 +28,10 @@ use eguidiagram::view::Options;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use vizcomp::graph::{Action, Behaviors, Elem, Topology};
-use vizshape::geom::Geometry;
+use vizshape::geom::{Geometry, Keys};
+use vizshape::tween::Cause;
 
 /// 指针移到 `p`（带修饰键）、按下或松开左键。示例：`button(p, true, NONE)` -> 两个事件。
 fn button(p: Pos2, pressed: bool, modifiers: Modifiers) -> Vec<Event> {
@@ -76,6 +83,14 @@ struct Probe {
     log: String,
     /// 浏览选项。
     opts: Options,
+    /// 动画场景：GPU 缓存（与控件同一套原因、保持、钉住的时间），右边的帧由它画。
+    gd: Option<eguidiagram::gpu::GpuDiagram>,
+    /// 钉住的时间原点。
+    t0: Instant,
+    /// 钉住的时刻（毫秒，从 `t0` 算）。
+    ms: f64,
+    /// 换几何时给几何加上的动画（motion、流动、循环动效）。
+    dress: Option<fn(&Network, &mut Geometry)>,
 }
 
 impl Probe {
@@ -128,9 +143,38 @@ impl Probe {
                 minimap_hide_after: 0.0,
                 ..Options::default()
             },
+            gd: None,
+            t0: Instant::now(),
+            ms: 0.0,
+            dress: None,
         };
         p.relayout();
         p
+    }
+
+    /// 动画场景：几何带上 `dress` 的动画，右边的帧走 GPU 缓存的时间线。示例：`p.animate(dress_motion)`。
+    fn animate(&mut self, dress: fn(&Network, &mut Geometry)) {
+        self.dress = Some(dress);
+        self.gd = self.gpu.clone().map(eguidiagram::gpu::GpuDiagram::new);
+        self.relayout();
+    }
+
+    /// 钉住的时刻往后走 `ms` 毫秒。示例：`p.advance(250.0)`。
+    fn advance(&mut self, ms: f64) {
+        self.ms += ms;
+    }
+
+    /// 钉住的现在。
+    fn now(&self) -> Instant {
+        self.t0 + Duration::from_secs_f64(self.ms / 1000.0)
+    }
+
+    /// 等控件与 GPU 缓存的后台构建（过渡、编译）完成。示例：换几何后 `p.settle()`。
+    fn settle(&mut self) {
+        self.gv.wait(&self.off.ctx);
+        if let Some(gd) = &mut self.gd {
+            gd.wait(&self.off.ctx);
+        }
     }
 
     /// 重新解析（带折叠覆盖）并布局。示例：折叠 combo1 之后 -> combo1 画成节点。
@@ -145,7 +189,11 @@ impl Probe {
 
     /// 按当前模型布局，换几何（`Arc` 换了：GPU 缓存与命中索引重建）。
     fn relayout(&mut self) {
-        if let Ok(g) = lay(&self.net, &self.off.ctx, &self.style) {
+        if let Ok(mut g) = lay(&self.net, &self.off.ctx, &self.style) {
+            if let Some(dress) = self.dress {
+                g.keys = keys(&self.net);
+                dress(&self.net, &mut g);
+            }
             self.geom = Arc::new(g);
         }
         // 折叠着的（树节点、画成节点的 combo）：命中索引里标成可展开。
@@ -225,6 +273,9 @@ impl Probe {
     /// 跑一帧。示例：`p.frame(vec![])` -> (CPU 帧, 宿主动作)。
     fn frame(&mut self, events: Vec<Event>) -> (Image, Vec<Action>) {
         self.time += 0.05;
+        if self.dress.is_some() {
+            self.gv.now = Some(self.now());
+        }
         let (geom, style, opts) = (self.geom.clone(), self.style.clone(), self.opts);
         let gv = &mut self.gv;
         let mut rect = self.rect;
@@ -289,6 +340,137 @@ impl Probe {
         let _ = std::fs::write(self.out.join("steps.txt"), &self.log);
     }
 
+    /// GPU 缓存与控件同一套原因与保持（控件自己的在 `show_graph` 里设好了）：在画 GPU 帧之前同步。
+    /// 示例：松手的 `DragEnd` -> GPU 缓存也设 `Layout` 并保持落点。
+    fn mirror(&mut self, actions: &[Action]) {
+        let Some(gd) = &mut self.gd else {
+            return;
+        };
+        for a in actions {
+            match a {
+                Action::DragEnd { elems, offset, .. } => {
+                    gd.set_cause(Cause::Layout);
+                    gd.hold(eguidiagram::motion::Hold {
+                        elems: elems.clone(),
+                        offset: *offset,
+                    });
+                }
+                Action::ToggleCollapse(e) => {
+                    let target = eguidiagram::interact::GraphIndex::role(*e);
+                    gd.set_cause(if self.gv.state.collapsed.contains(e) {
+                        Cause::Collapse { target }
+                    } else {
+                        Cause::Expand { target }
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 动画场景的一步：不处理宿主动作（由调用方按需 `host`），存控件这一帧与 GPU 缓存这一帧。
+    /// 示例：`p.anim_step("t-mid", vec![])`。
+    fn anim_step(&mut self, name: &str, events: Vec<Event>) -> Vec<Action> {
+        let (img, actions) = self.frame(events);
+        self.mirror(&actions);
+        let shot = match self.anim_gpu_frame() {
+            Some(g) => hstack(&[&img, &g]),
+            None => img,
+        };
+        let _ = shot.save_png(&self.out.join(format!("{:02}-{name}.png", self.n)));
+        let _ = writeln!(
+            self.log,
+            "{:02} {name}: t {:.0} ms, drag {:?}, actions {:?}",
+            self.n,
+            self.ms,
+            self.gv.state.drag.as_ref().map(|d| d.offset),
+            actions.iter().map(short).collect::<Vec<_>>(),
+        );
+        self.n += 1;
+        let _ = std::fs::write(self.out.join("steps.txt"), &self.log);
+        actions
+    }
+
+    /// GPU 缓存（动画时间线）这一帧的离屏图：过渡场景按钉住的时刻插值、静止场景带流动与环。
+    fn anim_gpu_frame(&mut self) -> Option<Image> {
+        use eguidiagram::gpu::Drawn;
+        let gpu = self.gpu.clone()?;
+        let v = self.gv.browse.view?;
+        let s = v.scale as f32;
+        let now = self.now();
+        let gd = self.gd.as_mut()?;
+        gd.now = Some(now);
+        let mut drawn = gd.frame(&self.off.ctx, &self.geom, &self.style, s, (self.time, true));
+        if matches!(drawn, Drawn::Cpu) {
+            gd.wait(&self.off.ctx);
+            drawn = gd.frame(&self.off.ctx, &self.geom, &self.style, s, (self.time, true));
+        }
+        let Drawn::Gpu { scene, clock, hold } = drawn else {
+            return None;
+        };
+        let mut st: ElemState = elem_state(&self.gv.state, &scene.elements);
+        if let Some(h) = hold {
+            st.drag_elems = h
+                .elems
+                .iter()
+                .filter_map(|e| {
+                    scene
+                        .elements
+                        .id(eguidiagram::interact::GraphIndex::role(*e))
+                })
+                .collect();
+            st.drag_offset = [h.offset.0 as f32, h.offset.1 as f32];
+        }
+        let o = self.screen((0.0, 0.0));
+        let (w, h, rgba) = offscreen::render_at(
+            &gpu,
+            &scene,
+            [self.size.0, self.size.1],
+            self.off.scale,
+            ([o.x, o.y], s),
+            egui::Color32::WHITE,
+            &st,
+            clock,
+        )
+        .ok()?;
+        Some(Image {
+            width: w,
+            height: h,
+            rgba,
+        })
+    }
+
+    /// 当前过渡的总时长（毫秒；没有过渡时 0）。
+    fn tween_total(&self) -> f64 {
+        match self.gv.gpu.as_ref() {
+            Some(gd) => match gd.animator().frame(self.now()) {
+                eguidiagram::motion::Frame::Tween { tween, .. } => f64::from(tween.total),
+                _ => 0.0,
+            },
+            None => self
+                .gd
+                .as_ref()
+                .map_or(0.0, |gd| match gd.animator().frame(self.now()) {
+                    eguidiagram::motion::Frame::Tween { tween, .. } => f64::from(tween.total),
+                    _ => 0.0,
+                }),
+        }
+    }
+
+    /// 宿主换几何之后：控件先显示旧几何（保持）、后台建过渡；等它建好，出 t = 0、total / 2、total 三帧。
+    /// 示例：`p.transition("relayout")`。
+    fn transition(&mut self, name: &str) {
+        self.anim_step(&format!("{name}-building"), vec![]);
+        self.settle();
+        self.anim_step(&format!("{name}-t0"), vec![]);
+        let total = self.tween_total();
+        let _ = writeln!(self.log, "   transition total {total:.0} ms");
+        self.advance(total / 2.0);
+        self.anim_step(&format!("{name}-half"), vec![]);
+        self.advance(total / 2.0 + 1.0);
+        self.anim_step(&format!("{name}-end"), vec![]);
+    }
+
     /// 同一视图、同一交互状态下 GPU 场景的离屏帧（整个窗口大小，图在控件的位置）。
     fn gpu_frame(&mut self) -> Option<Image> {
         let gpu = self.gpu.as_ref()?;
@@ -323,6 +505,80 @@ impl Probe {
             rgba,
         })
     }
+}
+
+/// 元素的稳定 id（过渡按它配对）：节点、combo 用数据 id，边用两端的 id 与第几条。
+///
+/// 示例：节点 `a`、`b` 之间两条边 -> `["a->b#0", "a->b#1"]`。
+fn keys(net: &Network) -> Keys {
+    let end = |e: &diagram::network::End| match e {
+        diagram::network::End::Node(i) => net.nodes.get(*i).map_or("?", |n| n.id.as_str()),
+        diagram::network::End::Combo(c) => net.combos.get(*c).map_or("?", |c| c.id.as_str()),
+    };
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let edges = net
+        .edges
+        .iter()
+        .map(|e| {
+            let base = format!("{}->{}", end(&e.source), end(&e.target));
+            let k = seen.entry(base.clone()).or_default();
+            *k += 1;
+            Arc::from(format!("{base}#{}", *k - 1))
+        })
+        .collect();
+    Keys {
+        nodes: net.nodes.iter().map(|n| Arc::from(n.id.as_str())).collect(),
+        edges,
+        clusters: net
+            .combos
+            .iter()
+            .map(|c| Arc::from(c.id.as_str()))
+            .collect(),
+    }
+}
+
+/// 动画场景的几何：G6 默认动效（不播首次 enter）。
+fn dress_motion(_: &Network, g: &mut Geometry) {
+    let mut m = vizshape::motion::Motion::g6_default();
+    m.initial_enter = false;
+    g.motion = Some(Arc::new(m));
+}
+
+/// 流动场景的几何：全部边流动（ant-line），节点轮流呼吸 / 涟漪。
+fn dress_flow(net: &Network, g: &mut Geometry) {
+    use vizshape::motion::{Flow, Pulse};
+    dress_motion(net, g);
+    g.flows = (0..net.edges.len())
+        .map(|i| {
+            (
+                i,
+                Flow {
+                    dash: [10.0, 10.0],
+                    speed: 40.0,
+                },
+            )
+        })
+        .collect();
+    g.pulses = (0..net.nodes.len())
+        .step_by(2)
+        .map(|i| {
+            let p = if i % 4 == 0 {
+                Pulse::Breathe {
+                    period: 1000.0,
+                    width: 20.0,
+                    color: None,
+                }
+            } else {
+                Pulse::Ripple {
+                    period: 5000.0,
+                    rings: 5,
+                    spread: 25.0,
+                    color: None,
+                }
+            };
+            (i, p)
+        })
+        .collect();
 }
 
 /// 动作的短写（steps.txt）。示例：`Select({Node(1)})` -> `"select 1"`。
@@ -371,6 +627,7 @@ fn main() {
     let dir = arg("--g6").map_or(home.join(".cache/gsdv-work/g6/site"), PathBuf::from);
     let out = arg("--out").map_or(home.join(".cache/gsdv-work/g6-p4/shots/gui"), PathBuf::from);
     let only = arg("--only");
+    let anim_out = arg("--anim-out").map_or(home.join(".cache/gsdv-work/anim/gpu"), PathBuf::from);
     let gpu = VizGpu::headless().ok();
     if let Some(g) = &gpu {
         g.warm_up();
@@ -595,7 +852,95 @@ fn main() {
         p.step("press", button(a, true, none));
         p.step("click-focus", button(a, false, none));
     }
-    println!("probe frames in {}", out.display());
+    for (scene, force) in [("anim-drag", false), ("anim-drag-force", true)] {
+        if !run(scene) {
+            continue;
+        }
+        let mut p = Probe::new(
+            gpu.clone(),
+            load(&dir, "behavior-select-click"),
+            anim_out.join(scene),
+            false,
+        );
+        p.animate(dress_motion);
+        p.anim_step("initial", vec![]);
+        let a = p.at(Elem::Node(2));
+        p.anim_step("press-node2", button(a, true, none));
+        for k in 1..=3 {
+            p.anim_step(
+                &format!("drag-{k}"),
+                vec![Event::PointerMoved(a + vec2(25.0, 12.0) * k as f32)],
+            );
+        }
+        // 松开：控件把被拖的节点留在落点（旧几何 + 保持）；宿主随后按落点重建（force 时重跑布局）。
+        let mut actions = p.anim_step("release-hold", button(a + vec2(75.0, 36.0), false, none));
+        for act in &mut actions {
+            if let Action::DragEnd { relayout, .. } = act {
+                *relayout = force;
+            }
+        }
+        let notes = p.host(&actions);
+        let _ = writeln!(p.log, "   {}", notes.join("; "));
+        p.transition("relayout");
+    }
+    if run("anim-collapse") {
+        let mut p = Probe::new(
+            gpu.clone(),
+            load(&dir, "behavior-combo-collapse-expand"),
+            anim_out.join("anim-collapse"),
+            false,
+        );
+        p.animate(dress_motion);
+        p.anim_step("initial", vec![]);
+        let ix = p.gv.index(&p.geom);
+        let r = ix
+            .combos
+            .iter()
+            .flatten()
+            .next()
+            .copied()
+            .unwrap_or_default();
+        let c = p.screen((r.x + 4.0, r.y + 4.0));
+        p.anim_step("press", button(c, true, none));
+        let actions = p.anim_step("click-collapse", button(c, false, none));
+        let notes = p.host(&actions);
+        let _ = writeln!(p.log, "   {}", notes.join("; "));
+        p.transition("collapse");
+        let i = p
+            .net
+            .nodes
+            .iter()
+            .position(|n| p.net.combos.iter().any(|c| c.id == n.id));
+        if let Some(i) = i {
+            let a = p.at(Elem::Node(i));
+            p.time += 1.0;
+            p.anim_step("press", button(a, true, none));
+            let actions = p.anim_step("click-expand", button(a, false, none));
+            let notes = p.host(&actions);
+            let _ = writeln!(p.log, "   {}", notes.join("; "));
+            p.transition("expand");
+        }
+    }
+    if run("anim-flow") {
+        let mut p = Probe::new(
+            gpu.clone(),
+            load(&dir, "behavior-select-click"),
+            anim_out.join("anim-flow"),
+            false,
+        );
+        p.animate(dress_flow);
+        p.anim_step("t0", vec![]);
+        p.settle();
+        for k in 0..3 {
+            p.anim_step(&format!("flow-{}ms", k * 250), vec![]);
+            p.advance(250.0);
+        }
+    }
+    println!(
+        "probe frames in {} and {}",
+        out.display(),
+        anim_out.display()
+    );
 }
 
 /// 节点-边图 → 几何（egui 字形测量，同 `diagram::egui::layout`）。示例：两个节点 -> 两个节点的几何。

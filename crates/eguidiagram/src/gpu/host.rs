@@ -210,9 +210,9 @@ impl GpuDiagram {
         } else {
             1.0
         };
-        let (gpu, rev, dim) = (self.gpu.clone(), self.rev, self.dim_unselected);
-        let (ctx2, style2) = (ctx.clone(), style.clone());
-        let mut spawn = move |plan: Plan| spawn_build(&ctx2, &gpu, plan, &style2, zoom, rev, dim);
+        let (gpu, rev, dim) = (&self.gpu, self.rev, self.dim_unselected);
+        // 只在真要开构建时才克隆（每帧都会调 `update`）。
+        let mut spawn = |plan: Plan| spawn_build(ctx, gpu, plan, style, zoom, rev, dim);
         if let Some(built) = self.anim.update(geom, clock, &mut spawn) {
             self.tween_scene = built.tween.map(Arc::new);
             let (key, scene) = built.target;

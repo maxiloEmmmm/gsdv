@@ -105,3 +105,36 @@ UI 线程每帧: 一个 egui_wgpu::Callback（画家自己的 CallbackTrait）
 | 尺寸随视图缩放 | `ViewUniform::_pad` 的 bit2（`view::SIZE_SCALE`、`ViewUniform::scaled_sizes`；`view.wgsl` 的 `size_k`） | 点半径、矩形圆角与描边宽、线段线宽乘 `scale.x`：图的节点与线宽是内容尺寸，缩放中（新档位还没编译好）整幅图按 SDF 等比缩放 |
 | 逐元素状态模式 | `StGlobal.flags` bit3（`state::G_PER_ELEMENT`），元素字节 `E_ACTIVE` / `E_SELECTED` / `E_HIDDEN` | 每个元素按自己的字节：隐藏 > 选中 > active > inactive > unselected（G6 一个元素选中时别的元素仍可悬停激活；图表是全局"有选中就只看选中"） |
 | 整体平移槽 | `SlotStyle.zoom = 2`（`state::ZOOM_MOVE_ALL`） | 拖动：被拖的元素换进这个槽，`window` 平移它的所有实例，字形也跟着动（图表的缩放槽不移动字形） |
+
+## 第三轮：示意图动画（2026-12-09）
+
+示意图（eguidiagram：G6 网络图、mermaid 流程图 / 时序图）的过渡、边流动与节点循环动效。思路沿用 eguichart P6：后台把起点 /
+终点各编译一次、按实例下标配对、每实例一条记录，UI 线程每帧只写时间、派发 `anim_mix`。新增的都是图示设置的标志位，
+图表从不设，eguichart 的输出不变（`gpu_parity` 14 项、`interact` 5 项照常通过）。
+
+| 扩展 | 位置 | 作用 |
+|---|---|---|
+| 着色器虚线 | `SegmentInstance::flags` bit6（`instance::segment_flags::DASH`）：`paint` 字是路径起点到 `a` 的长度 s0（f32 位），`flags >> 8` 是颜料表里的虚线记录（`paint::dash_record`：`[实长, 空长, 速度, 0]`）；`segments.wgsl` 的 `seg_dash` | 片元按 `(s0 + 沿线距离 − 速度 × 时间) mod 周期` 取覆盖（1 物理像素抗锯齿，平头）。点线边、虚线轮廓、边流动都是整条线段实例——实例数不随长度变（过渡两份编译结构一致），流动每帧只写时间。状态描边覆盖不清这个 `paint` 字 |
+| 循环时间 | `StateGlobal::time`（原 `_pad`，f32 秒） | 虚线的流动时间；顶点阶段读出交给片元。随状态全局一起写（64 B，只在有流动时每帧变） |
+| 循环插值 | `anim_mix.wgsl` 效果字 bit5 `fx::LOOP`、bit6 `fx::ALTERNATE`；窗口标志改按位判断（`fx_word & 16`，图表的取值 0～3、+16 与之前等价） | 进度 = `(时间 − 延迟) / 时长` 取小数（往返时按两倍周期折返）：呼吸光晕、涟漪环的起止实例按循环时间插值 |
+| 画家用的出口 | `anim::MixParams`、`anim::word`（插值类型）、`anim::fx`、`LUT_SIZE`、`REC_FLOATS`、`ease_row`、`VizGpu::anim_mix_bind` | eguidiagram 的过渡与环直接用；eguichart 仍用自己的同构定义（不改） |
+
+画家一侧（eguidiagram）：
+
+```text
+宿主换几何（Arc 不同，原因 Cause 默认 Data；拖动松开 Layout + 保持落点；折叠 / 展开 Collapse / Expand）
+  后台（最新者胜，建好前继续画旧场景，过渡中再换则冻结在当前帧、从 snapshot 接着过渡）：
+    tween(起点, 目标, 原因, 展平曲线)                         ← vizshape
+    compile_with(tween.from, stable) / compile_with(tween.to, stable)   ← 同一份流动；runs 记每个图元的实例区间
+    pair：每种实例数、每个图元的实例区间、元素号、绘制表一致 → 每实例记录 = 所属图元的 Track
+          图元实例数不同 → 交叉淡化（起止图元各留一份、各自静止、一淡出一淡入）后重编；仍不行 → 这次过渡走 CPU
+    upload：终点实例 buffer（VERTEX | STORAGE，也是 anim_mix 的输出）+ 起点、终点副本、记录、效果、LUT
+    目标几何的静止场景（过渡结束后换上）
+  UI 线程每帧：过渡帧写 6 份参数 + 一个计算 pass；静止帧（有流动 / 环）写 64 B 全局 + 环的派发；
+    没有动画的静止帧什么都不写（next_frame = None，不约重绘）
+```
+
+结构稳定的编译（`CompileOpts::stable`）：折线不去重点、不丢零宽 / 透明的线段与点、细矩形不改画成线段、负尺寸的框画成
+空框、曲线固定点数采样（`curve::sample_stable`）、退化末段照样出箭头。环（`pulse`）：圆节点是点实例，其他形状是外扩
+的圆角矩形实例；环有自己的槽表（全是恒等样式，拖动槽与场景同步平移），选中 / 悬停不改环，拖动时跟着节点走。
+

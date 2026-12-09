@@ -51,6 +51,8 @@ pub(crate) struct Written {
     pub drag_elems: Vec<u32>,
     /// 拖动平移（档位空间）。
     pub drag_offset: [f32; 2],
+    /// 最后写入的共享状态（同一个 `Arc` 时元素字节不用再逐个比较：每帧 O(1)）。
+    pub shared: Option<std::sync::Weak<ElemState>>,
 }
 
 impl Written {
@@ -61,6 +63,7 @@ impl Written {
             global: None,
             drag_elems: Vec::new(),
             drag_offset: [0.0; 2],
+            shared: None,
         }
     }
 }

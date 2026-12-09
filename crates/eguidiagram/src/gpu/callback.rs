@@ -70,9 +70,9 @@ impl DiagramPaint {
     ) -> usize {
         let view = self.scene.view(screen_points, ppp, self.origin, self.zoom);
         self.scene.animate(queue, encoder, self.frame, self.clock);
-        let slot = self
-            .scene
-            .prepare(device, queue, self.frame, view, &self.state, self.clock);
+        let slot =
+            self.scene
+                .prepare_shared(device, queue, self.frame, view, &self.state, self.clock);
         self.slot.store(slot, Ordering::Relaxed);
         slot
     }

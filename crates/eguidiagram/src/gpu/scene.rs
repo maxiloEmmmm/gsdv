@@ -287,6 +287,32 @@ impl GpuScene {
         self.views.claim(device, queue, frame, view, false)
     }
 
+    /// 同 [`GpuScene::prepare`]，状态是共享的 `Arc`（paint 回调）：与上一帧是同一个 `Arc` 时不再逐个比较元素字节，
+    /// 每帧只剩 O(1) 的写入（视图、全局里的时间）。
+    ///
+    /// 示例：静止帧、状态没变 -> 不扫元素，只写流动的时间。
+    pub fn prepare_shared(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: u64,
+        view: ViewUniform,
+        st: &std::sync::Arc<ElemState>,
+        clock: Clock,
+    ) -> usize {
+        let same = {
+            let mut w = self.written.lock().unwrap_or_else(|e| e.into_inner());
+            let same = w
+                .shared
+                .as_ref()
+                .is_some_and(|x| std::ptr::eq(x.as_ptr(), std::sync::Arc::as_ptr(st)));
+            w.shared = Some(std::sync::Arc::downgrade(st));
+            same
+        };
+        self.write_parts(queue, st, clock, !same);
+        self.views.claim(device, queue, frame, view, false)
+    }
+
     /// 派发这一帧的动画插值（过渡按 `tween_ms`，环按 `loop_ms`）；录进 `encoder`，在画之前提交。同一帧、同一
     /// 时刻只派发一次；没有动画的场景什么都不做。返回派发了几种实例。
     ///
@@ -312,16 +338,26 @@ impl GpuScene {
     ///
     /// 示例：只改一个元素的字节 -> 写这一个 4 字节字。
     pub fn write_state(&self, queue: &wgpu::Queue, st: &ElemState, clock: Clock) {
+        self.written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shared = None;
+        self.write_parts(queue, st, clock, true);
+    }
+
+    /// 写状态；`bytes = false` 时跳过元素字节的比较（共享状态没换）。示例：见 [`GpuScene::write_state`]。
+    fn write_parts(&self, queue: &wgpu::Queue, st: &ElemState, clock: Clock, bytes_changed: bool) {
         let mut w = self.written.lock().unwrap_or_else(|e| e.into_inner());
         // 元素字节：比较后只写变了的字（按 4 字节对齐的连续区间合并写）。
         let n = self.elem_info.len();
         let bytes = |src: &[u8], i: usize| src.get(i).copied().unwrap_or(0);
         let mut run: Option<(usize, usize)> = None;
         let words = n.div_ceil(4);
+        let scan = if bytes_changed { words } else { 0 };
         let flush = |w: &mut Written, a: usize, b: usize| {
             queue.write_buffer(&self.dyn_buf, (a * 4) as u64, &w.bytes[a * 4..b * 4]);
         };
-        for k in 0..words {
+        for k in 0..scan {
             let mut changed = false;
             for j in 0..4 {
                 let i = k * 4 + j;

@@ -4,8 +4,12 @@
 //! ```sh
 //! cd crates/eguidiagram
 //! cargo run --release --features gpu,offscreen --example gpu_parity -- \
-//!   [--mermaid DIR] [--g6 DIR] [--out DIR] [--limit N] [--shots K] [--ppp 2]
+//!   [--mermaid DIR] [--g6 DIR] [--out DIR] [--limit N] [--shots K] [--ppp 2] [--anim N]
 //! ```
+//!
+//! `--anim N`：动画对照（每个语料前 N 张图，默认输出 `~/.cache/gsdv-work/anim/gpu/parity`）——过渡（首次 enter、
+//! 节点平移）在 t = 0、total/2、total 三帧 GPU 与 CPU 逐像素比，t = 0 / total 与静止的起点 / 终点比，全部边流动时
+//! 某一时刻 GPU 与 CPU 比。
 //!
 //! 输出：`<out>/parity.tsv`（每个文件：像素差 > 32 级的占比 %、平均绝对差、最大差、实例数、绘制命令数、编译耗时）、
 //! `<out>/summary.txt`（分语料的分布）、`<out>/worst/`（最差的 K 张：CPU | GPU | 差异热图）。
@@ -155,6 +159,389 @@ fn run_one(
     ))
 }
 
+/// 一张图的动画对照：过渡（enter 与平移）在 0、total/2、total 三个时刻 GPU 与 CPU 的差，端点与静止场景的差，
+/// 流动在某个时刻 GPU 与 CPU 的差。
+struct AnimRow {
+    /// 语料。
+    corpus: &'static str,
+    /// 文件名。
+    name: String,
+    /// 过渡种类（enter / move）。
+    case: &'static str,
+    /// 三个时刻 GPU / CPU 差 > 32 的占比（%）。
+    gpu_cpu: [f64; 3],
+    /// GPU 过渡 t=0 与静止起点、t=total 与静止终点的差（%）。
+    ends: [f64; 2],
+    /// 交叉淡化的图元数；`None` = 没能在 GPU 上配对（原因在 `fallback`）。
+    crossfaded: Option<usize>,
+    /// 过渡场景的编译 + 上传耗时（ms）。
+    build_ms: f64,
+    /// 没能在 GPU 上配对的原因。
+    fallback: String,
+}
+
+/// 平移过渡的终点：每个节点（连同它的文字）按下标挪一个确定的偏移，边不动。
+///
+/// 示例：节点 3 -> 挪 `(3 % 7 · 6 − 18, 3 % 5 · 6 − 12)`。
+fn jitter(g: &Geometry) -> Geometry {
+    let mut out = g.clone();
+    for p in &mut out.prims {
+        if let vizshape::geom::Prim::Shape {
+            rect,
+            role: vizshape::geom::Role::Node(i),
+            ..
+        }
+        | vizshape::geom::Prim::Text {
+            rect,
+            role: vizshape::geom::Role::Node(i),
+            ..
+        } = p
+        {
+            rect.x += (*i % 7) as f64 * 6.0 - 18.0;
+            rect.y += (*i % 5) as f64 * 6.0 - 12.0;
+        }
+    }
+    out
+}
+
+/// CPU 离屏画过渡在 `ms` 处（或流动在循环时间 `loop_ms`）的一帧：画布 `w × h`（逻辑像素），原点在留白处。
+fn cpu_frame(
+    off: &mut Offscreen,
+    style: &Style,
+    frame: eguidiagram::motion::Frame<'_>,
+    loop_ms: f32,
+    (w, h): (f32, f32),
+) -> Image {
+    let mut scratch = eguidiagram::motion::Scratch::default();
+    off.run((w, h), Vec::new(), 0.0, |ui| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let painter = ui.painter().with_clip_rect(rect);
+        let tf = eguidiagram::Transform {
+            origin: egui::pos2(PAD, PAD),
+            scale: 1.0,
+        };
+        painter.extend(eguidiagram::motion::paint_frame(
+            &painter,
+            frame,
+            tf,
+            style,
+            loop_ms,
+            &mut scratch,
+            &mut |_, _, _| {},
+        ));
+    })
+}
+
+/// GPU 离屏画一帧（过渡场景在 `clock`）。
+fn gpu_frame(
+    gpu: &VizGpu,
+    off: &Offscreen,
+    scene: &GpuScene,
+    (w, h): (f32, f32),
+    clock: eguidiagram::gpu::Clock,
+) -> Result<Image, String> {
+    let (w, h, rgba) = offscreen::render_at(
+        gpu,
+        scene,
+        [w, h],
+        off.scale,
+        ([PAD, PAD], 1.0),
+        off.clear,
+        &ElemState::default(),
+        clock,
+    )?;
+    Ok(Image {
+        width: w,
+        height: h,
+        rgba,
+    })
+}
+
+/// 一张图的动画对照（enter、平移、流动）。示例：一张 flowchart -> 两行（enter、move）。
+fn anim_one(
+    gpu: &VizGpu,
+    off: &mut Offscreen,
+    style: &Style,
+    corpus: &'static str,
+    name: &str,
+    geom: &Geometry,
+    shots: &Path,
+) -> Vec<AnimRow> {
+    use eguidiagram::gpu::Clock;
+    use eguidiagram::motion::{Frame, vector_opts};
+    use vizshape::tween::{Cause, tween};
+    let mut rows = Vec::new();
+    // 先离屏画一帧：上下文的像素密度设成 `off.scale`（GPU 编译的字形按它光栅化）。
+    let _ = off.render(geom, style, PAD);
+    let mut g = geom.clone();
+    g.motion = Some(std::sync::Arc::new(vizshape::motion::Motion::g6_default()));
+    let to2 = jitter(&g);
+    let size = (
+        (geom.width as f32 + 2.0 * PAD).ceil().max(1.0),
+        (geom.height as f32 + 2.0 * PAD).ceil().max(1.0) + 40.0,
+    );
+    let styles = slot_styles(false, 1.0, false);
+    let cases: [(&'static str, Geometry, &Geometry, Cause); 2] = [
+        ("enter", Geometry::default(), &g, Cause::Initial),
+        ("move", g.clone(), &to2, Cause::Data),
+    ];
+    for (case, from, to, cause) in cases {
+        let Some(tw) = tween(&from, to, cause, vector_opts()) else {
+            continue;
+        };
+        let t = Instant::now();
+        let built = eguidiagram::gpu::anim::build(&off.ctx, gpu, &tw, style, 1.0, &styles);
+        let build_ms = t.elapsed().as_secs_f64() * 1e3;
+        let tw = std::sync::Arc::new(tw);
+        let mut row = AnimRow {
+            corpus,
+            name: name.to_string(),
+            case,
+            gpu_cpu: [0.0; 3],
+            ends: [0.0; 2],
+            crossfaded: None,
+            build_ms,
+            fallback: String::new(),
+        };
+        let scene = match built {
+            Ok((scene, stats)) => {
+                row.crossfaded = Some(stats.crossfaded);
+                scene
+            }
+            Err(e) => {
+                row.fallback = e;
+                rows.push(row);
+                continue;
+            }
+        };
+        let times = [0.0, tw.total / 2.0, tw.total];
+        let mut pics = Vec::new();
+        for (k, ms) in times.iter().enumerate() {
+            let cpu = cpu_frame(
+                off,
+                style,
+                Frame::Tween {
+                    tween: &tw,
+                    ms: *ms,
+                },
+                0.0,
+                size,
+            );
+            let clock = Clock {
+                tween_ms: *ms,
+                loop_ms: 0.0,
+            };
+            let Ok(gimg) = gpu_frame(gpu, off, &scene, size, clock) else {
+                continue;
+            };
+            let (m, _, _, heat) = diff(&cpu, &gimg);
+            row.gpu_cpu[k] = m;
+            pics.push((cpu, gimg, heat));
+        }
+        // 端点与静止场景：t = 0 对起点几何的静止编译，t = total 对终点几何的静止编译。
+        for (k, g_end) in [(0usize, &from), (1, to)] {
+            let st = GpuScene::upload(gpu, compile(&off.ctx, g_end, style, 1.0), &styles);
+            let a = gpu_frame(
+                gpu,
+                off,
+                &scene,
+                size,
+                Clock {
+                    tween_ms: times[k * 2],
+                    loop_ms: 0.0,
+                },
+            );
+            let b = gpu_frame(gpu, off, &st, size, Clock::default());
+            if let (Ok(a), Ok(b)) = (a, b) {
+                row.ends[k] = diff(&a, &b).0;
+            }
+        }
+        if pics.len() == 3 && row.gpu_cpu.iter().any(|m| *m > 0.5) {
+            let refs: Vec<&Image> = pics.iter().flat_map(|(c, g, h)| [c, g, h]).collect();
+            let _ = hstack(&refs)
+                .save_png(&shots.join(format!("{corpus}-{}-{case}.png", name.replace('/', "-"))));
+        }
+        rows.push(row);
+    }
+    // 流动：全部边流动，循环时间 370 ms。
+    let mut gf = geom.clone();
+    let edges: std::collections::BTreeSet<usize> = gf
+        .prims
+        .iter()
+        .filter_map(|p| match p.role() {
+            vizshape::geom::Role::Edge(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    gf.flows = edges
+        .into_iter()
+        .map(|i| {
+            (
+                i,
+                vizshape::motion::Flow {
+                    dash: [9.0, 5.0],
+                    speed: 45.0,
+                },
+            )
+        })
+        .collect();
+    if !gf.flows.is_empty() {
+        let gf = std::sync::Arc::new(gf);
+        let scene = GpuScene::upload(gpu, compile(&off.ctx, &gf, style, 1.0), &styles);
+        let cpu = cpu_frame(
+            off,
+            style,
+            Frame::Still {
+                geom: &gf,
+                hold: None,
+            },
+            370.0,
+            size,
+        );
+        if let Ok(g) = gpu_frame(
+            gpu,
+            off,
+            &scene,
+            size,
+            Clock {
+                tween_ms: 0.0,
+                loop_ms: 370.0,
+            },
+        ) {
+            let m = diff(&cpu, &g).0;
+            rows.push(AnimRow {
+                corpus,
+                name: name.to_string(),
+                case: "flow",
+                gpu_cpu: [m; 3],
+                ends: [0.0; 2],
+                crossfaded: Some(0),
+                build_ms: 0.0,
+                fallback: String::new(),
+            });
+        }
+    }
+    rows
+}
+
+/// 动画对照（`--anim N`：每个语料前 N 张图）：写 `<out>/anim.tsv`、`<out>/anim_summary.txt`，差大的拼图进
+/// `<out>/anim/`（每行：t=0、t=total/2、t=total 各 CPU | GPU | 热图）。
+fn anim_parity(gpu: &VizGpu, mermaid: &Path, g6: &Path, out: &Path, n: usize, ppp: f32) {
+    let shots = out.join("anim");
+    fs::create_dir_all(&shots).expect("输出目录");
+    let mut rows: Vec<AnimRow> = Vec::new();
+    {
+        let (mut off, style) = Offscreen::with_mermaid_fonts();
+        off.scale = ppp;
+        for path in files(mermaid, "mmd").into_iter().take(n) {
+            let Ok(src) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(geom) = mermaid::parse(&src)
+                .and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+            else {
+                continue;
+            };
+            let name = path
+                .strip_prefix(mermaid)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            rows.extend(anim_one(
+                gpu, &mut off, &style, "mermaid", &name, &geom, &shots,
+            ));
+        }
+    }
+    {
+        let mut off = Offscreen::new();
+        off.scale = ppp;
+        let style = Style::default();
+        for path in files(g6, "json").into_iter().take(n) {
+            let Ok(src) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(geom) =
+                g6::parse(&src).and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+            else {
+                continue;
+            };
+            if geom.width * geom.height > 4.0e6 {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            rows.extend(anim_one(gpu, &mut off, &style, "g6", &name, &geom, &shots));
+        }
+    }
+    let mut tsv = String::from(
+        "corpus\tname\tcase\tt0%\thalf%\ttotal%\tstart_vs_static%\tend_vs_static%\tcrossfaded\tbuild_ms\tfallback\n",
+    );
+    for r in &rows {
+        tsv.push_str(&format!(
+            "{}\t{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{}\t{:.1}\t{}\n",
+            r.corpus,
+            r.name,
+            r.case,
+            r.gpu_cpu[0],
+            r.gpu_cpu[1],
+            r.gpu_cpu[2],
+            r.ends[0],
+            r.ends[1],
+            r.crossfaded.map_or("-".into(), |c| c.to_string()),
+            r.build_ms,
+            r.fallback
+        ));
+    }
+    fs::write(out.join("anim.tsv"), tsv).expect("写 anim.tsv");
+    let mut summary = String::new();
+    for corpus in ["mermaid", "g6"] {
+        for case in ["enter", "move", "flow"] {
+            let v: Vec<&AnimRow> = rows
+                .iter()
+                .filter(|r| r.corpus == corpus && r.case == case)
+                .collect();
+            if v.is_empty() {
+                continue;
+            }
+            let fell = v.iter().filter(|r| r.crossfaded.is_none()).count();
+            let ok: Vec<&&AnimRow> = v.iter().filter(|r| r.crossfaded.is_some()).collect();
+            let stat = |f: &dyn Fn(&AnimRow) -> f64| {
+                let mut x: Vec<f64> = ok.iter().map(|r| f(r)).collect();
+                x.sort_by(|a, b| a.total_cmp(b));
+                if x.is_empty() {
+                    return (0.0, 0.0, 0.0);
+                }
+                let mean = x.iter().sum::<f64>() / x.len() as f64;
+                (
+                    mean,
+                    x[((x.len() - 1) as f64 * 0.9).round() as usize],
+                    x[x.len() - 1],
+                )
+            };
+            let line = |label: &str, (mean, p90, max): (f64, f64, f64)| {
+                format!("  {label}: mean {mean:.3}% p90 {p90:.3}% max {max:.3}%\n")
+            };
+            summary.push_str(&format!(
+                "{corpus} {case}: n {}, GPU fallback {fell}, crossfaded prims {}\n",
+                v.len(),
+                ok.iter().filter_map(|r| r.crossfaded).sum::<usize>()
+            ));
+            summary.push_str(&line("GPU vs CPU t=0", stat(&|r| r.gpu_cpu[0])));
+            if case != "flow" {
+                summary.push_str(&line("GPU vs CPU t=total/2", stat(&|r| r.gpu_cpu[1])));
+                summary.push_str(&line("GPU vs CPU t=total", stat(&|r| r.gpu_cpu[2])));
+                summary.push_str(&line("t=0 vs static from", stat(&|r| r.ends[0])));
+                summary.push_str(&line("t=total vs static to", stat(&|r| r.ends[1])));
+            }
+        }
+    }
+    print!("{summary}");
+    fs::write(out.join("anim_summary.txt"), &summary).expect("写 anim_summary");
+}
+
 fn main() {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -182,6 +569,11 @@ fn main() {
     };
     gpu.warm_up();
     println!("GPU: {} ({:?})", gpu.info.name, gpu.info.backend);
+    if let Some(n) = arg("--anim").and_then(|v| v.parse().ok()) {
+        let out = arg("--out").map_or(home.join(".cache/gsdv-work/anim/gpu/parity"), PathBuf::from);
+        anim_parity(&gpu, &mermaid, &g6, &out, n, ppp);
+        return;
+    }
     fs::create_dir_all(out.join("worst")).expect("输出目录");
     let mut rows: Vec<Row> = Vec::new();
     let mut imgs: Vec<(String, Image)> = Vec::new();

@@ -449,10 +449,47 @@ pub fn build(
     Ok((scene, stats))
 }
 
-/// 一种实例的 `anim_mix` 派发：参数、bind group、片元效果 buffer。
+/// 一组派发共用的参数 buffer：每种实例一格（按 uniform 偏移对齐），每帧只写一次（UI 线程的写入次数与种类数无关）。
+pub(crate) struct ParamBlock {
+    /// buffer（`UNIFORM | COPY_DST`）。
+    buffer: wgpu::Buffer,
+    /// 每格的字节数（设备的 uniform 偏移对齐，至少一份参数大）。
+    align: u64,
+}
+
+impl ParamBlock {
+    /// `slots` 格的参数 buffer。示例：6 种实例、对齐 256 -> 1536 B。
+    fn new(gpu: &VizGpu, slots: usize) -> ParamBlock {
+        let align = u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment)
+            .max(std::mem::size_of::<MixParams>() as u64);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("eguidiagram anim params"),
+            size: align * slots.max(1) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        ParamBlock { buffer, align }
+    }
+
+    /// 把这些派发在时刻 `ms` 的参数一次写进去。示例：两种实例 -> 一次 `write_buffer`。
+    fn write<'a>(&self, queue: &wgpu::Queue, parts: impl Iterator<Item = &'a MixPart>, ms: f32) {
+        let mut bytes = Vec::new();
+        for m in parts {
+            let at = (m.slot as u64 * self.align) as usize;
+            let p = MixParams { time: ms, ..m.base };
+            bytes.resize(at, 0);
+            bytes.extend_from_slice(bytemuck::bytes_of(&p));
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, 0, &bytes);
+        }
+    }
+}
+
+/// 一种实例的 `anim_mix` 派发：参数格、bind group、片元效果 buffer。
 pub(crate) struct MixPart {
-    /// 参数（每帧写 `time`）。
-    params: wgpu::Buffer,
+    /// 在 [`ParamBlock`] 里的格号。
+    slot: usize,
     /// bind group（起点、终点、记录、LUT、输出实例、输出效果）。
     bind: wgpu::BindGroup,
     /// 片元效果（动画 pipeline 的 buffer 1）。
@@ -466,17 +503,18 @@ pub(crate) struct MixPart {
 }
 
 impl MixPart {
-    /// 建一种实例的派发：`cur` 是绘制用的实例 buffer（`STORAGE`），`from` / `to` 是按 [`LAYOUT`] 的字。
+    /// 建一种实例的派发：`cur` 是绘制用的实例 buffer（`STORAGE`），`(from, to)` 是按 [`LAYOUT`] 的字，参数在
+    /// `block` 的第 `slot` 格。
     ///
     /// 示例：3 个线段 -> `count 3`、`stride 12`。
     fn new(
         gpu: &VizGpu,
         cur: &wgpu::Buffer,
         (stride, types): (u32, &[u32]),
-        from: &[u32],
-        to: &[u32],
+        (from, to): (&[u32], &[u32]),
         recs: &[Rec],
         lut: &wgpu::Buffer,
+        (block, slot): (&ParamBlock, usize),
     ) -> MixPart {
         let device = &gpu.device;
         let count = recs.len() as u32;
@@ -517,15 +555,29 @@ impl MixPart {
             kind: 0,
             types: t,
         };
-        let params = init(
-            "eguidiagram anim params",
-            bytemuck::bytes_of(&base),
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        );
-        let bind = gpu.anim_mix_bind([&params, &from, &to, &rec, lut, cur, &fx]);
-        let bytes = from.size() + to.size() + rec.size() + fx.size() + params.size();
+        let (_, layout) = gpu.anim_mix();
+        let params = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &block.buffer,
+            offset: slot as u64 * block.align,
+            size: wgpu::BufferSize::new(std::mem::size_of::<MixParams>() as u64),
+        });
+        let rest = [&from, &to, &rec, lut, cur, &fx];
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: params,
+        }];
+        entries.extend(rest.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry {
+            binding: i as u32 + 1,
+            resource: b.as_entire_binding(),
+        }));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("eguidiagram anim mix"),
+            layout: &layout,
+            entries: &entries,
+        });
+        let bytes = from.size() + to.size() + rec.size() + fx.size() + block.align;
         MixPart {
-            params,
+            slot,
             bind,
             fx,
             count,
@@ -534,13 +586,8 @@ impl MixPart {
         }
     }
 
-    /// 写时间并派发（每 64 个实例一个工作组）。示例：100 个实例 -> 2 个工作组。
-    fn dispatch(&self, queue: &wgpu::Queue, pass: &mut wgpu::ComputePass<'_>, ms: f32) {
-        let p = MixParams {
-            time: ms,
-            ..self.base
-        };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+    /// 派发（参数已由 [`ParamBlock::write`] 写好；每 64 个实例一个工作组）。示例：100 个实例 -> 2 个工作组。
+    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>) {
         pass.set_bind_group(0, &self.bind, &[]);
         let groups = self.count.div_ceil(64);
         pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
@@ -563,6 +610,8 @@ fn once(last: &Mutex<Option<(u64, u32)>>, frame: u64, ms: f32) -> bool {
 pub(crate) struct AnimBuffers {
     /// 每种实例的派发（没有这种实例时 `None`）。
     kinds: [Option<MixPart>; KINDS],
+    /// 参数。
+    params: ParamBlock,
     /// `anim_mix` 计算 pipeline。
     pipeline: wgpu::ComputePipeline,
     /// 每种实例的动画渲染 pipeline。
@@ -593,6 +642,7 @@ impl AnimBuffers {
                 contents: bytemuck::cast_slice(&anim.lut.data),
                 usage: wgpu::BufferUsages::STORAGE,
             });
+        let params = ParamBlock::new(gpu, KINDS);
         let mut bytes = lut.size();
         let kinds: [Option<MixPart>; KINDS] = std::array::from_fn(|k| {
             let cur = parts[k].as_ref()?;
@@ -603,16 +653,17 @@ impl AnimBuffers {
                 gpu,
                 &cur.buffer,
                 LAYOUT[k],
-                &anim.from[k],
-                &to[k],
+                (&anim.from[k], &to[k]),
                 &anim.recs[k],
                 &lut,
+                (&params, k),
             );
             bytes += m.bytes;
             Some(m)
         });
         AnimBuffers {
             kinds,
+            params,
             pipeline,
             pipelines: PIPELINES.map(|k| gpu.pipeline_anim(k)),
             last: Mutex::new(None),
@@ -642,6 +693,7 @@ impl AnimBuffers {
         if !once(&self.last, frame, ms) {
             return 0;
         }
+        self.params.write(queue, self.kinds.iter().flatten(), ms);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("eguidiagram anim mix"),
             timestamp_writes: None,
@@ -649,7 +701,7 @@ impl AnimBuffers {
         pass.set_pipeline(&self.pipeline);
         let mut n = 0;
         for m in self.kinds.iter().flatten() {
-            m.dispatch(queue, &mut pass, ms);
+            m.dispatch(&mut pass);
             n += 1;
         }
         n
@@ -674,6 +726,8 @@ pub(crate) struct PulseBuffers {
     rects: Option<PulsePart>,
     /// 点环。
     points: Option<PulsePart>,
+    /// 参数（矩形环一格、点环一格）。
+    params: ParamBlock,
     /// 环的槽表（全是恒等样式；拖动槽与场景同步平移）。
     slots: wgpu::Buffer,
     /// 环的槽表（CPU 副本）。
@@ -742,6 +796,7 @@ impl PulseBuffers {
             usage: wgpu::BufferUsages::STORAGE,
         });
         bytes += lut_buf.size();
+        let params = ParamBlock::new(gpu, 2);
         let mut part = |set_from: &[u32],
                         set_to: &[u32],
                         ids: &[u32],
@@ -756,7 +811,16 @@ impl PulseBuffers {
                 contents: bytemuck::cast_slice(set_to),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
             });
-            let mix = MixPart::new(gpu, &cur, LAYOUT[k], set_from, set_to, recs, &lut_buf);
+            let slot = usize::from(k == 2);
+            let mix = MixPart::new(
+                gpu,
+                &cur,
+                LAYOUT[k],
+                (set_from, set_to),
+                recs,
+                &lut_buf,
+                (&params, slot),
+            );
             let inst = state::inst_buffer(gpu, ids);
             let [elems, dyn_buf, global] = shared;
             bytes += cur.size() + mix.bytes + inst.size();
@@ -784,6 +848,7 @@ impl PulseBuffers {
         PulseBuffers {
             rects,
             points,
+            params,
             slots,
             slot_styles,
             pipeline: gpu.anim_mix().0,
@@ -815,14 +880,16 @@ impl PulseBuffers {
         if !once(&self.last, frame, ms) {
             return 0;
         }
+        let parts = || [&self.rects, &self.points].into_iter().flatten();
+        self.params.write(queue, parts().map(|p| &p.mix), ms);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("eguidiagram pulse mix"),
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipeline);
         let mut n = 0;
-        for p in [&self.rects, &self.points].into_iter().flatten() {
-            p.mix.dispatch(queue, &mut pass, ms);
+        for p in parts() {
+            p.mix.dispatch(&mut pass);
             n += 1;
         }
         n

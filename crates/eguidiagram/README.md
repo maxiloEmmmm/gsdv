@@ -22,13 +22,20 @@ eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
   折叠展开、聚焦、框选 / 套索；插件 tooltip、grid-line、watermark、大图缩略贴图）；`interact` 是状态外观（GPU 与 CPU
   共用一份）与 CPU 路径的改色。拖完 / 折叠交给宿主重建（`GraphResponse::actions`）。宿主自己持有交互状态时每帧用
   `GraphView::set_state` 换入；`Options::lock_tab` 让有焦点的图拿到 Tab / Shift+Tab（`show_graph` 打开）。
+- 动画（`docs/vizgpu-design.md` 第三轮）：几何带 `motion` 时，宿主换几何（`Arc` 不同）就按原因过渡
+  （`motion::Animator`：默认 `Cause::Data`，宿主可 `GpuDiagram::set_cause` / `GraphView::set_cause`；控件自己在拖动松开时设
+  `Layout` 并把被拖的元素保持在落点直到重排的几何到达，折叠 / 展开设 `Collapse` / `Expand`）。tween、两份结构稳定的编译
+  （`gpu::anim`，按实例下标配对，对不上的图元交叉淡化）、目标的静止场景都在后台建；过渡帧只写时间 + 派发 vizgpu
+  `anim_mix`。边流动（`Geometry::flows`）是着色器虚线，每帧只写时间；节点呼吸 / 涟漪（`pulses`）是循环插值的环。
+  CPU 降级路径（`motion::paint_frame`）用 `Tween::frame_into` + 透明度、按相位切虚线、画环。`gpu::show_response` 与
+  `GraphResponse::next_frame` 给出下一帧的唤醒时间（闲时 `None`）；`Options::visible = false` 时循环不推进、不约下一帧。
 
 ```sh
 cd crates/eguidiagram
 cargo test --features offscreen
 # GPU / CPU 对照（mermaid 与 G6 语料）、交互探针、GPU 关卡（单独跑）
-cargo run --release --features gpu,offscreen --example gpu_parity
-cargo run --release --features gpu,offscreen --example graph_probe
+cargo run --release --features gpu,offscreen --example gpu_parity            # 加 --anim N：过渡 / 流动的对照
+cargo run --release --features gpu,offscreen --example graph_probe           # anim-* 场景：过渡、拖动松开、流动
 cargo test --release --features gpu --test gpu_perf_gates -- --nocapture
 cargo run --release --features offscreen --example compare -- --corpus <dir> --refs <dir> --out /tmp/compare
 ```
