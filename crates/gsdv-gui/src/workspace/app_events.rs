@@ -34,7 +34,7 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         // The route may have changed while Alt stayed held during this batch.
         self.app.enqueue_workspace_action_visibility(self.ctx);
-        if let Some(delay) = self.app.next_update_delay() {
+        if let Some(delay) = self.app.next_gui_update_delay() {
             loop_ctx.wake_after(delay);
         }
     }
@@ -124,7 +124,7 @@ impl GsdvGuiApp {
     /// 这里只允许做轻量到期判断和事件入队。
     /// 不能在这里直接改业务状态，也不能 drain 子系统队列。
     pub(super) fn enqueue_update_events(&self) {
-        if self.has_pending_settings_side_effects() {
+        if self.has_pending_settings_side_effects() || self.pending_font_settings_save {
             self.queue_app_event(AppEvent::Workspace(
                 WorkspaceEvent::ProcessPendingSettingsSideEffects,
             ));
@@ -322,10 +322,9 @@ impl GsdvGuiApp {
 
     /// 判断截图请求文件轮询是否到期。
     pub(super) fn screenshot_request_poll_due(&self) -> bool {
-        self.common.screenshot_request_poll_enabled
+        self.screenshot_request_poll_enabled
             && !self.screenshot_request_read_in_flight
-            && self.common.last_screenshot_request_poll.elapsed()
-                >= SCREENSHOT_REQUEST_POLL_INTERVAL
+            && self.last_screenshot_request_poll.elapsed() >= SCREENSHOT_REQUEST_POLL_INTERVAL
     }
 
     /// 测试辅助：在预算内排空 AppEvent 队列（生产路径走 uiloop `begin_frame`）。
@@ -529,7 +528,7 @@ impl GsdvGuiApp {
 
             AppEvent::ScreenshotSaved { path, result } => match result {
                 Ok(()) => {
-                    self.common.last_screenshot_path = Some(path);
+                    self.last_screenshot_path = Some(path);
                 }
                 Err(error) => {
                     self.push_toast(
@@ -539,7 +538,7 @@ impl GsdvGuiApp {
                             "{error}",
                             error,
                         ),
-                        theme::danger(),
+                        ToastLevel::Error,
                     );
                 }
             },
@@ -567,7 +566,7 @@ impl GsdvGuiApp {
                             "{error}",
                             error,
                         ),
-                        theme::danger(),
+                        ToastLevel::Error,
                     ),
                 }
             }

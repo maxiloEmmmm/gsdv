@@ -25,7 +25,7 @@ pub trait CommandActions: WorkspaceHost {
         if self.copy_to_clipboard_and_paste_to_agent(ctx, text) {
             self.push_toast(
                 i18n::text(self.app_language, "Copied and pasted to agent"),
-                theme::success(),
+                ToastLevel::Success,
             );
         } else {
             self.push_toast(
@@ -33,7 +33,7 @@ pub trait CommandActions: WorkspaceHost {
                     self.app_language,
                     "Copied, but agent terminal is unavailable",
                 ),
-                theme::warning(),
+                ToastLevel::Warning,
             );
         }
     }
@@ -365,7 +365,7 @@ pub trait CommandActions: WorkspaceHost {
                 self.wake(ctx).copy_text(session_id);
                 self.push_toast(
                     i18n::text(self.app_language, "Session ID copied"),
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
             AgentTabAction::SetMarkdownOutlineCollapsed(collapsed) => {

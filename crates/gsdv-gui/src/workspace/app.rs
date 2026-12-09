@@ -30,6 +30,7 @@ use crate::workspace::data::{
     self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
     RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
 };
+use crate::workspace::fonts::SystemFontEntry;
 use crate::workspace::hook;
 use crate::workspace::i18n;
 use crate::workspace::local_image;
@@ -62,7 +63,6 @@ use crate::workspace::workflow::{
     workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
 };
 use gsdv_core::workspace::agent_slots::AgentSlotId;
-use gsdv_core::workspace::fonts::SystemFontEntry;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
 use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent};
@@ -164,6 +164,7 @@ mod app_spotlight;
 
 #[path = "app_screenshot.rs"]
 mod app_screenshot;
+use app_screenshot::*;
 
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
@@ -392,6 +393,14 @@ struct GsdvGuiApp {
 
     /// 可选截图请求文件是否正在后台读取。
     screenshot_request_read_in_flight: bool,
+    /// 截图文件名里的递增序号。
+    screenshot_sequence: u64,
+    /// 最近一次成功保存的截图路径。
+    last_screenshot_path: Option<PathBuf>,
+    /// debug 截图请求文件轮询是否启用（`GSDV_SCREENSHOT_REQUEST_POLL`）。
+    screenshot_request_poll_enabled: bool,
+    /// 最近一次检查可选截图请求文件的时间。
+    last_screenshot_request_poll: Instant,
     /// 截图调试命令注入的 egui 输入（`pointer:` / `drag:` / `click:` / `zoom:`；每帧一批，
     /// 只在 `GSDV_SCREENSHOT_REQUEST_POLL` 开启时由 `capture.request` 产生）。
     debug_input: std::collections::VecDeque<Vec<egui::Event>>,
@@ -423,6 +432,8 @@ struct GsdvGuiApp {
     global_outline_favorites: BTreeSet<PathBuf>,
 
     font_settings: FontSettings,
+    /// font settings 需要从事件阶段应用并派发持久化。
+    pending_font_settings_save: bool,
     system_fonts: Vec<SystemFontEntry>,
     /// Prepared filter for the default primary font picker.
     default_font_filter: FontPickerFilter,
@@ -610,6 +621,10 @@ impl GsdvGuiApp {
             last_paint_gate_wait: Duration::ZERO,
 
             screenshot_request_read_in_flight: false,
+            screenshot_sequence: 0,
+            last_screenshot_path: None,
+            screenshot_request_poll_enabled: screenshot_request_poll_enabled(),
+            last_screenshot_request_poll: Instant::now(),
             debug_input: std::collections::VecDeque::new(),
             pending_debug_capture: None,
 
@@ -632,6 +647,7 @@ impl GsdvGuiApp {
             global_outline_favorites: data::load_global_outline_favorites(),
 
             font_settings,
+            pending_font_settings_save: false,
             system_fonts,
             default_font_filter: FontPickerFilter::default(),
             default_fallback_font_filter: FontPickerFilter::default(),
@@ -652,7 +668,6 @@ impl GsdvGuiApp {
                 background_runtime,
                 workspace_events,
                 NativePomodoro::new(Instant::now()),
-                screenshot_request_poll_enabled(),
             ),
         };
         app.sync_fs_watches();
@@ -1026,7 +1041,7 @@ impl GsdvGuiApp {
             return;
         };
         // 绘制可能改变截止时间（例如新 toast）：画完再登记一次。
-        if let Some(delay) = self.next_update_delay() {
+        if let Some(delay) = self.next_gui_update_delay() {
             event_loop.wake_at(Instant::now() + delay);
         }
         self.event_frames
@@ -1037,7 +1052,7 @@ impl GsdvGuiApp {
     /// 调度没有原生事件唤醒的 route 和后台工作。
     fn schedule_next_update(&self, ctx: &egui::Context) {
         crate::workspace::perf_log::count("app.schedule_next_update");
-        if let Some(duration) = self.next_update_delay() {
+        if let Some(duration) = self.next_gui_update_delay() {
             crate::workspace::perf_log::count("app.schedule_timed_update.next");
             self.schedule_timed_update(ctx, duration);
         }
@@ -1254,17 +1269,5 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn sync_live_panel_overlay(&mut self) {
         self.sync_live_panel_overlay()
-    }
-}
-
-impl GsdvGuiApp {
-    /// Convert the current desktop theme color when queuing a workspace toast.
-    fn push_toast(&self, message: impl Into<String>, color: egui::Color32) {
-        let [r, g, b, a] = color.to_srgba_unmultiplied();
-        shared::NotificationsActions::push_toast(
-            self,
-            message,
-            gsdv_core::workspace::palette::Color32::from_rgba_unmultiplied(r, g, b, a),
-        );
     }
 }

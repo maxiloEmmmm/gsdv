@@ -1,14 +1,6 @@
 use crate::data::*;
 use std::collections::VecDeque;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct FontPickerFilter {
-    /// User-entered filter text.
-    pub text: String,
-    /// Trimmed lowercase filter updated only when text changes.
-    pub normalized: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationReturnContext {
     pub workspace_index: usize,
@@ -27,14 +19,6 @@ pub struct NotificationCenter {
     pub scroll_to_bottom: bool,
 }
 
-impl FontPickerFilter {
-    /// Clears both raw and normalized font filter text.
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.normalized.clear();
-    }
-}
-
 impl NotificationCenter {
     pub fn clear(&mut self) {
         self.lines.clear();
@@ -50,9 +34,3 @@ impl NotificationCenter {
     }
 }
 pub const NOTIFICATION_MAX_LINES: usize = 2000;
-impl FontPickerFilter {
-    /// Updates the prepared search key after input changes.
-    pub fn sync_normalized(&mut self) {
-        self.normalized = self.text.trim().to_lowercase();
-    }
-}

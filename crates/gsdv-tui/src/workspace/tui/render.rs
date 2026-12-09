@@ -44,10 +44,10 @@ impl TuiMarkdownPalette {
 /// 适用场景：TUI 固定深色表面。示例：body -> `#A3AEBB`。
 pub(super) fn tui_markdown_palette() -> TuiMarkdownPalette {
     let mode = theme::ThemeMode::Dark;
-    let background = color32_rgb(theme::bg_for(mode));
-    let body = color32_rgb(theme::markdown_text_for(mode));
-    let heading = color32_rgb(theme::primary_for(mode));
-    let muted = color32_rgb(theme::muted_for(mode));
+    let background = token_rgb(theme::bg_for(mode));
+    let body = token_rgb(theme::markdown_text_for(mode));
+    let heading = token_rgb(theme::primary_for(mode));
+    let muted = token_rgb(theme::muted_for(mode));
     TuiMarkdownPalette {
         background,
         body,
@@ -59,10 +59,10 @@ pub(super) fn tui_markdown_palette() -> TuiMarkdownPalette {
     }
 }
 
-/// 把 egui RGB 颜色转换成终端 RGB 元组。
+/// 把共享色板 token 转换成终端 RGB 元组。
 ///
-/// 适用场景：TUI 复用 GUI 色板。示例：`Color32(1,2,3)` -> `(1,2,3)`。
-fn color32_rgb(color: Color32) -> (u8, u8, u8) {
+/// 适用场景：TUI 复用 GUI 色板。示例：`Rgba(1,2,3,255)` -> `(1,2,3)`。
+fn token_rgb(color: gsdv_core::workspace::palette::Rgba) -> (u8, u8, u8) {
     (color.r(), color.g(), color.b())
 }
 

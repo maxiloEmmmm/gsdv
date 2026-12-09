@@ -637,7 +637,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.common.screenshot_request_poll_enabled = true;
+    app.screenshot_request_poll_enabled = true;
     let blocks =
         crate::workspace::markdown_preview::parse("```chart\n{\"type\": \"interval\"}\n```\n");
     let charts = &mut app.common.documents[0].markdown_charts;
@@ -661,7 +661,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
     );
 
     // 图表还在后台准备：轮询到点也不截。
-    app.common.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
+    app.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
     app.handle_screenshot_request_file(&ctx);
     assert!(app.pending_debug_capture.is_some());
 
@@ -669,7 +669,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
     app.common.documents[0]
         .markdown_charts
         .apply_prepared(id, &background, prepared);
-    app.common.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
+    app.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
     app.handle_screenshot_request_file(&ctx);
     assert!(
         app.pending_debug_capture.is_none(),

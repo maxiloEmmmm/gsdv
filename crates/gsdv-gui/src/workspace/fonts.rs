@@ -1,10 +1,12 @@
-use crate::data::{self, FontSettings};
+//! System font scan, settings normalization and font picker filter state (GUI only).
+use crate::workspace::data::{self, FontSettings};
 #[cfg(target_os = "windows")]
 use std::env;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+/// One installed font file offered by the settings font pickers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemFontEntry {
     /// 设置里展示的字体名称。
@@ -17,6 +19,7 @@ pub struct SystemFontEntry {
     pub search_key: String,
 }
 
+/// Scans the platform font directories, e.g. macOS -> `/System/Library/Fonts/*.ttc` entries.
 pub fn scan_system_fonts() -> Vec<SystemFontEntry> {
     let mut fonts = Vec::new();
     for root in system_font_roots() {
@@ -155,6 +158,7 @@ pub fn normalized_font_match_text(text: &str) -> String {
         .collect()
 }
 
+/// Recursively appends font files under `root`, e.g. /Library/Fonts -> [Menlo, PingFang].
 pub fn collect_system_fonts(root: &Path, fonts: &mut Vec<SystemFontEntry>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -180,6 +184,7 @@ pub fn collect_system_fonts(root: &Path, fonts: &mut Vec<SystemFontEntry>) {
     }
 }
 
+/// Platform font directories to scan, e.g. Linux -> /usr/share/fonts and ~/.fonts.
 pub fn system_font_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(target_os = "windows")]
@@ -203,7 +208,7 @@ pub fn system_font_roots() -> Vec<PathBuf> {
     {
         roots.push(PathBuf::from("/System/Library/Fonts"));
         roots.push(PathBuf::from("/Library/Fonts"));
-        if let Some(home) = crate::home::home_dir() {
+        if let Some(home) = gsdv_core::home::home_dir() {
             roots.push(home.join("Library").join("Fonts"));
         }
     }
@@ -211,7 +216,7 @@ pub fn system_font_roots() -> Vec<PathBuf> {
     {
         roots.push(PathBuf::from("/usr/share/fonts"));
         roots.push(PathBuf::from("/usr/local/share/fonts"));
-        if let Some(home) = crate::home::home_dir() {
+        if let Some(home) = gsdv_core::home::home_dir() {
             roots.push(home.join(".local").join("share").join("fonts"));
             roots.push(home.join(".fonts"));
         }
@@ -219,6 +224,7 @@ pub fn system_font_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Whether a path is a supported font file, e.g. a.TTF -> true, a.woff -> false.
 pub fn is_font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -231,8 +237,31 @@ pub fn is_font_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Picker label from the file stem, e.g. Noto_Sans-CJK.ttc -> "Noto Sans CJK".
 pub fn system_font_display_name(path: &Path) -> String {
     path.file_stem()
         .map(|name| name.to_string_lossy().replace(['_', '-'], " "))
         .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+/// Filter text typed into one font picker popup, e.g. " Menlo " -> normalized "menlo".
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FontPickerFilter {
+    /// User-entered filter text.
+    pub text: String,
+    /// Trimmed lowercase filter updated only when text changes.
+    pub normalized: String,
+}
+
+impl FontPickerFilter {
+    /// Clears both raw and normalized font filter text, e.g. "Me" -> "".
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.normalized.clear();
+    }
+
+    /// Updates the prepared search key after input changes, e.g. " Menlo " -> "menlo".
+    pub fn sync_normalized(&mut self) {
+        self.normalized = self.text.trim().to_lowercase();
+    }
 }

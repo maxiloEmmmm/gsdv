@@ -1,5 +1,4 @@
 use super::*;
-pub const SCREENSHOT_REQUEST_FILE: &str = "capture.request";
 
 pub const WORKSPACE_RAIL_WIDTH: f32 = 152.0;
 
@@ -13,8 +12,6 @@ pub const RAIL_EDGE_INSET: f32 = 2.0;
 pub const BOTTOM_BAR_HEIGHT: f32 = 22.0;
 
 pub const AGENT_THEME_RESTART_DELAY: Duration = Duration::from_millis(900);
-
-pub const SCREENSHOT_REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub const FS_WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -456,16 +453,9 @@ pub trait LifecycleActions: WorkspaceHost {
     ///
     /// GUI 与 TUI 共用：到点后由 `enqueue_update_events` 把到期项转成 AppEvent。
     fn next_update_delay(&self) -> Option<Duration> {
-        let mut next = self.screenshot_request_poll_enabled.then(|| {
-            crate::perf_log::count("app.next_update.screenshot_poll");
-            duration_until_due(
-                self.last_screenshot_request_poll,
-                SCREENSHOT_REQUEST_POLL_INTERVAL,
-            )
-        });
         let fs_watch = self.next_fs_watch_dirty_delay();
         count_next_update_candidate("app.next_update.fs_watch", fs_watch);
-        next = min_optional_duration(next, fs_watch);
+        let mut next = fs_watch;
         let workspace_store = self.next_workspace_store_save_delay();
         count_next_update_candidate("app.next_update.workspace_store", workspace_store);
         next = min_optional_duration(next, workspace_store);

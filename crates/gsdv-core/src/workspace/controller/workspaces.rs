@@ -593,7 +593,7 @@ pub trait WorkspacesActions: WorkspaceHost {
                     self.app_language,
                     "Subagent already exists in target workspace",
                 ),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }

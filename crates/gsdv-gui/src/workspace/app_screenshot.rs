@@ -5,7 +5,49 @@
 
 use super::*;
 
+/// 截图请求文件名，位于截图目录下，例如 target/gsdv-screenshots/capture.request。
+pub(super) const SCREENSHOT_REQUEST_FILE: &str = "capture.request";
+/// 截图请求文件的轮询间隔。
+pub(super) const SCREENSHOT_REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// 打开截图请求文件轮询的环境变量，例如 GSDV_SCREENSHOT_REQUEST_POLL=1。
+const SCREENSHOT_REQUEST_POLL_ENV: &str = "GSDV_SCREENSHOT_REQUEST_POLL";
+/// 等图表的调试截图最多等多久（之后照常截，图表还在准备也截）。
+pub(super) const DEBUG_CAPTURE_SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// egui 截图请求的用途。
+#[derive(Debug, Clone)]
+pub(super) enum ScreenshotPurpose {
+    /// 普通截图：落盘并复制到剪贴板。
+    UserCapture {
+        /// 截图落盘路径。
+        path: PathBuf,
+    },
+}
+
+/// 是否开启截图请求文件轮询，例如 GSDV_SCREENSHOT_REQUEST_POLL=on -> true。
+pub(super) fn screenshot_request_poll_enabled() -> bool {
+    env::var_os(SCREENSHOT_REQUEST_POLL_ENV)
+        .and_then(|value| value.into_string().ok())
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
+}
+
 impl GsdvGuiApp {
+    /// 截图轮询的下一个截止时间，例如上次轮询 100ms 前 -> 150ms；未开启轮询 -> None。
+    pub(super) fn next_screenshot_poll_delay(&self) -> Option<Duration> {
+        self.screenshot_request_poll_enabled.then(|| {
+            crate::workspace::perf_log::count("app.next_update.screenshot_poll");
+            duration_until_due(
+                self.last_screenshot_request_poll,
+                SCREENSHOT_REQUEST_POLL_INTERVAL,
+            )
+        })
+    }
+
+    /// GUI 的最近业务截止时间：共享截止时间与截图轮询取较早者，例如 4s 与 250ms -> 250ms。
+    pub(super) fn next_gui_update_delay(&self) -> Option<Duration> {
+        min_optional_duration(self.next_update_delay(), self.next_screenshot_poll_delay())
+    }
+
     /// 处理 input runtime 投递的截图结果。
     pub(super) fn handle_screenshot_captured(
         &mut self,
@@ -39,16 +81,16 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn handle_screenshot_request_file(&mut self, ctx: &egui::Context) {
-        if !self.common.screenshot_request_poll_enabled {
+        if !self.screenshot_request_poll_enabled {
             return;
         }
         if self.screenshot_request_read_in_flight {
             return;
         }
-        if self.common.last_screenshot_request_poll.elapsed() < SCREENSHOT_REQUEST_POLL_INTERVAL {
+        if self.last_screenshot_request_poll.elapsed() < SCREENSHOT_REQUEST_POLL_INTERVAL {
             return;
         }
-        self.common.last_screenshot_request_poll = Instant::now();
+        self.last_screenshot_request_poll = Instant::now();
         if let Some((source, deadline)) = self.pending_debug_capture {
             let settled = self
                 .active_document()
@@ -148,7 +190,7 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn next_screenshot_path(&mut self, source: &str) -> PathBuf {
-        self.common.screenshot_sequence = self.common.screenshot_sequence.saturating_add(1);
+        self.screenshot_sequence = self.screenshot_sequence.saturating_add(1);
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis())
@@ -164,7 +206,7 @@ impl GsdvGuiApp {
             .unwrap_or("empty");
         screenshot_dir().join(format!(
             "gsdv-{millis}-{mode}-{source}-{}.png",
-            self.common.screenshot_sequence
+            self.screenshot_sequence
         ))
     }
 }

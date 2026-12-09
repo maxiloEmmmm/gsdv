@@ -21,11 +21,6 @@ impl WorkspaceApp {
             self.common.pending_language_settings_save = false;
             self.spawn_app_language_save(self.common.app_language);
         }
-        if self.common.pending_font_settings_save {
-            self.common.pending_font_settings_save = false;
-
-            self.spawn_font_settings_save(self.font_settings.clone());
-        }
         if self.common.pending_network_settings_save {
             self.common.pending_network_settings_save = false;
             self.spawn_network_settings_save(self.common.workspace.network_settings.clone());

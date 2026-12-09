@@ -18,13 +18,12 @@ use shared::LayerKind;
 
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
-    self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
-    WorkspaceActivity, WorkspaceViewData,
+    self, AppLanguage, CenterMode, InitialGuiData, NetworkSettings, OutlineNode, WorkspaceActivity,
+    WorkspaceViewData,
 };
 use crate::workspace::i18n;
 use crate::workspace::local_image;
 use gsdv_core::workspace::agent_slots::AgentSlotId;
-use gsdv_core::workspace::fonts::SystemFontEntry;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
 use gsdv_core::workspace::nmk::{NmkInput, Presentation, RuntimeEvent};
@@ -42,8 +41,6 @@ use crate::workspace::workflow::{
     workflow_steps_for_display, workflow_tasks, workflow_tasks_for_display, workflow_trees,
     workflow_trees_for_display,
 };
-
-use crate::workspace::frontend::Color32;
 
 use notify::Watcher;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,9 +74,6 @@ mod app_extra_tools {}
 mod app_agent;
 
 use gsdv_core::workspace::agent_slots as app_chrome;
-
-use app_fonts::*;
-use gsdv_core::workspace::fonts as app_fonts;
 
 use gsdv_core::workspace::markdown_outline as app_markdown;
 
@@ -134,8 +128,6 @@ struct WorkspaceApp {
     ///
     /// 消费时临时取出，避免和 `&mut self` 的事件处理冲突；只在 UI 线程访问。
     event_loop: Option<uiloop::Runtime<AppEvent>>,
-
-    font_settings: FontSettings,
 }
 
 struct NativePomodoro {
@@ -224,13 +216,8 @@ impl WorkspaceApp {
         self.restart_remote_server(ctx, false);
     }
 
-    fn new_with_font_settings(
-        mut value: InitialGuiData,
-        agent_launch: AgentLaunchConfig,
-        mut font_settings: FontSettings,
-        system_fonts: Vec<SystemFontEntry>,
-    ) -> Self {
-        normalize_font_settings(&mut font_settings, &system_fonts);
+    /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
+    fn new(mut value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
         for workspace in &mut value.workspaces {
             if workspace.center_mode == CenterMode::Terminal {
                 workspace.center_mode = CenterMode::Agent;
@@ -270,8 +257,6 @@ impl WorkspaceApp {
             app_event_tx: app_event_tx.clone(),
             event_loop: Some(event_loop),
 
-            font_settings,
-
             common: shared::WorkspaceState::new(
                 value,
                 agent_launch,
@@ -279,7 +264,6 @@ impl WorkspaceApp {
                 background_runtime,
                 workspace_events,
                 NativePomodoro::new(Instant::now()),
-                false,
             ),
         };
         app.sync_fs_watches();
@@ -401,14 +385,6 @@ impl From<InitialGuiData> for WorkspaceApp {
     }
 }
 impl WorkspaceApp {
-    fn new(value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
-        Self::new_with_font_settings(
-            value,
-            agent_launch,
-            data::load_font_settings(),
-            scan_system_fonts(),
-        )
-    }
     /// Send a native or workspace command to the same event drain.
     fn queue_app_event(&self, event: AppEvent) {
         gsdv_core::perf_log::count("app.queue_event");

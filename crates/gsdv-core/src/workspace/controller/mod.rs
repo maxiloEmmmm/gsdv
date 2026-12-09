@@ -11,7 +11,6 @@ use crate::workspace::{
     markdown_outline::*,
     model::*,
     nmk::{Presentation, RuntimeEvent, WorkspaceRuntime},
-    palette::{self as theme, Color32},
     remote::{self, *},
     terminal_host::*,
     terminal_sessions::*,

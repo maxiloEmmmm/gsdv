@@ -86,14 +86,14 @@ impl GsdvGuiApp {
                 ctx.copy_text(absolute.to_string_lossy().to_string());
                 self.push_toast(
                     i18n::text(self.common.app_language, "Copied absolute path"),
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
             OutlineAction::CopyRelative(path) => {
                 ctx.copy_text(path.to_string_lossy().to_string());
                 self.push_toast(
                     i18n::text(self.common.app_language, "Copied relative path"),
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
             OutlineAction::Reveal(path) => {
@@ -125,7 +125,7 @@ impl GsdvGuiApp {
         let Some(path) = data::normalize_attached_outline_dir(path) else {
             self.push_toast(
                 i18n::text(self.common.app_language, "Directory not found"),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         };
@@ -135,7 +135,7 @@ impl GsdvGuiApp {
         if workspace.attached_outline_dirs.contains(&path) {
             self.push_toast(
                 i18n::text(self.common.app_language, "Directory already attached"),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }
@@ -190,7 +190,7 @@ impl GsdvGuiApp {
             } else {
                 i18n::text(self.common.app_language, "Outline all files")
             },
-            theme::success(),
+            ToastLevel::Success,
         );
         self.request_app_repaint();
     }
@@ -210,7 +210,7 @@ impl GsdvGuiApp {
                     } else {
                         i18n::text(self.common.app_language, "Favorite removed")
                     },
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
             OutlineFavoriteScope::Workspace => {
@@ -227,7 +227,7 @@ impl GsdvGuiApp {
                     } else {
                         i18n::text(self.common.app_language, "Favorite removed")
                     },
-                    theme::success(),
+                    ToastLevel::Success,
                 );
             }
         }
@@ -265,7 +265,7 @@ impl GsdvGuiApp {
         if recent_paths.is_empty() {
             self.push_toast(
                 i18n::text(self.common.app_language, "No recent Markdown files"),
-                theme::warning(),
+                ToastLevel::Warning,
             );
             return;
         }

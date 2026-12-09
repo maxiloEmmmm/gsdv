@@ -103,7 +103,7 @@ impl GsdvGuiApp {
                 self.common.app_language,
                 "Agent will restart to apply the theme",
             ),
-            theme::warning(),
+            ToastLevel::Warning,
         );
     }
 

@@ -421,10 +421,10 @@ fn expired_toasts_are_removed_by_event_not_by_paint() {
     });
     app.push_global_layer(AppLayer::Toast(Toast {
         message: "old".into(),
-        color: gsdv_core::workspace::palette::Color32::from_gray(255),
+        level: gsdv_core::workspace::model::ToastLevel::Info,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
     }));
-    app.push_toast("fresh", Color32::WHITE);
+    app.push_toast("fresh", ToastLevel::Info);
     assert_eq!(app.next_toast_expiration_delay(), Some(Duration::ZERO));
 
     app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(50));
@@ -447,7 +447,7 @@ fn egui_hidden_window_still_runs_business_deadlines_without_spinning() {
     sim.hidden = true;
     app.push_global_layer(AppLayer::Toast(Toast {
         message: "expiring".into(),
-        color: gsdv_core::workspace::palette::Color32::from_gray(255),
+        level: gsdv_core::workspace::model::ToastLevel::Info,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME + Duration::from_millis(200),
     }));
     // 隐藏状态下的唤醒：让 eframe 跑一次 logic，登记截止时间。

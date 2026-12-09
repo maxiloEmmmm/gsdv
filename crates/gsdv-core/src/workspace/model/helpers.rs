@@ -26,13 +26,6 @@ pub fn document_open_mode(current: CenterMode) -> CenterMode {
     }
 }
 
-/// Returns whether optional screenshot request file polling is enabled.
-pub fn screenshot_request_poll_enabled() -> bool {
-    env::var_os(SCREENSHOT_REQUEST_POLL_ENV)
-        .and_then(|value| value.into_string().ok())
-        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
-}
-
 /// Normalizes paths for watcher registration and event matching.
 pub fn comparable_watch_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -133,10 +126,6 @@ pub fn pomodoro_warning_progress(settings: &RuntimeSettings) -> f32 {
     );
     1.0 - f32::from(remaining) / 100.0
 }
-
-/// 等图表的调试截图最多等多久（之后照常截，图表还在准备也截）。
-pub const DEBUG_CAPTURE_SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const SCREENSHOT_REQUEST_POLL_ENV: &str = "GSDV_SCREENSHOT_REQUEST_POLL";
 
 pub const WORKSPACE_WATCH_IGNORED_DIRS: &[&str] = &[
     ".git",

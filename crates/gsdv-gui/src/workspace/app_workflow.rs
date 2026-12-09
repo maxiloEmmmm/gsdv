@@ -349,7 +349,7 @@ impl GsdvGuiApp {
         ctx.copy_text(path);
         self.push_toast(
             i18n::text(self.common.app_language, "Workflow path copied"),
-            theme::success(),
+            ToastLevel::Success,
         );
     }
 

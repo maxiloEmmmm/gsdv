@@ -1,6 +1,6 @@
 use crate::agent::{AgentKind, AgentLaunchConfig};
-use crate::data::{self, NetworkSettings, WorkspaceActivity};
-use crate::workspace::palette::Color32;
+use crate::data::{self, NetworkSettings, ThemeMode, WorkspaceActivity};
+use crate::workspace::palette::{self, Rgba};
 /// Signal that a terminal frame is ready, e.g. PTY output → wake the active frontend.
 pub type TerminalWake = Arc<dyn Fn() + Send + Sync>;
 use crate::pty_events::TerminalEventProxy;
@@ -8,7 +8,6 @@ pub use crate::terminal_launch::{HelixLaunchSpec, TerminalSurfaceKind, TerminalW
 use crate::terminal_launch::{
     helix_args, terminal_args, terminal_command, terminal_env, terminal_working_directory,
 };
-use crate::workspace::palette as gui_theme;
 use alacritty_terminal::event::{Event as PtyEvent, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -57,7 +56,7 @@ pub struct WorkspaceTerminalHost {
     /// terminal runtime 独立消费 PTY 后写入的轻量 UI 状态。
     pub runtime_state: Arc<Mutex<TerminalRuntimeState>>,
     /// 当前主题，供 terminal runtime 回复 OSC dynamic color query。
-    pub runtime_theme_mode: Arc<Mutex<gui_theme::ThemeMode>>,
+    pub runtime_theme_mode: Arc<Mutex<ThemeMode>>,
     /// 本机字符界面输出订阅的轻量变化信号。
     pub tui_output_tx: watch::Sender<u64>,
     /// Web 客户端订阅当前 Agent 时使用的轻量变化信号。
@@ -122,7 +121,7 @@ impl WorkspaceTerminalHost {
         agent_launch: &AgentLaunchConfig,
         network_settings: &NetworkSettings,
 
-        theme_mode: gui_theme::ThemeMode,
+        theme_mode: ThemeMode,
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
         agent_session_id: Option<&str>,
@@ -318,7 +317,7 @@ impl WorkspaceTerminalHost {
         spec: HelixLaunchSpec,
         network_settings: &NetworkSettings,
 
-        theme_mode: gui_theme::ThemeMode,
+        theme_mode: ThemeMode,
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
     ) -> Result<Self> {
@@ -541,7 +540,7 @@ pub struct TerminalRemoteOutputSource {
     /// alacritty terminal grid 共享状态。
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
     /// 最新 UI 主题，用于把 ANSI 颜色解析成稳定 RGB。
-    theme_mode: Arc<Mutex<gui_theme::ThemeMode>>,
+    theme_mode: Arc<Mutex<ThemeMode>>,
     /// terminal 输出变化序号接收端。
     output_rx: watch::Receiver<u64>,
 }
@@ -555,7 +554,7 @@ pub struct TerminalTuiOutputSource {
     /// alacritty terminal grid 共享状态。
     term: Arc<FairMutex<Term<TerminalEventProxy>>>,
     /// 最新 UI 主题，用于生成 ANSI 样式。
-    theme_mode: Arc<Mutex<gui_theme::ThemeMode>>,
+    theme_mode: Arc<Mutex<ThemeMode>>,
     /// 本机字符界面专用输出变化序号。
     output_rx: watch::Receiver<u64>,
 }
@@ -572,7 +571,7 @@ pub type TerminalTuiOutputState = termframe::term::TermView;
 /// 把 gsdv 主题应用到嵌入终端 cell 颜色。
 ///
 /// 适用场景：TUI 编码 ANSI 行。示例：Dark 主题 -> GUI 实际绘制的 RGB（含 dim、inverse）。
-struct TuiTermPalette(gui_theme::ThemeMode);
+struct TuiTermPalette(ThemeMode);
 
 impl termframe::term::Palette for TuiTermPalette {
     fn cell_colors(
@@ -589,8 +588,8 @@ impl termframe::term::Palette for TuiTermPalette {
 
     fn key(&self) -> u64 {
         match self.0 {
-            gui_theme::ThemeMode::Light => 1,
-            gui_theme::ThemeMode::Dark => 2,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
         }
     }
 }
@@ -778,9 +777,9 @@ struct TerminalRemoteRowSignature {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TerminalRemoteRunStyle {
     /// 已解析的前景色。
-    fg: Color32,
+    fg: Rgba,
     /// 已解析的背景色。
-    bg: Color32,
+    bg: Rgba,
     /// 是否粗体。
     bold: bool,
     /// 是否斜体。
@@ -959,7 +958,7 @@ struct TerminalRuntimeDrainer {
     /// drainer 写入、UI 读取的共享状态。
     runtime_state: Arc<Mutex<TerminalRuntimeState>>,
     /// 最新 UI 主题。
-    runtime_theme_mode: Arc<Mutex<gui_theme::ThemeMode>>,
+    runtime_theme_mode: Arc<Mutex<ThemeMode>>,
     /// 向 AppEvent 队列投递轻量通知的出口。
     event_sink: TerminalRuntimeEventSink,
 }
@@ -1003,7 +1002,7 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
                 .runtime_theme_mode
                 .lock()
                 .map(|mode| *mode)
-                .unwrap_or(gui_theme::ThemeMode::Dark);
+                .unwrap_or(ThemeMode::Dark);
             if let Some(term) = drainer.term.upgrade()
                 && let Some(response) = terminal_color_response(&term, index, &*formatter, mode)
             {
@@ -1093,7 +1092,7 @@ fn terminal_color_response(
     term: &Arc<FairMutex<Term<TerminalEventProxy>>>,
     index: usize,
     formatter: &(dyn Fn(Rgb) -> String + Sync + Send + 'static),
-    mode: gui_theme::ThemeMode,
+    mode: ThemeMode,
 ) -> Option<String> {
     let term = term.lock();
     let content = term.renderable_content();
@@ -1408,7 +1407,7 @@ fn terminal_remote_snapshot(source: &TerminalRemoteOutputSource) -> TerminalRemo
         .theme_mode
         .lock()
         .map(|mode| *mode)
-        .unwrap_or(gui_theme::ThemeMode::Dark);
+        .unwrap_or(ThemeMode::Dark);
     let content = term.renderable_content();
     let grid = term.grid();
     let cols = grid.columns();
@@ -1482,11 +1481,11 @@ fn terminal_remote_snapshot(source: &TerminalRemoteOutputSource) -> TerminalRemo
 /// 返回本机字符界面生成 ANSI 时使用的主题。
 ///
 /// 适用场景：theme mutex 被 poisoned 时回退。示例：lock error -> dark。
-fn terminal_tui_theme_mode(theme_mode: &Arc<Mutex<gui_theme::ThemeMode>>) -> gui_theme::ThemeMode {
+fn terminal_tui_theme_mode(theme_mode: &Arc<Mutex<ThemeMode>>) -> ThemeMode {
     theme_mode
         .lock()
         .map(|mode| *mode)
-        .unwrap_or(gui_theme::ThemeMode::Dark)
+        .unwrap_or(ThemeMode::Dark)
 }
 
 /// 把 cell 追加到当前行，相邻同样式内容只复用已有 run。
@@ -1497,7 +1496,7 @@ fn terminal_remote_push_cell(
     current_style: &mut Option<TerminalRemoteRunStyle>,
     cell: &Cell,
     colors: &alacritty_terminal::term::color::Colors,
-    mode: gui_theme::ThemeMode,
+    mode: ThemeMode,
 ) {
     let style = terminal_remote_run_style(cell, colors, mode);
     if current_style.as_ref() == Some(&style)
@@ -1529,7 +1528,7 @@ fn terminal_remote_push_cell(
 fn terminal_remote_run_style(
     cell: &Cell,
     colors: &alacritty_terminal::term::color::Colors,
-    mode: gui_theme::ThemeMode,
+    mode: ThemeMode,
 ) -> TerminalRemoteRunStyle {
     let (fg, bg) = terminal_cell_colors(cell, false, colors, mode);
     TerminalRemoteRunStyle {
@@ -1560,20 +1559,20 @@ fn terminal_remote_append_cell_text(text: &mut String, cell: &Cell) {
 }
 
 /// 把 egui 颜色序列化成 remote API 约定的 RGB 字符串。
-fn terminal_remote_color(color: Color32) -> String {
+fn terminal_remote_color(color: Rgba) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
 /// 构造 remote Web 可直接使用的 terminal 调色板。
 ///
 /// Example: `Dark` -> palette uses the same default colors as OSC 10/11/12.
-fn terminal_remote_palette(mode: gui_theme::ThemeMode) -> TerminalRemotePalette {
+fn terminal_remote_palette(mode: ThemeMode) -> TerminalRemotePalette {
     TerminalRemotePalette {
-        foreground: terminal_remote_color(gui_theme::terminal_text_for(mode)),
-        background: terminal_remote_color(gui_theme::bg_for(mode)),
-        cursor: terminal_remote_color(gui_theme::terminal_text_for(mode)),
-        muted: terminal_remote_color(gui_theme::muted_for(mode)),
-        primary: terminal_remote_color(gui_theme::primary_for(mode)),
+        foreground: terminal_remote_color(palette::terminal_text_for(mode)),
+        background: terminal_remote_color(palette::bg_for(mode)),
+        cursor: terminal_remote_color(palette::terminal_text_for(mode)),
+        muted: terminal_remote_color(palette::muted_for(mode)),
+        primary: terminal_remote_color(palette::primary_for(mode)),
     }
 }
 
@@ -2005,8 +2004,8 @@ pub fn terminal_cell_colors(
     cell: &Cell,
     selected: bool,
     colors: &alacritty_terminal::term::color::Colors,
-    mode: gui_theme::ThemeMode,
-) -> (Color32, Color32) {
+    mode: ThemeMode,
+) -> (Rgba, Rgba) {
     let mut fg = terminal_ansi_color(cell.fg, cell.flags, colors, mode);
     let mut bg = terminal_ansi_color(cell.bg, Flags::empty(), colors, mode);
     if cell.flags.intersects(Flags::DIM | Flags::DIM_BOLD) {
@@ -2023,8 +2022,8 @@ fn terminal_ansi_color(
     color: Color,
     _flags: Flags,
     _colors: &alacritty_terminal::term::color::Colors,
-    mode: gui_theme::ThemeMode,
-) -> Color32 {
+    mode: ThemeMode,
+) -> Rgba {
     match color {
         Color::Spec(rgb) => rgb_color(rgb),
         // Codex 会用 Cyan 样式渲染附件占位符。
@@ -2037,31 +2036,31 @@ fn terminal_ansi_color(
 }
 
 /// Converts vte RGB colors to egui colors.
-fn rgb_color(rgb: Rgb) -> Color32 {
-    Color32::from_rgb(rgb.r, rgb.g, rgb.b)
+fn rgb_color(rgb: Rgb) -> Rgba {
+    Rgba::from_rgb(rgb.r, rgb.g, rgb.b)
 }
 
 /// Resolves named terminal colors from the gsdv theme.
-fn named_terminal_color(named: NamedColor, mode: gui_theme::ThemeMode) -> Color32 {
+fn named_terminal_color(named: NamedColor, mode: ThemeMode) -> Rgba {
     match named {
-        NamedColor::Foreground | NamedColor::BrightForeground => gui_theme::terminal_text_for(mode),
-        NamedColor::Background => gui_theme::bg_for(mode),
-        NamedColor::Cursor => gui_theme::terminal_text_for(mode),
-        NamedColor::Black => gui_theme::bg_for(mode),
-        NamedColor::Red | NamedColor::BrightRed | NamedColor::DimRed => gui_theme::danger_for(mode),
+        NamedColor::Foreground | NamedColor::BrightForeground => palette::terminal_text_for(mode),
+        NamedColor::Background => palette::bg_for(mode),
+        NamedColor::Cursor => palette::terminal_text_for(mode),
+        NamedColor::Black => palette::bg_for(mode),
+        NamedColor::Red | NamedColor::BrightRed | NamedColor::DimRed => palette::danger_for(mode),
         NamedColor::Green | NamedColor::BrightGreen | NamedColor::DimGreen => {
-            gui_theme::success_for(mode)
+            palette::success_for(mode)
         }
         NamedColor::Yellow | NamedColor::BrightYellow | NamedColor::DimYellow => {
-            gui_theme::warning_for(mode)
+            palette::warning_for(mode)
         }
         NamedColor::Blue | NamedColor::BrightBlue | NamedColor::DimBlue => {
-            gui_theme::primary_for(mode)
+            palette::primary_for(mode)
         }
-        NamedColor::White | NamedColor::DimWhite => gui_theme::terminal_white_for(mode),
-        NamedColor::BrightWhite => gui_theme::terminal_bright_white_for(mode),
+        NamedColor::White | NamedColor::DimWhite => palette::terminal_white_for(mode),
+        NamedColor::BrightWhite => palette::terminal_bright_white_for(mode),
         NamedColor::BrightBlack | NamedColor::DimBlack | NamedColor::DimForeground => {
-            gui_theme::muted_for(mode)
+            palette::muted_for(mode)
         }
         NamedColor::Magenta => terminal_magenta_for(mode),
         NamedColor::BrightMagenta => terminal_bright_magenta_for(mode),
@@ -2073,7 +2072,7 @@ fn named_terminal_color(named: NamedColor, mode: gui_theme::ThemeMode) -> Color3
 }
 
 /// Resolves 256-color palette indexes for terminal applications.
-fn indexed_terminal_color(index: u8, mode: gui_theme::ThemeMode) -> Color32 {
+fn indexed_terminal_color(index: u8, mode: ThemeMode) -> Rgba {
     if let Some(color) = terminal_color(index as usize, mode) {
         return color;
     }
@@ -2083,13 +2082,13 @@ fn indexed_terminal_color(index: u8, mode: gui_theme::ThemeMode) -> Color32 {
             let r = xterm_color_component(value / 36);
             let g = xterm_color_component((value / 6) % 6);
             let b = xterm_color_component(value % 6);
-            Color32::from_rgb(r, g, b)
+            Rgba::from_rgb(r, g, b)
         }
         232..=255 => {
             let value = 8 + (index - 232) * 10;
-            Color32::from_gray(value)
+            Rgba::from_gray(value)
         }
-        _ => gui_theme::terminal_text_for(mode),
+        _ => palette::terminal_text_for(mode),
     }
 }
 
@@ -2099,56 +2098,44 @@ fn xterm_color_component(value: u8) -> u8 {
 }
 
 /// 返回当前主题的 terminal magenta。
-fn terminal_magenta_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_magenta_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0xAA, 0x75, 0x9F)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0xAA, 0x75, 0x9F),
     }
 }
 
 /// 返回兼容既有主题的 bright magenta。
-fn terminal_bright_magenta_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_bright_magenta_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0xC2, 0x8C, 0xB8)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0xC2, 0x8C, 0xB8),
     }
 }
 
 /// 返回兼容既有主题的 dim magenta。
-fn terminal_dim_magenta_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_dim_magenta_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0x70, 0x4D, 0x68)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0x70, 0x4D, 0x68),
     }
 }
 
 /// 返回当前主题的 terminal cyan。
-fn terminal_cyan_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_cyan_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0x75, 0xB5, 0xAA)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0x75, 0xB5, 0xAA),
     }
 }
 
 /// 返回兼容既有主题的 bright cyan。
-fn terminal_bright_cyan_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_bright_cyan_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0x93, 0xD3, 0xC3)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0x93, 0xD3, 0xC3),
     }
 }
 
 /// 返回兼容既有主题的 dim cyan。
-fn terminal_dim_cyan_for(mode: gui_theme::ThemeMode) -> Color32 {
+fn terminal_dim_cyan_for(mode: ThemeMode) -> Rgba {
     match mode {
-        gui_theme::ThemeMode::Light | gui_theme::ThemeMode::Dark => {
-            Color32::from_rgb(0x4D, 0x77, 0x70)
-        }
+        ThemeMode::Light | ThemeMode::Dark => Rgba::from_rgb(0x4D, 0x77, 0x70),
     }
 }
 
@@ -2255,7 +2242,7 @@ fn exit_status_label(code: i32) -> String {
 pub fn terminal_query_rgb(
     index: usize,
     colors: &terminal_color_table::Colors,
-    mode: gui_theme::ThemeMode,
+    mode: ThemeMode,
 ) -> Option<Rgb> {
     if index < terminal_color_table::COUNT
         && let Some(rgb) = colors[index]
@@ -2274,21 +2261,21 @@ pub fn terminal_query_rgb(
     })
 }
 
-fn terminal_color(index: usize, mode: gui_theme::ThemeMode) -> Option<Color32> {
+fn terminal_color(index: usize, mode: ThemeMode) -> Option<Rgba> {
     match index {
-        TERMINAL_FOREGROUND_COLOR_INDEX => Some(gui_theme::terminal_text_for(mode)),
-        TERMINAL_BACKGROUND_COLOR_INDEX => Some(gui_theme::bg_for(mode)),
-        TERMINAL_CURSOR_COLOR_INDEX => Some(gui_theme::terminal_text_for(mode)),
-        0 => Some(gui_theme::bg_for(mode)),
-        1 | 9 => Some(gui_theme::danger_for(mode)),
-        2 | 10 => Some(gui_theme::success_for(mode)),
-        3 | 11 => Some(gui_theme::warning_for(mode)),
-        4 | 12 => Some(gui_theme::primary_for(mode)),
+        TERMINAL_FOREGROUND_COLOR_INDEX => Some(palette::terminal_text_for(mode)),
+        TERMINAL_BACKGROUND_COLOR_INDEX => Some(palette::bg_for(mode)),
+        TERMINAL_CURSOR_COLOR_INDEX => Some(palette::terminal_text_for(mode)),
+        0 => Some(palette::bg_for(mode)),
+        1 | 9 => Some(palette::danger_for(mode)),
+        2 | 10 => Some(palette::success_for(mode)),
+        3 | 11 => Some(palette::warning_for(mode)),
+        4 | 12 => Some(palette::primary_for(mode)),
         5 | 13 => Some(terminal_magenta_for(mode)),
         6 | 14 => Some(terminal_cyan_for(mode)),
-        7 => Some(gui_theme::terminal_white_for(mode)),
-        8 => Some(gui_theme::muted_for(mode)),
-        15 => Some(gui_theme::terminal_bright_white_for(mode)),
+        7 => Some(palette::terminal_white_for(mode)),
+        8 => Some(palette::muted_for(mode)),
+        15 => Some(palette::terminal_bright_white_for(mode)),
         _ => None,
     }
 }
@@ -2705,7 +2692,7 @@ impl WorkspaceTerminalHost {
         agent_launch: &AgentLaunchConfig,
         network_settings: &NetworkSettings,
 
-        theme_mode: gui_theme::ThemeMode,
+        theme_mode: ThemeMode,
         runtime_handle: Handle,
         event_sink: TerminalRuntimeEventSink,
     ) -> Result<Self> {
@@ -2942,7 +2929,7 @@ impl WorkspaceTerminalHost {
     }
 
     /// 更新 terminal runtime 回复 OSC dynamic color query 使用的主题。
-    pub fn set_runtime_theme_mode(&self, theme_mode: gui_theme::ThemeMode) {
+    pub fn set_runtime_theme_mode(&self, theme_mode: ThemeMode) {
         if let Ok(mut current) = self.runtime_theme_mode.lock() {
             *current = theme_mode;
         }
