@@ -338,12 +338,16 @@ async fn land(repo: &Path, trunk: &str, input: &LandInput) -> Result<Landed, any
                         Advanced::Done => {}
                         Advanced::Overlap(paths) => return Ok(Landed::Blocked(paths)),
                         Advanced::Moved(_) => return Ok(Landed::Moved),
-                        Advanced::Switched(now) => return Ok(Landed::Switched(now)),
+                        Advanced::Held(path) => {
+                            return Ok(Landed::Switched(Some(path.display().to_string())));
+                        }
                     }
                 }
             }
             Advanced::Moved(_) => return Ok(Landed::Moved),
-            Advanced::Switched(now) => return Ok(Landed::Switched(now)),
+            Advanced::Held(path) => {
+                return Ok(Landed::Switched(Some(path.display().to_string())));
+            }
         }
     }
     for branch in &input.branches {

@@ -299,20 +299,7 @@ pub async fn archive(repo: &Path, branch: &str) -> Result<()> {
 
 /// Worktrees that have `branch` checked out, e.g. nmk/c84 -> [~/.gsdv/nmk/…/worktrees/k3].
 async fn trees_on(repo: &Path, branch: &str) -> Result<Vec<PathBuf>> {
-    let listed = git(repo, &["worktree", "list", "--porcelain"], &[]).await?;
-    let wanted = format!("branch {HEADS}{branch}");
-    let mut found = Vec::new();
-    let mut path = None;
-    for line in listed.lines() {
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(rest));
-        } else if line == wanted
-            && let Some(path) = path.take()
-        {
-            found.push(path);
-        }
-    }
-    Ok(found)
+    nmk_trunk::holders(repo, branch).await
 }
 
 /// Delete archive tags older than [`ARCHIVE_SECS`], e.g. nmk/archive/c70 from 8 days ago.

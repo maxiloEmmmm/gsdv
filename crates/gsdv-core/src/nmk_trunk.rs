@@ -6,7 +6,7 @@
 //! the user's own index keeps what they staged.
 use super::nmk_git::{command, git, git_exit};
 use anyhow::{Result, bail};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -134,37 +134,92 @@ pub async fn squash_commit(
     Ok(Squashed::Commit(commit, files))
 }
 
-/// What advancing the trunk came to.
+/// What advancing a branch came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Advanced {
-    /// The trunk and the shared checkout are at the new commit.
+    /// The branch (and the user's checkout of it, if any) is at the new commit.
     Done,
-    /// Uncommitted changes in the shared checkout touch these paths; nothing was written.
+    /// Uncommitted changes in the user's checkout of the branch touch these paths; nothing
+    /// was written.
     Overlap(Vec<String>),
-    /// The trunk is no longer at the expected commit (the user committed); nothing written.
+    /// The branch is no longer at the expected commit (the user committed); nothing written.
     Moved(String),
-    /// The shared checkout is on another branch now, e.g. Some("feature"); nothing written.
-    Switched(Option<String>),
+    /// Another worktree than the repository directory has the branch checked out, e.g.
+    /// /src/other-wt; nothing written.
+    Held(PathBuf),
 }
 
-/// Move `branch` from `old` to `new` in the shared checkout `repo`, the way `git merge
-/// --ff-only` would update its files: a two-tree `read-tree -m -u old new` on the checkout's
-/// own index (only paths that differ are written; the user's other edits and staged changes
-/// stay; an edited path in the way is refused), while a prepared ref transaction holds the
-/// branch lock.
-/// Example: (main, 1b42a4e, 7c0d9e1), user edited an unrelated file -> Done, edit kept.
+/// Worktrees of `repo` that have `branch` checked out, e.g. main -> [/w/svc/a]. Paths are as
+/// git lists them (resolved).
+pub async fn holders(repo: &Path, branch: &str) -> Result<Vec<PathBuf>> {
+    let listed = git(repo, &["worktree", "list", "--porcelain"], &[]).await?;
+    let wanted = format!("branch {HEADS}{branch}");
+    let mut found = Vec::new();
+    let mut path = None;
+    for line in listed.lines() {
+        if let Some(rest) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(rest));
+        } else if line == wanted
+            && let Some(path) = path.take()
+        {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether two paths name the same directory, e.g. /tmp/w and /private/tmp/w on macOS.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Who has the branch checked out, from `repo`'s point of view.
+enum Holder {
+    /// Nobody: only the ref moves.
+    Nobody,
+    /// The repository directory itself (the user's checkout).
+    Repo,
+    /// Another worktree.
+    Other(PathBuf),
+}
+
+/// Classify the worktrees holding `branch`, e.g. [] -> Nobody, [/w/svc/a] -> Repo.
+async fn holder(repo: &Path, branch: &str) -> Result<Holder> {
+    let trees = holders(repo, branch).await?;
+    if trees.is_empty() {
+        return Ok(Holder::Nobody);
+    }
+    if let Some(other) = trees.iter().find(|tree| !same_dir(tree, repo)) {
+        return Ok(Holder::Other(other.clone()));
+    }
+    Ok(Holder::Repo)
+}
+
+/// Move `branch` of `repo` from `old` to `new` by who has it checked out (design 2.4): nobody
+/// -> only the ref (`update-ref` with the old value, CAS); the repository directory -> the way
+/// `git merge --ff-only` would update its files, a two-tree `read-tree -m -u old new` on its own
+/// index (only paths that differ are written; the user's other edits and staged changes stay;
+/// an edited path in the way is refused); another worktree -> `Held`, nothing written. The
+/// check is repeated under the branch lock of a prepared ref transaction.
+/// Example: (svc/a on feature, main, 1b42a4e, 7c0d9e1) -> Done, only refs/heads/main moved.
 pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<Advanced> {
-    let current = current_branch(repo).await?;
-    if current.as_deref() != Some(branch) {
-        return Ok(Advanced::Switched(current));
+    let first = holder(repo, branch).await?;
+    if let Holder::Other(path) = first {
+        return Ok(Advanced::Held(path));
     }
     match branch_head(repo, branch).await? {
         Some(head) if head == old => {}
         Some(head) => return Ok(Advanced::Moved(head)),
-        None => bail!("trunk branch {branch} is gone"),
+        None => bail!("branch {branch} is gone"),
     }
-    // Stale stat data would make unchanged files look edited; exit 1 just means "dirty".
-    let _ = git_exit(repo, &["update-index", "-q", "--refresh"], &[]).await?;
+    let checked_out = matches!(first, Holder::Repo);
+    if checked_out {
+        // Stale stat data would make unchanged files look edited; exit 1 just means "dirty".
+        let _ = git_exit(repo, &["update-index", "-q", "--refresh"], &[]).await?;
+    }
     let name = format!("{HEADS}{branch}");
     let mut transaction = command(repo)
         .await
@@ -195,31 +250,43 @@ pub async fn advance(repo: &Path, branch: &str, old: &str, new: &str) -> Result<
             String::from_utf8_lossy(&error.stderr).trim()
         );
     }
-    // Check again under the branch lock before touching the checkout.
-    let current = current_branch(repo).await?;
-    if current.as_deref() != Some(branch) {
+    // Check again under the branch lock before touching any checkout.
+    let now = holder(repo, branch).await?;
+    let same = matches!(
+        (&first, &now),
+        (Holder::Nobody, Holder::Nobody) | (Holder::Repo, Holder::Repo)
+    );
+    if !same {
         drop(input);
         transaction.wait().await?;
-        return Ok(Advanced::Switched(current));
+        return Ok(match now {
+            Holder::Other(path) => Advanced::Held(path),
+            // Checked out or released between the two looks: the next try takes the new path.
+            _ => Advanced::Moved(old.to_owned()),
+        });
     }
-    let (ok, _, err) = git_exit(repo, &["read-tree", "-m", "-u", old, new], &[]).await?;
-    if !ok {
-        drop(input);
-        transaction.wait().await?;
-        let paths = refused_paths(&err);
-        if paths.is_empty() {
-            bail!("git read-tree -m -u {old} {new}: {err}");
+    if checked_out {
+        let (ok, _, err) = git_exit(repo, &["read-tree", "-m", "-u", old, new], &[]).await?;
+        if !ok {
+            drop(input);
+            transaction.wait().await?;
+            let paths = refused_paths(&err);
+            if paths.is_empty() {
+                bail!("git read-tree -m -u {old} {new}: {err}");
+            }
+            return Ok(Advanced::Overlap(paths));
         }
-        return Ok(Advanced::Overlap(paths));
     }
     let _ = input.write_all(b"commit\n").await;
     drop(input);
     let committed = transaction.wait_with_output().await?;
     if !committed.status.success() && branch_head(repo, branch).await?.as_deref() != Some(new) {
-        let (restored, _, rollback) =
-            git_exit(repo, &["read-tree", "-m", "-u", new, old], &[]).await?;
-        if !restored {
-            bail!("NMK checkout rollback failed after updating {branch}: {rollback}");
+        if checked_out {
+            let (restored, _, rollback) =
+                git_exit(repo, &["read-tree", "-m", "-u", new, old], &[]).await?;
+            if !restored {
+                bail!("NMK checkout rollback failed after updating {branch}: {rollback}");
+            }
         }
         bail!(
             "git could not advance {branch}: {}",

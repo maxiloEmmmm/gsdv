@@ -19,6 +19,7 @@ mod migrate;
 mod nodes;
 mod profile;
 mod queue;
+mod repos;
 mod result;
 mod spec;
 mod suite;

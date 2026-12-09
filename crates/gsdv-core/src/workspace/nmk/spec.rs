@@ -108,8 +108,8 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                 "uncommitted edits block this spec update: {}",
                 paths.join(", ")
             ),
-            nmk_trunk::Advanced::Switched(_) => {
-                anyhow::bail!("switch back to the NMK trunk {}", job.trunk)
+            nmk_trunk::Advanced::Held(path) => {
+                anyhow::bail!("{} is checked out in {}", job.trunk, path.display())
             }
             nmk_trunk::Advanced::Moved(_) => continue,
         }
