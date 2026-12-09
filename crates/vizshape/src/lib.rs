@@ -11,5 +11,9 @@
 
 pub mod geom;
 pub mod metrics;
+pub mod motion;
+mod motion_ease;
 pub mod style;
 pub mod text;
+pub mod tween;
+mod tween_pair;

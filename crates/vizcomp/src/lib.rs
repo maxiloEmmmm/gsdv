@@ -16,6 +16,7 @@
 //! - [`pan_zoom`]：图示浏览的视图状态（缩放、平移、适应宽度 / 原尺寸）与状态迁移、冻结表头的偏移。
 //! - [`graph`]：图交互（G6 behaviors：拖动画布 / 元素、单击选中、悬停激活、折叠展开、聚焦、框选 / 套索）的状态机。
 //! - [`minimap`]：图比视口大时角上的缩略图与可见区域框（vizshape 图形）、点小地图跳转。
+//! - [`anim_clock`]：示意图动画的时钟（过渡起止、循环相位、下一帧唤醒）。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
 //!
 //! 组件只算位置、尺寸和状态迁移，不绘制：终端后端（termchart，格）与 eguichart（像素）各自量文字、
@@ -26,6 +27,7 @@
 //! 示例：`tooltip::layout(Some(5), &[8, 6], (50, 10), 100×30 格, …) -> TooltipLayout { x: 52, y: 8, w: 12, h: 5, .. }`
 //! -> `layout.rect() == vizshape::geom::Rect { x: 52.0, y: 8.0, w: 12.0, h: 5.0 }`。
 
+pub mod anim_clock;
 pub mod axis;
 pub mod brush;
 pub mod crosshair;

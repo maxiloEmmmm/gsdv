@@ -549,6 +549,47 @@ pub struct Geometry {
     pub theme: Option<String>,
     /// 图里指定的 `themeVariables` 颜色（`primaryColor` 等），后端按 mermaid 的含义覆盖配色。
     pub theme_variables: Vec<(String, crate::style::Rgb)>,
+    /// 元素的稳定 id（过渡按它配对）；为空时按 Role 下标配对。
+    pub keys: Keys,
+    /// 边流动（ant-line），按边下标；画家按 [`crate::motion::Flow`] 画移动的虚线，覆盖这条边的实 / 虚线型。
+    pub flows: Vec<(usize, crate::motion::Flow)>,
+    /// 节点循环动效（呼吸、涟漪），按节点下标。
+    pub pulses: Vec<(usize, crate::motion::Pulse)>,
+    /// 过渡配置；`None` 表示这张图不做过渡（新几何直接替换旧几何）。
+    pub motion: Option<std::sync::Arc<crate::motion::Motion>>,
+}
+
+/// 元素的稳定 id，按 Role 下标（节点 `Node(i)` → `nodes[i]`……）。前端给数据里的 id（G6 `id`、mermaid 节点 id /
+/// 边 id / 子图 id），同一块重写、折叠重排后同一个元素的 id 不变，过渡据此配对。
+///
+/// 示例：`Keys { nodes: ["a", "b"], .. }.of(Role::Node(1)) -> Some("b")`；`of(Role::EdgeLabel(0))` 取边的 id。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Keys {
+    /// 节点 id。
+    pub nodes: Vec<std::sync::Arc<str>>,
+    /// 边 id。
+    pub edges: Vec<std::sync::Arc<str>>,
+    /// combo / 子图 id。
+    pub clusters: Vec<std::sync::Arc<str>>,
+}
+
+impl Keys {
+    /// Role 的 id（边标签取它的边；其他 Role 没有 id）。
+    ///
+    /// 示例：`nodes ["a"]`：`of(Role::Node(0)) -> Some("a")`、`of(Role::Node(5)) -> None`、`of(Role::Title) -> None`。
+    pub fn of(&self, role: Role) -> Option<&str> {
+        match role {
+            Role::Node(i) => self.nodes.get(i).map(|s| &**s),
+            Role::Edge(i) | Role::EdgeLabel(i) => self.edges.get(i).map(|s| &**s),
+            Role::Cluster(i) => self.clusters.get(i).map(|s| &**s),
+            _ => None,
+        }
+    }
+
+    /// 是否没有任何 id。示例：`Keys::default().is_empty() -> true`。
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.edges.is_empty() && self.clusters.is_empty()
+    }
 }
 
 impl Geometry {
