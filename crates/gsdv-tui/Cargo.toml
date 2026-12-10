@@ -3,6 +3,10 @@ name = "gsdv-tui"
 version = "0.1.0"
 edition = "2024"
 
+# No doctests here; skipping them saves a second (non-test) compile of the lib in `cargo test -p`.
+[lib]
+doctest = false
+
 [dependencies]
 gsdv-core = { path = "../gsdv-core" }
 termchart = { path = "../termchart" }

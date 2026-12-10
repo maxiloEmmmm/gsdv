@@ -3,6 +3,10 @@ name = "gsdv-core"
 version = "0.1.0"
 edition = "2024"
 
+# No doctests here; skipping them saves a second (non-test) compile of the lib in `cargo test -p`.
+[lib]
+doctest = false
+
 [dependencies]
 similar = "2.7"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
