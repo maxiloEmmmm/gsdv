@@ -11,6 +11,7 @@
 
 mod animate;
 mod edge;
+mod frame;
 mod label;
 mod layout;
 mod orth;

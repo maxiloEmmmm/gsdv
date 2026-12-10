@@ -5,7 +5,8 @@
 //! 文字——这些放大后的尺寸先换回像素再布局，所以间距按放大后的框算，不会挤在一起。
 
 use super::edge::{self, EdgePath, flatten, point_at};
-use super::label::{anchor, around, on_edge, radial, turn_about, turned_bounds, upright};
+use super::frame::{self, Boxes};
+use super::label::{around, on_edge, turn_about, turned_bounds, upright};
 use super::shape::clip;
 use super::{ComboShape, EdgeKind, End, LabelTurn, NetLabel, NetLayout, Network, Placement};
 use crate::diag::Error;
@@ -71,12 +72,15 @@ impl Units {
     fn pt(&self, p: Point) -> Point {
         Point::new(p.x * self.sx, p.y * self.sy)
     }
-    /// 字符格时取整到格子边界。示例：`(1.4, 2.6, 3.2, 1.0)` -> `(1, 3, 3, 1)`。
+    /// 字符格时取整到格子边界。位置按 `floor(v + 0.5)` 取整：整格平移后结果也只平移（`round` 在负半轴的
+    /// `.5` 上方向相反），去重叠按整格平移的框才与画出来的一致。
+    ///
+    /// 示例：`(1.4, 2.6, 3.2, 1.0)` -> `(1, 3, 3, 1)`；`(-0.5, 0.5, 1, 1)` -> `(0, 1, 1, 1)`。
     pub(super) fn snap(&self, r: Rect) -> Rect {
         if self.cells {
             Rect::new(
-                r.x.round(),
-                r.y.round(),
+                (r.x + 0.5).floor(),
+                (r.y + 0.5).floor(),
                 r.w.round().max(1.0),
                 r.h.round().max(1.0),
             )
@@ -232,21 +236,49 @@ fn layout_graph(net: &Network, node_px: &[(f64, f64)]) -> Graph {
     }
 }
 
-/// 按"节点框 + 标签"（像素）去重叠：子图由内向外，间距 `gap`。迭代式布局只按节点尺寸排，
-/// 而 combo 画出来要包住成员的标签、字符格里的框也比像素大：不再推一次，combo 会压住旁边的节点。
+/// 按画出来的框去重叠（[`Boxes`]：节点框 ∪ 标签，combo 的框线、内边距与标签），子图由内向外。迭代式布局
+/// 只按节点尺寸排，而 combo 画出来要包住成员的标签、字符格里的框也比像素大：不再推一次，combo 会压住旁边的。
+/// 在输出单位里推：字符格先把节点框的左上角对齐到格子，间距与每次平移都是整格（一列、一行），推开时用的框与
+/// 画出来的逐格一致（嵌套多深都不累加误差）；GUI 间距 0、不取整。
 ///
-/// 示例：两个节点在 GUI 尺寸下不重叠、换成字符格后的框（更大）重叠 -> 被推开。
-fn settle(
-    graph: &Graph,
-    placed: &Positions,
-    boxes: &[(f64, f64)],
-    margins: &[[f64; 4]],
-    gap: f64,
-) -> Positions {
-    let mut centers: Vec<graphlayout::Point> = placed.nodes.iter().map(|r| r.center()).collect();
+/// 示例：两个仓库 combo 各含两层子 combo，字符格里画出来的框比像素布局大、互相压住 -> 被推开，框之间不相交。
+fn settle(graph: &Graph, placed: &Positions, boxes: &Boxes<'_>, u: Units) -> Positions {
+    let mut centers: Vec<graphlayout::Point> = placed
+        .nodes
+        .iter()
+        .map(|r| graphlayout::Point::new(r.center().x * u.sx, r.center().y * u.sy))
+        .collect();
     centers.resize(graph.nodes.len(), graphlayout::Point::default());
-    graphlayout::overlap::separate_nested_with(graph, &mut centers, boxes, gap, margins);
-    graphlayout::place::from_centers(graph, &centers)
+    let (gap, step) = if u.cells {
+        // 节点框的尺寸已是整格：左上角对齐到格子后只做整格平移，取整的结果只跟着平移。
+        for (c, &(w, h)) in centers.iter_mut().zip(boxes.sizes) {
+            c.x = (c.x - w / 2.0 + 0.5).floor() + w / 2.0;
+            c.y = (c.y - h / 2.0 + 0.5).floor() + h / 2.0;
+        }
+        ((1.0, 1.0), Some((1.0, 1.0)))
+    } else {
+        ((0.0, 0.0), None)
+    };
+    graphlayout::overlap::separate_nested_by(graph, &mut centers, boxes, gap, step);
+    let px: Vec<graphlayout::Point> = centers
+        .iter()
+        .map(|c| graphlayout::Point::new(c.x / u.sx, c.y / u.sy))
+        .collect();
+    let mut p = graphlayout::place::from_centers(graph, &px);
+    // `from_centers` 把整体平移到 `(0, 0)` 起：字符格里把平移量取整到格子，节点框仍在格子上。
+    if let (true, Some(r), Some(c)) = (u.cells, p.nodes.first(), px.first()) {
+        let (dx, dy) = ((r.center().x - c.x) * u.sx, (r.center().y - c.y) * u.sy);
+        let (fx, fy) = ((dx.round() - dx) / u.sx, (dy.round() - dy) / u.sy);
+        for r in p.nodes.iter_mut().chain(p.clusters.iter_mut()) {
+            r.x += fx;
+            r.y += fy;
+        }
+        for q in p.edges.iter_mut().flatten() {
+            q.x += fx;
+            q.y += fy;
+        }
+    }
+    p
 }
 
 /// 布局主流程；`placed` 给出时复用它的节点中心（只按本档的节点框去重叠）。示例：见 [`layout`]。
@@ -286,53 +318,22 @@ fn build(
 
     // 2. 布局（像素）：复用给定的像素布局时只按本档的框去重叠。
     let graph = layout_graph(net, &node_px);
-    // 去重叠用的框：节点框，标签在框外时上下各加标签高、宽取两者大的（标签多在下方，对称放大保持中心）。
-    let settle_boxes: Vec<(f64, f64)> = graph
-        .nodes
-        .iter()
-        .zip(&node_labels)
-        .zip(&net.nodes)
-        .map(
-            |((g, m), n)| match (m, n.label.as_ref().map(|l| l.placement)) {
-                (Some(m), Some(p)) if p != Placement::Center => (
-                    g.width.max(m.size.0 / u.sx),
-                    g.height + 2.0 * m.size.1 / u.sy,
-                ),
-                _ => (g.width, g.height),
-            },
-        )
-        .collect();
-    // combo 标签在框外占的位置（像素，上右下左）：去重叠时算进 combo 的整体框，标签才不压住旁边的 combo。
-    let combo_margins: Vec<[f64; 4]> = net
+    // 去重叠用的度量：与第 3、4 步画框用同一套函数（节点框 ∪ 标签、combo 的框线 / 内边距 / 标签）。
+    let combo_labels: Vec<Option<Measured>> = net
         .combos
         .iter()
-        .map(|c| {
-            let Some((l, m)) = c
-                .label
-                .as_ref()
-                .and_then(|l| Some((l, measure(l, metrics, u)?)))
-            else {
-                return [0.0; 4];
-            };
-            let (w, h) = (m.size.0 / u.sx, m.size.1 / u.sy);
-            match l.placement {
-                Placement::Top | Placement::TopLeft | Placement::TopRight => [h, 0.0, 0.0, 0.0],
-                Placement::Left => [0.0, 0.0, 0.0, w],
-                Placement::Right => [0.0, w, 0.0, 0.0],
-                Placement::Center | Placement::Ratio(_) => [0.0; 4],
-                _ => [0.0, 0.0, h, 0.0],
-            }
-        })
+        .map(|c| c.label.as_ref().and_then(|l| measure(l, metrics, u)))
         .collect();
+    let node_units: Vec<(f64, f64)> = node_px.iter().map(|&(w, h)| (w * u.sx, h * u.sy)).collect();
+    let boxes = Boxes {
+        net,
+        sizes: &node_units,
+        node_labels: &node_labels,
+        combo_labels: &combo_labels,
+        u,
+    };
     let laid = match placed {
-        // 横竖各留一格：字符格里框线紧挨着读不清。
-        Some(p) => settle(
-            &graph,
-            p,
-            &settle_boxes,
-            &combo_margins,
-            (1.0 / u.sx).max(1.0 / u.sy) / 2.0,
-        ),
+        Some(p) => settle(&graph, p, &boxes, u),
         // 树布局族在字符格里按"节点框 + 框外标签"重排（盒子至少这么大、间距至少两列 / 一行）：G6 的盒子
         // 是像素尺寸（如 getWidth 32），字符格的框与标签大得多，按原尺寸排会叠在一起。
         None if u.cells && net.layout.is_tree() => {
@@ -366,7 +367,7 @@ fn build(
         None => {
             let p = run_layout(net, &graph)?;
             if net.layout.is_iterative() && !net.combos.is_empty() {
-                settle(&graph, &p, &settle_boxes, &combo_margins, 0.0)
+                settle(&graph, &p, &boxes, u)
             } else {
                 p
             }
@@ -389,38 +390,21 @@ fn build(
         .collect();
     let node_rects: Vec<Rect> = centers_px
         .iter()
-        .zip(&node_px)
-        .map(|(c, &(w, h))| {
-            let c = u.pt(*c);
-            u.snap(Rect::new(
-                c.x - w * u.sx / 2.0,
-                c.y - h * u.sy / 2.0,
-                w * u.sx,
-                h * u.sy,
-            ))
-        })
+        .zip(&node_units)
+        .map(|(c, &size)| frame::node_rect(u.pt(*c), size, u))
         .collect();
     let node_px_rects: Vec<Rect> = centers_px
         .iter()
         .zip(&node_px)
         .map(|(c, &(w, h))| Rect::new(c.x - w / 2.0, c.y - h / 2.0, w, h))
         .collect();
-    let offset = |l: &NetLabel| {
-        if u.cells {
-            (0.0, 0.0)
-        } else {
-            (fin(l.offset.0), fin(l.offset.1))
-        }
-    };
+    let offset = |l: &NetLabel| frame::offset(l, u);
     let node_label_rects: Vec<Option<Rect>> = net
         .nodes
         .iter()
         .zip(&node_labels)
         .zip(&node_rects)
-        .map(|((n, m), r)| {
-            let (l, m) = (n.label.as_ref()?, m.as_ref()?);
-            Some(u.snap(around(*r, m.size, l.placement, offset(l))))
-        })
+        .map(|((n, m), r)| Some(frame::label_rect(*r, n.label.as_ref()?, m.as_ref()?, u)))
         .collect();
     // 第一个根节点（没有入边的节点，G6 `getRootsData()[0]`）与有出边的节点：径向边、径向标签用。
     let (root, has_out) = {
@@ -448,23 +432,10 @@ fn build(
         .zip(&node_labels)
         .map(|((i, n), m)| {
             let (l, m, r) = (n.label.as_ref()?, m.as_ref()?, node_label_rects[i]?);
-            if u.cells {
-                return Some((r, 0.0));
-            }
-            let node = node_rects[i];
-            Some(match l.turn {
-                LabelTurn::None | LabelTurn::AlongEdge => (r, 0.0),
-                LabelTurn::Element(a) => (turn_about(r, node.center(), a, (0.0, 0.0)), a),
-                LabelTurn::Label { angle, shift } => {
-                    (turn_about(r, anchor(r, l.placement), angle, shift), angle)
-                }
-                LabelTurn::Radial { offset } => match root {
-                    Some(k) if k != i => {
-                        radial(node, m.size, node_rects[k].center(), offset, !has_out[i])
-                    }
-                    _ => (r, 0.0),
-                },
-            })
+            let radial_root = root
+                .filter(|&k| k != i)
+                .map(|k| (node_rects[k].center(), !has_out[i]));
+            Some(frame::turned(l, m, r, node_rects[i], radial_root, u))
         })
         .collect();
 
@@ -526,38 +497,13 @@ fn build(
     for c in order {
         let Some(inner) = content[c] else { continue };
         let combo = &net.combos[c];
-        let [pt, pr, pb, pl] = combo.padding.map(|v| fin(v).max(0.0));
-        // 字符格里内边距至少一格：否则成员的框线压在 combo 的框线上。
-        let (min_x, min_y) = if u.cells { (1.0, 1.0) } else { (0.0, 0.0) };
-        let side = |p: f64, s: f64, m: f64| (p * s).max(m);
-        let padded = Rect::new(
-            inner.x - side(pl, u.sx, min_x),
-            inner.y - side(pt, u.sy, min_y),
-            inner.w + side(pl, u.sx, min_x) + side(pr, u.sx, min_x),
-            inner.h + side(pt, u.sy, min_y) + side(pb, u.sy, min_y),
-        );
-        let (rect, kind) = match (combo.shape, u.cells) {
-            (ComboShape::Circle, false) => {
-                let d = (padded.w.powi(2) + padded.h.powi(2)).sqrt();
-                let cc = padded.center();
-                (
-                    Rect::new(cc.x - d / 2.0, cc.y - d / 2.0, d, d),
-                    ShapeKind::Node(Symbol::Circle),
-                )
-            }
-            // 字符格画不出大圆：圆 combo 也画成框。
-            _ => (u.snap(padded), ShapeKind::Cluster),
-        };
-        combo_rects[c] = Some(rect);
-        let mut outer = rect;
-        if let Some(l) = &combo.label
-            && let Some(m) = measure(l, metrics, u)
-        {
-            let lr = u.snap(around(rect, m.size, l.placement, offset(l)));
-            outer = outer.union(&lr);
+        let measured = combo_labels[c].as_ref();
+        let f = frame::combo_frame(combo, inner, measured, u);
+        combo_rects[c] = Some(f.rect);
+        if let (Some(l), Some(m), Some(lr)) = (&combo.label, measured, f.label) {
             texts.push(Prim::Text {
                 rect: lr,
-                label: m.label,
+                label: m.label.clone(),
                 align: Align::Center,
                 font: m.font,
                 color: l.color,
@@ -567,13 +513,13 @@ fn build(
             });
         }
         if let Some(p) = combo.parent.filter(|&p| p < nc) {
-            grow(&mut content, p, outer);
+            grow(&mut content, p, f.outer);
         }
         combo_prims.push((
             depth[c],
             Prim::Shape {
-                rect,
-                kind,
+                rect: f.rect,
+                kind: f.kind,
                 paint: combo.paint,
                 role: Role::Cluster(c),
             },
@@ -755,25 +701,31 @@ fn build(
             };
             let (at, dir) = point_at(&along, ratio);
             // 沿边转（G6 `labelAutoRotate: true`；只在 GUI）：偏移量也沿转过的坐标轴（G6 `getXYByPlacement`）。
-            let (rect, angle) = match l.turn {
-                LabelTurn::AlongEdge if !u.cells => {
+            let spot = match l.turn {
+                // 字符格：标签占整行文字，压在节点上会把节点盖住，沿边挪到不压节点框的位置。
+                _ if u.cells => {
+                    cell_edge_label(&along, ratio, m.size, &node_rects, u).map(|r| (r, 0.0))
+                }
+                LabelTurn::AlongEdge => {
                     let a = upright(dir.0, dir.1);
                     let r = on_edge(at, m.size, (0.0, 0.0));
-                    (turn_about(r, r.center(), a, offset(l)), a)
+                    Some((turn_about(r, r.center(), a, offset(l)), a))
                 }
-                _ => (u.snap(on_edge(at, m.size, offset(l))), 0.0),
+                _ => Some((on_edge(at, m.size, offset(l)), 0.0)),
             };
-            texts.push(Prim::Text {
-                rect,
-                label: m.label,
-                align: Align::Center,
-                font: m.font,
-                color: l.color,
-                // 有意偏离：G6 默认不铺底色（标签被线穿过）；我们总是铺画布色，读起来清楚。
-                background: true,
-                angle,
-                role: Role::EdgeLabel(i),
-            });
+            if let Some((rect, angle)) = spot {
+                texts.push(Prim::Text {
+                    rect,
+                    label: m.label,
+                    align: Align::Center,
+                    font: m.font,
+                    color: l.color,
+                    // 有意偏离：G6 默认不铺底色（标签被线穿过）；我们总是铺画布色，读起来清楚。
+                    background: true,
+                    angle,
+                    role: Role::EdgeLabel(i),
+                });
+            }
         }
         // 光晕（只在矢量后端画：终端没有半透明的宽线）：展平后的路径，画在边下面。
         if let (Some((w, color)), false) = (e.halo, u.cells) {
@@ -1091,6 +1043,33 @@ fn cell_orth(
     out.push(stop);
     out.dedup();
     (out.len() >= 2).then_some(out)
+}
+
+/// 字符格里边标签的框：从 `ratio` 起沿路径 `along`（输出单位）向两侧每次挪 0.1，取第一个不压住节点框的
+/// 位置。终端里标签占整行文字、铺底色，压在节点上就把节点盖住了；整条边都贴着节点（两个节点挨着的短边）
+/// 时没有地方放，返回 `None`，这条边的标签在终端里不画。
+///
+/// 示例：竖直的边 `(5,0)`→`(5,10)`、节点框 `(3,4,5,2)` 压住中点、标签 3×1 -> 挪到比例 0.3 处的 `(4,2,3,1)`。
+fn cell_edge_label(
+    along: &[Point],
+    ratio: f64,
+    size: (f64, f64),
+    nodes: &[Rect],
+    u: Units,
+) -> Option<Rect> {
+    /// 相对 `ratio` 依次尝试的偏移：先中间，再左右交替往外。
+    const SHIFTS: [f64; 9] = [0.0, -0.1, 0.1, -0.2, 0.2, -0.3, 0.3, -0.4, 0.4];
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    SHIFTS
+        .iter()
+        .map(|d| ratio + d)
+        .filter(|t| (0.0..=1.0).contains(t))
+        .map(|t| u.snap(on_edge(point_at(along, t).0, size, (0.0, 0.0))))
+        .find(|r| !nodes.iter().any(|n| n.overlaps(r)))
 }
 
 /// 光晕：沿 `points` 的宽描边（装饰角色，不算节点 / 边）。示例：圆的轮廓、宽 12 -> 一圈 12px 的浅色环。
