@@ -190,6 +190,16 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 - NMK 的 Codex 会话以 `-c features.hooks=false` 启动：它的忙闲来自终端标题，会话由 `nmk connect` 绑定，全局 gsdv hook 在这里本来就立即返回。不关掉的话，每次模型请求前后 Codex 都要起一次 `$SHELL -c` 加 gsdv 进程，高负载下就是 `hook timed out after 5s` 的来源。代价是这些会话也不跑用户自己装的 Codex hook。
 - Claude 节点的 `--nmk` hook（会话绑定、轮次忙闲）是单向信号：gsdv 收到入队后立即应答，不等 UI drain 处理。
 
+## 全局视图
+
+`gsdv nmk overview [--panel ID] [--markdown]`（任何 gsdv 终端，含 N / M / K；只读，不需要 NMK 身份）、TUI 右键快捷操作里的「NMK overview」、GUI 工作区节点的右键菜单和它的汇总页按钮，都打开当前工作区的 NMK 全局视图面板（默认 id `nmk-overview`）：
+
+- **需求与引用**（G6）：仓库 > project > task 是逐层嵌套的矩形 combo，step（圆）是 task 里的节点；双击任一 combo 按 G6 `collapse-expand` 折叠成一个节点（填充为状态色，标记子元素数），再双击展开。引用边连协同项与部分（可连到 combo），前置边为琥珀虚线；颜色表示状态（未开始 / 进行中 / 待验 / 阻塞 / 完成：combo 是边框色与浅底），只有阻塞或「有在途变更但前置未完成」的 step 呼吸。
+- **车道**（G2）：每条车道（仓库, 目标分支）的在途 / 待验 / 合入中堆叠条，轴标签带已合入数。**K 忙闲**（G2）：近 2 小时 events.jsonl 的 `busy` → `idle` / `stop` / `start` 区间。
+- **阻塞清单**（阻塞项 + 前置未完成的在途变更）与**在途变更表**；顶部四个统计（在途、待验、阻塞 / 未就绪、K 忙 / 总数）。
+
+数据由 `nmk_overview`（core，纯函数）从台账、需求投影、引用图和 events.jsonl 尾部算出。更新是事件驱动的：drain 看到台账写入（`ledger_rev`）或 journal 新行（`nmk_journal::revision`）、或需求重载时标脏；面板可见（工作区在前台、它是前台且未收起的面板）时，合并 500 ms 后拷快照、后台读 journal 计算，再对变了的块原地 `set`（图按节点 / 边 id 过渡，图表按 key 过渡）。不可见时不计算，重新可见后补算一次；用户关掉面板即停止更新。`--markdown` 返回同样内容（```g6 / ```chart 块可用 `chart-check --strict` 校验）。
+
 ## 命令（新旧对照）
 
 所有角色：`show [CHANGE]`；M 另有 `show --workers CHANGE`（K 画像）。写命令关于变更时一律带 `--plan P`。

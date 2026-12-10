@@ -89,7 +89,8 @@ fn frames(src: &str) -> Vec<f64> {
     // 字体在第一帧之后才可用（布局要量字）。
     let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
     let style = eguidiagram::Style::mermaid();
-    let geom = diagram::egui::layout(&mermaid::parse(src).unwrap(), Some(&ctx), &style).unwrap();
+    let geom =
+        eguidiagram::layout::layout(&mermaid::parse(src).unwrap(), Some(&ctx), &style).unwrap();
     let mut state = Browse::default();
     let size = vec2(720.0, 560.0);
     let center = Pos2::new(360.0, 280.0);

@@ -260,7 +260,7 @@ impl WorkspaceTerminalHost {
             let tty = Arc::downgrade(tty);
             let state = Arc::downgrade(&runtime_state);
             let ready = event_sink.clone();
-            runtime_handle.spawn(async move {
+            crate::task::spawn_on(&runtime_handle, async move {
                 while let Some(file) = tty.upgrade() {
                     if node_tty_ready(&file) {
                         ready(TerminalRuntimeEvent {
@@ -977,7 +977,10 @@ struct TerminalRuntimeDrainer {
 /// 可能高频且包含 clipboard/color/size 回复等业务细节。
 /// 防止回归：AppEvent 里一个事件继续套一层全 host PTY 批处理。
 fn spawn_terminal_runtime_drainer(runtime_handle: Handle, drainer: TerminalRuntimeDrainer) {
-    runtime_handle.spawn(drain_terminal_runtime_events_owned(drainer));
+    crate::task::spawn_on(
+        &runtime_handle,
+        drain_terminal_runtime_events_owned(drainer),
+    );
 }
 
 /// 在 terminal runtime 协程内顺序消费原始 PTY event。
@@ -2477,7 +2480,7 @@ impl TerminalTuiOutputSource {
     ) -> TerminalTuiOutputWatch {
         let mut output_rx = self.output_rx.clone();
         output_rx.mark_unchanged();
-        let task = runtime.spawn(async move {
+        let task = crate::task::spawn_on(&runtime, async move {
             while output_rx.changed().await.is_ok() {
                 notify();
             }

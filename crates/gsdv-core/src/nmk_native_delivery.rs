@@ -194,7 +194,7 @@ impl NativeDelivery {
         let (messages, mut incoming) = mpsc::unbounded_channel::<PendingDelivery>();
         let (address, mut registered) =
             watch::channel::<Option<Result<NativeAddress, String>>>(None);
-        let worker = handle.spawn(async move {
+        let worker = crate::task::spawn_on(&handle, async move {
             while let Some(message) = incoming.recv().await {
                 let text = &message.text;
                 let deliver = async {

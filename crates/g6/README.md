@@ -14,7 +14,7 @@ let parsed = g6::parse(r#"{
 // 终端：
 let mut term = diagram::term::TermDiagram::new(parsed.clone());
 let text = term.render(100)?.grid.to_plain();
-// GUI：diagram::egui::layout(&parsed, Some(ctx), &style) -> Geometry -> eguidiagram::paint
+// GUI：eguidiagram::layout::layout(&parsed, Some(ctx), &style) -> Geometry -> eguidiagram::paint
 ```
 
 ## 支持（P1–P3，P4 的集成前遗留）

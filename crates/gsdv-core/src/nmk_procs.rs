@@ -137,7 +137,7 @@ pub async fn stop_marked(prefixes: Vec<String>, keep: Vec<String>) -> Vec<(i32, 
 
 /// Read the process table on the blocking pool, e.g. ~800 rows on a busy Mac.
 async fn scan_async() -> Vec<Proc> {
-    tokio::task::spawn_blocking(scan).await.unwrap_or_default()
+    crate::task::spawn_blocking(scan).await.unwrap_or_default()
 }
 
 /// Signals used by [`stop_marked`].

@@ -24,7 +24,7 @@ print!("{}", r.grid.to_ansi());             // 或 to_plain()；r.fits / r.neede
 └───────┘       ╲───╱        ╰────────╯
 ```
 
-GUI：`diagram::egui::layout(&parsed, Some(ctx), &eguidiagram::Style::mermaid())` 排版，`eguidiagram::paint` 画。
+GUI：`eguidiagram::layout::layout(&parsed, Some(ctx), &eguidiagram::Style::mermaid())` 排版，`eguidiagram::paint` 画。
 
 ## 流程
 

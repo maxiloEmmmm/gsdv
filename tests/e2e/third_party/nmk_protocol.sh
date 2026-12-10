@@ -1382,7 +1382,7 @@ def round_blocks(tmp, binary)
   tmux('kill-session', '-t', 'nmk')
 end
 
-binary = File.realpath(ARGV.fetch(0))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
 # Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
 @children = []

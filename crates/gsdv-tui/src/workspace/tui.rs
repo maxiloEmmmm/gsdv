@@ -1777,6 +1777,8 @@ enum HitAction {
     CloseNmkTerminal,
     /// Re-read the active workspace's outline, workflow, document, charts and panels.
     RefreshFiles,
+    /// Open the workspace's NMK overview Live Panel, kept up to date while visible.
+    OpenNmkOverview(PathBuf),
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择 Agent pane/tab。
@@ -2725,8 +2727,8 @@ impl TuiState {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
-            app.common.workspace.background_runtime.spawn(async move {
-                let (result, meta) = tokio::task::spawn_blocking(move || {
+            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+                let (result, meta) = gsdv_core::task::spawn_blocking(move || {
                     request.build(origin.as_ref(), &background)
                 })
                 .await
@@ -4733,6 +4735,17 @@ impl TuiState {
             HitAction::CloseNmkTerminal => {
                 self.nmk
                     .key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), app);
+                self.dirty = true;
+            }
+            HitAction::OpenNmkOverview(workspace) => {
+                use gsdv_core::workspace::controller::OverviewEvent;
+                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+                    OverviewEvent::Open {
+                        workspace,
+                        panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
+                        reply: None,
+                    },
+                )));
                 self.dirty = true;
             }
             HitAction::SetNmkMode(path, mode) => {

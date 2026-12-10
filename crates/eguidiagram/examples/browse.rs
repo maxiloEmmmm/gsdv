@@ -25,7 +25,7 @@ impl eframe::App for Demo {
         if self.items.is_empty() {
             for (name, src) in &self.sources {
                 let geom = mermaid::parse(src)
-                    .and_then(|p| diagram::egui::layout(&p, Some(ui.ctx()), &self.style))
+                    .and_then(|p| eguidiagram::layout::layout(&p, Some(ui.ctx()), &self.style))
                     .map_err(|e| e.to_string());
                 self.items.push((name.clone(), geom, Browse::default()));
             }

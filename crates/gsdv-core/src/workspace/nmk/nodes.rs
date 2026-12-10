@@ -1183,7 +1183,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let launch_path = path.clone();
         let probe_tx = self.app_event_tx.clone();
         let probe_configured = configured.clone();
-        let launch = self.background_runtime.spawn(async move {
+        let launch = crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
             {
@@ -1235,7 +1235,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 }
             }
             // Detached on purpose: the launch reports back through NmkTerminalSpawned.
-            drop(handle.clone().spawn_blocking(move || {
+            drop(crate::task::spawn_blocking_on(&handle.clone(), move || {
                 let result = WorkspaceTerminalHost::spawn_with_agent_session(
                     ctx,
                     &metadata,

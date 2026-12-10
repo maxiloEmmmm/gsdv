@@ -363,7 +363,7 @@ pub async fn git_input_exit(
     let mut child = command.spawn().context("run git")?;
     let mut stdin = child.stdin.take().context("git stdin")?;
     // Written concurrently: a large answer could fill the pipe before all input is sent.
-    let writer = tokio::spawn(async move {
+    let writer = crate::task::spawn(async move {
         let _ = stdin.write_all(&input).await;
     });
     let output = child.wait_with_output().await.context("run git")?;

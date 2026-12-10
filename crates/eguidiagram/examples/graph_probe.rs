@@ -965,7 +965,7 @@ fn main() {
     );
 }
 
-/// 节点-边图 → 几何（egui 字形测量，同 `diagram::egui::layout`）。示例：两个节点 -> 两个节点的几何。
+/// 节点-边图 → 几何（egui 字形测量，同 `eguidiagram::layout::layout`）。示例：两个节点 -> 两个节点的几何。
 fn lay(
     net: &Network,
     ctx: &egui::Context,
@@ -977,5 +977,5 @@ fn lay(
         warnings: Vec::new(),
         config: Default::default(),
     };
-    diagram::egui::layout(&parsed, Some(ctx), style)
+    eguidiagram::layout::layout(&parsed, Some(ctx), style)
 }

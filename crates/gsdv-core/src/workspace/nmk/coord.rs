@@ -460,12 +460,12 @@ impl<'a> Index<'a> {
 
 /// Whether a change is still in flight: not accepted, or accepted and not landed yet.
 /// Example: c4 accepted and in the land queue -> true.
-fn open_change(state: &NmkState, id: &str, change: &NmkChange) -> bool {
+pub fn open_change(state: &NmkState, id: &str, change: &NmkChange) -> bool {
     !change.accepted() || state.landing(id)
 }
 
 /// Phase of an open change from the ledger alone. Example: pending review -> Review.
-fn phase(change: &NmkChange) -> Phase {
+pub fn phase(change: &NmkChange) -> Phase {
     let workers = change.current_workers();
     if change.accepted() {
         Phase::Landing

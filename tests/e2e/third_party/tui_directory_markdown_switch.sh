@@ -5,8 +5,7 @@ set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
-target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
-binary="${1:-$target_dir/release/gsdv}"
+binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/gsdv-tui-dir-switch.XXXXXX")"
 test_home="$tmp_dir/home"

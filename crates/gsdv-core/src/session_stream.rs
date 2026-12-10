@@ -294,7 +294,7 @@ fn spawn_session_stream_actor(source: TerminalSessionSource) -> SessionStreamHan
     let handle = SessionStreamHandle {
         command_tx: command_tx.clone(),
     };
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         SessionStreamActor {
             source,
             commands,
@@ -749,7 +749,7 @@ async fn tail_line_start(
 /// Example: Codex id under a dated rollout directory -> matching JSONL path.
 pub async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Option<PathBuf> {
     let session_id = session_id.to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::task::spawn_blocking(move || {
         let home = crate::home::home_dir()?;
         let root = match agent_kind {
             AgentKind::Codex => std::env::var_os("CODEX_HOME")

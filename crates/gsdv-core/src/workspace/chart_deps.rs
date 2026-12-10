@@ -154,11 +154,11 @@ impl ChartDeps {
     /// Run [`ChartDeps::check_once`] off the UI thread, publish, then run a pending check.
     fn spawn_check(&self, mode: FileCheckMode) {
         let deps = self.clone();
-        self.runtime.spawn(async move {
+        crate::task::spawn_on(&self.runtime, async move {
             let mut mode = mode;
             loop {
                 let pass = deps.clone();
-                let changed = tokio::task::spawn_blocking(move || pass.check_once(mode))
+                let changed = crate::task::spawn_blocking(move || pass.check_once(mode))
                     .await
                     .unwrap_or_default();
                 let (wake, next) = {

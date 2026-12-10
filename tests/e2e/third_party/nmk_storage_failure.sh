@@ -48,7 +48,7 @@ def identity(id)
   wait_for(id) { JSON.parse(File.read(peer_file(id, '.json'))) if File.size?(peer_file(id, '.json')) }
 end
 
-source = File.realpath(ARGV.fetch(0))
+source = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
   run = File.realpath(run)

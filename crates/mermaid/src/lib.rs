@@ -5,7 +5,7 @@
 //! ```
 //!
 //! 布局与绘制不在这里：`diagram::layout` 排版，`diagram::term::TermDiagram`（终端）与
-//! `diagram::egui::layout` + `eguidiagram`（GUI）画。Markdown 是不可信输入，解析时按
+//! `eguidiagram::layout::layout` + `eguidiagram`（GUI）画。Markdown 是不可信输入，解析时按
 //! [`diagram::diag::Limits`] 设上限，超出返回带行列与建议的错误。
 //!
 //! 动画：flowchart 与序列图都带 gsdv 的默认过渡（`Motion::mermaid_default()`，块重写时平移 / 淡入淡出，

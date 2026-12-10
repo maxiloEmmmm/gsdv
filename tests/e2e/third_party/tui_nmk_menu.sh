@@ -76,7 +76,7 @@ end
 
 ROOT_N = 'n-root-r001'
 KEYBOARD_N = 'n-root-r001-p001-t001-aaaaaa'
-binary = File.realpath(ARGV.fetch(0))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-menu-#{Process.pid}"
 dir = Dir.mktmpdir('nmk-menu', '/tmp')

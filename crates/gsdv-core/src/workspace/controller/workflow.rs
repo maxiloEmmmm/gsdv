@@ -354,10 +354,10 @@ pub trait WorkflowActions: WorkspaceHost {
         let tx = self.events.clone();
 
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let task_workspace = workspace_path.clone();
             let task_sidecar = sidecar_path.clone();
-            let result = tokio::task::spawn_blocking(move || {
+            let result = crate::task::spawn_blocking(move || {
                 crate::workflow::save_local_workflow_agent_sidecar(
                     &task_workspace,
                     &task_sidecar,
@@ -687,7 +687,7 @@ pub trait WorkflowActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let workspace_path = request.workspace.clone();
             let loaded = crate::workflow_load::load(request).await;
             let (requirements, graph) = match &loaded.tree {
@@ -843,7 +843,7 @@ pub trait WorkflowActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
         let message = spec_checkout_message(&checkout, path);
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::spec_source::commit_checkout(&repo, &checkout, &branch, &message)
                 .await
                 .map_err(|error| format!("{error:#}"));
@@ -1168,10 +1168,10 @@ pub trait WorkflowActions: WorkspaceHost {
         let target = selected.unwrap_or_else(|| WorkflowSelectionTarget::Task {
             task_path: request.task_path.clone(),
         });
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let task_workspace_path = workspace_path.clone();
             let task_path = task_workspace_path.join(&request.task_path);
-            let mut result = tokio::task::spawn_blocking(move || {
+            let mut result = crate::task::spawn_blocking(move || {
                 crate::workflow::save_workflow_step_editor(&task_workspace_path, request)
             })
             .await
@@ -1279,7 +1279,7 @@ pub trait WorkflowActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             // 检出里的路径是绝对路径：改成相对 `<dir>/spec` 再交给只认相对路径的 mutation。
             let (root, request_for_task) = match commit.as_ref().and_then(|(_, checkout, _)| {
                 let base = checkout.root.parent()?;
@@ -1292,7 +1292,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 .path()
                 .map(|path| workspace_path.join(path))
                 .unwrap_or_default();
-            let mut result = tokio::task::spawn_blocking(move || {
+            let mut result = crate::task::spawn_blocking(move || {
                 crate::workflow::apply_workflow_mutation(&root, request_for_task)
             })
             .await

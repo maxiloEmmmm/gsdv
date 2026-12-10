@@ -155,7 +155,7 @@ fn main() {
     let (off, style) = Offscreen::with_mermaid_fonts();
     off.ctx.set_visuals(egui::Visuals::light());
     let parsed = mermaid::parse(&src).expect("parse");
-    let geom = diagram::egui::layout(&parsed, Some(&off.ctx), &style).expect("layout");
+    let geom = eguidiagram::layout::layout(&parsed, Some(&off.ctx), &style).expect("layout");
     std::fs::create_dir_all(&out).expect("out dir");
     let mut p = Probe {
         off,

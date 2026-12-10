@@ -3,6 +3,10 @@ name = "gsdv-gui"
 version = "0.1.0"
 edition = "2024"
 
+# No doctests here; skipping them saves a second (non-test) compile of the lib in `cargo test -p`.
+[lib]
+doctest = false
+
 [dependencies]
 gsdv-core = { path = "../gsdv-core" }
 egui-antd = { path = "../egui-antd" }
@@ -10,7 +14,7 @@ egui-kit = { path = "../egui-kit", features = ["markdown-editor"] }
 termchart = { path = "../termchart" }
 vizshape = { path = "../vizshape" }
 vizcomp = { path = "../vizcomp" }
-diagram = { path = "../diagram", features = ["egui"] }
+diagram = { path = "../diagram" }
 mermaid = { path = "../mermaid" }
 g6 = { path = "../g6" }
 eguidiagram = { path = "../eguidiagram", features = ["gpu"] }

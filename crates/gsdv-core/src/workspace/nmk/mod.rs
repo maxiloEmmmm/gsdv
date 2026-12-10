@@ -217,6 +217,9 @@ pub struct WorkspaceRuntime<D: Default> {
     pub nmk_socket_ready: bool,
     /// First unsaved workspace change.
     pub workspace_store_dirty_at: Option<Instant>,
+    /// Bumped by every ledger change (each one schedules a store snapshot); views that derive
+    /// from the ledger, e.g. the NMK overview panel, compare it to notice a change.
+    pub ledger_rev: u64,
     /// Pauses delivery after a failed store write.
     pub workspace_store_paused: tokio::sync::watch::Sender<bool>,
     /// Current network preferences for agent launches.
@@ -263,6 +266,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             nmk_defaults_dirty: false,
             nmk_socket_ready: false,
             workspace_store_dirty_at: None,
+            ledger_rev: 0,
             workspace_store_paused: tokio::sync::watch::channel(false).0,
             network_settings: crate::data::load_network_settings(),
             terminal_wake: None,
@@ -304,6 +308,7 @@ impl<D: Default> WorkspaceRuntime<D> {
     }
     /// Schedule a store snapshot after a ledger change.
     pub fn mark_workspace_store_dirty(&mut self) {
+        self.ledger_rev = self.ledger_rev.wrapping_add(1);
         self.workspace_store_dirty_at
             .get_or_insert_with(Instant::now);
     }

@@ -10,8 +10,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
-target_dir="$(cd "$repo_root" && cargo metadata --no-deps --format-version 1 | jq -r '.target_directory')"
-binary="${1:-$target_dir/release/gsdv}"
+binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 capture_dir="${2:-}"
 # Short path: unix socket paths are limited to ~104 bytes.

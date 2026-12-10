@@ -83,8 +83,9 @@ pub trait StoreActions: WorkspaceHost {
             .then(|| self.workspace.nmk_defaults.clone());
         let events = self.events.clone();
 
-        self.workspace_store_writer =
-            Some(self.workspace.background_runtime.spawn_blocking(move || {
+        self.workspace_store_writer = Some(crate::task::spawn_blocking_on(
+            &self.workspace.background_runtime,
+            move || {
                 let saved = data::save_workspace_store_and_defaults(
                     &workspaces,
                     active_workspace,
@@ -101,7 +102,8 @@ pub trait StoreActions: WorkspaceHost {
                     ctx.request_repaint();
                 }
                 saved
-            }));
+            },
+        ));
     }
     /// Finish older writes before saving any remaining dirty state, e.g. switch providers and quit.
     fn flush_workspace_store_on_exit(&mut self) {
@@ -128,29 +130,29 @@ pub trait StoreActions: WorkspaceHost {
     }
     /// Dispatches runtime settings persistence away from update.
     fn spawn_runtime_settings_save(&self, settings: RuntimeSettings) {
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ =
-                tokio::task::spawn_blocking(move || data::save_runtime_settings(&settings)).await;
+                crate::task::spawn_blocking(move || data::save_runtime_settings(&settings)).await;
         });
     }
     /// 将语言设置持久化派发到后台，避免阻塞 UI 更新。
     fn spawn_app_language_save(&self, language: AppLanguage) {
-        self.workspace.background_runtime.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || data::save_app_language(language)).await;
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let _ = crate::task::spawn_blocking(move || data::save_app_language(language)).await;
         });
     }
     /// 将默认 agent 类型持久化派发到后台。
     fn spawn_default_agent_kind_save(&self, agent_kind: AgentKind) {
-        self.workspace.background_runtime.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || data::save_default_agent_kind(agent_kind))
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let _ = crate::task::spawn_blocking(move || data::save_default_agent_kind(agent_kind))
                 .await;
         });
     }
     /// Dispatches network settings persistence away from update.
     fn spawn_network_settings_save(&self, settings: NetworkSettings) {
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ =
-                tokio::task::spawn_blocking(move || data::save_network_settings(&settings)).await;
+                crate::task::spawn_blocking(move || data::save_network_settings(&settings)).await;
         });
     }
 }

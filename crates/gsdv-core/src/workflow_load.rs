@@ -96,7 +96,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         Some(repos) => (repos, false),
         None => {
             let root = workspace.clone();
-            let found = tokio::task::spawn_blocking(move || workspace_repos::discover(&root))
+            let found = crate::task::spawn_blocking(move || workspace_repos::discover(&root))
                 .await
                 .unwrap_or_default();
             (Arc::new(found), true)
@@ -114,7 +114,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         let workspace = workspace.clone();
         let repos = repos.clone();
         let dir = dir.clone();
-        tokio::task::spawn_blocking(move || disk_facts(&workspace, &repos, dir.as_deref()))
+        crate::task::spawn_blocking(move || disk_facts(&workspace, &repos, dir.as_deref()))
             .await
             .unwrap_or_default()
     };
@@ -223,7 +223,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     }
     let loaded = {
         let workspace = workspace.clone();
-        tokio::task::spawn_blocking(move || workflow::load_workspace_workflow(&workspace, &plan))
+        crate::task::spawn_blocking(move || workflow::load_workspace_workflow(&workspace, &plan))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     };

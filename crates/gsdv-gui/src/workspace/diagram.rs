@@ -142,7 +142,9 @@ fn layout_uncached(
         DiagramLang::Mermaid => {
             // 布局只用字族与字号；配色不影响布局。
             let geom = mermaid::parse(source)
-                .and_then(|parsed| ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light)))
+                .and_then(|parsed| {
+                    ::eguidiagram::layout::layout(&parsed, ctx, &style(ThemeMode::Light))
+                })
                 .map_err(error)?;
             Ok(Arc::new(DiagramLayout {
                 geom: Arc::new(geom),
@@ -185,7 +187,7 @@ fn graph_layout(model: G6Model, ctx: Option<&egui::Context>) -> DiagramResult {
         warnings: Vec::new(),
         config: Default::default(),
     };
-    let geom = ::diagram::egui::layout(&parsed, ctx, &style(ThemeMode::Light))
+    let geom = ::eguidiagram::layout::layout(&parsed, ctx, &style(ThemeMode::Light))
         .map_err(|error| DiagramError::from_termdiagram(&error))?;
     Ok(Arc::new(DiagramLayout {
         geom: Arc::new(geom),

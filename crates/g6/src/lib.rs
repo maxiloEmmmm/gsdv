@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! options JSON ──parse──▶ Parsed { diagram: Network, warnings }
-//!     ──diagram::layout / diagram::term::TermDiagram / diagram::egui::layout──▶ vizshape Geometry
+//!     ──diagram::layout / diagram::term::TermDiagram / eguidiagram::layout::layout──▶ vizshape Geometry
 //! ```
 //!
 //! - 支持的选项、映射与偏离见 `docs/g6-design.md` 与 crate 的 README。

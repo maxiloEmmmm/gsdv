@@ -347,8 +347,8 @@ pub trait FsActions: WorkspaceHost {
         let scope = visible_file_scope(slot);
         let tx = self.events.clone();
         let wake = self.wake(ctx);
-        self.workspace.background_runtime.spawn(async move {
-            let Ok(stamps) = tokio::task::spawn_blocking(move || scope.stamp()).await else {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let Ok(stamps) = crate::task::spawn_blocking(move || scope.stamp()).await else {
                 return;
             };
             let _ = tx.send(AppEvent::FilesChecked {

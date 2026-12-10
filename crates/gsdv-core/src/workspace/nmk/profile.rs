@@ -315,7 +315,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             .collect();
         let tx = self.app_event_tx.clone();
         let change = change_id.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let started = Instant::now();
             let result = tokio::time::timeout(PROFILE_TIMEOUT, async {
                 let usage = futures::future::join_all(sessions.into_iter().map(

@@ -65,9 +65,9 @@ impl NmkEntry {
             let generation = rand::random();
             self.pending = Some(generation);
             self.stage = EngineStage::Checking;
-            runtime.spawn(
-                async move { complete(generation, crate::nmk_git::require_version().await) },
-            );
+            crate::task::spawn_on(runtime, async move {
+                complete(generation, crate::nmk_git::require_version().await)
+            });
         }
         None
     }

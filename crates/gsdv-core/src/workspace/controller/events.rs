@@ -272,6 +272,8 @@ pub enum AppEvent {
     ExternalHook(hook::ExternalHookEvent),
     /// Live Panel：连接、事件批、断开、后台结果与用户操作。
     Panel(crate::panel::host::PanelAppEvent),
+    /// NMK 全局视图面板：打开、合并计时、后台计算结果。
+    NmkOverview(overview::OverviewEvent),
     /// Geometry thresholds changed after laying out the GUI workspace.
     LivePanelFit(panel_actions::PanelModalFit),
     /// A command addressed to a particular open panel modal.

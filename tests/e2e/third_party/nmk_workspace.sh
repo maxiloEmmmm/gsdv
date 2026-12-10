@@ -124,7 +124,7 @@ def title_ink(shot, row)
   pixels.bytes.each_slice(3).select { |rgb| rgb.max - rgb.min > 30 }
 end
 
-original = File.realpath(ARGV.fetch(0))
+original = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 images = ARGV[1] && File.expand_path(ARGV[1])
 git_entry = ARGV[2] == 'git-entry'
 agent_menu = ARGV[2] == 'agent-menu'

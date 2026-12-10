@@ -69,7 +69,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
         view.probing = true;
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let mut heads = Vec::new();
             for (key, repo) in lanes {
                 let head = nmk_trunk::branch_head(&repo, &key.branch)

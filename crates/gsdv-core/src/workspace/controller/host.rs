@@ -80,6 +80,8 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub panels: crate::panel::host::PanelHost,
     /// Modal fallback for each requested split layout at the current window size.
     pub panel_modal_fit: panel_actions::PanelModalFit,
+    /// 打开的 NMK 全局视图面板及其更新状态。
+    pub overviews: overview::Overviews,
     /// 面板绑定的 md 文件：(workspace, panel, file) -> 上次读取时的版本戳（未读过为 `None`）。
     pub panel_files: BTreeMap<(PathBuf, String, PathBuf), Option<FsStamp>>,
     /// 复用 AddSubagent 面板时暂存的 Workflow Agent 创建目标。
@@ -122,7 +124,7 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Current snapshots of recently closed paths, including changes not yet saved by the writer.
     pub pending_closed_nmk: BTreeMap<PathBuf, Arc<crate::nmk_model::NmkState>>,
     /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
-    pub workspace_store_writer: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    pub workspace_store_writer: Option<crate::task::BlockingHandle<std::io::Result<()>>>,
     /// An asynchronous snapshot result has yet to reach the drain.
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
@@ -202,6 +204,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             local_images: Default::default(),
             panels: crate::panel::host::PanelHost::default(),
             panel_modal_fit: Default::default(),
+            overviews: Default::default(),
             panel_files: BTreeMap::new(),
             pending_workflow_agent_binding: None,
             workflow_agent_sidecar_saves: BTreeMap::new(),
