@@ -495,7 +495,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             }
             let tx = self.app_event_tx.clone();
             let (path, id) = (path.to_owned(), id.to_owned());
-            self.background_runtime.spawn(async move {
+            crate::task::spawn_on(&self.background_runtime, async move {
                 let end = crate::codex_turns::turn_end(&session, started).await;
                 (tx)(RuntimeEvent::TurnEnded(path, id, generation, end));
             });
@@ -630,7 +630,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         // One timer per failure, not polling: the flush after it re-delivers.
         let tx = self.app_event_tx.clone();
         let (path, agent) = (path.to_owned(), agent.to_owned());
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             tokio::time::sleep(delay).await;
             (tx)(RuntimeEvent::Flush(path, agent));
         });

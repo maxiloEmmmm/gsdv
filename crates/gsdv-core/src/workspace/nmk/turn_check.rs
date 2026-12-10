@@ -34,7 +34,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             return Some((request, reply, progress));
         };
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let prompts = crate::codex_turns::prompts_since(&session, after).await;
             (tx)(RuntimeEvent::TurnChecked(
                 Box::new(request),
