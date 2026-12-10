@@ -55,10 +55,8 @@ fn tracking_adjustment(
     {
         return None;
     }
-    let sizes = horizontal.size_table(offsets).ok()?;
-    let values = regular
-        .per_size_values(offsets, horizontal.n_sizes())
-        .ok()?;
+    let sizes = horizontal.size_table(offsets)?;
+    let values = regular.per_size_values(offsets, horizontal.n_sizes())?;
     let samples = sizes
         .iter()
         .zip(values)
