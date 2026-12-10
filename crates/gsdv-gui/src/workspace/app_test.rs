@@ -748,6 +748,8 @@ fn pomodoro_work_timeout_starts_rest_directly() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
+    // New stores start with the pomodoro off; these tests drive an enabled timer.
+    app.common.runtime_settings.pomodoro_enabled = true;
     app.common.pomodoro.phase_started_at = Instant::now()
         - pomodoro_work_duration(&app.common.runtime_settings)
         - Duration::from_secs(1);
@@ -768,6 +770,8 @@ fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
+    // New stores start with the pomodoro off; these tests drive an enabled timer.
+    app.common.runtime_settings.pomodoro_enabled = true;
     app.common
         .pomodoro
         .wait_for_rest_quiet(Instant::now() - POMODORO_REST_QUIET_DURATION);
@@ -789,6 +793,8 @@ fn pomodoro_resting_input_returns_to_quiet_wait() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
+    // New stores start with the pomodoro off; these tests drive an enabled timer.
+    app.common.runtime_settings.pomodoro_enabled = true;
     app.common
         .pomodoro
         .start_resting(Instant::now() - Duration::from_secs(30));

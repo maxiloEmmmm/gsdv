@@ -167,6 +167,8 @@ impl<D: Default> WorkspaceRuntime<D> {
                     WorkerStatus::Stopped
                 } else if k.parked {
                     WorkerStatus::Parked
+                } else if self.nmk_node_stalled(path, id) {
+                    WorkerStatus::NotReady
                 } else if self.nmk_node_busy(path, id) {
                     WorkerStatus::Busy
                 } else {

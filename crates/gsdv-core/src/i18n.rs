@@ -59,6 +59,11 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Unresolved references" => "未解析引用",
         "Name collision" => "仓库重名",
         "Coordination nodes" => "协同项",
+        "Default branch" => "默认分支",
+        "No default branch" => "未定默认分支",
+        "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
+            "未定默认分支：{repos}。在仓库 N 或工作区 N 用 spec edit 给 root.md 加一行 目标分支：<分支>，这次提交直接进该分支。"
+        }
         "Initialize a Git repository in {dir} (git init)." => {
             "请在 {dir} 运行 git init，初始化当前目录。"
         }
@@ -782,6 +787,11 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Unresolved references" => "未解決の参照",
         "Name collision" => "リポジトリ名の重複",
         "Coordination nodes" => "連携ノード",
+        "Default branch" => "既定ブランチ",
+        "No default branch" => "既定ブランチ未定",
+        "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
+            "既定ブランチ未定：{repos}。リポジトリ N かワークスペース N で spec edit により root.md に 目标分支：<ブランチ> の行を追加してください（そのコミットはそのブランチに入ります）。"
+        }
         "Initialize a Git repository in {dir} (git init)." => {
             "{dir} で git init を実行してください。"
         }

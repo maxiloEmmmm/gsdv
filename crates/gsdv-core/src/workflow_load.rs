@@ -231,9 +231,6 @@ pub async fn load(request: LoadRequest) -> Loaded {
         );
         tree
     });
-    for notice in &notices {
-        log::info!("workflow load {}: {notice}", workspace.display());
-    }
     Loaded {
         repos,
         scanned,

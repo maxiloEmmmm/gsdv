@@ -480,9 +480,11 @@ fn default_agent_busy_auto_go_minutes() -> u16 {
     DEFAULT_AGENT_BUSY_AUTO_GO_MINUTES
 }
 
-/// Returns whether the pomodoro timer is enabled for first-run settings.
+/// Returns whether the pomodoro timer is enabled for first-run settings: off, since its rest
+/// overlay takes the keyboard (typing meant for an agent would be lost). A saved store keeps
+/// its own value. Example: new store -> false.
 fn default_pomodoro_enabled() -> bool {
-    true
+    false
 }
 
 /// Returns the default focused work length for a pomodoro cycle.

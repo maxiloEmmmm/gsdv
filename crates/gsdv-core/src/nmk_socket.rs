@@ -232,6 +232,11 @@ pub enum Command {
         /// Background, why it was split this way, what to discuss with the user next.
         text: String,
     },
+    /// Workspace N: withdraw its handoffs to a node that its N has not received yet.
+    HandoffWithdraw {
+        /// The node: `仓库名#id`, `仓库名` or the N's ID.
+        node: String,
+    },
     /// M: retire a decision that no longer needs an answer.
     Withdraw {
         /// Decision ID.
@@ -344,7 +349,8 @@ Workspace N (no document; only creates, then hands off):
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
 Workspace N (n-ws):
-  gsdv nmk handoff NODE TEXT                   hand a node you created (仓库名#id | 仓库名 | N ID) to its N
+  gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
+  gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
 M (manager):
   gsdv nmk dispatch CHANGE TEXT --plan PLAN (--to K | --new) [--label NAME] [--provider codex|claude]
                                                development needs --to or --new; smoke/research may omit both
@@ -628,6 +634,7 @@ fn parse(args: &[&str]) -> Result<Command> {
             step: text(step),
             text: text(body),
         },
+        ["handoff", "--withdraw", node] => Command::HandoffWithdraw { node: text(node) },
         ["handoff", node, body] => Command::Handoff {
             node: text(node),
             text: text(body),

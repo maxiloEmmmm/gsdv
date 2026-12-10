@@ -3,7 +3,9 @@
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_model::NmkRequirement;
 use crate::workspace_repos::Repos;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 /// Heading of the workspace N's section in n.md.
 const SECTION: &str = "## 工作区 N";
@@ -23,12 +25,16 @@ pub(super) fn rules() -> &'static str {
 }
 
 /// What the workspace N is told about the workspace: no own document, the repositories (name,
-/// path, spec or not, name collisions) and how to read the reference graph.
+/// path, spec or not, default branch, name collisions) and how to read the reference graph.
 /// Example: two repos, one without spec ->
-/// "- zettos-task · svc/zettos-task · 无 spec（用 spec init 建首份 root.md）".
-pub(super) fn context(requirements: &[NmkRequirement], repos: Option<&Repos>) -> String {
+/// "- zettos-task · svc/zettos-task · 无 spec（用 spec init 建首份 root.md） · 默认分支 main".
+pub(super) fn context(
+    requirements: &[NmkRequirement],
+    repos: Option<&Repos>,
+    branches: &BTreeMap<PathBuf, String>,
+) -> String {
     let mut text = String::from(
-        "You are the workspace N (scope workspace). You have no document of your own: create nodes in the repositories, then `\"$GSDV_BIN\" nmk handoff NODE TEXT` them to their N.\n仓库清单（名字 · 相对路径 · spec）：\n",
+        "You are the workspace N (scope workspace). You have no document of your own: create nodes in the repositories, then `\"$GSDV_BIN\" nmk handoff NODE TEXT` them to their N.\n仓库清单（名字 · 相对路径 · spec · 默认分支）：\n",
     );
     let list = repos.map(|repos| repos.list.as_slice()).unwrap_or_default();
     if list.is_empty() {
@@ -38,9 +44,16 @@ pub(super) fn context(requirements: &[NmkRequirement], repos: Option<&Repos>) ->
         let spec = requirements
             .iter()
             .any(|node| node.kind == WorkflowAgentTargetKind::Repo && node.repo == repo.rel);
+        let branch = match branches.get(&repo.rel) {
+            Some(branch) => format!("默认分支 {branch}"),
+            None => format!(
+                "未定默认分支（`spec edit {}` 给 root.md 加一行 `目标分支：<分支>`，提交直接进该分支；或 spec init 时写进首份 root.md）",
+                repo.name
+            ),
+        };
         let _ = writeln!(
             text,
-            "- {} · {} · {}",
+            "- {} · {} · {} · {branch}",
             repo.name,
             shown(&repo.rel),
             if spec {

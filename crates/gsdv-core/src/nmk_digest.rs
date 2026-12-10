@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Closing instruction for a manager digest, e.g. appended after the ledger delta.
-const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue and branch, trial worktree, single-K review, return redispatch, squashing accepted changes into the trunk, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
+const MANAGER_TAIL: &str = "gsdv already handled the mechanical routing (smoke/research dispatch, one active change per K with its queue and branch, trial worktree, single-K review, return redispatch, squashing accepted changes into their target branch, parking). Decide what is left: split work, rule on cross-K interfaces, answer questions, escalate to N. Then end the turn. To be woken by one change, run `gsdv nmk await CHANGE` and end the turn; do not wait or poll inside a turn.";
 /// Closing instruction for a worker digest.
 const WORKER_TAIL: &str = "Act on the current plan only; anything older was already dropped. While a Suite probe is running or queued, keep this turn open and read the same command session until its verdict or cancellation. End the turn when waiting for a person or another change.";
 /// Closing instruction for a requirement digest.
-const REQUIREMENT_TAIL: &str = "Present these to the user in this conversation and record their verdicts with `gsdv nmk accept|return|answer`.";
+const REQUIREMENT_TAIL: &str =
+    "Take these up with the user in this conversation; each item says how its outcome is recorded.";
 
 /// One-line state of a change for M, with its lane once cut (2.13), e.g.
 /// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree".
@@ -40,9 +41,9 @@ pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
         };
         let merge = match change.merges.get(worker) {
             Some(NmkMergeStatus::Queued) => " checked, joining the trial worktree",
-            Some(NmkMergeStatus::Integrated { .. }) if landing => " landing in the trunk",
+            Some(NmkMergeStatus::Integrated { .. }) if landing => " landing on its target branch",
             Some(NmkMergeStatus::Integrated { .. }) => " in the trial worktree",
-            Some(NmkMergeStatus::Landed { .. }) => " in the trunk",
+            Some(NmkMergeStatus::Landed { .. }) => " landed on its target branch",
             Some(NmkMergeStatus::Empty) => " no diff",
             Some(NmkMergeStatus::Conflict { .. }) => " merge conflict",
             Some(NmkMergeStatus::Waiting { .. }) => " waiting for other deliveries",
@@ -370,10 +371,15 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
 /// The event an N receives for a handoff, the same text online and in the catch-up digest so
 /// it is delivered once. Example: from n-ws "背景…" -> "[交接 from n-ws] 背景…".
 pub fn handoff_entry(handoff: &crate::nmk_model::NmkHandoff) -> MailEntry {
+    let what = if handoff.created {
+        "The workspace N created your node and hands it over. Read your document, then continue with the user from this note."
+    } else {
+        "The workspace N hands your existing node over with this note (usually a change it may not make itself). Read your document, check whether the note still applies, then take it up with the user."
+    };
     MailEntry::new(
         None,
         format!(
-            "[交接 from {}] {}\nThe workspace N created your node and hands it over. Read your document, then continue with the user from this note.",
+            "[交接 from {}] {}\n{what}",
             handoff.from,
             handoff.text.trim()
         ),

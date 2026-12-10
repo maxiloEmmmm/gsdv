@@ -68,6 +68,10 @@ pub enum NmkEvent {
     Resume,
     /// A resumed session runs on another provider than configured.
     SessionProvider,
+    /// A launched node did not connect within the connect check (likely held by a dialog).
+    NotReady,
+    /// Prerequisites completed; M was told which waiting parts it may dispatch now.
+    Released,
     /// A scheduler was removed: the one-time merge into the single M (2.13) moved its work
     /// to m1.
     ManagerDeleted,
@@ -118,6 +122,8 @@ impl NmkEvent {
             Self::Idle => "idle",
             Self::Start => "start",
             Self::Stop => "stop",
+            Self::NotReady => "not_ready",
+            Self::Released => "released",
             Self::Cmd => "cmd",
             Self::WorktreePrepare => "worktree_prepare",
             Self::WorktreeReady => "worktree_ready",

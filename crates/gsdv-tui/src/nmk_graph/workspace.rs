@@ -73,10 +73,24 @@ pub(super) fn draw_summary(
             " ".repeat(width.saturating_sub(display_width(clipped)))
         )
     };
+    let branch_width = summary
+        .repos
+        .iter()
+        .map(|repo| {
+            repo.default_branch.as_deref().map_or(
+                display_width(tr(language, "No default branch")),
+                display_width,
+            )
+        })
+        .max()
+        .unwrap_or(0)
+        .max(display_width(tr(language, "Default branch")))
+        .min(20);
     lines.push((
         format!(
-            "{}  {}  {}  {}",
+            "{}  {}  {}  {}  {}",
             pad(tr(language, "Repository"), name_width),
+            pad(tr(language, "Default branch"), branch_width),
             pad("Step", 7),
             pad(tr(language, "In flight"), 6),
             tr(language, "Blocked parts"),
@@ -90,9 +104,14 @@ pub(super) fn draw_summary(
         } else {
             tr(language, "No spec").to_owned()
         };
+        let branch = repo
+            .default_branch
+            .as_deref()
+            .unwrap_or(tr(language, "No default branch"));
         let mut line = format!(
-            "{}  {}  {}  {}",
+            "{}  {}  {}  {}  {}",
             pad(&repo.name, name_width),
+            pad(branch, branch_width),
             pad(&steps, 7),
             pad(&repo.changes.to_string(), 6),
             repo.blocks
@@ -100,7 +119,7 @@ pub(super) fn draw_summary(
         if repo.collision {
             line.push_str(&format!("  ({})", tr(language, "Name collision")));
         }
-        let ink = if repo.blocks > 0 {
+        let ink = if repo.blocks > 0 || repo.spec && repo.default_branch.is_none() {
             GOLD
         } else if repo.spec {
             TEXT
@@ -108,6 +127,26 @@ pub(super) fn draw_summary(
             MUTED
         };
         lines.push((line, ink, false));
+    }
+    // How to fix a repository without a default branch: nothing can be written there before.
+    let unknown: Vec<&str> = summary
+        .repos
+        .iter()
+        .filter(|repo| repo.spec && repo.default_branch.is_none())
+        .map(|repo| repo.name.as_str())
+        .collect();
+    if !unknown.is_empty() {
+        lines.push((String::new(), MUTED, false));
+        lines.push((
+            gsdv_core::i18n::text_with_arg(
+                language,
+                "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch.",
+                "{repos}",
+                unknown.join(", "),
+            ),
+            GOLD,
+            false,
+        ));
     }
     if !summary.coord.is_empty() {
         lines.push((String::new(), MUTED, false));

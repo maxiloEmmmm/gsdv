@@ -342,6 +342,25 @@ impl Graph {
         (done, total)
     }
 
+    /// 子树里可达的 step 下标（沿层级与引用，去重，带 seen），按遍历顺序。
+    ///
+    /// 例：协同 task 引用 2 个 step -> 这两个 step 的下标。
+    pub fn reachable_steps(&self, node: usize) -> Vec<usize> {
+        let mut seen = vec![false; self.nodes.len()];
+        let mut stack = vec![node];
+        let mut out = Vec::new();
+        while let Some(current) = stack.pop() {
+            if std::mem::replace(&mut seen[current], true) {
+                continue;
+            }
+            if self.nodes[current].kind == NodeKind::Step {
+                out.push(current);
+            }
+            stack.extend(self.children[current].iter().chain(&self.refs_out[current]));
+        }
+        out
+    }
+
     /// 等待集合：从 `node` 沿层级父边与引用入边向上（含自身，带 seen），收集每个经过节点的前置入边。
     ///
     /// 不判断是否已完成，调用方用 [`Graph::done`] 过滤。

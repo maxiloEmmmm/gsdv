@@ -98,6 +98,7 @@ fn summary_body(
         .show(ui, |ui| {
             for header in [
                 tr(language, "Repository"),
+                tr(language, "Default branch"),
                 "Step",
                 tr(language, "In flight"),
                 tr(language, "Blocked parts"),
@@ -112,6 +113,19 @@ fn summary_body(
                     repo.name.clone()
                 };
                 ui.label(name).on_hover_text(repo.rel.display().to_string());
+                match &repo.default_branch {
+                    Some(branch) => {
+                        ui.label(branch);
+                    }
+                    None => {
+                        let kind = if repo.spec {
+                            ant::TextKind::Warning
+                        } else {
+                            ant::TextKind::Secondary
+                        };
+                        ant::typography(ui, kind, tr(language, "No default branch"));
+                    }
+                }
                 if repo.spec {
                     ui.label(format!("{}/{}", repo.steps.0, repo.steps.1));
                 } else {
@@ -126,6 +140,25 @@ fn summary_body(
                 ui.end_row();
             }
         });
+    // How to fix a repository without a default branch: nothing can be written there before.
+    let unknown: Vec<&str> = summary
+        .repos
+        .iter()
+        .filter(|repo| repo.spec && repo.default_branch.is_none())
+        .map(|repo| repo.name.as_str())
+        .collect();
+    if !unknown.is_empty() {
+        ant::typography(
+            ui,
+            ant::TextKind::Warning,
+            gsdv_core::i18n::text_with_arg(
+                language,
+                "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch.",
+                "{repos}",
+                unknown.join(", "),
+            ),
+        );
+    }
     if !summary.coord.is_empty() {
         ui.strong(tr(language, "Coordination nodes"));
         for item in &summary.coord {

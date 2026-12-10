@@ -368,6 +368,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 text,
             } => self.nmk_report(index, actor, &change_id, &step, &text),
             Command::Handoff { node, text } => self.nmk_handoff(index, actor, &node, &text),
+            Command::HandoffWithdraw { node } => self.nmk_handoff_withdraw(index, actor, &node),
             Command::Withdraw {
                 decision_id,
                 reason,
@@ -580,7 +581,10 @@ impl<D: Default> WorkspaceRuntime<D> {
                 .and_then(|view| view.live.get(actor))
                 .is_some_and(|live| live.development_requested);
         if !delegated && !self.nmk_user_turn(index, actor) {
-            return Err("这一轮不是由用户开启，请先等用户明确要求再提交".into());
+            return Err(
+                "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
+                    .into(),
+            );
         }
         Ok(source)
     }

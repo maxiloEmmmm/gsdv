@@ -68,10 +68,12 @@ impl<D: Default> WorkspaceRuntime<D> {
         else {
             return;
         };
-        // Enter while a turn runs answers the provider (an approval dialog, a queued
-        // message), so it does not open a user turn for submit authorization.
+        // Enter while a turn runs (gsdv's `nmk connect`, a digest) is queued by the provider
+        // and opens the next turn; that turn counts as the user's once it starts.
         if entered && !busy {
             live.user_enter_at = Some(Instant::now());
+        } else if entered {
+            live.queued_enter_at = Some(Instant::now());
         }
         if let Some(host) = &mut live.host {
             if !host.has_exited() {

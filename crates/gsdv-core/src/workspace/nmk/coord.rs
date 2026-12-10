@@ -87,6 +87,8 @@ pub struct RepoSummary {
     pub changes: usize,
     /// Block items on those changes.
     pub blocks: usize,
+    /// Its default (spec) branch; None when unknown (no `目标分支：`, no `origin/HEAD`).
+    pub default_branch: Option<String>,
 }
 
 /// One coordination node of the workspace aggregate.
@@ -114,6 +116,32 @@ pub struct WorkspaceSummary {
     pub collisions: Vec<(String, Vec<PathBuf>)>,
     /// Handoffs still waiting for their N.
     pub handoffs: usize,
+}
+
+/// A part whose prerequisites all completed with the latest load (O-11): its open changes
+/// that no K works on yet, for M to decide whether to dispatch them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Released {
+    /// The part as the graph names it, e.g. `orbit-api#cmyr/daux/mbliyd`.
+    pub part: String,
+    /// Prerequisites that just completed, e.g. [`orbit-common#a1b2/c3d4/7a95g2`].
+    pub waited: Vec<String>,
+    /// Open changes below the part not being worked on: (change, why), e.g.
+    /// ("c7", "未派工") or ("c9", "等待中：等 common 合入").
+    pub changes: Vec<(String, String)>,
+}
+
+impl Released {
+    /// The digest line for M. Example: "- orbit-api#…/mbliyd：c7 未派工".
+    pub fn line(&self) -> String {
+        let changes = self
+            .changes
+            .iter()
+            .map(|(id, why)| format!("{id} {why}"))
+            .collect::<Vec<_>>()
+            .join("；");
+        format!("- {}：{changes}", self.part)
+    }
 }
 
 /// Lookups over one ledger, projection and graph, built once per computation.
@@ -209,9 +237,76 @@ impl<'a> Index<'a> {
         })
     }
 
+    /// Parts released by prerequisites that completed between `old` and this graph: every
+    /// part a just-completed prerequisite points at whose waits are now all done, with its
+    /// open changes that no K works on (submitted, not dispatched; or held by M's `block`).
+    /// Parts without such a change are left out. Example: `[1] common#7a95g2` checked, `[2]
+    /// api#mbliyd（前置：[1]）` with c7 submitted -> [Released{part: api#…mbliyd, c7 未派工}].
+    pub fn released(&self, old: &Graph) -> Vec<Released> {
+        let graph = self.graph;
+        let newly_done = |from: usize| {
+            graph.done(from)
+                && old
+                    .find(&graph.nodes[from].id)
+                    .is_some_and(|before| !old.done(before))
+        };
+        let mut waited: Vec<(usize, Vec<usize>)> = Vec::new();
+        for edge in graph
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Before)
+        {
+            if !newly_done(edge.from) {
+                continue;
+            }
+            match waited.iter_mut().find(|(to, _)| *to == edge.to) {
+                Some((_, from)) if !from.contains(&edge.from) => from.push(edge.from),
+                Some(_) => {}
+                None => waited.push((edge.to, vec![edge.from])),
+            }
+        }
+        let mut out = Vec::new();
+        for (part, from) in waited {
+            if graph.waits(part).iter().any(|wait| !graph.done(wait.from)) {
+                continue;
+            }
+            let mut changes = Vec::new();
+            for step in graph.reachable_steps(part) {
+                if graph.nodes[step].checked {
+                    continue;
+                }
+                let Some(n) = self.by_spec.get(graph.nodes[step].id.as_str()) else {
+                    continue;
+                };
+                for id in self.open.get(n.id.as_str()).into_iter().flatten() {
+                    let change = &self.state.changes[*id];
+                    let held = change.blocks.iter().find(|block| {
+                        matches!(block.action, crate::nmk_block::BlockedAction::Work { .. })
+                    });
+                    if let Some(block) = held {
+                        let reason = block.reason.lines().next().unwrap_or_default();
+                        changes.push(((*id).to_owned(), format!("等待中：{reason}")));
+                    } else if phase(change) == Phase::Submitted {
+                        changes.push(((*id).to_owned(), "未派工".to_owned()));
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                changes.sort();
+                out.push(Released {
+                    part: graph.nodes[part].id.clone(),
+                    waited: from.iter().map(|at| graph.nodes[*at].id.clone()).collect(),
+                    changes,
+                });
+            }
+        }
+        out
+    }
+
     /// The workspace aggregate. Example: two repos, one coordination task -> two repo lines and
     /// one coordination line.
-    pub fn summary(&self, repos: &crate::workspace_repos::Repos) -> WorkspaceSummary {
+    pub fn summary(&self, facts: &super::SpecFacts) -> WorkspaceSummary {
+        let repos = facts.repos.as_ref();
         let repos_out = repos
             .list
             .iter()
@@ -239,6 +334,7 @@ impl<'a> Index<'a> {
                     steps,
                     changes: changes.len(),
                     blocks: changes.iter().map(|change| change.blocks.len()).sum(),
+                    default_branch: facts.spec_branches.get(&repo.rel).cloned(),
                 }
             })
             .collect();

@@ -640,3 +640,17 @@ func render(profiles)
 2. **P2 NMK 运行时**（在 controller M2 与事件驱动刷新之后）：车道按 (仓库, 目标分支)、advance 按检出情况、分支命名、worktree / 试用树 / Suite 按仓库、规格检出（G1）、迁移。
 3. **P3 角色**：工作区 N 与 handoff、单 M、协同部分的进度 / show / notify / report、普通 agent 的 spec 命令与 ok 校验、skill。
 4. **P4 体验**：在 `~/Downloads/code/_TEST/demo/orbit` 以用户方式推进，发现设计问题即修，循环到需求完成。
+
+## 10. orbit 体验第一轮修订（2026-12-10）
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-10 | K 卡在 Codex「Trust this folder?」 | Codex 先查 `projects."<cwd>"`，再查链接 worktree 的主仓库根；子仓库从未被信任。gsdv 只带 `--dangerously-bypass-approvals-and-sandbox`，会话停在 `nmk connect` 之前，gsdv 无感知 | NMK 的 Codex 启动带一次性 `-c 'projects={"<cwd 规范路径>"={trust_level="trusted"},…}'`（`-c` 的键按 `.` 切分、不认引号，只能整表内联；cwd 键优先，不需要也不扩大到主仓库根）。启动后一次性连接检查（`GSDV_NMK_CONNECT_TIMEOUT_SECS`，默认 60 s）：未连接的节点记 `not_ready`、写状态与提示，K 有活动变更时生成 `BlockedAction::Ready` 阻塞项（[继续] 重启一次，会话连上自动消失），画像显示「未就绪」。Claude 规则相同但没有一次性参数，只靠检查提示 |
+| O-03 / O-01 | 规格分支未知时 spec 写入死锁；默认分支缺失只在日志 | 写入前先求规格分支，规格分支又来自要写入的声明 | root.md 正文带 `目标分支：X` 的写入（Init 或 Repo 节点的 Replace）直接提交到 X 并建规格检出，之后 X 即规格分支；工作区 N 仅在仓库未定默认分支时可做这一种修改。仓库节点与工作区汇总显示「未定默认分支」与补法；加载提示改为 warn 且只在新出现时记一次 |
+| O-11 / O-07 | 前置只挡合入 vs 要先拿到前者代码 | G3=a 不变 | 前置部分完成时给 M 一条 `[前置完成]`（journal `released`），列出因此解除前置、仍未派工或被 `block` 的部分；m.md 写明何时等前置再派；n.md 写明前置只挡合入 |
+| O-02 | N 用到全局旧版 gsdv-wf | 注入只带 gsdv-wf-view | N 的启动注入附当前 gsdv-wf（去掉 front matter）；M / K 不写文档，不附 |
+| O-08 | 连接轮次中输入的消息不算用户轮次 | 轮次进行中的 Enter 一律不记为用户输入 | 轮次中的 Enter 记为排队消息，下一轮开始（且其间没有投递 digest）时算用户开启 |
+| O-05 | 仓库 N 的 git 命令打到外层仓库 | N 的 cwd 一律是工作区根 | 仓库 / project / task / step 的 N 在所在仓库根，工作区 N 仍在工作区根 |
+| O-04 / O-06 | 交接话术与撤回 | 交接只有「新建」话术；只有送达一条删除路径 | 交接记 `created`（工作区 N 本次运行新建的节点），话术区分新建与已有；N 的 digest 尾句不再提 accept / return；`handoff --withdraw NODE` 撤回未送达的交接（单一控制者：发送方），目标节点被删除时清掉 |
+| O-09 等 | 番茄钟吞输入；顶栏只有图标；trunk 字样 | — | 新 store 默认关闭番茄钟（已保存的设置不变）；TUI 顶栏显示 `[ ▤ ] 仓库名` 与「交接」「未定默认分支」标记；M 的摘要用「目标分支」 |
+

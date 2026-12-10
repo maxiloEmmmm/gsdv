@@ -26,10 +26,15 @@ impl<D: Default> WorkspaceRuntime<D> {
         if target == WORKSPACE_N {
             return Err("hand a node over to its own N, not to the workspace N".into());
         }
+        let created = self
+            .nmk_requirement(index, &target)
+            .zip(self.nmk_view(&self.slots[index].data.path))
+            .is_some_and(|(node, view)| view.ws_created.contains(&node.spec_id));
         let handoff = NmkHandoff {
             from: actor.to_owned(),
             text: text.to_owned(),
             at: crate::file_sink::now_ms(),
+            created,
         };
         let entry = crate::nmk_digest::handoff_entry(&handoff);
         let state = &mut self.slots[index].data.nmk;
@@ -57,5 +62,48 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_nmk_topology_dirty(index);
         Ok(json!({"node": target,
             "delivered": if running { "now" } else { "when the user opens that N" }}))
+    }
+
+    /// Withdraw the workspace N's handoffs to a node that its N has not received yet (single
+    /// controller: the sender; a delivered one is the N's to handle), e.g. the user already
+    /// made the change -> {"node":"n-…","withdrawn":2}.
+    pub(in crate::workspace::nmk) fn nmk_handoff_withdraw(
+        &mut self,
+        index: usize,
+        actor: &str,
+        node: &str,
+    ) -> Reply {
+        if actor != WORKSPACE_N {
+            return Err("handoff is for the workspace N only".into());
+        }
+        let target = self.nmk_node_target(index, node)?;
+        let hashes: Vec<u64> = self.slots[index]
+            .data
+            .nmk
+            .handoffs
+            .remove(&target)
+            .unwrap_or_default()
+            .iter()
+            .map(|handoff| crate::nmk_digest::handoff_entry(handoff).hash)
+            .collect();
+        let withdrawn = hashes.len();
+        if withdrawn > 0 {
+            nmk_journal::record(
+                &self.slots[index].data.path,
+                NmkEvent::Handoff,
+                json!({"agent": actor, "node": target, "withdrawn": withdrawn}),
+            );
+            // A queued, not yet delivered copy goes too.
+            let path = self.slots[index].data.path.clone();
+            if let Some(mailbox) = self
+                .nmk_view_mut(&path)
+                .and_then(|view| view.mailboxes.get_mut(&target))
+            {
+                mailbox.remove(&hashes);
+            }
+            self.mark_workspace_store_dirty();
+            self.mark_nmk_topology_dirty(index);
+        }
+        Ok(json!({"node": target, "withdrawn": withdrawn}))
     }
 }

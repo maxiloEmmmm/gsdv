@@ -212,7 +212,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let facts = self.nmk_facts(index);
         let summary =
             super::super::coord::Index::new(state, self.nmk_requirements(index), &facts.graph)
-                .summary(&facts.repos);
+                .summary(&facts);
         json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
             "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
             "handoffs":state.handoffs,

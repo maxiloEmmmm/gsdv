@@ -86,6 +86,10 @@ pub enum RuntimeEvent {
     TerminalEvent(PathBuf, String, u128, TerminalRuntimeEvent),
     /// One routed peer message failed for this live provider.
     TerminalError(PathBuf, String, u128, String),
+    /// The one-shot connect check of a launched generation is due: (workspace, node, generation).
+    ConnectCheck(PathBuf, String, u128),
+    /// The workspace N created a node (graph ID), e.g. `orbit-deploy#a1b2/c3d4`.
+    SpecCreated(PathBuf, String),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// Provider confirmed or refused a digest for this agent generation.
@@ -325,6 +329,14 @@ impl<D: Default> WorkspaceRuntime<D> {
             RuntimeEvent::Close(path, id, kind) => self.nmk_close(&path, &id, kind),
             RuntimeEvent::TerminalSpawned(path, id, generation, result) => {
                 self.nmk_terminal_spawned(&path, &id, generation, result)
+            }
+            RuntimeEvent::ConnectCheck(path, id, generation) => {
+                self.nmk_connect_check(&path, &id, generation)
+            }
+            RuntimeEvent::SpecCreated(path, spec_id) => {
+                if let Some(view) = self.nmk_view_entry(&path) {
+                    view.ws_created.insert(spec_id);
+                }
             }
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =

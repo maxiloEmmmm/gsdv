@@ -140,6 +140,14 @@ impl<D: Default> WorkspaceRuntime<D> {
                     .insert(id);
                 self.nmk_suite_dispatch(index, change_id);
             }
+            BlockedAction::Ready { agent } => {
+                // Redo the launch once; the new generation's connect check holds it again if
+                // it still does not connect.
+                self.nmk_unhold(index, change_id, &block.action);
+                let agent = agent.clone();
+                self.stop_nmk_node(index, &agent);
+                self.launch_nmk_node(index, &agent, true)?;
+            }
             BlockedAction::Work { agent } => {
                 self.nmk_unhold(index, change_id, &block.action);
                 let text = format!(

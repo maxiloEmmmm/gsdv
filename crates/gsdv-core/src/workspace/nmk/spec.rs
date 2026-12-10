@@ -30,10 +30,16 @@ pub struct Job {
     repo: PathBuf,
     /// Repository name used in messages, e.g. `zettos-task`.
     repo_name: String,
+    /// The repository's reference prefix in the graph, e.g. `zettos-task`.
+    prefix: String,
     /// The repository's spec branch, e.g. `main`.
     branch: String,
     /// The repository's spec checkout, synced after a commit when it exists.
     checkout: Option<spec_source::Checkout>,
+    /// The edit itself declares `branch` (`目标分支：` in root.md): the checkout is created
+    /// right after the commit, so the next load reads the declaration from it even when the
+    /// repository directory is on another branch.
+    declares: bool,
     /// Authorized requirement document and scope; None for `Init` (no spec yet).
     node: Option<NmkRequirement>,
     /// Existing ledger IDs reserved in document fragments.
@@ -56,6 +62,27 @@ enum RefsProblem {
     UnknownRepo(String),
     /// A part entry does not resolve (ambiguous step ID, missing node, duplicate repo name).
     Resolve(String),
+}
+
+/// Graph ID of the node a creating edit made, e.g. AddTask `c3d4` under `zettos-task#a1b2` ->
+/// `zettos-task#a1b2/c3d4`; None for a Replace.
+fn created_spec_id(job: &Job, node: &str) -> Option<String> {
+    let parent = job.node.as_ref().map(|parent| parent.spec_id.as_str());
+    match (&job.edit, parent) {
+        (nmk_spec::Edit::Init { .. }, _) => Some(job.prefix.clone()),
+        (nmk_spec::Edit::AddProject { .. }, _) => Some(format!("{}#{node}", job.prefix)),
+        (nmk_spec::Edit::AddTask { .. } | nmk_spec::Edit::AddStep { .. }, Some(parent)) => {
+            Some(format!("{parent}/{node}"))
+        }
+        _ => None,
+    }
+}
+
+/// The `目标分支：` a root.md text declares, e.g. "intro\n目标分支：main\n" -> Some("main").
+fn declared_branch(text: &str) -> Option<String> {
+    spec_refs::parse(text, Level::Repo)
+        .decl(spec_refs::DeclKey::TargetBranch)
+        .map(str::to_owned)
 }
 
 /// Lint new text's declarations and references and resolve its part entries against the
@@ -220,16 +247,20 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
             nmk_trunk::Advanced::Done => {
                 // The checkout follows the spec branch; the next load creates it if it is new.
                 if let Some(checkout) = &job.checkout
-                    && checkout.current().await.is_some()
+                    && (job.declares || checkout.current().await.is_some())
                     && let Err(error) = spec_source::sync(&job.repo, checkout, &job.branch).await
                 {
                     log::warn!("spec checkout sync after {new} failed: {error:#}");
                 }
                 (job.present)(Presentation::Refresh(job.workspace.clone()));
-                return Ok(json!({
+                let mut reply = json!({
                     "node": node, "commit": new, "unticked": unticked,
                     "repo": job.repo_name, "branch": job.branch, "paths": created,
-                }));
+                });
+                if let Some(spec_id) = created_spec_id(&job, &node) {
+                    reply["spec_id"] = json!(spec_id);
+                }
+                return Ok(reply);
             }
             nmk_trunk::Advanced::Overlap(paths) => anyhow::bail!(
                 "uncommitted edits in {} block this spec update: {}",
@@ -354,9 +385,19 @@ impl<D: Default> WorkspaceRuntime<D> {
         // (node, repository relative path)
         let (node, rel): (Option<NmkRequirement>, PathBuf) = match actor {
             SpecActor::Node(id) if id == WORKSPACE_N => match &edit {
-                Edit::Replace { .. } => {
+                Edit::Replace { new, .. } => {
                     let node = self.nmk_spec_target(index, target)?;
-                    return Err(format!("工作区 N 只能新建：修改 {target} 交给 {}", node.id));
+                    // One exception to "only create": a repository with no default branch yet
+                    // gets its first `目标分支：` declaration (otherwise nothing can be written
+                    // there, by any N), e.g. seven local-only repositories at once.
+                    let bootstrap = node.kind == Repo
+                        && self.nmk_spec_branch(index, &node.repo).is_err()
+                        && declared_branch(new).is_some();
+                    if !bootstrap {
+                        return Err(format!("工作区 N 只能新建：修改 {target} 交给 {}", node.id));
+                    }
+                    let rel = node.repo.clone();
+                    (Some(node), rel)
                 }
                 Edit::Init { .. } => {
                     let repo = facts.repos.by_name(target).map_err(|error| match error {
@@ -432,14 +473,15 @@ impl<D: Default> WorkspaceRuntime<D> {
             .by_rel(&rel)
             .cloned()
             .ok_or_else(|| format!("{} 不在任何 git 仓库里", rel.display()))?;
-        // The first root.md's own `目标分支：` is the repository's declaration (it outranks
-        // origin/HEAD), so a local-only repository can get its first spec.
-        let declared = match &edit {
-            Edit::Init { body } => spec_refs::parse(body, Level::Repo)
-                .decl(spec_refs::DeclKey::TargetBranch)
-                .map(str::to_owned),
+        // A root.md text that declares `目标分支：X` names where it is written: the commit goes
+        // to X, which is the spec branch from then on. This is how a local-only repository (no
+        // origin/HEAD) gets its default branch, with its first spec (Init) or later (Replace).
+        let declared = match (&edit, node.as_ref().map(|node| node.kind)) {
+            (Edit::Init { body }, _) => declared_branch(body),
+            (Edit::Replace { new, .. }, Some(Repo)) => declared_branch(new),
             _ => None,
         };
+        let declares = declared.is_some();
         let branch = match declared {
             Some(branch) => branch,
             None => self.nmk_spec_branch(index, &rel)?,
@@ -466,9 +508,11 @@ impl<D: Default> WorkspaceRuntime<D> {
             workspace: workspace.path.clone(),
             repo: self.nmk_repo_path(index, &rel),
             repo_name: repo.name.clone(),
+            prefix: crate::spec_graph::repo_prefix(&facts.repos, &repo.name, &repo.rel),
             branch,
             checkout: crate::nmk_worktree::workspace_dir(&workspace.path)
                 .map(|dir| spec_source::Checkout::of(&dir, &repo)),
+            declares,
             node,
             ids,
             repo_steps,
@@ -487,8 +531,19 @@ impl<D: Default> WorkspaceRuntime<D> {
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
         use crate::nmk_journal::{NmkEvent, record};
+        let tx = self.app_event_tx.clone();
+        let workspace = job.workspace.clone();
         self.background_runtime.spawn(async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
+            // The workspace N's handoff words a node it created differently from an existing one.
+            if let Ok(done) = &result
+                && let Some(spec_id) = done["spec_id"].as_str()
+                && journal
+                    .as_ref()
+                    .is_some_and(|(_, agent, _)| agent == WORKSPACE_N)
+            {
+                (tx)(RuntimeEvent::SpecCreated(workspace, spec_id.to_owned()));
+            }
             if let Some((path, agent, command)) = journal {
                 record(
                     &path,

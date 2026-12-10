@@ -94,6 +94,9 @@ pub struct WorkspaceNodes {
     /// The agent that paused the workspace with `halt`, kept until its turn ends or the
     /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
     pub(super) halting: Option<(String, Instant)>,
+    /// Graph IDs of nodes the workspace N created in this run, e.g. {"orbit-deploy#a1b2"}: a
+    /// handoff to one of them says "created" rather than "existing".
+    pub(super) ws_created: BTreeSet<String>,
     /// Development submits whose K portrait is being built, as (manager, change); the
     /// manager's digest waits for it, e.g. ("m1", "c84").
     pub(super) profiling: BTreeSet<(String, String)>,
@@ -132,6 +135,12 @@ pub struct LiveNode {
     pub(super) delivered_at: Option<Instant>,
     /// Latest Enter considered user input for submit authorization.
     pub(super) user_enter_at: Option<Instant>,
+    /// Enter pressed while a turn ran (e.g. gsdv's `nmk connect`): the provider queues that
+    /// message and runs it as the next turn, which is then a user turn.
+    pub(super) queued_enter_at: Option<Instant>,
+    /// The one-shot connect check found no registered session: the provider is likely held by
+    /// an interactive dialog; cleared when the session registers.
+    pub(super) stalled: bool,
     /// The current delivery authorizes one development submission for this Step.
     pub(super) development_requested: bool,
     /// Shared checkout snapshot for the current N turn.
@@ -145,6 +154,13 @@ impl Drop for LiveNode {
     fn drop(&mut self) {
         self.launch.abort();
     }
+}
+
+/// A skill file without its YAML front matter, e.g. "---\nname: x\n---\n\nBody" -> "Body".
+fn skill_body(text: &str) -> &str {
+    text.strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(text, |(_, body)| body.trim_start())
 }
 
 /// Toast for a session resumed on the provider it was created on rather than the configured
@@ -427,7 +443,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
         view.requirements = requirements;
         let first_load = !view.facts.loaded;
-        view.facts = facts;
+        let old_graph = std::mem::replace(&mut view.facts, facts).graph;
         let resume = first_load && view.git_ready && view.resumed;
         view.canvas.invalidate();
         if let Some(index) = self
@@ -437,8 +453,13 @@ impl<D: Default> WorkspaceRuntime<D> {
             .position(|w| w.path == path)
         {
             self.nmk_move_changes_to_steps(index);
+            self.nmk_drop_stale_handoffs(index);
             if self.slots[index].data.nmk.enabled {
-                // A new graph may have completed parts: redo landings held for them (G4=b).
+                // A new graph may have completed parts: redo landings held for them (G4=b),
+                // and tell M which parts waiting for them it may dispatch now (O-11).
+                if !first_load {
+                    self.nmk_notify_released(index, &old_graph);
+                }
                 self.nmk_retry_prerequisites(index);
                 // Lanes wait for the first load (targets and prerequisites come from the graph).
                 self.nmk_run_merge(index);
@@ -450,6 +471,82 @@ impl<D: Default> WorkspaceRuntime<D> {
                 }
             }
         }
+    }
+
+    /// Drop handoffs to nodes that left a loaded repository (the document was removed): their
+    /// N will never open. A repository missing from the load keeps its handoffs.
+    /// Example: n-ws handed off task c3d4, the user deleted it -> the handoff goes.
+    fn nmk_drop_stale_handoffs(&mut self, index: usize) {
+        let requirements = self.nmk_requirements(index);
+        let ids: BTreeSet<&str> = requirements.iter().map(|node| node.id.as_str()).collect();
+        let repos: Vec<String> = requirements
+            .iter()
+            .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Repo)
+            .map(|node| format!("{}-", node.id))
+            .collect();
+        let stale: Vec<String> = self.slots[index]
+            .data
+            .nmk
+            .handoffs
+            .keys()
+            .filter(|target| {
+                !ids.contains(target.as_str())
+                    && repos.iter().any(|repo| target.starts_with(repo.as_str()))
+            })
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for target in &stale {
+            self.slots[index].data.nmk.handoffs.remove(target);
+            crate::nmk_journal::record(
+                &self.slots[index].data.path,
+                NmkEvent::Handoff,
+                serde_json::json!({"node": target, "dropped": "node removed"}),
+            );
+        }
+        self.mark_workspace_store_dirty();
+    }
+
+    /// Tell M about parts whose prerequisites completed since `old` and that still have open
+    /// changes nobody works on: prerequisites only hold landing (G3), so M decides whether the
+    /// later part needs the earlier one's result before it starts (a pinned version, a bump).
+    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工".
+    fn nmk_notify_released(&mut self, index: usize, old: &crate::spec_graph::Graph) {
+        let facts = self.nmk_facts(index);
+        let released = super::coord::Index::new(
+            &self.slots[index].data.nmk,
+            self.nmk_requirements(index),
+            &facts.graph,
+        )
+        .released(old);
+        if released.is_empty() {
+            return;
+        }
+        let mut waited: Vec<&str> = released
+            .iter()
+            .flat_map(|part| part.waited.iter().map(String::as_str))
+            .collect();
+        waited.sort_unstable();
+        waited.dedup();
+        let lines: Vec<String> = released.iter().map(super::coord::Released::line).collect();
+        let text = format!(
+            "[前置完成] {} 已完成。因此解除前置的部分（仍未派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），现在可以派工；不需要的照常处理。",
+            waited.join("，"),
+            lines.join("\n")
+        );
+        crate::nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::Released,
+            serde_json::json!({"waited": waited, "parts": released.iter().map(|part| &part.part).collect::<Vec<_>>()}),
+        );
+        self.nmk_notify(
+            index,
+            crate::nmk_model::FIRST_MANAGER,
+            None,
+            crate::nmk_mailbox::MailEntry::new(None, text),
+        );
     }
 
     /// Return the topology used for dispatch, e.g. a collapsed branch still has children.
@@ -735,6 +832,14 @@ impl<D: Default> WorkspaceRuntime<D> {
             return Ok(());
         }
         view.live.remove(id);
+        // The repository directory of a document N, e.g. /w/svc/a for a step of svc/a.
+        let n_repo = view.requirements.iter().find(|n| n.id == id).map(|n| {
+            if n.repo.as_os_str().is_empty() {
+                ws.path.clone()
+            } else {
+                ws.path.join(&n.repo)
+            }
+        });
         let (role, scope) = if let Some(n) = view.requirements.iter().find(|n| n.id == id) {
             (NmkRole::N, n.path.as_str())
         } else if let Some(label) = ws.nmk.managers.get(id) {
@@ -802,13 +907,28 @@ impl<D: Default> WorkspaceRuntime<D> {
                     view.map(|view| view.requirements.as_slice())
                         .unwrap_or_default(),
                     view.map(|view| view.facts.repos.as_ref()),
+                    view.map(|view| view.facts.spec_branches.as_ref())
+                        .unwrap_or(&BTreeMap::new()),
                 ),
             )
         } else {
             (role.rules(), String::new())
         };
+        // An N writes documents: it gets the running gsdv's gsdv-wf too, so an older copy
+        // installed in the provider's global skills (or none, with an isolated store) does
+        // not decide the document format. M and K follow the documents N wrote.
+        let document_rules = if role == NmkRole::N {
+            format!(
+                "\n\nThe running gsdv also supplied the current gsdv-wf skill (how project, task and step documents are written) below. It supersedes any installed gsdv-wf copy.\n{}",
+                skill_body(include_str!(
+                    "../../../../../assets/skills/gsdv-wf/SKILL.md"
+                ))
+            )
+        } else {
+            String::new()
+        };
         let role_prompt = format!(
-            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}",
+            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}{document_rules}",
             role.as_str(),
             include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md")
         );
@@ -888,6 +1008,13 @@ impl<D: Default> WorkspaceRuntime<D> {
         metadata.helix_work_dir = config.helix_work_dir.clone();
         if let Some(tree) = ws.nmk.worktrees.get(id) {
             metadata.agent_work_dir = Some(tree.cwd.clone());
+        } else if role == NmkRole::N
+            && id != crate::nmk_model::WORKSPACE_N
+            && let Some(repo) = n_repo.as_ref()
+        {
+            // A repository / project / task / step N works in its own repository, so its git
+            // commands never reach an enclosing repository; the workspace N keeps the root.
+            metadata.agent_work_dir = Some(repo.clone());
         }
         let recovery = match role {
             NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
@@ -1038,6 +1165,8 @@ impl<D: Default> WorkspaceRuntime<D> {
                 turns_without_input: 0,
                 delivered_at: None,
                 user_enter_at: None,
+                queued_enter_at: None,
+                stalled: false,
                 development_requested: false,
                 audit: None,
                 launch,

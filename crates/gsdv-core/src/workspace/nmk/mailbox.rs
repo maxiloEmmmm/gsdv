@@ -406,6 +406,13 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
         let mut trip = None;
         if busy && !was {
+            // A message the user queued during the previous turn starts this one, unless gsdv
+            // handed a digest over after it (then the digest may be what runs).
+            if let Some(queued) = live.queued_enter_at.take()
+                && live.delivered_at.is_none_or(|delivered| delivered < queued)
+            {
+                live.user_enter_at = Some(Instant::now());
+            }
             live.turns_without_input += 1;
             view.idle_since.remove(id);
             // One turn per handoff is normal; more than MAX_REPEATS extra turns with no new

@@ -757,6 +757,10 @@ pub struct NmkHandoff {
     pub text: String,
     /// Unix milliseconds when it was recorded.
     pub at: u64,
+    /// The workspace N created the node in this gsdv run (else it hands over an existing
+    /// node, e.g. to have its N change it); only the wording of the note differs.
+    #[serde(default)]
+    pub created: bool,
 }
 
 /// An execution question from K to its manager, retained across provider restarts.

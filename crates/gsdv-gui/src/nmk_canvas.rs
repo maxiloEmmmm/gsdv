@@ -232,7 +232,10 @@ fn tree_row(
             view.language,
         )
     });
-    let parts = [handoff, recheck, coord.as_deref(), pending];
+    let branch_unknown = node
+        .branch_unknown
+        .then(|| gsdv_core::i18n::text(view.language, "No default branch"));
+    let parts = [handoff, branch_unknown, recheck, coord.as_deref(), pending];
     let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let trailing = if trailing.is_empty() {
         fallback_label.map(str::to_owned)

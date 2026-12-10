@@ -3,7 +3,8 @@
 //! the user continues (a click on [Continue] or `done` in the change's N).
 //!
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
-//! run without valid evidence, M's `block`. None of them is detected or released by itself.
+//! run without valid evidence, M's `block`, a K that never connected after its launch. None
+//! of them is released by itself, except the last once that K's session registers.
 use serde::{Deserialize, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
@@ -17,6 +18,12 @@ pub enum BlockedAction {
     /// An agent's work on the change, held by its M with `block`, e.g. k3 on c84.
     Work {
         /// The held K, or the M itself, e.g. "k3".
+        agent: String,
+    },
+    /// The K holding the change started but never connected (no `nmk connect` within the
+    /// connect check), e.g. k3 waiting on a provider dialog; continuing restarts it once.
+    Ready {
+        /// The K that did not connect, e.g. "k3".
         agent: String,
     },
 }
@@ -82,6 +89,7 @@ impl NmkBlock {
             BlockedAction::Land => format!("{change} 合入被挡"),
             BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
+            BlockedAction::Ready { agent } => format!("{change} {agent} 未就绪"),
         };
         let reason = self.reason.lines().next().unwrap_or_default();
         format!("{what}：{reason}")

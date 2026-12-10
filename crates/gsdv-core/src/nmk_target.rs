@@ -31,7 +31,7 @@ impl std::fmt::Display for TargetError {
         match self {
             Self::NoDefault => write!(
                 f,
-                "无法确定默认分支：执行 `git remote set-head origin -a`，或在仓库 root.md / step 里写 `目标分支：<分支>`"
+                "无法确定默认分支：由仓库 N 或工作区 N 用 `spec edit <仓库名>` 给仓库 root.md 加一行 `目标分支：<分支>`（这次提交直接进该分支，之后它就是规格分支），或在有 origin 时执行 `git remote set-head origin -a`"
             ),
             Self::Missing(branch) => write!(f, "本地与 origin 都没有分支 {branch}"),
             Self::Git(error) => write!(f, "git 失败：{error}"),

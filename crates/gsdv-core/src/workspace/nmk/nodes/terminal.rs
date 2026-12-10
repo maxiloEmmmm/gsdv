@@ -5,12 +5,35 @@ use crate::nmk_journal::NmkEvent;
 /// Codex's own name for its default model provider (what "" resolves to).
 const CODEX_DEFAULT_PROVIDER: &str = "openai";
 
+/// Default time a launched node has to `nmk connect` before it is reported as not ready.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Reason shown for a node that never connected, e.g. on a K's block item and in its status.
+pub(in crate::workspace::nmk) const NOT_READY: &str = "agent 未就绪：启动后一直没有连接 gsdv（nmk connect），可能停在交互对话框（例如目录信任、登录、更新提示）。打开它的终端处理后会自动继续";
+
+/// Time a launched node has to connect, e.g. `GSDV_NMK_CONNECT_TIMEOUT_SECS=3` in E2E -> 3 s.
+fn connect_timeout() -> std::time::Duration {
+    std::env::var("GSDV_NMK_CONNECT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|secs| secs.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(CONNECT_TIMEOUT)
+}
+
 impl<D: Default> WorkspaceRuntime<D> {
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
     pub fn nmk_node_busy(&self, path: &Path, id: &str) -> bool {
         self.nmk_view(path)
             .and_then(|view| view.live.get(id))
             .is_some_and(|node| node.busy)
+    }
+
+    /// A launched node that never connected (connect check), e.g. k1 at a trust prompt -> true.
+    pub fn nmk_node_stalled(&self, path: &Path, id: &str) -> bool {
+        self.nmk_view(path)
+            .and_then(|view| view.live.get(id))
+            .is_some_and(|node| node.stalled)
     }
 
     /// Check if the active NMK view needs animation frames, e.g. an unopened pane has no running turn.
@@ -147,6 +170,13 @@ impl<D: Default> WorkspaceRuntime<D> {
                 host.set_event_repaint_enabled(view.selected.as_deref() == Some(id));
                 live.host = Some(host);
                 view.statuses.remove(id);
+                // One check, not polling: a node that has not connected by then is reported.
+                let tx = self.app_event_tx.clone();
+                let (check_path, check_id) = (path.to_owned(), id.to_owned());
+                self.background_runtime.spawn(async move {
+                    tokio::time::sleep(connect_timeout()).await;
+                    (tx)(RuntimeEvent::ConnectCheck(check_path, check_id, generation));
+                });
                 self.nmk_terminal_changed(path, id, generation);
             }
             Err(error) => {
@@ -155,6 +185,77 @@ impl<D: Default> WorkspaceRuntime<D> {
                 self.pause_nmk_for_delivery_failure(path, id, &error);
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
             }
+        }
+    }
+
+    /// The connect check of one generation: a live node that has not registered its session is
+    /// marked not ready, journaled and toasted; a K with an active change gets a `Ready` block
+    /// item on it, so its N and the canvas show why the work does not move.
+    /// Example: k1 stuck at Codex's trust prompt for 60 s -> "c1 k1 未就绪：…" in the N's list.
+    pub(in crate::workspace::nmk) fn nmk_connect_check(
+        &mut self,
+        path: &Path,
+        id: &str,
+        generation: u128,
+    ) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let Some(view) = self.nmk_view_mut(path) else {
+            return;
+        };
+        let Some(node) = view.live.get_mut(id).filter(|node| {
+            node.generation == generation
+                && !node.registered
+                && node.host.as_ref().is_some_and(|host| !host.has_exited())
+        }) else {
+            return;
+        };
+        node.stalled = true;
+        view.statuses.insert(id.to_owned(), NOT_READY.to_owned());
+        crate::nmk_journal::record(
+            path,
+            NmkEvent::NotReady,
+            serde_json::json!({"agent": id, "after_secs": connect_timeout().as_secs()}),
+        );
+        self.push_toast(format!("{id}: {NOT_READY}"), ToastLevel::Warning);
+        if NmkRole::of(id) == Some(NmkRole::K)
+            && let Some(change) = self.slots[index]
+                .data
+                .nmk
+                .active_assignment(id)
+                .map(str::to_owned)
+        {
+            let action = crate::nmk_block::BlockedAction::Ready {
+                agent: id.to_owned(),
+            };
+            self.nmk_hold(index, &change, action, NOT_READY);
+        }
+        self.mark_nmk_topology_dirty(index);
+    }
+
+    /// A node connected: drop its not-ready status (when it was reported) and any `Ready`
+    /// block item left for it, also one persisted before a gsdv restart.
+    /// Example: the user answered k1's trust prompt -> "c1 k1 未就绪" disappears.
+    fn nmk_connected(&mut self, index: usize, id: &str, stalled: bool) {
+        let path = self.slots[index].data.path.clone();
+        if stalled && let Some(view) = self.nmk_view_mut(&path) {
+            view.statuses.remove(id);
+            self.mark_nmk_topology_dirty(index);
+        }
+        let action = crate::nmk_block::BlockedAction::Ready {
+            agent: id.to_owned(),
+        };
+        let held: Vec<String> = self.slots[index]
+            .data
+            .nmk
+            .changes
+            .iter()
+            .filter(|(_, change)| crate::nmk_block::Blocks::held(&change.blocks, &action).is_some())
+            .map(|(change, _)| change.clone())
+            .collect();
+        for change in held {
+            self.nmk_unhold(index, &change, &action);
         }
     }
 
@@ -242,6 +343,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 .filter(|path| path.is_absolute())
                 .map(|path| NativeAddress::Claude(path.to_owned())),
         };
+        let stalled = std::mem::take(&mut node.stalled);
         if let Some(address) = address {
             node.delivery.register(address);
             node.registered = true;
@@ -270,6 +372,9 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
         if dirty {
             self.mark_workspace_store_dirty();
+        }
+        if let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_connected(index, id, stalled);
         }
         // Held mail (the recovery summary, a first assignment) can go out now.
         self.nmk_schedule_flush(path, id);

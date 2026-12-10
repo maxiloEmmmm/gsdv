@@ -333,6 +333,36 @@ fn codex_config_basic_string(value: &str) -> String {
     escaped
 }
 
+/// One-shot Codex `-c` override that trusts one working directory for this session only,
+/// without writing `~/.codex/config.toml`.
+///
+/// Codex looks up `projects."<cwd>"` first (canonical spelling, then the literal one) and only
+/// then the main repository root of a linked worktree, so trusting the cwd is enough. The key
+/// path of `-c` is split on every `.` and keeps quotes, so a path cannot be a dotted key: the
+/// whole `projects` table is passed inline. See tests/e2e/third_party/codex_trust.sh.
+/// Example: /tmp/w/k1 -> `projects={"/private/tmp/w/k1"={trust_level="trusted"},"/tmp/w/k1"={trust_level="trusted"}}`.
+pub fn codex_trust_override(cwd: &Path) -> String {
+    let literal = cwd.display().to_string();
+    let canonical = std::fs::canonicalize(cwd)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| literal.clone());
+    let mut keys = vec![canonical];
+    if keys[0] != literal {
+        keys.push(literal);
+    }
+    let entries = keys
+        .iter()
+        .map(|key| {
+            format!(
+                "{}={{trust_level=\"trusted\"}}",
+                codex_config_basic_string(key)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("projects={{{entries}}}")
+}
+
 /// Returns Codex's explicit cwd arg for resume sessions.
 fn normalized_codex_resume_cwd_arg<'a>(
     kind: AgentKind,

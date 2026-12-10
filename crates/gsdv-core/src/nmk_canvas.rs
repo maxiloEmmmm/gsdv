@@ -250,6 +250,9 @@ pub struct Node {
     pub coord: Option<Coord>,
     /// A handoff from the workspace N waits for this node's N (「交接」).
     pub handoff: bool,
+    /// A repository row whose default (spec) branch is unknown: no `目标分支：` in its root.md
+    /// and no `origin/HEAD` (「未定默认分支」).
+    pub branch_unknown: bool,
 }
 
 /// Workflow rows, manager tabs, and worker groups projected from one workspace.
@@ -357,7 +360,21 @@ fn graph(
             0 if requirement.label == super::nmk_model::ROOT_LABEL => {
                 (ROOT_FILE.to_owned(), "ROOT")
             }
-            0 => (format!("{}/{ROOT_FILE}", requirement.label), "ROOT"),
+            // A nested repository shows its name (its path when the name is taken twice).
+            0 => (
+                facts
+                    .repos
+                    .by_rel(&requirement.repo)
+                    .map(|repo| {
+                        if facts.repos.collisions.contains_key(&repo.name) {
+                            format!("{} ({})", repo.name, repo.rel.display())
+                        } else {
+                            repo.name.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| requirement.label.clone()),
+                "ROOT",
+            ),
             1 => (requirement.label.clone(), "PROJECT"),
             _ => (requirement.label.clone(), ""),
         };
@@ -395,6 +412,9 @@ fn graph(
             .then(|| coord_index.coord(id))
             .flatten(),
             handoff: state.handoffs.get(id).is_some_and(|list| !list.is_empty()),
+            branch_unknown: requirement.kind == WorkflowAgentTargetKind::Repo
+                && facts.loaded
+                && !facts.spec_branches.contains_key(&requirement.repo),
         });
         index.insert(id, row);
     }
@@ -468,7 +488,7 @@ fn graph(
         workers,
         workspace,
         summary: workspace
-            .map(|_| coord_index.summary(&facts.repos))
+            .map(|_| coord_index.summary(facts))
             .unwrap_or_default(),
     }
 }
@@ -495,6 +515,7 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         hidden: 0,
         coord: None,
         handoff: false,
+        branch_unknown: false,
     }
 }
 

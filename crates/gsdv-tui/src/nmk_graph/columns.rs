@@ -144,13 +144,21 @@ impl Columns {
         let count = path.len().max(4);
         self.offsets.resize(count, 0);
         let mut top = TuiRect::new(area.x, area.y, area.width, 1);
+        // Marks of the Repo / Project titles go after the whole bar, so the pickers stay in
+        // place on a narrow pane; the picker lists repeat them in full.
+        let mut marks = Vec::new();
         for level in 0..2 {
             let Some(&index) = path.get(level) else { break };
-            let text = if level == 0 {
-                "[ ▤ ]"
+            // Level 0 is the repository: a nested one is named after the icon, e.g.
+            // "[ ▤ ] orbit-api"; the root repository of a single-repo workspace keeps the icon.
+            let text = if level == 0 && nodes[index].label == gsdv_core::nmk_canvas::ROOT_FILE {
+                "[ ▤ ]".to_owned()
+            } else if level == 0 {
+                format!("[ ▤ ] {}", row_label(&nodes[index]))
             } else {
-                row_label(&nodes[index])
+                row_label(&nodes[index]).to_owned()
             };
+            let text = text.as_str();
             let title_area = TuiRect::new(top.x, top.y, top.width.saturating_sub(5), 1);
             let width = if active_titles.contains(nodes[index].id.as_str()) {
                 active_title(frame, title_area, text, ACTIVE, false, busy_frame)
@@ -159,6 +167,7 @@ impl Columns {
             };
             hits.push((TuiRect::new(top.x, top.y, width, 1), Hit::Preview(index)));
             top = after(top, width);
+            marks.extend(title_badges(&nodes[index], language));
             if level == 1 || self.rows(None).len() > 1 {
                 let w = print(frame, top, "▾", MUTED, ACTIVE, false);
                 hits.push((TuiRect::new(top.x, top.y, w, 1), Hit::Picker(level)));
@@ -167,6 +176,10 @@ impl Columns {
             top = after(top, 1);
             let w = print(frame, top, ">_", CYAN, ACTIVE, false);
             hits.push((TuiRect::new(top.x, top.y, w, 1), Hit::Open(index)));
+            top = after(top, w + 1);
+        }
+        for (mark, ink) in marks {
+            let w = print(frame, top, mark.trim_start(), ink, ACTIVE, true);
             top = after(top, w + 1);
         }
         let page = usize::from(area.height.saturating_sub(2));
@@ -250,13 +263,38 @@ impl Columns {
             {
                 let line = TuiRect::new(popup.x, popup.y + row as u16, popup.width, 1);
                 termframe::frame::fill(frame, line, termframe::Style::new().bg(ACTIVE));
-                print(frame, line, row_label(&nodes[idx]), TEXT, ACTIVE, false);
+                let mut next = after(
+                    line,
+                    print(frame, line, row_label(&nodes[idx]), TEXT, ACTIVE, false),
+                );
+                for (badge, ink) in title_badges(&nodes[idx], language) {
+                    next = after(next, print(frame, next, &badge, ink, ACTIVE, true));
+                }
                 hits.push((line, Hit::Preview(idx)));
             }
             self.painted.insert(0, (popup, level));
         }
         after(area, x - area.x)
     }
+}
+
+/// Marks on a Repo / Project title in the top bar and its picker: 「交接」 and, for a
+/// repository, 「未定默认分支」. Example: orbit-cli with a handoff -> [" 交接"].
+fn title_badges(node: &Node, language: AppLanguage) -> Vec<(String, (u8, u8, u8))> {
+    let mut badges = Vec::new();
+    if node.handoff {
+        badges.push((
+            format!(" {}", gsdv_core::i18n::text(language, "Handoff")),
+            CYAN,
+        ));
+    }
+    if node.branch_unknown {
+        badges.push((
+            format!(" {}", gsdv_core::i18n::text(language, "No default branch")),
+            GOLD,
+        ));
+    }
+    badges
 }
 
 /// Resolve the visible row title, e.g. root.md -> Root.

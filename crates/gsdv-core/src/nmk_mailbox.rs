@@ -194,6 +194,14 @@ impl Mailbox {
         self.pending.retain(|entry| !entry.request_development);
     }
 
+    /// Drop waiting entries with these hashes, e.g. a withdrawn handoff not yet delivered.
+    pub fn remove(&mut self, hashes: &[u64]) {
+        self.pending.retain(|entry| !hashes.contains(&entry.hash));
+        if self.pending.is_empty() {
+            self.oldest = None;
+        }
+    }
+
     /// Forget everything, e.g. when a K is parked or the workspace pauses.
     pub fn clear(&mut self) {
         self.pending.clear();

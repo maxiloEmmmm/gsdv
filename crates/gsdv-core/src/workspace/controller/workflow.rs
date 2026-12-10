@@ -747,6 +747,15 @@ pub trait WorkflowActions: WorkspaceHost {
             state.repos = Some(outcome.repos);
         }
         state.sources = outcome.sources;
+        // The UI shows every notice; the log gets each once while it lasts, not per load
+        // (a workspace reloads several times in a few seconds on start).
+        for notice in outcome
+            .notices
+            .iter()
+            .filter(|notice| !state.notices.contains(notice))
+        {
+            log::warn!("workflow load {}: {notice}", workspace_path.display());
+        }
         state.notices = outcome.notices;
         let reload = state.reload_after_load.take();
         let mut pending_target = None;

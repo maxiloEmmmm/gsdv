@@ -33,11 +33,14 @@ impl<D: Default> WorkspaceRuntime<D> {
     /// workflow load resolved it (root.md `目标分支：` > the migrated old trunk > `origin/HEAD`);
     /// Err tells the user what to do. Example: legacy {"": "main"} -> Ok("main").
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
-        self.nmk_facts(index)
-            .spec_branches
-            .get(repo)
-            .cloned()
-            .ok_or_else(|| crate::nmk_target::TargetError::NoDefault.to_string())
+        let facts = self.nmk_facts(index);
+        facts.spec_branches.get(repo).cloned().ok_or_else(|| {
+            let error = crate::nmk_target::TargetError::NoDefault.to_string();
+            match facts.repos.by_rel(repo) {
+                Some(found) => format!("{}：{error}", found.name),
+                None => error,
+            }
+        })
     }
 
     /// Lane a node's work lands in: its repository and target branch (step `目标分支：` > the

@@ -176,6 +176,13 @@ impl WorkspaceTerminalHost {
                         // under load timed out at 5 s; this session runs none of them.
                         "-c".to_owned(),
                         "features.hooks=false".to_owned(),
+                        // Trust this session's folder for this launch only: a K worktree (or a
+                        // repository N) belongs to a repository the user never opened in Codex,
+                        // whose trust prompt would hold the node before `nmk connect`.
+                        "-c".to_owned(),
+                        crate::agent::codex_trust_override(&terminal_working_directory(
+                            workspace, kind,
+                        )),
                     ]);
                     // SessionStart is delayed until the first model turn in Codex. Its native
                     // local shell receives CODEX_THREAD_ID at startup, even on an idle thread.
