@@ -969,8 +969,6 @@ impl eframe::App for GsdvGuiApp {
         // The renderer's texture limit arrives with frame input; at creation it is egui's 2048 default.
         self.common.local_images.max_side = Some(ctx.input(|i| i.max_texture_side));
         self.process_logic_events(ctx);
-        // Pixels released by the core cache (e.g. a Live Panel screenshot) take their texture along.
-        self.local_image_textures.prune(&self.common.local_images);
         self.frame_stats.add_logic(logic_started_at.elapsed());
     }
 
@@ -1231,14 +1229,6 @@ impl GsdvGuiApp {
 }
 impl WorkspaceHost for GsdvGuiApp {
     type Context = FrontendWake;
-    fn apply_local_image_loaded(
-        &mut self,
-        ctx: &FrontendWake,
-        path: PathBuf,
-        result: Result<local_image::DecodedLocalImage, String>,
-    ) {
-        self.apply_local_image_loaded(ctx, path, result)
-    }
     fn handle_remote_agent_image(
         &mut self,
         ctx: &FrontendWake,
@@ -1248,14 +1238,5 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
         self.process_pending_settings_side_effects(ctx)
-    }
-    fn spawn_document_load_task(
-        &self,
-        ws: WorkspaceId,
-        path: PathBuf,
-        absolute: PathBuf,
-        markdown_outline_collapsed: bool,
-    ) {
-        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
 }

@@ -220,7 +220,7 @@ pub trait PanelActions: WorkspaceHost {
                 self.refresh_local_image(path);
             }
             PanelWork::ReleaseImage { path } => {
-                self.local_images.release(&path);
+                self.release_local_image(&path);
                 crate::task::spawn_on(&self.workspace.background_runtime, async move {
                     let _ = tokio::fs::remove_file(&path).await;
                 });

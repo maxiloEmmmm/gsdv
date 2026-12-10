@@ -5,25 +5,12 @@ pub trait WorkspaceHost:
     std::ops::DerefMut<Target = WorkspaceController> + Sized + 'static
 {
     type Context: Clone + Send + Sync + 'static;
-    fn apply_local_image_loaded(
-        &mut self,
-        ctx: &Self::Context,
-        path: PathBuf,
-        result: Result<local_image::DecodedLocalImage, String>,
-    );
     fn handle_remote_agent_image(
         &mut self,
         ctx: &Self::Context,
         input: RemoteAgentImage,
     ) -> RemoteApiResult;
     fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
-    fn spawn_document_load_task(
-        &self,
-        ws: WorkspaceId,
-        path: PathBuf,
-        absolute: PathBuf,
-        markdown_outline_collapsed: bool,
-    );
 }
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.

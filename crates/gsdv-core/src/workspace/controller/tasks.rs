@@ -513,7 +513,13 @@ pub trait TasksActions: WorkspaceHost {
             // 当前文档路径没变，常规 ensure 不会重读：直接派发加载。
             let absolute = resolve_workspace_path(&slot.data.path, &path);
             let markdown_outline_collapsed = slot.data.markdown_outline_collapsed;
-            self.spawn_document_load_task(slot.id, path, absolute, markdown_outline_collapsed);
+            let ws = slot.id;
+            self.push_effect(Effect::LoadDocument {
+                ws,
+                path,
+                absolute,
+                collapsed: markdown_outline_collapsed,
+            });
         }
         self.request_app_repaint();
     }

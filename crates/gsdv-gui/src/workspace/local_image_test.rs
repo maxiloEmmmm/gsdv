@@ -16,6 +16,24 @@ fn png_bytes(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// Finish a decode in the core store and follow it in the texture table, as the image effects do.
+fn finish(
+    ctx: &egui::Context,
+    store: &mut LocalImageStore,
+    textures: &mut LocalImageTextures,
+    path: PathBuf,
+    result: Result<DecodedLocalImage, String>,
+) {
+    let finished = store.finish(path.clone(), result);
+    for evicted in &finished.evicted {
+        textures.remove(evicted);
+    }
+    match store.ready(&path) {
+        Some(decoded) => textures.upload(ctx, path, decoded),
+        None => textures.remove(&path),
+    }
+}
+
 fn decoded(path: &str) -> DecodedLocalImage {
     DecodedLocalImage {
         path: PathBuf::from(path),
@@ -90,9 +108,10 @@ fn refresh_revalidates_ready_images_and_loads_missing_ones() {
         ImageRefresh::Pending
     );
     let mut textures = LocalImageTextures::default();
-    textures.finish(
+    finish(
         &ctx,
         &mut store,
+        &mut textures,
         PathBuf::from("/a.png"),
         Ok(decoded("/a.png")),
     );
@@ -109,7 +128,13 @@ fn cache_evicts_least_recently_used_over_cap_and_release_drops_entry() {
     let mut textures = LocalImageTextures::default();
     for index in 0..MAX_CACHED_IMAGES {
         let path = format!("/img-{index}.png");
-        textures.finish(&ctx, &mut store, PathBuf::from(&path), Ok(decoded(&path)));
+        finish(
+            &ctx,
+            &mut store,
+            &mut textures,
+            PathBuf::from(&path),
+            Ok(decoded(&path)),
+        );
     }
     // 访问最旧的一张，它不应被淘汰。
     let view = LocalImages {
@@ -117,9 +142,10 @@ fn cache_evicts_least_recently_used_over_cap_and_release_drops_entry() {
         textures: &textures,
     };
     assert!(view.image_ref(Path::new("/img-0.png")).is_some());
-    textures.finish(
+    finish(
         &ctx,
         &mut store,
+        &mut textures,
         PathBuf::from("/new.png"),
         Ok(decoded("/new.png")),
     );

@@ -1624,17 +1624,14 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 清理指向已删除路径前缀的文档和 workflow 状态。
     fn clear_workflow_document_under_prefix(&mut self, index: usize, prefix: &Path) {
-        if let Some(document) = self
+        if self
             .workspace
             .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
-            && document
-                .path
-                .as_ref()
-                .is_some_and(|path| path.starts_with(prefix))
+            .get(index)
+            .and_then(|slot| slot.document.path.as_ref())
+            .is_some_and(|path| path.starts_with(prefix))
         {
-            *document = DocumentState::default();
+            self.reset_document(index);
         }
         if let Some(workspace) = self
             .workspace
@@ -1661,14 +1658,13 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 清理指向已删除单文件的文档和 workflow 状态。
     fn clear_workflow_document_path(&mut self, index: usize, path: &Path) {
-        if let Some(document) = self
+        if self
             .workspace
             .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
-            && document.path.as_deref() == Some(path)
+            .get(index)
+            .is_some_and(|slot| slot.document.path.as_deref() == Some(path))
         {
-            *document = DocumentState::default();
+            self.reset_document(index);
         }
         if let Some(workspace) = self
             .workspace

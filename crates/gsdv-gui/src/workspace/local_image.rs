@@ -19,51 +19,38 @@ pub(crate) struct LocalImageRef {
     pub height: usize,
 }
 
-/// GUI 纹理表：路径 -> egui 纹理；像素、LRU 与淘汰在 core `LocalImageStore`。
+/// GUI 纹理表：路径 -> egui 纹理；像素、LRU 与淘汰在 core `LocalImageStore`，增删跟随 core 的图片 Effect。
 ///
 /// 适用场景：解码完成上传纹理、缓存淘汰或释放后丢弃纹理。示例：`/r/a.png` -> TextureHandle。
 #[derive(Default)]
 pub(crate) struct LocalImageTextures(BTreeMap<PathBuf, egui::TextureHandle>);
 impl LocalImageTextures {
-    /// 把后台解码结果交给 core 缓存，再按结果上传或丢弃纹理；返回画廊是否在等这张图。
+    /// Upload decoded pixels as the texture of a path, replacing an older one.
     ///
-    /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：RGBA -> 纹理 + Ready。
-    pub(crate) fn finish(
+    /// 适用场景：`Effect::ImageReady`。示例：`/r/a.png` RGBA -> TextureHandle。
+    pub(crate) fn upload(
         &mut self,
         ctx: &egui::Context,
-        store: &mut LocalImageStore,
         path: PathBuf,
-        result: Result<DecodedLocalImage, String>,
-    ) -> bool {
-        let finished = store.finish(path.clone(), result);
-        match store.ready(&path) {
-            Some(decoded) => {
-                let color = egui::ColorImage::from_rgba_unmultiplied(
-                    [decoded.width, decoded.height],
-                    decoded.rgba.as_slice(),
-                );
-                let texture = ctx.load_texture(
-                    format!("local-image:{}", path.display()),
-                    color,
-                    egui::TextureOptions::LINEAR,
-                );
-                self.0.insert(path, texture);
-            }
-            None => {
-                self.0.remove(&path);
-            }
-        }
-        for evicted in &finished.evicted {
-            self.0.remove(evicted);
-        }
-        finished.gallery
+        decoded: &DecodedLocalImage,
+    ) {
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [decoded.width, decoded.height],
+            decoded.rgba.as_slice(),
+        );
+        let texture = ctx.load_texture(
+            format!("local-image:{}", path.display()),
+            color,
+            egui::TextureOptions::LINEAR,
+        );
+        self.0.insert(path, texture);
     }
 
-    /// 丢弃 core 已不再持有像素的纹理。
+    /// Drop the texture of a path whose pixels left the core cache.
     ///
-    /// 适用场景：Live Panel 释放截图（core `release`）后回收 GPU 内存。示例：release -> 纹理 drop。
-    pub(crate) fn prune(&mut self, store: &LocalImageStore) {
-        self.0.retain(|path, _| store.is_ready(path));
+    /// 适用场景：`Effect::ImageEvicted`（淘汰、释放或重载失败）。示例：release -> 纹理 drop。
+    pub(crate) fn remove(&mut self, path: &Path) {
+        self.0.remove(path);
     }
 }
 

@@ -320,14 +320,6 @@ impl WorkspaceApp {
 }
 impl WorkspaceHost for WorkspaceApp {
     type Context = FrontendWake;
-    fn apply_local_image_loaded(
-        &mut self,
-        _ctx: &FrontendWake,
-        path: PathBuf,
-        result: Result<local_image::DecodedLocalImage, String>,
-    ) {
-        self.apply_local_image_loaded(path, result)
-    }
     fn handle_remote_agent_image(
         &mut self,
         ctx: &FrontendWake,
@@ -337,14 +329,5 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
         self.process_pending_settings_side_effects(ctx)
-    }
-    fn spawn_document_load_task(
-        &self,
-        ws: WorkspaceId,
-        path: PathBuf,
-        absolute: PathBuf,
-        markdown_outline_collapsed: bool,
-    ) {
-        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
 }

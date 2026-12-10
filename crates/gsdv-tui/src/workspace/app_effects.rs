@@ -43,8 +43,19 @@ impl WorkspaceApp {
                             _ => true,
                         });
                 }
-                // The terminal derives nothing per workspace that outlives a frame.
-                Effect::WorkspaceOpened(_) | Effect::WorkspaceReset(_) => {}
+                Effect::LoadDocument {
+                    ws,
+                    path,
+                    absolute,
+                    collapsed,
+                } => self.spawn_document_load_task(ws, path, absolute, collapsed),
+                // The terminal derives nothing per workspace or image that outlives a frame;
+                // it paints pixels straight from the core cache.
+                Effect::WorkspaceOpened(_)
+                | Effect::WorkspaceReset(_)
+                | Effect::DocumentReset(_)
+                | Effect::ImageReady(_)
+                | Effect::ImageEvicted(_) => {}
             }
         }
     }

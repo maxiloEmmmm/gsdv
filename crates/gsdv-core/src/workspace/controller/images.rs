@@ -63,6 +63,38 @@ pub trait LocalImageActions: WorkspaceHost {
             repaint_ctx.request_repaint();
         });
     }
+    /// Merge a background decode into the pixel cache, then show it in a waiting gallery.
+    ///
+    /// Example: `/r/a.png` decoded while the gallery waits -> `ImageReady`, gallery shows it;
+    /// the 65th image also evicts the least recently used one -> `ImageEvicted`.
+    fn local_image_loaded(
+        &mut self,
+        path: PathBuf,
+        result: Result<local_image::DecodedLocalImage, String>,
+    ) {
+        let finished = self.local_images.finish(path.clone(), result);
+        for evicted in finished.evicted {
+            self.push_effect(Effect::ImageEvicted(evicted));
+        }
+        if self.local_images.ready(&path).is_some() {
+            self.push_effect(Effect::ImageReady(path.clone()));
+            if finished.gallery {
+                self.show_gallery_image(path);
+            }
+        } else {
+            // A failed reload replaces earlier pixels: their texture goes too.
+            self.push_effect(Effect::ImageEvicted(path));
+        }
+        self.request_app_repaint();
+    }
+    /// Release one image's pixels; the frontend drops its texture.
+    ///
+    /// Example: a Live Panel deletes its screenshot -> pixels gone, `ImageEvicted`.
+    fn release_local_image(&mut self, path: &Path) {
+        if self.local_images.release(path) {
+            self.push_effect(Effect::ImageEvicted(path.to_path_buf()));
+        }
+    }
     /// Share the gallery state with native and terminal renderers. Example: closed -> None.
     fn image_gallery(&self) -> Option<(uiloop::OverlayId, &local_image::ImageGalleryState)> {
         let (id, entry) = self.visible_layer(LayerKind::ImageGallery)?;

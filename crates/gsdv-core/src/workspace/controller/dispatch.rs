@@ -414,14 +414,8 @@ pub trait DispatchActions: WorkspaceHost {
                         .is_some_and(|selected| {
                             selected == &path || (is_dir && selected.starts_with(&path))
                         });
-                    if deleted_selected_file
-                        && let Some(document) = self
-                            .workspace
-                            .slots
-                            .get_mut(index)
-                            .map(|slot| &mut slot.document)
-                    {
-                        *document = DocumentState::default();
+                    if deleted_selected_file {
+                        self.reset_document(index);
                     }
                     if let Some(workspace) = self
                         .workspace
@@ -542,7 +536,7 @@ pub trait DispatchActions: WorkspaceHost {
                 self.request_local_image(path, gallery);
             }
             AppEvent::LocalImageLoaded { path, result } => {
-                self.apply_local_image_loaded(ctx, path, result);
+                self.local_image_loaded(path, result);
             }
             AppEvent::MemoSaved { ws, error } => {
                 if let Some(slot) = self.workspace.slots.iter_mut().find(|slot| slot.id == ws) {

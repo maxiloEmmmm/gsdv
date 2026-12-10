@@ -45,6 +45,25 @@ pub enum Effect {
         /// Rail position it had, e.g. closing the middle of three -> 1.
         position: usize,
     },
+    /// The open document of this workspace was dropped (its file was deleted); the frontend
+    /// drops its editor and preview of it.
+    DocumentReset(WorkspaceId),
+    /// Pixels for this path are ready; the GUI uploads a texture.
+    ImageReady(PathBuf),
+    /// Pixels for this path left the cache (evicted, released or failed); the GUI drops its texture.
+    ImageEvicted(PathBuf),
+    /// Read and parse a Markdown document off the UI thread; the frontend's own task (the GUI
+    /// also lays out its preview) reports `DocumentLoaded`.
+    LoadDocument {
+        /// Workspace whose document loads.
+        ws: WorkspaceId,
+        /// Workspace-relative path, e.g. `docs/a.md`.
+        path: PathBuf,
+        /// Absolute path to read, e.g. `/r/docs/a.md`.
+        absolute: PathBuf,
+        /// Outline collapse state to apply with the result.
+        collapsed: bool,
+    },
 }
 
 impl WorkspaceController {
