@@ -145,8 +145,12 @@ watch 默认填自己的 id）。
 - 块按顺序纵向排列（block 布局）；`row` 的子块横向并排（inline 布局），可带 `weights`。
 - `col`（显式纵向容器）可嵌套在 `row` 里。
 - 正文是双向延伸的画布：任何块可带 `width`（spec px，40–8192，与 chart 同一单位：TUI 8px = 1 列、
-  16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块跟随父级宽度（顶层 = 可见宽度）；
-  `row` 里写了 `width` 的子块保留宽度，其余按 `weights` 分剩余宽度（混排时每个至少 160px）。宽度之和超过可见宽度时画布向右延伸：
+  16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块取父级宽度，但不窄于内容的固有宽度：
+  段落 min(最长段落, 320px)（可换行，不窄于 40 列）、代码块 / 日志按最长行（上限 120 列）、表格按各列内容
+  （单列上限 60 列）、chart 按 spec `width`（没有时 320px）、mermaid / g6 320px、stat / steps / progress 按文字。
+  固有宽度在内容变化时由 `gsdv-core/src/panel/measure.rs` 测好缓存在块上（log / table 追加只测新行），排版只读。
+  `row` 的最小宽度 = 子块之和 + 间距；写了 `width` 的子块保留宽度，其余先保证各自的固有宽度，多出的宽度按
+  `weights` 分配。宽度之和超过可见宽度时画布向右延伸，内容不压缩：
   GUI `ScrollArea::both`，TUI 先画到离屏行再按列贴出可见部分（Shift+滚轮 / 横向滚轮 / modal 里 ← →），
   角落显示 `↔ 起-止/总列`。几何规则在 `gsdv-core/src/panel/canvas.rs`，两端共用。
 
@@ -163,7 +167,7 @@ watch 默认填自己的 id）。
 | `steps` | `items: [{text, state}]` | 计划清单：`todo` / `doing` / `done` / `failed` / `skipped` |
 | `image` | `path` / `data`（data URL） | 图片（取代 gsdv-image）；TUI 用图片协议或半格降级 |
 | `row` / `col` | `children`，`weights` | 容器 |
-| 任意 | `width` | 声明宽度（px，见 §6.1）；`set` 给 `null` 恢复自适应 |
+| 任意 | `width` | 声明宽度（px，见 §6.1）；`set` 给 `null` 恢复按内容自适应 |
 
 ### 6.3 更新
 

@@ -21,9 +21,12 @@ In the TUI a Markdown link prints its target after the text. To cite a source lo
 
 A panel body is a canvas that extends in both directions. It scrolls down as far as the content
 goes, and sideways when blocks are wider than the visible area (Shift+wheel or a horizontal wheel or
-trackpad; arrow keys in a modal). Blocks without a `width` fit the visible width, so a passage stays
-readable without sideways scrolling. Any block, including a `row` or a child of a row, can declare
-`"width"` in px when its content needs a definite size.
+trackpad; arrow keys in a modal). Blocks without a `width` take the visible width but never less
+than their content needs: a table its columns, a code block or log its longest line (up to 120
+columns), a chart its spec `width` (320 px without one), a diagram 320 px, a passage 320 px or its
+own length if shorter (longer text wraps, but not narrower than that). A `row` needs the sum of its children. What does not fit stays at full size beyond the
+right edge instead of being squeezed. Any block, including a `row` or a child of a row, can declare
+`"width"` in px when its content needs a definite size; a declared width is kept as written.
 
 Sizes use the chart unit: 8 px is one terminal column and 16 px one terminal row (a chart
 `height: 320` is 20 rows); in the GUI 1 px is one point across. Every `gsdv panel` command inside
@@ -41,7 +44,7 @@ Compose around what the reader should see together. Two figures that answer the 
 can share a row. A passage can sit beside the figure it explains. The next paragraph or figure can
 span the panel. Use `row` for side-by-side blocks, `col` for a vertical group inside a row, and
 ordinary top-level blocks for full-width sections. In a row, children with a `width` keep it and the
-others share the remaining width by `weights`, at least 160 px each. Put reasoning and calculations in wrapping Markdown
+others share the remaining width by `weights`, none narrower than its content needs. Put reasoning and calculations in wrapping Markdown
 beside or below the figures; use tables for short labels and values.
 
 ## Building a document over several commands
@@ -51,7 +54,7 @@ panel with a `layout` event, then extend it:
 
 - `insert` with no anchor appends a block at the end; `after` / `before` / `parent` place it next to
   or inside an existing block.
-- `set` revises one block in place (shallow merge; `"width": null` returns it to fitting the panel).
+- `set` revises one block in place (shallow merge; `"width": null` returns it to sizing by its content).
   New rows for a chart, or a replaced `md` text whose ```` ```chart ```` keeps its specification,
   move the drawn marks to their new values instead of redrawing them. A ```` ```g6 ```` or
   ```` ```mermaid ```` diagram in replaced `md` text does the same with its nodes and edges, matched

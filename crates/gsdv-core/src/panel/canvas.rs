@@ -1,8 +1,9 @@
-//! Live Panel 画布几何：块宽度单位、row 子块分配、画布延伸宽度与面板视口。
+//! Live Panel 画布几何：块宽度单位、最小宽度、row 子块分配、画布延伸宽度与面板视口。
 //!
 //! 单位统一用 spec px（与 ```` ```chart ```` 的 `width` / `height` 相同）：终端里 8px = 1 列、
 //! 16px = 1 行；GUI 里宽 1px = 1pt、高 1px = 1.5pt（与 Markdown 图表一致）。
 //! 前端把 px 换成自己的单位后调用这里的分配函数，保证 TUI 与 GUI 排版规则相同。
+//! 块的固有宽度由 [`super::measure`] 在内容变化时测好缓存在块上，这里只做算术。
 
 use super::model::{PanelBlock, WorkspacePanels};
 use super::protocol::{BlockKind, PanelLayout};
@@ -17,9 +18,6 @@ pub const PX_PER_ROW: u32 = crate::chart_block::PX_PER_ROW as u32;
 pub const MIN_BLOCK_WIDTH_PX: u32 = 40;
 /// 块声明宽度上限（px）：防止写错的值撑出巨大画布。
 pub const MAX_BLOCK_WIDTH_PX: u32 = 8192;
-/// row 里有声明宽度的兄弟时，未声明宽度的子块至少分到的宽度（px，约 20 列）：
-/// 声明宽度挤占可见宽度时 row 向右延伸，而不是把这一列压成几个字宽。
-pub const MIN_SHARED_WIDTH_PX: u32 = 160;
 
 /// 一个前端的画布度量：px 换算与 row 间距。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,7 +26,7 @@ pub struct CanvasMetrics {
     pub units_per_px: f32,
     /// row 子块之间的间距（前端单位）。
     pub gap: f32,
-    /// 未声明宽度的子块最少分到的宽度（前端单位）。
+    /// 任何块最少分到的宽度（前端单位）：没有内容的块也不缩成 0。
     pub min_flex: f32,
 }
 
@@ -42,19 +40,48 @@ impl CanvasMetrics {
             .map(|px| (px as f32 * self.units_per_px).floor().max(1.0))
     }
 
-    /// 块实际使用的宽度：声明宽度优先，否则取父级给的宽度。
+    /// 块不被压缩所需的最小宽度（前端单位）：声明宽度优先；row 为子块之和加间距，
+    /// col 为最宽的子块，叶子块为 model 缓存的固有宽度。
     ///
-    /// 适用场景：递归绘制每个块。示例：未声明、父级 400 -> 400。
-    pub fn block_width(&self, block: &PanelBlock, available: f32) -> f32 {
-        self.declared(block).unwrap_or(available)
+    /// 适用场景：分配 row 与决定画布宽度。示例：TUI、row `[表格 480px, md 320px]`、间距 2 -> 102。
+    pub fn min_width(&self, block: &PanelBlock) -> f32 {
+        if let Some(width) = self.declared(block) {
+            return width;
+        }
+        let width = match &block.kind {
+            BlockKind::Row(_) => {
+                block
+                    .children
+                    .iter()
+                    .map(|child| self.min_width(child))
+                    .sum::<f32>()
+                    + self.gap * block.children.len().saturating_sub(1) as f32
+            }
+            BlockKind::Col(_) => block
+                .children
+                .iter()
+                .map(|child| self.min_width(child))
+                .fold(0.0, f32::max),
+            _ => (block.measure.natural as f32 * self.units_per_px).ceil(),
+        };
+        width.max(self.min_flex)
     }
 
-    /// row 子块宽度：声明宽度原样保留，其余按 `weights` 分剩余宽度（不少于 `min_flex`；
-    /// 有声明宽度的兄弟时不少于 [`MIN_SHARED_WIDTH_PX`]）。宽度之和超过 row 时 row 向右延伸，
-    /// 由画布横向滚动查看。
+    /// 块实际使用的宽度：声明宽度优先；否则取父级给的宽度，但不窄于块的最小宽度
+    /// （放不下时超出父级，画布横向延伸）。
     ///
-    /// 适用场景：绘制 / 测量 row。示例：GUI row 600、子块 `[200px, 未声明]`、间距 8 -> `[200, 392]`；
-    /// row 400、`[480px, 未声明]` -> `[480, 160]`。
+    /// 适用场景：递归绘制每个块。示例：未声明、父级 400、表格最小 600 -> 600。
+    pub fn block_width(&self, block: &PanelBlock, available: f32) -> f32 {
+        self.declared(block)
+            .unwrap_or_else(|| available.max(self.min_width(block)))
+    }
+
+    /// row 子块宽度：声明宽度原样保留；其余子块先保证各自的最小宽度，多出的宽度按 `weights`
+    /// 分配（按比例分到的份额低于最小宽度的子块固定在最小宽度，剩余再分给其他子块）。
+    /// 宽度之和超过 row 时 row 向右延伸，由画布横向滚动查看。
+    ///
+    /// 适用场景：绘制 / 测量 row。示例：GUI row 600、子块 `[200px, 最小 40]`、间距 8 -> `[200, 392]`；
+    /// row 400、子块最小 `[480, 320]` -> `[480, 320]`（总宽 808，超出视口）。
     pub fn row_widths(&self, block: &PanelBlock, width: f32) -> Vec<f32> {
         let count = block.children.len();
         if count == 0 {
@@ -64,11 +91,6 @@ impl CanvasMetrics {
             BlockKind::Row(container) | BlockKind::Col(container) => container.weights.as_slice(),
             _ => &[],
         };
-        let declared = block
-            .children
-            .iter()
-            .map(|child| self.declared(child))
-            .collect::<Vec<_>>();
         let weight = |index: usize| {
             weights
                 .get(index)
@@ -76,29 +98,37 @@ impl CanvasMetrics {
                 .filter(|weight| weight.is_finite() && *weight > 0.0)
                 .unwrap_or(1.0)
         };
-        let fixed = declared.iter().flatten().sum::<f32>();
-        let flex_weight = (0..count)
-            .filter(|index| declared[*index].is_none())
-            .map(weight)
-            .sum::<f32>();
-        let flex_count = declared.iter().filter(|width| width.is_none()).count() as f32;
-        // 全部未声明时保持原有的按比例平分；混排时共享列保底可读宽度。
-        let min_flex = if declared.iter().any(Option::is_some) {
-            self.min_flex
-                .max((MIN_SHARED_WIDTH_PX as f32 * self.units_per_px).floor())
-        } else {
-            self.min_flex
-        };
-        let usable = (width - self.gap * (count - 1) as f32 - fixed).max(flex_count * min_flex);
-        (0..count)
-            .map(|index| {
-                declared[index].unwrap_or_else(|| {
-                    (usable * weight(index) / flex_weight.max(f32::EPSILON))
-                        .floor()
-                        .max(min_flex)
-                })
-            })
-            .collect()
+        let mut widths = Vec::with_capacity(count);
+        let mut flex = Vec::with_capacity(count);
+        let mut remaining = width - self.gap * (count - 1) as f32;
+        for (index, child) in block.children.iter().enumerate() {
+            let width = self.min_width(child);
+            match self.declared(child) {
+                Some(_) => remaining -= width,
+                None => flex.push(index),
+            }
+            widths.push(width);
+        }
+        // 按权重注水：份额不够最小宽度的子块固定在最小宽度，退出后重新分配剩余宽度。
+        loop {
+            let total = flex.iter().map(|index| weight(*index)).sum::<f32>();
+            if flex.is_empty() || total <= 0.0 {
+                break;
+            }
+            let share = |index: usize| (remaining * weight(index) / total).floor();
+            let (pinned, free): (Vec<usize>, Vec<usize>) = flex
+                .iter()
+                .partition(|index| share(**index) < widths[**index]);
+            if pinned.is_empty() {
+                for index in free {
+                    widths[index] = share(index);
+                }
+                break;
+            }
+            remaining -= pinned.iter().map(|index| widths[*index]).sum::<f32>();
+            flex = free;
+        }
+        widths
     }
 
     /// 块在画布上占用的宽度（含子块溢出）：用于决定画布能横向滚动多远。
@@ -126,9 +156,9 @@ impl CanvasMetrics {
         }
     }
 
-    /// 整个画布宽度：至少是视口宽度，顶层块溢出时向右延伸。
+    /// 整个画布宽度：至少是视口宽度，块的最小宽度超出视口时向右延伸。
     ///
-    /// 适用场景：设置滚动区内容宽度。示例：视口 400、没有声明宽度 -> 400。
+    /// 适用场景：设置滚动区内容宽度。示例：视口 400、所有块最小宽度都不超过 400 -> 400。
     pub fn canvas_width(&self, blocks: &[PanelBlock], viewport: f32) -> f32 {
         blocks
             .iter()

@@ -50,10 +50,12 @@ Every event is a JSON object with `op`; optional `panel` (defaults to the watch/
 ```
 
 Blocks (`id` needed for anything you update later). Every block also accepts `width` (px, 40–8192):
-without it the block fits the width its parent gives it (the visible width at the top level); with it
-the block keeps that width and the panel scrolls sideways if it is wider than the screen. In a `row`,
-children with a `width` keep it and the rest share what remains by `weights` (at least 160 px each beside declared widths). `set` with
-`"width": null` removes it.
+without it the block takes the width its parent gives it (the visible width at the top level) but
+not less than its content needs (table columns, the longest code or log line up to 120 columns, a
+chart's spec `width` or 320 px, 320 px for diagrams, 320 px for passages unless shorter); with it the block keeps that
+width. Either way the panel scrolls sideways when a block is wider than the screen. In a `row`,
+children with a `width` keep it and the rest share what remains by `weights`, none narrower than its
+content needs. `set` with `"width": null` removes it.
 
 | type | fields |
 |---|---|

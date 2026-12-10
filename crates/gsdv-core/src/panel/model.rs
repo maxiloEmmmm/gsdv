@@ -3,6 +3,7 @@
 //! 只做内存合并（AppEvent drain 里调用），与渲染后端无关：TUI 与 GUI 读同一份状态。
 //! 需要慢工作（读文件、解码图片）时返回 [`PanelWork`]，由 app 派发到后台，结果再以事件回来。
 
+use super::measure::{self, BlockMeasure};
 use super::protocol::{
     AppendData, Block, BlockData, BlockKind, InsertAnchor, PanelEvent, PanelLayout, PanelOp,
     RunState, StepItem, display_text, split_block_object, table_row,
@@ -113,8 +114,10 @@ pub struct PanelBlock {
     pub image_path: Option<PathBuf>,
     /// 内容版本：任何变化递增，渲染缓存按它失效。
     pub rev: u64,
-    /// 声明宽度（spec px）；`None` 时随父级自适应。
+    /// 声明宽度（spec px）；`None` 时取父级宽度，但不窄于 `measure` 的固有宽度。
     pub width: Option<u32>,
+    /// 内容的固有宽度：内容变化时测量，排版只读。
+    pub measure: BlockMeasure,
 }
 
 /// 一个面板。
@@ -417,6 +420,7 @@ impl WorkspacePanels {
                 && block.file_text.as_deref() != Some(text.as_str())
             {
                 block.file_text = Some(text.clone());
+                block.measure = measure::measure(block);
                 rev += 1;
                 block.rev = rev;
                 changed = true;
@@ -812,6 +816,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         image_path: None,
         rev: panel.touch(),
         width,
+        measure: BlockMeasure::default(),
     };
     resolve_paths(&mut block.kind, ctx.base_dir);
     block.buffer = empty_buffer(&block.kind);
@@ -832,6 +837,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
     }
     replace_data(&mut block, data, limits);
     enforce_capacity(&mut block, limits);
+    block.measure = measure::measure(&block);
     queue_block_work(panel, &mut block, ctx.work);
     Some(block)
 }
@@ -1119,6 +1125,7 @@ fn apply_set(
     }
     replace_data(block, data, limits);
     enforce_capacity(block, limits);
+    block.measure = measure::measure(block);
     block.rev = rev;
     let mut block_work = Vec::new();
     if file_changed || image_changed || type_changed {
@@ -1176,38 +1183,42 @@ fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &Pa
         panel.invalid(format!("append: unknown block id `{block_id}`"));
         return;
     };
-    let ok = match (&mut block.kind, &mut block.buffer) {
+    // 追加的条数：增量加宽固有宽度（log / table 只测新行）。
+    let appended = match (&mut block.kind, &mut block.buffer) {
         (BlockKind::Log(_), BlockBuffer::Log(buffer)) if !data.lines.is_empty() => {
+            let count = data.lines.len();
             buffer.extend(
                 data.lines
                     .into_iter()
                     .map(|line| truncate_chars(line, limits.max_line_chars)),
             );
-            true
+            count
         }
         (BlockKind::Chart(_), BlockBuffer::Chart(buffer)) if !data.rows.is_empty() => {
             let rows = std::sync::Arc::make_mut(&mut buffer.rows);
             let before = rows.len();
             rows.extend(data.rows.into_iter().filter(Value::is_object));
             buffer.total += (rows.len() - before) as u64;
-            true
+            rows.len() - before
         }
         (BlockKind::Table(table), BlockBuffer::Table(buffer)) if !data.rows.is_empty() => {
             buffer.extend(data.rows.iter().map(|row| table_row(row, &table.columns)));
-            true
+            data.rows.len()
         }
         (BlockKind::Steps(steps), _) if !data.items.is_empty() => {
+            let count = data.items.len();
             steps.items.extend(data.items);
-            true
+            count
         }
         (BlockKind::Md(md), _) if !data.lines.is_empty() => {
+            let count = data.lines.len();
             for line in data.lines {
                 if !md.text.is_empty() && !md.text.ends_with('\n') {
                     md.text.push('\n');
                 }
                 md.text.push_str(&line);
             }
-            true
+            count
         }
         (kind, _) => {
             let type_name = kind.type_name();
@@ -1217,11 +1228,10 @@ fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &Pa
             return;
         }
     };
-    if ok {
-        enforce_capacity(block, limits);
-        block.rev = rev;
-        panel.touch();
-    }
+    enforce_capacity(block, limits);
+    measure::widen_after_append(block, appended);
+    block.rev = rev;
+    panel.touch();
 }
 
 fn insert_block(

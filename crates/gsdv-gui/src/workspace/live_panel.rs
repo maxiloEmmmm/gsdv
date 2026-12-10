@@ -61,7 +61,7 @@ const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 const DEFAULT_CHART_HEIGHT: f32 = 12.0 * 24.0;
 /// 块间距（8px 节奏）。
 const BLOCK_GAP: f32 = 8.0;
-/// 画布度量：宽 1 spec px = 1pt（与 Markdown 图表的 `width` 相同），row 子块间距 8pt。
+/// 画布度量：宽 1 spec px = 1pt（与 Markdown 图表的 `width` 相同），row 子块间距 8pt，块最少 40pt。
 pub(crate) const CANVAS: CanvasMetrics = CanvasMetrics {
     units_per_px: 1.0,
     gap: BLOCK_GAP,
@@ -1236,7 +1236,7 @@ pub(crate) fn render_panel(
     render_header(ui, panels, panel, ctx, out);
     ui.add_space(HEADER_GAP);
     let scroll = view.take_scroll(&panel.id);
-    // 正文是双向延伸的画布：未声明宽度的块跟随视口宽度，声明了 `width` 的块可以超出视口，横向滚动查看。
+    // 正文是双向延伸的画布：块不窄于最小宽度（内容固有宽度或声明的 `width`），超出视口时横向滚动查看。
     let output = ant::AntScrollArea::both()
         .id_salt(("live-panel-body", panel.id.as_str()))
         .auto_shrink([false, false])
@@ -1459,7 +1459,7 @@ fn render_block(
     out: &mut PanelRenderOutput,
 ) {
     let key = block_key(ctx.scope, &panel.id, block, path);
-    // 声明了 `width` 的块按它绘制（可以比父级宽，画布横向延伸）。
+    // 块按声明宽度或不窄于最小宽度绘制（可以比父级宽，画布横向延伸）。
     let width = CANVAS.block_width(block, width);
     ui.push_id(("live-panel-block", key.as_str()), |ui| match &block.kind {
         BlockKind::Row(_) => {
@@ -1538,7 +1538,7 @@ fn render_block(
                 BlockBuffer::Table(rows) => Some(rows),
                 _ => None,
             };
-            render_table(ui, &table.columns, rows, width);
+            render_table(ui, &table.columns, rows, &block.measure.columns, width);
         }
         BlockKind::Steps(steps) => render_steps(ui, &steps.items, width),
         BlockKind::Image(image) => render_image(
@@ -1975,10 +1975,14 @@ fn ansi_256(index: u8, dark: bool, default: Color32) -> Color32 {
     }
 }
 
+/// 绘制 table 块：列宽取 model 缓存的内容宽度，块比内容宽时按比例放宽填满。
+///
+/// 示例：内容列宽 `[4, 7]` 列、卡片内宽 300pt -> 两列约 `[103, 181]`pt（间距 16）。
 fn render_table(
     ui: &mut Ui,
     columns: &[String],
     rows: Option<&std::collections::VecDeque<Vec<String>>>,
+    measured: &[u16],
     width: f32,
 ) {
     card(ui, width, |ui, inner| {
@@ -1987,7 +1991,8 @@ fn render_table(
             ant::typography(ui, ant::TextKind::Secondary, "(empty table)");
             return;
         }
-        // 列宽：按可用宽度均分（至少 80px），表头与行共用，滚动时不跳动。
+        // 列宽：内容宽度（8px 一列，与 TUI 同一份测量），多出的宽度按比例分给各列；
+        // 表头与行共用，滚动时不跳动。
         let column_count = columns
             .len()
             .max(
@@ -1996,8 +2001,18 @@ fn render_table(
             )
             .max(1);
         let gap = 16.0;
-        let column_width =
-            ((inner - gap * (column_count - 1) as f32) / column_count as f32).max(80.0);
+        let px_per_column = crate::workspace::panel::canvas::PX_PER_COLUMN as f32;
+        let mut column_widths = (0..column_count)
+            .map(|index| f32::from(measured.get(index).copied().unwrap_or(1)) * px_per_column)
+            .collect::<Vec<_>>();
+        let content = column_widths.iter().sum::<f32>();
+        let spare = inner - gap * (column_count - 1) as f32 - content;
+        if spare > 0.0 && content > 0.0 {
+            for column_width in &mut column_widths {
+                *column_width += spare * *column_width / content;
+            }
+        }
+        let row_width = column_widths.iter().sum::<f32>() + gap * (column_count - 1) as f32;
         let row_height = ant::ThemeMetrics::current(ui).height(ant::Size::Small);
         ant::AntScrollArea::horizontal()
             .id_salt("live-panel-table")
@@ -2007,12 +2022,12 @@ fn render_table(
                 ui.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
                 if !columns.is_empty() {
                     ui.horizontal(|ui| {
-                        for column in columns {
+                        for (column, column_width) in columns.iter().zip(&column_widths) {
                             ui.allocate_ui_with_layout(
-                                Vec2::new(column_width, row_height),
+                                Vec2::new(*column_width, row_height),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    ant::table_header_ellipsis(ui, column, column_width);
+                                    ant::table_header_ellipsis(ui, column, *column_width);
                                 },
                             );
                         }
@@ -2031,10 +2046,7 @@ fn render_table(
                         for index in range {
                             let row = &rows[index];
                             let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(
-                                    (column_width + gap) * column_count as f32 - gap,
-                                    row_height,
-                                ),
+                                Vec2::new(row_width, row_height),
                                 Sense::hover(),
                             );
                             if index % 2 == 1 {
@@ -2046,12 +2058,12 @@ fn render_table(
                                     .layout(Layout::left_to_right(Align::Center)),
                             );
                             child.spacing_mut().item_spacing = Vec2::new(gap, 0.0);
-                            for text in row {
+                            for (text, column_width) in row.iter().zip(&column_widths) {
                                 child.allocate_ui_with_layout(
-                                    Vec2::new(column_width, row_height),
+                                    Vec2::new(*column_width, row_height),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
-                                        ant::table_cell_ellipsis(ui, text, column_width, true);
+                                        ant::table_cell_ellipsis(ui, text, *column_width, true);
                                     },
                                 );
                             }
