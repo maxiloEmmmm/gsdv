@@ -367,10 +367,13 @@ begin
     end
     key('Right')
     shown('Keyboard')
-    # An agent saves a new step in the existing task while NMK stays open.
+    # A step saved outside gsdv (an editor in another window) while NMK stays open. gsdv does not
+    # watch or poll files: it looks at the next explicit moment, here the terminal regaining
+    # focus (FocusIn, CSI I) when the user comes back.
     navigation = project+'/t001.task-navigation.md'
     File.write(navigation+'.new', "# Navigation\n\n## [x]aaaaaa Keyboard\n\n## [ ]cccccc Live step\n")
     File.rename(navigation+'.new', navigation)
+    tmux('send-keys','-l','-t',@target,"\e[I")
     shown('Live step')
     if !@external
       # The tree and reply list take 3/10 of the width, 28 to 45 cells; the Agent gets the rest.
