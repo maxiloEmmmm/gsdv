@@ -2,9 +2,6 @@
 use super::*;
 use crate::nmk_journal::NmkEvent;
 
-/// Codex's own name for its default model provider (what "" resolves to).
-const CODEX_DEFAULT_PROVIDER: &str = "openai";
-
 /// Default time a launched node has to `nmk connect` before it is reported as not ready.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -159,7 +156,8 @@ impl WorkspaceRuntime {
         node.provider.clone_from(&provider);
         let session = ws.nmk.session(id, node.kind).map(str::to_owned);
         self.mark_workspace_store_dirty();
-        if provider != configured && !(configured.is_empty() && provider == CODEX_DEFAULT_PROVIDER)
+        if provider != configured
+            && !(configured.is_empty() && provider == crate::data::CODEX_MODEL_PROVIDER_OPENAI)
         {
             crate::nmk_journal::record(
                 path,
