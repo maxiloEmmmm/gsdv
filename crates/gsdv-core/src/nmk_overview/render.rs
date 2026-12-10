@@ -1,14 +1,14 @@
 //! 把 [`Overview`] 排成 Live Panel 事件（首次 `layout`，之后只对变了的块 `set`）或 Markdown。
 //!
-//! 版面（gsdv-panel 规则）：统计一行；关系图与车道 / K 活动并排；阻塞清单与在途变更表并排；
+//! 版面（gsdv-panel 规则）：统计一行；车道与 K 活动并排；关系图独占一行；阻塞清单与在途变更表并排；
 //! 宽块带 `width`，比可视区宽时面板横向延伸。
 use super::{Chart, Overview, Table};
 use serde_json::{Value, json};
 
 /// 关系图块的宽度（px）。
 const GRAPH_WIDTH: u32 = 760;
-/// 车道与 K 活动一列的宽度（px）。
-const SIDE_WIDTH: u32 = 480;
+/// 车道图与 K 时间线各自的宽度（px）。
+const CHART_WIDTH: u32 = 400;
 /// 阻塞清单的宽度（px）。
 const ATTENTION_WIDTH: u32 = 640;
 /// 在途变更表的宽度（px）。
@@ -29,7 +29,7 @@ const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 s
 impl Overview {
     /// 打开（或整体替换）面板的 `layout` 事件。
     ///
-    /// 例：首次打开 -> `{"op": "layout", "title": "NMK 全局视图 · orbit", "blocks": [统计行, 图行, 表行]}`。
+    /// 例：首次打开 -> `{"op": "layout", "title": "NMK 全局视图 · orbit", "blocks": [统计行, 图表行, 关系图, 表行]}`。
     pub fn layout_event(&self) -> Value {
         let stats = self
             .stats
@@ -45,13 +45,12 @@ impl Overview {
             "layout": "right",
             "blocks": [
                 {"id": "ov-stats", "type": "row", "children": stats},
-                {"id": "ov-top", "type": "row", "children": [
-                    {"id": GRAPH_ID, "type": "md", "width": GRAPH_WIDTH, "text": self.graph_text()},
-                    {"id": "ov-side", "type": "col", "width": SIDE_WIDTH, "children": [
-                        chart_block(LANES_ID, &self.lanes),
-                        chart_block(ACTIVITY_ID, &self.activity),
-                    ]},
+                // 数字在上：车道与 K 活动并排，分栏里不用横向滚动就能看到。
+                {"id": "ov-charts", "type": "row", "children": [
+                    chart_block(LANES_ID, &self.lanes),
+                    chart_block(ACTIVITY_ID, &self.activity),
                 ]},
+                {"id": GRAPH_ID, "type": "md", "width": GRAPH_WIDTH, "text": self.graph_text()},
                 {"id": "ov-bottom", "type": "row", "children": [
                     {"id": "ov-attention-col", "type": "col", "width": ATTENTION_WIDTH, "children": [
                         {"id": "ov-attention-title", "type": "md", "text": "#### 阻塞清单"},
@@ -136,8 +135,8 @@ impl Overview {
 
 /// 图表块。例：`chart_block("ov-lanes", &lanes)` -> `{"type": "chart", "spec": …, "data": […]}`。
 fn chart_block(id: &str, chart: &Chart) -> Value {
-    json!({"id": id, "type": "chart", "spec": chart.spec, "data": chart.data,
-           "height": chart_height(chart)})
+    json!({"id": id, "type": "chart", "width": CHART_WIDTH, "spec": chart.spec,
+           "data": chart.data, "height": chart_height(chart)})
 }
 
 /// 图表块的高度（px，> 40 按 px 计）：取规格里的 `height`。例：`{"height": 144}` -> 144。
