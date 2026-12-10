@@ -37,6 +37,17 @@ impl WorkspaceRuntime {
         reply: tokio::sync::oneshot::Sender<Reply>,
         progress: crate::nmk_socket::Progress,
     ) {
+        // Any write over the socket means the agent's turn did something with the protocol;
+        // reads and provider signals do not (O-29: a K's quiet turn is reported to its M).
+        if !matches!(
+            request.command,
+            Command::Show { .. }
+                | Command::RegisterSession { .. }
+                | Command::ClaudeActivity { .. }
+                | Command::ClaudePrompt { .. }
+        ) {
+            self.nmk_note_protocol_call(&request.workspace, &request.agent_id, &request.token);
+        }
         // A turn the user may have opened by a queued or steered message is looked up in the
         // provider's record first (O-22 / O-24), then the command comes back.
         let Some((request, reply, progress)) = self.nmk_turn_check(request, reply, progress) else {
@@ -428,9 +439,34 @@ impl WorkspaceRuntime {
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: agent.clone(),
                 };
-                self.nmk_hold(index, &change_id, action, reason.trim());
-                Ok(json!({"change_id":change_id,"held":agent,
-                    "next":"The change's N shows it as blocked; only the user releases it."}))
+                // A reason naming one open change ("等 c13 合入") waits for it like `depend`:
+                // gsdv continues the hold once that change lands.
+                let state = &self.slots[index].data.nmk;
+                let waits = crate::nmk_block::named_change(&reason, &change_id, |word| {
+                    state
+                        .changes
+                        .get(word)
+                        .is_some_and(|other| other.landed_at.is_none())
+                });
+                self.nmk_hold(index, &change_id, action.clone(), reason.trim());
+                if let Some(fix) = &waits
+                    && let Some(block) = self.slots[index]
+                        .data
+                        .nmk
+                        .changes
+                        .get_mut(&change_id)
+                        .and_then(|change| change.blocks.iter_mut().find(|b| b.action == action))
+                {
+                    block.waits_for = Some(fix.clone());
+                    self.mark_workspace_store_dirty();
+                }
+                let next = match &waits {
+                    Some(fix) => format!(
+                        "The change's N shows it as blocked; gsdv releases it once {fix} lands (or the user earlier)."
+                    ),
+                    None => "The change's N shows it as blocked; only the user releases it (name the change it waits for, e.g. 等 c13 合入, and gsdv releases it once that lands).".to_owned(),
+                };
+                Ok(json!({"change_id":change_id,"held":agent,"waits_for":waits,"next":next}))
             }
             Command::Tell {
                 to,

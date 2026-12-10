@@ -42,7 +42,7 @@ impl WorkspaceController {
         if workspace_index >= self.workspace.slots.len() {
             return;
         }
-        let Some(workspace) = self.agent_metadata_for_slot(workspace_index, slot_id) else {
+        let Some(mut workspace) = self.agent_metadata_for_slot(workspace_index, slot_id) else {
             return;
         };
         let exited = self
@@ -74,6 +74,8 @@ impl WorkspaceController {
         match slot.host.as_mut() {
             Some(host) => host.sync_workspace_metadata(&workspace),
             None => {
+                // A provider change left the old thread to continue from (O-38).
+                workspace.continue_session = slot.continue_session.take();
                 let key = TerminalSpawnKey {
                     ws: self.workspace.slots[workspace_index].id,
                     workspace_path: workspace.path.clone(),

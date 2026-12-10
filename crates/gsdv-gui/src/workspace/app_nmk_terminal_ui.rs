@@ -192,7 +192,7 @@ impl GsdvGuiApp {
     /// Example: k4 after a 429 -> warning banner "K4 · provider 繁忙，30 秒后重试（第 1 次）：…429…".
     fn nmk_provider_retry_banner(&self, ui: &mut Ui, path: &Path, id: &str) {
         let workspace = &self.ctl.workspace;
-        let Some(status) = workspace.nmk_provider_retry(path, id) else {
+        let Some(status) = workspace.nmk_node_attention(path, id) else {
             return;
         };
         let name = workspace

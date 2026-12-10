@@ -40,33 +40,41 @@ pub struct DesktopView<'a> {
 }
 
 /// How a node's turns are going, painted as its activity dot (and status text where there is
-/// room). Example: k4's turn ended with a 429 -> `ProviderRetry("provider 繁忙，30 秒后重试（第 1 次）：…")`.
+/// room). Example: k4's turn ended with a 429 -> `Attention("provider 繁忙，30 秒后重试（第 1 次）：…")`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeActivity<'a> {
     /// No turn is running.
     Idle,
     /// A turn is running: the dot pulses in the primary color.
     Busy,
-    /// A provider failure ended its last turn and gsdv re-delivers after a backoff; the text is
-    /// the node status the TUI shows in the terminal header (O-21).
-    ProviderRetry(&'a str),
+    /// The node needs attention: a provider failure ended its last turn and gsdv re-delivers
+    /// after a backoff (O-21), or it is not ready (never connected, or its start failed, O-30);
+    /// the text is the status the TUI shows in the terminal header.
+    Attention(&'a str),
+    /// A K idles after a turn without any protocol command while it holds an undelivered
+    /// assignment (O-29); the text is the shared status 「空闲 · 未交付」.
+    Undelivered(&'a str),
 }
 
 impl<'a> NodeActivity<'a> {
-    /// Combine the runtime's busy flag and provider-retry status; the retry wins, as in M's K
-    /// profile. Example: `(true, Some("provider 繁忙…"))` -> `ProviderRetry`, `(true, None)` -> `Busy`.
-    pub fn of(busy: bool, retry: Option<&'a str>) -> Self {
+    /// Combine the runtime's busy flag, attention status (provider retry, not ready) and
+    /// undelivered mark; the attention wins, as in M's K profile. Example:
+    /// `(true, Some("provider 繁忙…"), false)` -> `Attention`, `(false, None, true)` ->
+    /// `Undelivered("空闲 · 未交付")`.
+    pub fn of(busy: bool, retry: Option<&'a str>, undelivered: bool) -> Self {
         match retry {
-            Some(status) => Self::ProviderRetry(status),
+            Some(status) => Self::Attention(status),
             None if busy => Self::Busy,
+            None if undelivered => Self::Undelivered(gsdv_core::workspace::nmk::UNDELIVERED),
             None => Self::Idle,
         }
     }
 
-    /// The provider-retry status, if any. Example: `ProviderRetry("…429…")` -> `Some("…429…")`.
+    /// The warning status shown on the card, if any. Example: `Attention("…429…")` ->
+    /// `Some("…429…")`, `Undelivered("空闲 · 未交付")` -> `Some("空闲 · 未交付")`.
     fn retry(self) -> Option<&'a str> {
         match self {
-            Self::ProviderRetry(status) => Some(status),
+            Self::Attention(status) | Self::Undelivered(status) => Some(status),
             Self::Idle | Self::Busy => None,
         }
     }
@@ -432,7 +440,7 @@ fn tree_row<'s>(
             paint_activity(ui, dot, state, &theme);
             response
         }
-        NodeActivity::ProviderRetry(status) => {
+        NodeActivity::Attention(status) | NodeActivity::Undelivered(status) => {
             paint_activity(ui, dot, state, &theme);
             ant::tooltip(response, status)
         }
@@ -576,9 +584,9 @@ fn manager_bar<'s>(
     action
 }
 
-/// Render a worker card with optional dispatch text; a provider retry takes the second line in
-/// the warning color. Example: idle K2 shows its title once; k4 after a 429 -> "K4" over
-/// "provider 繁忙，30 秒后重试（第 1 次）：…".
+/// Render a worker card with optional dispatch text; a provider retry or the undelivered mark
+/// takes the second line in the warning color. Example: idle K2 shows its title once; k4 after a
+/// 429 -> "K4" over "provider 繁忙，30 秒后重试（第 1 次）：…"; k2 after a quiet turn -> "空闲 · 未交付".
 fn worker_card(
     ui: &mut Ui,
     node: &Node,
@@ -659,7 +667,7 @@ fn paint_activity(ui: &Ui, center: egui::Pos2, activity: NodeActivity<'_>, theme
             let now = ui.input(|input| input.time);
             (3.0 + (now * 7.0).sin() as f32 * 0.7, theme.primary.normal)
         }
-        NodeActivity::ProviderRetry(_) => (3.0, theme.warning.normal),
+        NodeActivity::Attention(_) | NodeActivity::Undelivered(_) => (3.0, theme.warning.normal),
         NodeActivity::Idle => (2.5, theme.muted),
     };
     ui.painter().circle_filled(center, radius, color);

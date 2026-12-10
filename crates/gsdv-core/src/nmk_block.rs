@@ -4,7 +4,9 @@
 //!
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
 //! run without valid evidence, M's `block`, a K that never connected after its launch. None
-//! of them is released by itself, except the last once that K's session registers.
+//! of them is released by itself, except the last once that K's session registers, and a hold
+//! that names the change it waits for (`depend`, or M's `block` whose reason names one change)
+//! once that change lands.
 use serde::{Deserialize, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
@@ -84,6 +86,24 @@ impl Blocks for Vec<NmkBlock> {
         let before = self.len();
         self.retain(|block| &block.action != action);
         before != self.len()
+    }
+}
+
+/// The one change a free-text hold names as what it waits for, e.g. "等 c13 合入：deploy 配套"
+/// on c11 -> Some("c13"). Words are split on anything but ASCII letters and digits, so "c13，"
+/// and "(c13)" count; the held change itself and changes `waitable` rejects (unknown or already
+/// landed) are skipped. Two or more candidates name no single change -> None (the user
+/// releases it, as before).
+pub fn named_change(reason: &str, held: &str, waitable: impl Fn(&str) -> bool) -> Option<String> {
+    let mut named: Vec<&str> = reason
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| *word != held && waitable(word))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    match named.as_slice() {
+        [one] => Some((*one).to_owned()),
+        _ => None,
     }
 }
 

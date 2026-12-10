@@ -461,6 +461,10 @@ impl WorkspaceRuntime {
             }
             live.queued_enter_wall = None;
             live.turns_without_input += 1;
+            // A new turn: protocol calls are counted afresh and an undelivered mark is moot.
+            live.protocol_called = false;
+            live.turn_connected = live.registered;
+            live.undelivered = None;
             view.idle_since.remove(id);
             // One turn per handoff is normal; more than MAX_REPEATS extra turns with no new
             // input is the provider replaying the same queued message (the ENOSPC storm).
@@ -480,12 +484,19 @@ impl WorkspaceRuntime {
         if busy != was {
             self.nmk_audit_turn(index, id, busy);
         }
-        if let Some((generation, started)) = turn_check
-            && let Some(session) = self.slots[index]
+        let session = turn_check.and_then(|_| {
+            self.slots[index]
                 .data
                 .nmk
                 .session(id, crate::agent::AgentKind::Codex)
                 .map(str::to_owned)
+        });
+        if !busy && was && session.is_none() {
+            // No rollout to read (Claude, or a Codex turn without a session): the turn is over.
+            self.nmk_check_quiet_turn(index, id);
+        }
+        if let Some((generation, started)) = turn_check
+            && let Some(session) = session
         {
             if let Some(mailbox) = self
                 .nmk_view_mut(path)
@@ -580,6 +591,7 @@ impl WorkspaceRuntime {
                 view.statuses.remove(agent);
                 self.mark_nmk_topology_dirty(index);
             }
+            self.nmk_check_quiet_turn(index, agent);
             self.nmk_schedule_flush(path, agent);
             return;
         };
@@ -636,10 +648,70 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// Note human typing so its turns do not count as replays, e.g. Enter in K2's terminal.
+    /// A K's turn ended without any protocol command while it holds an undelivered assignment
+    /// (O-29): mark it (its card shows 「空闲 · 未交付」) and add one line to its M's digest.
+    /// gsdv does not nudge the K; M decides whether to `tell` it. No polling: this runs once per
+    /// turn end. Example: k2 ended a turn on c7 without result / ask / depend -> m1 reads
+    /// "k2 一轮结束但没交付 c7 …".
+    pub(super) fn nmk_check_quiet_turn(&mut self, index: usize, id: &str) {
+        if NmkRole::of(id) != Some(NmkRole::K) {
+            return;
+        }
+        let path = self.slots[index].data.path.clone();
+        // Whatever the user typed belonged to the turn that just ended.
+        let user_typed = self
+            .nmk_live_mut(&path, id)
+            .is_some_and(|live| std::mem::take(&mut live.user_typed));
+        let state = &self.slots[index].data.nmk;
+        let Some((change, manager, plan)) = state.active_assignment(id).and_then(|change| {
+            let record = state.changes.get(change)?;
+            Some((
+                change.to_owned(),
+                record.manager.clone(),
+                record.plan_round(),
+            ))
+        }) else {
+            return;
+        };
+        let Some(live) = self.nmk_live_mut(&path, id) else {
+            return;
+        };
+        // Only a work turn that did nothing counts: not the startup `nmk connect` turn, not a
+        // turn about something the user typed to this K.
+        let quiet = !live.busy && !live.protocol_called && live.turn_connected && !user_typed;
+        if !quiet {
+            return;
+        }
+        live.undelivered = Some(change.clone());
+        self.mark_render_dirty();
+        nmk_journal::record(
+            &path,
+            NmkEvent::Undelivered,
+            json!({"agent": id, "change": change}),
+        );
+        self.nmk_notify(
+            index,
+            &manager,
+            None,
+            // Not deduplicated: each quiet turn is a new fact (after a `tell` it may recur).
+            MailEntry {
+                dedupe: false,
+                ..MailEntry::new(
+                    Some((&change, plan)),
+                    format!(
+                        "{id} 一轮结束但没交付 {change}：这一轮没有 result / progress / ask / depend 等任何 gsdv 命令，{id} 现在空闲。gsdv 不会催它；要它接着做就 `tell {id} TEXT --change {change}`。"
+                    ),
+                )
+            },
+        );
+    }
+
+    /// Note human typing so its turns do not count as replays (nor as quiet work turns, O-29),
+    /// e.g. Enter in K2's terminal.
     pub(super) fn nmk_user_input(&mut self, path: &Path, id: &str) {
         if let Some(live) = self.nmk_live_mut(path, id) {
             live.turns_without_input = 0;
+            live.user_typed = true;
         }
     }
 }

@@ -3,7 +3,8 @@
 # OCR): the workspace node row above the Repo scope, the coordination badge and the 「交接」
 # (Handoff) mark on a task, the workspace aggregate in the work pane, one M tab only (an
 # older store's M2 is merged into m1), and a provider failure (429) of a K being retried: its
-# card and its terminal banner name「provider 繁忙，N 秒后重试（第 n 次）：原因」(O-21).
+# card and its terminal banner name「provider 繁忙，N 秒后重试（第 n 次）：原因」(O-21); then a K turn
+# that ends without any gsdv command while K1 holds c2 undelivered: its card shows「空闲 · 未交付」(O-29).
 # Example: sh tests/e2e/third_party/gui_nmk_workspace.sh target/debug/gsdv /tmp/gsdv-gui-ws
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -162,8 +163,12 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
   change = {source_n: 'n-root-r001-p001-t002-dddddd', manager: 'm2', kind: 'development', text: 'Delete button',
             workers: [], results: {}, reviews: [],
             blocks: [{id: 7, action: {work: {agent: 'm2'}}, reason: 'Wait for svc-b', since: 0}]}
-  nmk = {enabled: true, git_native: true, managers: {m1: 'M1', m2: 'M2'}, changes: {c1: change},
-         workers: {k1: {manager: 'm1', label: 'Probe'}}, worktrees: {k1: {path: k1_tree, cwd: k1_tree}},
+  # K1's own assignment (O-29): it holds c2 and has not delivered it.
+  probe = {source_n: 'n-root-r001-p001-t002-dddddd', manager: 'm1', kind: 'development', text: 'Probe work',
+           workers: ['k1'], dispatch_rounds: {k1: 0}, results: {}, reviews: [], blocks: []}
+  nmk = {enabled: true, git_native: true, managers: {m1: 'M1', m2: 'M2'}, changes: {c1: change, c2: probe},
+         workers: {k1: {manager: 'm1', label: 'Probe'}},
+         worktrees: {k1: {path: k1_tree, cwd: k1_tree, change: 'c2', plan: 0}},
          handoffs: {task_n => [{from: 'n-ws', text: 'Backend done in svc-b; agree the UI acceptance next', at: 1}]}}
   File.write(store, JSON.generate(active: 0, rail_collapsed: false, theme_mode: 'light', language: 'english',
     runtime_settings: {remote_server_enabled: false},
@@ -249,6 +254,21 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
       frame if banner && line
     end
     puts 'PASS O-21: a K turn failed with 429 -> its card and its terminal banner show the provider retry'
+    # 5. O-29: K1 ends a turn without any gsdv command while c2 is undelivered -> 「空闲 · 未交付」 on its card.
+    File.write(k1 + '.busy', '0.5')
+    wait_for('undelivered journal row') do
+      File.readlines(events).map { |line| JSON.parse(line) }.find { |row| row['ev'] == 'undelivered' && row['agent'] == 'k1' }
+    end
+    wait_for('「空闲 · 未交付」 on the K1 card') do
+      frame = shot('06-undelivered')
+      rows = texts(frame, zh: true)
+      title = rows.find { |text, _, _| text.match?(/\AK1 Probe\z/) }
+      line = title && rows.find do |text, x, y|
+        text.include?('未交付') && (y - title[2]).between?(8, 32) && (x - title[1]).abs < 120
+      end
+      frame if line
+    end
+    puts 'PASS O-29: a K turn without any gsdv command on an undelivered assignment -> its card shows 空闲 · 未交付'
   ensure
     if $! && @images && File.file?(File.join(@captures, 'latest.txt'))
       last = File.read(File.join(@captures, 'latest.txt')).strip

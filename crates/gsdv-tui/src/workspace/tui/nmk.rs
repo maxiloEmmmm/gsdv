@@ -132,8 +132,9 @@ impl NativePane {
         let provider = (*kind == AgentKind::Codex)
             .then(|| app.ctl.workspace.nmk_node_codex_provider(ws, id))
             .flatten();
-        // A provider failure being retried is named in the header of the live terminal (O-21).
-        let title = match app.ctl.workspace.nmk_provider_retry(workspace, id) {
+        // A provider failure being retried (O-21) or why the node is not ready (O-30) is named
+        // in the header of its terminal.
+        let title = match app.ctl.workspace.nmk_node_attention(workspace, id) {
             Some(status) => format!("{} · {status}", name.unwrap_or(id)),
             None => name.unwrap_or(id).to_owned(),
         };
@@ -694,14 +695,19 @@ impl NmkTui {
 /// Obtain a live status glyph, e.g. a busy decision agent animates in its own terminal header.
 fn node_activity(app: &WorkspaceApp, id: &str, busy_frame: usize) -> nmk_graph::Activity {
     let Some(ws) = app.ctl.current_workspace() else {
-        return nmk_graph::activity(false, false, false, busy_frame);
+        return nmk_graph::activity(nmk_graph::NodeState::default(), busy_frame);
     };
     nmk_graph::activity(
-        app.ctl.workspace.nmk_node_busy(&ws.path, id),
-        app.ctl
-            .workspace
-            .nmk_host_running(app.ctl.active_workspace(), id),
-        ws.nmk.agent_config(id).stopped,
+        nmk_graph::NodeState {
+            busy: app.ctl.workspace.nmk_node_busy(&ws.path, id),
+            running: app
+                .ctl
+                .workspace
+                .nmk_host_running(app.ctl.active_workspace(), id),
+            stopped: ws.nmk.agent_config(id).stopped,
+            not_ready: app.ctl.workspace.nmk_node_stalled(&ws.path, id),
+            undelivered: app.ctl.workspace.nmk_undelivered(&ws.path, id).is_some(),
+        },
         busy_frame,
     )
 }
@@ -733,7 +739,7 @@ fn draw_terminal_header(
     name: &str,
     kind: AgentKind,
     provider: Option<&str>,
-    (marker, color): nmk_graph::Activity,
+    (marker, color, _): nmk_graph::Activity,
 ) -> TuiRect {
     let y = area.y;
     let back = "[F7 Back]";

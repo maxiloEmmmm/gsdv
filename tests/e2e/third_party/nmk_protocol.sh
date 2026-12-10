@@ -263,9 +263,11 @@ def confirm_drafts(label, id)
   prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true("#{id} did not receive done on its terminal") do
-    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r")
+  # gsdv runs `done` itself (O-35): the provider sees it typed and erased, never submitted.
+  until_true("#{id} did not see done typed and erased on its terminal") do
+    File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\x7f\x7f\x7f\x7f")
   end
+  abort "#{id} received a submitted done" if File.binread(input).byteslice(prior..).include?("\r")
   until_true("#{id} did not apply the drafts after done") { registry.dig('drafts', id).to_a.empty? }
   # A later user turn starts after the provider receives this confirmation digest.
   until_true("#{id} did not receive the confirmation receipt") { count(id, '[NMK done]') > receipts }
@@ -1354,7 +1356,7 @@ def round_blocks(tmp, binary)
   prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true('the Echo N did not receive done') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r") }
+  until_true('the Echo N did not see done typed and erased') { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\x7f\x7f\x7f\x7f") }
   until_true('done did not continue the landing') { landed.('c5') }
   until_true('done did not report the continue') { count(echo, '[NMK done]') > receipts }
   abort 'c5 did not land on main' unless git(@workspace, 'show', 'main:e.txt') == "echo\n"
@@ -1507,7 +1509,14 @@ begin
   abort "m1 got more than the summary: #{digests('m1')}" unless digests('m1').size == 1
   abort "k1 got more than the summary: #{digests('k1')}" unless digests('k1').size == 1
   # Only open changes, no ledger dump of accepted work, and each closing tail exactly once.
+  # The stored sessions predate the recorded role rules (an older gsdv): the same digest first
+  # gives each resumed session the current rules once (O-31), then its recovery summary.
+  %w[m1 k1].each do |id|
+    abort "#{id} resumed without the rules update" unless digests(id).first.start_with?('[NMK digest') &&
+                                                           digests(id).first.scan('[NMK 规则已更新]').size == 1
+  end
   summary = digests('m1').first
+  summary = summary[summary.index('[NMK recovery for m1]')..]
   abort "m1 summary lists accepted c0 or a full ledger: #{summary}" if summary.include?('c0 ') || summary.include?('Ledger delta')
   abort 'm1 tail repeated' unless summary.scan('gsdv already handled the mechanical routing').size == 1
   abort 'k1 tail repeated' unless digests('k1').first.scan('Act on the current plan only').size == 1

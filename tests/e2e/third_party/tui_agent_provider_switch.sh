@@ -1,0 +1,115 @@
+#!/bin/sh
+# O-38：普通 agent（工作区主 Agent，Codex 桩）在界面上改 provider：右键 Agent -> Set model provider...，
+# 输入新 provider 后以新会话启动（不再 resume 旧会话），首条消息告诉它旧 session id 与 rollout 路径。
+# 私有 tmux server、隔离 HOME / GSDV_STORE_PATH，不启动真实 Codex；结束时清理（PV_KEEP=1 失败时保留现场）。
+# 示例：sh tests/e2e/third_party/tui_agent_provider_switch.sh [gsdv 二进制]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+
+# 打印屏幕并结束。示例：fail('x')。
+def fail(message)
+  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'pv:0.0').first rescue '')
+  @keep = ENV['PV_KEEP'] == '1'
+  warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
+  abort "FAIL: #{message}\nscreen:\n#{screen}"
+end
+
+# 轮询直到块返回真值。示例：until_true('x') { File.exist?(path) }。
+def until_true(label, seconds = 30)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  fail("timed out: #{label}")
+end
+
+# 只对私有 tmux server 发命令。示例：tmux('send-keys', '-t', 'pv:0.0', 'Enter')。
+def tmux(*args)
+  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# 当前屏幕文本。示例：screen.include?('Workspace terminal')。
+def screen
+  tmux('capture-pane', '-p', '-t', 'pv:0.0')
+end
+
+# 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
+def column(line, text)
+  line[0, line.index(text)].each_char.sum { |char| char.ord > 0x2E80 ? 2 : 1 }
+end
+
+# 鼠标点一处坐标（1 起）。示例：mouse(0, 10, 5) 左键，mouse(2, 10, 5) 右键。
+def mouse(button, x, y)
+  tmux('send-keys', '-l', '-t', 'pv:0.0', "\e[<#{button};#{x};#{y}M\e[<#{button};#{x};#{y}m")
+end
+
+# 普通 Agent 每次启动的 argv。示例：launches.last -> ["resume", "…"]。
+def launches
+  path = File.join(@log, 'plain.argv')
+  File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
+end
+
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+@tmp = Dir.mktmpdir('gpv', '/tmp')
+@socket = "gsdv-provider-switch-#{Process.pid}"
+begin
+  workspace = File.join(@tmp, 'ws')
+  @log = File.join(@tmp, 'providers')
+  store = File.join(@tmp, 'store', 'store.json')
+  home = File.join(@tmp, 'home')
+  bin = File.join(@tmp, 'bin')
+  FileUtils.mkdir_p([workspace, @log, File.dirname(store), home, bin], mode: 0o700)
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  # 旧会话：frank 上建的 Codex thread，rollout 在 ~/.codex/sessions 的日期目录里。
+  old = '01a25fb5-3c1d-7e2a-9b41-5d6e7f809a1b'
+  rollout = File.join(home, '.codex', 'sessions', '2026', '12', '10', "rollout-2026-12-10T19-27-10-#{old}.jsonl")
+  FileUtils.mkdir_p(File.dirname(rollout))
+  File.write(rollout, {type: 'session_meta', payload: {id: old, model_provider: 'frank'}}.to_json + "\n")
+  File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                     workspaces: [{path: workspace, agent_kind: 'codex', agent_model_provider: 'frank',
+                                   session_id: old}]}.to_json)
+  env = ['env', '-i', "HOME=#{home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{@tmp}",
+         "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
+  command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
+  tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', workspace, '-s', 'pv', "exec #{command}")
+  # 启动时按旧会话 resume，provider 仍是 frank。
+  first = until_true('the Agent did not start') { launches.first }
+  fail("first launch did not resume the frank thread: #{first}") unless first.include?('resume') && first.include?(old) &&
+                                                                        first.include?('model_provider="frank"')
+  frame = until_true('agent pane') { text = screen; text if text.include?('Workspace terminal') }
+  row = frame.lines.index { |line| line.include?('Workspace terminal') }
+  mouse(2, column(frame.lines[row], 'Workspace terminal') + 3, row + 1)
+  menu = until_true('agent menu lacks Set model provider...') { text = screen; text if text.include?('Set model provider...') }
+  row = menu.lines.index { |line| line.include?('Set model provider...') }
+  mouse(0, column(menu.lines[row], 'Set model provider...') + 4, row + 1)
+  until_true('provider form') { screen.include?('Value') && screen.include?('frank') }
+  # 输入框里是当前的 frank：先删掉再输入新值。
+  tmux('send-keys', '-t', 'pv:0.0', *(['BSpace'] * 8))
+  tmux('send-keys', '-l', '-t', 'pv:0.0', 'next')
+  tmux('send-keys', '-t', 'pv:0.0', 'Enter')
+  second = until_true('the Agent did not restart on the new provider') { launches[1] }
+  fail("restart resumed the old thread: #{second}") if second.include?('resume')
+  fail("restart lacks the new provider: #{second}") unless second.include?('model_provider="next"')
+  note = second.last.to_s
+  fail("first prompt lacks the old thread and its rollout: #{note}") unless note.include?(old) && note.include?(rollout)
+  saved = until_true('provider not saved') do
+    workspace_row = JSON.parse(File.read(store)).fetch('workspaces').first
+    workspace_row if workspace_row['agent_model_provider'] == 'next'
+  end
+  fail("the old session id is still stored: #{saved['session_id']}") if saved['session_id'] == old
+  puts "PASS O-38: the plain Codex Agent's provider changed from its menu (frank -> next) starts a new session whose first prompt names the old thread #{old[0, 8]}… and its rollout"
+ensure
+  unless @keep
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    FileUtils.rm_rf(@tmp)
+  end
+end
+RUBY

@@ -12,6 +12,7 @@ mod step_sources;
 mod terminal;
 mod workspace_n;
 pub use input::NmkInput;
+pub use terminal::UNDELIVERED;
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
@@ -150,6 +151,18 @@ pub struct LiveNode {
     pub(super) stalled: bool,
     /// The current delivery authorizes one development submission for this Step.
     pub(super) development_requested: bool,
+    /// A protocol command (a `gsdv nmk` write over the socket, not `show`) arrived during the
+    /// current turn, e.g. k2 ran `result c7`; reset when a turn starts (O-29).
+    pub(super) protocol_called: bool,
+    /// The current turn started after the session connected; the startup turn that runs
+    /// `nmk connect` is not a work turn (O-29).
+    pub(super) turn_connected: bool,
+    /// The user typed into this terminal since its last turn ended: a turn about that is the
+    /// user's conversation with the K, not a quiet work turn (O-29).
+    pub(super) user_typed: bool,
+    /// The assignment this K still holds after a turn that ended without any protocol command
+    /// (O-29), e.g. Some("c7"): its card shows 「空闲 · 未交付」 until its next turn starts.
+    pub(super) undelivered: Option<String>,
     /// Shared checkout snapshot for the current N turn.
     pub(super) audit: Option<super::audit::Turn>,
     /// Cancel asynchronous queue cleanup when this node is stopped.
@@ -162,6 +175,9 @@ impl Drop for LiveNode {
         self.launch.abort();
     }
 }
+
+/// Head of the note a resumed session gets when the role rules changed since it started (O-31).
+const RULES_UPDATED: &str = "[NMK 规则已更新]";
 
 /// A skill file without its YAML front matter, e.g. "---\nname: x\n---\n\nBody" -> "Body".
 fn skill_body(text: &str) -> &str {
@@ -494,6 +510,16 @@ impl WorkspaceRuntime {
     /// Borrow a running node mutably, e.g. to count `show` calls of k2.
     pub(super) fn nmk_live_mut(&mut self, path: &Path, id: &str) -> Option<&mut LiveNode> {
         self.nmk_view_mut(path)?.live.get_mut(id)
+    }
+
+    /// Note a protocol command of a live node's current turn (O-29); a stale or foreign
+    /// capability notes nothing. Example: k2 `result c7` -> k2's turn is not quiet.
+    pub(super) fn nmk_note_protocol_call(&mut self, path: &Path, id: &str, token: &str) {
+        if let Some(live) = self.nmk_live_mut(path, id)
+            && live.token == token
+        {
+            live.protocol_called = true;
+        }
     }
 
     /// Install an immutable workflow projection, e.g. after a file rename. The workspace node
@@ -1037,10 +1063,15 @@ impl WorkspaceRuntime {
         } else {
             String::new()
         };
+        let shared_rules = include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md");
         let role_prompt = format!(
-            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"${{GSDV_BIN:-gsdv}}\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}{document_rules}",
+            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"${{GSDV_BIN:-gsdv}}\" nmk ... so they address this workspace.\n{shared_rules}\n\n{context}{role_rules}{document_rules}",
             role.as_str(),
-            include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md")
+        );
+        // The rules part only (not the node's ID, scope or repository list): a change of it
+        // means the gsdv release changed how this role works (O-31).
+        let rules_hash = xxhash_rust::xxh3::xxh3_64(
+            format!("{shared_rules}\n{role_rules}\n{document_rules}").as_bytes(),
         );
         // An N opened by the user gets what it missed while offline (reviews, questions) as
         // the same events it would have received online, so each arrives once: entries
@@ -1071,6 +1102,12 @@ impl WorkspaceRuntime {
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = ws.nmk.session(id, kind).map(str::to_owned);
+        // A new Codex session after a provider switch is told where its old thread is.
+        metadata.continue_session = ws
+            .nmk
+            .continue_session(id)
+            .filter(|_| kind == AgentKind::Codex && metadata.session_id.is_none())
+            .map(str::to_owned);
         let model = ws.nmk.agent_model(id, kind, &self.nmk_defaults).to_owned();
         metadata.agent_model = Some(model.clone());
         // Codex: node > role > shared NMK > workspace/launch provider. Claude has no NMK
@@ -1126,11 +1163,13 @@ impl WorkspaceRuntime {
             // commands never reach an enclosing repository; the workspace N keeps the root.
             metadata.agent_work_dir = Some(repo.clone());
         }
+        let resumed = metadata.session_id.is_some();
         let recovery = match role {
             NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
             NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
             NmkRole::N => None,
         };
+        let role_rules_now = role_prompt.clone();
         let tx = self.app_event_tx.clone();
         let error_path = path.clone();
         let node = id.to_owned();
@@ -1209,6 +1248,9 @@ impl WorkspaceRuntime {
                 };
                 metadata.agent_model_provider = (!provider.is_empty()).then_some(provider);
                 metadata.session_id = session;
+                if metadata.session_id.is_some() {
+                    metadata.continue_session = None;
+                }
             }
             // Journaled here, after the rollout probe, so a resumed session's first start
             // records the provider it really runs on ("" = the CLI default).
@@ -1280,6 +1322,10 @@ impl WorkspaceRuntime {
                 turn_started_wall: None,
                 stalled: false,
                 development_requested: false,
+                protocol_called: false,
+                turn_connected: false,
+                user_typed: false,
+                undelivered: None,
                 audit: None,
                 launch,
             },
@@ -1331,6 +1377,27 @@ impl WorkspaceRuntime {
                 let _ = mailbox.push(entry, false);
             }
         }
+        // A resumed session that was started under other rules hears the current ones first
+        // (O-31): its own context still holds the old instructions.
+        let rules_changed = self.slots[index]
+            .data
+            .nmk
+            .note_rules(&id, rules_hash, resumed);
+        if rules_changed {
+            let view = self.slots[index].nmk.get_or_insert_default();
+            view.mailboxes
+                .entry(id.clone())
+                .or_default()
+                .requeue(vec![crate::nmk_mailbox::MailEntry::recovery(format!(
+                    "{RULES_UPDATED}\n这个会话是在更早的 gsdv 规则下开始的，之后 gsdv 的角色规则改过。下面是现在的规则；和你在对话里记得的做法冲突时，以这里为准：\n\n{role_rules_now}"
+                ))]);
+            crate::nmk_journal::record(
+                &path,
+                NmkEvent::RulesUpdated,
+                serde_json::json!({"agent": id, "hash": format!("{rules_hash:016x}")}),
+            );
+        }
+        self.mark_workspace_store_dirty();
         if told_resume {
             self.slots[index].data.nmk.forget_resume_note(&id);
             self.mark_workspace_store_dirty();

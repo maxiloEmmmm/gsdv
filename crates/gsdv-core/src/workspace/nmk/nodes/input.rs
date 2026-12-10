@@ -41,9 +41,27 @@ impl NmkInput {
     }
 }
 
+/// Backspace as the provider CLIs read it (DEL), used to erase a line gsdv took over.
+const ERASE: u8 = 0x7f;
+
+/// Keyboard bytes without their final submit key, e.g. `b"done\r"` -> `b"done"`,
+/// `b"\x1b[13u"` -> `b""` (kitty Enter).
+fn without_submit(bytes: &[u8]) -> &[u8] {
+    match bytes.last() {
+        Some(b'\r' | b'\n') => &bytes[..bytes.len() - 1],
+        Some(b'u') => bytes
+            .iter()
+            .rposition(|byte| *byte == 0x1b)
+            .map_or(bytes, |at| &bytes[..at]),
+        _ => bytes,
+    }
+}
+
 impl WorkspaceRuntime {
     /// Observe and deliver user input in arrival order, e.g. a paste followed by Enter
-    /// reaches the same provider, and `done` + Enter confirms N's pending items.
+    /// reaches the same provider, and `done` + Enter confirms N's pending items: gsdv takes
+    /// that line itself, busy or not, and erases it from the prompt instead of submitting it
+    /// (O-35).
     pub(in crate::workspace::nmk) fn nmk_input(
         &mut self,
         path: &Path,
@@ -60,8 +78,18 @@ impl WorkspaceRuntime {
             return;
         };
         let keys = input.keys();
-        let entered = keys.contains(&Key::Enter);
-        self.nmk_observe_draft_keys(path, id, kind, &keys);
+        let taken = self.nmk_observe_draft_keys(path, id, kind, &keys);
+        let entered = taken.is_none() && keys.contains(&Key::Enter);
+        // A `done` gsdv runs itself: the typed characters are erased, nothing is submitted.
+        let input = match (taken, input) {
+            (Some(erase), NmkInput::Keys(bytes)) => {
+                let mut kept = without_submit(&bytes).to_vec();
+                kept.extend(std::iter::repeat_n(ERASE, erase));
+                Some(NmkInput::Keys(kept))
+            }
+            (Some(_), NmkInput::Reply(_)) => None,
+            (_, input) => Some(input),
+        };
         let Some(live) = self
             .nmk_view_mut(path)
             .and_then(|view| view.live.get_mut(id))
@@ -76,12 +104,18 @@ impl WorkspaceRuntime {
             live.queued_enter_at = Some(Instant::now());
             live.queued_enter_wall = Some(chrono::Utc::now());
         }
-        if let Some(host) = &mut live.host {
-            if !host.has_exited() {
-                input.write(host)
+        if let Some(input) = input {
+            if let Some(host) = &mut live.host {
+                if !host.has_exited() {
+                    input.write(host)
+                }
+            } else {
+                live.input.push(input)
             }
-        } else {
-            live.input.push(input)
+        }
+        if taken.is_some() {
+            self.nmk_confirm_drafts(path, id, None, super::super::draft::CONFIRM_WORD);
+            return;
         }
         // A human turn is new input, not a provider replay.
         self.nmk_user_input(path, id);

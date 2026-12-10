@@ -266,7 +266,7 @@ begin
   abort "report to a repository failed: #{report}" unless ok
   decision = until_true('report decision saved') { registry.dig('decisions', report['decision_id']) }
   abort "report decision wrong: #{decision}" unless decision['kind'] == 'report' && decision['source_n'].start_with?('n-') &&
-                                                    decision['source_n'].end_with?('-r002') && decision['question'].include?('与用户确认后在本节点下建 step')
+                                                    decision['source_n'].end_with?('-r002') && decision['question'].include?('step 只能建在 task 下')
   puts 'PASS show lists the direct parts with phase, blocks and before; report reaches a repository N'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)

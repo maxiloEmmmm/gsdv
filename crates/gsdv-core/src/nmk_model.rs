@@ -1108,6 +1108,15 @@ pub struct NmkState {
     /// Codex sessions kept with the backend that created them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     inactive_codex_sessions: BTreeMap<String, BTreeMap<String, String>>,
+    /// The thread a node's next new Codex session continues after a provider switch, e.g.
+    /// k5 -> its old frank thread; dropped once the new session registers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    continue_sessions: BTreeMap<String, String>,
+    /// Hash of the role rules each node's session was last given (at its start, or in a
+    /// rules-update note on resume, O-31), e.g. n-ws -> 0x5f…; a resumed session whose hash
+    /// differs (or was never recorded) hears the current rules once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rules_hashes: BTreeMap<String, u64>,
 }
 impl Default for NmkState {
     /// Start with m1 and no sessions, e.g. opening an existing workspace starts zero processes.
@@ -1147,6 +1156,8 @@ impl Default for NmkState {
             session_providers: Default::default(),
             global_codex_providers: Default::default(),
             inactive_codex_sessions: Default::default(),
+            continue_sessions: Default::default(),
+            rules_hashes: Default::default(),
         }
     }
 }
@@ -1316,6 +1327,8 @@ impl NmkState {
             for sessions in self.inactive_codex_sessions.values_mut() {
                 sessions.remove(id);
             }
+            self.continue_sessions.remove(id);
+            self.rules_hashes.remove(id);
             self.forget_resume_note(id);
         }
         self.inactive_codex_sessions
@@ -1548,6 +1561,8 @@ impl NmkState {
 
     /// Preserve the old node's Codex thread and restore its thread for the new backend.
     /// Example: a K2 backend switch leaves K3 sessions alone.
+    /// A node whose provider switch opens a new session remembers the old thread, so the new
+    /// one is told to read it (it continues the work; nothing is re-delivered).
     fn swap_codex_session(&mut self, id: &str, previous: String, current: &str) {
         if let Some(session) = self.session(id, AgentKind::Codex).map(str::to_owned) {
             // File the thread under the provider it was created on when that is known.
@@ -1558,7 +1573,8 @@ impl NmkState {
             self.inactive_codex_sessions
                 .entry(owner)
                 .or_default()
-                .insert(id.to_owned(), session);
+                .insert(id.to_owned(), session.clone());
+            self.continue_sessions.insert(id.to_owned(), session);
         }
         if let Some(sessions) = self.inactive_codex_sessions.get_mut(current)
             && let Some(session) = sessions.remove(id)
@@ -1566,9 +1582,31 @@ impl NmkState {
             if sessions.is_empty() {
                 self.inactive_codex_sessions.remove(current);
             }
+            // Back on a provider with its own thread: that thread is resumed as it was.
+            self.continue_sessions.remove(id);
             self.set_session(id, AgentKind::Codex, session);
             self.record_session_provider(id, AgentKind::Codex, current);
         }
+    }
+
+    /// Record the rules hash a node's session now has; true when a resumed session had other
+    /// rules (or none recorded) and must hear the current ones (O-31).
+    /// Example: n-ws resumed from round 1 (no hash) -> true; the same rules again -> false.
+    pub fn note_rules(&mut self, id: &str, hash: u64, resumed: bool) -> bool {
+        let previous = self.rules_hashes.insert(id.to_owned(), hash);
+        resumed && previous != Some(hash)
+    }
+
+    /// The thread a node's new Codex session continues, e.g. k5 after frank -> openai ->
+    /// Some("01a25f…"); None once that session registered or with its own thread back.
+    pub fn continue_session(&self, id: &str) -> Option<&str> {
+        self.continue_sessions.get(id).map(String::as_str)
+    }
+
+    /// The new session registered: it has been told, e.g. k5's openai thread connected.
+    /// Returns whether anything was dropped.
+    pub fn forget_continue_session(&mut self, id: &str) -> bool {
+        self.continue_sessions.remove(id).is_some()
     }
 
     /// Select the thread owned by an explicitly requested backend, e.g. A → B leaves A resumable.

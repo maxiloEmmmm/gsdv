@@ -305,6 +305,10 @@ pub fn edit(
             bail!("this edit creates files; it does not change one document")
         }
         Edit::Replace { old, new } => {
+            // A step N renames its own step (O-36): the fragment starts with the heading line.
+            if node.kind == Step && old.starts_with(SECTION) {
+                return rename_step(doc, id, old, new, ledger, paths);
+            }
             if old.is_empty() {
                 if doc.is_empty() && node.kind == super::data::WorkflowAgentTargetKind::Repo {
                     lint(new, ledger, paths, Lint::Document)?;
@@ -346,6 +350,16 @@ pub fn edit(
                 .map(|scope| scope.match_indices(old.as_str()).count())
                 .sum::<usize>();
             if found != 1 {
+                // A heading line is never part of a task's own text (step headings belong to
+                // the step's N): say so instead of a bare count (O-36).
+                let heading = old
+                    .lines()
+                    .any(|line| line.starts_with(SECTION) && line.trim_end() != DOC_REFERENCES);
+                if found == 0 && heading {
+                    bail!(
+                        "fragment appears 0 times in this node: 标题行不属于本节点的正文。正确写法：old 与 new 都去掉标题行，只写正文片段；step 的标题由那个 step 的 N 改，old 与 new 的第一行都是完整的标题行"
+                    );
+                }
                 bail!("fragment appears {found} times in this node; expected exactly once");
             }
             let scope = candidates
@@ -404,6 +418,64 @@ pub fn edit(
             Ok((next, id.to_owned(), unticked))
         }
     }
+}
+
+/// Replace a fragment of a step that starts with the step's heading line: the step N changes
+/// its title (and optionally the body right below it). The `## [ ]id` mark is gsdv's: id and
+/// checkbox stay as they are (O-36).
+/// Example: old "## [ ]b1fdd2 配置" -> new "## [ ]b1fdd2 配置与版本" renames step b1fdd2.
+fn rename_step(
+    doc: &str,
+    id: &str,
+    old: &str,
+    new: &str,
+    ledger: &std::collections::BTreeSet<String>,
+    paths: &std::collections::BTreeSet<String>,
+) -> Result<(String, String, bool)> {
+    let body = step_body(doc, id).context("step not found")?;
+    let body_start = body.as_ptr() as usize - doc.as_ptr() as usize;
+    let body_end = body_start + body.len();
+    let header_start = doc[..body_start]
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    // "## [ ]b1fdd2": checkbox and ID, then a space and the title.
+    let mark = &doc[header_start..header_start + STEP_OPEN.len() + id.len()];
+    let keeps_mark = |text: &str| {
+        text.strip_prefix(mark)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .is_some_and(|rest| !rest.lines().next().unwrap_or_default().trim().is_empty())
+    };
+    if !keeps_mark(old) || !keeps_mark(new) {
+        bail!(
+            "step {id} 的标题行在 old 与 new 里都必须以 `{mark} ` 开头、后面跟标题：只改标题文字（ID 与勾选框归 gsdv）。只改正文时片段不带标题行"
+        );
+    }
+    let scope = &doc[header_start..body_end];
+    let found = scope.matches(old).count();
+    if found != 1 {
+        bail!(
+            "fragment appears {found} times in step {id} (heading included): 标题行要和文档里一字不差"
+        );
+    }
+    let replaced = scope.replacen(old, new, 1);
+    let title_end = replaced.find('\n').map_or(replaced.len(), |at| at + 1);
+    let (title, rest) = replaced.split_at(title_end);
+    lint(&title[mark.len()..], ledger, paths, Lint::Section)?;
+    let added = new.split_once('\n').map_or("", |(_, rest)| rest);
+    lint(added, ledger, paths, Lint::Section)?;
+    let assigned = assign_cases(rest, body, ledger, paths)?;
+    let mut next = format!(
+        "{}{title}{assigned}{}",
+        &doc[..header_start],
+        &doc[body_end..]
+    );
+    let ticked = STEP_DONE.iter().any(|done| mark.starts_with(done));
+    let unticked = ticked && verification_body(body) != verification_body(&assigned);
+    if unticked {
+        next.replace_range(header_start + 4..header_start + 5, " ");
+    }
+    Ok((next, id.to_owned(), unticked))
 }
 
 /// Which rules a new fragment must follow.

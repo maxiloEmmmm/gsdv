@@ -1,7 +1,7 @@
 #!/bin/sh
-# NMK 全局视图端到端：orbit 演示工作区的副本（非 git 顶层下 7 个仓库），台账夹具里有在途变更、
-# 前置阻塞与多条车道，events.jsonl 夹具里有 K 的忙闲。桩 provider（codex / claude 都指向
-# nmk_provider.rb），不启动真实 agent。
+# NMK 全局视图端到端：自建的 orbit 形状工作区（非 git 顶层下 5 个仓库，只有本测试要的节点，不读演示
+# 工作区），台账夹具里有在途变更、前置阻塞与多条车道，events.jsonl 夹具里有 K 的忙闲。桩 provider
+# （codex / claude 都指向 nmk_provider.rb），不启动真实 agent。
 #
 # 论证（每段打印 PASS）：
 # 1. TUI：右键快捷操作有「NMK overview」，点开后面板实际渲染关系图（G6）、车道与 K 时间线（G2）、
@@ -11,7 +11,7 @@
 # 4. GUI：工作区节点汇总页的「NMK overview」按钮打开同样的面板（截图 + OCR），`block` 后原地更新；
 #    结束时关闭自己启动的 GUI。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
-# 示例：sh tests/e2e/third_party/nmk_overview.sh target/debug/gsdv [orbit 目录] [截图目录]
+# 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'
@@ -198,12 +198,10 @@ def change(source, text, workers: [], results: {}, reviews: [], base: nil, block
   row
 end
 
-binary = File.expand_path(ARGV.fetch(0, 'target/debug/gsdv'))
-orbit = File.expand_path(ARGV.fetch(1, '~/Downloads/code/_TEST/demo/orbit'))
-abort "orbit fixture missing: #{orbit}" unless File.directory?(File.join(orbit, 'orbit-api'))
+binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('gov', '/tmp')
-@shots = File.expand_path(ARGV.fetch(2, File.join(@tmp, 'shots')))
+@shots = File.expand_path(ARGV.fetch(1, File.join(@tmp, 'shots')))
 FileUtils.mkdir_p(@shots)
 @socket = "gsdv-nmk-overview-#{Process.pid}"
 gui = nil
@@ -220,35 +218,42 @@ begin
   system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = OV Fixture\n\temail = ov@example.test\n")
-  # 只读原目录：逐项写时复制到副本。
-  Dir.children(orbit).reject { |name| name.start_with?('.') }.each do |name|
-    abort "copy #{name} failed" unless system('cp', '-cRp', File.join(orbit, name), @workspace)
-  end
-  api = File.join(@workspace, 'orbit-api')
-  repos = %w[orbit-api apps/orbit-web apps/orbit-cli libs/orbit-common infra/orbit-config infra/orbit-deploy
-             services/orbit-worker].map { |rel| File.join(@workspace, rel) }
-  repos.each do |dir|
-    # 副本里可能带着 NMK 痕迹（链接 worktree 的登记、nmk/* 分支）：只清副本里的。
-    FileUtils.rm_rf(File.join(dir, '.git', 'worktrees'))
-    git(dir, 'worktree', 'prune')
-    git(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads/nmk', 'refs/tags/nmk').lines.each do |ref|
-      git(dir, 'update-ref', '-d', ref.strip)
+  # 自包含夹具：在临时目录里建 orbit 形状的仓库，只放本测试要的节点（O-39：演示工作区还在被推进，
+  # 复制它会让夹具漂移，例如前置 step 被勾掉后不再有「前置未完成」）。
+  step = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n" }
+  # 一个仓库：root.md（目标分支 main）、若干 project 与 task 文件，提交在 main 上。
+  # 示例：spec_repo.('libs/orbit-common', '16jw', {'i1bo.model' => {'0jxf.task-model.md' => text}})。
+  spec_repo = lambda do |rel, root_id, projects|
+    dir = File.join(@workspace, rel)
+    name = File.basename(rel)
+    FileUtils.mkdir_p(File.join(dir, 'gsdv-spec', 'ps'))
+    File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n\n#{name} 仓库。\n")
+    projects.each do |project, tasks|
+      folder = File.join(dir, 'gsdv-spec', 'ps', project)
+      FileUtils.mkdir_p(folder)
+      File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
+      tasks.each { |file, text| File.write(File.join(folder, file), text) }
     end
+    File.write(File.join(dir, 'README.md'), "#{name}\n")
+    git(dir, 'init', '-q', '-b', 'main')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'fixture')
+    dir
   end
-  # 协同 task qtqw（任务标签）：[3] cli 与 [4] web 要等 [2] common 的 7a95g2（未完成）先合入。
-  # 副本的 orbit-api 目录停在 release/1.0，带一个 main 上已跟踪的未跟踪文件：只在副本里切到 main。
-  git(api, 'switch', '-q', '-f', 'main')
-  tags = File.join(api, 'gsdv-spec', 'ps', 'cmyr.api', 'qtqw.task-tags.md')
-  original = File.read(tags)
-  # 演示工作区还在被推进：较新的 orbit 已经把 cli / web 写成等 [2]（直接或经 [5]），那就照原样用。
-  unless original.include?('（前置：[2]）')
-    text = original.sub(/^(\[3\] orbit-cli#pme7\/s71g — [^\n（]*)$/, '\1（前置：[2]）')
-                   .sub(/^(\[4\] orbit-web#qkia\/m8io — [^\n（]*)$/, '\1（前置：[2]）')
-    fail("prerequisites not written:\n#{text}") unless text.scan('（前置：[2]）').size == 2
-    File.write(tags, text)
-    git(api, 'add', '--', tags)
-    git(api, 'commit', '-q', '-m', 'spec: tags wait for the common field')
-  end
+  # 协同 task qtqw（任务标签）：[3] cli、[4] web、[5] api 都要等 [2] common 的 7a95g2（未完成）先合入。
+  tags = "意图：task-tags\n\n任务标签的跨仓库协同。\n\n#{step.('775c30', '任务标签接口')}\n## References\n" \
+         "[1] orbit-api/gsdv-spec/ps/cmyr.api/root.md — 任务接口契约\n" \
+         "[2] orbit-common#7a95g2 — 共享标签字段\n" \
+         "[3] orbit-cli#3b0add — 命令行入口（前置：[2]）\n" \
+         "[4] orbit-web#15ca8f — 网页入口（前置：[2]）\n" \
+         "[5] orbit-api#775c30 — 标签接口（前置：[2]）\n"
+  api = spec_repo.('orbit-api', '01zp', {'cmyr.api' => {'qtqw.task-tags.md' => tags,
+                                                       'zmcw.task-tasks.md' => "任务接口。\n\n#{step.('7bajhf', '1.0 线 404')}"}})
+  git(api, 'branch', 'release/1.0')
+  spec_repo.('libs/orbit-common', '16jw', {'i1bo.model' => {'0jxf.task-model.md' => "数据模型。\n\n#{step.('7a95g2', '任务标签字段')}"}})
+  spec_repo.('apps/orbit-web', 'zf1y', {'qkia.board' => {'m8io.task-board.md' => "看板。\n\n#{step.('15ca8f', '网页标签')}"}})
+  spec_repo.('apps/orbit-cli', 'ennj', {'pme7.commands' => {'s71g.task-commands.md' => "命令。\n\n#{step.('3b0add', '命令行标签')}"}})
+  spec_repo.('infra/orbit-deploy', 'fztu', {'x59z.local' => {'zkbe.task-local.md' => "本地部署。\n\n#{step.('av2kfp', 'status 显示版本')}"}})
 
   common_n = n_id('libs/orbit-common', '16jw', 'i1bo', '0jxf', '7a95g2')
   web_n = n_id('apps/orbit-web', 'zf1y', 'qkia', 'm8io', '15ca8f')
@@ -361,6 +366,31 @@ begin
     tabs = updated.scan('NMK 全局视图').size
     fail("expected one overview panel, saw #{tabs}:\n#{updated}") unless tabs == 1
     puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
+
+    # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与
+    # release/1.0、各仓库都分得开；
+    # 各块从上到下排，向下滚能看到两张表。
+    tmux('resize-window', '-t', 'ov', '-x', '140', '-y', '64')
+    narrow = until_true('narrow overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 150 } }
+    row = narrow.lines.index { |line| line.include?('NMK 全局视图') }
+    x = column(narrow.lines[row], 'NMK 全局视图') + 2
+    lanes = until_true('narrow panel lacks distinct lane labels', 30) do
+      t = screen
+      next t if t.match?(/api · rel/) && t.include?('api · main') && t.include?('cli · main')
+      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<64;#{x};#{row + 4}M" * 10)
+      sleep 0.3
+      nil
+    end
+    File.write(File.join(@shots, '03-tui-narrow-lanes.txt'), lanes)
+    bottom = until_true('narrow panel lacks both tables', 30) do
+      t = screen
+      next t if t.include?('在途变更') && t.match?(/c3\s+apps\/orbit-web/) && t.match?(/c6\s+infra\/orbit-deploy/)
+      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
+      sleep 0.3
+      nil
+    end
+    File.write(File.join(@shots, '03b-tui-narrow-tables.txt'), bottom)
+    puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling (#{@shots}/03-tui-narrow-lanes.txt)"
     tmux('kill-server')
   end
 
@@ -419,8 +449,12 @@ begin
     fail(err) unless status.success?
     JSON.parse(out)
   end
-  # 面板在窗口右侧（NMK 树与待确认列表在左侧 ~520 点内）：只看右侧的字。
-  panel_text = ->(rows) { rows.select { |_, x, _| x > 560 }.map(&:first).join("\n") }
+    # The docked panel takes the right ~40% of the window. The workspace summary in the middle also
+  # has cells like 「0/2」 (orbit-api steps) right of 560 points: a wheel there never reached the
+  # panel, which is why this GUI part used to time out on 「GUI block list and open changes」.
+  panel_x = ->(rows) { (rows.find { |text, _, _| text == '__size__' }&.dig(1) || 1560) * 0.6 }
+  in_panel = ->(rows, x) { x > panel_x.(rows) }
+  panel_text = ->(rows) { rows.select { |_, x, _| in_panel.(rows, x) }.map(&:first).join("\n") }
   shot = lambda do |name, zh = false|
     frame = request.('capture')
     FileUtils.cp(frame, File.join(@shots, "#{name}.png"))
@@ -464,7 +498,7 @@ begin
     labels = panel_text.(rows)
     # 汇总页（中间）也有仓库名：只认面板独有的字（统计「0/2」、K 时间线的 K 名）。
     found = [%r{0/2}, /k[12]/i].all? { |token| labels.match?(token) }
-    stat = rows.find { |text, x, _| text.include?('0/2') && x > 560 } if found
+    stat = rows.find { |text, x, _| text.include?('0/2') && in_panel.(rows, x) } if found
     found &&= !stat.nil?
     button = rows.find { |text, _, _| text.match?(/NMK overview/i) } || button unless found
     found
@@ -482,12 +516,12 @@ begin
   end
   # 表格在关系图下面：在统计卡上（不在关系图上，图自己吃滚轮）向下滚。
   _, rows = shot.('05b-gui-charts')
-  card = rows.find { |text, x, _| text.include?('0/2') && x > 560 } || fail('GUI stat card 0/2 not found')
+  card = rows.find { |text, x, _| text.include?('0/2') && in_panel.(rows, x) } || fail('GUI stat card 0/2 not found')
   # 阻塞清单里 c6 的行：需求是 infra/orbit-deploy、被挡的是「m1 的工作」，同一行既有 orbit-deploy 又有 m1
   # （OCR 常把小号的 c 读成括号，不认变更号）。
   c6_held = lambda do |rows|
     rows.any? do |text, x, y|
-      x > 560 && text.match?(%r{infra/orbit-deploy}) &&
+      in_panel.(rows, x) && text.match?(%r{infra/orbit-deploy}) &&
         (text.match?(/m1/) || rows.any? { |other, ox, oy| (oy - y).abs < 6 && ox > x && other.match?(/m1/) })
     end
   end
@@ -497,7 +531,9 @@ begin
     sleep 1
     _, rows = shot.('05c-gui-tables')
     labels = panel_text.(rows)
-    rows if labels.match?(/\bc3\b/i) && labels.match?(/\bc5\b/i)
+    # The change IDs are small: OCR reads 「c3」 as 「(3」. The requirement paths (apps/…) appear only
+    # in the two tables, so they prove the rows of c3 (web) and c5 (cli) are painted.
+    rows if labels.match?(%r{apps/orbit-web}) && labels.match?(%r{apps/orbit-cli})
   end
   fail('c6 already held in the GUI block list') if c6_held.(tables)
   puts "PASS GUI: the workspace node's NMK overview button opens the panel: graph, lane chart, K timeline and tables (#{@shots}/05-gui-overview.png, 05b-gui-charts.png, 05c-gui-tables.png)"

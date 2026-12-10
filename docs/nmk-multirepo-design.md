@@ -679,3 +679,23 @@ func render(profiles)
 | O-27 | 有待确认项时 M / K 不可达 | TUI / GUI 的左下区二选一 | 待确认项只占所需行数（最多一半），其余照常显示 M 标签与 K 卡片 |
 | O-28 | 提交信息取正文首行；done 后重复 accept；References 标题行 | — | 提交信息取节点标题；已验收轮次的 accept 回复「已验收」而不是报错；task 片段可在 old / new 同时带 `## References` 标题行 |
 | O-17 | M 在保存设置前以 CLI 默认 provider 启动 | F8 立即启动 M | dfc16a9 起 M 按需启动，F8 不再拉起 M；N / M / K 的 provider 继承链（节点 > 角色 > NMK 共享 > 工作区）不变，代码不写死 provider 名 |
+
+## 13. orbit 体验第三轮修订（2026-12-10）
+
+原则不变：只用现有事件与台账，不加监视、轮询、握手。
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-29 | K 的轮次正常结束却什么都没做，变更静默停摆（k2 / c7 空闲 22 分钟） | 轮次结束只看 rollout 的 error | 轮次结束时（Codex 读 rollout 之后、Claude 的 Stop）若 K 持有未交付派工，且这一轮没有任何经 socket 的协议调用（`show` 与 provider 信号不算；连接轮、用户打字引出的轮不算），M 的 digest 加一行「kX 一轮结束但没交付 cN」，K 卡片（TUI 与 GUI）与全局视图显示「空闲 · 未交付」；下一轮开始时清除。gsdv 不催 K，由 M 决定是否 `tell` |
+| O-34 | 配套改动报到仓库 N，仓库 N 不能在 task 下建 step | 规则：父节点管子节点列表 | 规则不变。M 先 `spec graph` 找 task，直接 report 给 task 的 N；找不到才报仓库。report / request 的目标接受相对路径（`infra/orbit-deploy`、`infra/orbit-deploy#x59z/zkbe`） |
+| O-32 | report 一律用「缺陷 + 建 step + submit」话术 | 模板只有一种 | digest 写明这是 M 的报告不是用户授权，分「文档同步」（spec edit + notify + answer，不建 step）与「开发」两条路；task N 附「在本 task 下建 step」，仓库 / project N 附「request 合适 task 的 N，或请工作区 N 新建」 |
+| step 标题 | 标题行不在 step 正文里，谁都改不了 | — | 标题归 step N：片段首行是完整标题行时可改标题文字，`## [ ]<id>` 原样保留 |
+| O-36 | `仓库名#stepid` 指自己时报越权 | 范围检查只比 N 的 ID | 任何写法解析到同一节点即本节点；片段带标题行而匹配 0 次时给出正确写法 |
+| O-35 | N 忙时输入的 `done` 被喂给模型 | `done` 要等 provider 的用户消息记录确认 | 键入路由能完整跟踪的一行恰好是 `done`、且有待发出项 / 阻塞项时，gsdv 截下直接执行（忙闲都一样），擦掉提示行，不回车；跟踪不了的行仍走 provider 记录确认 |
+| M 的 block | 「等 c13」不随 c13 合入解除 | `block` 不记目标 | 原因里恰好写了一个未合入的变更号时记为 `waits_for`，与 `depend` 一样合入时自动放行 |
+| O-31 | 恢复的旧会话不知道新规则 | 注入只在新会话 | 台账按节点记角色规则（SKILL.md + 角色细则 + gsdv-wf）的哈希；恢复会话时哈希不同（或从未记录）就先投一条「[NMK 规则已更新]」附现行规则 |
+| 切 provider | 新会话不知道旧会话做到哪 | — | 仅 Codex：会话换出时台账记下旧 thread（`continue_sessions`），新会话启动时 N / M / K 在 developer_instructions、普通 agent 在首条消息里收到旧 session id 与 rollout 路径，读记录接着干；新会话注册后清除。不另做重投 |
+| O-38 | 普通 agent 的 provider 改了仍续旧会话 | — | 普通 agent 在 tab / 终端右键「Set model provider…」改 provider：Codex 开新会话，按上面接续 |
+| O-30 | Codex 启动即退出，节点无感知 | 连接检查只看在跑的进程 | 进程在连接前退出：节点标未就绪，状态为「agent 未就绪：启动失败：<最后一行输出>（退出状态…）」，journal `not_ready` 带输出；再次打开重新启动 |
+| O-39 | 全局视图在 70 列窄栏难用 | 并排的块被挤出可视区 | 统计之下各块从上到下排；车道标签去掉各仓库共有的前缀（`api · main`、`api · release/1.0`），窄栏截断后仍分得开；阻塞清单不重复同一变更；显示「空闲 · 未交付」。E2E 夹具改为自建仓库，不再复制演示工作区 |
+| — | 不做 | — | 「N 分钟无输出」（provider 自己的问题，gsdv 不猜） |

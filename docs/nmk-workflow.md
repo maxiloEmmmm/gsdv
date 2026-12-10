@@ -215,7 +215,7 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 | `resume-work` | — | 重启时 gsdv 自动接续 |
 | `ready-for-review` | `review CHANGE SUMMARY --plan P` | gate 通过的结果自动送验 |
 | M 的 `ask` | `escalate CHANGE QUESTION` | K 的 `ask` 仍是问 M，plan 必填 |
-| `wait-for-change` | `block CHANGE REASON [--worker K]` | 生成一条阻塞项，只有用户能解除（[继续] 或 `done`）；原来的 `block CHANGE BLOCKER` 在启动时转成阻塞项 |
+| `wait-for-change` | `block CHANGE REASON [--worker K]` | 生成一条阻塞项，用户解除（[继续] 或 `done`）；原因里写了一个未合入的变更号时，该变更合入后 gsdv 自动放行（同 `depend`）；原来的 `block CHANGE BLOCKER` 在启动时转成阻塞项 |
 | `reserve-resource`、`release-resource RES GRANT`；第一轮的 `dispatch --needs RES`、`release RES` | — | 第四轮删除：资源走项目 Makefile 的租约协议，见 [lease-protocol.md](lease-protocol.md) |
 | `report-environment-failure` | `halt REASON` | |
 | — | `await CHANGE` | M 登记后结束本轮，结果到达时唤醒 |

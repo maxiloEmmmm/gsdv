@@ -132,26 +132,28 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Track N's prompt line from the input route, e.g. `done` + Enter opens a candidate
-    /// that the provider's user-message event later confirms.
+    /// Track N's prompt line from the input route. A line that is exactly `done` (every key
+    /// seen, nothing edited out of sight) ending this input with pending items is gsdv's own
+    /// command (O-35): it returns the characters to erase from the prompt instead of submitting,
+    /// busy or not, and the caller confirms the items. A line gsdv could not follow opens a
+    /// candidate that the provider's user-message event later confirms.
+    /// Example: d,o,n,e,Enter with one draft -> Some(4); "通过" + Enter -> None.
     pub(super) fn nmk_observe_draft_keys(
         &mut self,
         path: &Path,
         actor: &str,
         kind: AgentKind,
         keys: &[Key],
-    ) {
+    ) -> Option<usize> {
         if crate::nmk_model::NmkRole::of(actor) != Some(crate::nmk_model::NmkRole::N) {
-            return;
+            return None;
         }
-        let Some(index) = self
+        let index = self
             .slots
             .iter()
             .map(|slot| &slot.data)
-            .position(|workspace| workspace.path == path)
-        else {
-            return;
-        };
+            .position(|workspace| workspace.path == path)?;
+        let mut intercepted = None;
         let slot = &mut self.slots[index];
         let state = &slot.data.nmk;
         let input = slot
@@ -160,10 +162,12 @@ impl WorkspaceRuntime {
             .draft_input
             .entry(actor.to_owned())
             .or_default();
-        for &key in keys {
+        let last = keys.len().saturating_sub(1);
+        for (at, &key) in keys.iter().enumerate() {
             match key {
                 Key::Enter => {
-                    let typed = String::from_utf8_lossy(&input.line);
+                    let typed = String::from_utf8_lossy(&input.line).into_owned();
+                    let certain = !input.uncertain && is_confirm_word(&typed);
                     let confirmable = input.uncertain || is_confirm_word(&typed);
                     input.line.clear();
                     input.uncertain = false;
@@ -182,6 +186,12 @@ impl WorkspaceRuntime {
                                 .map(|(_, _, block)| block.id),
                         )
                         .collect();
+                    if certain && at == last && !ids.is_empty() {
+                        // gsdv runs it now; the provider never sees this line.
+                        input.pending = Some(Candidate { time, ids });
+                        intercepted = Some(typed.chars().count());
+                        continue;
+                    }
                     input.pending =
                         (!ids.is_empty() && confirmable).then_some(Candidate { time, ids });
                     let Some(candidate) = &input.pending else {
@@ -217,6 +227,7 @@ impl WorkspaceRuntime {
                 Key::Byte(_) | Key::Other => input.uncertain = true,
             }
         }
+        intercepted
     }
 
     /// Apply only the draft generations that were present before the verified user submission.
@@ -322,6 +333,8 @@ impl WorkspaceRuntime {
             nmk_journal::NmkEvent::Done,
             json!({"agent": actor, "items": results}),
         );
+        // Visible right away, also while the N's turn still runs (O-35).
+        self.push_toast(format!("done：{}", results.join("；")), ToastLevel::Success);
         self.nmk_notify(
             index,
             actor,

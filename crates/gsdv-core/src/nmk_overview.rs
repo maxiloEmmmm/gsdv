@@ -67,6 +67,9 @@ pub struct Worker {
     pub id: String,
     /// 显示名，例：`search smoke`。
     pub label: String,
+    /// 一轮结束没有任何协议命令、手上的派工还没交付时的变更（O-29），例：`Some("c7")`。
+    /// 台账里没有这一项（运行时状态）：由拷出快照的一方补上。
+    pub undelivered: Option<String>,
 }
 
 /// 台账摘要：变更与 K。
@@ -171,6 +174,7 @@ impl Ledger {
             .map(|(id, worker)| Worker {
                 id: id.clone(),
                 label: worker.label.clone(),
+                undelivered: None,
             })
             .collect();
         Self { changes, workers }

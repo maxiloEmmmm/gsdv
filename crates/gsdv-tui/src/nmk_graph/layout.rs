@@ -148,7 +148,7 @@ fn draw_tabs(
         if available < 7 {
             break;
         }
-        let (marker, color) = activity(&node.id);
+        let (marker, color, _) = activity(&node.id);
         let attention = pause.is_some_and(|pause| pause.manager == node.id);
         let name = clip_text_to(
             &node.label,
@@ -205,7 +205,10 @@ fn draw_workers(
         let x = body.x + (slot % columns) as u16 * width;
         let y = body.y + 1 + (slot / columns) as u16 * 3;
         let node = &graph.nodes[index];
-        let height = 1 + u16::from(!node.description.is_empty());
+        let (marker, color, status) = activity(&node.id);
+        // The undelivered status (O-29) takes the second line over the dispatch text.
+        let detail = status.map_or((node.description.as_str(), MUTED), |status| (status, GOLD));
+        let height = 1 + u16::from(!detail.0.is_empty());
         let card = TuiRect::new(
             x,
             y,
@@ -214,7 +217,6 @@ fn draw_workers(
         );
         let focused = ui.cursor == index;
         let bg = if focused { ACTIVE } else { SURFACE };
-        let (marker, color) = activity(&node.id);
         termframe::frame::fill(frame, card, termframe::Style::new().bg(bg));
         print(frame, card, marker, color, bg, false);
         print(frame, after(card, 2), &node.label, TEXT, bg, focused);
@@ -222,8 +224,8 @@ fn draw_workers(
             print(
                 frame,
                 TuiRect::new(x + 2, y + 1, card.width.saturating_sub(2), 1),
-                &node.description,
-                MUTED,
+                detail.0,
+                detail.1,
                 bg,
                 false,
             );

@@ -2,14 +2,15 @@
 use super::*;
 use crate::nmk_journal::NmkEvent;
 
-/// Codex's own name for its default model provider (what "" resolves to).
-const CODEX_DEFAULT_PROVIDER: &str = "openai";
-
 /// Default time a launched node has to `nmk connect` before it is reported as not ready.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Reason shown for a node that never connected, e.g. on a K's block item and in its status.
 pub(in crate::workspace::nmk) const NOT_READY: &str = "agent 未就绪：启动后一直没有连接 gsdv（nmk connect），可能停在交互对话框（例如目录信任、登录、更新提示）。打开它的终端处理后会自动继续";
+
+/// Reason shown for a node whose process exited before it connected (O-30), followed by the
+/// last line it printed and the exit status; opening it again starts a new attempt.
+pub(in crate::workspace::nmk) const START_FAILED: &str = "agent 未就绪：启动失败";
 
 /// Time a launched node has to connect, e.g. `GSDV_NMK_CONNECT_TIMEOUT_SECS=3` in E2E -> 3 s.
 fn connect_timeout() -> std::time::Duration {
@@ -21,7 +22,24 @@ fn connect_timeout() -> std::time::Duration {
         .unwrap_or(CONNECT_TIMEOUT)
 }
 
+/// Status of a K whose last turn ended without any protocol command while it still holds an
+/// undelivered assignment (O-29); both frontends show it on the K's card.
+pub const UNDELIVERED: &str = "空闲 · 未交付";
+
 impl WorkspaceRuntime {
+    /// The assignment an idle K left undelivered after a quiet turn (O-29), while it is still
+    /// that K's active assignment, e.g. k2 after a turn without `result` -> Some("c7").
+    pub fn nmk_undelivered(&self, path: &Path, id: &str) -> Option<&str> {
+        let ws = self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .find(|w| w.path == path)?;
+        let live = self.nmk_view(path)?.live.get(id)?;
+        let change = live.undelivered.as_deref().filter(|_| !live.busy)?;
+        (ws.nmk.active_assignment(id) == Some(change)).then_some(change)
+    }
+
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
     pub fn nmk_node_busy(&self, path: &Path, id: &str) -> bool {
         self.nmk_view(path)
@@ -44,6 +62,17 @@ impl WorkspaceRuntime {
             .get(id)
             .filter(|mailbox| mailbox.provider_failures > 0)?;
         view.statuses.get(id).map(String::as_str)
+    }
+
+    /// The warning a node shows: a provider retry, or why it is not ready (it never connected,
+    /// or its process exited before connecting, O-30). Example: the 6r6z1y N whose Codex quit
+    /// with "account/read failed" -> Some("agent 未就绪：启动失败…：account/read failed: …").
+    pub fn nmk_node_attention(&self, path: &Path, id: &str) -> Option<&str> {
+        self.nmk_provider_retry(path, id).or_else(|| {
+            self.nmk_node_stalled(path, id)
+                .then(|| self.nmk_terminal_status(path, id))
+                .flatten()
+        })
     }
 
     /// Check if the active NMK view needs animation frames, e.g. an unopened pane has no running turn.
@@ -127,7 +156,8 @@ impl WorkspaceRuntime {
         node.provider.clone_from(&provider);
         let session = ws.nmk.session(id, node.kind).map(str::to_owned);
         self.mark_workspace_store_dirty();
-        if provider != configured && !(configured.is_empty() && provider == CODEX_DEFAULT_PROVIDER)
+        if provider != configured
+            && !(configured.is_empty() && provider == crate::data::CODEX_MODEL_PROVIDER_OPENAI)
         {
             crate::nmk_journal::record(
                 path,
@@ -289,12 +319,44 @@ impl WorkspaceRuntime {
                 busy = Some(host.codex_nmk_turn_running());
             }
         }
+        let mut failed_start = None;
         if let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) {
             busy = Some(false);
             // Exit can precede SessionStart, for example when directory trust is declined.
             // Release pending peer deliveries so the failure is visible to the operator.
             node.delivery.unavailable(format!("Agent exited: {status}"));
-            view.statuses.insert(id.to_owned(), status);
+            // Exited before it ever connected: the start failed (O-30), e.g. Codex printed
+            // "account/read failed: …" and quit. Shown as not ready, with its last line.
+            let reported = view
+                .statuses
+                .get(id)
+                .is_some_and(|shown| shown.starts_with(START_FAILED));
+            if node.registered {
+                view.statuses.insert(id.to_owned(), status);
+            } else if !reported {
+                node.stalled = true;
+                let last = node
+                    .host
+                    .as_ref()
+                    .and_then(WorkspaceTerminalHost::last_output_line)
+                    .unwrap_or_default();
+                let shown = format!(
+                    "{START_FAILED}：{last}（{status}，连接 gsdv 之前退出；再次打开会重新启动）"
+                );
+                failed_start = Some((status, last));
+                view.statuses.insert(id.to_owned(), shown);
+            }
+        }
+        if let Some((status, last)) = failed_start
+            && let Some(index) = self.slot_index_by_path(path)
+        {
+            crate::nmk_journal::record(
+                path,
+                NmkEvent::NotReady,
+                serde_json::json!({"agent": id, "exited": status, "output": last}),
+            );
+            self.push_toast(format!("{id}: {START_FAILED}：{last}"), ToastLevel::Warning);
+            self.mark_nmk_topology_dirty(index);
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
@@ -373,6 +435,8 @@ impl WorkspaceRuntime {
                 ws.nmk.set_session(id, kind, session_id.to_owned());
                 dirty = true;
             }
+            // The new session got the old thread's note at launch; later launches resume it.
+            dirty |= ws.nmk.forget_continue_session(id);
             // The session runs on the provider this generation was launched with; a later
             // resume uses it even if the configuration changed meanwhile.
             if ws.nmk.session_provider(id, kind) != Some(provider.as_str()) {

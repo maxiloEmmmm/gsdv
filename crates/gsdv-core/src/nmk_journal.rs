@@ -114,6 +114,11 @@ pub enum NmkEvent {
     SpecUntick,
     /// The workspace N handed a node over to its N (target, delivered now or on its start).
     Handoff,
+    /// A K's turn ended without any protocol command while it held an undelivered
+    /// assignment; its M was told (O-29), e.g. {"agent":"k2","change":"c7"}.
+    Undelivered,
+    /// A resumed session was started under other role rules and got the current ones (O-31).
+    RulesUpdated,
 }
 
 impl NmkEvent {
@@ -171,6 +176,8 @@ impl NmkEvent {
             Self::Spec => "spec",
             Self::SpecUntick => "spec_untick",
             Self::Handoff => "handoff",
+            Self::Undelivered => "undelivered",
+            Self::RulesUpdated => "rules_updated",
         }
     }
 }
