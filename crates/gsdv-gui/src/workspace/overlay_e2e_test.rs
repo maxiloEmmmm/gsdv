@@ -53,7 +53,7 @@ fn overlay_output(
                     .input_runtime_request(ctx, ctx.input(Clone::clone))
                     .unwrap();
                 for event in process_input_runtime_request(request) {
-                    app.queue_app_event(event);
+                    app.queue_frontend_event(event);
                 }
                 app.process_logic_events(ctx);
             }
@@ -84,13 +84,14 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    app.common.app_language = AppLanguage::English;
+    app.ctl.app_language = AppLanguage::English;
     app.open_notifications();
-    app.set_active_app_dialog(Some(AppDialog::Message {
+    app.ctl.set_active_app_dialog(Some(AppDialog::Message {
         title: "Local message".into(),
         message: "Overlay test dialog".into(),
     }));
-    app.push_toast("Overlay test toast", ToastLevel::Success);
+    app.ctl
+        .push_toast("Overlay test toast", ToastLevel::Success);
     // egui measures newly opened windows on their first pass before showing them.
     overlay_frame(&mut app, &ctx, vec![]);
     let labels = overlay_frame(&mut app, &ctx, vec![]);
@@ -134,14 +135,14 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
         "{labels:?}"
     );
 
-    app.queue_app_event(AppEvent::WorkspaceAction(
+    app.queue_frontend_event(AppEvent::WorkspaceAction(
         right_path,
         WorkspaceAction::Switch,
     ));
     let labels = overlay_frame(&mut app, &ctx, vec![]);
     assert!(!labels.iter().any(|text| text == "Overlay test dialog"));
     assert!(labels.iter().any(|text| text == "Overlay test toast"));
-    app.queue_app_event(AppEvent::WorkspaceAction(
+    app.queue_frontend_event(AppEvent::WorkspaceAction(
         left_path,
         WorkspaceAction::Switch,
     ));
@@ -158,17 +159,17 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
     assert!(labels.iter().any(|text| text == "No notifications"));
     assert!(labels.iter().any(|text| text == "Overlay test toast"));
 
-    let old_id = app.push_global_layer(AppLayer::Toast(Toast {
+    let old_id = app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
         level: gsdv_core::workspace::model::ToastLevel::Success,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
     }));
-    let new_id = app.push_global_layer(AppLayer::Toast(Toast {
+    let new_id = app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
         level: gsdv_core::workspace::model::ToastLevel::Success,
         created_at: Instant::now(),
     }));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(old_id)));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(old_id)));
     let labels = overlay_frame(&mut app, &ctx, vec![]);
     assert_eq!(
         labels
@@ -177,8 +178,8 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
             .count(),
         1
     );
-    assert!(app.common.overlays.get_mut(old_id).is_none());
-    assert!(app.common.overlays.get_mut(new_id).is_some());
+    assert!(app.ctl.overlays.get_mut(old_id).is_none());
+    assert!(app.ctl.overlays.get_mut(new_id).is_some());
 }
 
 /// Exercises the shared gallery through native frames, asynchronous decodes, and a close/reopen.
@@ -200,12 +201,12 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
     let first = assets.join("gsdv-icon.png");
     let second = assets.join("hajimi.png");
     for path in [&first, &second] {
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
             path: path.clone(),
             gallery: true,
         }));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while app.common.local_images.ready(path).is_none() {
+        while app.ctl.local_images.ready(path).is_none() {
             assert!(
                 Instant::now() < deadline,
                 "image failed to decode: {path:?}"
@@ -214,7 +215,7 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    let old = app.layer_id(LayerKind::ImageGallery).unwrap();
+    let old = app.ctl.layer_id(LayerKind::ImageGallery).unwrap();
     let grip = ctx
         .read_response(egui::Id::unique(("gallery resize", old)))
         .expect("gallery exposes a resize grip")
@@ -232,6 +233,7 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
     overlay_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
     overlay_frame(&mut app, &ctx, vec![pointer(end, false)]);
     let size = app
+        .ctl
         .image_gallery()
         .unwrap()
         .1
@@ -251,32 +253,35 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
     assert!(labels.iter().any(|text| text == "2/2"));
 
     let pending = assets.join("showcase/agent-row-column-split.png");
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
         path: pending.clone(),
         gallery: true,
     }));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(old)));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(old)));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
         path: first.clone(),
         gallery: true,
     }));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(old)));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(old)));
     overlay_frame(&mut app, &ctx, vec![]);
-    let reopened = app.layer_id(LayerKind::ImageGallery).unwrap();
+    let reopened = app.ctl.layer_id(LayerKind::ImageGallery).unwrap();
     assert_ne!(old, reopened);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while app.common.local_images.ready(&pending).is_none() {
+    while app.ctl.local_images.ready(&pending).is_none() {
         assert!(Instant::now() < deadline);
         overlay_frame(&mut app, &ctx, vec![]);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(app.image_gallery().unwrap().1.paths.as_slice(), &[first]);
+    assert_eq!(
+        app.ctl.image_gallery().unwrap().1.paths.as_slice(),
+        &[first]
+    );
     let labels = overlay_frame(
         &mut app,
         &ctx,
         key_input(egui::Key::Escape, egui::Modifiers::NONE).events,
     );
-    assert!(app.image_gallery().is_none());
+    assert!(app.ctl.image_gallery().is_none());
     assert!(!labels.iter().any(|text| text == "Image Gallery"));
 }
 
@@ -293,36 +298,34 @@ fn pomodoro_warning_and_rest_use_passive_layers() {
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    app.common.app_language = AppLanguage::English;
-    app.common.runtime_settings.pomodoro_enabled = true;
-    app.common.runtime_settings.pomodoro_work_minutes = 1;
-    app.common
-        .runtime_settings
-        .pomodoro_warning_remaining_percent = 20;
-    app.common
+    app.ctl.app_language = AppLanguage::English;
+    app.ctl.runtime_settings.pomodoro_enabled = true;
+    app.ctl.runtime_settings.pomodoro_work_minutes = 1;
+    app.ctl.runtime_settings.pomodoro_warning_remaining_percent = 20;
+    app.ctl
         .pomodoro
         .start_working(Instant::now() - Duration::from_secs(49));
-    app.set_active_app_dialog(Some(AppDialog::Message {
+    app.ctl.set_active_app_dialog(Some(AppDialog::Message {
         title: "Pomodoro dialog".into(),
         message: "Keep my focus".into(),
     }));
     overlay_frame(&mut app, &ctx, vec![]);
     let warning = overlay_frame(&mut app, &ctx, vec![]);
-    let warning_id = app.layer_id(LayerKind::Pomodoro).unwrap();
+    let warning_id = app.ctl.layer_id(LayerKind::Pomodoro).unwrap();
     assert!(
         warning
             .iter()
             .any(|text| text == &POMODORO_PEEK_ORBIT_TEXT.chars().next().unwrap().to_string())
     );
-    assert_eq!(app.top_input_layer().unwrap().1, LayerKind::App);
+    assert_eq!(app.ctl.top_input_layer().unwrap().1, LayerKind::App);
 
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest));
     overlay_frame(&mut app, &ctx, vec![]);
-    app.set_spotlight_route(true);
-    app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
+    app.ctl.set_spotlight_route(true);
+    app.queue_frontend_event(AppEvent::AdvancePomodoroAnimation);
     overlay_frame(&mut app, &ctx, vec![]);
     let rest = overlay_frame(&mut app, &ctx, vec![]);
-    let rest_id = app.layer_id(LayerKind::Pomodoro).unwrap();
+    let rest_id = app.ctl.layer_id(LayerKind::Pomodoro).unwrap();
     assert_ne!(warning_id, rest_id);
     assert!(
         rest.iter().any(|text| text.starts_with("Resting ")),
@@ -335,10 +338,10 @@ fn pomodoro_warning_and_rest_use_passive_layers() {
         key_input(egui::Key::Escape, egui::Modifiers::NONE).events,
     );
     assert!(!labels.iter().any(|text| text == "Keep my focus"));
-    assert_eq!(app.layer_id(LayerKind::Pomodoro), Some(rest_id));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
+    assert_eq!(app.ctl.layer_id(LayerKind::Pomodoro), Some(rest_id));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
     overlay_frame(&mut app, &ctx, vec![]);
-    assert!(app.layer_id(LayerKind::Pomodoro).is_none());
+    assert!(app.ctl.layer_id(LayerKind::Pomodoro).is_none());
 }
 
 /// Checks Alt-only transitions and keyboard ownership, e.g. release Alt above Help -> Help stays open.
@@ -354,7 +357,7 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    app.common.app_language = AppLanguage::English;
+    app.ctl.app_language = AppLanguage::English;
     let paint = |app: &mut GsdvGuiApp, modifiers| {
         overlay_frame_with_modifiers(app, &ctx, vec![], modifiers)
     };
@@ -363,7 +366,7 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
             .iter()
             .any(|label| label == "Rest")
     );
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
     paint(&mut app, egui::Modifiers::ALT);
     paint(&mut app, egui::Modifiers::ALT);
     let labels = paint(&mut app, egui::Modifiers::ALT);
@@ -371,20 +374,20 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
         labels.iter().any(|label| label == "Rest"),
         "labels={labels:?}, fullscreen={}, layer={:?}, input={:?}",
         app.app_fullscreen,
-        app.layer_id(LayerKind::WorkspaceActions),
+        app.ctl.layer_id(LayerKind::WorkspaceActions),
         ctx.input(|i| (i.focused, i.modifiers))
     );
-    assert!(app.top_input_layer().is_none());
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
+    assert!(app.ctl.top_input_layer().is_none());
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
     paint(&mut app, egui::Modifiers::ALT);
-    let help = app.top_input_layer().unwrap();
+    let help = app.ctl.top_input_layer().unwrap();
     assert_eq!(help.1, LayerKind::App);
     let released = paint(&mut app, egui::Modifiers::NONE);
     assert!(!released.iter().any(|label| label == "Rest"));
-    assert_eq!(app.top_input_layer(), Some(help));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(help.0)));
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(true)));
+    assert_eq!(app.ctl.top_input_layer(), Some(help));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(help.0)));
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(true)));
     paint(&mut app, egui::Modifiers::ALT);
     paint(&mut app, egui::Modifiers::ALT);
     assert!(
@@ -392,7 +395,7 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
             .iter()
             .any(|label| label == "Rest")
     );
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(false)));
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(false)));
     paint(&mut app, egui::Modifiers::ALT);
     assert!(
         !paint(&mut app, egui::Modifiers::ALT)
@@ -414,8 +417,8 @@ fn settings_paints_about_and_close_without_browser_login() {
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    app.common.app_language = AppLanguage::English;
-    app.set_active_app_dialog(Some(AppDialog::Settings));
+    app.ctl.app_language = AppLanguage::English;
+    app.ctl.set_active_app_dialog(Some(AppDialog::Settings));
     overlay_frame(&mut app, &ctx, vec![]);
     let labels = overlay_frame(&mut app, &ctx, vec![]);
     for label in ["Theme", "About", "Close"] {
@@ -444,8 +447,8 @@ fn add_subagent_select_and_scroll_in_a_short_window() {
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    app.common.app_language = AppLanguage::English;
-    app.set_active_app_dialog(Some(AppDialog::AddSubagent {
+    app.ctl.app_language = AppLanguage::English;
+    app.ctl.set_active_app_dialog(Some(AppDialog::AddSubagent {
         index: 0,
         column_id: "main".into(),
         name: "draft".into(),

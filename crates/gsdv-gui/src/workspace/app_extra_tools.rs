@@ -11,21 +11,22 @@ use tokio::io::AsyncReadExt;
 impl GsdvGuiApp {
     /// 切换外置工具 modal，只允许在 Agent 主界面打开。
     pub(super) fn toggle_extra_tools(&mut self) {
-        if self.layer(LayerKind::ExtraTools).is_some() {
-            self.close_extra_tools();
+        if self.ctl.layer(LayerKind::ExtraTools).is_some() {
+            self.ctl.close_extra_tools();
             return;
         }
         if !self.extra_tools_shortcut_context_allowed() {
             return;
         }
-        self.set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
-        self.mark_extra_tools_scan_due();
-        self.request_app_repaint();
+        self.ctl
+            .set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
+        self.ctl.mark_extra_tools_scan_due();
+        self.ctl.request_app_repaint();
     }
 
     /// 绘制外置工具右侧抽屉。
     pub(super) fn extra_tools_dialog(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.layer_id(LayerKind::ExtraTools) else {
+        let Some(id) = self.ctl.layer_id(LayerKind::ExtraTools) else {
             return;
         };
         let mut action_request = None;
@@ -34,23 +35,23 @@ impl GsdvGuiApp {
         self.workspace_drawer(ctx, LayerKind::ExtraTools, |app, ui| {
             extra_tools_drawer_ui(
                 ui,
-                &mut app.common.extra_tools,
+                &mut app.ctl.extra_tools,
                 &mut action_request,
                 &mut interrupt_request,
                 &mut close_requested,
-                app.common.app_language,
+                app.ctl.app_language,
             );
         });
         if close_requested {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
         }
         if let Some(key) = interrupt_request {
-            self.queue_app_event(AppEvent::Workspace(
+            self.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::ExtraToolInterruptRequested { key },
             ));
         }
         if let Some((key, action)) = action_request {
-            self.queue_app_event(AppEvent::Workspace(
+            self.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::ExtraToolActionRequested { key, action },
             ));
         }
@@ -59,10 +60,11 @@ impl GsdvGuiApp {
     /// 返回当前快捷键上下文是否允许打开外置工具。
     fn extra_tools_shortcut_context_allowed(&self) -> bool {
         self.active_app_dialog().is_none()
-            && self.layer(LayerKind::Notifications).is_none()
-            && !self.workspace_terminal_drawer_is_open()
-            && !self.helix_drawer_is_open()
+            && self.ctl.layer(LayerKind::Notifications).is_none()
+            && !self.ctl.workspace_terminal_drawer_is_open()
+            && !self.ctl.helix_drawer_is_open()
             && self
+                .ctl
                 .current_workspace()
                 .is_some_and(|workspace| workspace.center_mode == CenterMode::Agent)
     }

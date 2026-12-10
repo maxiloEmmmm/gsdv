@@ -30,7 +30,7 @@ fn assert_frame(app: &mut GsdvGuiApp, ctx: &egui::Context, events: Vec<egui::Eve
                 .input_runtime_request(ctx, ctx.input(Clone::clone))
                 .unwrap();
             for event in process_input_runtime_request(request) {
-                app.queue_app_event(event);
+                app.queue_frontend_event(event);
             }
             app.process_logic_events(ctx);
         }
@@ -74,8 +74,8 @@ fn root_router_restores_painted_workspace_pages() {
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
     });
-    app.common.app_language = AppLanguage::English;
-    app.common.workspace.slots[1].document.text = "unsaved right draft".to_owned();
+    app.ctl.app_language = AppLanguage::English;
+    app.ctl.workspace.slots[1].document.text = "unsaved right draft".to_owned();
     let ctx = egui::Context::default();
     theme::configure(&ctx);
     let preview = "Select a markdown file to preview rendered content.";
@@ -83,36 +83,36 @@ fn root_router_restores_painted_workspace_pages() {
     let back = || side_click(egui::PointerButton::Extra1);
     let forward = || side_click(egui::PointerButton::Extra2);
 
-    app.queue_app_event(AppEvent::InputUiCommand(
+    app.queue_frontend_event(AppEvent::InputUiCommand(
         UiCommand::ToggleMarkdownEditorPreview,
     ));
     assert_frame(&mut app, &ctx, vec![], preview);
-    app.queue_app_event(AppEvent::WorkspaceAction(
+    app.queue_frontend_event(AppEvent::WorkspaceAction(
         right_path,
         WorkspaceAction::Switch,
     ));
     assert_frame(&mut app, &ctx, vec![], draft);
 
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::OpenHelp));
     assert_frame(&mut app, &ctx, vec![], draft);
     assert_frame(&mut app, &ctx, back(), draft);
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::CloseTopLayer));
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::CloseTopLayer));
     assert_frame(&mut app, &ctx, vec![], draft);
     assert_frame(&mut app, &ctx, back(), preview);
     assert_frame(&mut app, &ctx, forward(), draft);
 
     // Removing the left workspace shifts B into slot zero. Both directions must still paint B.
-    app.queue_app_event(AppEvent::Workspace(
+    app.queue_frontend_event(AppEvent::Workspace(
         WorkspaceEvent::WorkspaceCloseSidecarsDeleted {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             result: Ok(()),
         },
     ));
     assert_frame(&mut app, &ctx, vec![], draft);
     assert_frame(&mut app, &ctx, back(), draft);
     assert_frame(&mut app, &ctx, forward(), draft);
-    assert!(!app.common.router.can_back());
-    assert!(!app.common.router.can_forward());
+    assert!(!app.ctl.router.can_back());
+    assert!(!app.ctl.router.can_forward());
     drop(app);
     fs::remove_dir_all(base).unwrap();
 }
@@ -139,17 +139,17 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
     });
-    app.common.app_language = AppLanguage::English;
-    app.common.workspace.slots[0].document.text = "left unsaved draft".into();
-    app.common.workspace.slots[1].document.text = "right unsaved draft".into();
+    app.ctl.app_language = AppLanguage::English;
+    app.ctl.workspace.slots[0].document.text = "left unsaved draft".into();
+    app.ctl.workspace.slots[1].document.text = "right unsaved draft".into();
     let ctx = egui::Context::default();
     theme::configure(&ctx);
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
         RuntimeEvent::Mode(left_path.clone(), gsdv_core::nmk_model::WorkspaceMode::Nmk),
     )));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.common.workspace.slots[0].data.nmk.mode.is_nmk() {
+    while !app.ctl.workspace.slots[0].data.nmk.mode.is_nmk() {
         app.process_logic_events(&ctx);
         assert!(Instant::now() < deadline, "NMK entry did not complete");
         std::thread::yield_now();
@@ -161,25 +161,26 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     assert!(request.nmk_mode);
     assert!(request.terminal_input_target.is_none());
     assert!(process_input_runtime_request(request).is_empty());
-    app.spawn_terminal_host_for_workspace(0, TerminalSurfaceKind::Agent);
+    app.ctl
+        .spawn_terminal_host_for_workspace(0, TerminalSurfaceKind::Agent);
     assert!(
-        app.common
+        app.ctl
             .workspace
             .slots
             .iter()
             .all(|slot| slot.terminal_spawns.is_empty())
     );
-    app.queue_app_event(AppEvent::WorkspaceAction(
+    app.queue_frontend_event(AppEvent::WorkspaceAction(
         right_path,
         WorkspaceAction::Switch,
     ));
     assert_frame(&mut app, &ctx, vec![], "right unsaved draft");
-    app.queue_app_event(AppEvent::WorkspaceAction(
+    app.queue_frontend_event(AppEvent::WorkspaceAction(
         left_path.clone(),
         WorkspaceAction::Switch,
     ));
     assert_frame(&mut app, &ctx, vec![], "M1");
-    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
         RuntimeEvent::Mode(left_path, gsdv_core::nmk_model::WorkspaceMode::Agents),
     )));
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");

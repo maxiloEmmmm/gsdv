@@ -107,7 +107,7 @@ mod tui_runtime;
 pub use tui_runtime::run_tui;
 
 struct WorkspaceApp {
-    common: shared::WorkspaceController,
+    ctl: shared::WorkspaceController,
 
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
@@ -130,7 +130,7 @@ impl WorkspaceApp {
         let window = ctx.clone();
         let clipboard = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.common.port = shared::FrontendPort {
+        self.ctl.port = shared::FrontendPort {
             repaint: Arc::new(move || repaint.request_repaint(&window)),
             copy: Arc::new(move |text| clipboard.copy_text(text)),
             copy_image: None,
@@ -138,18 +138,18 @@ impl WorkspaceApp {
         };
         let terminal_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.common.workspace.terminal_wake =
+        self.ctl.workspace.terminal_wake =
             Some(Arc::new(move || repaint.request_repaint(&terminal_ctx)));
 
         let chart_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
         self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.spawn_external_hook_server();
-        for index in 0..self.common.workspace.slots.len() {
-            self.common.workspace.restore_nmk_mode(index);
+        self.ctl.spawn_external_hook_server();
+        for index in 0..self.ctl.workspace.slots.len() {
+            self.ctl.workspace.restore_nmk_mode(index);
         }
-        self.restart_remote_server(false);
+        self.ctl.restart_remote_server(false);
     }
 
     /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
@@ -187,7 +187,7 @@ impl WorkspaceApp {
             app_event_tx: app_event_tx.clone(),
             event_loop: Some(event_loop),
 
-            common: shared::WorkspaceController::new(
+            ctl: shared::WorkspaceController::new(
                 value,
                 agent_launch,
                 theme::current_mode(),
@@ -196,7 +196,7 @@ impl WorkspaceApp {
                 INPUT_LAYERS,
             ),
         };
-        app.initialize_spotlight_stopped_order();
+        app.ctl.initialize_spotlight_stopped_order();
         app
     }
 }
@@ -288,26 +288,17 @@ impl FrontendWake {
     }
 }
 
-impl std::ops::Deref for WorkspaceApp {
-    type Target = shared::WorkspaceController;
-    fn deref(&self) -> &Self::Target {
-        &self.common
-    }
-}
-impl std::ops::DerefMut for WorkspaceApp {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.common
-    }
-}
-
 impl From<InitialGuiData> for WorkspaceApp {
     fn from(value: InitialGuiData) -> Self {
         Self::new(value, AgentLaunchConfig::default())
     }
 }
 impl WorkspaceApp {
-    /// Send a native or workspace command to the same event drain.
-    fn queue_app_event(&self, event: AppEvent) {
+    /// Send a frontend event (native, or a wrapped workspace event) to the single drain.
+    ///
+    /// Core-side posting is `ctl.queue_app_event`; this one also carries frontend-only events.
+    /// Example: `AppEvent::Workspace(e)` -> drained by `handle_app_event`.
+    fn queue_frontend_event(&self, event: AppEvent) {
         gsdv_core::perf_log::count("app.queue_event");
         let _ = self.app_event_tx.send(event);
     }

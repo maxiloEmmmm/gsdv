@@ -12,10 +12,10 @@ impl GsdvGuiApp {
     /// Example: `NmkModels("/r")` while `/r` is active -> NMK model dialog opens.
     pub(super) fn apply_effects(&mut self, ctx: &egui::Context) {
         let mut images_changed = false;
-        for effect in self.common.take_effects() {
+        for effect in self.ctl.take_effects() {
             match effect {
                 Effect::ImageReady(path) => {
-                    if let Some(decoded) = self.common.local_images.ready(&path) {
+                    if let Some(decoded) = self.ctl.local_images.ready(&path) {
                         self.local_image_textures.upload(ctx, path, decoded);
                     }
                     images_changed = true;
@@ -40,7 +40,7 @@ impl GsdvGuiApp {
                     message,
                     kind: NmkNoticeKind::EntryError,
                 } => {
-                    self.common.overlays.push(ScopedLayer {
+                    self.ctl.overlays.push(ScopedLayer {
                         owner: Some(path),
                         layer: AppLayer::App(AppDialog::Message {
                             title: "NMK".into(),
@@ -57,7 +57,8 @@ impl GsdvGuiApp {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    self.push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
+                    self.ctl
+                        .push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
                 }
                 Effect::Theme(mode) => theme::set_mode(ctx, mode),
                 Effect::WakeAfter(delay) => self.schedule_timed_update(ctx, delay),
@@ -73,12 +74,12 @@ impl GsdvGuiApp {
                     self.pending_markdown_outline_collapse.remove(&ws);
                 }
                 Effect::NmkModels(path) => {
-                    if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
-                        self.common
+                    if let Some(ws) = self.ctl.current_workspace().filter(|ws| ws.path == path) {
+                        self.ctl
                             .set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
                                 path,
                                 models: ws.nmk.models.clone(),
-                                defaults: self.common.workspace.nmk_defaults.clone(),
+                                defaults: self.ctl.workspace.nmk_defaults.clone(),
                                 column_text: String::new(),
                             }));
                     }
@@ -87,12 +88,12 @@ impl GsdvGuiApp {
         }
         if images_changed {
             // Rendered Markdown holds texture references: re-decorate every document and the panel.
-            for index in 0..self.common.workspace.slots.len() {
+            for index in 0..self.ctl.workspace.slots.len() {
                 self.decorate_document_images(index);
             }
             self.live_panel_view
                 .decorate_markdown_images(local_image::LocalImages {
-                    store: &self.common.local_images,
+                    store: &self.ctl.local_images,
                     textures: &self.local_image_textures,
                 });
         }

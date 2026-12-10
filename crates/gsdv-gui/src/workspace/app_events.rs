@@ -21,16 +21,17 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         // Core tails run before the next event or frame sees the new state.
         self.app.apply_effects(self.ctx);
         // The animation clock follows each pomodoro phase change as it happens.
-        self.app.pomodoro_anim.sync(&self.app.common.pomodoro);
+        self.app.pomodoro_anim.sync(&self.app.ctl.pomodoro);
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_workspace_action_visibility(self.ctx);
         self.app.enqueue_update_events();
-        if self.app.layer_id(LayerKind::Pomodoro).is_some()
+        if self.app.ctl.layer_id(LayerKind::Pomodoro).is_some()
             && self.app.pomodoro_anim.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
         {
-            self.app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
+            self.app
+                .queue_frontend_event(AppEvent::AdvancePomodoroAnimation);
         }
     }
 
@@ -39,7 +40,7 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         // The route may have changed while Alt stayed held during this batch.
         self.app.enqueue_workspace_action_visibility(self.ctx);
         // 切换标签页 / 视图是检查时机：路由变了就检查新路由的可见文件。
-        self.app.queue_route_file_check();
+        self.app.ctl.queue_route_file_check();
         if let Some(delay) = self.app.next_gui_update_delay() {
             loop_ctx.wake_after(delay);
         }
@@ -68,13 +69,13 @@ impl GsdvGuiApp {
         event_loop.set_config(self.event_loop_config());
         let frames = self.event_frames.clone();
         // 本帧马上就要完整绘制：handler 的渲染请求由这一帧满足，不再额外请求下一帧。
-        self.common.rendering_frame = true;
+        self.ctl.rendering_frame = true;
         let frame = frames.begin_ui(
             &mut event_loop,
             ctx,
             &mut AppEventHandler { app: self, ctx },
         );
-        self.common.rendering_frame = false;
+        self.ctl.rendering_frame = false;
         self.event_loop = Some(event_loop);
         if let Some(frame) = &frame {
             self.last_paint_gate_wait = frame.waited;
@@ -106,16 +107,16 @@ impl GsdvGuiApp {
         event_loop.set_config(self.event_loop_config());
         let frames = self.event_frames.clone();
         // 可见时紧接着绘制；隐藏时没有可画的，渲染请求都不需要额外唤醒。
-        self.common.rendering_frame = true;
+        self.ctl.rendering_frame = true;
         frames.logic(&mut event_loop, &mut AppEventHandler { app: self, ctx });
-        self.common.rendering_frame = false;
+        self.ctl.rendering_frame = false;
         self.event_loop = Some(event_loop);
     }
 
     /// 事件循环参数：帧率上限取运行时设置，事件预算固定。
     pub(super) fn event_loop_config(&self) -> uiloop::Config {
         let max_frame_rate = self
-            .common
+            .ctl
             .runtime_settings
             .max_frame_rate
             .clamp(data::MIN_MAX_FRAME_RATE, data::MAX_MAX_FRAME_RATE);
@@ -130,59 +131,61 @@ impl GsdvGuiApp {
     /// 这里只允许做轻量到期判断和事件入队。
     /// 不能在这里直接改业务状态，也不能 drain 子系统队列。
     pub(super) fn enqueue_update_events(&self) {
-        if self.has_pending_settings_side_effects() || self.pending_font_settings_save {
-            self.queue_app_event(AppEvent::Workspace(
+        if self.ctl.has_pending_settings_side_effects() || self.pending_font_settings_save {
+            self.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::ProcessPendingSettingsSideEffects,
             ));
         }
         if !self.pending_markdown_reparse.is_empty() {
-            self.queue_app_event(AppEvent::ProcessPendingMarkdownReparse);
+            self.queue_frontend_event(AppEvent::ProcessPendingMarkdownReparse);
         }
         if !self.pending_markdown_outline_collapse.is_empty() {
-            self.queue_app_event(AppEvent::ProcessPendingMarkdownOutlineCollapse);
+            self.queue_frontend_event(AppEvent::ProcessPendingMarkdownOutlineCollapse);
         }
         if self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .any(|slot| slot.memo_save_pending)
         {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ProcessPendingMemoSaves));
         }
         if self.pending_input_repaint {
-            self.queue_app_event(AppEvent::ProcessPendingInputRepaint);
+            self.queue_frontend_event(AppEvent::ProcessPendingInputRepaint);
         }
         if self.screenshot_request_poll_due() {
-            self.queue_app_event(AppEvent::HandleScreenshotRequestFile);
+            self.queue_frontend_event(AppEvent::HandleScreenshotRequestFile);
         }
         if self
+            .ctl
             .next_pending_agent_theme_restart_delay()
             .is_some_and(|delay| delay.is_zero())
         {
-            self.queue_app_event(AppEvent::Workspace(
+            self.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::FinishPendingAgentThemeRestarts,
             ));
         }
         if self
+            .ctl
             .next_agent_busy_watchdog_delay()
             .is_some_and(|delay| delay.is_zero())
         {
-            self.queue_app_event(AppEvent::Workspace(
+            self.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::ProcessAgentBusyWatchdogs,
             ));
         }
-        if self.pomodoro_state_event_due() {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessPomodoroState));
+        if self.ctl.pomodoro_state_event_due() {
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ProcessPomodoroState));
         }
-        if self.extra_tools_event_due() {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ProcessExtraTools));
+        if self.ctl.extra_tools_event_due() {
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ProcessExtraTools));
         }
         let now = Instant::now();
-        for (id, _) in self.toasts().take_while(|(_, toast)| {
+        for (id, _) in self.ctl.toasts().take_while(|(_, toast)| {
             now.duration_since(toast.created_at) >= app_notifications::TOAST_LIFETIME
         }) {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(id)));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(id)));
         }
     }
 
@@ -204,10 +207,10 @@ impl GsdvGuiApp {
         ctx: &egui::Context,
         mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
-        let workspace = self.current_workspace();
+        let workspace = self.ctl.current_workspace();
         let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.mode.is_nmk())
-            && !self.common.router.current().spotlight;
-        let input_layer = self.top_input_layer();
+            && !self.ctl.router.current().spotlight;
+        let input_layer = self.ctl.top_input_layer();
         if workspace.is_none() && input_layer.is_none() {
             return None;
         }
@@ -228,11 +231,11 @@ impl GsdvGuiApp {
                 )
             });
         }
-        let app_dialog = match layer_kind.and_then(|kind| self.layer(kind)) {
+        let app_dialog = match layer_kind.and_then(|kind| self.ctl.layer(kind)) {
             Some(AppLayer::App(dialog)) => Some(dialog),
             _ => None,
         };
-        let active_workspace = self.active_workspace();
+        let active_workspace = self.ctl.active_workspace();
         let wants_keyboard_input = ctx.egui_wants_keyboard_input();
         let workflow_quick_dialog_open = matches!(app_dialog, Some(AppDialog::WorkflowQuickModal));
         let outline_visible = workspace.is_some() && !nmk_mode && !self.app_fullscreen;
@@ -240,7 +243,7 @@ impl GsdvGuiApp {
             matches!(app_dialog, Some(AppDialog::RecentMarkdownOutline { .. }));
         let recent_agent_helix_targets_dialog_open =
             matches!(app_dialog, Some(AppDialog::RecentAgentHelixTargets));
-        let center_mode = self.common.router.current().center_mode();
+        let center_mode = self.ctl.router.current().center_mode();
         let keyboard_layer_can_close_with_escape = self.keyboard_layer_can_close_with_escape();
         let mut terminal_input_target = match layer_kind {
             Some(LayerKind::Terminal) => Some(TerminalSurfaceKind::Workspace),
@@ -249,17 +252,17 @@ impl GsdvGuiApp {
             }
             _ => None,
         };
-        let focused_agent_slot = self.focused_agent_slot(active_workspace);
+        let focused_agent_slot = self.ctl.focused_agent_slot(active_workspace);
         if terminal_input_target == Some(TerminalSurfaceKind::Agent) {
             let agent_can_receive_input = focused_agent_slot
                 .as_ref()
-                .is_some_and(|slot| !self.agent_slot_manually_stopped(active_workspace, slot));
+                .is_some_and(|slot| !self.ctl.agent_slot_manually_stopped(active_workspace, slot));
             if !agent_can_receive_input {
                 terminal_input_target = None;
             }
         }
         let terminal_surface_owns_input = terminal_input_target.is_some();
-        let active_agent_slot = focused_agent_slot.unwrap_or_else(|| self.active_agent_slot());
+        let active_agent_slot = focused_agent_slot.unwrap_or_else(|| self.ctl.active_agent_slot());
         let terminal_kitty_keyboard_protocol = terminal_input_target.is_some_and(|target| {
             self.terminal_input_kitty_keyboard_protocol(
                 active_workspace,
@@ -267,13 +270,15 @@ impl GsdvGuiApp {
                 &active_agent_slot,
             )
         });
-        let active_agent_busy = self.agent_slot_activity(active_workspace, &active_agent_slot)
+        let active_agent_busy = self
+            .ctl
+            .agent_slot_activity(active_workspace, &active_agent_slot)
             == WorkspaceActivity::Busy;
         Some(InputRuntimeRequest {
             nmk_mode,
             input,
             wants_keyboard_input,
-            active_workspace: self.active_workspace_id(),
+            active_workspace: self.ctl.active_workspace_id(),
             active_agent_slot,
             active_agent_busy,
             center_mode,
@@ -286,7 +291,7 @@ impl GsdvGuiApp {
             keyboard_layer_can_close_with_escape,
             outline_tree_rect: self
                 .outline_tree_rects
-                .get(&self.active_workspace_id())
+                .get(&self.ctl.active_workspace_id())
                 .copied(),
             live_panel: (!nmk_mode || layer_kind == Some(LayerKind::LivePanel))
                 .then(|| self.live_panel_key_context(wants_keyboard_input))
@@ -296,8 +301,8 @@ impl GsdvGuiApp {
             terminal_kitty_keyboard_protocol,
             repaint_ctx: ctx.clone(),
             repaint_controller: self.repaint_controller.clone(),
-            pomodoro_enabled: self.common.runtime_settings.pomodoro_enabled,
-            pomodoro_phase: self.common.pomodoro.phase,
+            pomodoro_enabled: self.ctl.runtime_settings.pomodoro_enabled,
+            pomodoro_phase: self.ctl.pomodoro.phase,
         })
     }
 
@@ -309,7 +314,7 @@ impl GsdvGuiApp {
         agent_slot: &AgentSlotId,
     ) -> bool {
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(workspace_index)
@@ -357,7 +362,7 @@ impl GsdvGuiApp {
         self.event_loop = Some(event_loop);
         if budget_exhausted {
             // 预算用完时队列里可能还有事件：保证还有下一次 update。
-            self.request_app_repaint();
+            self.ctl.request_app_repaint();
         }
     }
 
@@ -375,9 +380,10 @@ impl GsdvGuiApp {
                 gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
             ))) => {
                 let target = self
+                    .ctl
                     .current_workspace()
                     .filter(|ws| ws.nmk.mode.is_nmk() && ws.path == path)
-                    .and_then(|_| self.common.workspace.nmk_view(&path))
+                    .and_then(|_| self.ctl.workspace.nmk_view(&path))
                     .and_then(|view| view.requirements.iter().find(|row| row.id == id))
                     .and_then(|row| row.markdown_target());
                 match target {
@@ -386,18 +392,22 @@ impl GsdvGuiApp {
                         target,
                         WorkflowTargetOpenMode::NmkStep,
                     ),
-                    None => self.handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
-                        path,
-                        gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-                    ))),
+                    None => {
+                        self.ctl
+                            .handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+                                path,
+                                gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+                            )))
+                    }
                 }
             }
             AppEvent::Workspace(WorkspaceEvent::ProcessPendingSettingsSideEffects) => {
-                self.handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);
+                self.ctl
+                    .handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);
                 // The font branch is desktop state: it runs in the same event, after the shared pass.
                 self.process_pending_font_settings(ctx);
             }
-            AppEvent::Workspace(event) => self.handle_workspace_event(event),
+            AppEvent::Workspace(event) => self.ctl.handle_workspace_event(event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
                 ws,
@@ -405,10 +415,10 @@ impl GsdvGuiApp {
                 outline_entries,
                 preview_blocks,
             } => {
-                let Some(index) = self.common.workspace.slot_index(ws) else {
+                let Some(index) = self.ctl.workspace.slot_index(ws) else {
                     return;
                 };
-                let document = &mut self.common.workspace.slots[index].document;
+                let document = &mut self.ctl.workspace.slots[index].document;
                 if markdown_text_hash(&document.text) == source_hash {
                     document.markdown_outline_entries = outline_entries;
                     let view = self.docs.entry(ws).or_default();
@@ -453,7 +463,7 @@ impl GsdvGuiApp {
                 }
             }
             AppEvent::MarkdownChartCommand { ws, id, command } => {
-                if let Some(index) = self.common.workspace.slot_index(ws) {
+                if let Some(index) = self.ctl.workspace.slot_index(ws) {
                     self.apply_markdown_chart_command(index, id, command);
                 }
             }
@@ -486,7 +496,7 @@ impl GsdvGuiApp {
                 markdown_outline_collapsed,
                 result,
             } => {
-                let Some(index) = self.common.workspace.slot_index(ws) else {
+                let Some(index) = self.ctl.workspace.slot_index(ws) else {
                     return;
                 };
                 let (result, preview_blocks) = match result {
@@ -494,7 +504,7 @@ impl GsdvGuiApp {
                     Err(error) => (Err(error), Vec::new()),
                 };
                 // 文本归 core，编辑器与预览归 GUI；两者是 App 上不相交的字段。
-                let document = &mut self.common.workspace.slots[index].document;
+                let document = &mut self.ctl.workspace.slots[index].document;
                 let view = self.docs.entry(ws).or_default();
                 let applied = match document.finish_load(
                     path,
@@ -549,9 +559,9 @@ impl GsdvGuiApp {
                     self.last_screenshot_path = Some(path);
                 }
                 Err(error) => {
-                    self.push_toast(
+                    self.ctl.push_toast(
                         i18n::text_with_arg(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "Screenshot failed: {error}",
                             "{error}",
                             error,
@@ -577,9 +587,9 @@ impl GsdvGuiApp {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => self.push_toast(
+                    Err(error) => self.ctl.push_toast(
                         i18n::text_with_arg(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "Screenshot request file failed: {error}",
                             "{error}",
                             error,
@@ -590,21 +600,21 @@ impl GsdvGuiApp {
             }
 
             AppEvent::SetWorkspaceActionsVisible(visible) => {
-                if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
-                    self.set_layer(
+                if visible != self.ctl.layer_id(LayerKind::WorkspaceActions).is_some() {
+                    self.ctl.set_layer(
                         LayerKind::WorkspaceActions,
                         visible.then_some(AppLayer::WorkspaceActions),
                     );
-                    self.request_app_repaint();
+                    self.ctl.request_app_repaint();
                 }
             }
 
             AppEvent::ResizeImageGallery(id, size) => {
-                if self.top_input_layer() == Some((id, LayerKind::ImageGallery))
+                if self.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery))
                     && let Some(ScopedLayer {
                         layer: AppLayer::ImageGallery(gallery),
                         ..
-                    }) = self.common.overlays.get_mut(id)
+                    }) = self.ctl.overlays.get_mut(id)
                 {
                     gallery.window_size = Some(size.into());
                 }

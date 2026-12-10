@@ -8,18 +8,19 @@ use super::*;
 impl GsdvGuiApp {
     pub(super) fn ensure_active_document_loaded(&mut self) {
         let Some(path) = self
+            .ctl
             .current_workspace()
             .and_then(|workspace| workspace.selected_file.clone())
         else {
             return;
         };
-        let should_load = self.active_document().is_none_or(|document| {
+        let should_load = self.ctl.active_document().is_none_or(|document| {
             document.path.as_ref() != Some(&path)
                 && document.loading_path.as_ref() != Some(&path)
                 && !document.is_dirty()
         });
         if should_load {
-            self.load_document(path);
+            self.ctl.load_document(path);
         }
     }
 
@@ -27,7 +28,12 @@ impl GsdvGuiApp {
     ///
     /// Example: first preview frame of workspace 3 -> a fresh `DesktopDocument` in `docs`.
     pub(super) fn active_view_mut(&mut self) -> Option<&mut DesktopDocument> {
-        let ws = self.common.workspace.slots.get(self.active_workspace())?.id;
+        let ws = self
+            .ctl
+            .workspace
+            .slots
+            .get(self.ctl.active_workspace())?
+            .id;
         Some(self.docs.entry(ws).or_default())
     }
 
@@ -35,7 +41,12 @@ impl GsdvGuiApp {
     ///
     /// Example: no frame drawn yet for workspace 3 -> `None` (callers fall back to defaults).
     pub(super) fn active_view(&self) -> Option<&DesktopDocument> {
-        let ws = self.common.workspace.slots.get(self.active_workspace())?.id;
+        let ws = self
+            .ctl
+            .workspace
+            .slots
+            .get(self.ctl.active_workspace())?
+            .id;
         self.docs.get(&ws)
     }
 
@@ -46,12 +57,12 @@ impl GsdvGuiApp {
         &mut self,
         index: usize,
     ) -> Option<(&mut DocumentState, &mut DesktopDocument)> {
-        let slot = self.common.workspace.slots.get_mut(index)?;
+        let slot = self.ctl.workspace.slots.get_mut(index)?;
         Some((&mut slot.document, self.docs.entry(slot.id).or_default()))
     }
 
     pub(super) fn discard_and_open_file(&mut self, target: PathBuf) {
-        let index = self.active_workspace();
+        let index = self.ctl.active_workspace();
         if let Some((document, view)) = self.document_and_view_mut(index) {
             view.editor
                 .replace_document(&mut document.text, document.saved_text.clone());
@@ -64,34 +75,36 @@ impl GsdvGuiApp {
             document.loading_path = None;
             document.save_error = None;
         }
-        self.open_file_now(target);
+        self.ctl.open_file_now(target);
     }
 
     pub(super) fn handle_outline_action(&mut self, ctx: &egui::Context, action: OutlineAction) {
         match action {
             OutlineAction::OpenEditor(path) => {
-                self.request_open_file(path);
-                self.common
-                    .set_workspace_mode(self.active_workspace(), CenterMode::Editor);
-                self.persist_workspaces();
+                self.ctl.request_open_file(path);
+                self.ctl
+                    .set_workspace_mode(self.ctl.active_workspace(), CenterMode::Editor);
+                self.ctl.persist_workspaces();
             }
             OutlineAction::OpenPreview(path) => {
-                self.request_open_file(path);
-                self.common
-                    .set_workspace_mode(self.active_workspace(), CenterMode::Preview);
-                self.persist_workspaces();
+                self.ctl.request_open_file(path);
+                self.ctl
+                    .set_workspace_mode(self.ctl.active_workspace(), CenterMode::Preview);
+                self.ctl.persist_workspaces();
             }
             OutlineAction::CreateMarkdown(dir) => {
-                self.set_active_app_dialog(Some(AppDialog::CreateMarkdown {
-                    dir,
-                    name: String::new(),
-                }));
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::CreateMarkdown {
+                        dir,
+                        name: String::new(),
+                    }));
             }
             OutlineAction::CreateFolder(dir) => {
-                self.set_active_app_dialog(Some(AppDialog::CreateFolder {
-                    dir,
-                    name: String::new(),
-                }));
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::CreateFolder {
+                        dir,
+                        name: String::new(),
+                    }));
             }
             OutlineAction::AttachDirectory => {
                 self.attach_outline_directory_from_dialog(ctx);
@@ -104,23 +117,25 @@ impl GsdvGuiApp {
                     .file_name()
                     .map(|value| value.to_string_lossy().to_string())
                     .unwrap_or_else(|| "untitled.md".to_string());
-                self.set_active_app_dialog(Some(AppDialog::RenamePath { path, name }));
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::RenamePath { path, name }));
             }
             OutlineAction::Delete { path, is_dir } => {
-                self.set_active_app_dialog(Some(AppDialog::DeletePath { path, is_dir }));
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::DeletePath { path, is_dir }));
             }
             OutlineAction::CopyAbsolute(path) => {
                 let absolute = self.resolve_outline_target(&path);
                 ctx.copy_text(absolute.to_string_lossy().to_string());
-                self.push_toast(
-                    i18n::text(self.common.app_language, "Copied absolute path"),
+                self.ctl.push_toast(
+                    i18n::text(self.ctl.app_language, "Copied absolute path"),
                     ToastLevel::Success,
                 );
             }
             OutlineAction::CopyRelative(path) => {
                 ctx.copy_text(path.to_string_lossy().to_string());
-                self.push_toast(
-                    i18n::text(self.common.app_language, "Copied relative path"),
+                self.ctl.push_toast(
+                    i18n::text(self.ctl.app_language, "Copied relative path"),
                     ToastLevel::Success,
                 );
             }
@@ -137,6 +152,7 @@ impl GsdvGuiApp {
     /// 选择一个外部目录并挂到当前 workspace outline。
     pub(super) fn attach_outline_directory_from_dialog(&mut self, ctx: &egui::Context) {
         let start_dir = self
+            .ctl
             .current_workspace()
             .map(|workspace| workspace.path.clone())
             .or_else(|| std::env::current_dir().ok());
@@ -148,32 +164,32 @@ impl GsdvGuiApp {
             return;
         };
         let Some(path) = data::normalize_attached_outline_dir(path) else {
-            self.push_toast(
-                i18n::text(self.common.app_language, "Directory not found"),
+            self.ctl.push_toast(
+                i18n::text(self.ctl.app_language, "Directory not found"),
                 ToastLevel::Warning,
             );
             return;
         };
-        let Some(workspace) = self.current_workspace_mut() else {
+        let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
         if workspace.attached_outline_dirs.contains(&path) {
-            self.push_toast(
-                i18n::text(self.common.app_language, "Directory already attached"),
+            self.ctl.push_toast(
+                i18n::text(self.ctl.app_language, "Directory already attached"),
                 ToastLevel::Warning,
             );
             return;
         }
         workspace.attached_outline_dirs.push(path);
-        self.common.workspace.mark_workspace_store_dirty();
-        self.persist_workspaces();
-        self.common
-            .spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
+        self.ctl.workspace.mark_workspace_store_dirty();
+        self.ctl.persist_workspaces();
+        self.ctl
+            .spawn_outline_refresh_tasks(BTreeSet::from([self.ctl.active_workspace()]));
     }
 
     /// 从当前 workspace outline 移除附加目录记录，不删除目录本身。
     pub(super) fn remove_attached_outline_directory(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let Some(workspace) = self.current_workspace_mut() else {
+        let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
         let Some(path) = data::normalize_attached_outline_dir(path) else {
@@ -193,38 +209,38 @@ impl GsdvGuiApp {
         {
             workspace.selected_file = None;
         }
-        self.common.workspace.mark_workspace_store_dirty();
-        self.persist_workspaces();
-        self.common
-            .spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
+        self.ctl.workspace.mark_workspace_store_dirty();
+        self.ctl.persist_workspaces();
+        self.ctl
+            .spawn_outline_refresh_tasks(BTreeSet::from([self.ctl.active_workspace()]));
     }
 
     /// 刷新图标 / 右键刷新：不比较版本戳，强制重读当前 workspace 的大纲、workflow 与文档。
     ///
     /// 适用场景：用户怀疑显示过期。示例：点击大纲标题行的刷新图标 -> 大纲与预览重读。
     pub(super) fn queue_force_file_check(&self) {
-        self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
-            ws: self.active_workspace_id(),
+        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+            ws: self.ctl.active_workspace_id(),
             mode: FileCheckMode::Force,
         }));
     }
 
     /// 切换当前 workspace 的 outline 收藏过滤状态。
     pub(super) fn toggle_outline_favorites_only(&mut self) {
-        let active_ws = self.active_workspace_id();
+        let active_ws = self.ctl.active_workspace_id();
         let enabled = !self.outline_favorites_only.remove(&active_ws);
         if enabled {
             self.outline_favorites_only.insert(active_ws);
         }
-        self.push_toast(
+        self.ctl.push_toast(
             if enabled {
-                i18n::text(self.common.app_language, "Outline favorites only")
+                i18n::text(self.ctl.app_language, "Outline favorites only")
             } else {
-                i18n::text(self.common.app_language, "Outline all files")
+                i18n::text(self.ctl.app_language, "Outline all files")
             },
             ToastLevel::Success,
         );
-        self.request_app_repaint();
+        self.ctl.request_app_repaint();
     }
 
     /// 切换一个 Markdown 文件的收藏状态，并按 Home/workspace 分区保存。
@@ -236,28 +252,28 @@ impl GsdvGuiApp {
             OutlineFavoriteScope::Global => {
                 let favorited = toggle_path_in_set(&mut self.global_outline_favorites, key);
                 self.spawn_global_outline_favorites_save(self.global_outline_favorites.clone());
-                self.push_toast(
+                self.ctl.push_toast(
                     if favorited {
-                        i18n::text(self.common.app_language, "Favorite added")
+                        i18n::text(self.ctl.app_language, "Favorite added")
                     } else {
-                        i18n::text(self.common.app_language, "Favorite removed")
+                        i18n::text(self.ctl.app_language, "Favorite removed")
                     },
                     ToastLevel::Success,
                 );
             }
             OutlineFavoriteScope::Workspace => {
-                let Some(workspace) = self.current_workspace_mut() else {
+                let Some(workspace) = self.ctl.current_workspace_mut() else {
                     return;
                 };
                 let favorited = toggle_path_in_set(&mut workspace.outline_favorites, key);
                 let workspace_path = workspace.path.clone();
                 let favorites = workspace.outline_favorites.clone();
                 self.spawn_workspace_outline_favorites_save(workspace_path, favorites);
-                self.push_toast(
+                self.ctl.push_toast(
                     if favorited {
-                        i18n::text(self.common.app_language, "Favorite added")
+                        i18n::text(self.ctl.app_language, "Favorite added")
                     } else {
-                        i18n::text(self.common.app_language, "Favorite removed")
+                        i18n::text(self.ctl.app_language, "Favorite removed")
                     },
                     ToastLevel::Success,
                 );
@@ -271,21 +287,22 @@ impl GsdvGuiApp {
             self.active_app_dialog(),
             Some(AppDialog::RecentMarkdownOutline { .. })
         ) {
-            self.set_active_app_dialog(None);
+            self.ctl.set_active_app_dialog(None);
             return;
         }
         if self.active_app_dialog().is_some()
-            || !should_show_outline_panel(self.current_workspace())
+            || !should_show_outline_panel(self.ctl.current_workspace())
         {
             return;
         }
         let nodes = self.recent_markdown_outline_nodes();
-        self.set_active_app_dialog(Some(AppDialog::RecentMarkdownOutline { nodes }));
+        self.ctl
+            .set_active_app_dialog(Some(AppDialog::RecentMarkdownOutline { nodes }));
     }
 
     /// 粘贴上次请求之后的 Markdown diff 上下文到当前 Agent 输入。
     pub(super) fn paste_recent_markdown_diffs_to_agent(&mut self, ctx: &egui::Context) {
-        let Some(workspace) = self.current_workspace() else {
+        let Some(workspace) = self.ctl.current_workspace() else {
             return;
         };
         let recent_paths = workspace
@@ -295,8 +312,8 @@ impl GsdvGuiApp {
             .collect::<Vec<_>>();
         let workspace_root = workspace.path.clone();
         if recent_paths.is_empty() {
-            self.push_toast(
-                i18n::text(self.common.app_language, "No recent Markdown files"),
+            self.ctl.push_toast(
+                i18n::text(self.ctl.app_language, "No recent Markdown files"),
                 ToastLevel::Warning,
             );
             return;
@@ -308,7 +325,7 @@ impl GsdvGuiApp {
 
     /// 生成最近访问 Markdown modal 使用的 outline tree。
     pub(super) fn recent_markdown_outline_nodes(&self) -> Vec<OutlineNode> {
-        let Some(workspace) = self.current_workspace() else {
+        let Some(workspace) = self.ctl.current_workspace() else {
             return Vec::new();
         };
         recent_markdown_outline_nodes(&workspace.outline, &workspace.recent_markdowns)
@@ -323,7 +340,7 @@ impl GsdvGuiApp {
         if outline_path_is_global(path, &absolute) {
             return Some((OutlineFavoriteScope::Global, absolute));
         }
-        let workspace = self.current_workspace()?;
+        let workspace = self.ctl.current_workspace()?;
         let key = absolute
             .strip_prefix(&workspace.path)
             .map(Path::to_path_buf)
@@ -335,10 +352,10 @@ impl GsdvGuiApp {
         let name = normalize_markdown_name(&name);
         let absolute_dir = self.resolve_outline_target(&dir);
         let absolute_file = absolute_dir.join(&name);
-        let target = self.workspace_relative_or_absolute(&absolute_file);
+        let target = self.ctl.workspace_relative_or_absolute(&absolute_file);
         let content = format!("# {}\n", markdown_title(&name));
         self.spawn_file_mutation_task(FileMutationTask::CreateMarkdown {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             absolute_dir,
             absolute_file,
             target,
@@ -350,7 +367,7 @@ impl GsdvGuiApp {
         let name = normalize_folder_name(&name);
         let absolute_dir = self.resolve_outline_target(&dir).join(&name);
         self.spawn_file_mutation_task(FileMutationTask::CreateFolder {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             absolute_dir,
         });
     }
@@ -358,9 +375,9 @@ impl GsdvGuiApp {
     pub(super) fn rename_path(&mut self, path: PathBuf, name: String) {
         let absolute = self.resolve_outline_target(&path);
         let Some(parent) = absolute.parent() else {
-            self.common.set_active_app_dialog(Some(AppDialog::Message {
-                title: i18n::text(self.common.app_language, "Rename Failed").to_string(),
-                message: i18n::text(self.common.app_language, "Cannot resolve parent directory.")
+            self.ctl.set_active_app_dialog(Some(AppDialog::Message {
+                title: i18n::text(self.ctl.app_language, "Rename Failed").to_string(),
+                message: i18n::text(self.ctl.app_language, "Cannot resolve parent directory.")
                     .to_string(),
             }));
             return;
@@ -369,10 +386,10 @@ impl GsdvGuiApp {
         if target == absolute {
             return;
         }
-        let old_relative = self.workspace_relative_or_absolute(&absolute);
-        let new_relative = self.workspace_relative_or_absolute(&target);
+        let old_relative = self.ctl.workspace_relative_or_absolute(&absolute);
+        let new_relative = self.ctl.workspace_relative_or_absolute(&target);
         self.spawn_file_mutation_task(FileMutationTask::Rename {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             absolute,
             target,
             old_relative,
@@ -385,7 +402,7 @@ impl GsdvGuiApp {
     /// Example: `src/old.md, false` -> asynchronous file deletion task.
     pub(super) fn delete_outline_path(&mut self, path: PathBuf, is_dir: bool) {
         let absolute = self.resolve_outline_target(&path);
-        let is_outline_root = self.current_workspace().is_some_and(|workspace| {
+        let is_outline_root = self.ctl.current_workspace().is_some_and(|workspace| {
             absolute == workspace.path
                 || crate::home::home_dir().as_deref() == Some(absolute.as_path())
                 || workspace
@@ -394,15 +411,15 @@ impl GsdvGuiApp {
                     .any(|attached| attached == &absolute)
         });
         if is_outline_root {
-            self.common.set_active_app_dialog(Some(AppDialog::Message {
-                title: i18n::text(self.common.app_language, "Delete Failed").to_string(),
-                message: i18n::text(self.common.app_language, "Cannot delete an outline root.")
+            self.ctl.set_active_app_dialog(Some(AppDialog::Message {
+                title: i18n::text(self.ctl.app_language, "Delete Failed").to_string(),
+                message: i18n::text(self.ctl.app_language, "Cannot delete an outline root.")
                     .to_string(),
             }));
             return;
         }
         self.spawn_file_mutation_task(FileMutationTask::DeletePath {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             path,
             absolute,
             is_dir,
@@ -411,7 +428,7 @@ impl GsdvGuiApp {
 
     pub(super) fn reveal_path(&mut self, ctx: &egui::Context, path: PathBuf) {
         let absolute = self.resolve_outline_target(&path);
-        self.spawn_reveal_path_task(absolute);
+        self.ctl.spawn_reveal_path_task(absolute);
     }
 
     pub(super) fn resolve_outline_target(&self, path: &Path) -> PathBuf {
@@ -423,7 +440,8 @@ impl GsdvGuiApp {
         {
             return home.join(rest);
         }
-        self.current_workspace()
+        self.ctl
+            .current_workspace()
             .map(|workspace| workspace.path.join(path))
             .unwrap_or_else(|| path.to_path_buf())
     }

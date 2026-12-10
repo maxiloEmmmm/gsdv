@@ -43,10 +43,10 @@ impl GsdvGuiApp {
     /// Render the loaded repository or project Markdown in NMK, e.g. the root document.
     pub(super) fn nmk_document_preview(&mut self, ui: &mut Ui, target: &WorkflowSelectionTarget) {
         let Some(tree) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)
             .and_then(|s| s.tree.as_ref())
         else {
@@ -57,7 +57,7 @@ impl GsdvGuiApp {
             return;
         };
         let blocks = self.workflow_preview_blocks(text, path);
-        workflow_column_markdown_preview(ui, &blocks, self.common.workspace.theme_mode);
+        workflow_column_markdown_preview(ui, &blocks, self.ctl.workspace.theme_mode);
     }
     /// 绘制 Repo|Project|Task|Step|工作台 Workflow modal。
     ///
@@ -68,10 +68,10 @@ impl GsdvGuiApp {
             return;
         }
         let (loading, load_error, selected, tree) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)
             .map(|state| {
                 (
@@ -84,10 +84,10 @@ impl GsdvGuiApp {
             .unwrap_or((false, None, None, None));
         let Some(tree) = tree else {
             let message = if loading {
-                i18n::text(self.common.app_language, "Loading workflow...").to_string()
+                i18n::text(self.ctl.app_language, "Loading workflow...").to_string()
             } else {
                 load_error.unwrap_or_else(|| {
-                    i18n::text(self.common.app_language, "Loading workflow...").to_string()
+                    i18n::text(self.ctl.app_language, "Loading workflow...").to_string()
                 })
             };
             workflow_column_empty(ui, &message);
@@ -99,10 +99,10 @@ impl GsdvGuiApp {
         let selected_project = workflow_column_selected_project(selected_tree, selected.as_ref());
         let selected_task = workflow_column_selected_task(selected_tree, selected.as_ref());
         let selected_step_paths = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)
             .filter(|state| {
                 selected_task.is_some_and(|task| {
@@ -120,10 +120,10 @@ impl GsdvGuiApp {
         let mut open_agent_target = None;
         let mut destroy_agent_target = None;
         let workflow_agent_targets = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
@@ -134,10 +134,10 @@ impl GsdvGuiApp {
             })
             .unwrap_or_default();
         let busy_workflow_agent_targets = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
@@ -245,30 +245,31 @@ impl GsdvGuiApp {
             if let Some(binding) =
                 crate::workspace::workflow::workflow_agent_binding(&tree, &target)
             {
-                self.common
-                    .destroy_workflow_agent(self.active_workspace(), &binding.target);
+                self.ctl
+                    .destroy_workflow_agent(self.ctl.active_workspace(), &binding.target);
             }
         } else if let Some(target) = open_agent_target {
-            self.request_workflow_agent(target);
+            self.ctl.request_workflow_agent(target);
         } else if let Some(dialog) = context_dialog {
-            self.set_active_app_dialog(Some(dialog));
+            self.ctl.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {
             if let Some(task) = selected_task {
                 let title = workflow_column_merge_title(task, &step_paths);
-                self.set_active_app_dialog(Some(AppDialog::WorkflowMergeSteps {
-                    task_path: task.path.clone(),
-                    step_paths,
-                    title,
-                }));
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::WorkflowMergeSteps {
+                        task_path: task.path.clone(),
+                        step_paths,
+                        title,
+                    }));
             }
         } else if let Some(path) = copy_path {
             ui.ctx().copy_text(path);
-            self.push_toast(
-                i18n::text(self.common.app_language, "Workflow path copied"),
+            self.ctl.push_toast(
+                i18n::text(self.ctl.app_language, "Workflow path copied"),
                 ToastLevel::Success,
             );
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
+            self.request_sub_workflow_scan(ui.ctx(), self.ctl.active_workspace());
         } else if let Some(target) = target {
             self.request_workflow_quick_target(ui.ctx(), target);
         } else if let Some(step_select) = step_select
@@ -315,33 +316,27 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
-                        self.common.app_language,
+                        self.ctl.app_language,
                         repo,
                         &repo_target,
                         workflow_agent_targets,
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_root_copy_path(repo));
                         ui.close();
                     }
-                    if egui_antd::menu_action(
-                        ui,
-                        i18n::text(self.common.app_language, "Open root.md"),
-                    )
-                    .clicked()
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open root.md"))
+                        .clicked()
                     {
                         *target = Some(repo_target.clone());
                         ui.close();
                     }
-                    if egui_antd::menu_action(
-                        ui,
-                        i18n::text(self.common.app_language, "Add project"),
-                    )
-                    .clicked()
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Add project"))
+                        .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddProject {
                             spec_path: repo.spec_path.clone(),
@@ -351,7 +346,7 @@ impl GsdvGuiApp {
                     }
                     if egui_antd::menu_action(
                         ui,
-                        i18n::text(self.common.app_language, "Scan sub-workflows"),
+                        i18n::text(self.ctl.app_language, "Scan sub-workflows"),
                     )
                     .clicked()
                     {
@@ -397,31 +392,28 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
-                        self.common.app_language,
+                        self.ctl.app_language,
                         tree,
                         &project_target,
                         workflow_agent_targets,
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_project_copy_path(tree, project));
                         ui.close();
                     }
-                    if egui_antd::menu_action(
-                        ui,
-                        i18n::text(self.common.app_language, "Open project"),
-                    )
-                    .clicked()
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open project"))
+                        .clicked()
                     {
                         *target = Some(project_target.clone());
                         ui.close();
                     }
                     if egui_antd::menu_action(
                         ui,
-                        i18n::text(self.common.app_language, "Rename project"),
+                        i18n::text(self.ctl.app_language, "Rename project"),
                     )
                     .clicked()
                     {
@@ -431,7 +423,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Add task"))
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Add task"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddTask {
@@ -443,7 +435,7 @@ impl GsdvGuiApp {
                     }
                     if egui_antd::menu_action(
                         ui,
-                        i18n::text(self.common.app_language, "Delete project"),
+                        i18n::text(self.ctl.app_language, "Delete project"),
                     )
                     .clicked()
                     {
@@ -499,24 +491,21 @@ impl GsdvGuiApp {
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
                         ui,
-                        self.common.app_language,
+                        self.ctl.app_language,
                         tree,
                         &task_target,
                         workflow_agent_targets,
                         open_agent_target,
                         destroy_agent_target,
                     );
-                    if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Copy path"))
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
                         *copy_path = Some(workflow_task_copy_path(tree, project, task));
                         ui.close();
                     }
-                    if egui_antd::menu_action(
-                        ui,
-                        i18n::text(self.common.app_language, "Rename task"),
-                    )
-                    .clicked()
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Rename task"))
+                        .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowRenameTask {
                             task_path: task.path.clone(),
@@ -524,7 +513,7 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Add step"))
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Add step"))
                         .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowAddStep {
@@ -534,11 +523,8 @@ impl GsdvGuiApp {
                         });
                         ui.close();
                     }
-                    if egui_antd::menu_action(
-                        ui,
-                        i18n::text(self.common.app_language, "Delete task"),
-                    )
-                    .clicked()
+                    if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Delete task"))
+                        .clicked()
                     {
                         *context_dialog = Some(AppDialog::WorkflowDeleteConfirm {
                             target: WorkflowDeleteTarget::Task {
@@ -603,7 +589,7 @@ impl GsdvGuiApp {
                 merge_step_paths,
                 copy_path,
                 &path_parts,
-                self.common.app_language,
+                self.ctl.app_language,
                 tree,
                 workflow_agent_targets,
                 busy_workflow_agent_targets,
@@ -640,12 +626,12 @@ impl GsdvGuiApp {
         let Some((path, markdown)) = workflow_column_selected_document(tree, selected) else {
             workflow_column_empty(
                 ui,
-                i18n::text(self.common.app_language, "Select a workflow task."),
+                i18n::text(self.ctl.app_language, "Select a workflow task."),
             );
             return;
         };
         let blocks = self.workflow_preview_blocks(markdown, path);
-        workflow_column_markdown_preview(ui, &blocks, self.common.workspace.theme_mode);
+        workflow_column_markdown_preview(ui, &blocks, self.ctl.workspace.theme_mode);
     }
 }
 

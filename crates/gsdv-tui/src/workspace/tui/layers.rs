@@ -4,10 +4,10 @@ use super::*;
 impl WorkspaceApp {
     /// Read native TUI controls only when topmost, e.g. a toast does not hide a form.
     pub(super) fn tui_layer(&self) -> Option<&TuiLayer> {
-        let (_, LayerKind::Native) = self.top_input_layer()? else {
+        let (_, LayerKind::Native) = self.ctl.top_input_layer()? else {
             return None;
         };
-        match self.layer(LayerKind::Native)? {
+        match self.ctl.layer(LayerKind::Native)? {
             AppLayer::Native(layer) => layer.downcast_ref::<TuiOverlay>().map(|overlay| &overlay.0),
             _ => None,
         }
@@ -15,7 +15,7 @@ impl WorkspaceApp {
 
     /// Read one editable native instance, e.g. paste into its active text field.
     pub(super) fn tui_layer_mut(&mut self, id: uiloop::OverlayId) -> Option<&mut TuiLayer> {
-        match &mut self.common.overlays.get_mut(id)?.layer {
+        match &mut self.ctl.overlays.get_mut(id)?.layer {
             AppLayer::Native(layer) => layer
                 .downcast_mut::<TuiOverlay>()
                 .map(|overlay| &mut overlay.0),
@@ -42,9 +42,9 @@ impl WorkspaceApp {
         let owner = if global {
             None
         } else {
-            self.current_workspace().map(|ws| ws.path.clone())
+            self.ctl.current_workspace().map(|ws| ws.path.clone())
         };
-        self.common.overlays.push(ScopedLayer {
+        self.ctl.overlays.push(ScopedLayer {
             owner,
             layer: AppLayer::Native(Box::new(TuiOverlay(layer))),
         });
@@ -59,8 +59,8 @@ impl WorkspaceApp {
 
     /// Dismiss only the currently focused native instance, e.g. Esc on Pomodoro controls.
     pub(super) fn close_tui_layer(&mut self) {
-        if let Some((id, LayerKind::Native)) = self.top_input_layer() {
-            self.common.overlays.remove(id);
+        if let Some((id, LayerKind::Native)) = self.ctl.top_input_layer() {
+            self.ctl.overlays.remove(id);
         }
     }
 }

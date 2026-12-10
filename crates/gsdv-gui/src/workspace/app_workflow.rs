@@ -26,15 +26,15 @@ impl GsdvGuiApp {
         else {
             return;
         };
-        if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Agent")).clicked() {
+        if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Agent")).clicked() {
             *action = Some(WorkflowAgentUiAction::Open(selection.clone()));
             ui.close();
         }
         let exists = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
             .is_some_and(|workspace| {
                 workspace
@@ -43,7 +43,7 @@ impl GsdvGuiApp {
                     .any(|agent| agent.workflow_target.as_ref() == Some(&binding.target))
             });
         if exists
-            && egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Destroy Agent"))
+            && egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Destroy Agent"))
                 .clicked()
         {
             *action = Some(WorkflowAgentUiAction::Destroy(selection.clone()));
@@ -69,14 +69,14 @@ impl GsdvGuiApp {
     ) {
         match action {
             WorkflowAgentUiAction::Open(selection) => {
-                self.request_workflow_agent(selection);
+                self.ctl.request_workflow_agent(selection);
             }
             WorkflowAgentUiAction::Destroy(selection) => {
                 if let Some(binding) =
                     crate::workspace::workflow::workflow_agent_binding(tree, &selection)
                 {
-                    self.common
-                        .destroy_workflow_agent(self.active_workspace(), &binding.target);
+                    self.ctl
+                        .destroy_workflow_agent(self.ctl.active_workspace(), &binding.target);
                 }
             }
         }
@@ -92,10 +92,10 @@ impl GsdvGuiApp {
         selected: Option<&WorkflowSelectionTarget>,
     ) -> bool {
         let active_target = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)
             .and_then(|state| state.active_agent_target.clone());
         let selected_binding = selected.and_then(|selection| {
@@ -108,10 +108,10 @@ impl GsdvGuiApp {
                     .is_some_and(|binding| binding.target == *target)
             })
             .and_then(|target| {
-                self.common
+                self.ctl
                     .workspace
                     .slots
-                    .get(self.active_workspace())
+                    .get(self.ctl.active_workspace())
                     .map(|slot| &slot.data)?
                     .subagents
                     .iter()
@@ -141,7 +141,8 @@ impl GsdvGuiApp {
             agent_slot_context_menu(
                 ui,
                 slot.clone(),
-                self.agent_slot_manually_stopped(self.active_workspace(), &slot),
+                self.ctl
+                    .agent_slot_manually_stopped(self.ctl.active_workspace(), &slot),
                 agent.agent_kind,
                 agent.agent_model.as_deref(),
                 agent.agent_model_provider.as_deref(),
@@ -155,7 +156,7 @@ impl GsdvGuiApp {
                 false,
                 false,
                 &mut agent_action,
-                self.common.app_language,
+                self.ctl.app_language,
             );
             egui_antd::divider_with(
                 ui,
@@ -164,7 +165,7 @@ impl GsdvGuiApp {
                     ..Default::default()
                 },
             );
-            if egui_antd::menu_action(ui, i18n::text(self.common.app_language, "Destroy Agent"))
+            if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Destroy Agent"))
                 .clicked()
             {
                 destroy = true;
@@ -172,11 +173,11 @@ impl GsdvGuiApp {
             }
         });
         if let Some(action) = agent_action {
-            self.handle_agent_tab_action(action);
+            self.ctl.handle_agent_tab_action(action);
         }
         if destroy {
-            self.common
-                .destroy_workflow_agent(self.active_workspace(), &target);
+            self.ctl
+                .destroy_workflow_agent(self.ctl.active_workspace(), &target);
             return false;
         }
         egui_antd::divider_with(
@@ -187,9 +188,9 @@ impl GsdvGuiApp {
             },
         );
         if show_markdown {
-            let active_index = self.active_workspace();
+            let active_index = self.ctl.active_workspace();
             if let Some(state) = self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get_mut(active_index)
@@ -217,9 +218,9 @@ impl GsdvGuiApp {
 
     /// 只切换左侧面板 tab，不改变右侧 surface。
     fn set_outline_panel_tab_only(&mut self, ctx: &egui::Context, tab: OutlinePanelTab) -> bool {
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         let Some(current_tab) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -232,12 +233,12 @@ impl GsdvGuiApp {
         }
         *current_tab = tab;
         if tab == OutlinePanelTab::Workflow {
-            self.common
-                .request_workflow_tree_refresh(self.active_workspace());
+            self.ctl
+                .request_workflow_tree_refresh(self.ctl.active_workspace());
         }
         // 切换左栏 tab 是检查时机：大纲与文档可能在外部改过。
-        self.queue_active_file_check();
-        self.request_app_repaint();
+        self.ctl.queue_active_file_check();
+        self.ctl.request_app_repaint();
         true
     }
 
@@ -247,6 +248,7 @@ impl GsdvGuiApp {
     /// 例：`outline collapsed -> toggle WorkflowQuickModal`。
     pub(super) fn toggle_outline_workflow_tab(&mut self, ctx: &egui::Context) {
         if self
+            .ctl
             .current_workspace()
             .is_some_and(|workspace| workspace.outline_panel_collapsed)
         {
@@ -254,10 +256,10 @@ impl GsdvGuiApp {
             return;
         }
         let Some(current_tab) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.outline_tab)
             .copied()
         else {
@@ -278,51 +280,52 @@ impl GsdvGuiApp {
             self.active_app_dialog(),
             Some(AppDialog::WorkflowQuickModal)
         ) {
-            self.set_active_app_dialog(None);
+            self.ctl.set_active_app_dialog(None);
             return;
         }
-        self.common
-            .request_workflow_tree_refresh(self.active_workspace());
-        let active_index = self.active_workspace();
+        self.ctl
+            .request_workflow_tree_refresh(self.ctl.active_workspace());
+        let active_index = self.ctl.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_quick_target(ctx, target);
         } else if let Some(state) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
             .map(|slot| &mut slot.workflow)
         {
             state.pending_task_restore_after_load = Some(WorkflowTargetOpenMode::QuickModal);
-            self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
+            self.ctl
+                .set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
         }
     }
 
     /// 切到普通 outline 时显示 Agent surface。
     fn route_outline_tab_to_agent(&mut self) {
-        let Some(workspace) = self.current_workspace_mut() else {
+        let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
         workspace.previous_center_mode = CenterMode::Agent;
-        self.common
-            .set_workspace_mode(self.active_workspace(), CenterMode::Agent);
-        self.persist_workspaces();
+        self.ctl
+            .set_workspace_mode(self.ctl.active_workspace(), CenterMode::Agent);
+        self.ctl.persist_workspaces();
     }
 
     /// 切到 workflow 时恢复最近 task 并显示 task 工作台。
     fn route_workflow_tab_to_task_surface(&mut self, ctx: &egui::Context) {
-        let Some(workspace) = self.current_workspace_mut() else {
+        let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
         workspace.previous_center_mode = CenterMode::Editor;
-        self.common
-            .set_workspace_mode(self.active_workspace(), CenterMode::Editor);
-        self.persist_workspaces();
-        let active_index = self.active_workspace();
+        self.ctl
+            .set_workspace_mode(self.ctl.active_workspace(), CenterMode::Editor);
+        self.ctl.persist_workspaces();
+        let active_index = self.ctl.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_target(ctx, target);
         } else if let Some(state) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -334,32 +337,33 @@ impl GsdvGuiApp {
 
     /// 返回切回 workflow 时要恢复的 task 工作台目标。
     fn workflow_task_surface_target_to_restore(&self) -> Option<WorkflowSelectionTarget> {
-        self.workflow_task_surface_target_to_restore_for(self.active_workspace())
+        self.ctl
+            .workflow_task_surface_target_to_restore_for(self.ctl.active_workspace())
     }
 
     /// 当前 workspace 是否正在显示 workflow task 工作台。
     pub(super) fn workflow_task_surface_visible(&self) -> bool {
-        if self.current_workspace().is_some_and(|ws| {
+        if self.ctl.current_workspace().is_some_and(|ws| {
             ws.nmk.mode.is_nmk()
                 && self
-                    .common
+                    .ctl
                     .workspace
                     .nmk_view(&ws.path)
                     .is_some_and(|view| view.preview_step.is_some())
         }) {
             return true;
         }
-        self.common
+        self.ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.outline_tab)
             .is_some_and(|tab| *tab == OutlinePanelTab::Workflow)
             && self
-                .common
+                .ctl
                 .workspace
                 .slots
-                .get(self.active_workspace())
+                .get(self.ctl.active_workspace())
                 .map(|slot| &slot.workflow)
                 .and_then(|state| state.selected.as_ref())
                 .is_some_and(|target| {
@@ -376,8 +380,8 @@ impl GsdvGuiApp {
             return;
         };
         ctx.copy_text(path);
-        self.push_toast(
-            i18n::text(self.common.app_language, "Workflow path copied"),
+        self.ctl.push_toast(
+            i18n::text(self.ctl.app_language, "Workflow path copied"),
             ToastLevel::Success,
         );
     }
@@ -388,10 +392,10 @@ impl GsdvGuiApp {
             return None;
         }
         let state = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)?;
         let selected = state.selected.as_ref()?;
         let tree = state.tree.as_ref()?;
@@ -431,10 +435,10 @@ impl GsdvGuiApp {
             self.active_app_dialog(),
             Some(AppDialog::WorkflowQuickModal)
         ) || self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.outline_tab)
             .is_some_and(|tab| *tab == OutlinePanelTab::Workflow)
     }
@@ -444,7 +448,8 @@ impl GsdvGuiApp {
     /// 适用场景：Work-flow tab 右键菜单显式发现新增 repo。
     /// 例：运行期间新增 `services/api/.git` -> 扫描后加入 tree。
     pub(super) fn request_sub_workflow_scan(&mut self, ctx: &egui::Context, index: usize) {
-        self.request_workflow_tree_refresh_with_scan(index, true);
+        self.ctl
+            .request_workflow_tree_refresh_with_scan(index, true);
     }
 
     /// 请求打开 workflow 目标，必要时先弹出未保存片段确认。
@@ -474,29 +479,31 @@ impl GsdvGuiApp {
     ) {
         if self.workflow_switch_requires_save(&target) {
             if open_mode == WorkflowTargetOpenMode::QuickModal {
-                self.set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
-                self.set_workflow_quick_overlay_dialog(Some(AppDialog::WorkflowUnsavedSwitch {
+                self.ctl
+                    .set_active_app_dialog(Some(AppDialog::WorkflowQuickModal));
+                self.ctl.set_workflow_quick_overlay_dialog(Some(
+                    AppDialog::WorkflowUnsavedSwitch { target, open_mode },
+                ));
+                return;
+            }
+            self.ctl
+                .set_active_app_dialog(Some(AppDialog::WorkflowUnsavedSwitch {
                     target,
                     open_mode,
                 }));
-                return;
-            }
-            self.set_active_app_dialog(Some(AppDialog::WorkflowUnsavedSwitch {
-                target,
-                open_mode,
-            }));
             return;
         }
-        self.open_workflow_target_now_with_mode(target, open_mode);
+        self.ctl
+            .open_workflow_target_now_with_mode(target, open_mode);
     }
 
     /// 判断切换目标是否会丢弃当前 workflow 未保存内容。
     fn workflow_switch_requires_save(&self, target: &WorkflowSelectionTarget) -> bool {
         let Some(state) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)
         else {
             return false;

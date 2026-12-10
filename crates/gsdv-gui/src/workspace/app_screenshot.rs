@@ -45,7 +45,10 @@ impl GsdvGuiApp {
 
     /// GUI 的最近业务截止时间：共享截止时间与截图轮询取较早者，例如 4s 与 250ms -> 250ms。
     pub(super) fn next_gui_update_delay(&self) -> Option<Duration> {
-        min_optional_duration(self.next_update_delay(), self.next_screenshot_poll_delay())
+        min_optional_duration(
+            self.ctl.next_update_delay(),
+            self.next_screenshot_poll_delay(),
+        )
     }
 
     /// 处理 input runtime 投递的截图结果。
@@ -115,11 +118,11 @@ impl GsdvGuiApp {
                 self.debug_input
                     .push_back(vec![egui::Event::WindowFocused(true)]);
             }
-            self.request_app_repaint();
+            self.ctl.request_app_repaint();
             return "focus-file";
         }
         if apply_debug_anim_pin_command(command) {
-            self.request_app_repaint();
+            self.ctl.request_app_repaint();
             return "anim-file";
         }
         if let Some(batches) = debug_input_batches(command) {
@@ -140,8 +143,9 @@ impl GsdvGuiApp {
                 "agent-file"
             }
             "terminal" => {
-                self.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
-                self.queue_app_event(AppEvent::Workspace(
+                self.ctl
+                    .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+                self.queue_frontend_event(AppEvent::Workspace(
                     WorkspaceEvent::SyncTerminalEventRepaintFlags,
                 ));
                 "terminal-file"
@@ -156,7 +160,7 @@ impl GsdvGuiApp {
             }
             "workspace" => "workspace-file",
             "spotlight" => {
-                self.enter_spotlight_mode();
+                self.ctl.enter_spotlight_mode();
                 "spotlight-file"
             }
             _ => "file",
@@ -165,9 +169,9 @@ impl GsdvGuiApp {
 
     pub(super) fn toggle_markdown_editor_preview(&mut self) {
         if self.workflow_task_surface_visible() {
-            let active_index = self.active_workspace();
+            let active_index = self.ctl.active_workspace();
             if let Some(state) = self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get_mut(active_index)
@@ -177,7 +181,7 @@ impl GsdvGuiApp {
             }
             return;
         }
-        let Some(workspace) = self.current_workspace_mut() else {
+        let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
         let mode = match workspace.center_mode {
@@ -186,8 +190,8 @@ impl GsdvGuiApp {
             CenterMode::Agent | CenterMode::Terminal => return,
         };
         workspace.previous_center_mode = mode;
-        self.common
-            .set_workspace_mode(self.active_workspace(), mode);
+        self.ctl
+            .set_workspace_mode(self.ctl.active_workspace(), mode);
     }
 
     /// 请求 egui 截图；截图完成时回调投递 `AppEvent::ScreenshotCaptured`。
@@ -203,7 +207,7 @@ impl GsdvGuiApp {
                 });
             }),
         ));
-        self.request_app_repaint();
+        self.ctl.request_app_repaint();
     }
 
     pub(super) fn next_screenshot_path(&mut self, source: &str) -> PathBuf {
@@ -213,6 +217,7 @@ impl GsdvGuiApp {
             .map(|duration| duration.as_millis())
             .unwrap_or_default();
         let mode = self
+            .ctl
             .current_workspace()
             .map(|workspace| match workspace.center_mode {
                 CenterMode::Agent => "agent",

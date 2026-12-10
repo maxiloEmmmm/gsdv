@@ -252,7 +252,7 @@ pub fn run() -> eframe::Result<()> {
             apply_runtime_fonts(&cc.egui_ctx, &font_settings);
             let mut app =
                 GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
-            i18n::apply_component_locale(&cc.egui_ctx, app.common.app_language);
+            i18n::apply_component_locale(&cc.egui_ctx, app.ctl.app_language);
             app.attach_frontend_runtime(&cc.egui_ctx);
             app.start_chart_gpu(cc.wgpu_render_state.as_ref(), samples);
             app.lens_renderer = cc
@@ -375,13 +375,13 @@ mod macos_about {
 
 struct GsdvGuiApp {
     /// Shared workspace controller: routes, overlays, image pixels, pomodoro clock.
-    common: shared::WorkspaceController,
+    ctl: shared::WorkspaceController,
 
     /// attach（或首个 logic pass）时记住的 egui Context：GUI 自己的后台任务用它唤醒、加载字体。
     egui_ctx: Option<egui::Context>,
-    /// 本地图片的 egui 纹理；像素与 LRU 在 `common.local_images`。
+    /// 本地图片的 egui 纹理；像素与 LRU 在 `ctl.local_images`。
     local_image_textures: local_image::LocalImageTextures,
-    /// 哈基米动画状态（位置、速度、浮字）；计时在 `common.pomodoro`。
+    /// 哈基米动画状态（位置、速度、浮字）；计时在 `ctl.pomodoro`。
     pomodoro_anim: PomodoroAnim,
 
     /// 每个 workspace 打开文档的 GUI 渲染状态（编辑器、预览、度量）；关闭或换目录时移除。
@@ -580,7 +580,7 @@ impl GsdvGuiApp {
         let clipboard = ctx.clone();
         let images = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.common.port = shared::FrontendPort {
+        self.ctl.port = shared::FrontendPort {
             repaint: Arc::new(move || repaint.request_repaint(&window)),
             copy: Arc::new(move |text| clipboard.copy_text(text)),
             copy_image: Some(Arc::new(move |image: &image::RgbaImage| {
@@ -601,18 +601,18 @@ impl GsdvGuiApp {
         self.bind_egui_context(ctx);
         let terminal_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
-        self.common.workspace.terminal_wake =
+        self.ctl.workspace.terminal_wake =
             Some(Arc::new(move || repaint.request_repaint(&terminal_ctx)));
         self.event_frames.attach(ctx);
         let chart_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
         self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.spawn_external_hook_server();
-        for index in 0..self.common.workspace.slots.len() {
-            self.common.workspace.restore_nmk_mode(index);
+        self.ctl.spawn_external_hook_server();
+        for index in 0..self.ctl.workspace.slots.len() {
+            self.ctl.workspace.restore_nmk_mode(index);
         }
-        self.restart_remote_server(false);
+        self.ctl.restart_remote_server(false);
     }
 
     fn new_with_font_settings(
@@ -647,7 +647,7 @@ impl GsdvGuiApp {
         }));
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
-        let common = shared::WorkspaceController::new(
+        let ctl = shared::WorkspaceController::new(
             value,
             agent_launch,
             theme::current_mode(),
@@ -658,7 +658,7 @@ impl GsdvGuiApp {
         let mut app = Self {
             egui_ctx: None,
             local_image_textures: local_image::LocalImageTextures::default(),
-            pomodoro_anim: PomodoroAnim::new(&common.pomodoro),
+            pomodoro_anim: PomodoroAnim::new(&ctl.pomodoro),
             docs: BTreeMap::new(),
             live_panel_view: crate::workspace::live_panel::LivePanelView::default(),
 
@@ -719,9 +719,9 @@ impl GsdvGuiApp {
             hajimi_texture: None,
             lens_renderer: None,
             suppress_default_agent_input: false,
-            common,
+            ctl,
         };
-        app.initialize_spotlight_stopped_order();
+        app.ctl.initialize_spotlight_stopped_order();
         app
     }
 }
@@ -925,15 +925,15 @@ fn markdown_text_hash(text: &str) -> u64 {
 impl eframe::App for GsdvGuiApp {
     /// Flush accepted work before the runtime closes, e.g. a provider switch immediately before quit.
     fn on_exit(&mut self) {
-        self.flush_workspace_store_on_exit();
+        self.ctl.flush_workspace_store_on_exit();
     }
 
     /// 在根窗口绘制前合成休息动画。例如休息帧 → 背景、透镜、前景。
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         let active = matches!(
-            self.common.pomodoro.phase,
+            self.ctl.pomodoro.phase,
             PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
-        ) && self.common.runtime_settings.pomodoro_enabled;
+        ) && self.ctl.runtime_settings.pomodoro_enabled;
         if let Some(renderer) = &mut self.lens_renderer {
             renderer.compose(ctx, output, active, theme::bg().to_normalized_gamma_f32());
         }
@@ -962,7 +962,7 @@ impl eframe::App for GsdvGuiApp {
             self.bind_egui_context(ctx);
         }
         // The renderer's texture limit arrives with frame input; at creation it is egui's 2048 default.
-        self.common.local_images.max_side = Some(ctx.input(|i| i.max_texture_side));
+        self.ctl.local_images.max_side = Some(ctx.input(|i| i.max_texture_side));
         self.process_logic_events(ctx);
         self.frame_stats.add_logic(logic_started_at.elapsed());
     }
@@ -977,19 +977,19 @@ impl eframe::App for GsdvGuiApp {
         self.last_paint_gate_wait = Duration::ZERO;
         crate::workspace::perf_log::count("app.update");
         crate::workspace::perf_log::count(runtime_max_fps_label(
-            self.common.runtime_settings.max_frame_rate,
+            self.ctl.runtime_settings.max_frame_rate,
         ));
         log_egui_repaint_causes(&ctx);
         self.enqueue_consumed_frame_shortcuts(&ctx);
         self.process_update_events(&ctx);
-        self.process_workspace_store_writer();
+        self.ctl.process_workspace_store_writer();
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
         // Rendering may call ctl methods directly; their effects run before the frame closes.
         self.apply_effects(&ctx);
         self.finish_update_frame(&ctx);
         debug_assert!(
-            !self.common.has_effects(),
+            !self.ctl.has_effects(),
             "core effects must not outlive the frame"
         );
         self.frame_stats
@@ -1001,7 +1001,7 @@ impl GsdvGuiApp {
     /// Converts frame-level shortcuts into AppEvents after consuming raw egui input.
     fn enqueue_consumed_frame_shortcuts(&self, ctx: &egui::Context) {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
-            self.queue_app_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
+            self.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::ToggleAppFullscreen));
         }
     }
 
@@ -1010,10 +1010,10 @@ impl GsdvGuiApp {
         crate::workspace::perf_log::count("app.paint_frame");
         let ctx = &root.ctx().clone();
         let paint_started_at = Instant::now();
-        self.common.render_dirty = false;
-        self.common.rendering_frame = true;
+        self.ctl.render_dirty = false;
+        self.ctl.rendering_frame = true;
 
-        if self.common.router.current().spotlight {
+        if self.ctl.router.current().spotlight {
             let mut exit_requested = false;
             Panel::bottom("window_bottombar")
                 .exact_size(BOTTOM_BAR_HEIGHT)
@@ -1038,7 +1038,7 @@ impl GsdvGuiApp {
                 .frame(Frame::new().fill(Color32::from_rgb(0x0B, 0x10, 0x16)))
                 .show(root, |ui| self.spotlight_agent_surface(ui));
             if exit_requested {
-                self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(false)));
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::SetSpotlight(false)));
             }
         } else {
             Panel::bottom("window_bottombar")
@@ -1047,7 +1047,7 @@ impl GsdvGuiApp {
                 .show(root, |ui| self.bottom_bar(ui));
 
             if !self.app_fullscreen {
-                let workspace_rail_width = if self.common.rail_collapsed {
+                let workspace_rail_width = if self.ctl.rail_collapsed {
                     COMPACT_WORKSPACE_RAIL_WIDTH
                 } else {
                     WORKSPACE_RAIL_WIDTH
@@ -1058,10 +1058,12 @@ impl GsdvGuiApp {
                     .show(root, |ui| self.workspace_rail(ui));
 
                 if self
+                    .ctl
                     .current_workspace()
                     .is_some_and(|workspace| !workspace.nmk.mode.is_nmk())
                 {
                     let outline_collapsed = self
+                        .ctl
                         .current_workspace()
                         .is_some_and(|workspace| workspace.outline_panel_collapsed);
                     let outline_width = if outline_collapsed {
@@ -1089,7 +1091,7 @@ impl GsdvGuiApp {
         self.paint_layers(ctx);
         self.toast_overlay(ctx);
         self.bottom_bar_overlay(ctx);
-        self.common.rendering_frame = false;
+        self.ctl.rendering_frame = false;
         crate::workspace::perf_log::duration_us("app.paint_frame_us", paint_started_at.elapsed());
     }
 
@@ -1107,7 +1109,7 @@ impl GsdvGuiApp {
             event_loop.wake_at(Instant::now() + delay);
         }
         self.event_frames
-            .end_ui(&mut event_loop, self.common.render_dirty);
+            .end_ui(&mut event_loop, self.ctl.render_dirty);
         self.event_loop = Some(event_loop);
     }
 
@@ -1127,7 +1129,7 @@ impl GsdvGuiApp {
         // 不能直接走 request_repaint：否则会按 FPS 空转等待长 deadline。
         // 防止回归：后台空闲时仍以 30fps 唤醒导致风扇升高。
         self.repaint_controller
-            .request_timed_update(ctx, duration.max(self.max_repaint_interval()));
+            .request_timed_update(ctx, duration.max(self.ctl.max_repaint_interval()));
     }
 }
 
@@ -1188,18 +1190,6 @@ mod app_test;
 #[path = "event_loop_test.rs"]
 mod event_loop_test;
 
-impl std::ops::Deref for GsdvGuiApp {
-    type Target = shared::WorkspaceController;
-    fn deref(&self) -> &Self::Target {
-        &self.common
-    }
-}
-impl std::ops::DerefMut for GsdvGuiApp {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.common
-    }
-}
-
 impl From<InitialGuiData> for GsdvGuiApp {
     fn from(value: InitialGuiData) -> Self {
         Self::new(value, AgentLaunchConfig::default())
@@ -1214,8 +1204,11 @@ impl GsdvGuiApp {
             scan_system_fonts(),
         )
     }
-    /// Send a native or workspace command to the same event drain.
-    fn queue_app_event(&self, event: AppEvent) {
+    /// Send a frontend event (native, or a wrapped workspace event) to the single drain.
+    ///
+    /// Core-side posting is `ctl.queue_app_event`; this one also carries frontend-only events.
+    /// Example: `AppEvent::Workspace(e)` -> drained by `handle_app_event`.
+    fn queue_frontend_event(&self, event: AppEvent) {
         gsdv_core::perf_log::count("app.queue_event");
         let _ = self.app_event_tx.send(event);
     }

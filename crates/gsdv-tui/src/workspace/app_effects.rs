@@ -11,7 +11,7 @@ impl WorkspaceApp {
     ///
     /// Example: `NmkNotice("/r", "git too old")` while `/r` is open -> dismissable confirm layer.
     pub(super) fn apply_effects(&mut self, ctx: &FrontendWake) {
-        for effect in self.common.take_effects() {
+        for effect in self.ctl.take_effects() {
             match effect {
                 // The TUI paints no toasts: both kinds get the same dismissable notice; the
                 // Agents view goes on behind it.
@@ -20,8 +20,8 @@ impl WorkspaceApp {
                     message,
                     kind: NmkNoticeKind::EntryError | NmkNoticeKind::EngineUnavailable,
                 } => {
-                    if self.common.workspace.slot_index_by_path(&path).is_some() {
-                        self.common.overlays.push(ScopedLayer {
+                    if self.ctl.workspace.slot_index_by_path(&path).is_some() {
+                        self.ctl.overlays.push(ScopedLayer {
                             owner: Some(path),
                             layer: tui_runtime::TuiOverlay::nmk_entry_error(message),
                         });
@@ -34,7 +34,7 @@ impl WorkspaceApp {
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::WorkspaceClosed { position, .. } => {
                     // Index-addressed native forms and confirmations follow the closed tab.
-                    self.common
+                    self.ctl
                         .overlays
                         .retain_mut(|_, entry| match &mut entry.layer {
                             AppLayer::Native(layer) => layer

@@ -10,7 +10,7 @@ pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand
 impl GsdvGuiApp {
     /// 读取当前工作区的主弹窗，例如 Help -> Some(Help)。
     pub(super) fn active_app_dialog(&self) -> Option<AppDialog> {
-        match self.layer(LayerKind::App)? {
+        match self.ctl.layer(LayerKind::App)? {
             AppLayer::App(dialog) => Some(dialog.clone()),
             _ => None,
         }
@@ -18,7 +18,7 @@ impl GsdvGuiApp {
 
     /// 读取工作流二级弹窗，例如未保存切换 -> 确认框。
     pub(super) fn active_workflow_quick_overlay_dialog(&self) -> Option<AppDialog> {
-        match self.layer(LayerKind::Quick)? {
+        match self.ctl.layer(LayerKind::Quick)? {
             AppLayer::Quick(dialog) => Some(dialog.clone()),
             _ => None,
         }
@@ -29,7 +29,7 @@ impl GsdvGuiApp {
         let Some(mut dialog) = self.active_app_dialog() else {
             return;
         };
-        let Some(id) = self.layer_id(LayerKind::App) else {
+        let Some(id) = self.ctl.layer_id(LayerKind::App) else {
             return;
         };
         let mut next_dialog = Some(dialog.clone());
@@ -37,7 +37,7 @@ impl GsdvGuiApp {
         let screen = ctx.content_rect();
 
         let modal = self.ant_modal(id);
-        let title = app_dialog_title(&dialog, self.common.app_language);
+        let title = app_dialog_title(&dialog, self.ctl.app_language);
         let size = match dialog {
             AppDialog::WorkflowQuickModal => Vec2::new(
                 (screen.width() * 0.8).min(screen.width().max(1.0)).max(1.0),
@@ -82,9 +82,9 @@ impl GsdvGuiApp {
         };
         modal.show(ctx, title, size, app_overlay::AppModal::actions_only(), |ui| match dialog.clone() {
                 AppDialog::NmkWorkspaceModels { path, mut models, mut defaults, mut column_text } => {
-                    let language = self.common.app_language;
-                    if let Some(ws) = self.current_workspace() {
-                        let provider = self.common.workspace.nmk_workspace_provider(ws, AgentKind::Codex);
+                    let language = self.ctl.app_language;
+                    if let Some(ws) = self.ctl.current_workspace() {
+                        let provider = self.ctl.workspace.nmk_workspace_provider(ws, AgentKind::Codex);
                         nmk_model_table(ui, language, &mut models, defaults.agent.unwrap_or(ws.agent_kind), &mut column_text);
                         nmk_global_defaults(ui, language, &mut defaults, ws.agent_kind, provider.as_deref());
                     }
@@ -106,7 +106,7 @@ impl GsdvGuiApp {
                 }
                 AppDialog::NmkAgentSetting { path, id, field, mut value } => {
                     use app_nmk_terminal::NmkField;
-                    let language = self.common.app_language;
+                    let language = self.ctl.app_language;
                     let mut save = None;
                     if field == NmkField::Restart {
                         typography(ui, TextKind::Body, i18n::text(language, "Resume keeps the stored session id. New clears the stored session and starts fresh."));
@@ -147,10 +147,10 @@ impl GsdvGuiApp {
                 AppDialog::RecentMarkdownOutline { mut nodes } => {
                     let mut action = None;
                     let selected = self
-                        .current_workspace()
+                        .ctl.current_workspace()
                         .and_then(|workspace| workspace.selected_file.clone());
                     let workspace_favorites = self
-                        .current_workspace()
+                        .ctl.current_workspace()
                         .map(|workspace| workspace.outline_favorites.clone())
                         .unwrap_or_default();
                     recent_markdown_outline_dialog_content(
@@ -160,7 +160,7 @@ impl GsdvGuiApp {
                         &workspace_favorites,
                         &self.global_outline_favorites,
                         &mut action,
-                        self.common.app_language,
+                        self.ctl.app_language,
                     );
                     if let Some(action) = action {
                         let keep_open = matches!(
@@ -176,17 +176,17 @@ impl GsdvGuiApp {
                 }
                 AppDialog::RecentAgentHelixTargets => {
                     let workspace_path = self
-                        .current_workspace()
+                        .ctl.current_workspace()
                         .map(|workspace| workspace.path.clone())
                         .unwrap_or_default();
-                    let targets = self.common
+                    let targets = self.ctl
                         .workspace.slots
-                        .get(self.active_workspace()).map(|slot| &slot.helix_recent)
+                        .get(self.ctl.active_workspace()).map(|slot| &slot.helix_recent)
                         .cloned()
                         .unwrap_or_default();
                     if targets.is_empty() {
                         ui.centered_and_justified(|ui| {
-                            typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "No recent Helix targets"));
+                            typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "No recent Helix targets"));
                         });
                     } else {
                         egui_antd::AntScrollArea::vertical()
@@ -210,26 +210,26 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "You have unsaved changes",
                                 ));
                             typography(ui, TextKind::Secondary, i18n::text(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "Save before switching files, discard edits, or stay on the current file.",
                             ));
                         });
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Discard")).clicked()
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard")).clicked()
                         {
                             command = Some(DialogCommand::DiscardThenOpen(target.clone()));
                             next_dialog = None;
                         }
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             command = Some(DialogCommand::SaveThenOpen(target.clone()));
                             next_dialog = None;
                         }
@@ -240,26 +240,26 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "You have unsaved workflow changes",
                                 ));
                             typography(ui, TextKind::Secondary, i18n::text(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "Save both panes before switching, discard edits, or stay here.",
                             ));
                         });
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Discard")).clicked()
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard")).clicked()
                         {
                             command = Some(DialogCommand::DiscardWorkflowThenSelect(target.clone(), open_mode));
                             next_dialog = None;
                         }
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             command = Some(DialogCommand::SaveWorkflowThenSelect(target.clone(), open_mode));
                             next_dialog = None;
                         }
@@ -269,9 +269,9 @@ impl GsdvGuiApp {
                     spec_path,
                     mut key,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "New workflow project"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow project"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "KEY"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("project-key")
@@ -282,7 +282,7 @@ impl GsdvGuiApp {
                         spec_path: spec_path.clone(),
                         project_key: key.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -293,13 +293,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_create,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Create")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
                             )
                             .clicked()
                             || enter_create
@@ -317,12 +317,12 @@ impl GsdvGuiApp {
                     project_key,
                     mut key,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "New workflow task"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow task"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "PROJECT"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "PROJECT"));
                     typography(ui, TextKind::Body, &project_key);
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "KEY"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("task-key")
@@ -334,7 +334,7 @@ impl GsdvGuiApp {
                         project_key: project_key.clone(),
                         task_key: key.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -345,13 +345,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_create,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Create")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
                             )
                             .clicked()
                             || enter_create
@@ -373,12 +373,12 @@ impl GsdvGuiApp {
                     mut key,
                     mut desc,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "New workflow step"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow step"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TASK"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
                     typography(ui, TextKind::Body, display_path(&task_path));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TITLE"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TITLE"));
                     let key_response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("Step title")
@@ -386,14 +386,14 @@ impl GsdvGuiApp {
                     );
                     keep_focus(&key_response);
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "DESC"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "DESC"));
                     ui.add(egui_antd::Input::new(&mut desc).multiline(6).textarea_height(140.0).width(f32::INFINITY));
                     let request = WorkflowMutationRequest::AddStep {
                         task_path: task_path.clone(),
                         key: key.clone(),
                         desc: desc.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -404,13 +404,13 @@ impl GsdvGuiApp {
                         && key_response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_create,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Create")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
                             )
                             .clicked()
                             || enter_create
@@ -431,12 +431,12 @@ impl GsdvGuiApp {
                     project_path,
                     mut key,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Rename workflow project"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow project"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "CURRENT"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "CURRENT"));
                     typography(ui, TextKind::Body, display_path(&project_path));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "KEY"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("project-key")
@@ -447,7 +447,7 @@ impl GsdvGuiApp {
                         project_path: project_path.clone(),
                         new_key: key.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -458,13 +458,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_save,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Save")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
                             )
                             .clicked()
                             || enter_save
@@ -481,12 +481,12 @@ impl GsdvGuiApp {
                     task_path,
                     mut key,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Rename workflow task"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow task"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TASK"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
                     typography(ui, TextKind::Body, display_path(&task_path));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "KEY"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("task-key")
@@ -497,7 +497,7 @@ impl GsdvGuiApp {
                         task_path: task_path.clone(),
                         new_key: key.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -508,13 +508,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_save,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Save")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
                             )
                             .clicked()
                             || enter_save
@@ -532,12 +532,12 @@ impl GsdvGuiApp {
                     step_path,
                     mut key,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Rename workflow step"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow step"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TASK"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
                     typography(ui, TextKind::Body, display_path(&task_path));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "KEY"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut key)
                             .placeholder("step.key")
@@ -549,7 +549,7 @@ impl GsdvGuiApp {
                         step_path: step_path.clone(),
                         new_key: key.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -560,13 +560,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_save,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Save")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
                             )
                             .clicked()
                             || enter_save
@@ -588,12 +588,12 @@ impl GsdvGuiApp {
                     step_paths,
                     mut title,
                 } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Merge workflow steps"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Merge workflow steps"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TASK"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
                     typography(ui, TextKind::Body, display_path(&task_path));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "TITLE"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TITLE"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut title)
                             .placeholder("Merged step title")
@@ -605,7 +605,7 @@ impl GsdvGuiApp {
                         step_paths: step_paths.clone(),
                         title: title.clone(),
                     };
-                    let error = self.workflow_mutation_key_error(&request);
+                    let error = self.ctl.workflow_mutation_key_error(&request);
                     if let Some(error) = error.as_ref() {
                         ui.add_space(6.0);
                         typography(ui, TextKind::Warning, error);
@@ -616,13 +616,13 @@ impl GsdvGuiApp {
                         && response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if ui
                             .add_enabled(
                                 can_merge,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Merge")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Merge")),
                             )
                             .clicked()
                             || enter_merge
@@ -644,7 +644,7 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Delete workflow item?",
                                 ));
                             typography(ui, TextKind::Secondary, &workflow_delete_target_label(&target));
@@ -652,24 +652,24 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Delete")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Delete")).clicked() {
                             command = Some(DialogCommand::MutateWorkflow(workflow_delete_target_request(&target)));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
                 }
                 AppDialog::CreateMarkdown { dir, mut name } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Create New Markdown File"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Create New Markdown File"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Name"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Name"));
                     let response = ui.add(egui_antd::Input::new(&mut name).width(f32::INFINITY));
                     keep_focus(&response);
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Common"));
+                        typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Common"));
                         for suggestion in MARKDOWN_NAME_SUGGESTIONS {
                             if markdown_name_suggestion_button(ui, suggestion).clicked() {
                                 name = (*suggestion).to_string();
@@ -678,14 +678,14 @@ impl GsdvGuiApp {
                         }
                     });
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Location"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Location"));
                     typography(ui, TextKind::Body, display_path(&dir));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Create")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Create")).clicked() {
                             command = Some(DialogCommand::CreateMarkdown(dir.clone(), name.clone()));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -694,22 +694,22 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::CreateFolder { dir, mut name } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Create New Folder"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Create New Folder"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Name"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Name"));
                     let response = ui.add(egui_antd::Input::new(&mut name).width(f32::INFINITY));
                     keep_focus(&response);
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Location"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Location"));
                     typography(ui, TextKind::Body, display_path(&dir));
                     let enter_create =
                         response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let mut create_requested = enter_create;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Create")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Create")).clicked() {
                             create_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -722,19 +722,19 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::RenamePath { path, mut name } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Rename"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename"));
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "New name"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "New name"));
                     ui.add(egui_antd::Input::new(&mut name).width(f32::INFINITY));
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Current path"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Current path"));
                     typography(ui, TextKind::Body, display_path(&path));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Rename")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Rename")).clicked() {
                             command = Some(DialogCommand::RenamePath(path.clone(), name.clone()));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -747,7 +747,7 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     if is_dir {
                                         "Delete folder?"
                                     } else {
@@ -759,22 +759,22 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Delete")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Delete")).clicked() {
                             command = Some(DialogCommand::DeletePath(path.clone(), is_dir));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
                 }
                 AppDialog::CloseWorkspace { index } => {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Close workspace?",
                                 ));
                             if let Some(workspace) = workspace {
@@ -782,7 +782,7 @@ impl GsdvGuiApp {
                                 typography(ui, TextKind::Secondary, &display_path(&workspace.path));
                             } else {
                                 typography(ui, TextKind::Secondary, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "This workspace no longer exists.",
                                 ));
                             }
@@ -790,7 +790,7 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted.",
                         ));
                     ui.add_space(14.0);
@@ -798,20 +798,20 @@ impl GsdvGuiApp {
                         if workspace.is_some()
                             && primary_action(
                                 ui,
-                                i18n::text(self.common.app_language, "Close Workspace"),
+                                i18n::text(self.ctl.app_language, "Close Workspace"),
                             )
                             .clicked()
                         {
                             command = Some(DialogCommand::CloseWorkspace(index));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
                 }
                 AppDialog::CloseAgentColumn { index, column_id } => {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
                     let agent_count = workspace
                         .and_then(|workspace| {
                             workspace
@@ -832,14 +832,14 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Close Agent column?",
                                 ));
                             if let Some(workspace) = workspace {
                                 typography(ui, TextKind::Secondary, &workspace.name);
                             } else {
                                 typography(ui, TextKind::Secondary, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "This workspace no longer exists.",
                                 ));
                             }
@@ -847,7 +847,7 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text_with_arg(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "This closes the column and deletes {count} agent(s) in it.",
                             "{count}",
                             agent_count.to_string(),
@@ -855,19 +855,19 @@ impl GsdvGuiApp {
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.common.app_language, "Close Column"))
+                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Column"))
                                 .clicked()
                         {
                             command = Some(DialogCommand::CloseAgentColumn(index, column_id.clone()));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
                 }
                 AppDialog::CloseAgentSubagent { index, id } => {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
                     let subagent_name = workspace
                         .and_then(|workspace| {
                             workspace
@@ -880,7 +880,7 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Close subagent?",
                                 ));
                             if let Some(name) = subagent_name {
@@ -889,7 +889,7 @@ impl GsdvGuiApp {
                                 typography(ui, TextKind::Secondary, &workspace.name);
                             } else {
                                 typography(ui, TextKind::Secondary, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "This workspace no longer exists.",
                                 ));
                             }
@@ -897,19 +897,19 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "This closes the subagent and deletes its session state.",
                         ));
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if subagent_name.is_some()
-                            && primary_action(ui, i18n::text(self.common.app_language, "Close Subagent"))
+                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Subagent"))
                                 .clicked()
                         {
                             command = Some(DialogCommand::CloseAgent(index, id.clone()));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -919,21 +919,21 @@ impl GsdvGuiApp {
                     id,
                     mut name,
                 } => {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
                     let subagent_exists = workspace.is_some_and(|workspace| {
                         workspace
                             .subagents
                             .iter()
                             .any(|subagent| subagent.id == id)
                     });
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Rename subagent"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename subagent"));
                     if let Some(workspace) = workspace {
                         typography(ui, TextKind::Secondary, &workspace.name);
                     }
                     ui.add_space(12.0);
                     let response = ui.add(
                         egui_antd::Input::new(&mut name)
-                            .placeholder(i18n::text(self.common.app_language, "subagent name"))
+                            .placeholder(i18n::text(self.ctl.app_language, "subagent name"))
                             .width(f32::INFINITY),
                     );
                     if response.changed() {
@@ -947,10 +947,10 @@ impl GsdvGuiApp {
                     let mut save_requested = response.has_focus()
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Rename")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Rename")).clicked() {
                             save_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -960,7 +960,7 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::CloseAgentRow { index, row_index } => {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
                     let agent_count = workspace
                         .and_then(|workspace| workspace.agent_rows.get(row_index))
                         .map(|row| {
@@ -974,12 +974,12 @@ impl GsdvGuiApp {
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Close Agent row?"));
+                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Close Agent row?"));
                             if let Some(workspace) = workspace {
                                 typography(ui, TextKind::Secondary, &workspace.name);
                             } else {
                                 typography(ui, TextKind::Secondary, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "This workspace no longer exists.",
                                 ));
                             }
@@ -987,7 +987,7 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text_with_arg(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "This closes the row and deletes {count} agent(s) in it.",
                             "{count}",
                             agent_count.to_string(),
@@ -995,13 +995,13 @@ impl GsdvGuiApp {
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.common.app_language, "Close Row"))
+                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Row"))
                                 .clicked()
                         {
                             command = Some(DialogCommand::CloseAgentRow(index, row_index));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1021,13 +1021,13 @@ impl GsdvGuiApp {
                     mut session_id,
                 } => {
                     egui_antd::AntScrollArea::vertical().id_salt("add-subagent-form").show(ui, |ui| {
-                    let workspace = self.common.workspace.slots.get(index).map(|slot| &slot.data);
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "New subagent"));
+                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New subagent"));
                     if let Some(workspace) = workspace {
                         typography(ui, TextKind::Secondary, &workspace.name);
                     }
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "NAME"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "NAME"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut name)
                             .placeholder("reviewer, api-checker, ...")
@@ -1050,14 +1050,14 @@ impl GsdvGuiApp {
                         });
                     }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "AGENT TYPE"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "AGENT TYPE"));
                     let kinds = AgentKind::all();
                     let labels = kinds.map(|kind| kind.title());
                     let previous_agent_kind = agent_kind;
                     if let Some(choice) = dialog_choice(
                         ui,
                         ("add-subagent-agent-kind", index),
-                        i18n::text(self.common.app_language, "AGENT TYPE"),
+                        i18n::text(self.ctl.app_language, "AGENT TYPE"),
                         agent_kind.title(),
                         &labels,
                     ) {
@@ -1089,7 +1089,7 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(10.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "MODEL (OPTIONAL)",
                     ));
                     let model_response = ui.add(
@@ -1116,18 +1116,18 @@ impl GsdvGuiApp {
                     if agent_kind.supports_model_provider() {
                         ui.add_space(10.0);
                         typography(ui, TextKind::Secondary, i18n::text(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "MODEL PROVIDER (OPTIONAL)",
                         ));
                         let provider_before = agent_model_provider.clone();
                         agent_model_provider_picker(
                             ui,
-                            self.common.app_language,
+                            self.ctl.app_language,
                             ("add-subagent-model-provider", index),
                             agent_kind,
                             &mut agent_model_provider,
                             if agent_kind == AgentKind::Claude {
-                                &self.common.claude_provider_names
+                                &self.ctl.claude_provider_names
                             } else {
                                 &model_providers
                             },
@@ -1151,10 +1151,10 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(10.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "EFFORT (OPTIONAL)",
                     ));
-                    let default_effort = i18n::text(self.common.app_language, "Default effort");
+                    let default_effort = i18n::text(self.ctl.app_language, "Default effort");
                     let levels = agent_kind.effort_levels();
                     let labels: Vec<_> = std::iter::once(default_effort)
                         .chain(levels.iter().copied())
@@ -1162,7 +1162,7 @@ impl GsdvGuiApp {
                     if let Some(choice) = dialog_choice(
                         ui,
                         ("add-subagent-agent-effort", index),
-                        i18n::text(self.common.app_language, "EFFORT (OPTIONAL)"),
+                        i18n::text(self.ctl.app_language, "EFFORT (OPTIONAL)"),
                         if agent_effort.is_empty() { default_effort } else { &agent_effort },
                         &labels,
                     ) {
@@ -1185,10 +1185,10 @@ impl GsdvGuiApp {
                     if agent_kind.supports_fast_mode() {
                         ui.add_space(10.0);
                         typography(ui, TextKind::Secondary, i18n::text(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "FAST MODE (OPTIONAL)",
                         ));
-                        let labels = [i18n::text(self.common.app_language, "Default fast mode"), "On", "Off"];
+                        let labels = [i18n::text(self.ctl.app_language, "Default fast mode"), "On", "Off"];
                         let values = [None, Some(true), Some(false)];
                         let current = match agent_fast_mode {
                             None => labels[0],
@@ -1198,7 +1198,7 @@ impl GsdvGuiApp {
                         if let Some(choice) = dialog_choice(
                             ui,
                             ("add-subagent-agent-fast-mode", index),
-                            i18n::text(self.common.app_language, "FAST MODE (OPTIONAL)"),
+                            i18n::text(self.ctl.app_language, "FAST MODE (OPTIONAL)"),
                             current,
                             &labels,
                         ) {
@@ -1221,12 +1221,12 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(10.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "WORK-DIR (OPTIONAL)",
                     ));
                     let work_dir_response = ui.add(
                         egui_antd::Input::new(&mut agent_work_dir)
-                            .placeholder(i18n::text(self.common.app_language, "empty uses workspace root"))
+                            .placeholder(i18n::text(self.ctl.app_language, "empty uses workspace root"))
                             .width(f32::INFINITY),
                     );
                     if work_dir_response.changed() {
@@ -1247,12 +1247,12 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(10.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "CODE WORK-DIR (OPTIONAL)",
                     ));
                     let helix_work_dir_response = ui.add(
                         egui_antd::Input::new(&mut helix_work_dir)
-                            .placeholder(i18n::text(self.common.app_language, "extra path lookup for Code"))
+                            .placeholder(i18n::text(self.ctl.app_language, "extra path lookup for Code"))
                             .width(f32::INFINITY),
                     );
                     if helix_work_dir_response.changed() {
@@ -1273,12 +1273,12 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(10.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "SESSION ID (OPTIONAL)",
                     ));
                     let session_response = ui.add(
                         egui_antd::Input::new(&mut session_id)
-                            .placeholder(i18n::text(self.common.app_language, "resume an existing session"))
+                            .placeholder(i18n::text(self.ctl.app_language, "resume an existing session"))
                             .width(f32::INFINITY),
                     );
                     if session_response.changed() {
@@ -1311,7 +1311,7 @@ impl GsdvGuiApp {
                         if ui
                             .add_enabled(
                                 can_create,
-                                egui_antd::Button::primary(i18n::text(self.common.app_language, "Create")),
+                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
                             )
                             .clicked()
                         {
@@ -1380,11 +1380,11 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::RestartAgent { index, slot } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Restart agent?"));
+                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Restart agent?"));
                             if let Some(workspace) = workspace.as_ref() {
                                 typography(ui, TextKind::Secondary, &format!(
                                     "{} in {}",
@@ -1396,18 +1396,18 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "Resume keeps the stored session id. New clears the stored session and starts fresh.",
                     ));
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                         if workspace.is_some()
                             && secondary_action(
                                 ui,
-                                i18n::text(self.common.app_language, "Restart New"),
+                                i18n::text(self.ctl.app_language, "Restart New"),
                             )
                             .clicked()
                         {
@@ -1417,7 +1417,7 @@ impl GsdvGuiApp {
                         if workspace.is_some()
                             && primary_action(
                                 ui,
-                                i18n::text(self.common.app_language, "Restart Resume"),
+                                i18n::text(self.ctl.app_language, "Restart Resume"),
                             )
                             .clicked()
                         {
@@ -1431,11 +1431,11 @@ impl GsdvGuiApp {
                     slot,
                     next_kind,
                 } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
                         ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Switch agent?"));
+                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Switch agent?"));
                             if let Some(workspace) = workspace.as_ref() {
                                 typography(ui, TextKind::Secondary, &format!(
                                     "{} -> {}",
@@ -1448,18 +1448,18 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "Switching agent type clears this workspace's stored session id and starts a new session.",
                             ));
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.common.app_language, "Switch")).clicked()
+                            && primary_action(ui, i18n::text(self.ctl.app_language, "Switch")).clicked()
                         {
                             command = Some(DialogCommand::SwitchAgent(index, slot.clone(), next_kind));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1469,8 +1469,8 @@ impl GsdvGuiApp {
                     slot,
                     mut model,
                 } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Agent model"));
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Agent model"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
                             "{} · {}",
@@ -1480,13 +1480,13 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "MODEL (OPTIONAL)",
                     ));
                     let response = ui.add(
                         egui_antd::Input::new(&mut model)
                             .placeholder(i18n::text(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "empty uses global default",
                             ))
                             .width(f32::INFINITY),
@@ -1503,10 +1503,10 @@ impl GsdvGuiApp {
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let mut save_requested = enter_save;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             save_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1521,9 +1521,9 @@ impl GsdvGuiApp {
                     mut model_provider,
                     model_providers,
                 } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
                     let kind = workspace.as_ref().map_or(AgentKind::Codex, |item| item.agent_kind);
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Agent model provider"));
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Agent model provider"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
                             "{} · {}",
@@ -1533,13 +1533,13 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "MODEL PROVIDER (OPTIONAL)",
                     ));
                     let provider_before = model_provider.clone();
                     let response = agent_model_provider_picker(
                         ui,
-                        self.common.app_language,
+                        self.ctl.app_language,
                         ("set-agent-model-provider", index),
                         kind,
                         &mut model_provider,
@@ -1558,10 +1558,10 @@ impl GsdvGuiApp {
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let mut save_requested = enter_save;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             save_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1575,8 +1575,8 @@ impl GsdvGuiApp {
                     slot,
                     mut work_dir,
                 } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Agent work-dir"));
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Agent work-dir"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
                             "{} · {}",
@@ -1586,7 +1586,7 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "WORK-DIR (OPTIONAL)",
                     ));
                     let mut picked_work_dir = None;
@@ -1595,12 +1595,12 @@ impl GsdvGuiApp {
                             let response = ui.add(
                                 egui_antd::Input::new(&mut work_dir)
                                     .placeholder(i18n::text(
-                                        self.common.app_language,
+                                        self.ctl.app_language,
                                         "empty uses workspace root",
                                     ))
                                     .width((ui.available_width() - 96.0).max(160.0)),
                             );
-                            if secondary_action(ui, i18n::text(self.common.app_language, "Choose..."))
+                            if secondary_action(ui, i18n::text(self.ctl.app_language, "Choose..."))
                                 .clicked()
                             {
                                 let start_dir = work_dir_dialog_start_dir(
@@ -1639,10 +1639,10 @@ impl GsdvGuiApp {
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let mut save_requested = enter_save;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             save_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1656,8 +1656,8 @@ impl GsdvGuiApp {
                     slot,
                     mut work_dir,
                 } => {
-                    let workspace = self.agent_metadata_for_slot(index, &slot);
-                    typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Code work-dir"));
+                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
+                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Code work-dir"));
                     if let Some(workspace) = workspace.as_ref() {
                         typography(ui, TextKind::Secondary, &format!(
                             "{} · {}",
@@ -1667,7 +1667,7 @@ impl GsdvGuiApp {
                     }
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "CODE WORK-DIR (OPTIONAL)",
                     ));
                     let mut picked_work_dir = None;
@@ -1676,12 +1676,12 @@ impl GsdvGuiApp {
                             let response = ui.add(
                                 egui_antd::Input::new(&mut work_dir)
                                     .placeholder(i18n::text(
-                                        self.common.app_language,
+                                        self.ctl.app_language,
                                         "extra path lookup for Code",
                                     ))
                                     .width((ui.available_width() - 96.0).max(160.0)),
                             );
-                            if secondary_action(ui, i18n::text(self.common.app_language, "Choose..."))
+                            if secondary_action(ui, i18n::text(self.ctl.app_language, "Choose..."))
                                 .clicked()
                             {
                                 let start_dir = work_dir_dialog_start_dir(
@@ -1689,7 +1689,7 @@ impl GsdvGuiApp {
                                     workspace.as_ref().map(|workspace| workspace.path.as_path()),
                                 );
                                 let mut dialog = rfd::FileDialog::new().set_title(i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Code work-dir",
                                 ));
                                 if let Some(start_dir) = start_dir {
@@ -1722,10 +1722,10 @@ impl GsdvGuiApp {
                         && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     let mut save_requested = enter_save;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             save_requested = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1738,9 +1738,9 @@ impl GsdvGuiApp {
                     ui.horizontal(|ui| {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.common.app_language, "Switch theme?"));
+                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Switch theme?"));
                             typography(ui, TextKind::Secondary, &i18n::text_with_arg(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "The active agent will gracefully exit, then resume so it can reload terminal colors for {mode} mode.",
                                 "{mode}",
                                 theme_mode_label(next_mode),
@@ -1749,11 +1749,11 @@ impl GsdvGuiApp {
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Switch")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Switch")).clicked() {
                             command = Some(DialogCommand::ConfirmThemeSwitch(next_mode));
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1763,11 +1763,11 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
                             typography(ui, TextKind::Strong, i18n::text(
-                                    self.common.app_language,
+                                    self.ctl.app_language,
                                     "Agent exited abnormally",
                                 ));
                             typography(ui, TextKind::Secondary, &i18n::text_with_arg(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "The embedded agent process ended with {status}. You can try the same command outside gsdv to inspect the failure.",
                                 "{status}",
                                 &exit.status,
@@ -1775,24 +1775,24 @@ impl GsdvGuiApp {
                         });
                     });
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.common.app_language, "Command"));
+                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Command"));
                     egui_antd::typography_block(ui, egui_antd::TypographyBlock::Preformatted, &exit.command);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         "If you confirm, gsdv will start this workspace's agent again without resume. Cancel leaves the terminal as-is.",
                     ));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_action(
                             ui,
-                            i18n::text(self.common.app_language, "Start Without Resume"),
+                            i18n::text(self.ctl.app_language, "Start Without Resume"),
                         )
                         .clicked()
                         {
                             command = Some(DialogCommand::RestartWithoutResume);
                             next_dialog = None;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel")).clicked() {
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1801,21 +1801,21 @@ impl GsdvGuiApp {
                     help_dialog_content(
                         ui,
                         current_help_area(
-                            self.current_workspace(),
-                            self.workspace_terminal_drawer_is_open(),
-                            self.helix_drawer_is_open(),
-                            self.layer(LayerKind::Notifications).is_some(),
+                            self.ctl.current_workspace(),
+                            self.ctl.workspace_terminal_drawer_is_open(),
+                            self.ctl.helix_drawer_is_open(),
+                            self.ctl.layer(LayerKind::Notifications).is_some(),
                         ),
-                        self.common.app_language,
+                        self.ctl.app_language,
                     );
                     ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Close")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Close")).clicked() {
                             next_dialog = None;
                         }
                     });
                 }
                 AppDialog::Settings => {
-                    let language = self.common.app_language;
+                    let language = self.ctl.app_language;
                     let footer_height = 40.0;
                     egui_antd::AntScrollArea::vertical()
                         .id_salt("settings-dialog-scroll")
@@ -1826,7 +1826,7 @@ impl GsdvGuiApp {
                             settings_row(
                                 ui,
                                 i18n::text(language, "Theme"),
-                                i18n::text(language, match self.common.workspace.theme_mode {
+                                i18n::text(language, match self.ctl.workspace.theme_mode {
                                     theme::ThemeMode::Light => "Light",
                                     theme::ThemeMode::Dark => "Dark",
                                 }),
@@ -1847,27 +1847,27 @@ impl GsdvGuiApp {
                                 "live hook events (memory only)",
                             );
                             ui.add_space(6.0);
-                            if language_settings_editor(ui, &mut self.common.app_language) {
-                                i18n::apply_component_locale(ui.ctx(), self.common.app_language);
-                                self.common.pending_language_settings_save = true;
+                            if language_settings_editor(ui, &mut self.ctl.app_language) {
+                                i18n::apply_component_locale(ui.ctx(), self.ctl.app_language);
+                                self.ctl.pending_language_settings_save = true;
                             }
                             if default_agent_settings_editor(
                                 ui,
-                                &mut self.common.default_agent_kind,
+                                &mut self.ctl.default_agent_kind,
                                 language,
                             ) {
-                                self.common.workspace.agent_launch.kind = self.common.default_agent_kind;
-                                self.common.pending_default_agent_kind_save = true;
+                                self.ctl.workspace.agent_launch.kind = self.ctl.default_agent_kind;
+                                self.ctl.pending_default_agent_kind_save = true;
                             }
                             ui.add_space(6.0);
                             let previous_remote_settings =
-                                self.common.runtime_settings.remote_server_settings();
-                            if runtime_settings_editor(ui, &mut self.common.runtime_settings, language) {
-                                self.common.pending_runtime_settings_save = true;
+                                self.ctl.runtime_settings.remote_server_settings();
+                            if runtime_settings_editor(ui, &mut self.ctl.runtime_settings, language) {
+                                self.ctl.pending_runtime_settings_save = true;
                                 if previous_remote_settings
-                                    != self.common.runtime_settings.remote_server_settings()
+                                    != self.ctl.runtime_settings.remote_server_settings()
                                 {
-                                    self.common.pending_remote_server_restart = true;
+                                    self.ctl.pending_remote_server_restart = true;
                                 }
                             }
                             ui.add_space(6.0);
@@ -1888,13 +1888,13 @@ impl GsdvGuiApp {
                                 self.pending_font_settings_save = true;
                             }
                             ui.add_space(6.0);
-                            if network_settings_editor(ui, &mut self.common.workspace.network_settings, language) {
-                                self.common.pending_network_settings_save = true;
+                            if network_settings_editor(ui, &mut self.ctl.workspace.network_settings, language) {
+                                self.ctl.pending_network_settings_save = true;
                             }
                             ui.add_space(6.0);
                             if network_settings_changed_since(
-                                self.common.network_settings_dialog_baseline.as_ref(),
-                                &self.common.workspace.network_settings,
+                                self.ctl.network_settings_dialog_baseline.as_ref(),
+                                &self.ctl.workspace.network_settings,
                             ) {
                                 egui_antd::typography(ui, egui_antd::TextKind::Warning, i18n::text(
                                             language,
@@ -1919,9 +1919,9 @@ impl GsdvGuiApp {
                     });
                 }
                 AppDialog::About => {
-                    about_dialog_content(ui, self.common.app_language);
+                    about_dialog_content(ui, self.ctl.app_language);
                     ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "Close")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Close")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1933,7 +1933,7 @@ impl GsdvGuiApp {
                             typography(ui, TextKind::Body, message);
                         });
                     ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
-                        if primary_action(ui, i18n::text(self.common.app_language, "OK")).clicked() {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "OK")).clicked() {
                             next_dialog = None;
                         }
                     });
@@ -1941,7 +1941,7 @@ impl GsdvGuiApp {
             });
 
         if next_dialog.as_ref() != Some(&dialog) || command.is_some() {
-            self.queue_app_event(AppEvent::DialogAction(
+            self.queue_frontend_event(AppEvent::DialogAction(
                 id,
                 DialogAction::App {
                     target: dialog.workspace_target_mut().map(|index| *index),
@@ -1954,7 +1954,7 @@ impl GsdvGuiApp {
 
     /// 绘制独立的工作流二级确认层，例如 Cancel -> 保留底下的工作流面板。
     pub(super) fn quick_dialog(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.layer_id(LayerKind::Quick) else {
+        let Some(id) = self.ctl.layer_id(LayerKind::Quick) else {
             return;
         };
         let mut close = false;
@@ -1968,7 +1968,7 @@ impl GsdvGuiApp {
             };
             self.ant_modal(id).show(
                 ctx,
-                app_dialog_title(&overlay_dialog, self.common.app_language),
+                app_dialog_title(&overlay_dialog, self.ctl.app_language),
                 Vec2::new(500.0, 260.0),
                 app_overlay::AppModal::actions_only(),
                 |ui| {
@@ -1976,23 +1976,23 @@ impl GsdvGuiApp {
                         egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
                         ui.vertical(|ui| {
                         typography(ui, TextKind::Strong, i18n::text(
-                                self.common.app_language,
+                                self.ctl.app_language,
                                 "You have unsaved workflow changes",
                             ));
                         typography(ui, TextKind::Secondary, i18n::text(
-                            self.common.app_language,
+                            self.ctl.app_language,
                             "Save both panes before switching, discard edits, or stay here.",
                         ));
                     });
                     });
                     ui.add_space(18.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Cancel"))
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel"))
                             .clicked()
                         {
                             close = true;
                         }
-                        if secondary_action(ui, i18n::text(self.common.app_language, "Discard"))
+                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard"))
                             .clicked()
                         {
                             command = Some(DialogCommand::DiscardWorkflowThenSelect(
@@ -2001,9 +2001,7 @@ impl GsdvGuiApp {
                             ));
                             close = true;
                         }
-                        if primary_action(ui, i18n::text(self.common.app_language, "Save"))
-                            .clicked()
-                        {
+                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
                             command = Some(DialogCommand::SaveWorkflowThenSelect(
                                 target.clone(),
                                 open_mode,
@@ -2016,7 +2014,7 @@ impl GsdvGuiApp {
         }
 
         if close {
-            self.queue_app_event(AppEvent::DialogAction(id, DialogAction::Quick(command)));
+            self.queue_frontend_event(AppEvent::DialogAction(id, DialogAction::Quick(command)));
         }
     }
 
@@ -2029,7 +2027,7 @@ impl GsdvGuiApp {
     ) {
         // 排队期间工作区可能切换，或者原来的窗口已被替换。
         // 按实例核对，避免把旧输入应用到刚打开的新窗口。
-        if self.top_input_layer().is_none_or(|(top, _)| top != id) {
+        if self.ctl.top_input_layer().is_none_or(|(top, _)| top != id) {
             return;
         }
         match action {
@@ -2042,7 +2040,7 @@ impl GsdvGuiApp {
                 let Some(ScopedLayer {
                     layer: AppLayer::App(dialog),
                     ..
-                }) = self.common.overlays.get_mut(id)
+                }) = self.ctl.overlays.get_mut(id)
                 else {
                     return;
                 };
@@ -2050,36 +2048,36 @@ impl GsdvGuiApp {
                     return;
                 }
 
-                let same_form = matches!((self.layer(LayerKind::App), &next),
+                let same_form = matches!((self.ctl.layer(LayerKind::App), &next),
                     (Some(AppLayer::App(old)), Some(new)) if std::mem::discriminant(old) == std::mem::discriminant(new));
                 let restart_network = matches!(
-                    self.layer(LayerKind::App),
+                    self.ctl.layer(LayerKind::App),
                     Some(AppLayer::App(AppDialog::Settings))
                 ) && !matches!(next, Some(AppDialog::Settings))
                     && network_settings_changed_since(
-                        self.common.network_settings_dialog_baseline.as_ref(),
-                        &self.common.workspace.network_settings,
+                        self.ctl.network_settings_dialog_baseline.as_ref(),
+                        &self.ctl.workspace.network_settings,
                     );
                 if same_form && let Some(next) = next {
-                    self.common.overlays.get_mut(id).unwrap().layer = AppLayer::App(next);
+                    self.ctl.overlays.get_mut(id).unwrap().layer = AppLayer::App(next);
                 } else {
-                    self.set_active_app_dialog(next);
+                    self.ctl.set_active_app_dialog(next);
                 }
                 if restart_network {
-                    self.restart_open_terminal_hosts_for_network_settings();
+                    self.ctl.restart_open_terminal_hosts_for_network_settings();
                 }
                 if let Some(command) = command {
                     self.apply_dialog_command(ctx, command);
                 }
                 if !matches!(
-                    self.layer(LayerKind::App),
+                    self.ctl.layer(LayerKind::App),
                     Some(AppLayer::App(AppDialog::AddSubagent { .. }))
                 ) {
-                    self.common.pending_workflow_agent_binding = None;
+                    self.ctl.pending_workflow_agent_binding = None;
                 }
             }
             DialogAction::Quick(command) => {
-                self.set_workflow_quick_overlay_dialog(None);
+                self.ctl.set_workflow_quick_overlay_dialog(None);
                 if let Some(command) = command {
                     self.apply_dialog_command(ctx, command);
                 }
@@ -2090,11 +2088,13 @@ impl GsdvGuiApp {
     /// 执行通过实例校验的按钮动作，例如 Save -> 保存文档并切换。
     fn apply_dialog_command(&mut self, ctx: &egui::Context, command: DialogCommand) {
         match command {
-            DialogCommand::NmkAgent(path, id, action) => self.queue_app_event(AppEvent::Workspace(
-                WorkspaceEvent::Nmk(RuntimeEvent::AgentAction(path, id, action)),
-            )),
+            DialogCommand::NmkAgent(path, id, action) => {
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    RuntimeEvent::AgentAction(path, id, action),
+                )))
+            }
             DialogCommand::NmkWorkspaceModels(path, models, defaults) => {
-                self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                     RuntimeEvent::WorkspaceModels(path, models, defaults),
                 )));
             }
@@ -2105,25 +2105,28 @@ impl GsdvGuiApp {
                 self.open_recent_agent_helix_target(ctx, target);
             }
             DialogCommand::SaveThenOpen(target) => {
-                self.save_active_document();
+                self.ctl.save_active_document();
                 if self
+                    .ctl
                     .active_document()
                     .is_none_or(|document| document.save_error.is_none())
                 {
-                    self.open_file_now(target);
+                    self.ctl.open_file_now(target);
                 }
             }
             DialogCommand::DiscardThenOpen(target) => {
                 self.discard_and_open_file(target);
             }
             DialogCommand::SaveWorkflowThenSelect(target, open_mode) => {
-                self.save_active_workflow_step_with_mode(Some(target), open_mode);
+                self.ctl
+                    .save_active_workflow_step_with_mode(Some(target), open_mode);
             }
             DialogCommand::DiscardWorkflowThenSelect(target, open_mode) => {
-                self.open_workflow_target_now_with_mode(target, open_mode);
+                self.ctl
+                    .open_workflow_target_now_with_mode(target, open_mode);
             }
             DialogCommand::MutateWorkflow(request) => {
-                self.request_workflow_mutation(request);
+                self.ctl.request_workflow_mutation(request);
             }
             DialogCommand::CreateMarkdown(dir, name) => {
                 self.create_markdown_file(dir, name);
@@ -2138,19 +2141,19 @@ impl GsdvGuiApp {
                 self.delete_outline_path(path, is_dir);
             }
             DialogCommand::CloseWorkspace(index) => {
-                self.close_workspace(index);
+                self.ctl.close_workspace(index);
             }
             DialogCommand::CloseAgentColumn(index, column_id) => {
-                self.remove_agent_column(index, &column_id);
+                self.ctl.remove_agent_column(index, &column_id);
             }
             DialogCommand::CloseAgent(index, id) => {
-                self.remove_subagent(index, &id);
+                self.ctl.remove_subagent(index, &id);
             }
             DialogCommand::RenameAgent(index, id, name) => {
-                self.rename_subagent(index, &id, name);
+                self.ctl.rename_subagent(index, &id, name);
             }
             DialogCommand::CloseAgentRow(index, row_index) => {
-                self.remove_agent_row(index, row_index);
+                self.ctl.remove_agent_row(index, row_index);
             }
             DialogCommand::AddAgent(
                 index,
@@ -2166,15 +2169,15 @@ impl GsdvGuiApp {
                 session_id,
             ) => {
                 let workflow_binding = self
-                    .common
+                    .ctl
                     .pending_workflow_agent_binding
                     .take()
                     .filter(|(binding_ws, _)| {
-                        self.common.workspace.slot_index(*binding_ws) == Some(index)
+                        self.ctl.workspace.slot_index(*binding_ws) == Some(index)
                     })
                     .map(|(_, binding)| binding);
                 if let Some(binding) = workflow_binding {
-                    self.add_workflow_agent(
+                    self.ctl.add_workflow_agent(
                         index,
                         binding,
                         name,
@@ -2188,7 +2191,7 @@ impl GsdvGuiApp {
                         session_id,
                     );
                 } else {
-                    self.add_subagent(
+                    self.ctl.add_subagent(
                         index,
                         column_id,
                         name,
@@ -2204,22 +2207,24 @@ impl GsdvGuiApp {
                 }
             }
             DialogCommand::RestartAgent(index, slot, resume) => {
-                self.restart_agent_slot(index, slot, resume);
+                self.ctl.restart_agent_slot(index, slot, resume);
             }
             DialogCommand::SwitchAgent(index, slot, next_kind) => {
-                self.switch_agent_slot_kind(index, slot, next_kind);
+                self.ctl.switch_agent_slot_kind(index, slot, next_kind);
             }
             DialogCommand::SetAgentModel(index, slot, model) => {
-                self.set_agent_slot_model(index, slot, model);
+                self.ctl.set_agent_slot_model(index, slot, model);
             }
             DialogCommand::SetAgentModelProvider(index, slot, model_provider) => {
-                self.set_agent_slot_model_provider(index, slot, model_provider);
+                self.ctl
+                    .set_agent_slot_model_provider(index, slot, model_provider);
             }
             DialogCommand::SetAgentWorkDir(index, slot, work_dir) => {
-                self.set_agent_slot_work_dir(index, slot, work_dir);
+                self.ctl.set_agent_slot_work_dir(index, slot, work_dir);
             }
             DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir) => {
-                self.set_agent_slot_helix_work_dir(index, slot, work_dir);
+                self.ctl
+                    .set_agent_slot_helix_work_dir(index, slot, work_dir);
             }
             DialogCommand::ConfirmThemeSwitch(mode) => {
                 self.apply_theme_switch(ctx, mode);

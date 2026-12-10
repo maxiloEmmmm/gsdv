@@ -90,8 +90,9 @@ struct Layout {
 impl Picker {
     /// Make useful entry points, e.g. Home, the current workspace and its filesystem root.
     fn new(app: &WorkspaceApp) -> Self {
-        let tr = |text| i18n::text(app.common.app_language, text);
+        let tr = |text| i18n::text(app.ctl.app_language, text);
         let workspace = app
+            .ctl
             .current_workspace()
             .map(|workspace| workspace.path.clone());
         let home = gsdv_core::home::home_dir();
@@ -354,7 +355,7 @@ impl TuiState {
         let mut picker = Picker::new(app);
         let listing = picker.select(0, 0);
         app.open_tui_layer(TuiLayer::DirectoryPicker(picker));
-        if let Some((id, _)) = app.top_input_layer()
+        if let Some((id, _)) = app.ctl.top_input_layer()
             && let Some((request, path)) = listing
         {
             list(app, id, request, path);
@@ -369,7 +370,7 @@ impl TuiState {
         key: PathBuf,
         app: &mut WorkspaceApp,
     ) {
-        let Some(workspace) = app.current_workspace() else {
+        let Some(workspace) = app.ctl.current_workspace() else {
             return;
         };
         let parent = gsdv_core::workspace::controller::filesystem::home_outline_key_dir(&key)
@@ -385,7 +386,7 @@ impl TuiState {
         ]
         .into_iter()
         .map(|(label, kind)| MenuItem {
-            label: i18n::text(app.common.app_language, label).into(),
+            label: i18n::text(app.ctl.app_language, label).into(),
             action: Some(MenuAction::Form(create_form(
                 parent.clone(),
                 owner.clone(),
@@ -405,8 +406,8 @@ impl TuiState {
             self.handle_mouse(*mouse, app);
             return;
         }
-        let language = app.common.app_language;
-        let Some((id, _)) = app.top_input_layer() else {
+        let language = app.ctl.app_language;
+        let Some((id, _)) = app.ctl.top_input_layer() else {
             return;
         };
         let Some(TuiLayer::DirectoryPicker(picker)) = app.tui_layer_mut(id) else {
@@ -561,7 +562,7 @@ impl TuiState {
 
     /// Consume a background listing or creation result, e.g. create a folder and select it in the next column.
     pub(super) fn directory_event(&mut self, event: Event, app: &mut WorkspaceApp) {
-        let language = app.common.app_language;
+        let language = app.ctl.app_language;
         match event {
             Event::Listed {
                 id,
@@ -604,7 +605,7 @@ impl TuiState {
                 result,
             } => {
                 let Some(index) = app
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .iter()
@@ -615,13 +616,14 @@ impl TuiState {
                 };
                 match result {
                     Ok(absolute) => {
-                        app.queue_app_event(AppEvent::TuiAction(
+                        app.queue_frontend_event(AppEvent::TuiAction(
                             TuiAppAction::ExpandOutlineDirectory {
                                 index,
                                 key: key.clone(),
                             },
                         ));
-                        if app.active_workspace() == index && app.tui_page() == Page::Directory {
+                        if app.ctl.active_workspace() == index && app.tui_page() == Page::Directory
+                        {
                             let browser = &mut self.directory_browser;
                             browser.selected_dirs.truncate(depth);
                             browser.selected_dirs.push(key);
@@ -639,7 +641,7 @@ impl TuiState {
                             }
                         }
                     }
-                    Err(error) if app.active_workspace() == index => {
+                    Err(error) if app.ctl.active_workspace() == index => {
                         app.open_tui_layer(TuiLayer::Confirm(termframe::widgets::Confirm::new(
                             error,
                             TuiAppAction::Acknowledge,
