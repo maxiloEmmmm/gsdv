@@ -619,7 +619,7 @@ impl GsdvGuiApp {
             if let Some(dialog) = workflow_header_dialog {
                 self.set_active_app_dialog(Some(dialog));
             } else if init_workflow_root {
-                self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
+                self.request_workflow_mutation(WorkflowMutationRequest::InitRoot);
             } else if scan_sub_workflows {
                 self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
             }
@@ -754,7 +754,7 @@ impl GsdvGuiApp {
             .unwrap_or_default();
         let workflow_not_initialized = workflow_root_missing(tree.as_ref());
         if tree.is_none() && !loading && load_error.is_none() {
-            self.request_workflow_tree_refresh(ui.ctx(), self.active_workspace());
+            self.request_workflow_tree_refresh(self.active_workspace());
         }
         let mut target = None;
         let mut toggled_project_key = None;
@@ -882,7 +882,7 @@ impl GsdvGuiApp {
         } else if let Some(dialog) = context_dialog {
             self.set_active_app_dialog(Some(dialog));
         } else if init_workflow_root {
-            self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
+            self.request_workflow_mutation(WorkflowMutationRequest::InitRoot);
         } else if scan_sub_workflows {
             self.request_sub_workflow_scan(ui.ctx(), self.active_workspace());
         } else if let Some(path) = copy_path {
@@ -1304,7 +1304,7 @@ impl GsdvGuiApp {
                 });
         }
         if let Some(action) = agent_tab_action {
-            self.handle_agent_tab_action(ui.ctx(), action);
+            self.handle_agent_tab_action(action);
         }
     }
 
@@ -1729,7 +1729,7 @@ impl GsdvGuiApp {
             self.select_agent_column_slot(row_index, column_index, slot);
         }
         if let Some(action) = agent_tab_action.take() {
-            self.handle_agent_tab_action(ui.ctx(), action);
+            self.handle_agent_tab_action(action);
         }
         if body_rect.height() > 1.0 {
             let mut body_ui = ui.new_child(
@@ -2442,7 +2442,7 @@ impl GsdvGuiApp {
                 if primary_action(ui, i18n::text(self.common.app_language, "Create root.md"))
                     .clicked()
                 {
-                    self.request_workflow_mutation(ui.ctx(), WorkflowMutationRequest::InitRoot);
+                    self.request_workflow_mutation(WorkflowMutationRequest::InitRoot);
                 }
             });
             return;

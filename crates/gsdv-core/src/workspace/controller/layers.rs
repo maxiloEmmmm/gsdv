@@ -79,6 +79,31 @@ impl AppLayer {
         }
     }
 }
+/// Layer kinds a frontend routes input to; a constant the frontend passes at construction.
+///
+/// Example: TUI -> `LayerMask::of(&[Native, LivePanel, ImageGallery, Pomodoro])`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerMask(u16);
+impl LayerMask {
+    /// Mask holding exactly these kinds. Example: `of(&[Native])` -> only Native.
+    pub const fn of(kinds: &[LayerKind]) -> Self {
+        let mut bits = 0;
+        let mut i = 0;
+        while i < kinds.len() {
+            bits |= 1 << kinds[i] as u16;
+            i += 1;
+        }
+        Self(bits)
+    }
+    /// Mask holding every kind but these. Example: `all_except(&[Toast])` -> Toast never takes input.
+    pub const fn all_except(kinds: &[LayerKind]) -> Self {
+        Self(!Self::of(kinds).0)
+    }
+    /// Whether the kind is in the mask. Example: TUI mask has Native -> true.
+    pub const fn has(self, kind: LayerKind) -> bool {
+        self.0 & (1 << kind as u16) != 0
+    }
+}
 /// One window-global or workspace-local instance, e.g. a confirmation in workspace A.
 pub struct ScopedLayer {
     /// Workspace root for local instances, or None for the whole window / empty window.

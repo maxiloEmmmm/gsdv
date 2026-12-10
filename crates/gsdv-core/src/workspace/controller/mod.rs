@@ -48,6 +48,8 @@ pub mod layers;
 pub use layers::*;
 pub mod context;
 pub use context::*;
+pub mod effect;
+pub use effect::*;
 pub mod workflow;
 pub use workflow::*;
 pub mod overlay;

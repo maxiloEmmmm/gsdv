@@ -62,13 +62,114 @@ pub trait WorkspacesActions: WorkspaceHost {
             self.switch_workspace(index);
         }
     }
+    /// Apply an add-workspace task result: switch to an open one or append the new workspace.
+    ///
+    /// Example: `New("/r/b")` with one open workspace -> b appended at index 1 and shown.
+    fn apply_workspace_add_result(&mut self, result: Result<WorkspaceAddTaskResult, String>) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.set_active_app_dialog(Some(AppDialog::Message {
+                    title: i18n::text(self.app_language, "Add Workspace Failed").to_string(),
+                    message: error,
+                }));
+                return;
+            }
+        };
+        match result {
+            WorkspaceAddTaskResult::Existing { ws, path } => {
+                let runtime = &self.workspace;
+                if let Some(index) = runtime
+                    .slot_index(ws)
+                    .filter(|&index| runtime.slots[index].data.path == path)
+                    .or_else(|| runtime.slot_index_by_path(&path))
+                {
+                    self.switch_workspace(index);
+                }
+                return;
+            }
+            WorkspaceAddTaskResult::New { mut workspace } => {
+                if let Some(index) = self.workspace.slot_index_by_path(&workspace.path) {
+                    self.switch_workspace(index);
+                    return;
+                }
+                if let Some(recent) = self.pending_closed_nmk.remove(&workspace.path) {
+                    workspace.nmk = Arc::unwrap_or_clone(recent);
+                }
+                self.workspace.slots.push(WorkspaceSlot::new(*workspace));
+            }
+        }
+        let ws = self.workspace.slots[self.workspace.slots.len() - 1].id;
+        self.push_effect(Effect::WorkspaceOpened(ws));
+        self.overlays
+            .retain(|_, entry| entry.owner.is_some() || entry.layer.kind() != LayerKind::App);
+        let index = self.workspace.slots.len() - 1;
+        self.workspace.restore_nmk_mode(index);
+        if index == 0 {
+            // 从空窗口打开首个工作区时，用它替换启动占位页。
+            let route = self.remembered_workspace_route(index);
+            self.router.replace(route);
+            self.enter_nmk_workspace();
+        } else {
+            self.activate_workspace_route(index);
+        }
+        self.ensure_active_workspace_visible();
+        self.mark_extra_tools_scan_due();
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+        self.persist_workspaces();
+    }
+    /// Remove a workspace once its sidecars are deleted; a failure only reports.
+    ///
+    /// Example: close the middle of three (rail position 1) -> slot removed, frontends told
+    /// `WorkspaceClosed { position: 1 }`.
+    fn close_workspace_done(&mut self, ws: WorkspaceId, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.set_active_app_dialog(Some(AppDialog::Message {
+                title: i18n::text(self.app_language, "Close Workspace Failed").to_string(),
+                message: error,
+            }));
+            return;
+        }
+        // 找不到说明已经关闭。
+        let Some(index) = self.workspace.slot_index(ws) else {
+            return;
+        };
+        let workspace_path = self.workspace.slots[index].data.path.clone();
+        self.forget_workspace_overlays(index, &workspace_path);
+        let closed = self.workspace.slots.remove(index);
+        self.pending_closed_nmk
+            .insert(closed.data.path, Arc::new(closed.data.nmk));
+        // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
+        self.close_workspace_panels(&workspace_path);
+        self.forget_closed_workspace(ws, index);
+        self.enter_nmk_workspace();
+        self.ensure_active_workspace_visible();
+        self.mark_extra_tools_scan_due();
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+        self.persist_workspaces();
+        self.push_effect(Effect::WorkspaceClosed {
+            ws,
+            position: index,
+        });
+    }
+    /// Drop runtime state that cannot follow a workspace to a new root.
+    ///
+    /// Example: Agent running in `/repo/a`, switch to `/repo/b` -> no terminal host; frontends
+    /// drop their derived state through `WorkspaceReset`.
+    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
+            return;
+        };
+        slot.reset_for_directory_change();
+        let ws = slot.id;
+        self.push_effect(Effect::WorkspaceReset(ws));
+    }
     /// 应用本地 workspace 目录切换后台任务结果。
     ///
     /// 适用场景：目录选择器返回后只切换当前 workspace root。
     /// 例：`Changed(index=1)` -> index 1 保留 Agent 身份并换成新 path。
     fn apply_workspace_directory_change_result(
         &mut self,
-        _ctx: &Self::Context,
         result: Result<WorkspaceDirectoryChangeTaskResult, String>,
     ) {
         let result = match result {
@@ -192,7 +293,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         self.set_active_app_dialog(Some(AppDialog::CloseWorkspace { index }));
     }
     /// 确认关闭 workspace 后派发 sidecar 删除任务。
-    fn close_workspace(&mut self, ctx: &Self::Context, index: usize) {
+    fn close_workspace(&mut self, index: usize) {
         if index >= self.workspace.slots.len() {
             return;
         }
@@ -202,7 +303,7 @@ pub trait WorkspacesActions: WorkspaceHost {
             message: i18n::text(self.app_language, "Closing workspace...").to_string(),
         }));
         let ws = self.workspace.slots[index].id;
-        self.spawn_workspace_close_sidecar_delete_task(ctx, ws, workspace_path);
+        self.spawn_workspace_close_sidecar_delete_task(ws, workspace_path);
     }
     fn switch_workspace(&mut self, index: usize) {
         if index < self.workspace.slots.len() && index != self.active_workspace() {
@@ -215,7 +316,6 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Adds a named subagent to a workspace and selects it.
     fn add_subagent(
         &mut self,
-        ctx: &Self::Context,
         index: usize,
         column_id: String,
         name: String,
@@ -300,7 +400,7 @@ pub trait WorkspacesActions: WorkspaceHost {
             states.entry(slot).or_default();
         }
         self.persist_workspaces();
-        self.spawn_terminal_host_for_workspace(ctx, index, TerminalSurfaceKind::Agent);
+        self.spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Agent);
     }
     /// Adds a visible Agent column to one row and returns its stable id.
     fn add_agent_column(&mut self, index: usize, row_index: usize) -> Option<String> {
@@ -350,7 +450,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         Some(id)
     }
     /// Removes a non-primary Agent column and deletes all subagents inside it.
-    fn remove_agent_column(&mut self, ctx: &Self::Context, index: usize, column_id: &str) {
+    fn remove_agent_column(&mut self, index: usize, column_id: &str) {
         let Some((row_index, column_index, slots)) = self
             .workspace
             .slots
@@ -379,7 +479,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         }
         for slot in slots {
             if let data::AgentColumnSlot::Subagent(id) = slot {
-                self.remove_subagent(ctx, index, &id);
+                self.remove_subagent(index, &id);
             }
         }
         if let Some(workspace) = self
@@ -400,7 +500,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Removes a non-primary Agent row and deletes all subagents inside it.
-    fn remove_agent_row(&mut self, ctx: &Self::Context, index: usize, row_index: usize) {
+    fn remove_agent_row(&mut self, index: usize, row_index: usize) {
         if row_index == 0 {
             return;
         }
@@ -421,7 +521,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         };
         for slot in slots {
             if let data::AgentColumnSlot::Subagent(id) = slot {
-                self.remove_subagent(ctx, index, &id);
+                self.remove_subagent(index, &id);
             }
         }
         if let Some(workspace) = self
@@ -440,7 +540,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Removes one subagent and shuts down its terminal host.
-    fn remove_subagent(&mut self, _ctx: &Self::Context, index: usize, id: &str) {
+    fn remove_subagent(&mut self, index: usize, id: &str) {
         let slot = AgentSlotId::Subagent(id.to_string());
         let Some(workspace) = self
             .workspace
@@ -528,7 +628,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Moves one subagent one tab to the left inside its Agent column.
-    fn move_subagent_left(&mut self, ctx: &Self::Context, index: usize, column_id: &str, id: &str) {
+    fn move_subagent_left(&mut self, index: usize, column_id: &str, id: &str) {
         let Some(current) = self.column_subagent_index(index, column_id, id) else {
             return;
         };
@@ -539,39 +639,21 @@ pub trait WorkspacesActions: WorkspaceHost {
         {
             return;
         }
-        self.move_subagent_to_position(ctx, index, column_id, id, current - 1);
+        self.move_subagent_to_position(index, column_id, id, current - 1);
     }
     /// Moves one subagent one tab to the right inside its Agent column.
-    fn move_subagent_right(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        column_id: &str,
-        id: &str,
-    ) {
+    fn move_subagent_right(&mut self, index: usize, column_id: &str, id: &str) {
         let Some(current) = self.column_subagent_index(index, column_id, id) else {
             return;
         };
-        self.move_subagent_to_position(ctx, index, column_id, id, current + 1);
+        self.move_subagent_to_position(index, column_id, id, current + 1);
     }
     /// Moves one subagent to the first subagent tab inside its Agent column.
-    fn move_subagent_to_head(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        column_id: &str,
-        id: &str,
-    ) {
-        self.move_subagent_to_position(ctx, index, column_id, id, 0);
+    fn move_subagent_to_head(&mut self, index: usize, column_id: &str, id: &str) {
+        self.move_subagent_to_position(index, column_id, id, 0);
     }
     /// Moves one subagent to the last subagent tab inside its Agent column.
-    fn move_subagent_to_tail(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        column_id: &str,
-        id: &str,
-    ) {
+    fn move_subagent_to_tail(&mut self, index: usize, column_id: &str, id: &str) {
         let Some(column) = self
             .workspace
             .slots
@@ -589,14 +671,13 @@ pub trait WorkspacesActions: WorkspaceHost {
         let Some(target) = column.tabs.len().checked_sub(1) else {
             return;
         };
-        self.move_subagent_to_position(ctx, index, column_id, id, target);
+        self.move_subagent_to_position(index, column_id, id, target);
     }
     /// Moves one subagent to a neighboring column in the same Agent row.
     ///
     /// Example: row 0 col 1 with `direction = -1` -> append to row 0 col 0.
     fn move_subagent_to_adjacent_column(
         &mut self,
-        ctx: &Self::Context,
         index: usize,
         row_index: usize,
         column_index: usize,
@@ -607,7 +688,6 @@ pub trait WorkspacesActions: WorkspaceHost {
             return;
         };
         self.move_subagent_to_grid_cell(
-            ctx,
             index,
             row_index,
             column_index,
@@ -621,7 +701,6 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Example: row 2 col 3 with `direction = -1` -> append to row 1 col 0.
     fn move_subagent_to_adjacent_row(
         &mut self,
-        ctx: &Self::Context,
         index: usize,
         row_index: usize,
         column_index: usize,
@@ -631,24 +710,10 @@ pub trait WorkspacesActions: WorkspaceHost {
         let Some(target_row_index) = row_index.checked_add_signed(direction) else {
             return;
         };
-        self.move_subagent_to_grid_cell(
-            ctx,
-            index,
-            row_index,
-            column_index,
-            target_row_index,
-            0,
-            id,
-        );
+        self.move_subagent_to_grid_cell(index, row_index, column_index, target_row_index, 0, id);
     }
     /// Moves one subagent from the source workspace to another workspace.
-    fn move_subagent_to_workspace(
-        &mut self,
-        _ctx: &Self::Context,
-        source_index: usize,
-        id: &str,
-        target_index: usize,
-    ) {
+    fn move_subagent_to_workspace(&mut self, source_index: usize, id: &str, target_index: usize) {
         if source_index == target_index
             || source_index >= self.workspace.slots.len()
             || target_index >= self.workspace.slots.len()
@@ -776,7 +841,6 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// subagent as its last tab and active slot.
     fn move_subagent_to_grid_cell(
         &mut self,
-        _ctx: &Self::Context,
         index: usize,
         source_row_index: usize,
         source_column_index: usize,
@@ -876,7 +940,6 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// Reorders one subagent inside an Agent column and persists the sidecar.
     fn move_subagent_to_position(
         &mut self,
-        _ctx: &Self::Context,
         index: usize,
         column_id: &str,
         id: &str,

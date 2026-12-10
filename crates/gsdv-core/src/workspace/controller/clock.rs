@@ -1,19 +1,11 @@
 use super::*;
 #[derive(Debug, Clone)]
-/// 全局番茄钟的非持久计时和动画状态。
+/// 全局番茄钟的非持久计时；动画时钟归前端。
 pub struct PomodoroState {
     /// 当前番茄钟阶段。
     pub phase: PomodoroPhase,
     /// 当前阶段开始时间。
     pub phase_started_at: Instant,
-
-    /// 上次动画时间，用于按真实帧间隔移动。
-    pub last_animation_at: Instant,
-    /// 冷静期问号动画的起始时间。
-    pub rest_quiet_animation_started_at: Instant,
-
-    /// 下一次飘出提示文本的时间。
-    pub next_meow_at: Instant,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// 当前窗口会话里的番茄钟生命周期。
@@ -38,9 +30,6 @@ impl PomodoroState {
         Self {
             phase: PomodoroPhase::Working,
             phase_started_at: now,
-            last_animation_at: now,
-            rest_quiet_animation_started_at: now,
-            next_meow_at: now + POMODORO_MEOW_INTERVAL,
         }
     }
 
@@ -50,27 +39,14 @@ impl PomodoroState {
     pub fn start_working(&mut self, now: Instant) {
         self.phase = PomodoroPhase::Working;
         self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
     }
 
     /// 休息期间检测到输入后进入等待安静阶段。
     ///
-    /// 适用场景：休息中按键。示例：Resting -> WaitingForRestQuiet，动画时钟不重置。
+    /// 适用场景：休息中按键。示例：Resting -> WaitingForRestQuiet。
     pub fn wait_for_rest_quiet(&mut self, now: Instant) {
-        let previous_phase = self.phase;
-        let already_resting = matches!(
-            previous_phase,
-            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
-        );
         self.phase = PomodoroPhase::WaitingForRestQuiet;
         self.phase_started_at = now;
-        if !already_resting {
-            self.last_animation_at = now;
-            self.rest_quiet_animation_started_at = now;
-        } else if previous_phase == PomodoroPhase::Resting {
-            self.rest_quiet_animation_started_at = now;
-        }
     }
 
     /// 开始回到工作前的短退场动画。
@@ -79,24 +55,17 @@ impl PomodoroState {
     pub fn start_returning_to_work(&mut self, now: Instant) {
         self.phase = PomodoroPhase::ReturningToWork;
         self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
     }
 
     /// 连续安静后正式开始休息倒计时。示例：WaitingForRestQuiet -> Resting。
     pub fn start_resting(&mut self, now: Instant) {
         self.phase = PomodoroPhase::Resting;
         self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
-        self.next_meow_at = now;
     }
 
     /// 标记休息已完成并等待用户输入。示例：Resting 到时 -> ReadyToWork。
     pub fn wait_for_work_input(&mut self, now: Instant) {
         self.phase = PomodoroPhase::ReadyToWork;
         self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
     }
 }

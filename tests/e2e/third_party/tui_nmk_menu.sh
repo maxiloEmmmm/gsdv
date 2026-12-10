@@ -428,6 +428,14 @@ begin
     tmux('send-keys', '-t', 'menu:0.0', 'Escape')
     until_true('canvas palette stayed open') { !screen.include?('┌ Quick actions') }
   end
+  # NMK Settings… opens the workspace's model settings table (Models presentation).
+  click(*at('[…]'), 2)
+  until_true('canvas Quick actions for NMK Settings') { screen.include?('┌ Quick actions') }
+  click(*at('NMK Settings'), 0)
+  until_true('NMK settings table did not open') { screen.include?('Shared Codex provider') }
+  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
+  until_true('NMK settings table stayed open') { !screen.include?('Shared Codex provider') }
+  puts 'PASS NMK Settings opens the model settings table'
 
   # Blank chrome outside the canvas still uses generic Quick actions.
   height = tmux('display-message', '-p', '-t', 'menu:0.0', '#{pane_height}').to_i

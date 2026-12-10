@@ -2,7 +2,7 @@ use super::*;
 /// Shared remote server operations for a workspace event loop.
 pub trait RemoteServerActions: WorkspaceHost {
     /// Restarts the embedded remote server listener from current runtime settings.
-    fn restart_remote_server(&mut self, _ctx: &Self::Context, announce_stopped: bool) {
+    fn restart_remote_server(&mut self, announce_stopped: bool) {
         self.remote_server_generation = self.remote_server_generation.wrapping_add(1);
         let generation = self.remote_server_generation;
         let settings = self.runtime_settings.remote_server_settings();
@@ -84,16 +84,12 @@ pub trait RemoteServerActions: WorkspaceHost {
         );
     }
     /// 处理 remote HTTP API 通过 AppEvent 投递的请求。
-    fn handle_remote_api_envelope(&mut self, ctx: &Self::Context, envelope: RemoteApiEnvelope) {
-        let result = self.handle_remote_api_request(ctx, envelope.request);
+    fn handle_remote_api_envelope(&mut self, envelope: RemoteApiEnvelope) {
+        let result = self.handle_remote_api_request(envelope.request);
         let _ = envelope.reply.send(result);
     }
     /// 在 GUI 主线程处理一个 remote API 请求。
-    fn handle_remote_api_request(
-        &mut self,
-        ctx: &Self::Context,
-        request: RemoteApiRequest,
-    ) -> RemoteApiResult {
+    fn handle_remote_api_request(&mut self, request: RemoteApiRequest) -> RemoteApiResult {
         match request {
             RemoteApiRequest::Workspace => {
                 RemoteApiResult::Ok(RemoteApiPayload::Workspace(self.web_workspace_response()))
@@ -102,18 +98,18 @@ pub trait RemoteServerActions: WorkspaceHost {
                 self.set_spotlight_rank_mode(input.enabled);
                 RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
             }
-            RemoteApiRequest::AgentInput(input) => self.handle_remote_agent_input(ctx, input),
+            RemoteApiRequest::AgentInput(input) => self.handle_remote_agent_input(input),
             RemoteApiRequest::AgentEsc(target) => {
-                self.handle_remote_agent_bytes(ctx, target, &[0x03], false)
+                self.handle_remote_agent_bytes(target, &[0x03], false)
             }
-            RemoteApiRequest::AgentImage(input) => self.handle_remote_agent_image(ctx, input),
+            RemoteApiRequest::AgentImage(input) => self.handle_remote_agent_image(input),
             RemoteApiRequest::AgentOutputSubscribe(target) => {
-                self.handle_remote_agent_output_subscribe(ctx, target)
+                self.handle_remote_agent_output_subscribe(target)
             }
             RemoteApiRequest::AgentSessionSubscribe(target) => {
-                self.handle_remote_agent_session_subscribe(ctx, target)
+                self.handle_remote_agent_session_subscribe(target)
             }
-            RemoteApiRequest::AgentResize(input) => self.handle_remote_agent_resize(ctx, input),
+            RemoteApiRequest::AgentResize(input) => self.handle_remote_agent_resize(input),
             RemoteApiRequest::AgentScroll(input) => self.handle_remote_agent_scroll(input),
             RemoteApiRequest::AgentKey(input) => self.handle_remote_agent_key(input),
         }
@@ -144,11 +140,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         }
     }
     /// 处理 remote agent 文本输入。
-    fn handle_remote_agent_input(
-        &mut self,
-        ctx: &Self::Context,
-        input: RemoteAgentInput,
-    ) -> RemoteApiResult {
+    fn handle_remote_agent_input(&mut self, input: RemoteAgentInput) -> RemoteApiResult {
         if input.text.trim().is_empty() {
             return RemoteApiResult::Err(remote_bad_request(
                 "invalid_request",
@@ -164,7 +156,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        self.ensure_agent_terminal_host(workspace_index, &slot_id);
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());
@@ -179,10 +171,53 @@ pub trait RemoteServerActions: WorkspaceHost {
         }
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
+    /// Deliver a remote image to an Agent through the frontend clipboard, then its paste key.
+    ///
+    /// A desktop copies decoded pixels (port `copy_image`), so the clipboard holds the image
+    /// before the paste key is written; a terminal frontend has its system clipboard already set.
+    /// Example: `Decoded("ws1/main", 800x600)` on the desktop -> clipboard image, Ctrl+V, submit.
+    fn handle_remote_agent_image(&mut self, input: RemoteAgentImage) -> RemoteApiResult {
+        let copy_image = self.port.copy_image.clone();
+        match (input, copy_image) {
+            (RemoteAgentImage::Decoded(target, image), Some(copy_image)) => {
+                let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
+                    return RemoteApiResult::Err(remote_not_found());
+                };
+                self.ensure_agent_terminal_host(workspace_index, &slot_id);
+                // Clipboard first, then the paste key below, so the agent reads the new image.
+                copy_image(&image);
+                let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
+                    if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
+                        return RemoteApiResult::Err(remote_agent_starting());
+                    }
+                    return RemoteApiResult::Err(remote_not_found());
+                };
+                // 触发条件：remote API 已把图片写入系统剪贴板，需要通知 Agent TUI。
+                // 不能走文本 bracketed paste：图片 attachment 不是 PTY 文本。
+                // 防止回归：HTTP 返回成功但 Agent composer 没有收到图片。
+                host.write_bytes(REMOTE_AGENT_IMAGE_PASTE_BYTES);
+                host.submit_current_input();
+                RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
+            }
+            (RemoteAgentImage::Paste(target, paste), None) => {
+                let bytes = if paste {
+                    REMOTE_AGENT_IMAGE_PASTE_BYTES
+                } else {
+                    &[]
+                };
+                self.handle_remote_agent_bytes(target, bytes, paste)
+            }
+            (RemoteAgentImage::Decoded(..), None) => {
+                RemoteApiResult::Err(remote_bad_request("image", "expected terminal clipboard"))
+            }
+            (RemoteAgentImage::Paste(..), Some(_)) => {
+                RemoteApiResult::Err(remote_bad_request("image", "expected desktop image"))
+            }
+        }
+    }
     /// 处理 remote agent 原始控制字节输入。
     fn handle_remote_agent_bytes(
         &mut self,
-        ctx: &Self::Context,
         target: RemoteAgentTarget,
         bytes: &[u8],
         submit: bool,
@@ -190,7 +225,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        self.ensure_agent_terminal_host(workspace_index, &slot_id);
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());
@@ -208,13 +243,12 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// 处理 remote agent 输出订阅请求。
     fn handle_remote_agent_output_subscribe(
         &mut self,
-        ctx: &Self::Context,
         target: RemoteAgentTarget,
     ) -> RemoteApiResult {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        self.ensure_agent_terminal_host(workspace_index, &slot_id);
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());
@@ -241,13 +275,12 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// Example: Codex Agent -> Agent-change receiver without cloning terminal rows.
     fn handle_remote_agent_session_subscribe(
         &mut self,
-        ctx: &Self::Context,
         target: RemoteAgentTarget,
     ) -> RemoteApiResult {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        self.ensure_agent_terminal_host(workspace_index, &slot_id);
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());
@@ -291,11 +324,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
     /// 处理 remote agent terminal resize。
-    fn handle_remote_agent_resize(
-        &mut self,
-        ctx: &Self::Context,
-        input: RemoteAgentResize,
-    ) -> RemoteApiResult {
+    fn handle_remote_agent_resize(&mut self, input: RemoteAgentResize) -> RemoteApiResult {
         if input.cols == 0
             || input.rows == 0
             || input.cols > REMOTE_AGENT_RESIZE_MAX_COLS
@@ -310,7 +339,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
+        self.ensure_agent_terminal_host(workspace_index, &slot_id);
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());

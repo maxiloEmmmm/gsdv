@@ -36,41 +36,6 @@ impl GsdvGuiApp {
             .is_some_and(|slot| slot.host.is_some())
     }
 
-    /// 立即停止 Agent 进程，同时保留 tab、配置和 session id。
-    ///
-    /// 适用场景：用户点击 tab 右键菜单。示例：running -> stopped panel。
-    pub(super) fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
-        if !self.agent_slot_exists(index, &slot) {
-            return;
-        }
-        self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
-        if let Some(hosts) = self
-            .common
-            .workspace
-            .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.terminals)
-        {
-            let host_slot = hosts.agents.entry(slot.clone()).or_default();
-            host_slot.manually_stopped = true;
-            host_slot.error = None;
-            if let Some(mut host) = host_slot.host.take() {
-                host.stop_process();
-            }
-        }
-        self.sync_spotlight_slot_stop_order(index, &slot);
-        if let Some(states) = self
-            .common
-            .workspace
-            .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.busy_watchdogs)
-        {
-            states.remove(&slot);
-        }
-        self.request_app_repaint();
-    }
-
     /// Applies the theme immediately and schedules persistence.
     pub(super) fn apply_theme_switch(&mut self, ctx: &egui::Context, mode: theme::ThemeMode) {
         self.common.workspace.theme_mode = mode;
@@ -127,7 +92,7 @@ impl GsdvGuiApp {
             .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
-        self.restart_agent_slot(ctx, index, slot, resume);
+        self.restart_agent_slot(index, slot, resume);
     }
 }
 

@@ -710,7 +710,7 @@ fn pomodoro_warning_cat_uses_rest_bounce_motion() {
     let start = Instant::now();
     app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
     app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
-    app.common.pomodoro.last_animation_at = start;
+    app.pomodoro_anim.last_animation_at = start;
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(50));
 
@@ -762,7 +762,7 @@ fn pomodoro_work_timeout_starts_rest_directly() {
         - pomodoro_work_duration(&app.common.runtime_settings)
         - Duration::from_secs(1);
 
-    app.process_pomodoro_state(&egui::Context::default());
+    app.process_pomodoro_state();
 
     assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
 }
@@ -784,7 +784,7 @@ fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
         .pomodoro
         .wait_for_rest_quiet(Instant::now() - POMODORO_REST_QUIET_DURATION);
 
-    app.process_pomodoro_state(&egui::Context::default());
+    app.process_pomodoro_state();
 
     assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
     assert!(app.common.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
@@ -986,12 +986,14 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
     });
     let start = Instant::now();
     app.common.pomodoro.start_resting(start);
+    app.pomodoro_anim.sync(&app.common.pomodoro);
     app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
     app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
-    app.common.pomodoro.last_animation_at = start;
+    app.pomodoro_anim.last_animation_at = start;
     app.common
         .pomodoro
         .wait_for_rest_quiet(start + Duration::from_millis(10));
+    app.pomodoro_anim.sync(&app.common.pomodoro);
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(60));
 
@@ -1003,16 +1005,20 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
 #[test]
 fn pomodoro_quiet_wait_input_keeps_question_animation_clock() {
     let mut state = PomodoroState::new(Instant::now());
+    let mut anim = PomodoroAnim::new(&state);
     let start = Instant::now();
     state.start_resting(start);
+    anim.sync(&state);
     state.wait_for_rest_quiet(start + Duration::from_millis(10));
-    let animation_started_at = state.rest_quiet_animation_started_at;
+    anim.sync(&state);
+    let animation_started_at = anim.rest_quiet_animation_started_at;
 
     state.wait_for_rest_quiet(start + Duration::from_millis(600));
+    anim.sync(&state);
 
     assert_eq!(state.phase, PomodoroPhase::WaitingForRestQuiet);
     assert_eq!(state.phase_started_at, start + Duration::from_millis(600));
-    assert_eq!(state.rest_quiet_animation_started_at, animation_started_at);
+    assert_eq!(anim.rest_quiet_animation_started_at, animation_started_at);
 }
 
 /// 验证等待安静阶段直接显示 5 个旋转问号。
@@ -1784,7 +1790,8 @@ fn close_active_workspace_selects_left_neighbor() {
     });
 
     let middle = app.common.workspace.slots[1].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
+    app.close_workspace_done(middle, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     assert_eq!(app.common.workspace.slots.len(), 2);
     assert_eq!(app.active_workspace(), 0);
@@ -1813,7 +1820,8 @@ fn close_left_workspace_shifts_active_index() {
     });
 
     let left = app.common.workspace.slots[0].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
+    app.close_workspace_done(left, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     assert_eq!(app.common.workspace.slots.len(), 1);
     assert_eq!(app.active_workspace(), 0);
@@ -1866,7 +1874,8 @@ fn close_workspace_keeps_id_keyed_state() {
     app.common.workspace.slots[1].file_check.workflow_reload = true;
     app.common.pending_workflow_agent_binding = Some((right, binding));
 
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
+    app.close_workspace_done(middle, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     // right keeps its own pending check after moving to rail position 1; middle's is gone with its slot.
     let pending: Vec<_> = app
@@ -1898,7 +1907,8 @@ fn close_workspace_keeps_id_keyed_state() {
     );
 
     // Closing the binding's own workspace drops it instead of pointing at a neighbour.
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), right, Ok(()));
+    app.close_workspace_done(right, Ok(()));
+    app.apply_effects(&egui::Context::default());
     assert!(app.common.pending_workflow_agent_binding.is_none());
     assert_eq!(app.common.workspace.slots.len(), 1);
     assert_eq!(
@@ -2018,14 +2028,14 @@ fn file_check_reloads_clean_selected_markdown_document() {
         }
     };
 
-    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    app.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
         !app.common.workspace.slots[0].file_check.running
     });
     assert_eq!(app.common.workspace.slots[0].document.text, "old text\n");
 
     fs::write(root.join("note.md"), "newer text\n").unwrap();
-    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    app.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
         app.common.workspace.slots[0].document.text == "newer text\n"
     });
@@ -3339,7 +3349,8 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
     assert_eq!(app.common.panel_files.len(), 1);
 
     let left = app.common.workspace.slots[0].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
+    app.close_workspace_done(left, Ok(()));
+    app.apply_effects(&egui::Context::default());
     assert!(
         app.common
             .panels

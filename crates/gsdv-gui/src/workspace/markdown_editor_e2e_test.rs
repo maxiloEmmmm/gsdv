@@ -173,7 +173,7 @@ fn markdown_editor_workspace_round_trip() {
     );
 
     fs::write(&note, "新中文").unwrap();
-    app.reload_clean_selected_documents(&ctx, &BTreeSet::from([0]));
+    app.reload_clean_selected_documents(&BTreeSet::from([0]));
     wait_for(&mut app, &ctx, |doc| doc.text == "新中文");
     paint(&mut app, &ctx, vec![]);
     let reloaded = app.docs[&app.common.workspace.slots[0].id]

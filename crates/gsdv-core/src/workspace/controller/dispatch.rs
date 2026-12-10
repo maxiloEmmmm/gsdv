@@ -66,7 +66,7 @@ pub trait DispatchActions: WorkspaceHost {
     ///
     /// 原始 PTY event 已由 terminal 自有 runtime 处理完成；这里不能
     /// 再 drain terminal 内部队列，只能更新 app 级轻量状态。
-    fn apply_terminal_runtime_event(&mut self, _ctx: &Self::Context, event: TerminalRuntimeEvent) {
+    fn apply_terminal_runtime_event(&mut self, event: TerminalRuntimeEvent) {
         crate::perf_log::count(terminal_runtime_app_event_label(event.kind));
         if std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
             && let Some((workspace_index, slot)) = self.agent_terminal_slot_by_id(event.id)
@@ -168,7 +168,7 @@ pub trait DispatchActions: WorkspaceHost {
         None
     }
     /// 处理 Busy Agent 的无输出自动继续。
-    fn process_agent_busy_watchdogs(&mut self, _ctx: &Self::Context) {
+    fn process_agent_busy_watchdogs(&mut self) {
         let now = Instant::now();
         let delay = agent_busy_auto_go_delay(&self.runtime_settings);
         let mut sends = Vec::new();
@@ -227,7 +227,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// Advances the pomodoro timer and handles ready-to-work input.
-    fn process_pomodoro_state(&mut self, _ctx: &Self::Context) {
+    fn process_pomodoro_state(&mut self) {
         if !self.runtime_settings.pomodoro_enabled {
             self.sync_pomodoro_overlay();
             return;
@@ -291,7 +291,7 @@ pub trait DispatchActions: WorkspaceHost {
         self.sync_pomodoro_overlay();
     }
     /// 处理 input runtime 检测到的番茄钟相关输入。
-    fn process_pomodoro_input_detected(&mut self, _ctx: &Self::Context) {
+    fn process_pomodoro_input_detected(&mut self) {
         if !self.runtime_settings.pomodoro_enabled {
             return;
         }
@@ -321,7 +321,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// 应用文件系统修改结果里轻量的 UI 状态部分。
-    fn apply_file_mutation_result(&mut self, ctx: &Self::Context, result: FileMutationResult) {
+    fn apply_file_mutation_result(&mut self, result: FileMutationResult) {
         let (FileMutationResult::CreateMarkdown { ws, .. }
         | FileMutationResult::CreateFolder { ws, .. }
         | FileMutationResult::Rename { ws, .. }
@@ -335,7 +335,7 @@ pub trait DispatchActions: WorkspaceHost {
                 Ok(()) => {
                     self.activate_workspace_route(index);
                     self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
-                    self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                    self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                     self.open_file_now(target);
                     self.push_toast(
                         i18n::text(self.app_language, "Created markdown file"),
@@ -349,7 +349,7 @@ pub trait DispatchActions: WorkspaceHost {
             },
             FileMutationResult::CreateFolder { result, .. } => match result {
                 Ok(()) => {
-                    self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                    self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Created folder"),
                         ToastLevel::Success,
@@ -386,7 +386,7 @@ pub trait DispatchActions: WorkspaceHost {
                         workspace.selected_file = Some(new_relative.clone());
                     }
                     self.rename_recent_markdown_path(index, &old_relative, &new_relative);
-                    self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                    self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Renamed item"),
                         ToastLevel::Success,
@@ -414,14 +414,8 @@ pub trait DispatchActions: WorkspaceHost {
                         .is_some_and(|selected| {
                             selected == &path || (is_dir && selected.starts_with(&path))
                         });
-                    if deleted_selected_file
-                        && let Some(document) = self
-                            .workspace
-                            .slots
-                            .get_mut(index)
-                            .map(|slot| &mut slot.document)
-                    {
-                        *document = DocumentState::default();
+                    if deleted_selected_file {
+                        self.reset_document(index);
                     }
                     if let Some(workspace) = self
                         .workspace
@@ -443,7 +437,7 @@ pub trait DispatchActions: WorkspaceHost {
                     if removed_recent_markdowns {
                         self.workspace.mark_workspace_store_dirty();
                     }
-                    self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                    self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                     self.push_toast(
                         i18n::text(self.app_language, "Deleted item"),
                         ToastLevel::Success,
@@ -459,7 +453,6 @@ pub trait DispatchActions: WorkspaceHost {
     /// 写入 input runtime 解析出的 terminal 输入字节。
     fn apply_input_terminal_bytes(
         &mut self,
-        ctx: &Self::Context,
         ws: WorkspaceId,
         target: TerminalSurfaceKind,
         agent_slot: AgentSlotId,
@@ -480,7 +473,7 @@ pub trait DispatchActions: WorkspaceHost {
                 .spec_agent_slot_input(workspace_index, &agent_slot, &bytes);
         }
         if target != TerminalSurfaceKind::Helix {
-            self.spawn_terminal_host_for_workspace(ctx, workspace_index, target);
+            self.spawn_terminal_host_for_workspace(workspace_index, target);
         }
         let Some(hosts) = self
             .workspace
@@ -518,26 +511,31 @@ pub trait DispatchActions: WorkspaceHost {
     /// Consume shared workspace events, then let open NMK overview panels see what changed.
     ///
     /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty.
-    fn handle_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
+    fn handle_workspace_event(&mut self, event: AppEvent) {
         let nmk = matches!(
             event,
             AppEvent::Nmk(_) | AppEvent::WorkflowTreeLoaded { .. }
         );
-        self.apply_workspace_event(ctx, event);
+        self.apply_workspace_event(event);
         self.observe_overviews(nmk);
     }
     /// Apply one shared workspace event, forwarding native UI input to its frontend.
-    fn apply_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
+    fn apply_workspace_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::LivePanelCommand(id, command) => self.handle_live_panel_command(id, command),
+            AppEvent::LivePanelCommand(id, command) => {
+                // A delayed command addresses the instance it was issued from; only the top one acts.
+                if self.top_input_layer() == Some((id, LayerKind::LivePanel)) {
+                    self.handle_panel_event(PanelAppEvent::Ui(command));
+                }
+            }
             AppEvent::Nmk(event) => self.workspace.handle(event),
-            AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(ctx, event),
+            AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(event),
             AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
             AppEvent::RequestLocalImage { path, gallery } => {
                 self.request_local_image(path, gallery);
             }
             AppEvent::LocalImageLoaded { path, result } => {
-                self.apply_local_image_loaded(ctx, path, result);
+                self.local_image_loaded(path, result);
             }
             AppEvent::MemoSaved { ws, error } => {
                 if let Some(slot) = self.workspace.slots.iter_mut().find(|slot| slot.id == ws) {
@@ -569,7 +567,7 @@ pub trait DispatchActions: WorkspaceHost {
                     self.mark_render_dirty();
                 }
                 if again {
-                    self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                    self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                 }
             }
             AppEvent::WorkflowTreeLoaded {
@@ -602,7 +600,6 @@ pub trait DispatchActions: WorkspaceHost {
                     );
                 }
                 self.apply_workflow_tree_loaded(
-                    ctx,
                     index,
                     workspace_path,
                     WorkflowLoadOutcome {
@@ -613,7 +610,7 @@ pub trait DispatchActions: WorkspaceHost {
                     },
                     result,
                 );
-                self.finish_deferred_workflow_reload(ctx, index);
+                self.finish_deferred_workflow_reload(index);
                 self.mark_render_dirty();
             }
             AppEvent::SpecCheckoutCommitted {
@@ -624,35 +621,35 @@ pub trait DispatchActions: WorkspaceHost {
                 let Some(index) = self.workspace.slot_index(ws) else {
                     return;
                 };
-                self.apply_spec_checkout_committed(ctx, index, workspace_path, result);
+                self.apply_spec_checkout_committed(index, workspace_path, result);
             }
             AppEvent::WorkspaceAddPrepared { result } => {
-                self.apply_workspace_add_result(ctx, result);
+                self.apply_workspace_add_result(result);
             }
             AppEvent::WorkspaceDirectoryChangePrepared { result } => {
-                self.apply_workspace_directory_change_result(ctx, result);
+                self.apply_workspace_directory_change_result(result);
             }
             AppEvent::ExtraToolsScanned {
                 workspace_path,
                 result,
             } => {
-                self.apply_extra_tools_scan_result(ctx, workspace_path, result);
+                self.apply_extra_tools_scan_result(workspace_path, result);
             }
             AppEvent::ExtraToolValueLoaded { key, result } => {
-                self.apply_extra_tool_value_result(ctx, key, result);
+                self.apply_extra_tool_value_result(key, result);
             }
             AppEvent::ExtraToolActionFinished {
                 key,
                 action,
                 result,
             } => {
-                self.apply_extra_tool_action_result(ctx, key, action, result);
+                self.apply_extra_tool_action_result(key, action, result);
             }
             AppEvent::ExtraToolActionRequested { key, action } => {
-                self.start_extra_tool_action(ctx, key, action);
+                self.start_extra_tool_action(key, action);
             }
             AppEvent::ExtraToolInterruptRequested { key } => {
-                self.interrupt_extra_tool_action(ctx, key);
+                self.interrupt_extra_tool_action(key);
             }
             AppEvent::DocumentSaved {
                 ws,
@@ -662,7 +659,7 @@ pub trait DispatchActions: WorkspaceHost {
                 diff_history_error,
             } => {
                 if result.is_ok() {
-                    self.refresh_after_own_write(ctx, ws, &path);
+                    self.refresh_after_own_write(ws, &path);
                 }
                 if let Some(document) = self
                     .workspace
@@ -722,7 +719,7 @@ pub trait DispatchActions: WorkspaceHost {
                 let Some(index) = self.workspace.slot_index(ws) else {
                     return;
                 };
-                self.apply_workflow_step_saved(ctx, index, workspace_path, target, result);
+                self.apply_workflow_step_saved(index, workspace_path, target, result);
             }
             AppEvent::WorkflowMutationFinished {
                 ws,
@@ -733,7 +730,7 @@ pub trait DispatchActions: WorkspaceHost {
                 let Some(index) = self.workspace.slot_index(ws) else {
                     return;
                 };
-                self.apply_workflow_mutation_finished(ctx, index, workspace_path, request, result);
+                self.apply_workflow_mutation_finished(index, workspace_path, request, result);
             }
             AppEvent::WorkflowAgentSidecarSaved {
                 workspace_path,
@@ -766,7 +763,7 @@ pub trait DispatchActions: WorkspaceHost {
                     );
                 }
                 Ok(text) => {
-                    if self.copy_to_clipboard_and_paste_to_agent(ctx, &text) {
+                    if self.copy_to_clipboard_and_paste_to_agent(&text) {
                         self.push_toast(
                             i18n::text(self.app_language, "Markdown diffs pasted to Agent"),
                             ToastLevel::Success,
@@ -786,10 +783,10 @@ pub trait DispatchActions: WorkspaceHost {
                 }
             },
             AppEvent::FileMutationFinished(result) => {
-                self.apply_file_mutation_result(ctx, result);
+                self.apply_file_mutation_result(result);
             }
             AppEvent::WorkspaceCloseSidecarsDeleted { ws, result } => {
-                self.apply_workspace_close_sidecar_result(ctx, ws, result);
+                self.close_workspace_done(ws, result);
             }
             AppEvent::TerminalHostSpawned { key, result } => {
                 let spawned = result.is_ok();
@@ -819,17 +816,17 @@ pub trait DispatchActions: WorkspaceHost {
                 let Some(index) = self.workspace.slot_index(ws) else {
                     return;
                 };
-                self.start_agent_slot(ctx, index, agent_slot);
+                self.start_agent_slot(index, agent_slot);
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             }
             AppEvent::TerminalRuntime(event) => {
                 let terminal_id = event.id;
-                self.apply_terminal_runtime_event(ctx, event);
+                self.apply_terminal_runtime_event(event);
                 self.submit_workflow_agent_bootstrap_for_terminal(terminal_id);
             }
             AppEvent::TerminalFileHelixSpecBuilt { ws, spec } => {
                 if ws == self.active_workspace_id() {
-                    self.open_terminal_file_helix_drawer(ctx, spec);
+                    self.open_terminal_file_helix_drawer(spec);
                 }
             }
             AppEvent::TerminalOutputPathClassified {
@@ -841,7 +838,7 @@ pub trait DispatchActions: WorkspaceHost {
                 if ws == self.active_workspace_id() {
                     // TUI consumes its classified clicks in TuiLoop so it can update the directory selection.
                     if matches!(origin, TerminalOutputClickOrigin::Gui) {
-                        self.apply_classified_terminal_output_click(ctx, click, helix_work_dir);
+                        self.apply_classified_terminal_output_click(click, helix_work_dir);
                     }
                 }
             }
@@ -850,7 +847,7 @@ pub trait DispatchActions: WorkspaceHost {
                 self.helix_binary_available = available;
                 if available {
                     if let Some(request) = self.pending_helix_open_request.take() {
-                        self.open_checked_helix_request(ctx, request);
+                        self.open_checked_helix_request(request);
                     }
                 } else {
                     self.pending_helix_open_request = None;
@@ -878,18 +875,18 @@ pub trait DispatchActions: WorkspaceHost {
                 self.apply_remote_server_failed(generation, error);
             }
             AppEvent::RemoteApiRequest(envelope) => {
-                self.handle_remote_api_envelope(ctx, envelope);
+                self.handle_remote_api_envelope(envelope);
             }
             AppEvent::RemoteAgentOutputClosed { target, session_id } => {
                 self.apply_remote_agent_output_closed(target, session_id);
             }
-            AppEvent::CheckFiles { ws, mode } => self.check_files(ctx, ws, mode),
+            AppEvent::CheckFiles { ws, mode } => self.check_files(ws, mode),
             AppEvent::FilesChecked {
                 ws,
                 workspace_path,
                 mode,
                 stamps,
-            } => self.apply_files_checked(ctx, ws, workspace_path, mode, stamps),
+            } => self.apply_files_checked(ws, workspace_path, mode, stamps),
             AppEvent::Notification(line) => {
                 self.push_notification_line(line);
             }
@@ -908,13 +905,13 @@ pub trait DispatchActions: WorkspaceHost {
                 {
                     self.prepare_spotlight_workspace(index, slot);
                     if let Some(action) = action {
-                        self.handle_agent_tab_action(ctx, action);
+                        self.handle_agent_tab_action(action);
                     }
                 }
             }
             AppEvent::SetSpotlightRank(enabled) => self.set_spotlight_rank_mode(enabled),
-            AppEvent::SetSpotlight(true) => self.enter_spotlight_mode(ctx),
-            AppEvent::SetSpotlight(false) => self.exit_spotlight_mode(ctx),
+            AppEvent::SetSpotlight(true) => self.enter_spotlight_mode(),
+            AppEvent::SetSpotlight(false) => self.exit_spotlight_mode(),
             AppEvent::CloseOverlay(id) => self.close_overlay(id),
             AppEvent::MoveImageGallery(id, delta) => {
                 if self.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
@@ -927,7 +924,7 @@ pub trait DispatchActions: WorkspaceHost {
                     let was_spotlight = self.router.current().spotlight;
                     self.navigate_history(forward);
                     if was_spotlight != self.router.current().spotlight {
-                        self.sync_spotlight_theme(ctx);
+                        self.sync_spotlight_theme();
                     }
                 }
             }
@@ -938,25 +935,25 @@ pub trait DispatchActions: WorkspaceHost {
                 agent_slot,
                 bytes,
             } => {
-                self.apply_input_terminal_bytes(ctx, ws, target, agent_slot, bytes);
+                self.apply_input_terminal_bytes(ws, target, agent_slot, bytes);
             }
             AppEvent::PomodoroInputDetected => {
-                self.process_pomodoro_input_detected(ctx);
+                self.process_pomodoro_input_detected();
             }
             AppEvent::ProcessPendingSettingsSideEffects => {
-                self.process_pending_settings_side_effects(ctx);
+                self.process_pending_settings_side_effects();
             }
             AppEvent::ProcessPendingMemoSaves => {
-                self.process_pending_memo_saves(ctx);
+                self.process_pending_memo_saves();
             }
             AppEvent::FinishPendingAgentThemeRestarts => {
-                self.finish_pending_agent_theme_restarts(ctx);
+                self.finish_pending_agent_theme_restarts();
             }
             AppEvent::SyncTerminalEventRepaintFlags => {
                 self.sync_terminal_event_repaint_flags();
             }
             AppEvent::ProcessAgentBusyWatchdogs => {
-                self.process_agent_busy_watchdogs(ctx);
+                self.process_agent_busy_watchdogs();
             }
             AppEvent::StartPomodoroRest => {
                 if self.runtime_settings.pomodoro_enabled {
@@ -973,10 +970,10 @@ pub trait DispatchActions: WorkspaceHost {
                 }
             }
             AppEvent::ProcessPomodoroState => {
-                self.process_pomodoro_state(ctx);
+                self.process_pomodoro_state();
             }
             AppEvent::ProcessExtraTools => {
-                self.process_extra_tools(ctx);
+                self.process_extra_tools();
             }
             AppEvent::ShowToast(message, level) => {
                 self.push_global_layer(AppLayer::Toast(Toast {
@@ -992,7 +989,7 @@ pub trait DispatchActions: WorkspaceHost {
                 }
             }
             AppEvent::ExternalHook(event) => {
-                self.handle_external_hook(ctx, event);
+                self.handle_external_hook(event);
             }
             AppEvent::LivePanelFit(fit) => {
                 self.panel_modal_fit = fit;

@@ -89,6 +89,38 @@ pub trait AgentActions: WorkspaceHost {
             *active = slot;
         }
     }
+    /// Stop an Agent by hand: its process ends and it stays stopped until started again.
+    ///
+    /// Example: Stop on `main` of workspace 1 -> host dropped, `manually_stopped = true`.
+    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+        if !self.agent_slot_exists(index, &slot) {
+            return;
+        }
+        self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
+            let host_slot = hosts.agents.entry(slot.clone()).or_default();
+            host_slot.manually_stopped = true;
+            host_slot.error = None;
+            if let Some(mut host) = host_slot.host.take() {
+                host.stop_process();
+            }
+        }
+        self.sync_spotlight_slot_stop_order(index, &slot);
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
+            states.remove(&slot);
+        }
+        self.request_app_repaint();
+    }
     /// Checks whether an agent slot still exists in the workspace model.
     fn agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
@@ -131,7 +163,7 @@ pub trait AgentActions: WorkspaceHost {
     /// 重新启动手动停止的 Agent，并沿用已有 session id。
     ///
     /// 适用场景：用户点击停止占位区按钮。示例：stopped -> starting。
-    fn start_agent_slot(&mut self, ctx: &Self::Context, index: usize, slot: AgentSlotId) {
+    fn start_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         if !self.agent_slot_exists(index, &slot) {
             return;
         }
@@ -146,7 +178,7 @@ pub trait AgentActions: WorkspaceHost {
             host_slot.error = None;
         }
         self.sync_spotlight_slot_stop_order(index, &slot);
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.request_app_repaint();
     }
     /// Clears an agent slot session when a restart should not resume.
@@ -254,13 +286,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Updates one agent slot model override without clearing its session id.
-    fn set_agent_slot_model(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        slot: AgentSlotId,
-        model: String,
-    ) {
+    fn set_agent_slot_model(&mut self, index: usize, slot: AgentSlotId, model: String) {
         let next_model = normalized_agent_model_value(&model);
         if self.agent_slot_model(index, &slot) == next_model {
             return;
@@ -297,7 +323,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if next_model.is_some() {
                 i18n::text(self.app_language, "Agent model set")
@@ -310,7 +336,6 @@ pub trait AgentActions: WorkspaceHost {
     /// Updates one agent slot model provider override and restarts that slot.
     fn set_agent_slot_model_provider(
         &mut self,
-        ctx: &Self::Context,
         index: usize,
         slot: AgentSlotId,
         model_provider: String,
@@ -359,7 +384,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if next_provider.is_some() {
                 i18n::text(self.app_language, "Agent model provider set")
@@ -370,13 +395,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot working directory override and restarts that slot.
-    fn set_agent_slot_work_dir(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        slot: AgentSlotId,
-        work_dir: String,
-    ) {
+    fn set_agent_slot_work_dir(&mut self, index: usize, slot: AgentSlotId, work_dir: String) {
         let trimmed_work_dir = work_dir.trim();
         let next_work_dir = normalized_agent_work_dir_value(&work_dir);
         if !trimmed_work_dir.is_empty() && next_work_dir.is_none() {
@@ -421,7 +440,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if next_work_dir.is_some() {
                 i18n::text(self.app_language, "Agent work-dir set")
@@ -477,13 +496,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot effort override without clearing its session id.
-    fn set_agent_slot_effort(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        slot: AgentSlotId,
-        effort: Option<String>,
-    ) {
+    fn set_agent_slot_effort(&mut self, index: usize, slot: AgentSlotId, effort: Option<String>) {
         let Some(kind) = self.agent_slot_kind(index, &slot) else {
             return;
         };
@@ -523,7 +536,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if next_effort.is_some() {
                 i18n::text(self.app_language, "Agent effort set")
@@ -536,7 +549,6 @@ pub trait AgentActions: WorkspaceHost {
     /// Updates one agent slot fast-mode override without touching other slots.
     fn set_agent_slot_fast_mode(
         &mut self,
-        ctx: &Self::Context,
         index: usize,
         slot: AgentSlotId,
         fast_mode: Option<bool>,
@@ -580,7 +592,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if next_fast_mode.is_some() {
                 i18n::text(self.app_language, "Agent fast mode set")
@@ -663,7 +675,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// 重启所有已经打开的 PTY，让新的网络代理配置进入子进程环境。
-    fn restart_open_terminal_hosts_for_network_settings(&mut self, ctx: &Self::Context) {
+    fn restart_open_terminal_hosts_for_network_settings(&mut self) {
         let mut agent_requests = Vec::new();
         let mut workspace_requests = Vec::new();
         let mut helix_requests = Vec::new();
@@ -724,7 +736,7 @@ pub trait AgentActions: WorkspaceHost {
                 kind: TerminalSurfaceKind::Agent,
                 agent_slot: slot_id,
             };
-            self.spawn_terminal_host_task(ctx, key, workspace);
+            self.spawn_terminal_host_task(key, workspace);
         }
 
         for (index, workspace) in workspace_requests {
@@ -743,7 +755,7 @@ pub trait AgentActions: WorkspaceHost {
                 kind: TerminalSurfaceKind::Workspace,
                 agent_slot: AgentSlotId::Main,
             };
-            self.spawn_terminal_host_task(ctx, key, workspace);
+            self.spawn_terminal_host_task(key, workspace);
         }
 
         for (index, workspace, spec) in helix_requests {
@@ -762,7 +774,7 @@ pub trait AgentActions: WorkspaceHost {
                 kind: TerminalSurfaceKind::Helix,
                 agent_slot: AgentSlotId::Main,
             };
-            self.spawn_helix_host_task(ctx, key, workspace, spec);
+            self.spawn_helix_host_task(key, workspace, spec);
         }
 
         if restart_count > 0 {
@@ -778,13 +790,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Restarts a specific workspace agent slot, optionally keeping its session id.
-    fn restart_agent_slot(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        slot: AgentSlotId,
-        resume: bool,
-    ) {
+    fn restart_agent_slot(&mut self, index: usize, slot: AgentSlotId, resume: bool) {
         self.clear_agent_slot_session(index, &slot, resume);
         self.persist_agent_slot_change(index, &slot);
 
@@ -796,7 +802,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             if resume {
                 i18n::text(self.app_language, "Agent restarted with resume")
@@ -807,13 +813,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Switches a specific agent slot kind and starts a fresh session for it.
-    fn switch_agent_slot_kind(
-        &mut self,
-        ctx: &Self::Context,
-        index: usize,
-        slot: AgentSlotId,
-        next_kind: AgentKind,
-    ) {
+    fn switch_agent_slot_kind(&mut self, index: usize, slot: AgentSlotId, next_kind: AgentKind) {
         if self.agent_slot_kind(index, &slot) == Some(next_kind) {
             return;
         }
@@ -827,7 +827,7 @@ pub trait AgentActions: WorkspaceHost {
         {
             hosts.agents.remove(&slot);
         }
-        self.ensure_agent_terminal_host(ctx, index, &slot);
+        self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(
             i18n::text_with_arg(
                 self.app_language,
@@ -838,7 +838,7 @@ pub trait AgentActions: WorkspaceHost {
             ToastLevel::Success,
         );
     }
-    fn finish_pending_agent_theme_restarts(&mut self, ctx: &Self::Context) {
+    fn finish_pending_agent_theme_restarts(&mut self) {
         let now = Instant::now();
         let mut restart_indexes = Vec::new();
         for (index, pending) in self
@@ -871,7 +871,7 @@ pub trait AgentActions: WorkspaceHost {
             {
                 hosts.agents.remove(&slot);
             }
-            self.spawn_terminal_host_for_workspace(ctx, index, TerminalSurfaceKind::Agent);
+            self.spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Agent);
             if let Some(pending) = self
                 .workspace
                 .slots

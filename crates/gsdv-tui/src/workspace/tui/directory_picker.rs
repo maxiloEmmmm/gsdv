@@ -354,7 +354,7 @@ impl TuiState {
         let mut picker = Picker::new(app);
         let listing = picker.select(0, 0);
         app.open_tui_layer(TuiLayer::DirectoryPicker(picker));
-        if let Some((id, _)) = app.tui_input_layer()
+        if let Some((id, _)) = app.top_input_layer()
             && let Some((request, path)) = listing
         {
             list(app, id, request, path);
@@ -406,7 +406,7 @@ impl TuiState {
             return;
         }
         let language = app.common.app_language;
-        let Some((id, _)) = app.tui_input_layer() else {
+        let Some((id, _)) = app.top_input_layer() else {
             return;
         };
         let Some(TuiLayer::DirectoryPicker(picker)) = app.tui_layer_mut(id) else {

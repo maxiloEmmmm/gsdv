@@ -5,19 +5,17 @@ pub trait TerminalUiActions: WorkspaceHost {
     /// 应用后台分类后的终端路径点击动作。
     fn apply_classified_terminal_output_click(
         &mut self,
-        ctx: &Self::Context,
         click: TerminalOutputClick,
         helix_work_dir: Option<PathBuf>,
     ) {
         match click {
             TerminalOutputClick::FileLine(click) => {
-                self.open_terminal_file_line(ctx, click, helix_work_dir)
+                self.open_terminal_file_line(click, helix_work_dir)
             }
-            TerminalOutputClick::RevealPath(path) => self.spawn_reveal_path_task(ctx, path),
+            TerminalOutputClick::RevealPath(path) => self.spawn_reveal_path_task(path),
             TerminalOutputClick::Url(url) => self.open_terminal_url_in_browser(&url),
             TerminalOutputClick::PathCandidate(click) => {
                 self.spawn_terminal_output_path_classify_task(
-                    ctx,
                     self.active_workspace(),
                     click,
                     helix_work_dir,
@@ -40,12 +38,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// Ensures a specific Agent terminal slot exists without changing selection.
-    fn ensure_agent_terminal_host(
-        &mut self,
-        ctx: &Self::Context,
-        workspace_index: usize,
-        slot_id: &AgentSlotId,
-    ) {
+    fn ensure_agent_terminal_host(&mut self, workspace_index: usize, slot_id: &AgentSlotId) {
         if workspace_index >= self.workspace.slots.len() {
             return;
         }
@@ -87,7 +80,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                     kind: TerminalSurfaceKind::Agent,
                     agent_slot: slot_id.clone(),
                 };
-                self.spawn_terminal_host_task(ctx, key, workspace);
+                self.spawn_terminal_host_task(key, workspace);
             }
         }
     }
@@ -194,7 +187,6 @@ pub trait TerminalUiActions: WorkspaceHost {
     }
     fn spawn_terminal_host_for_workspace(
         &mut self,
-        ctx: &Self::Context,
         workspace_index: usize,
         kind: TerminalSurfaceKind,
     ) {
@@ -253,7 +245,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                             kind,
                             agent_slot: slot_id,
                         };
-                        self.spawn_terminal_host_task(ctx, key, workspace);
+                        self.spawn_terminal_host_task(key, workspace);
                     }
                 }
             }
@@ -285,7 +277,7 @@ pub trait TerminalUiActions: WorkspaceHost {
                             kind,
                             agent_slot: AgentSlotId::Main,
                         };
-                        self.spawn_terminal_host_task(ctx, key, workspace);
+                        self.spawn_terminal_host_task(key, workspace);
                     }
                 }
             }
@@ -293,12 +285,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// 确保 Helix host 符合当前打开策略。
-    fn ensure_helix_host(
-        &mut self,
-        ctx: &Self::Context,
-        spec: HelixLaunchSpec,
-        reuse_policy: HelixReusePolicy,
-    ) {
+    fn ensure_helix_host(&mut self, spec: HelixLaunchSpec, reuse_policy: HelixReusePolicy) {
         if self.active_workspace() >= self.workspace.slots.len() {
             return;
         }
@@ -336,9 +323,9 @@ pub trait TerminalUiActions: WorkspaceHost {
             kind: TerminalSurfaceKind::Helix,
             agent_slot: AgentSlotId::Main,
         };
-        self.spawn_helix_host_task(ctx, key, workspace, spec);
+        self.spawn_helix_host_task(key, workspace, spec);
     }
-    fn copy_to_clipboard_and_paste_to_agent(&mut self, ctx: &Self::Context, text: &str) -> bool {
+    fn copy_to_clipboard_and_paste_to_agent(&mut self, text: &str) -> bool {
         let active_index = self.active_workspace();
         crate::hook::hook_info(format_args!(
             "copy-to-agent start workspace={} slot={:?} text={}",
@@ -350,7 +337,7 @@ pub trait TerminalUiActions: WorkspaceHost {
             return false;
         };
         self.port.copy_text(text.to_string());
-        self.ensure_agent_terminal_host(ctx, self.active_workspace(), &slot_id);
+        self.ensure_agent_terminal_host(self.active_workspace(), &slot_id);
         let Some(host) = self
             .workspace
             .slots
@@ -379,7 +366,6 @@ pub trait TerminalUiActions: WorkspaceHost {
     /// Opens a clicked Agent terminal `path:line` with the file-type owner.
     fn open_terminal_file_line(
         &mut self,
-        ctx: &Self::Context,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
     ) {
@@ -393,7 +379,7 @@ pub trait TerminalUiActions: WorkspaceHost {
             self.open_terminal_markdown_file(file);
             return;
         }
-        self.open_terminal_file_line_in_helix(ctx, click, file, target, helix_work_dir);
+        self.open_terminal_file_line_in_helix(click, file, target, helix_work_dir);
     }
     /// Opens a clicked Agent terminal Markdown file in the native editor.
     fn open_terminal_markdown_file(&mut self, file: std::path::PathBuf) {
@@ -408,7 +394,6 @@ pub trait TerminalUiActions: WorkspaceHost {
     /// Opens a clicked Agent terminal non-Markdown `path:line` in Helix.
     fn open_terminal_file_line_in_helix(
         &mut self,
-        ctx: &Self::Context,
         click: TerminalFileLineClick,
         file: std::path::PathBuf,
         target: String,
@@ -422,7 +407,6 @@ pub trait TerminalUiActions: WorkspaceHost {
         };
         self.port.copy_text(target);
         self.spawn_terminal_file_helix_spec_task(
-            ctx,
             self.active_workspace(),
             workspace_dir,
             file,

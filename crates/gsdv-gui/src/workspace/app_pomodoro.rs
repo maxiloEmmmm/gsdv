@@ -50,7 +50,7 @@ impl GsdvGuiApp {
         let screen = ctx.content_rect();
         let phase = self.common.pomodoro.phase;
         let phase_elapsed = if phase == PomodoroPhase::WaitingForRestQuiet {
-            now.duration_since(self.common.pomodoro.rest_quiet_animation_started_at)
+            now.duration_since(self.pomodoro_anim.rest_quiet_animation_started_at)
         } else {
             now.duration_since(self.common.pomodoro.phase_started_at)
         };
@@ -94,7 +94,7 @@ impl GsdvGuiApp {
         ) {
             self.animate_pomodoro_cat(ctx.content_rect(), now);
         } else {
-            self.common.pomodoro.last_animation_at = now;
+            self.pomodoro_anim.last_animation_at = now;
         }
         self.update_pomodoro_meows(now);
         self.request_app_repaint();
@@ -140,10 +140,10 @@ impl GsdvGuiApp {
     /// 按休息模式的弹跳路径移动哈基米。
     pub(super) fn animate_pomodoro_cat(&mut self, screen: Rect, now: Instant) {
         let dt = now
-            .saturating_duration_since(self.common.pomodoro.last_animation_at)
+            .saturating_duration_since(self.pomodoro_anim.last_animation_at)
             .as_secs_f32()
             .min(0.08);
-        self.common.pomodoro.last_animation_at = now;
+        self.pomodoro_anim.last_animation_at = now;
         self.pomodoro_anim.cat_pos += self.pomodoro_anim.cat_velocity * dt;
         let min_x = screen.left() + 12.0;
         let min_y = screen.top() + 44.0;
@@ -166,7 +166,7 @@ impl GsdvGuiApp {
             .meows
             .retain(|meow| now.duration_since(meow.created_at) < Duration::from_millis(1400));
         if self.common.pomodoro.phase != PomodoroPhase::Resting
-            || now < self.common.pomodoro.next_meow_at
+            || now < self.pomodoro_anim.next_meow_at
         {
             return;
         }
@@ -174,7 +174,7 @@ impl GsdvGuiApp {
             origin: self.pomodoro_anim.cat_pos + Vec2::new(78.0, 24.0),
             created_at: now,
         });
-        self.common.pomodoro.next_meow_at = now + POMODORO_MEOW_INTERVAL;
+        self.pomodoro_anim.next_meow_at = now + POMODORO_MEOW_INTERVAL;
     }
 
     /// Paints floating meow texts above every panel.

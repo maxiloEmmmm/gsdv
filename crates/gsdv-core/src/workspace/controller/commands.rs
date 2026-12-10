@@ -20,9 +20,20 @@ pub fn workspace_activity_from_hook_status(status: &str) -> WorkspaceActivity {
 
 /// Shared commands operations for a workspace event loop.
 pub trait CommandActions: WorkspaceHost {
+    /// Show the Helix drawer of the active workspace after its host started.
+    ///
+    /// The terminal shows Helix as its own page, never as a drawer. Example: desktop -> drawer opens.
+    fn open_helix_drawer_for_active_workspace(&mut self) {
+        if self.router.current().page.is_some() || self.workspace.slots.is_empty() {
+            return;
+        }
+        self.set_layer(LayerKind::Terminal, None);
+        self.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+    }
     /// 将 Helix 选中的位置复制给 Agent，例如 main.rs:12。
-    fn copy_text_to_agent(&mut self, ctx: &Self::Context, text: &str) {
-        if self.copy_to_clipboard_and_paste_to_agent(ctx, text) {
+    fn copy_text_to_agent(&mut self, text: &str) {
+        if self.copy_to_clipboard_and_paste_to_agent(text) {
             self.push_toast(
                 i18n::text(self.app_language, "Copied and pasted to agent"),
                 ToastLevel::Success,
@@ -38,7 +49,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// 处理外部 hook 事件。
-    fn handle_external_hook(&mut self, ctx: &Self::Context, event: hook::ExternalHookEvent) {
+    fn handle_external_hook(&mut self, event: hook::ExternalHookEvent) {
         hook::hook_info(format_args!(
             "app handle key={} data={}",
             event.key, event.data
@@ -53,7 +64,7 @@ pub trait CommandActions: WorkspaceHost {
                     return;
                 };
                 hook::hook_info(format_args!("helix.current paste text={text}"));
-                self.copy_text_to_agent(ctx, &text);
+                self.copy_text_to_agent(&text);
             }
             hook::AGENT_STATUS_KEY => {
                 if let Ok(status) = serde_json::from_str::<AgentStatusHookData>(&event.data) {
@@ -192,7 +203,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// Handles commands requested from the Agent tab context menu.
-    fn handle_agent_tab_action(&mut self, ctx: &Self::Context, action: AgentTabAction) {
+    fn handle_agent_tab_action(&mut self, action: AgentTabAction) {
         match action {
             AgentTabAction::AddSubagentToColumn { column_id } => {
                 let agent_kind = self
@@ -376,11 +387,11 @@ pub trait CommandActions: WorkspaceHost {
             }
             AgentTabAction::SetEffort { slot, effort } => {
                 self.set_active_agent_slot(self.active_workspace(), slot.clone());
-                self.set_agent_slot_effort(ctx, self.active_workspace(), slot, effort);
+                self.set_agent_slot_effort(self.active_workspace(), slot, effort);
             }
             AgentTabAction::SetFastMode { slot, fast_mode } => {
                 self.set_active_agent_slot(self.active_workspace(), slot.clone());
-                self.set_agent_slot_fast_mode(ctx, self.active_workspace(), slot, fast_mode);
+                self.set_agent_slot_fast_mode(self.active_workspace(), slot, fast_mode);
             }
             AgentTabAction::SetWorkDir { slot, work_dir } => {
                 self.set_active_agent_slot(self.active_workspace(), slot.clone());
@@ -422,16 +433,16 @@ pub trait CommandActions: WorkspaceHost {
                 }
             }
             AgentTabAction::MoveSubagentLeft { column_id, id, .. } => {
-                self.move_subagent_left(ctx, self.active_workspace(), &column_id, &id);
+                self.move_subagent_left(self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentRight { column_id, id, .. } => {
-                self.move_subagent_right(ctx, self.active_workspace(), &column_id, &id);
+                self.move_subagent_right(self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToHead { column_id, id, .. } => {
-                self.move_subagent_to_head(ctx, self.active_workspace(), &column_id, &id);
+                self.move_subagent_to_head(self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToTail { column_id, id, .. } => {
-                self.move_subagent_to_tail(ctx, self.active_workspace(), &column_id, &id);
+                self.move_subagent_to_tail(self.active_workspace(), &column_id, &id);
             }
             AgentTabAction::MoveSubagentToLeftColumn {
                 row_index,
@@ -439,7 +450,6 @@ pub trait CommandActions: WorkspaceHost {
                 id,
             } => {
                 self.move_subagent_to_adjacent_column(
-                    ctx,
                     self.active_workspace(),
                     row_index,
                     column_index,
@@ -453,7 +463,6 @@ pub trait CommandActions: WorkspaceHost {
                 id,
             } => {
                 self.move_subagent_to_adjacent_column(
-                    ctx,
                     self.active_workspace(),
                     row_index,
                     column_index,
@@ -467,7 +476,6 @@ pub trait CommandActions: WorkspaceHost {
                 id,
             } => {
                 self.move_subagent_to_adjacent_row(
-                    ctx,
                     self.active_workspace(),
                     row_index,
                     column_index,
@@ -481,7 +489,6 @@ pub trait CommandActions: WorkspaceHost {
                 id,
             } => {
                 self.move_subagent_to_adjacent_row(
-                    ctx,
                     self.active_workspace(),
                     row_index,
                     column_index,
@@ -490,33 +497,32 @@ pub trait CommandActions: WorkspaceHost {
                 );
             }
             AgentTabAction::MoveSubagentToWorkspace { id, target_index } => {
-                self.move_subagent_to_workspace(ctx, self.active_workspace(), &id, target_index);
+                self.move_subagent_to_workspace(self.active_workspace(), &id, target_index);
             }
         }
     }
-    fn open_workspace_helix_drawer(&mut self, ctx: &Self::Context) {
+    fn open_workspace_helix_drawer(&mut self) {
         if !self.helix_binary_available {
-            self.spawn_helix_binary_check_task(ctx, HelixOpenRequest::WorkspaceRoot);
+            self.spawn_helix_binary_check_task(HelixOpenRequest::WorkspaceRoot);
             return;
         }
-        self.open_checked_helix_request(ctx, HelixOpenRequest::WorkspaceRoot);
+        self.open_checked_helix_request(HelixOpenRequest::WorkspaceRoot);
     }
     /// Opens Helix for a file target resolved by the terminal surface.
-    fn open_terminal_file_helix_drawer(&mut self, ctx: &Self::Context, spec: HelixLaunchSpec) {
+    fn open_terminal_file_helix_drawer(&mut self, spec: HelixLaunchSpec) {
         self.record_recent_agent_helix_target(spec.clone());
         if !self.helix_binary_available {
-            self.spawn_helix_binary_check_task(ctx, HelixOpenRequest::TerminalFile(spec));
+            self.spawn_helix_binary_check_task(HelixOpenRequest::TerminalFile(spec));
             return;
         }
-        self.ensure_helix_host(ctx, spec, HelixReusePolicy::ExactTarget);
+        self.ensure_helix_host(spec, HelixReusePolicy::ExactTarget);
         self.open_helix_drawer_for_active_workspace();
     }
-    fn open_checked_workspace_helix_drawer(&mut self, ctx: &Self::Context) {
+    fn open_checked_workspace_helix_drawer(&mut self) {
         let Some(workdir) = self.active_agent_or_workspace_work_dir() else {
             return;
         };
         self.ensure_helix_host(
-            ctx,
             HelixLaunchSpec {
                 workdir,
                 file: None,
@@ -526,11 +532,11 @@ pub trait CommandActions: WorkspaceHost {
         );
         self.open_helix_drawer_for_active_workspace();
     }
-    fn open_checked_helix_request(&mut self, ctx: &Self::Context, request: HelixOpenRequest) {
+    fn open_checked_helix_request(&mut self, request: HelixOpenRequest) {
         match request {
-            HelixOpenRequest::WorkspaceRoot => self.open_checked_workspace_helix_drawer(ctx),
+            HelixOpenRequest::WorkspaceRoot => self.open_checked_workspace_helix_drawer(),
             HelixOpenRequest::TerminalFile(spec) => {
-                self.ensure_helix_host(ctx, spec, HelixReusePolicy::ExactTarget);
+                self.ensure_helix_host(spec, HelixReusePolicy::ExactTarget);
                 self.open_helix_drawer_for_active_workspace();
             }
         }

@@ -69,13 +69,13 @@ impl GsdvGuiApp {
     ) {
         match action {
             WorkflowAgentUiAction::Open(selection) => {
-                self.request_workflow_agent(ctx, selection);
+                self.request_workflow_agent(selection);
             }
             WorkflowAgentUiAction::Destroy(selection) => {
                 if let Some(binding) =
                     crate::workspace::workflow::workflow_agent_binding(tree, &selection)
                 {
-                    self.destroy_workflow_agent(ctx, self.active_workspace(), &binding.target);
+                    self.destroy_workflow_agent(self.active_workspace(), &binding.target);
                 }
             }
         }
@@ -171,10 +171,10 @@ impl GsdvGuiApp {
             }
         });
         if let Some(action) = agent_action {
-            self.handle_agent_tab_action(ui.ctx(), action);
+            self.handle_agent_tab_action(action);
         }
         if destroy {
-            self.destroy_workflow_agent(ui.ctx(), self.active_workspace(), &target);
+            self.destroy_workflow_agent(self.active_workspace(), &target);
             return false;
         }
         egui_antd::divider_with(
@@ -230,7 +230,7 @@ impl GsdvGuiApp {
         }
         *current_tab = tab;
         if tab == OutlinePanelTab::Workflow {
-            self.request_workflow_tree_refresh(ctx, self.active_workspace());
+            self.request_workflow_tree_refresh(self.active_workspace());
         }
         // 切换左栏 tab 是检查时机：大纲与文档可能在外部改过。
         self.queue_active_file_check();
@@ -278,7 +278,7 @@ impl GsdvGuiApp {
             self.set_active_app_dialog(None);
             return;
         }
-        self.request_workflow_tree_refresh(ctx, self.active_workspace());
+        self.request_workflow_tree_refresh(self.active_workspace());
         let active_index = self.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_quick_target(ctx, target);
@@ -438,7 +438,7 @@ impl GsdvGuiApp {
     /// 适用场景：Work-flow tab 右键菜单显式发现新增 repo。
     /// 例：运行期间新增 `services/api/.git` -> 扫描后加入 tree。
     pub(super) fn request_sub_workflow_scan(&mut self, ctx: &egui::Context, index: usize) {
-        self.request_workflow_tree_refresh_with_scan(ctx, index, true);
+        self.request_workflow_tree_refresh_with_scan(index, true);
     }
 
     /// 请求打开 workflow 目标，必要时先弹出未保存片段确认。
@@ -481,7 +481,7 @@ impl GsdvGuiApp {
             }));
             return;
         }
-        self.open_workflow_target_now_with_mode(ctx, target, open_mode);
+        self.open_workflow_target_now_with_mode(target, open_mode);
     }
 
     /// 判断切换目标是否会丢弃当前 workflow 未保存内容。

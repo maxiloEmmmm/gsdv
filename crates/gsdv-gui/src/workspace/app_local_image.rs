@@ -89,35 +89,6 @@ impl GsdvGuiApp {
         view.markdown_preview_metrics_width = 0.0;
     }
 
-    /// 合并图片后台结果，并同步 Markdown 与画廊可见状态。
-    ///
-    /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：画廊 waiter -> 自动打开。
-    pub(super) fn apply_local_image_loaded(
-        &mut self,
-        ctx: &egui::Context,
-        path: PathBuf,
-        result: Result<local_image::DecodedLocalImage, String>,
-    ) {
-        let gallery = self.local_image_textures.finish(
-            ctx,
-            &mut self.common.local_images,
-            path.clone(),
-            result,
-        );
-        for index in 0..self.common.workspace.slots.len() {
-            self.decorate_document_images(index);
-        }
-        self.live_panel_view
-            .decorate_markdown_images(local_image::LocalImages {
-                store: &self.common.local_images,
-                textures: &self.local_image_textures,
-            });
-        if gallery && self.common.local_images.ready(&path).is_some() {
-            self.show_gallery_image(path);
-        }
-        self.request_app_repaint();
-    }
-
     /// 绘制 GUI 顶层图片画廊。
     ///
     /// 适用场景：socket 连续展示图片。示例：3 张 -> 左右翻页并提示新图。

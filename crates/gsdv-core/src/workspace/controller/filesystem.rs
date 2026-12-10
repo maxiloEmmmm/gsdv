@@ -322,8 +322,8 @@ pub trait FsActions: WorkspaceHost {
     /// Check one workspace now: charts and panel files everywhere, then its own files.
     ///
     /// Example: window regains focus -> `check_files(active, Stat)` stats the open file.
-    fn check_files(&mut self, ctx: &Self::Context, ws: WorkspaceId, mode: FileCheckMode) {
-        self.check_chart_files(mode);
+    fn check_files(&mut self, ws: WorkspaceId, mode: FileCheckMode) {
+        self.push_effect(Effect::CheckChartFiles(mode));
         self.check_panel_files(mode);
         let Some(index) = self.workspace.slot_index(ws) else {
             return;
@@ -335,12 +335,12 @@ pub trait FsActions: WorkspaceHost {
             return;
         }
         check.running = true;
-        self.spawn_file_check(ctx, index, mode);
+        self.spawn_file_check(index, mode);
     }
     /// Stat one workspace's visible paths off the UI thread.
     ///
     /// Example: Outline tab, `README.md` open -> stats the root dir and `README.md`.
-    fn spawn_file_check(&self, _ctx: &Self::Context, index: usize, mode: FileCheckMode) {
+    fn spawn_file_check(&self, index: usize, mode: FileCheckMode) {
         let slot = &self.workspace.slots[index];
         let ws = slot.id;
         let workspace_path = slot.data.path.clone();
@@ -365,7 +365,6 @@ pub trait FsActions: WorkspaceHost {
     /// Example: `docs` gained `new.md` -> outline refresh; a focus during the check runs next.
     fn apply_files_checked(
         &mut self,
-        ctx: &Self::Context,
         ws: WorkspaceId,
         workspace_path: PathBuf,
         mode: FileCheckMode,
@@ -404,20 +403,20 @@ pub trait FsActions: WorkspaceHost {
         let check = &mut slot.file_check;
         check.stamps = Some(stamps);
         let pending = check.pending.take();
-        self.apply_file_changes(ctx, index, changes);
+        self.apply_file_changes(index, changes);
         if let Some(mode) = pending {
-            self.check_files(ctx, ws, mode);
+            self.check_files(ws, mode);
         }
     }
     /// Reload the objects a check found changed.
     ///
     /// Example: workflow changed while its scan runs -> reload once that scan lands.
-    fn apply_file_changes(&mut self, ctx: &Self::Context, index: usize, changes: FileChanges) {
+    fn apply_file_changes(&mut self, index: usize, changes: FileChanges) {
         if changes.outline {
-            self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+            self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
         }
         if changes.document {
-            self.reload_clean_selected_documents(ctx, &BTreeSet::from([index]));
+            self.reload_clean_selected_documents(&BTreeSet::from([index]));
         }
         if changes.workflow {
             let slot = &mut self.workspace.slots[index];
@@ -425,27 +424,27 @@ pub trait FsActions: WorkspaceHost {
                 // 正在跑的扫描可能已经读过旧文件：等它落地再扫一次。
                 slot.file_check.workflow_reload = true;
             } else {
-                self.request_workflow_tree_refresh(ctx, index);
+                self.request_workflow_tree_refresh(index);
             }
         }
     }
     /// Run the workflow reload deferred by [`FsActions::apply_file_changes`].
     ///
     /// Example: step file edited during a scan -> a second scan after `WorkflowTreeLoaded`.
-    fn finish_deferred_workflow_reload(&mut self, ctx: &Self::Context, index: usize) {
+    fn finish_deferred_workflow_reload(&mut self, index: usize) {
         let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
         if std::mem::take(&mut slot.file_check.workflow_reload) {
-            self.request_workflow_tree_refresh(ctx, index);
+            self.request_workflow_tree_refresh(index);
         }
     }
     /// Refresh what a gsdv-written file feeds, without waiting for a check.
     ///
     /// Example: editor saved `gsdv-spec/ps/a/task.md` -> workflow tree reloads; charts and
     /// panels reading that file rebuild.
-    fn refresh_after_own_write(&mut self, ctx: &Self::Context, ws: WorkspaceId, path: &Path) {
-        self.check_chart_files(FileCheckMode::Stat);
+    fn refresh_after_own_write(&mut self, ws: WorkspaceId, path: &Path) {
+        self.push_effect(Effect::CheckChartFiles(FileCheckMode::Stat));
         self.check_panel_files(FileCheckMode::Stat);
         let Some(index) = self.workspace.slot_index(ws) else {
             return;
@@ -456,7 +455,6 @@ pub trait FsActions: WorkspaceHost {
             && path_is_workflow_spec_path(root, &resolve_workspace_path(root, path))
         {
             self.apply_file_changes(
-                ctx,
                 index,
                 FileChanges {
                     workflow: true,

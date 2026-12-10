@@ -15,9 +15,6 @@ use crate::workspace::panel::host::{PanelAppEvent, PanelUiCommand};
 use egui_antd as ant;
 use std::sync::Arc;
 
-/// 运行中面板的时长刷新间隔。
-const LIVE_PANEL_TICK: Duration = Duration::from_secs(1);
-
 impl GsdvGuiApp {
     /// 当前 workspace 的视图作用域（派生状态 key 前缀）。
     fn live_panel_scope(&self) -> Option<String> {
@@ -299,15 +296,6 @@ impl GsdvGuiApp {
         } else {
             TerminalInputShortcutScope::AgentSurface
         }
-    }
-
-    /// 运行中且可见的面板每秒刷新一次时长。
-    pub(super) fn next_live_panel_tick_delay(&self) -> Option<Duration> {
-        let workspace = self.current_workspace()?;
-        self.common
-            .panels
-            .has_running_visible(&workspace.path)
-            .then_some(LIVE_PANEL_TICK)
     }
 
     /// 中心视图 + 面板：分屏时切出面板区域，modal 时叠加在上层。

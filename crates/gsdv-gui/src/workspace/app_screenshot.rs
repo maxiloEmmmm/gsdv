@@ -156,7 +156,7 @@ impl GsdvGuiApp {
             }
             "workspace" => "workspace-file",
             "spotlight" => {
-                self.enter_spotlight_mode(ctx);
+                self.enter_spotlight_mode();
                 "spotlight-file"
             }
             _ => "file",

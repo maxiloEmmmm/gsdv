@@ -18,13 +18,17 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     fn handle(&mut self, event: AppEvent, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         crate::workspace::perf_log::count("app.drain_event");
         self.app.handle_app_event(self.ctx, event);
+        // Core tails run before the next event or frame sees the new state.
+        self.app.apply_effects(self.ctx);
+        // The animation clock follows each pomodoro phase change as it happens.
+        self.app.pomodoro_anim.sync(&self.app.common.pomodoro);
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_workspace_action_visibility(self.ctx);
         self.app.enqueue_update_events();
         if self.app.layer_id(LayerKind::Pomodoro).is_some()
-            && self.app.common.pomodoro.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
+            && self.app.pomodoro_anim.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
         {
             self.app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
         }
@@ -382,16 +386,18 @@ impl GsdvGuiApp {
                         target,
                         WorkflowTargetOpenMode::NmkStep,
                     ),
-                    None => self.handle_workspace_event(
-                        ctx,
-                        WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
-                            path,
-                            gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-                        )),
-                    ),
+                    None => self.handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+                        path,
+                        gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+                    ))),
                 }
             }
-            AppEvent::Workspace(event) => self.handle_workspace_event(ctx, event),
+            AppEvent::Workspace(WorkspaceEvent::ProcessPendingSettingsSideEffects) => {
+                self.handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);
+                // The font branch is desktop state: it runs in the same event, after the shared pass.
+                self.process_pending_font_settings(ctx);
+            }
+            AppEvent::Workspace(event) => self.handle_workspace_event(event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
                 ws,

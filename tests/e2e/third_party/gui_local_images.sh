@@ -2,7 +2,9 @@
 # The native macOS GUI shows local images through core pixels plus its own egui textures:
 #   1. a Markdown preview renders a relative `![](magenta.png)` image;
 #   2. `image.show` over the hook socket opens the Image Gallery with that picture;
-#   3. closing the gallery removes it while the preview image stays.
+#   3. closing the gallery removes it while the preview image stays;
+#   4. 64 more pictures overflow the cache: the evicted one decodes and paints again when shown;
+#   5. deleting the open file from the outline clears its preview text and image.
 # Pixels are counted in real app screenshots; text is read back with Vision OCR.
 # Example: sh tests/e2e/third_party/gui_local_images.sh target/debug/gsdv ~/.cache/gsdv-work/gui-images
 set -eu
@@ -18,6 +20,7 @@ CENTER_X = 420
 # Solid fill of the Markdown image and of the gallery image (RGB hex).
 MAGENTA = 'FF00FF'
 GREEN = '00FF00'
+BLUE = '0000FF'
 
 # Poll a condition that crosses the app event loop. Example: hook -> gallery visible.
 def wait_for(description, seconds = 40)
@@ -216,6 +219,58 @@ Dir.mktmpdir('gsdv-gui-images', '/tmp') do |tmp|
       !find(frame, 'Image Gallery') && count(frame, GREEN) < 200 && count(frame, MAGENTA) > 5_000
     end
     puts 'ok 3: closing the gallery keeps the preview image'
+
+    # 4. 64 more pictures overflow the 64-image cache: the least recently used one (green, unseen
+    #    since the gallery closed) is evicted with its texture; showing it again decodes and paints it.
+    blues = (1..64).map do |i|
+      path = File.join(@tmp, format('blue-%02d.png', i))
+      abort 'unable to write a blue image' unless system(@pix, 'make', path, '40', '40', BLUE)
+      path
+    end
+    blues.each do |path|
+      _, err, status = Open3.capture3(@env, @binary, 'hook-client', '--endpoint', @endpoint, '--key', 'image.show',
+                                      '--data', path, unsetenv_others: true)
+      abort "hook-client failed: #{err}" unless status.success?
+    end
+    close = wait_for('gallery of 64 blue images') do
+      frame = shot('04-blue-gallery')
+      find(frame, '1/64') && count(frame, BLUE) > 500 && find(frame, 'Close', CENTER_X..)
+    end
+    request("click:#{close.join(',')}")
+    request('pointer:900,700')
+    wait_for('blue gallery closed') { !find(shot('05-blue-closed'), 'Image Gallery') }
+    _, err, status = Open3.capture3(@env, @binary, 'hook-client', '--endpoint', @endpoint, '--key', 'image.show',
+                                    '--data', green, unsetenv_others: true)
+    abort "hook-client failed: #{err}" unless status.success?
+    close = wait_for('evicted green image shown again') do
+      frame = shot('06-green-again')
+      find(frame, 'Image Gallery') && count(frame, GREEN) > 5_000 && find(frame, 'Close', CENTER_X..)
+    end
+    puts "ok 4: past the cache cap the evicted image decodes and paints again (#{@last_count} px)"
+    request("click:#{close.join(',')}")
+    request('pointer:900,700')
+    wait_for('green gallery closed') { !find(shot('07-green-closed'), 'Image Gallery') }
+
+    # 5. Deleting the open file drops its document: the preview text and image go away.
+    readme = wait_for('README.md in the outline') { find(shot('08-outline'), 'README.md', 0...CENTER_X) }
+    request("right-click:#{readme.join(',')}")
+    request('pointer:900,700')
+    item = wait_for('Delete markdown menu item') { find(shot('09-menu'), 'Delete markdown') }
+    request("click:#{item.join(',')}")
+    request('pointer:900,700')
+    confirm = wait_for('delete confirmation') do
+      frame = shot('10-confirm')
+      find(frame, 'Delete markdown file') &&
+        texts(frame).select { |t, x, _| t.strip == 'Delete' && x >= CENTER_X }.max_by { |row| row[2] }
+    end
+    request("click:#{confirm[1]},#{confirm[2]}")
+    request('pointer:900,700')
+    wait_for('deleted document gone from the preview') do
+      frame = shot('11-deleted')
+      !File.exist?(File.join(alpha, 'README.md')) && !find(frame, 'Pics 7777', CENTER_X..) &&
+        count(frame, MAGENTA) < 200
+    end
+    puts 'ok 5: deleting the open file clears its preview text and image'
     puts 'gui_local_images: ok'
   ensure
     stop

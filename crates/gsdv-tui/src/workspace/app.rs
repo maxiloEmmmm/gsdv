@@ -11,6 +11,13 @@ use shared::{
 };
 use shared::{AppLayer, AppRoute, Page, ScopedLayer};
 type AppEventSender = uiloop::Sender<AppEvent>;
+/// Layers the terminal draws and routes input to; Pomodoro only while resting (core rule).
+const INPUT_LAYERS: shared::LayerMask = shared::LayerMask::of(&[
+    LayerKind::Native,
+    LayerKind::LivePanel,
+    LayerKind::ImageGallery,
+    LayerKind::Pomodoro,
+]);
 use shared::DocumentState;
 use shared::LayerKind;
 
@@ -50,9 +57,6 @@ use std::{env, fs};
 #[path = "app_overlay.rs"]
 mod app_overlay;
 
-#[path = "app_dialogs.rs"]
-mod app_dialogs;
-
 #[path = "app_nmk.rs"]
 mod app_nmk;
 
@@ -61,6 +65,9 @@ mod app_panel;
 
 #[path = "app_events.rs"]
 mod app_events;
+
+#[path = "app_effects.rs"]
+mod app_effects;
 
 #[path = "app_commands.rs"]
 mod app_commands;
@@ -144,11 +151,11 @@ impl WorkspaceApp {
         let repaint = self.repaint_controller.clone();
         self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.spawn_external_hook_server(ctx.clone());
+        self.spawn_external_hook_server();
         for index in 0..self.common.workspace.slots.len() {
             self.common.workspace.restore_nmk_mode(index);
         }
-        self.restart_remote_server(ctx, false);
+        self.restart_remote_server(false);
     }
 
     /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
@@ -192,6 +199,7 @@ impl WorkspaceApp {
                 theme::current_mode(),
                 background_runtime,
                 workspace_events,
+                INPUT_LAYERS,
             ),
         };
         app.initialize_spotlight_stopped_order();
@@ -310,98 +318,4 @@ impl WorkspaceApp {
         let _ = self.app_event_tx.send(event);
     }
 }
-impl WorkspaceHost for WorkspaceApp {
-    type Context = FrontendWake;
-    fn handle_live_panel_command(
-        &mut self,
-        id: uiloop::OverlayId,
-        command: gsdv_core::panel::host::PanelUiCommand,
-    ) {
-        let top = if self.common.router.current().page.is_some() {
-            self.tui_input_layer()
-        } else {
-            self.top_input_layer()
-        };
-        if top == Some((id, LayerKind::LivePanel)) {
-            self.handle_panel_event(crate::workspace::panel::host::PanelAppEvent::Ui(command));
-        }
-    }
-    fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
-        theme::set_mode(ctx, mode);
-    }
-    fn apply_local_image_loaded(
-        &mut self,
-        _ctx: &FrontendWake,
-        path: PathBuf,
-        result: Result<local_image::DecodedLocalImage, String>,
-    ) {
-        self.apply_local_image_loaded(path, result)
-    }
-    fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
-        self.apply_nmk_presentation(ctx, event)
-    }
-    fn apply_workspace_add_result(
-        &mut self,
-        _ctx: &FrontendWake,
-        result: Result<WorkspaceAddTaskResult, String>,
-    ) {
-        self.apply_workspace_add_result(result)
-    }
-    fn apply_workspace_close_sidecar_result(
-        &mut self,
-        _ctx: &FrontendWake,
-        ws: WorkspaceId,
-        result: Result<(), String>,
-    ) {
-        self.apply_workspace_close_sidecar_result(_ctx, ws, result)
-    }
-    fn close_overlay(&mut self, id: uiloop::OverlayId) {
-        self.close_overlay(id)
-    }
-    fn enter_nmk_workspace(&mut self) {
-        self.enter_nmk_workspace()
-    }
-    fn handle_remote_agent_image(
-        &mut self,
-        ctx: &FrontendWake,
-        input: RemoteAgentImage,
-    ) -> RemoteApiResult {
-        self.handle_remote_agent_image(ctx, input)
-    }
-    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
-        self.next_live_panel_tick_delay()
-    }
-    fn open_helix_drawer_for_active_workspace(&mut self) {
-        self.open_helix_drawer_for_active_workspace()
-    }
-    fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
-        self.process_pending_settings_side_effects(ctx)
-    }
-    fn remembered_workspace_route(&self, index: usize) -> AppRoute {
-        self.remembered_workspace_route(index)
-    }
-    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
-        self.reset_workspace_runtime_for_directory_change(index)
-    }
-    fn schedule_timed_update(&self, _ctx: &FrontendWake, _duration: Duration) {
-        // TuiLoop::batch_end registers pending deadlines with uiloop.
-    }
-    fn spawn_document_load_task(
-        &self,
-        ws: WorkspaceId,
-        path: PathBuf,
-        absolute: PathBuf,
-        markdown_outline_collapsed: bool,
-    ) {
-        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
-    }
-    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
-        self.stop_agent_slot(index, slot)
-    }
-    fn sync_live_panel_overlay(&mut self) {
-        self.sync_live_panel_overlay()
-    }
-    fn check_chart_files(&self, mode: FileCheckMode) {
-        self.chart_deps.check(mode)
-    }
-}
+impl WorkspaceHost for WorkspaceApp {}

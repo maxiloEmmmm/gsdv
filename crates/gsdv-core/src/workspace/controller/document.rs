@@ -44,6 +44,17 @@ pub trait DocumentActions: WorkspaceHost {
         }
         self.load_document(path);
     }
+    /// Drop the open document of a workspace whose file is gone; the frontend drops its view.
+    ///
+    /// Example: `docs/a.md` deleted in workspace 1 -> empty document, `DocumentReset(ws1)`.
+    fn reset_document(&mut self, index: usize) {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
+            return;
+        };
+        slot.document = DocumentState::default();
+        let ws = slot.id;
+        self.push_effect(Effect::DocumentReset(ws));
+    }
     fn load_document(&mut self, path: PathBuf) {
         let Some(workspace_root) = self
             .current_workspace()
@@ -65,7 +76,12 @@ pub trait DocumentActions: WorkspaceHost {
             document.load_error = None;
             document.loading_path = Some(path.clone());
         }
-        self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed);
+        self.push_effect(Effect::LoadDocument {
+            ws,
+            path,
+            absolute,
+            collapsed: markdown_outline_collapsed,
+        });
     }
     fn save_active_document(&mut self) {
         let Some(workspace_root) = self
