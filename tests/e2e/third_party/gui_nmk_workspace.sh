@@ -193,10 +193,15 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     end
     # Small text: OCR reads it loosely, so check what it reads reliably.
     labels = texts(summary).map(&:first)
-    abort "repository progress missing: #{labels}" unless labels.include?('0/2') && labels.any? { |text| text.start_with?('1/2') }
-    abort "no-spec repository missing: #{labels}" unless labels.any? { |text| text.match?(/No spec/i) }
+    # OCR sometimes reads the slash of a lone "0/2" cell as 1, l or |.
+    abort "repository progress missing: #{labels}" unless labels.any? { |text| text.match?(%r{\A0[/1Il|]2\z}) } &&
+                                                          labels.any? { |text| text.start_with?('1/2') }
+    abort "no-spec repository missing: #{labels}" unless labels.any? { |text| text.match?(/No ?spec/i) }
     abort "coordination line missing: #{labels}" unless labels.any? { |text| text.match?(/oordination.*Blocked/) }
-    puts 'PASS the workspace aggregate lists repositories, steps, open work and coordination nodes'
+    # The default branch column: orbitws / svc-b resolve main, svc-c (no spec, no origin) has none.
+    abort "default branch column missing: #{labels}" unless labels.any? { |text| text.match?(/De[ft]ault branch/i) && !text.match?(/\ANo de/i) }
+    abort "no-default-branch mark missing: #{labels}" unless labels.any? { |text| text.match?(/No de[ft]ault branch/i) }
+    puts 'PASS the workspace aggregate lists repositories, default branches, steps, open work and coordination nodes'
   ensure
     if $! && @images && File.file?(File.join(@captures, 'latest.txt'))
       last = File.read(File.join(@captures, 'latest.txt')).strip

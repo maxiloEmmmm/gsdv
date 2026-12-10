@@ -24,6 +24,16 @@
 #    handoff 给不在线的 task N，该 N 打开后第一条 digest 收到「[交接 from n-ws]」，只一次。
 # 5. 仓库重名：再放一个 `old/orbit-api`，`gsdv spec graph` 报冲突并列出路径、引用变为未解析；
 #    Refresh 重新扫描后工作区汇总显示重名，`spec add-step orbit-api#…` 报重名并列出路径。
+# O-01 工作区汇总有默认分支一列，orbit-worker 标「No default branch」并给补法；日志里是 WARN、不逐次重复。
+# O-10 NMK 的 Codex 启动带一次性信任覆盖 `-c projects={"<cwd>"={trust_level="trusted"}}`；K 启动后停在
+#    「对话框」（fixture 不 connect）时，连接检查生成 `ready` 阻塞项、journal `not_ready`、画布显示阻塞，
+#    放行后会话连上、阻塞项自动消失、派工送达。
+# O-11 cli 的 [4] 提交后不派工；[1]、[2] 落地后 M 收到 `[前置完成]`，列出 [4] 的变更「未派工」。
+# O-06 工作区 N 交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff），送达前 `handoff --withdraw` 撤回。
+# O-03 工作区 N 用 spec edit 给 orbit-worker 的 root.md 加 `目标分支：main`，提交直接进 main，之后能在
+#    它里面新建 task；其余修改仍被拒。
+# O-08 step N 在连接轮次（Working）中被输入并排队的消息，在它开始的那一轮 submit development 成功。
+# O-05 step N 的 cwd 是所在仓库根，工作区 N 是工作区根；N 的注入带 gsdv-wf（O-02）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -83,8 +93,10 @@ end
 
 # 右键一个树上的标签并点菜单项（优先「标签 >_」那一行）。示例：node_menu('删除收藏接口', 'Start agent')。
 def node_menu(label, item)
-  frame = until_true("missing #{label}") { text = screen; text if text.include?(label) }
-  tree = /#{Regexp.escape(label)} >_/
+  # 先等树上那一行（「标签…>_」，窄列里标题会被截断）：列在重排时，同名文字可能先出现在待确认列表里。
+  tree = /#{Regexp.escape(label)}[^ │]* >_/
+  frame = (Timeout.timeout(10) { loop { text = screen; break text if text.lines.any? { |line| line.match?(tree) }; sleep 0.1 } } rescue nil)
+  frame ||= until_true("missing #{label}") { text = screen; text if text.include?(label) }
   row = frame.lines.index { |line| line.match?(tree) } || frame.lines.index { |line| line.include?(label) }
   x = column(frame.lines[row], label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
@@ -94,11 +106,61 @@ def node_menu(label, item)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# 在 NMK 树上选一个仓库（下拉里的 `<rel>/root.md`）。示例：pick_repo('apps/orbit-web')。
-def pick_repo(rel)
-  click(']▾', 1)
-  click("#{rel}/root.md")
-  until_true("repository list of #{rel} did not close") { !screen.lines[2].to_s.include?('/root.md') }
+# 顶栏所在行与第 nth 个 ▾ 的列（0 起；第 0 个是仓库，第 1 个是 project）。示例：top_picker(0) -> [1, 18]。
+def top_picker(nth)
+  frame = until_true('top bar missing') { t = screen; t if t.include?('[ ▤ ]') }
+  row = frame.lines.index { |line| line.include?('[ ▤ ]') }
+  line = frame.lines[row]
+  at = -1
+  (nth + 1).times { at = line.index('▾', at + 1) || fail("top bar lacks picker #{nth}: #{line}") }
+  [row, column(line, line[at..]) + 1]
+end
+
+# 下拉里名字为 name 的一行：左栏（第一个 │ 之前）以 name 开头。示例：option_row?("orbit-api Handoff  │…", 'orbit-api') -> true。
+def option_row?(line, name)
+  left = line.split('│', 2).first.to_s
+  left.lstrip.start_with?(name) && !left.include?('▾')
+end
+
+# 打开顶栏第 nth 个下拉，返回以 name 开头的那一行（带标记），再点它关闭下拉。
+# 示例：picker_line(0, 'orbit-worker') -> "orbit-worker Handoff No default branch"。
+def picker_line(nth, name)
+  pick(nth, name).tap { until_true('picker did not close') { screen.lines.none? { |l| option_row?(l, name) } } }
+end
+
+# 打开顶栏第 nth 个下拉并点名字为 name 的一项（下拉在顶栏下面，行首就是名字），返回点之前那一行。
+# 示例：pick(0, 'orbit-web')。
+def pick(nth, name)
+  row, x = top_picker(nth)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  frame = until_true("#{name} not in the picker") do
+    t = screen
+    t if t.lines.drop(row + 1).any? { |line| option_row?(line, name) }
+  end
+  option = frame.lines.each_index.find { |i| i > row && option_row?(frame.lines[i], name) }
+  x = column(frame.lines[option], name) + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{option + 1}M\e[<0;#{x};#{option + 1}m")
+  frame.lines[option].strip
+end
+
+# 在 NMK 树上选一个仓库（顶栏 `[ ▤ ] <名字>` 的下拉）。示例：pick_repo('orbit-web')。
+def pick_repo(name)
+  return if screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") }
+  pick(0, name)
+  until_true("repository #{name} not selected") { screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") } }
+end
+
+# fixture 记录的、ID 以 -<suffix> 结尾的 agent 环境。示例：agent_ending('av2kfp') -> {GSDV_AGENT_ID: n-…-av2kfp}。
+def agent_ending(suffix)
+  until_true("agent -#{suffix} did not start") do
+    Dir.glob(File.join(@log, '*.json')).filter_map { |f| JSON.parse(File.read(f)) rescue nil }
+       .find { |env| env['GSDV_AGENT_ID'].to_s.end_with?("-#{suffix}") }
+  end
+end
+
+# argv 里 `-c projects={…}` 的信任覆盖。示例：trust_override(identity('m1')) -> 'projects={"/…"={trust_level="trusted"}}'。
+def trust_override(facts)
+  JSON.parse(facts.fetch('argv')).each_cons(2).find { |flag, value| flag == '-c' && value.start_with?('projects=') }&.last
 end
 
 # 读私有台账。示例：registry['changes']['c1']。
@@ -200,10 +262,10 @@ def deliver(k, change, file)
 end
 
 # 打开 step 的 N，让它验收一次交付并在它的回复区确认 done。
-# 示例：accept_change('apps/orbit-web', 'board', '收藏删除按钮', 'n-…-6r6z1y', 'c3')。
-def accept_change(rel, task, title, n_id, change)
+# 示例：accept_change('orbit-web', 'board', '收藏删除按钮', 'n-…-6r6z1y', 'c3')。
+def accept_change(repo, task, title, n_id, change)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  pick_repo(rel)
+  pick_repo(repo)
   click("#{task} >_")
   node_menu(title, 'Start agent')
   n = identity(n_id)
@@ -306,11 +368,18 @@ begin
     git(dir, 'commit', '-q', '-m', 'nmk suite fixture')
   end
   repos.each do |dir|
-    # 没有 origin 的仓库靠 root.md 的 `目标分支：` 引导；orbit-worker 故意不写。
-    unless dir == worker_repo
-      root_md = Dir.glob(File.join(dir, 'gsdv-spec', '*.root.md')).first
-      File.write(root_md, File.read(root_md).sub("\n", "\n\n目标分支：main\n"))
+    # 副本可能带着上一次手动推进留下的 NMK 痕迹（链接 worktree 的登记、nmk/* 分支与归档 tag）：只清副本里的
+    # 登记（原 worktree 目录不碰），再删这些引用，让夹具从干净的仓库开始。
+    FileUtils.rm_rf(File.join(dir, '.git', 'worktrees'))
+    git(dir, 'worktree', 'prune')
+    git(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads/nmk', 'refs/tags/nmk').lines.each do |ref|
+      git(dir, 'update-ref', '-d', ref.strip)
     end
+    # 没有 origin 的仓库靠 root.md 的 `目标分支：` 引导；orbit-worker 故意不写（副本里已有的声明先去掉）。
+    root_md = Dir.glob(File.join(dir, 'gsdv-spec', '*.root.md')).first
+    text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
+    text = text.sub("\n", "\n\n目标分支：main\n") unless dir == worker_repo
+    File.write(root_md, text)
     install_suite.(dir)
   end
   git(api, 'switch', '-q', 'release/1.0')
@@ -333,7 +402,8 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
-         'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=12']
+         'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=12',
+         'GSDV_NMK_CONNECT_TIMEOUT_SECS=3']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=claude'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   @nmk_dir = until_true('journal folder missing') do
@@ -432,6 +502,15 @@ begin
   fail("spec_ok rows #{rows}") unless rows.map { |row| row['confirmed'] } == [false, true]
   puts "PASS plain agent: refused without ok (and after a non-ok prompt); ok + UserPromptSubmit lets add-step land on the repository's spec branch with N:M:K off (submit then asks for N:M:K) and, after F8 in the same turn, submit open #{changes.size} changes from the step Ns waking M; refused after Stop"
   puts 'PASS no default branch: orbit-worker (no declaration, no origin) has no spec checkout and its submit is refused with 无法确定默认分支'
+  # O-01 界面：工作区汇总有默认分支一列，orbit-worker 标「No default branch」并给出补法；日志只记新出现的提示。
+  click('Workspace mrws')
+  until_true('workspace summary lacks the default branch column') { screen.include?('Default branch') }
+  until_true('orbit-worker not marked in the summary') { screen.lines.any? { |l| l.include?('orbit-worker') && l.include?('No default branch') } }
+  until_true('orbit-api default branch not shown') { screen.lines.any? { |l| l.include?('orbit-api ') && l.include?(' main ') } }
+  until_true('no fix hint for orbit-worker') { screen.include?('No default branch: orbit-worker.') }
+  log_lines = File.read(log_file).lines.grep(/orbit-worker：无法确定默认分支/)
+  fail("default branch notice logged #{log_lines.size} times:\n#{log_lines.join}") unless log_lines.size.between?(1, 3) && log_lines.all? { |l| l.include?('WARN') }
+  puts 'PASS O-01: the workspace summary shows each default branch and how to fix orbit-worker; the log has it as WARN once per appearance'
 
   # 4. 派工：同意图同名分支，同仓库第二个与用户同名分支追加 -<stepid>。
   workers = {}
@@ -439,17 +518,18 @@ begin
     reply = cli(m1, 'dispatch', changes.fetch(step), "Implement #{step}", '--plan', '0', *how)
     workers[step] = identity(reply.fetch('worker_id'))
   end
-  %w[mbliyd n51xrw 6r6z1y mcbbp6].each { |step| dispatch.(step, '--new') }
+  # cli 的 [4]（mcbbp6）先不派工：等 [1]、[2] 完成时 M 收到的 [前置完成]（O-11）。
+  %w[mbliyd n51xrw 6r6z1y].each { |step| dispatch.(step, '--new') }
   dispatch.(audit_step, '--new')
   dispatch.(sort_step, '--new')
   branch_of = ->(step) { registry.dig('changes', changes[step], 'branches').values.first }
   tree_of = ->(step) { registry.dig('worktrees', workers[step].fetch('GSDV_AGENT_ID'), 'path') }
   expected = {
     'mbliyd' => [api, 'nmk/main-fav-delete'], 'n51xrw' => [config, 'nmk/main-fav-delete'],
-    '6r6z1y' => [web, 'nmk/main-fav-delete'], 'mcbbp6' => [cli_repo, 'nmk/main-fav-delete-mcbbp6'],
+    '6r6z1y' => [web, 'nmk/main-fav-delete'],
     audit_step => [api, "nmk/main-fav-delete-#{audit_step}"], sort_step => [web, "nmk/#{changes[sort_step]}"]
   }
-  expected.each do |step, (repo, name)|
+  check_branch = lambda do |step, repo, name|
     until_true("#{step} has no worktree") { tree_of.(step) && File.directory?(tree_of.(step)) }
     fail("#{step} branch #{branch_of.(step)}, expected #{name}") unless branch_of.(step) == name
     tree = tree_of.(step)
@@ -461,9 +541,17 @@ begin
     fail("#{step} lane #{base}") unless base == {'repo' => rel, 'branch' => 'main'}
     fail("#{step} branch not cut from main") unless head(repo, name) == head(repo, 'main')
   end
+  expected.each { |step, (repo, name)| check_branch.(step, repo, name) }
   fail('the user branch moved') unless head(cli_repo, 'nmk/main-fav-delete') == user_branch
   received(workers['6r6z1y'].fetch('GSDV_AGENT_ID'), "on branch nmk/main-fav-delete (made from main of the repository #{web})")
-  puts "PASS same intent, same branch name in orbit-api/orbit-config/orbit-web (nmk/main-fav-delete); the second in orbit-api and the one beside the user's branch in orbit-cli get -<stepid>; lanes in the ledger and the K's assignment"
+  puts "PASS same intent, same branch name in orbit-api/orbit-config/orbit-web (nmk/main-fav-delete); the second in orbit-api gets -<stepid>; lanes in the ledger and the K's assignment"
+  # O-10：每个 NMK Codex 会话都带只信任自己 cwd 的一次性覆盖。
+  [m1, workers['mbliyd'], workers[audit_step]].each do |facts|
+    override = trust_override(facts)
+    cwd = File.realpath(facts.fetch('cwd'))
+    fail("#{facts['GSDV_AGENT_ID']} lacks the trust override: #{facts['argv']}") unless override&.include?("#{cwd.dump}={trust_level=\"trusted\"}")
+  end
+  puts 'PASS O-10: every NMK Codex launch carries -c projects={"<its cwd>"={trust_level="trusted"}} (no config write)'
 
   # 9. K 的分支改了 gsdv-spec/：result 被拒；撤掉后再交付。
   sort_k = workers[sort_step]
@@ -475,16 +563,16 @@ begin
   puts 'PASS result refuses a K branch that changes gsdv-spec/'
 
   # 交付：web 两个、api [1]、config [2]、cli [4]。
-  [sort_step, '6r6z1y', 'mbliyd', 'n51xrw', 'mcbbp6'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
+  [sort_step, '6r6z1y', 'mbliyd', 'n51xrw'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
 
   # 2+3. [3] 先验收：前置未完成的 Land 阻塞项；同车道后面的 sort_step 照样合入（目录在 feature，只移引用）。
-  accept_change('apps/orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
+  accept_change('orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
   block = until_true('[3] was not held for its prerequisites') { land_block(changes['6r6z1y']) }
   fail("[3] reason #{block['reason']}") unless block['reason'].start_with?('前置未完成：') &&
     block['reason'].include?('orbit-api#cmyr/daux/mbliyd（orbit-api#cmyr/daux [1]）') &&
     block['reason'].include?('orbit-config#np4m/jusc/n51xrw（orbit-api#cmyr/daux [2]）')
   web_main = head(web, 'main')
-  accept_change('apps/orbit-web', 'board', '收藏排序', sources[sort_step], changes[sort_step])
+  accept_change('orbit-web', 'board', '收藏排序', sources[sort_step], changes[sort_step])
   until_true('the change behind [3] did not land') { registry.dig('changes', changes[sort_step], 'landed_at') }
   fail('[3] landed before its prerequisites') if registry.dig('changes', changes['6r6z1y'], 'landed_at')
   fail('sort change not on orbit-web main') unless git(web, 'show', "main:#{changes[sort_step]}.txt") == "#{changes[sort_step]} work\n"
@@ -497,7 +585,7 @@ begin
 
   continues = journal.count { |row| row['ev'] == 'continue' }
   accept_change('orbit-api', 'fav-delete', '删除收藏接口', sources['mbliyd'], changes['mbliyd'])
-  accept_change('infra/orbit-config', 'routes', '放行删除收藏接口', sources['n51xrw'], changes['n51xrw'])
+  accept_change('orbit-config', 'routes', '放行删除收藏接口', sources['n51xrw'], changes['n51xrw'])
   until_true('[1] and [2] did not land') { %w[mbliyd n51xrw].all? { |step| registry.dig('changes', changes[step], 'landed_at') } }
   fail('[1] not ticked') unless git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md').include?('## [x]mbliyd')
   fail('[2] not ticked') unless git(config, 'show', 'main:gsdv-spec/ps/np4m.gate/jusc.task-routes.md').include?('## [x]n51xrw')
@@ -508,6 +596,38 @@ begin
   fail('someone pressed [Continue]') unless journal.count { |row| row['ev'] == 'continue' } == continues
   fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
   puts 'PASS prerequisites done (landed and ticked): the held [3] lands by itself without [Continue] (G4=b)'
+
+  # O-11：[1]、[2] 完成 -> M 收到 [前置完成]，列出 [4] 还没派工的变更。
+  cli_change = changes['mcbbp6']
+  released = received('m1', '[前置完成]', 45)
+  # 列出的是这次刚完成、解除了 [4] 最后一个前置的那一个（[2] 后验收）。
+  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 未派工") &&
+    released.include?('orbit-config#np4m/jusc/n51xrw 已完成')
+  fail("[前置完成] lists a part being worked on: #{released}") if released.include?('6r6z1y：')
+  fail('no released row in the journal') unless journal.any? { |row| row['ev'] == 'released' }
+  puts 'PASS O-11: prerequisites done -> M gets [前置完成] listing the released [4] whose change is not dispatched yet'
+
+  # O-10：派 [4] 给新 K，K 停在「对话框」（fixture 不 connect）：连接检查生成 ready 阻塞项。
+  File.write(File.join(@log, 'hang-k'), '')
+  hung = cli(m1, 'dispatch', cli_change, 'Implement mcbbp6', '--plan', '0', '--new').fetch('worker_id')
+  until_true('the held K was not reported not ready', 30) { journal.any? { |row| row['ev'] == 'not_ready' && row['agent'] == hung } }
+  block = until_true('no ready block on the change') do
+    registry.dig('changes', cli_change, 'blocks').to_a.find { |b| b['action'] == {'ready' => {'agent' => hung}} }
+  end
+  fail("ready block reason #{block['reason']}") unless block['reason'].include?('agent 未就绪')
+  held = JSON.parse(File.read(prefix(hung) + '.hang.json'))
+  fail("held K lacks the trust override: #{held['argv']}") unless trust_override(held)&.include?(File.realpath(held['cwd']).dump)
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  pick_repo('orbit-cli')
+  until_true('the cli step row does not show the block') { screen.include?("Blocked #{cli_change}") }
+  fail('assignment reached a K that never connected') if digests(hung).any? { |d| d.include?("assignment #{cli_change}") }
+  File.delete(File.join(@log, "hang-#{hung}"))
+  workers['mcbbp6'] = identity(hung)
+  received(hung, "assignment #{cli_change}")
+  until_true('the ready block stayed after the K connected') { registry.dig('changes', cli_change, 'blocks').to_a.empty? }
+  check_branch.('mcbbp6', cli_repo, 'nmk/main-fav-delete-mcbbp6')
+  deliver(workers['mcbbp6'], cli_change, "#{cli_change}.txt")
+  puts 'PASS O-10: a K held before nmk connect gets a ready block (journal not_ready, shown on the step); once it connects the block goes and the assignment arrives'
 
   # 8. 发版线：7bajhf 派给 orbit-config 的 K（已落地空闲），它换到 orbit-api 的 worktree 以原会话重启。
   release_head = head(api, 'release/1.0')
@@ -543,7 +663,7 @@ begin
   external = File.join(root, 'ext-cli')
   git(cli_repo, 'worktree', 'add', '-q', external, 'main')
   cli_main = head(cli_repo, 'main')
-  accept_change('apps/orbit-cli', 'commands', '删除收藏命令', sources['mcbbp6'], changes['mcbbp6'])
+  accept_change('orbit-cli', 'commands', '删除收藏命令', sources['mcbbp6'], changes['mcbbp6'])
   block = until_true('[4] was not held by the external worktree') { land_block(changes['mcbbp6']) }
   fail("[4] reason #{block['reason']}") unless block['reason'].include?('main is checked out in') && block['reason'].include?('ext-cli')
   fail('orbit-cli main moved') unless head(cli_repo, 'main') == cli_main
@@ -552,9 +672,45 @@ begin
   # 7. 工作区 N。
   node_menu('Workspace mrws', 'Start agent')
   nws = identity('n-ws')
+  fail("n-ws cwd #{nws['cwd']}") unless File.realpath(nws['cwd']) == File.realpath(@workspace)
   rejected(nws, '工作区 N', 'submit', 'development', 'Not mine')
   File.write(body, "# 运维\n\n部署运维。\n")
   rejected(nws, '无法确定默认分支', 'spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
+
+  # O-06：交接已有的 orbit-worker 仓库节点（顶栏显示 Handoff 与 No default branch），送达前撤回。
+  handed = cli(nws, 'handoff', 'orbit-worker', '请和用户定默认分支。')
+  worker_n = handed.fetch('node')
+  until_true('worker handoff not in the ledger') { registry.dig('handoffs', worker_n).to_a.size == 1 }
+  fail('worker handoff marked as created') if registry.dig('handoffs', worker_n).first['created']
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  pick_repo('orbit-worker')
+  until_true('top bar lacks the handoff mark') { screen.lines.any? { |l| l.include?('[ ▤ ] orbit-worker▾') && l.include?('Handoff') } }
+  option = picker_line(0, 'orbit-worker')
+  fail("picker row lacks the marks: #{option}") unless option.include?('Handoff') && option.include?('No default branch')
+  withdrawn = cli(nws, 'handoff', '--withdraw', 'orbit-worker')
+  fail("withdraw #{withdrawn}") unless withdrawn['withdrawn'] == 1
+  until_true('withdrawn handoff stayed in the ledger') { registry.dig('handoffs', worker_n).to_a.empty? }
+  until_true('handoff mark stayed') { screen.lines.none? { |l| l.include?('[ ▤ ] orbit-worker') && l.include?('Handoff') } }
+  puts 'PASS O-06: handing over an existing repository node marks its top bar title; handoff --withdraw removes it before delivery'
+
+  # O-03：工作区 N 给 orbit-worker 的 root.md 加 `目标分支：main`：提交直接进 main，之后规格分支即 main。
+  worker_root = git(worker_repo, 'ls-tree', '-r', '--name-only', 'HEAD', '--', 'gsdv-spec').lines.map(&:strip).find { |f| f.end_with?('.root.md') }
+  first = git(worker_repo, 'show', "HEAD:#{worker_root}").lines.first
+  old_file = File.join(root, 'old.md')
+  new_file = File.join(root, 'new.md')
+  File.write(old_file, first)
+  File.write(new_file, "#{first}\n目标分支：main\n")
+  worker_main = head(worker_repo, 'main')
+  edited = cli(nws, 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
+  fail("bootstrap edit #{edited}") unless edited['branch'] == 'main' && edited['commit']
+  fail('orbit-worker main did not move by one commit') unless git(worker_repo, 'rev-parse', 'main~1').strip == worker_main
+  fail('declaration not on main') unless git(worker_repo, 'show', "main:#{worker_root}").include?('目标分支：main')
+  until_true('orbit-worker spec checkout missing') { Dir.glob(File.join(@nmk_dir, 'spec', 'orbit-worker-*', 'gsdv-spec')).first }
+  until_true('picker still says No default branch') { !picker_line(0, 'orbit-worker').include?('No default branch') }
+  File.write(old_file, "#{first}\n目标分支：main\n")
+  File.write(new_file, "#{first}\n目标分支：main\n\n再加一句。\n")
+  rejected(nws, '工作区 N 只能新建', 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
+  File.write(body, "# 运维\n\n部署运维。\n")
   deploy_main = head(deploy, 'main')
   project = cli(nws, 'spec', 'add-project', 'orbit-deploy', '--name', 'ops', '--file', body).fetch('node')
   File.write(body, "# 灰度\n\n分批灰度发布。\n")
@@ -569,6 +725,11 @@ begin
       (JSON.parse(out)['node'] rescue nil)
     end
   end
+  File.write(body, "# 按天\n\n按天统计。\n")
+  daily = create.('spec', 'add-task', 'orbit-worker#putf', '--name', 'daily', '--file', body)
+  fail('orbit-worker task not on main') unless git(worker_repo, 'ls-tree', '-r', '--name-only', 'main', '--', 'gsdv-spec').include?("#{daily}.task-daily.md")
+  puts 'PASS O-03: the workspace N writes 目标分支：main into orbit-worker root.md straight onto main; the repository then takes new tasks; other edits stay refused'
+  File.write(body, "# 灰度\n\n分批灰度发布。\n")
   task = create.('spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body)
   File.write(body, "按比例放量。\n\n### 需要验证如下\n#### 按比例放量 case\n放量 10% 时只有一成流量到新版。\n")
   step = create.('spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body)
@@ -582,15 +743,13 @@ begin
   task_n = handed.fetch('node')
   until_true('handoff not in the ledger') { registry.dig('handoffs', task_n).to_a.size == 1 }
   rejected(nws, '工作区 N', 'submit', 'smoke', 'Not mine either')
-  pick_repo('infra/orbit-deploy')
-  until_true('ops project not listed') { screen.include?('ops▾') || screen.include?('deploy▾') }
-  unless screen.include?('ops▾')
-    click('deploy▾', 6)
-    click('ops')
-  end
+  pick_repo('orbit-deploy')
+  pick(1, 'ops') unless screen.include?('>_ ops▾')
+  until_true('ops project not selected') { screen.include?('>_ ops▾') }
   node_menu('rollout', 'Start agent')
   identity(task_n)
   received(task_n, '[交接 from n-ws] 先和用户确认放量比例。')
+  fail("created-node handoff wording: #{digests(task_n).first}") unless digests(task_n).first.include?('created your node')
   fail("handoff not in the first digest: #{digests(task_n).first}") unless digests(task_n).first.include?('[交接 from n-ws]')
   until_true('delivered handoff stayed in the ledger') { registry.dig('handoffs', task_n).to_a.empty? }
   sessions = File.readlines(prefix(task_n) + '.sessions').size
@@ -601,6 +760,42 @@ begin
   sleep 2
   fail("handoff delivered #{count(task_n, '[交接 from n-ws]')} times") unless count(task_n, '[交接 from n-ws]') == 1
   puts 'PASS workspace N: submit refused; add-project/add-task/add-step land on orbit-deploy main; handoff reaches the offline task N in its first digest, once'
+
+  # O-08 / O-05 / O-02：打开 deploy 的 step N，它在连接轮次（Working）里时输入「提交开发」并回车：
+  # provider 排队，连接轮一结束就开始的那一轮算用户开启，submit development 成功。
+  File.write(File.join(@log, 'connect-turn-av2kfp'), '6')
+  File.write(File.join(@log, 'line-run-av2kfp'), ['submit', 'development', '实现 status 显示版本与提交'].to_json)
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  pick_repo('orbit-deploy')
+  pick(1, 'deploy') unless screen.include?('>_ deploy▾')
+  until_true('deploy project not selected') { screen.include?('>_ deploy▾') }
+  step_title = 'status 显示'
+  node_menu(step_title, 'Start agent')
+  until_true('deploy step N did not enter its connect turn') do
+    journal.any? { |row| row['ev'] == 'busy' && row['agent'].to_s.end_with?('-av2kfp') }
+  end
+  frame = screen
+  row = frame.lines.index { |line| line.include?(step_title) } || fail("#{step_title} not visible")
+  line = frame.lines[row]
+  open_at = line.index('>_', line.index(step_title)) || line.index(step_title)
+  x = column(line, line[open_at..]) + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '提交开发')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  typed_at = (Time.now.to_f * 1000).to_i
+  deploy_n = agent_ending('av2kfp')
+  ran_file = prefix(deploy_n.fetch('GSDV_AGENT_ID')) + '.ran'
+  ran = until_true('the queued turn did not run', 30) { JSON.parse(File.read(ran_file)) if File.size?(ran_file) }
+  fail("submit in the queued user turn: #{ran}") unless ran['status'] == 0 && ran['out'].include?('change_id')
+  # The Enter really went in during the connect turn: that turn ended (idle) only after it.
+  turn_end = journal.find { |row| row['ev'] == 'idle' && row['agent'] == deploy_n['GSDV_AGENT_ID'] }
+  fail("connect turn ended before the typing: #{turn_end} vs #{typed_at}") unless turn_end && turn_end['at'] > typed_at
+  fail("deploy step N cwd #{deploy_n['cwd']}") unless File.realpath(deploy_n['cwd']) == File.realpath(deploy)
+  instructions = JSON.parse(deploy_n['argv']).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail('step N injection lacks gsdv-wf') unless instructions.include?('Declarations and references')
+  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  puts "PASS O-08: a message typed during the N's connect turn opens the next turn as the user's; submit development succeeds"
+  puts 'PASS O-05/O-02: a step N runs in its repository root (the workspace N in the workspace root) and gets the current gsdv-wf'
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')

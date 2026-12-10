@@ -195,7 +195,7 @@ begin
   sleep 0.3
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
   until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
-  # 左键点文本里第 offset 个字符（0 起）。示例：click.(']▾', 1) 点 ▾。
+  # 左键点文本里第 offset 个字符（0 起）。示例：click.('▾') 点顶栏第一个 ▾（仓库下拉）。
   click = lambda do |text, offset = 0|
     frame = until_true("visible #{text}") { t = screen; t if t.include?(text) }
     row = frame.lines.index { |line| line.include?(text) }
@@ -236,8 +236,18 @@ begin
   abort "alpha N wrote beta's task: #{ok} #{err}" if ok || !err.include?('outside your requirement scope')
   puts 'PASS alpha task N add-step lands on alpha main before the References tail; checkout follows'
 
-  click.(']▾', 1)
-  click.('svc/beta/root.md')
+  # 顶栏是 `[ ▤ ] <仓库名>▾`：打开仓库下拉，点下拉里（顶栏下面）以 beta 开头的一行。
+  click.('▾')
+  frame = until_true('beta not in the repository picker') do
+    t = screen
+    top = t.lines.index { |line| line.include?('[ ▤ ]') }
+    t if top && t.lines.drop(top + 1).any? { |line| line.lstrip.start_with?('beta') }
+  end
+  top = frame.lines.index { |line| line.include?('[ ▤ ]') }
+  row = frame.lines.each_index.find { |i| i > top && frame.lines[i].lstrip.start_with?('beta') }
+  x = column(frame.lines[row], 'beta') + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  until_true('beta not selected') { screen.include?('[ ▤ ] beta') }
   node_menu('beta-one', 'Start agent')
   bn = task_n.('b001')
   ok, out, err = nmk(bn, 'spec', 'add-step', 'beta#p001/t001', '--title', 'Second', '--file', body)

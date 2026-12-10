@@ -108,6 +108,25 @@ pending_path = File.join(folder, thread + '.pending')
 pending_on_open = File.file?(pending_path) ? JSON.parse(File.read(pending_path)) : []
 socket_path = File.join(folder, "#{Process.pid}.sock")
 server = UNIXServer.new(socket_path) if kind == 'claude'
+# Launch facts the protocol E2E checks, all strings (other scripts pass this file as an env):
+# argv as JSON (provider flags), TMPDIR, process marker, inherited build environment.
+facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR').merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json)
+# A test drops <folder>/hang-k to hold the next K before `nmk connect`, like a provider stuck
+# at an interactive dialog (Codex's folder trust prompt): that K claims it as hang-<id>
+# (facts written, so the test sees its argv) and connects once the test deletes the file.
+claim = File.join(folder, "hang-#{id}")
+if ENV['GSDV_NMK_ROLE'] == 'k' && (File.exist?(claim) || (File.rename(File.join(folder, 'hang-k'), claim) rescue false))
+  File.write(prefix + '.hang.json', scope.merge(facts).to_json)
+  puts 'Trust this folder? (fixture dialog)'
+  sleep 0.1 while File.exist?(claim)
+end
+# A test drops <folder>/connect-turn-<suffix> (seconds) to make the N whose ID ends with
+# -<suffix> run its `nmk connect` inside a turn of that length (title Working ... Ready), like
+# Codex running the startup `! "$GSDV_BIN" nmk connect` command.
+connect_turn = Dir.glob(File.join(folder, 'connect-turn-*')).find do |path|
+  id.end_with?('-' + File.basename(path).delete_prefix('connect-turn-'))
+end
+print "\e]0;Working\a" if connect_turn
 _, error, status = if server
   Open3.capture3({'CLAUDE_CODE_MESSAGING_SOCKET'=>socket_path}, ENV.fetch('GSDV_BIN'), 'agent-status-hook', '--nmk',
     stdin_data: {hook_event_name:'SessionStart',session_id:thread}.to_json)
@@ -115,9 +134,6 @@ else
   Open3.capture3({'CODEX_THREAD_ID'=>thread}, ENV.fetch('GSDV_BIN'), 'nmk', 'connect')
 end
 abort error unless status.success?
-# Launch facts the protocol E2E checks, all strings (other scripts pass this file as an env):
-# argv as JSON (provider flags), TMPDIR, process marker, inherited build environment.
-facts = ENV.to_h.slice('TMPDIR', 'GSDV_NMK_PROC', 'CARGO_TARGET_DIR').merge('cwd' => Dir.pwd, 'argv' => ARGV.to_json)
 File.open(prefix + '.json.new', 'w', 0600) { |file| file.write(scope.merge(facts).to_json) }
 File.rename(prefix + '.json.new', prefix + '.json')
 File.open(prefix + '.pids', 'a') { |file| file.puts Process.pid }
@@ -125,6 +141,10 @@ File.open(prefix + '.sessions', 'a') do |file|
   file.puts({thread:thread,resumed:!resume_arg.nil?, pending_on_open:pending_on_open.map { |entry| entry.fetch('id') }}.to_json)
 end
 puts "#{kind} native session #{id}"
+if connect_turn
+  sleep File.read(connect_turn).to_f
+  print "\e]0;Ready\a"
+end
 if server
   loop do
     peer = server.accept
@@ -234,6 +254,21 @@ else
     File.open(prefix + '.stdin', 'ab') { |file| file.write(bytes) }
     bytes.each_char do |char|
       if char == "\r" || char == "\n"
+        # <folder>/line-run-<suffix> holds a JSON argv: each typed line of that N starts a turn
+        # that runs `gsdv nmk ARGV...` (like the model acting on the user's message) and
+        # records the result in <prefix>.ran.
+        line_run = Dir.glob(File.join(folder, 'line-run-*')).find do |path|
+          id.end_with?('-' + File.basename(path).delete_prefix('line-run-'))
+        end
+        if line_run
+          print "\e]0;Working\a"
+          sleep 0.4
+          out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *JSON.parse(File.read(line_run)))
+          File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
+          File.rename(prefix + '.ran.new', prefix + '.ran')
+          sleep 0.4
+          print "\e]0;Ready\a"
+        end
         File.open(rollout, 'a') do |file|
           payload = if ENV['NMK_FIXTURE_TYPED_USER_ITEMS']
             {type: 'item_completed', item: {type: 'UserMessage', content: [{type: 'text', text: terminal_line, text_elements: []}]}}

@@ -213,8 +213,10 @@ begin
   end
   summary = frame.lines
   b_line = summary.find { |line| line.include?('svc-b ') && line.include?('1/2') }
-  root_line = summary.find { |line| line =~ /orbitws\s+0\/2\s+1\s+1/ }
-  abort "repository lines wrong:\n#{frame}" unless b_line && root_line && summary.any? { |l| l =~ /svc-c\s+无 spec/ }
+  # 默认分支一列：这些仓库没有 origin、也没写 `目标分支：`，显示「未定默认分支」并给出补法。
+  root_line = summary.find { |line| line =~ /orbitws\s+未定默认分支\s+0\/2\s+1\s+1/ }
+  abort "repository lines wrong:\n#{frame}" unless b_line && root_line && summary.any? { |l| l =~ /svc-c\s+未定默认分支\s+无 spec/ } &&
+                                               frame.include?('未定默认分支：orbitws, svc-b。')
   abort "coordination line missing:\n#{frame}" unless summary.any? { |l| l.include?('协同 1/2 · 阻塞 1') && l.include?('fav') }
   capture('tui-workspace-summary')
   puts 'PASS the workspace aggregate lists repo steps / open changes / blocks and the coordination node'
