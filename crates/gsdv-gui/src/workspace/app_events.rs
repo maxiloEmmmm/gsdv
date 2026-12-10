@@ -189,8 +189,9 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 将本帧 egui 原生输入快照交给 input runtime 解析。
-    pub(super) fn send_input_runtime_request(&self, ctx: &egui::Context) {
+    /// 将本帧 egui 原生输入快照交给 input runtime 解析，并定下本帧输入的归属层。
+    pub(super) fn send_input_runtime_request(&mut self, ctx: &egui::Context) {
+        self.capture_frame_input_layer();
         let input = ctx.input(Clone::clone);
         if input.events.is_empty() {
             return;
@@ -199,6 +200,14 @@ impl GsdvGuiApp {
             return;
         };
         let _ = self.input_runtime_tx.send(request);
+    }
+
+    /// 记下本帧键盘输入的归属层，即输入快照那一刻的顶层浮层。
+    ///
+    /// 适用场景：每帧第一遍发 input runtime 请求前调用；之后 drain 关掉的浮层
+    /// 不会把同一次按键转交给下面的终端。示例：Help 打开时按 Esc -> Some((id, App))。
+    pub(super) fn capture_frame_input_layer(&mut self) {
+        self.frame_input_layer = self.ctl.top_input_layer();
     }
 
     /// 构建 input runtime 所需的只读 UI 状态快照。

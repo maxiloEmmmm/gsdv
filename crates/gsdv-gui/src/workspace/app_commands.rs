@@ -6,9 +6,12 @@
 use super::*;
 
 impl GsdvGuiApp {
-    /// Returns whether the center workspace surface may consume keyboard text.
+    /// Returns whether the center workspace surface may consume this frame's keyboard input.
+    ///
+    /// Ownership is the layer on top when the input was snapshotted, not after the drain:
+    /// Example: Escape closes Help during the drain -> false for that frame, so no `^[`.
     pub(super) fn center_surface_accepts_keyboard_input(&self) -> bool {
-        self.ctl.top_input_layer().is_none() && !self.suppress_default_agent_input
+        self.frame_input_layer.is_none() && !self.suppress_default_agent_input
     }
 
     /// 测试兼容入口，只解析传入的输入快照。

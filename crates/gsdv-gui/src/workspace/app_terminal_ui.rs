@@ -114,8 +114,9 @@ impl GsdvGuiApp {
             return;
         }
         self.ensure_terminal_host(ui.ctx(), kind);
+        // The drawer owns keys only when it was on top at the input snapshot.
         let accept_input = kind == TerminalSurfaceKind::Workspace
-            && matches!(self.ctl.top_input_layer(), Some((_, LayerKind::Terminal)))
+            && matches!(self.frame_input_layer, Some((_, LayerKind::Terminal)))
             && !self.suppress_default_agent_input;
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         let request_focus = accept_input;
@@ -641,7 +642,8 @@ impl GsdvGuiApp {
             .slots
             .iter()
             .any(|slot| slot.terminal_spawns.contains(&spawn_key));
-        let accept_input = matches!(self.ctl.top_input_layer(), Some((_, LayerKind::Helix)))
+        // Helix owns keys only when it was on top at the input snapshot.
+        let accept_input = matches!(self.frame_input_layer, Some((_, LayerKind::Helix)))
             && !self.suppress_default_agent_input;
         let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
