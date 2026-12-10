@@ -482,6 +482,10 @@ struct GsdvGuiApp {
     /// 同帧透镜的 GPU 资源，仅在休息动画期间持有背景纹理。
     lens_renderer: Option<super::gravity_lens::LensRenderer>,
     suppress_default_agent_input: bool,
+    /// 本帧键盘输入的归属层：输入快照那一刻的顶层浮层，None 表示归中心 surface。
+    /// input runtime 与绘制路径的终端按同一个归属判定，一次按键只有一个消费者。
+    /// 例如 Esc 关掉 Help 后，同帧绘制的 Agent 终端不会再读到这个 Esc。
+    frame_input_layer: Option<(uiloop::OverlayId, LayerKind)>,
 }
 
 #[derive(Debug, Clone)]
@@ -719,6 +723,7 @@ impl GsdvGuiApp {
             hajimi_texture: None,
             lens_renderer: None,
             suppress_default_agent_input: false,
+            frame_input_layer: None,
             ctl,
         };
         app.ctl.initialize_spotlight_stopped_order();

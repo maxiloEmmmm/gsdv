@@ -2592,18 +2592,26 @@ fn center_surface_input_is_blocked_by_top_keyboard_routes() {
         rail_collapsed: false,
     });
 
+    // Ownership is taken at the frame's input snapshot.
+    app.capture_frame_input_layer();
     assert!(app.center_surface_accepts_keyboard_input());
 
     app.ctl
         .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.capture_frame_input_layer();
     assert!(!app.center_surface_accepts_keyboard_input());
 
     app.ctl.set_layer(LayerKind::Terminal, None);
     app.open_notifications();
+    app.capture_frame_input_layer();
     assert!(!app.center_surface_accepts_keyboard_input());
 
     app.ctl.close_notifications_without_restore();
     app.ctl.set_active_app_dialog(Some(AppDialog::Help));
+    app.capture_frame_input_layer();
+    assert!(!app.center_surface_accepts_keyboard_input());
+    // Escape closing Help in the drain leaves this frame's keys with Help, not the terminal.
+    app.ctl.set_active_app_dialog(None);
     assert!(!app.center_surface_accepts_keyboard_input());
 }
 

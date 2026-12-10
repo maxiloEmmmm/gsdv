@@ -390,7 +390,13 @@ begin
     key('Enter')
     shown('Ask Codex to do anything')
     frame=shown('[F7 Back]')
-    abort 'worker grid reduces native terminal space' if frame.include?('K1 Verify 1')
+    # O-27: the M tab and K cards stay in the lower-left column; the native terminal keeps every
+    # row right of the column divider (title row to the footer) and no K card enters it.
+    rows=frame.lines[0...-1]
+    divider=rows.first.index('│')
+    abort 'worker grid reduces native terminal space' unless divider &&
+      rows.all? { |row| row.index('│') == divider } &&
+      rows.none? { |row| (card = row.index(/K\d+ Verify/)) && card > divider }
     capture('tui-columns-agent')
     until_true('node startup did not register the manager and the idle requirement') do
       sessions = JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk','sessions') || {}
