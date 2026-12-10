@@ -1,8 +1,10 @@
 #!/bin/sh
 # Verifies the Live Panel canvas in the native macOS GUI: `gsdv panel` reports the visible viewport,
 # blocks with a declared `width` extend the panel body to the right, a horizontal wheel scrolls the
-# canvas sideways, and blocks without `width` keep fitting the visible width. Text is read back from
-# real screenshots with Vision OCR.
+# canvas sideways, short blocks without `width` fit the visible width, and blocks whose content
+# needs more than the visible width (a row of table + chart + passage, a wide table, a long code
+# line) keep their natural width: the rest waits off-screen, and a wider panel shows more of it.
+# Text is read back from real screenshots with Vision OCR.
 # Example: sh tests/e2e/third_party/gui_live_panel_canvas.sh target/debug/gsdv ~/.cache/gsdv-work/eli5/gui
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -51,14 +53,25 @@ def texts(file)
   JSON.parse(out)
 end
 
+# OCR text contains `needle`, allowing one misread character per 8 (Vision reads the light UI
+# font's `t` / `f` / `h` as `c` / `r` / `n`). Example: 'Snara Nine' contains 'Shard Nine'.
+def contains?(text, needle)
+  return true if text.include?(needle)
+  limit = needle.length / 8
+  return false if limit.zero? || text.length < needle.length
+  (0..text.length - needle.length).any? do |start|
+    text[start, needle.length].chars.zip(needle.chars).count { |a, b| a.downcase != b.downcase } <= limit
+  end
+end
+
 # Point of the first OCR row containing `needle`. Example: 'Lemon' -> [x, y].
 def find(file, needle)
-  row = texts(file).find { |t, _, _| t.include?(needle) }
+  row = texts(file).find { |t, _, _| contains?(t, needle) }
   row && [row[1], row[2]]
 end
 
 def has?(file, needle)
-  texts(file).any? { |t, _, _| t.include?(needle) }
+  texts(file).any? { |t, _, _| contains?(t, needle) }
 end
 
 # Run `gsdv panel ...` against the GUI and return stdout. Example: ['viewport', '--id', 'wide'].
@@ -70,8 +83,8 @@ def panel(*args, stdin: nil)
 end
 
 # Viewport [width, height] from a `gsdv panel` stdout line. Example: "panel wide viewport: 560x700 px".
-def viewport(out)
-  match = out.match(/^panel wide viewport: (\d+)x(\d+) px$/) || abort("no viewport line in #{out.inspect}")
+def viewport(out, id = 'wide')
+  match = out.match(/^panel #{id} viewport: (\d+)x(\d+) px$/) || abort("no viewport line in #{out.inspect}")
   [match[1].to_i, match[2].to_i]
 end
 
@@ -97,17 +110,28 @@ Dir.mktmpdir('gsdv-canvas-gui', '/tmp') do |tmp|
     let url = URL(fileURLWithPath: CommandLine.arguments[1])
     let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(url as CFURL, nil)!, 0, nil)!
     let ratio = CGFloat(image.width) / 1560
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = false
-    try VNImageRequestHandler(cgImage: image).perform([request])
+    // Keep several readings: 1x and a 2x upscale without language correction (code and ids stay
+    // literal), plus the upscale with correction for words in the light UI font, whose `t` and `f`
+    // Vision otherwise reads as `c` and `r`.
+    let scaled = CGContext(data: nil, width: image.width * 2, height: image.height * 2, bitsPerComponent: 8,
+                           bytesPerRow: image.width * 8, space: CGColorSpaceCreateDeviceRGB(),
+                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    scaled.interpolationQuality = .high
+    scaled.draw(image, in: CGRect(x: 0, y: 0, width: image.width * 2, height: image.height * 2))
+    let upscaled = scaled.makeImage()!
     var rows: [[Any]] = []
-    for observation in request.results ?? [] {
-      guard let candidate = observation.topCandidates(1).first else { continue }
-      let box = observation.boundingBox
-      rows.append([candidate.string,
-                   Int(box.midX * CGFloat(image.width) / ratio),
-                   Int((1 - box.midY) * CGFloat(image.height) / ratio)])
+    for (source, correct) in [(image, false), (upscaled, false), (upscaled, true)] {
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      request.usesLanguageCorrection = correct
+      try VNImageRequestHandler(cgImage: source).perform([request])
+      for observation in request.results ?? [] {
+        guard let candidate = observation.topCandidates(1).first else { continue }
+        let box = observation.boundingBox
+        rows.append([candidate.string,
+                     Int(box.midX * CGFloat(image.width) / ratio),
+                     Int((1 - box.midY) * CGFloat(image.height) / ratio)])
+      }
     }
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: rows))
   SWIFT
@@ -139,15 +163,15 @@ Dir.mktmpdir('gsdv-canvas-gui', '/tmp') do |tmp|
     layout = {op: 'layout', title: 'Wide canvas', layout: 'right', blocks: [
       {id: 'lead', type: 'md', text: 'Leadline fits the viewport'},
       {type: 'row', children: [
-        {id: 'west', type: 'md', width: 560, text: 'Lemon field sits on the left side'},
-        {id: 'east', type: 'md', width: 400, text: 'Walnut field sits on the right side'}]}]}
+        {id: 'west', type: 'md', width: 560, text: 'Lemon field on the left'},
+        {id: 'east', type: 'md', width: 400, text: 'Walnut field on the right'}]}]}
     out = panel('send', '--id', 'wide', '-', stdin: JSON.generate(layout))
     sent = viewport(out)
     left = wait_for('west block') do
       frame = shot('01-canvas-left', 'agent')
       frame if has?(frame, 'Lemon') && has?(frame, 'Leadline')
     end
-    abort "east block visible before scrolling: #{@last_text.inspect}" if has?(left, 'Walnut')
+    abort "east block visible before scrolling: #{@last_text.inspect}" if has?(left, 'alnut')
     # After a rendered frame the reported viewport is measured from the panel body.
     measured = viewport(panel('viewport', '--id', 'wide'))
     abort "viewport drifted: sent #{sent}, measured #{measured}" unless (sent[0] - measured[0]).abs <= 40
@@ -156,18 +180,78 @@ Dir.mktmpdir('gsdv-canvas-gui', '/tmp') do |tmp|
     request("wheel:#{x},#{y},-1200,0")
     right = wait_for('east block') do
       frame = shot('02-canvas-right')
-      frame if has?(frame, 'Walnut')
+      frame if has?(frame, 'alnut')
     end
     abort "west heading still visible after scrolling: #{@last_text.inspect}" if has?(right, 'Lemon')
-    # Dropping the widths makes the row fit the visible width again.
+    # Dropping the widths makes the row of two short passages fit the visible width again.
     panel('set', '--id', 'wide', '--block', 'west', '--json', '{"width":null}')
     panel('set', '--id', 'wide', '--block', 'east', '--json', '{"width":null}')
     wait_for('fitted row') do
       frame = shot('03-canvas-fit')
       # Scrolled right, the full-width lead line was out of view: both together means the row fits.
-      frame if has?(frame, 'Walnut') && has?(frame, 'Leadline')
+      frame if has?(frame, 'alnut') && has?(frame, 'Leadline')
     end
-    puts "gui_live_panel_canvas: ok (viewport #{measured.join('x')} px)"
+    # Natural widths: a table, a 480 px chart and a passage in one row need more than the docked
+    # panel. Nothing is squeezed: the longest cell stays whole and the passage waits off-screen.
+    natural = {op: 'layout', title: 'Natural widths', layout: 'right', blocks: [
+      {type: 'row', children: [
+        {id: 'tbl', type: 'table', columns: %w[service region p99],
+         rows: [['Main Order Queue Shard Nine', 'us-east-1', '182 ms'], ['beta-cache', 'eu-west-2', '9 ms']]},
+        {id: 'fig', type: 'chart', height: 160, spec: {type: 'interval', width: 480,
+          data: [{zone: 'ohio', ms: 12}, {zone: 'iowa', ms: 30}], encode: {x: 'zone', y: 'ms'}}},
+        {id: 'txt', type: 'md', text: 'Passage words remain legible beside the table and the chart, ' \
+                                      'wrapping at forty columns instead of a few characters.'}]}]}
+    narrow = viewport(panel('send', '--id', 'natural', '-', stdin: JSON.generate(natural)), 'natural')
+    left = wait_for('natural row') do
+      frame = shot('04-natural-left', 'agent')
+      frame if has?(frame, 'Main Order Queue Shard Nine')
+    end
+    abort "passage visible before scrolling: #{@last_text.inspect}" if has?(left, 'Passage words')
+    abort "chart's axis title visible in the narrow panel: #{@last_text.inspect}" if has?(left, 'zone')
+    x, y = find(left, 'Main Order Queue Shard Nine')
+    request("wheel:#{x},#{y},-3000,0")
+    wait_for('passage after scrolling') do
+      frame = shot('05-natural-right')
+      # The passage keeps a readable line length instead of a few characters per line.
+      frame if has?(frame, 'Passage words remain legible') && !has?(frame, 'Main Order')
+    end
+    request("wheel:#{x},#{y},3000,0")
+    # Dragging the splitter left widens the panel: the table and the whole chart fit side by side.
+    splitter = 1560 - (narrow[0] + 20) - 3
+    request("drag:#{splitter},600,#{splitter - 520},600")
+    wide = wait_for('wider panel') do
+      size = viewport(panel('viewport', '--id', 'natural'), 'natural')
+      size if size[0] > narrow[0] + 300
+    end
+    wait_for('table and chart together') do
+      frame = shot('06-natural-wide')
+      frame if has?(frame, 'Main Order Queue Shard Nine') && has?(frame, 'zone')
+    end
+    # A single wide table and a long code line keep their width in a new, default-width panel.
+    # (Needles avoid `t` / `f`: Vision misreads them in the light UI font.)
+    single = {op: 'layout', title: 'Single wide', layout: 'right', blocks: [
+      {id: 'cfg', type: 'table', columns: %w[key value note],
+       rows: [['bind_address', '0.0.0.0:8443', 'shared ingress in each region zone'],
+              ['pool_size', '64', 'connections per worker']]},
+      {id: 'code', type: 'md', text: "```sh\ncargo test -p gsdv-core --lib panel::canvas -- --nocapture " \
+                                     "--test-threads=1   # end-marker-zz\n```"}]}
+    panel('send', '--id', 'single', '-', stdin: JSON.generate(single))
+    head = nil
+    left = wait_for('single wide blocks') do
+      frame = shot('07-single-left', 'agent')
+      head = find(frame, 'cargo')
+      frame if head && has?(frame, 'bind_address')
+    end
+    abort "code line end visible before scrolling: #{@last_text.inspect}" if has?(left, 'marker-zz')
+    x, y = find(left, 'bind_address')
+    request("wheel:#{x},#{y},-3000,0")
+    wait_for('end of the code line') do
+      frame = shot('08-single-right')
+      tail = find(frame, 'marker-zz')
+      # Same screen row as the start of the line: it scrolled into view instead of wrapping.
+      frame if tail && (tail[1] - head[1]).abs <= 6 && has?(frame, 'region zone')
+    end
+    puts "gui_live_panel_canvas: ok (viewport #{measured.join('x')} px, natural #{narrow[0]} -> #{wide[0]} px)"
   ensure
     Process.kill('TERM', gui) rescue nil
     Process.wait(gui) rescue nil

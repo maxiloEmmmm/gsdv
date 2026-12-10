@@ -5,7 +5,9 @@ impl WorkspaceApp {
     pub(super) fn tui_nmk_active(&self) -> bool {
         self.common.router.current().page == Some(tui_runtime::TuiMainView::Agents)
             && !self.common.router.current().spotlight
-            && self.current_workspace().is_some_and(|ws| ws.nmk.enabled)
+            && self
+                .current_workspace()
+                .is_some_and(|ws| ws.nmk.mode.is_nmk())
     }
 
     /// Resume agents on the NMK page, e.g. switching back from the workspace terminal.
@@ -23,10 +25,6 @@ fn nmk_entry_error_layer(message: String) -> AppLayer {
 }
 
 impl WorkspaceApp {
-    /// Whether the active route allows NMK managers to resume.
-    pub(super) fn nmk_view_visible(&self) -> bool {
-        self.tui_nmk_active()
-    }
     /// Apply a shared request in the workspace event drain, for example a Git version failure.
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
@@ -35,7 +33,10 @@ impl WorkspaceApp {
             Presentation::Steps(outcome) => {
                 self.push_toast(outcome.message(self.common.app_language), outcome.level())
             }
-            Presentation::EntryError(path, problem) => {
+            // The TUI paints no toasts: a background failure (plain agent's submit, restored
+            // ledger) gets the same dismissable notice; the Agents view goes on behind it.
+            Presentation::EngineUnavailable(path, problem)
+            | Presentation::EntryError(path, problem) => {
                 let message = problem.message(self.common.app_language);
                 if self
                     .common
@@ -90,7 +91,7 @@ impl WorkspaceApp {
                     .slots
                     .get(i)
                     .map(|slot| &slot.data)
-                    .is_some_and(|w| w.path == path && w.nmk.enabled)
+                    .is_some_and(|w| w.path == path && w.nmk.mode.is_nmk())
                 {
                     self.enter_nmk_workspace();
                     if let Some(id) = selected {

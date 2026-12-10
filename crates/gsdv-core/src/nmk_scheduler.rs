@@ -59,6 +59,24 @@ pub fn workers_with_open_work(state: &NmkState) -> Vec<&str> {
         .collect()
 }
 
+/// Whether a manager has something to act on: a change of its own neither accepted nor
+/// waiting for its N's review, or an open question from a K. M starts only then (or when an
+/// event reaches its mailbox). Example: only accepted changes -> false.
+pub fn manager_has_open_work(state: &NmkState, manager: &str) -> bool {
+    state.changes.values().any(|change| {
+        change.manager == manager && !change.accepted() && change.pending_review().is_none()
+    }) || state
+        .manager_questions
+        .values()
+        .any(|question| question.manager == manager && state.manager_question_pending(question))
+}
+
+/// Whether a stored ledger holds work the runtime picks up after a restart: an unaccepted
+/// change or an accepted one still waiting to land. Example: a fresh ledger -> false.
+pub fn ledger_in_flight(state: &NmkState) -> bool {
+    !state.land_queue.is_empty() || state.changes.values().any(|change| !change.accepted())
+}
+
 /// Why gsdv does not resume a worker with open work after a restart or a workspace resume,
 /// or None when it does. The M recovery summary states the same verdict.
 /// Example: k7 stopped from its menu -> Some("stopped by the user").

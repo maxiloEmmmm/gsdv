@@ -219,14 +219,11 @@ pub trait OverviewActions: WorkspaceHost {
 
     /// 打开一个面板：登记（已登记的标脏并带到前台），立即开始第一次计算。
     ///
-    /// 例：NMK 未开启的工作区 -> `Err("N:M:K 未开启…")`。
+    /// NMK 运行时不依赖视图，所以不要求工作区正显示 N:M:K。
+    /// 例：没在 gsdv 里打开的目录 -> `Err("… is not open in gsdv")`。
     fn open_overview(&mut self, workspace: &Path, panel: &str) -> Result<(), String> {
-        let index = self
-            .workspace
-            .slot_index_by_path(workspace)
-            .ok_or_else(|| format!("{} is not open in gsdv", workspace.display()))?;
-        if !self.workspace.slots[index].data.nmk.enabled {
-            return Err("N:M:K 未开启：先在该工作区开启 N:M:K（F8）".to_owned());
+        if self.workspace.slot_index_by_path(workspace).is_none() {
+            return Err(format!("{} is not open in gsdv", workspace.display()));
         }
         match self.overviews.find(workspace, panel) {
             Some(at) => {

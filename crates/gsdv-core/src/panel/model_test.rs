@@ -229,7 +229,11 @@ fn close_op_removes_panel_and_unwatches_files() {
             path: PathBuf::from("/base/plan.md")
         }]
     );
-    assert!(panels.apply_file_text("p", Path::new("/base/plan.md"), "# Plan".into()));
+    assert!(
+        panels
+            .apply_file_text("p", Path::new("/base/plan.md"), "# Plan".into())
+            .0
+    );
     assert_eq!(
         panels
             .panel("p")

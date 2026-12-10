@@ -167,7 +167,9 @@ impl<D: Default> WorkspaceRuntime<D> {
     /// Example: one ENOSPC pauses two open NMK workspaces.
     pub fn pause_nmk_for_store_failure(&mut self, error: &str) {
         for index in 0..self.slots.len() {
-            if self.slots[index].data.nmk.enabled {
+            if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
+                == Some(crate::workspace::nmk_entry::EngineStage::Ready)
+            {
                 self.pause_nmk_environment(index, FIRST_MANAGER, STORE_ACTOR, error, None);
             }
         }
@@ -274,10 +276,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         // Gate and landing runs recorded while paused start now.
         self.nmk_suite_resume(index);
         self.mark_workspace_store_dirty();
-        (self.present)(Presentation::Resume(
-            self.slots[index].data.path.clone(),
-            None,
-        ));
+        self.resume_nmk_workspace(index);
         Ok(())
     }
 }

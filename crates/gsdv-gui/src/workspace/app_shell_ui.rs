@@ -9,7 +9,9 @@ impl GsdvGuiApp {
     pub(super) fn bottom_bar(&mut self, ui: &mut Ui) {
         let language = self.common.app_language;
         let center_mode = self.common.router.current().center_mode();
-        let nmk = self.current_workspace().is_some_and(|ws| ws.nmk.enabled)
+        let nmk = self
+            .current_workspace()
+            .is_some_and(|ws| ws.nmk.mode.is_nmk())
             && !self.common.router.current().spotlight;
         let (workspace_name, mode, file_label) = self
             .current_workspace()
@@ -333,7 +335,7 @@ impl GsdvGuiApp {
         let Some(workspace) = self.current_workspace() else {
             return;
         };
-        let (label, icon) = if workspace.nmk.enabled {
+        let (label, icon) = if workspace.nmk.mode.is_nmk() {
             ("Agents", "code")
         } else {
             ("N:M:K", "apartment")
@@ -345,7 +347,7 @@ impl GsdvGuiApp {
         };
         if response.clicked() {
             self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                RuntimeEvent::Mode(workspace.path.clone(), !workspace.nmk.enabled),
+                RuntimeEvent::Mode(workspace.path.clone(), workspace.nmk.mode.toggled()),
             )));
         }
     }
@@ -380,7 +382,7 @@ impl GsdvGuiApp {
                         continue;
                     }
                     let active = index == self.active_workspace();
-                    let held = if workspace.nmk.enabled {
+                    let held = if workspace.nmk.mode.is_nmk() {
                         gsdv_core::nmk_replies::block_count(&workspace.nmk)
                     } else {
                         0
@@ -1253,7 +1255,7 @@ impl GsdvGuiApp {
         let location = self.common.router.current();
         let index = self.active_workspace();
         let current_mode = location.center_mode();
-        if self.common.workspace.slots[index].data.nmk.enabled {
+        if self.common.workspace.slots[index].data.nmk.mode.is_nmk() {
             // The NMK view shares the work area with Live Panels (e.g. the NMK overview).
             self.workspace_center_with_live_panel(ui, current_mode);
             return;
@@ -1365,7 +1367,8 @@ impl GsdvGuiApp {
         if self.common.workspace.slots[self.active_workspace()]
             .data
             .nmk
-            .enabled
+            .mode
+            .is_nmk()
         {
             self.nmk_surface(ui);
             return;
