@@ -24,7 +24,7 @@ const ATTENTION_ID: &str = "ov-attention";
 /// 在途变更表块 id。
 const CHANGES_ID: &str = "ov-changes";
 /// 关系图上方的说明。
-const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 step 需要关注（红：阻塞；琥珀：前置未完成）。双击 project / task 折叠到该层级。";
+const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 step 需要关注（红：阻塞；琥珀：前置未完成）。双击仓库 / project / task 框折叠，再双击展开。";
 
 impl Overview {
     /// 打开（或整体替换）面板的 `layout` 事件。
