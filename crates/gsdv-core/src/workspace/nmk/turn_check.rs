@@ -8,7 +8,7 @@ use super::*;
 use crate::nmk_socket::{Command, Progress, Reply, Request};
 use tokio::sync::oneshot::Sender;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Hold a command whose turn would be refused as not user-opened while the provider's
     /// record is read; returns the command when it can run now.
     /// Example: step N submits in a digest turn the user steered "提交开发吧" into -> None now,

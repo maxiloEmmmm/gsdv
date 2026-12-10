@@ -261,7 +261,7 @@ pub fn home_outline_key_dir(key: &Path) -> Option<PathBuf> {
 /// Whether a workspace shows its workflow tree anywhere.
 ///
 /// Example: TUI Workflow view loaded the tree while the GUI tab stayed on Outline -> `true`.
-pub fn workflow_shown<D: Default>(slot: &WorkspaceSlot<D>) -> bool {
+pub fn workflow_shown(slot: &WorkspaceSlot) -> bool {
     // TUI 的 Workflow 视图不复用 GUI 左栏 tab，但会持有同一棵 tree。
     // 运行中的 NMK 引擎（不论视图）也依赖最新的规格树。
     slot.outline_tab == OutlinePanelTab::Workflow
@@ -277,7 +277,7 @@ pub fn workflow_shown<D: Default>(slot: &WorkspaceSlot<D>) -> bool {
 /// Capture what one workspace currently shows: outline dirs, workflow spec dirs, open file.
 ///
 /// Example: Workflow tab with a sub-repo tree -> `workflow_dirs` holds both spec dirs.
-pub fn visible_file_scope<D: Default>(slot: &WorkspaceSlot<D>) -> FileCheckScope {
+pub fn visible_file_scope(slot: &WorkspaceSlot) -> FileCheckScope {
     let workspace = &slot.data;
     let mut outline_dirs = BTreeSet::from([workspace.path.clone()]);
     collect_open_outline_dirs(&workspace.path, &workspace.outline, &mut outline_dirs);

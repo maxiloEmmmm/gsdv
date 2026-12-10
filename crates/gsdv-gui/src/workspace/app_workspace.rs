@@ -234,6 +234,7 @@ impl GsdvGuiApp {
         let ws = slot.id;
         slot.reset_for_directory_change();
         self.outline_tree_rects.remove(&ws);
+        self.docs.remove(&ws);
         self.outline_favorites_only.remove(&ws);
         self.pending_markdown_reparse.remove(&ws);
     }
@@ -265,6 +266,7 @@ impl GsdvGuiApp {
         // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
         self.close_workspace_panels(&workspace_path);
         self.outline_tree_rects.remove(&ws);
+        self.docs.remove(&ws);
         self.outline_favorites_only.remove(&ws);
         self.pending_markdown_reparse.remove(&ws);
         self.pending_markdown_outline_collapse.remove(&ws);

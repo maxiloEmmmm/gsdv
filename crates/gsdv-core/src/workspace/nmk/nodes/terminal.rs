@@ -21,7 +21,7 @@ fn connect_timeout() -> std::time::Duration {
         .unwrap_or(CONNECT_TIMEOUT)
 }
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
     pub fn nmk_node_busy(&self, path: &Path, id: &str) -> bool {
         self.nmk_view(path)

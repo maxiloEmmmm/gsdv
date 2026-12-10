@@ -7,7 +7,6 @@ pub trait WorkspaceHost:
     type Context: Clone + Send + Sync + 'static;
     type Page: Copy + Eq + Default;
     type Overlay;
-    type Document: Default;
     type Texture;
     type Images: Default + std::ops::DerefMut<Target = local_image::LocalImageStore<Self::Texture>>;
     type Pomodoro: PomodoroClock;
@@ -69,7 +68,7 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Send shared commands to the host's single queue.
     pub events: AppEventSender,
     /// Shared workspace records and live agent processes.
-    pub workspace: WorkspaceRuntime<H::Document>,
+    pub workspace: WorkspaceRuntime,
     /// 当前完整页面与前进、后退历史。
     pub router: uiloop::Router<AppRoute<H::Page>>,
     /// Active overlay instances in opening order.
@@ -156,13 +155,13 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub pomodoro: H::Pomodoro,
 }
 impl<H: WorkspaceHost> std::ops::Deref for WorkspaceState<H> {
-    type Target = WorkspaceRuntime<H::Document>;
-    fn deref(&self) -> &WorkspaceRuntime<H::Document> {
+    type Target = WorkspaceRuntime;
+    fn deref(&self) -> &WorkspaceRuntime {
         &self.workspace
     }
 }
 impl<H: WorkspaceHost> std::ops::DerefMut for WorkspaceState<H> {
-    fn deref_mut(&mut self) -> &mut WorkspaceRuntime<H::Document> {
+    fn deref_mut(&mut self) -> &mut WorkspaceRuntime {
         &mut self.workspace
     }
 }

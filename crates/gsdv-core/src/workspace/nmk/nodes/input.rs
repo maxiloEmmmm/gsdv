@@ -41,7 +41,7 @@ impl NmkInput {
     }
 }
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Observe and deliver user input in arrival order, e.g. a paste followed by Enter
     /// reaches the same provider, and `done` + Enter confirms N's pending items.
     pub(in crate::workspace::nmk) fn nmk_input(

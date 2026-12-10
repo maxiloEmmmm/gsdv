@@ -83,7 +83,7 @@ async fn run_candidate(trunk: &str, heads: &[String], job: &nmk_runs::Job) -> Su
     outcome.unwrap_or_else(|error| SuiteOutcome::Error(format!("{error:#}")))
 }
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Record a gate or landing run and start it, e.g. k3's c84 result -> gate queued.
     pub(super) fn nmk_suite_queue(&mut self, index: usize, change_id: &str, run: NmkSuiteRun) {
         let path = self.slots[index].data.path.clone();

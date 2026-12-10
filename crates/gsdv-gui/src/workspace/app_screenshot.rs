@@ -93,8 +93,8 @@ impl GsdvGuiApp {
         self.last_screenshot_request_poll = Instant::now();
         if let Some((source, deadline)) = self.pending_debug_capture {
             let settled = self
-                .active_document()
-                .is_none_or(|document| document.native.markdown_charts.settled());
+                .active_view()
+                .is_none_or(|view| view.markdown_charts.settled());
             if settled || Instant::now() >= deadline {
                 self.pending_debug_capture = None;
                 self.request_egui_screenshot(ctx, source);
@@ -128,8 +128,8 @@ impl GsdvGuiApp {
         }
         if let Some(scroll_y) = preview_scroll_capture_offset(command) {
             self.set_center_mode(CenterMode::Preview);
-            if let Some(document) = self.active_document_mut() {
-                document.markdown_scroll_y = scroll_y;
+            if let Some(view) = self.active_view_mut() {
+                view.markdown_scroll_y = scroll_y;
             }
             return "preview-scroll-file";
         }

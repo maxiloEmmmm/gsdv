@@ -1,13 +1,13 @@
 use super::*;
 /// Shared document operations for a workspace event loop.
 pub trait DocumentActions: WorkspaceHost {
-    fn active_document(&self) -> Option<&DocumentState<Self::Document>> {
+    fn active_document(&self) -> Option<&DocumentState> {
         self.workspace
             .slots
             .get(self.active_workspace())
             .map(|slot| &slot.document)
     }
-    fn active_document_mut(&mut self) -> Option<&mut DocumentState<Self::Document>> {
+    fn active_document_mut(&mut self) -> Option<&mut DocumentState> {
         let active_index = self.active_workspace();
         self.workspace
             .slots

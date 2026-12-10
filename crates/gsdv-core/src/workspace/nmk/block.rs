@@ -10,7 +10,7 @@ use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::NmkRole;
 use serde_json::json;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Hold `action` of a change with a reason, or refresh the reason of its item; a new
     /// item tells the change's N. Returns true when it is new.
     /// Example: c84 landing refused by src/a.rs -> item in the N's pending list.

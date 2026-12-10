@@ -334,7 +334,7 @@ async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
     }
     Ok(())
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// A node named by a spec command: its N ID, `仓库名`, `仓库名#pppp`, `仓库名#pppp/tttt` or a
     /// step reference. An unknown repository asks the frontend for one rescan (design 2.1).
     /// Example: "zettos-task#a1b2/c3d4" -> that task's requirement.

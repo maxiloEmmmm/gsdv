@@ -5,7 +5,7 @@ use super::*;
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_scheduler;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Whether a K's tree may move to other work now: no tree operation and no running turn.
     /// Example: k2 mid-turn -> false; retried when it idles.
     pub(super) fn nmk_can_switch(&self, index: usize, worker: &str) -> bool {

@@ -25,18 +25,18 @@ impl GsdvGuiApp {
 
         let (rect, _) = ui.allocate_exact_size(available, Sense::hover());
         let (preview_max_scroll_y, editor_max_scroll_y) = self
-            .active_document()
-            .map(|document| {
+            .active_view()
+            .map(|view| {
                 (
-                    document.markdown_preview_max_scroll_y,
-                    document.markdown_editor_max_scroll_y,
+                    view.markdown_preview_max_scroll_y,
+                    view.markdown_editor_max_scroll_y,
                 )
             })
             .unwrap_or_default();
 
         let scroll_y = self
-            .active_document()
-            .map(|document| document.markdown_scroll_y)
+            .active_view()
+            .map(|view| view.markdown_scroll_y)
             .unwrap_or_default();
 
         let next_scroll_y = match active_mode {
@@ -48,8 +48,8 @@ impl GsdvGuiApp {
             }
             CenterMode::Agent | CenterMode::Terminal => scroll_y,
         };
-        if let Some(document) = self.active_document_mut() {
-            document.markdown_scroll_y = next_scroll_y.max(0.0);
+        if let Some(view) = self.active_view_mut() {
+            view.markdown_scroll_y = next_scroll_y.max(0.0);
         }
     }
 
@@ -117,23 +117,23 @@ impl GsdvGuiApp {
                                                 ui.set_min_width(preview_width);
                                                 ui.set_max_width(preview_width);
                                                 let chart_gpu = app.chart_gpu.clone();
-                                                if let Some(document) = app.active_document_mut() {
+                                                if let Some(view) = app.active_view_mut() {
                                                     let mut chart_ctx =
                                                         markdown_chart::ChartRenderContext::new(
-                                                            &mut document.native.markdown_charts,
+                                                            &mut view.markdown_charts,
                                                             theme_mode,
                                                         )
                                                         .with_gpu(chart_gpu);
-                                                    let needs_metrics = document.native
+                                                    let needs_metrics = view
                                                         .markdown_preview_metrics
                                                         .as_ref()
                                                         .is_none_or(|metrics| {
                                                             metrics.block_tops.len()
-                                                                != document.native
+                                                                != view
                                                                     .markdown_preview_blocks
                                                                     .len()
                                                         })
-                                                        || (document
+                                                        || (view
                                                             .markdown_preview_metrics_width
                                                             - preview_width)
                                                             .abs()
@@ -142,28 +142,28 @@ impl GsdvGuiApp {
                                                         let metrics =
                                                             markdown_preview::render_blocks_with_metrics(
                                                                 ui,
-                                                                &document.native.markdown_preview_blocks,
+                                                                &view.markdown_preview_blocks,
                                                                 preview_width,
                                                                 theme_mode,
                                                                 Some(&mut chart_ctx),
                                                             );
-                                                        document.markdown_preview_heading_offsets =
+                                                        view.markdown_preview_heading_offsets =
                                                             metrics.heading_offsets.clone();
-                                                        document.markdown_preview_max_scroll_y =
+                                                        view.markdown_preview_max_scroll_y =
                                                             markdown_scroll_max_y(
                                                                 metrics.content_height,
                                                                 viewport.height(),
                                                             );
-                                                        document.native.markdown_preview_metrics =
+                                                        view.markdown_preview_metrics =
                                                             Some(metrics);
-                                                        document.markdown_preview_metrics_width =
+                                                        view.markdown_preview_metrics_width =
                                                             preview_width;
                                                     } else if let Some(metrics) =
-                                                        document.native.markdown_preview_metrics.as_ref()
+                                                        view.markdown_preview_metrics.as_ref()
                                                     {
                                                         markdown_preview::render_blocks_virtualized(
                                                             ui,
-                                                            &document.native.markdown_preview_blocks,
+                                                            &view.markdown_preview_blocks,
                                                             preview_width,
                                                             theme_mode,
                                                             Some(&mut chart_ctx),
@@ -177,16 +177,16 @@ impl GsdvGuiApp {
                                                 }
                                             });
                                         let max_scroll_y = app
-                                            .active_document()
-                                            .map(|document| document.markdown_preview_max_scroll_y)
+                                            .active_view()
+                                            .map(|view| view.markdown_preview_max_scroll_y)
                                             .unwrap_or_else(|| {
                                                 markdown_scroll_max_y(
                                                     output.content_size.y,
                                                     output.inner_rect.height(),
                                                 )
                                             });
-                                        if let Some(document) = app.active_document_mut() {
-                                            document.markdown_preview_max_scroll_y = max_scroll_y;
+                                        if let Some(view) = app.active_view_mut() {
+                                            view.markdown_preview_max_scroll_y = max_scroll_y;
                                         }
                                         output.state.clamped_offset().y.min(max_scroll_y)
                                     })
@@ -245,7 +245,9 @@ impl GsdvGuiApp {
                                 let workspace_index = app.active_workspace();
                                 let mut document_changed = false;
                                 let mut edited_path = None;
-                                let offset_y = if let Some(document) = app.active_document_mut() {
+                                let offset_y = if let Some((document, view)) =
+                                    app.document_and_view_mut(workspace_index)
+                                {
                                     let editor_width = ui.available_width().max(80.0);
                                     let editor_height = ui.available_height().max(120.0);
                                     let editor_id = (
@@ -274,7 +276,7 @@ impl GsdvGuiApp {
                                                             gutter_width,
                                                         );
                                                     let id = ui.make_persistent_id(editor_id);
-                                                    let output = document.native.editor.show(
+                                                    let output = view.editor.show(
                                                         ui,
                                                         id,
                                                         &mut document.text,
@@ -306,7 +308,7 @@ impl GsdvGuiApp {
                                         output.content_size.y,
                                         output.inner_rect.height(),
                                     );
-                                    document.markdown_editor_max_scroll_y = max_scroll_y;
+                                    view.markdown_editor_max_scroll_y = max_scroll_y;
                                     let offset_y =
                                         output.state.clamped_offset().y.min(max_scroll_y);
                                     if document_changed {
@@ -373,8 +375,11 @@ impl GsdvGuiApp {
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
                     if let Some(document) = self.active_document() {
-                        let heading_offsets = use_preview_offsets
-                            .then_some(document.markdown_preview_heading_offsets.as_slice());
+                        let heading_offsets = use_preview_offsets.then(|| {
+                            self.active_view().map_or(&[][..], |view| {
+                                view.markdown_preview_heading_offsets.as_slice()
+                            })
+                        });
                         let result = markdown_outline_panel(
                             ui,
                             page_id,

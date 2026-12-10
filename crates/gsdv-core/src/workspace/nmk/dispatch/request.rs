@@ -8,7 +8,7 @@ use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkRole, WORKSPACE_N};
 use serde_json::json;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Record and deliver a document change request, e.g. the N of step mbliyd
     /// `request orbit-api#cmyr '契约的接口表加 DELETE /api/favorites/{id}'` -> d21 for the project
     /// N; the same request twice -> {"duplicate": true}.

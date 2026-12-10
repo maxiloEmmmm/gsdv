@@ -4,7 +4,7 @@
 use super::*;
 use crate::nmk_model::{LaneKey, NmkRequirement};
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// The facts of the latest workflow load (cheap `Arc` clones), e.g. for a background job.
     pub(super) fn nmk_facts(&self, index: usize) -> SpecFacts {
         self.nmk_view(&self.slots[index].data.path)

@@ -17,7 +17,7 @@ pub struct RepoProbe {
     dirty: BTreeMap<PathBuf, Vec<String>>,
 }
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Repositories NMK has work in: every lane's and every open change's, e.g. {"", "svc/a"}.
     fn nmk_busy_repos(&self, index: usize) -> BTreeSet<PathBuf> {
         let state = &self.slots[index].data.nmk;

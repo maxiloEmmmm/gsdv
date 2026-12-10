@@ -11,7 +11,7 @@ pub struct Turn {
     /// Previously dirty paths and the starting Git head.
     baseline: tokio::sync::oneshot::Receiver<anyhow::Result<nmk_audit::Baseline>>,
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Repository and spec checkout an N's turn is audited in: the N's own repository (design
     /// 1 #12). None for an N without a repository (the workspace N, a top-level spec outside any
     /// repository). Example: "n-<h>-a1b2-c3d4" in svc/a -> (/w/svc/a, its checkout).

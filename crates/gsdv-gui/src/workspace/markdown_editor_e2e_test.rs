@@ -89,8 +89,7 @@ fn markdown_editor_workspace_round_trip() {
     let shortcut = |key| key_input(key, egui::Modifiers::COMMAND).events;
     paint(&mut app, &ctx, shortcut(egui::Key::A));
     assert_eq!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs[&app.common.workspace.slots[0].id]
             .editor
             .selection()
             .unwrap()
@@ -131,8 +130,7 @@ fn markdown_editor_workspace_round_trip() {
         &ctx,
         key_input(egui::Key::ArrowLeft, egui::Modifiers::SHIFT).events,
     );
-    let selection = app.common.workspace.slots[0]
-        .document
+    let selection = app.docs[&app.common.workspace.slots[0].id]
         .editor
         .selection()
         .unwrap();
@@ -167,8 +165,7 @@ fn markdown_editor_workspace_round_trip() {
         CenterMode::Editor
     );
     assert_eq!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs[&app.common.workspace.slots[0].id]
             .editor
             .selection()
             .unwrap(),
@@ -179,8 +176,7 @@ fn markdown_editor_workspace_round_trip() {
     app.reload_clean_selected_documents(&ctx, &BTreeSet::from([0]));
     wait_for(&mut app, &ctx, |doc| doc.text == "新中文");
     paint(&mut app, &ctx, vec![]);
-    let reloaded = app.common.workspace.slots[0]
-        .document
+    let reloaded = app.docs[&app.common.workspace.slots[0].id]
         .editor
         .selection()
         .unwrap();

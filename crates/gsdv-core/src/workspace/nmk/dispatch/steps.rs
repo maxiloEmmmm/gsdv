@@ -4,7 +4,7 @@ use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_canvas::{StepStarts, StepStops};
 use crate::nmk_model::NmkAgentAction;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Choose direct children by their Workflow checkbox, e.g. unchecked Steps of task A.
     fn nmk_task_steps(
         &self,

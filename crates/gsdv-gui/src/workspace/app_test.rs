@@ -640,7 +640,11 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
     app.screenshot_request_poll_enabled = true;
     let blocks =
         crate::workspace::markdown_preview::parse("```chart\n{\"type\": \"interval\"}\n```\n");
-    let charts = &mut app.common.workspace.slots[0].document.markdown_charts;
+    let charts = &mut app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
+        .markdown_charts;
     charts.sync(&blocks);
     let id = charts.ids()[0];
     let background: Arc<str> = Arc::from("#ffffff");
@@ -666,8 +670,9 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
     assert!(app.pending_debug_capture.is_some());
 
     let prepared = crate::workspace::markdown_chart::PreparedChart::build(&source, &background);
-    app.common.workspace.slots[0]
-        .document
+    app.docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_charts
         .apply_prepared(id, &background, prepared);
     app.last_screenshot_request_poll = Instant::now() - Duration::from_secs(1);
@@ -2948,10 +2953,16 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             preview_blocks: markdown_preview::parse(&text),
         },
     );
-    let id = app.common.workspace.slots[0].document.markdown_charts.ids()[0];
+    let id = app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
+        .markdown_charts
+        .ids()[0];
     let background: std::sync::Arc<str> = std::sync::Arc::from("#ffffff");
-    app.common.workspace.slots[0]
-        .document
+    app.docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_charts
         .begin_prepare(id, &background);
     app.handle_app_event(
@@ -2965,8 +2976,10 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         },
     );
     let job = |app: &mut GsdvGuiApp| {
-        let chart = app.common.workspace.slots[0]
-            .document
+        let chart = app
+            .docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .chart_mut(id)
             .unwrap();
@@ -2992,8 +3005,10 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(first.clone())),
         },
     );
-    let chart = app.common.workspace.slots[0]
-        .document
+    let chart = app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_charts
         .chart_mut(id)
         .unwrap();
@@ -3010,8 +3025,9 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         },
     );
     assert!(
-        !app.common.workspace.slots[0]
-            .document
+        !app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .chart_mut(id)
             .unwrap()
@@ -3042,8 +3058,9 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         },
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .chart_mut(id)
             .unwrap()
@@ -3058,8 +3075,10 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
             scene: Some(built),
         },
     );
-    let chart = app.common.workspace.slots[0]
-        .document
+    let chart = app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_charts
         .chart_mut(id)
         .unwrap();
@@ -3092,9 +3111,16 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
             preview_blocks: markdown_preview::parse(&text),
         },
     );
-    let id = app.common.workspace.slots[0].document.markdown_charts.ids()[0];
-    let entry = app.common.workspace.slots[0]
-        .document
+    let id = app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
+        .markdown_charts
+        .ids()[0];
+    let entry = app
+        .docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_charts
         .entry(id)
         .unwrap();
@@ -3112,16 +3138,18 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
         },
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .begin_prepare(id, &background)
             .is_none(),
         "Prepare handler must mark the block as requested"
     );
 
-    app.common.workspace.slots[0]
-        .document
+    app.docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_preview_metrics = Some(Default::default());
     app.handle_app_event(
         &ctx,
@@ -3134,23 +3162,26 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
         },
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .entry(id)
             .unwrap()
             .is_ready()
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_preview_metrics
             .is_none()
     );
 
     // 结果到了别的文档序号或已消失的块：丢弃，不影响当前文档。
-    app.common.workspace.slots[0]
-        .document
+    app.docs
+        .entry(app.common.workspace.slots[0].id)
+        .or_default()
         .markdown_preview_metrics = Some(Default::default());
     app.handle_app_event(
         &ctx,
@@ -3163,8 +3194,9 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
         },
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_preview_metrics
             .is_some()
     );
@@ -3182,12 +3214,17 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
         },
     );
     assert_eq!(
-        app.common.workspace.slots[0].document.markdown_charts.ids(),
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
+            .markdown_charts
+            .ids(),
         &[id]
     );
     assert!(
-        app.common.workspace.slots[0]
-            .document
+        app.docs
+            .entry(app.common.workspace.slots[0].id)
+            .or_default()
             .markdown_charts
             .entry(id)
             .unwrap()

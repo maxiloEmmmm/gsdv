@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Build the caller's view, e.g. K -> its assignments, peers and answers.
     pub(in crate::workspace::nmk) fn nmk_show(
         &self,

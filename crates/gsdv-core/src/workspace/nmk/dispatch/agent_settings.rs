@@ -9,7 +9,7 @@ fn setting_text(text: Option<String>) -> Option<String> {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Apply an action to its originating workspace. Example: a delayed M1 menu event cannot mutate the newly active workspace.
     pub fn apply_nmk_agent_action(&mut self, path: &Path, id: &str, action: NmkAgentAction) {
         let Some(index) = self

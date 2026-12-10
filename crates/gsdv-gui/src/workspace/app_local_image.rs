@@ -37,19 +37,16 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：文档加载或 Markdown 重解析完成。示例：两张相对图片 -> 两个去重请求。
     pub(super) fn request_document_local_images(&mut self, index: usize) {
-        let Some(document) = self
-            .common
-            .workspace
-            .slots
-            .get(index)
-            .map(|slot| &slot.document)
-        else {
+        let Some(slot) = self.common.workspace.slots.get(index) else {
             return;
         };
-        let Some(path) = document.absolute_path.as_ref() else {
+        let Some(path) = slot.document.absolute_path.as_ref() else {
             return;
         };
-        let sources = markdown_preview::image_sources(&document.native.markdown_preview_blocks);
+        let Some(view) = self.docs.get(&slot.id) else {
+            return;
+        };
+        let sources = markdown_preview::image_sources(&view.markdown_preview_blocks);
         let paths = sources
             .into_iter()
             .filter_map(|source| local_image::resolve_markdown_image(path, source))
@@ -64,25 +61,22 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：图片加载完成或文档重解析。示例：source -> TextureId。
     pub(super) fn decorate_document_images(&mut self, index: usize) {
-        let Some(document) = self
-            .common
-            .workspace
-            .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
-        else {
+        let Some(slot) = self.common.workspace.slots.get(index) else {
             return;
         };
-        let Some(markdown_path) = document.absolute_path.as_ref() else {
+        let Some(markdown_path) = slot.document.absolute_path.as_ref() else {
+            return;
+        };
+        let Some(view) = self.docs.get_mut(&slot.id) else {
             return;
         };
         markdown_preview::decorate_images(
-            &mut document.native.markdown_preview_blocks,
+            &mut view.markdown_preview_blocks,
             markdown_path,
             &self.common.local_images,
         );
-        document.native.markdown_preview_metrics = None;
-        document.markdown_preview_metrics_width = 0.0;
+        view.markdown_preview_metrics = None;
+        view.markdown_preview_metrics_width = 0.0;
     }
 
     /// 合并图片后台结果，并同步 Markdown 与画廊可见状态。

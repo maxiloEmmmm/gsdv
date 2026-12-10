@@ -3,7 +3,7 @@ use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use serde_json::json;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Run the move once the workflow is projected, journal it and save the mark. A step N
     /// already running gets the moved deliveries and questions now; one that is not gets
     /// them in its first digest, as any offline N does. Example: c70 -> step N, d12 with it.

@@ -36,7 +36,7 @@ fn retry_delay(failures: u32) -> Duration {
     base.saturating_mul(1 << failures.saturating_sub(1).min(16))
         .min(RETRY_MAX.max(base))
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Add a mention to `agent`'s next digest without waking or starting it.
     /// Example: m1 hears about an N's dirty paths with its next real event.
     pub(super) fn nmk_mention(&mut self, index: usize, agent: &str, text: String) {

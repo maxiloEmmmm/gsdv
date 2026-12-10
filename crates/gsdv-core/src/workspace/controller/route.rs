@@ -10,7 +10,7 @@ pub struct AppRoute<P> {
 }
 impl<P: Default> AppRoute<P> {
     /// Route to a workspace's last page. Example: entry 1 left in Editor -> `{ ws1, Editor }`.
-    pub fn remembered<D: Default>(index: usize, slots: &[WorkspaceSlot<D>]) -> Self {
+    pub fn remembered(index: usize, slots: &[WorkspaceSlot]) -> Self {
         Self {
             workspace: slots.get(index).map_or(NO_WORKSPACE, |slot| slot.id),
             mode: slots

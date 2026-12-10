@@ -436,7 +436,7 @@ async fn migrate_item(
         conflict: None,
     })
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Whether the git check passed in this process; starts it otherwise (in the background),
     /// once the engine is engaged. M, K and the lane wait for it. Example: first need -> false.
     pub(super) fn nmk_git_ready(&mut self, index: usize) -> bool {

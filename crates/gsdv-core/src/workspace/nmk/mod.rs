@@ -205,14 +205,14 @@ pub use crate::workspace::model::ToastLevel;
 /// Publishes events directly to the owning application's single event queue.
 pub type EventSink = Arc<dyn Fn(RuntimeEvent) -> bool + Send + Sync>;
 
-/// Process and ledger state for all open workspaces; `D` is the frontend's document buffer.
-pub struct WorkspaceRuntime<D: Default> {
+/// Process and ledger state for all open workspaces.
+pub struct WorkspaceRuntime {
     /// Store-wide NMK settings used when a new generation starts.
     pub nmk_defaults: crate::nmk_model::NmkDefaults,
     /// Include global overrides in the next atomic store write.
     pub(crate) nmk_defaults_dirty: bool,
     /// Open workspaces in rail order, each with its record and runtime state.
-    pub slots: Vec<WorkspaceSlot<D>>,
+    pub slots: Vec<WorkspaceSlot>,
     /// Whether the agent command socket is accepting connections.
     pub nmk_socket_ready: bool,
     /// First unsaved workspace change.
@@ -243,7 +243,7 @@ pub struct WorkspaceRuntime<D: Default> {
     /// Plain agents' prompt lines and `ok` turns for `gsdv spec` writes (2.11).
     spec_agents: spec_agent::SpecAgents,
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Bind workspaces and agent jobs to the frontend's existing event queue at startup.
     pub fn new(
         workspaces: Vec<WorkspaceViewData>,
