@@ -277,8 +277,8 @@ impl GsdvGuiApp {
                 }
             });
         }
-        self.common.workspace.background_runtime.spawn(async move {
-            let gpu = tokio::task::spawn_blocking(move || {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+            let gpu = gsdv_core::task::spawn_blocking(move || {
                 let started = std::time::Instant::now();
                 gpu.warm_up();
                 eprintln!(
@@ -333,14 +333,14 @@ impl GsdvGuiApp {
             return;
         };
         let repaint_controller = self.repaint_controller.clone();
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let build_fonts = fonts.clone();
             // 超大图先交一个抽样的粗略场景（同一代数），完整场景随后到达（渐进绘制）。
             let coarse_tx = tx.clone();
             let coarse_owner = owner.clone();
             let coarse_repaint = (repaint_controller.clone(), fonts.clone());
             // 构建里的 panic 由 eguichart 捕获并记下原因；失败时图表按次数退避，反复失败后退回 CPU / 显示错误。
-            let scene = tokio::task::spawn_blocking(move || {
+            let scene = gsdv_core::task::spawn_blocking(move || {
                 job.try_build_progressive(&build_fonts, |coarse| {
                     let _ = coarse_tx.send(AppEvent::ChartSceneReady {
                         owner: coarse_owner,
@@ -374,10 +374,10 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let fonts = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let run = job.clone();
             let ctx = fonts.clone();
-            let result = tokio::task::spawn_blocking(move || run.run(ctx.as_ref()))
+            let result = gsdv_core::task::spawn_blocking(move || run.run(ctx.as_ref()))
                 .await
                 .unwrap_or_else(|error| {
                     Err(crate::workspace::diagram::DiagramError {
@@ -513,9 +513,9 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match path {
-                Some(path) => tokio::task::spawn_blocking(move || chart_image::load(&path))
+                Some(path) => gsdv_core::task::spawn_blocking(move || chart_image::load(&path))
                     .await
                     .map_err(|error| error.to_string())
                     .and_then(|result| result),
@@ -543,9 +543,9 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let build_background = background.clone();
-            let (result, deps) = tokio::task::spawn_blocking(move || {
+            let (result, deps) = gsdv_core::task::spawn_blocking(move || {
                 markdown_chart::PreparedChart::build_resolved(
                     &input.source,
                     &input.info,

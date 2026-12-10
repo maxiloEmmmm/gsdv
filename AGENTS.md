@@ -62,6 +62,18 @@ When running the app to verify a change (tests, demos, worktrees), set `GSDV_STO
 
 `cargo check` verifies compilation. `cargo test` runs unit tests, including workspace and navigation tests. `cargo fmt` applies Rust formatting.
 
+### Build profiles: which one to use
+
+| Need | Command | Output |
+|---|---|---|
+| Compile check, unit tests while iterating | `cargo check` / `cargo test -p <crate>` (dev/test profile) | — |
+| A runnable binary for daily verification (E2E, screenshots, manual runs) | `cargo build --profile release-fast --bin gsdv` | `target/release-fast/gsdv` |
+| Publishing, `make build` / `make run`, perf gates | `cargo build --release --bin gsdv`, `cargo test -p <crate> --release --test perf_gates` | `target/release/gsdv` |
+
+- `release-fast` keeps release optimizations but builds workspace crates incrementally in 256 codegen units (dependencies keep release's settings). After a one-line edit in gsdv-core it rebuilds the binary in about a minute; `release` takes about 6 minutes. Its code can run slightly slower than `release`, so perf gates and performance numbers always use `--release`.
+- E2E scripts (`tests/e2e/third_party/*.sh`) find their binary by themselves when you pass none: `tests/e2e/fixtures/gsdv_binary.sh` returns a `release-fast` build of the exact working tree from a shared cache (`~/.cache/gsdv-work/e2e-bin`, keyed by source content), and builds it only on a cache miss. Pass a path or set `GSDV_E2E_BINARY` to test another binary, and `GSDV_E2E_PROFILE=release` for a release build. Do not run the script while holding the global cargo slot lock, because it takes that lock itself to build.
+- Every profile has its own directory under `target/`, so switching between profiles does not invalidate the others' caches.
+
 ## Writing Charts
 
 Markdown files may contain ```` ```chart ```` blocks (one G2 v5 JSON spec each) that gsdv renders as live charts. Before writing one, read `docs/chart-authoring.md` (patterns, expression language, sizes, common mistakes); the spec's JSON Schema is `crates/termchart/schema/spec.schema.json`. Check every block before committing:

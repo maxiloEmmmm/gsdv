@@ -273,8 +273,8 @@ pub(in crate::workspace) fn spawn_diagram_builds(
     for (workbench, request, origin) in requests {
         let tx = app.app_event_tx.clone();
         let id = request.id;
-        app.common.workspace.background_runtime.spawn(async move {
-            let (result, deps) = tokio::task::spawn_blocking(move || {
+        gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+            let (result, deps) = gsdv_core::task::spawn_blocking(move || {
                 build_diagram_resolved(request, origin.as_ref())
             })
             .await

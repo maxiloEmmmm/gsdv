@@ -144,7 +144,7 @@ async fn refs_error(job: &Job, problem: RefsProblem) -> anyhow::Error {
         RefsProblem::UnknownRepo(name) => {
             let root = job.workspace.clone();
             let found =
-                tokio::task::spawn_blocking(move || crate::workspace_repos::discover(&root))
+                crate::task::spawn_blocking(move || crate::workspace_repos::discover(&root))
                     .await
                     .map(|repos| repos.by_name(&name).is_ok())
                     .unwrap_or(false);
@@ -533,7 +533,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         use crate::nmk_journal::{NmkEvent, record};
         let tx = self.app_event_tx.clone();
         let workspace = job.workspace.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
             // The workspace N's handoff words a node it created differently from an existing one.
             if let Ok(done) = &result
@@ -573,7 +573,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let outcome = check_submission(&job)
                 .await
                 .map_err(|error| format!("{error:#}"));

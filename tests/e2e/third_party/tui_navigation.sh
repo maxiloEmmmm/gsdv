@@ -4,8 +4,8 @@
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
 
-binary=$(realpath "${1:?pass the gsdv binary to exercise}")
 repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
+binary=$(realpath "${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}")
 # Keep the isolated Unix socket path within the native sockaddr limit on macOS.
 scratch=$(mktemp -d "/tmp/gsdv-tui-navigation.XXXXXXXX")
 fixture_home="$scratch/home"

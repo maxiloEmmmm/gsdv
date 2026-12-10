@@ -38,3 +38,15 @@ pprof-run = [
     "dep:serde",
     "dep:serde_json",
 ]
+
+# Daily verification build for agents (E2E, screenshots, manual runs): release optimizations,
+# but workspace crates compile incrementally in 256 codegen units, so a one-line edit in
+# gsdv-core relinks in about a minute instead of the several minutes `release` takes.
+# Third-party crates keep release's codegen units. Publishing and perf gates use `release`.
+[profile.release-fast]
+inherits = "release"
+incremental = true
+codegen-units = 256
+
+[profile.release-fast.package."*"]
+codegen-units = 16

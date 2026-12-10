@@ -192,7 +192,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .current_workspace()
             .map(|workspace| workspace.path.clone());
         let workspace_path_for_event = workspace_path.clone();
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = scan_extra_tools(workspace_path, network_settings).await;
             let _ = tx.send(AppEvent::ExtraToolsScanned {
                 workspace_path: workspace_path_for_event,
@@ -238,7 +238,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         let workspace_path = self
             .current_workspace()
             .map(|workspace| workspace.path.clone());
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result =
                 run_extra_tool_value(&script, workspace_path.as_deref(), &network_settings).await;
             let _ = tx.send(AppEvent::ExtraToolValueLoaded {
@@ -279,7 +279,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         let repaint_ctx = self.wake(ctx);
 
         let network_settings = self.workspace.network_settings.clone();
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = run_extra_tool_action(
                 &script,
                 &action,

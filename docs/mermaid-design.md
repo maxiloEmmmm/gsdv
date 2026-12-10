@@ -385,16 +385,18 @@ diagram       ← graphlayout, vizshape, unicode-width
                        图模型（flowchart / sequence）、flowchart 布局胶水、序列图布局、LayoutMetrics
                        （CellLayout / PixelMetrics / Measured）、标签标记与折行、配置、诊断与上限、布局自检
               feature term → termdiagram：TermDiagram（按宽度收紧排版）
-              feature egui → eguidiagram, egui：egui::layout（egui 字形测量 + 裁边）
+              （egui 布局在 eguidiagram::layout：egui 字形测量 + 裁边）
 mermaid       ← diagram（feature validate → diagram/term）
                        源码预处理、frontmatter / %%{init}%% 映射、flowchart 与序列图解析、Markdown 块、validate
 termdiagram   ← vizshape, unicode-width       字符格绘制、CellMetrics（vizshape Metrics）
-eguidiagram   ← vizshape, egui, unicode-width egui 绘制、EguiMetrics、形状轮廓与裁边、离屏 PNG、compare
+eguidiagram   ← diagram, vizshape, egui, unicode-width
+                       egui 布局（layout::layout）、绘制、EguiMetrics、形状轮廓与裁边、离屏 PNG、compare
 ```
 
-- 后端不依赖 `diagram` 或 `mermaid`（只在 dev-dependencies / 示例里用）；`diagram` 可选地依赖后端，提供
-  `term` / `egui` 两个便利入口，gsdv 的调用是 `mermaid::parse(src)` + `diagram::term::TermDiagram::new` /
-  `diagram::egui::layout` + `eguidiagram::paint`。
+- termdiagram 不依赖 `diagram` 或 `mermaid`（只在 dev-dependencies / 示例里用）；`diagram` 可选地依赖它，提供
+  `term` 便利入口。egui 布局放在 eguidiagram（它依赖 `diagram`），这样 `diagram` 不依赖 egui，终端侧
+  （gsdv-core / g6 / mermaid）不会因 feature 合并而等待或重编 egui / GPU 栈。gsdv 的调用是 `mermaid::parse(src)` + `diagram::term::TermDiagram::new` /
+  `eguidiagram::layout::layout` + `eguidiagram::paint`。
 - mermaid 是独立 crate 而不是 `diagram` 的模块：`validate` 要用终端排版（`diagram/term`），放在 `diagram` 里会让
   模型层依赖前端；以后的 G6 前端与它并列，只做 JSON → 模型。
 - 布局的度量分两层：后端实现 vizshape 的 `Metrics`（字宽、行高、是否取整）；`diagram::metrics::LayoutMetrics`

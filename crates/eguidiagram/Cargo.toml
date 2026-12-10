@@ -17,6 +17,8 @@ demo = ["dep:eframe", "egui/default_fonts"]
 gpu = ["dep:vizgpu", "dep:bytemuck", "egui/bytemuck"]
 
 [dependencies]
+# 图模型与布局（`layout::layout` 用 egui 字形测量排 diagram 的图）。
+diagram = { path = "../diagram" }
 vizshape = { path = "../vizshape" }
 vizcomp = { path = "../vizcomp" }
 unicode-width = "0.2"
@@ -30,7 +32,6 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 serde_json = "1"
 # 对照工具与需要先布局的测试：mermaid 源码 → diagram 布局 → 本 crate 绘制。
-diagram = { path = "../diagram", features = ["egui"] }
 mermaid = { path = "../mermaid", default-features = false }
 # G6 对照（`compare_g6`）：G6 前端，参考快照 SVG 用 resvg 光栅化。
 g6 = { path = "../g6" }

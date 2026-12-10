@@ -107,7 +107,7 @@ pub trait OverviewActions: WorkspaceHost {
             OverviewEvent::Markdown { workspace, reply } => {
                 match self.overview_snapshot(&workspace) {
                     Ok(snapshot) => {
-                        self.workspace.background_runtime.spawn(async move {
+                        crate::task::spawn_on(&self.workspace.background_runtime, async move {
                             let done = tokio::task::spawn_blocking(move || compute(&snapshot))
                                 .await
                                 .map(|overview| serde_json::Value::String(overview.markdown()))
@@ -181,7 +181,7 @@ pub trait OverviewActions: WorkspaceHost {
             } else if self.overview_visible(&workspace, &panel) {
                 self.overviews.subs[at].pending = Pending::Timer;
                 let tx = self.events.clone();
-                self.workspace.background_runtime.spawn(async move {
+                crate::task::spawn_on(&self.workspace.background_runtime, async move {
                     tokio::time::sleep(COALESCE).await;
                     let _ = tx.send(AppEvent::NmkOverview(OverviewEvent::Due {
                         workspace,
@@ -205,7 +205,7 @@ pub trait OverviewActions: WorkspaceHost {
         sub.dirty = false;
         sub.pending = Pending::Computing;
         let tx = self.events.clone();
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let Ok(overview) = tokio::task::spawn_blocking(move || compute(&snapshot)).await else {
                 return;
             };

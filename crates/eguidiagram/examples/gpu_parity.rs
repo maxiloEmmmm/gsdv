@@ -438,7 +438,7 @@ fn anim_parity(gpu: &VizGpu, mermaid: &Path, g6: &Path, out: &Path, n: usize, pp
                 continue;
             };
             let Ok(geom) = mermaid::parse(&src)
-                .and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+                .and_then(|p| eguidiagram::layout::layout(&p, Some(&off.ctx), &style))
             else {
                 continue;
             };
@@ -460,8 +460,8 @@ fn anim_parity(gpu: &VizGpu, mermaid: &Path, g6: &Path, out: &Path, n: usize, pp
             let Ok(src) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(geom) =
-                g6::parse(&src).and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+            let Ok(geom) = g6::parse(&src)
+                .and_then(|p| eguidiagram::layout::layout(&p, Some(&off.ctx), &style))
             else {
                 continue;
             };
@@ -586,7 +586,7 @@ fn main() {
                 continue;
             };
             let Ok(geom) = mermaid::parse(&src)
-                .and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+                .and_then(|p| eguidiagram::layout::layout(&p, Some(&off.ctx), &style))
             else {
                 continue;
             };
@@ -627,8 +627,8 @@ fn main() {
             let Ok(src) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(geom) =
-                g6::parse(&src).and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), &style))
+            let Ok(geom) = g6::parse(&src)
+                .and_then(|p| eguidiagram::layout::layout(&p, Some(&off.ctx), &style))
             else {
                 continue;
             };

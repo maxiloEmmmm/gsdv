@@ -1,13 +1,15 @@
-//! egui 布局（feature `egui`）：用 egui 的字形测量排版，再把边端点裁到形状的真实轮廓上。
-//! 绘制交给 `eguidiagram`（`eguidiagram::paint`）。
+//! 图布局（GUI 用）：用 egui 的字形测量排 [`diagram`] 的图，再把边端点裁到形状的真实轮廓上。
+//! 绘制交给 [`crate::paint`]。
 //!
 //! 布局与缩放、配色无关；宿主可以在后台线程调用（只在测量时短暂锁字体）并缓存结果。
+//! 放在本 crate（而不是 `diagram` 的 egui feature）里，`diagram` 就不依赖 egui：
+//! 终端侧（gsdv-core / g6 / mermaid）不会因为 feature 合并而等待或重编 egui / GPU 栈。
 
-use crate::diag::Error;
-use crate::geom::Geometry;
-use crate::metrics::{Measured, PixelMetrics};
-use crate::{Diagram, LayoutOptions, Parsed};
-use eguidiagram::{EguiMetrics, Style};
+use crate::{EguiMetrics, Style};
+use diagram::diag::Error;
+use diagram::geom::Geometry;
+use diagram::metrics::{Measured, PixelMetrics};
+use diagram::{Diagram, LayoutOptions, Parsed};
 
 /// flowchart 标签自动折行宽度（mermaid 的 `wrappingWidth` 默认 200px，按 16px 字号）。
 pub const WRAP_WIDTH: f64 = 200.0;
@@ -34,10 +36,10 @@ pub fn layout(
         max_label_width: matches!(parsed.diagram, Diagram::Flowchart(_)).then_some(WRAP_WIDTH),
         ..LayoutOptions::default()
     };
-    let mut geom = crate::layout(parsed, &metrics, &options)?;
-    // 节点-边图的端点已经裁到真实轮廓（[`crate::network`]），折线拐点来自布局，不再做 flowchart 的台阶拉直。
+    let mut geom = diagram::layout(parsed, &metrics, &options)?;
+    // 节点-边图的端点已经裁到真实轮廓（`diagram::network`），折线拐点来自布局，不再做 flowchart 的台阶拉直。
     if !matches!(parsed.diagram, Diagram::Network(_)) {
-        eguidiagram::outline::clip_edges(&mut geom);
+        crate::outline::clip_edges(&mut geom);
     }
     Ok(geom)
 }

@@ -75,7 +75,7 @@ def commit(dir)
   end
 end
 
-binary = File.realpath(ARGV.fetch(0))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @images = ARGV[1] && File.expand_path(ARGV[1])
 FileUtils.mkdir_p(@images) if @images
 abort 'requires a macOS GUI session' unless RUBY_PLATFORM.include?('darwin')

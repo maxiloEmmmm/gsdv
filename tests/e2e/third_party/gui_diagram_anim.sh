@@ -165,7 +165,7 @@ MID = 0.5
 # Wheel over the preview's text column (no figure there) far enough to reach the top.
 TOP = 'wheel:600,700,0,100000'
 
-binary = File.realpath(ARGV.fetch(0))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @images = File.expand_path(ARGV[1] || File.join(Dir.home, '.cache/gsdv-work/anim/e2e-gui'))
 FileUtils.rm_rf(@images)
 FileUtils.mkdir_p(@images)

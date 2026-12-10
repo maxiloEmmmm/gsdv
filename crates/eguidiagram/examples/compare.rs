@@ -315,18 +315,19 @@ fn score_one(
         row.status = "no-ref".into();
         return row;
     };
-    let mut geom =
-        match mermaid::parse(&src).and_then(|p| diagram::egui::layout(&p, Some(&off.ctx), style)) {
-            Ok(g) => g,
-            Err(_) if !ref_ok => {
-                row.status = "both-reject".into();
-                return row;
-            }
-            Err(_) => {
-                row.status = "our-error".into();
-                return row;
-            }
-        };
+    let mut geom = match mermaid::parse(&src)
+        .and_then(|p| eguidiagram::layout::layout(&p, Some(&off.ctx), style))
+    {
+        Ok(g) => g,
+        Err(_) if !ref_ok => {
+            row.status = "both-reject".into();
+            return row;
+        }
+        Err(_) => {
+            row.status = "our-error".into();
+            return row;
+        }
+    };
     if !ref_ok {
         row.status = "ref-reject".into();
         return row;

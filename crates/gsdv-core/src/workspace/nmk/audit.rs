@@ -58,13 +58,13 @@ impl<D: Default> WorkspaceRuntime<D> {
                 drop(send);
                 return;
             };
-            self.background_runtime.spawn(async move {
+            crate::task::spawn_on(&self.background_runtime, async move {
                 let _ = send.send(nmk_audit::baseline(&repo, checkout).await);
             });
         } else if let Some(turn) = live.audit.take() {
             let tx = self.app_event_tx.clone();
             let actor = actor.to_owned();
-            self.background_runtime.spawn(async move {
+            crate::task::spawn_on(&self.background_runtime, async move {
                 if let Ok(Ok(baseline)) = turn.baseline.await
                     && let Ok(findings) =
                         nmk_audit::inspect(&path, baseline, kind, &session, turn.start, now).await

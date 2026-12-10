@@ -471,7 +471,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             (self.present)(Presentation::Refresh(path.clone()));
         }
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             startup_progress(tx.clone(), path.clone(), StartupStep::GitCheck)(0, 0, "");
             hold().await;
             let report = {
@@ -547,7 +547,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             }
             let path = slot.data.path.clone();
             let tx = self.app_event_tx.clone();
-            self.background_runtime.spawn(async move {
+            crate::task::spawn_on(&self.background_runtime, async move {
                 let outcome = async {
                     let repo = nmk_worktree::repo_root(&path)
                         .await

@@ -462,7 +462,7 @@ pub fn spawn_remote_server_listener(
     generation: u64,
     settings: RemoteServerSettings,
 ) -> tokio::task::JoinHandle<()> {
-    runtime.spawn(async move {
+    crate::task::spawn_on(&runtime, async move {
         let address = settings.bind_address();
         match TcpListener::bind(&address).await {
             Ok(listener) => {
@@ -1586,7 +1586,7 @@ async fn deliver_remote_agent_image(
 
     // Keep ownership through paste, including on X11 where dropping a clipboard clears it.
     let mut owner = clipboard.lock_owned().await;
-    let copied = tokio::task::spawn_blocking(move || {
+    let copied = crate::task::spawn_blocking(move || {
         let (width, height) = image.dimensions();
         let clipboard = match owner.as_mut() {
             Some(clipboard) => clipboard,

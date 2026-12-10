@@ -66,7 +66,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let result = match self.handle_nmk_request(request) {
             Handled::Now(result) => result,
             Handled::Probe(job, branch) => {
-                self.background_runtime.spawn(async move {
+                crate::task::spawn_on(&self.background_runtime, async move {
                     let result = super::result::run_probe(&job, &branch, &progress).await;
                     if let Some((path, agent, command)) = journal {
                         crate::nmk_journal::record(

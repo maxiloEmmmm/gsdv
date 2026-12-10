@@ -165,7 +165,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_nmk_topology_dirty(index);
         let tx = self.app_event_tx.clone();
         let change = change_id.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let outcome = match job {
                 Ok(job) => run_candidate(&trunk, &heads, &job).await,
                 Err(error) => SuiteOutcome::Error(error),

@@ -161,7 +161,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         requests.insert(key, generation);
         let node = id.to_owned();
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let result = async {
                 let resolved = tokio::fs::canonicalize(&path).await?;
                 if !tokio::fs::metadata(&resolved).await?.is_dir() {
