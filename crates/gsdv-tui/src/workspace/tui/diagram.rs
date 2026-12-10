@@ -221,9 +221,21 @@ fn cause_of(change: &Change, from: &Geometry, to: &Geometry) -> Cause {
     .unwrap_or(Cause::Data)
 }
 
-/// 各档排版的字符格尺寸（失败的档为 `None`）。示例：五档都成功 -> `[Some((60, 12)), Some((48, 12)), ..]`。
-fn sizes_of(diagram: &mut TermDiagram) -> Vec<Option<(u16, u16)>> {
-    (0..::diagram::term::ATTEMPT_COUNT)
+/// 一张图各档排版的尺寸与挑档规则。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Sizes {
+    /// 各档的字符格尺寸（列，行），失败的档为 `None`。
+    attempts: Vec<Option<(u16, u16)>>,
+    /// G6 `autoFit`：开始时适应画布。终端不能缩放：都放不下时取最窄的一档（最接近适应），而不是第一档。
+    auto_fit: bool,
+}
+
+/// 各档排版的字符格尺寸与 `autoFit`。
+///
+/// 示例：五档都成功的 g6 图（带 `"autoFit": "view"`）->
+/// `Sizes { attempts: [Some((60, 12)), Some((48, 12)), ..], auto_fit: true }`。
+fn sizes_of(diagram: &mut TermDiagram) -> Sizes {
+    let attempts = (0..::diagram::term::ATTEMPT_COUNT)
         .map(|i| {
             diagram.geometry(i).ok().map(|g| {
                 let (w, h) = termdiagram::render::grid_size(g);
@@ -233,7 +245,12 @@ fn sizes_of(diagram: &mut TermDiagram) -> Vec<Option<(u16, u16)>> {
                 )
             })
         })
-        .collect()
+        .collect();
+    let auto_fit = matches!(
+        &diagram.parsed().diagram,
+        ::diagram::Diagram::Network(net) if net.canvas.auto_fit
+    );
+    Sizes { attempts, auto_fit }
 }
 
 /// 几何首次显示时要不要播 enter（`motion.initial_enter`）。示例：g6 图 -> `true`；mermaid 图 -> `false`。
@@ -385,7 +402,7 @@ enum Body {
         /// 全部几档排版。
         diagram: Box<BuiltDiagram>,
         /// 各档排版的字符格尺寸（失败的档为 `None`）。
-        sizes: Vec<Option<(u16, u16)>>,
+        sizes: Sizes,
     },
     /// 错误框正文。
     Failed(String),
@@ -437,7 +454,7 @@ impl Raster {
     fn retarget_sync(
         &mut self,
         diagram: &mut TermDiagram,
-        sizes: &[Option<(u16, u16)>],
+        sizes: &Sizes,
         width: u16,
         change: &Change,
         now: Instant,
@@ -519,21 +536,29 @@ impl DiagramEntry {
     }
 }
 
-/// 挑排版：第一档放得下的；都放不下时取第一档（正常间距，交给浏览，与 `TermDiagram::render` 同规则）。
+/// 挑排版：第一档放得下的；都放不下时取第一档（正常间距，交给浏览，与 `TermDiagram::render` 同规则），
+/// 带 G6 `autoFit` 的图取最窄的一档（终端不能缩放，最窄的最接近适应画布），再交给浏览。
 ///
-/// 示例：档宽 `[120, 90, 70]`、宽 100 -> 第 1 档（放得下）；宽 50 -> 第 0 档（`fits = false`）。
-fn pick(sizes: &[Option<(u16, u16)>], width: u16) -> Option<(usize, (u16, u16), bool)> {
-    for (i, size) in sizes.iter().enumerate() {
-        if let Some(size) = *size
-            && size.0 <= width
-        {
-            return Some((i, size, true));
-        }
+/// 示例：档宽 `[120, 90, 70]`、宽 100 -> 第 1 档（放得下）；宽 50 -> 第 0 档（`fits = false`）；
+/// 宽 50 且 `autoFit` -> 第 2 档（`fits = false`）。
+fn pick(sizes: &Sizes, width: u16) -> Option<(usize, (u16, u16), bool)> {
+    let available = || {
+        sizes
+            .attempts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, size)| size.map(|size| (i, size)))
+    };
+    if let Some((i, size)) = available().find(|(_, size)| size.0 <= width) {
+        return Some((i, size, true));
     }
-    sizes
-        .iter()
-        .enumerate()
-        .find_map(|(i, size)| size.map(|size| (i, size, false)))
+    let (i, size) = if sizes.auto_fit {
+        // 同宽时取靠前的（间距更舒展）。
+        available().min_by_key(|(i, size)| (size.0, *i))?
+    } else {
+        available().next()?
+    };
+    Some((i, size, false))
 }
 
 /// 新旧围栏块配对（块身份跨源码变化保持）：两边都有的 id 是锚点；没配上的新块在同一段（前面的锚点数

@@ -37,8 +37,12 @@ const GOLD: (u8, u8, u8) = (232, 179, 57);
 const CYAN: (u8, u8, u8) = (74, 206, 196);
 
 /// Live node activity glyph, its terminal color and a status for the K card's second line
-/// (O-29: 「空闲 · 未交付」), e.g. ("○", MUTED, None).
-pub type Activity = (&'static str, (u8, u8, u8), Option<&'static str>);
+/// (O-29: 「空闲 · 未交付」, O-47: 「等 worktree：前面 1 个」), e.g. ("○", MUTED, None).
+pub type Activity = (
+    &'static str,
+    (u8, u8, u8),
+    Option<std::borrow::Cow<'static, str>>,
+);
 
 /// What the runtime knows about a node, for its marker.
 #[derive(Clone, Copy, Default)]
@@ -53,11 +57,15 @@ pub struct NodeState {
     pub not_ready: bool,
     /// An idle K left its assignment undelivered after a quiet turn (O-29).
     pub undelivered: bool,
+    /// The K waits for a free worktree behind this many Ks (O-47).
+    pub worktree_wait: Option<usize>,
 }
 
-/// Choose a frame of the node's activity: a not-ready node is a gold `!`, an idle K that left
-/// its assignment undelivered after a quiet turn is gold with the shared status. Example: a
-/// live idle M displays ○; k2 after a turn without `result` -> ("○", GOLD, Some("空闲 · 未交付")).
+/// Choose a frame of the node's activity: a not-ready node is a gold `!`; a K waiting for a free
+/// worktree, or an idle K that left its assignment undelivered after a quiet turn, is gold with
+/// the shared status (the wait wins: that K has not started). Example: a live idle M displays ○;
+/// k2 after a turn without `result` -> ("○", GOLD, Some("空闲 · 未交付")); k3 queued first ->
+/// ("·", GOLD, Some("等 worktree：前面 0 个")).
 pub fn activity(node: NodeState, frame: usize) -> Activity {
     let state = if node.busy {
         WorkspaceActivity::Busy
@@ -69,14 +77,18 @@ pub fn activity(node: NodeState, frame: usize) -> Activity {
         WorkspaceActivity::Unknown
     };
     let undelivered = node.undelivered && !node.busy;
+    let waiting = node.worktree_wait.filter(|_| !node.busy);
     let color = if node.busy {
         CYAN
-    } else if node.stopped || node.not_ready || undelivered {
+    } else if node.stopped || node.not_ready || undelivered || waiting.is_some() {
         GOLD
     } else {
         MUTED
     };
-    let status = undelivered.then_some(gsdv_core::workspace::nmk::UNDELIVERED);
+    let status = match waiting {
+        Some(ahead) => Some(gsdv_core::workspace::nmk::worktree_wait_status(ahead).into()),
+        None => undelivered.then_some(gsdv_core::workspace::nmk::UNDELIVERED.into()),
+    };
     (status_marker(state, node.stopped, frame), color, status)
 }
 

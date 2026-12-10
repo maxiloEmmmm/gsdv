@@ -26,9 +26,16 @@ fn connect_timeout() -> std::time::Duration {
 /// undelivered assignment (O-29); both frontends show it on the K's card.
 pub const UNDELIVERED: &str = "空闲 · 未交付";
 
+/// Status of a K waiting for a free worktree (O-47) with `ahead` Ks before it in the queue;
+/// both frontends and the overview show it. Example: 1 -> "等 worktree：前面 1 个".
+pub fn worktree_wait_status(ahead: usize) -> String {
+    format!("等 worktree：前面 {ahead} 个")
+}
+
 impl WorkspaceRuntime {
     /// The assignment an idle K left undelivered after a quiet turn (O-29), while it is still
-    /// that K's active assignment, e.g. k2 after a turn without `result` -> Some("c7").
+    /// that K's active assignment and does not wait on the ledger (O-42: a later `block` or
+    /// `depend` makes the mark moot), e.g. k2 after a turn without `result` -> Some("c7").
     pub fn nmk_undelivered(&self, path: &Path, id: &str) -> Option<&str> {
         let ws = self
             .slots
@@ -37,7 +44,21 @@ impl WorkspaceRuntime {
             .find(|w| w.path == path)?;
         let live = self.nmk_view(path)?.live.get(id)?;
         let change = live.undelivered.as_deref().filter(|_| !live.busy)?;
-        (ws.nmk.active_assignment(id) == Some(change)).then_some(change)
+        let waits = ws
+            .nmk
+            .changes
+            .get(change)
+            .is_none_or(|record| record.worker_waits(id));
+        (ws.nmk.active_assignment(id) == Some(change) && !waits).then_some(change)
+    }
+
+    /// How many Ks are ahead of a K waiting for a free worktree (`GSDV_NMK_MAX_WORKTREES`,
+    /// O-47), e.g. k3 second in the queue -> Some(1); None when it is not queued.
+    pub fn nmk_worktree_wait(&self, path: &Path, id: &str) -> Option<usize> {
+        self.nmk_view(path)?
+            .worktree_queue
+            .iter()
+            .position(|queued| queued == id)
     }
 
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
@@ -435,8 +456,6 @@ impl WorkspaceRuntime {
                 ws.nmk.set_session(id, kind, session_id.to_owned());
                 dirty = true;
             }
-            // The new session got the old thread's note at launch; later launches resume it.
-            dirty |= ws.nmk.forget_continue_session(id);
             // The session runs on the provider this generation was launched with; a later
             // resume uses it even if the configuration changed meanwhile.
             if ws.nmk.session_provider(id, kind) != Some(provider.as_str()) {

@@ -41,10 +41,11 @@ pub struct TerminalWorkspaceMetadata {
     pub agent_id: String,
     /// Last known resumable Agent session id.
     pub session_id: Option<String>,
-    /// Codex thread a new session continues after its provider changed, e.g. the old frank
-    /// thread when the node moved to openai: the launch tells the new session where that
-    /// thread's rollout is, so it reads it and carries on (no re-delivery).
-    pub continue_session: Option<String>,
+    /// Codex threads of other providers a new session may continue after its provider
+    /// changed, e.g. [the old frank thread] when the node moved to openai: the launch tells the
+    /// new session where the newest one's rollout is, so it reads it and carries on (no
+    /// re-delivery). Empty for a resumed session.
+    pub continue_sessions: Vec<String>,
     /// Last known Agent activity shown by terminal chrome.
     pub activity: WorkspaceActivity,
 }
@@ -66,7 +67,7 @@ impl TerminalWorkspaceMetadata {
             helix_work_dir: workspace.helix_work_dir.clone(),
             agent_id: workspace.agent_id.clone(),
             session_id: workspace.session_id.clone(),
-            continue_session: None,
+            continue_sessions: Vec::new(),
             activity: workspace.activity,
         }
     }
@@ -92,16 +93,28 @@ impl TerminalWorkspaceMetadata {
 }
 
 /// What a new Codex session is told about the session it replaces after a provider switch:
-/// the old thread ID and its rollout. Blocking (walks the sessions tree): call it only on a
-/// blocking thread. Example: "01a25fb5-…" -> "[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …".
-pub fn continue_note(old_session: &str) -> String {
-    let rollout = crate::session_stream::codex_rollout_blocking(old_session).map_or_else(
+/// the old thread ID and its rollout; of several old threads (one per earlier provider) the one
+/// whose rollout changed last. Blocking (walks the sessions tree): call it only on a blocking
+/// thread. Example: ["01a25fb5-…"] -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …");
+/// [] -> None.
+pub fn continue_note(old_sessions: &[String]) -> Option<String> {
+    let found = old_sessions.iter().map(|id| {
+        let rollout = crate::session_stream::codex_rollout_blocking(id);
+        let modified = rollout
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|meta| meta.modified().ok());
+        (id, rollout, modified)
+    });
+    // The newest record wins; a thread without a rollout on disk only when none has one.
+    let (old_session, rollout, _) = found.max_by_key(|(_, _, modified)| *modified)?;
+    let rollout = rollout.map_or_else(
         || format!("~/.codex/sessions/<年>/<月>/<日>/rollout-*-{old_session}.jsonl（用 find 找）"),
         |path| path.display().to_string(),
     );
-    format!(
-        "[gsdv] 这是新会话：provider 刚换过，之前的会话是 {old_session}，它的完整记录在 {rollout}。先读这份记录（重点看最后的部分），弄清之前在做什么、做到哪一步、还差什么，再接着做；已经做完的命令不要重复。"
-    )
+    Some(format!(
+        "[gsdv] 这是新会话：provider 刚换过，之前的会话是 {old_session}，它的完整记录在 {rollout}。先读这份记录（重点看最后的部分），弄清之前在做什么、做到哪一步、还差什么，再接着做：记录里收到但还没处理完的消息（例如 [NMK] 消息里的待处理项）照样处理；已经做完的命令不要重复。"
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,13 +1,11 @@
 //! 把 [`Overview`] 排成 Live Panel 事件（首次 `layout`，之后只对变了的块 `set`）或 Markdown。
 //!
 //! 版面（gsdv-panel 规则）：统计一行；车道、K 活动、关系图、阻塞清单、在途变更从上到下各占一行。
-//! 面板常在右侧窄栏（约 70 列，O-39）：并排的块会被挤出可视区，所以只有关系图声明宽度（比
-//! 可视区宽时面板横向延伸），其余块随面板宽度。
+//! 面板常在右侧窄栏（约 70 列，O-39）：并排的块会被挤出可视区，所以每块都随面板宽度。关系图
+//! 也不声明宽度：按 G6 语义画布宽度就是容器宽度，图自带 `autoFit`（开始时适应画布），放不下的部分
+//! 在图里平移浏览——面板不再为它横向延伸（否则面板横向滚动与图内平移两套视口管同一张图）。
 use super::{Chart, Overview, Table};
 use serde_json::{Value, json};
-
-/// 关系图块的宽度（px）。
-const GRAPH_WIDTH: u32 = 760;
 /// 关系图块 id。
 const GRAPH_ID: &str = "ov-graph";
 /// 车道图块 id。
@@ -43,7 +41,7 @@ impl Overview {
                 // 数字在上：车道与 K 活动各占一行，窄栏里不用横向滚动就能看到。
                 chart_block(LANES_ID, &self.lanes),
                 chart_block(ACTIVITY_ID, &self.activity),
-                {"id": GRAPH_ID, "type": "md", "width": GRAPH_WIDTH, "text": self.graph_text()},
+                {"id": GRAPH_ID, "type": "md", "text": self.graph_text()},
                 {"id": "ov-attention-title", "type": "md", "text": "#### 阻塞清单"},
                 table_block(ATTENTION_ID, &self.attention),
                 {"id": "ov-changes-title", "type": "md", "text": "#### 在途变更"},

@@ -20,9 +20,29 @@ impl WorkspaceRuntime {
             if !related {
                 return Err("This change is not yours".into());
             }
+            // Open decisions of the change's N, addressed to it or requested by it, so M sees
+            // what that N already has in flight before it escalates the same thing (O-45).
+            let source = record.source_n.as_str();
+            let decisions: BTreeMap<_, _> = state
+                .decisions
+                .iter()
+                .filter(|(_, d)| state.decision_pending(d))
+                .filter(|(_, d)| {
+                    d.source_n == source
+                        || (d.kind == NmkDecisionKind::Request && d.manager == source)
+                })
+                .map(|(did, d)| {
+                    (
+                        did,
+                        json!({"kind":d.kind,"from":d.asked_by(),"to":d.source_n,
+                        "change_id":d.change_id,"question":d.question}),
+                    )
+                })
+                .collect();
             return Ok(
                 json!({"change_id":id,"plan":record.plan_round(),"change":record,
-                "node":self.nmk_node_json(index, record.target())}),
+                "node":self.nmk_node_json(index, record.target()),
+                "node_decisions":decisions}),
             );
         }
         let common = json!({"agent_id":actor,

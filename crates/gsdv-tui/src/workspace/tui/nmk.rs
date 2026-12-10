@@ -19,8 +19,8 @@ enum Focus {
 /// One-row hint about where typing goes, e.g. after the reply pane closed under the user.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusNotice {
-    /// The focused reply pane closed by itself (its last item was answered). Keys are held
-    /// until Esc or a click, so text meant for that N reaches neither the graph nor another agent.
+    /// The focused reply pane closed by itself (its N left the workflow). Keys are held until
+    /// Esc or a click, so text meant for that N reaches neither the graph nor another agent.
     ReplyClosed,
     /// Text was typed while the Workflow had focus; it was ignored.
     GraphTyping,
@@ -31,13 +31,13 @@ impl FocusNotice {
     fn text(self, language: AppLanguage) -> &'static str {
         match (self, language) {
             (Self::ReplyClosed, AppLanguage::English) => {
-                "Reply pane closed: its N has no pending items. Typing is paused - press Esc or click to continue"
+                "Reply pane closed: its N is no longer in the workflow. Typing is paused - press Esc or click to continue"
             }
             (Self::ReplyClosed, AppLanguage::Chinese) => {
-                "回复面板已收起：该 N 没有待回复项。输入已暂停，按 Esc 或点击后继续"
+                "回复面板已收起：该 N 已不在工作流中。输入已暂停，按 Esc 或点击后继续"
             }
             (Self::ReplyClosed, AppLanguage::Japanese) => {
-                "返信パネルを閉じました：この N に未返信はありません。入力は一時停止中、Esc かクリックで再開"
+                "返信パネルを閉じました：この N はワークフローにありません。入力は一時停止中、Esc かクリックで再開"
             }
             (Self::GraphTyping, AppLanguage::English) => {
                 "The Workflow has focus and ignores typed text. Enter opens the selected node"
@@ -219,9 +219,14 @@ impl NmkTui {
             .ctl
             .workspace
             .nmk_requirements(app.ctl.active_workspace());
-        if self.reply.as_deref().is_some_and(|id| {
-            !has_pending(&ws.nmk, id) || !requirements.iter().any(|node| node.id == id)
-        }) {
+        // An N whose items are all answered (e.g. by `done`) stays open with its terminal, so
+        // its reply to `[NMK done]` is visible and typing goes on (O-41); only its row leaves the
+        // reply list. The pane closes when the N itself leaves the workflow.
+        if self
+            .reply
+            .as_deref()
+            .is_some_and(|id| !requirements.iter().any(|node| node.id == id))
+        {
             // The user may still be typing to this N: hold the keys and say why.
             if self.focus == Focus::ReplyTerminal {
                 self.notice = Some(FocusNotice::ReplyClosed);
@@ -470,10 +475,7 @@ impl NmkTui {
             && app.ctl.current_workspace().is_some_and(|ws| {
                 let reply_focused = self.workspace == ws.path
                     && self.focus == Focus::ReplyTerminal
-                    && self
-                        .reply
-                        .as_deref()
-                        .is_some_and(|id| has_pending(&ws.nmk, id));
+                    && self.reply.is_some();
                 reply_focused
                     || app
                         .ctl
@@ -707,6 +709,7 @@ fn node_activity(app: &WorkspaceApp, id: &str, busy_frame: usize) -> nmk_graph::
             stopped: ws.nmk.agent_config(id).stopped,
             not_ready: app.ctl.workspace.nmk_node_stalled(&ws.path, id),
             undelivered: app.ctl.workspace.nmk_undelivered(&ws.path, id).is_some(),
+            worktree_wait: app.ctl.workspace.nmk_worktree_wait(&ws.path, id),
         },
         busy_frame,
     )

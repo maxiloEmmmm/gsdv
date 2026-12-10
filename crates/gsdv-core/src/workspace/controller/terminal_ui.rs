@@ -75,7 +75,7 @@ impl WorkspaceController {
             Some(host) => host.sync_workspace_metadata(&workspace),
             None => {
                 // A provider change left the old thread to continue from (O-38).
-                workspace.continue_session = slot.continue_session.take();
+                workspace.continue_sessions = slot.continue_session.take().into_iter().collect();
                 let key = TerminalSpawnKey {
                     ws: self.workspace.slots[workspace_index].id,
                     workspace_path: workspace.path.clone(),

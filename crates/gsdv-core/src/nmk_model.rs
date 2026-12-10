@@ -635,6 +635,27 @@ impl NmkChange {
                 == self.plan_round()
             && !self.results.contains_key(worker)
     }
+
+    /// Whether a worker's open assignment waits on the ledger rather than on the worker: its
+    /// work is held (`depend`, M's `block`), or it delivered and the gate on the current plan is
+    /// queued, running or held (O-42). Such a K idles by design, so a quiet turn of it is not
+    /// 「未交付」. Example: c21 with k1's `depend c20` -> true; c20 while k4's gate runs -> true;
+    /// c7 that k2 just has not delivered -> false.
+    pub fn worker_waits(&self, worker: &str) -> bool {
+        use crate::nmk_block::BlockedAction;
+        let held = self.blocks.iter().any(|block| match &block.action {
+            BlockedAction::Work { agent } => agent == worker,
+            // An open assignment's Suite run is its gate (a landing comes after acceptance).
+            BlockedAction::Suite => true,
+            BlockedAction::Land | BlockedAction::Ready { .. } => false,
+        });
+        let gate = self.suite.as_ref().is_some_and(|run| {
+            run.purpose == crate::nmk_runs::Purpose::Gate
+                && run.worker == worker
+                && run.plan == self.plan_round()
+        });
+        held || gate
+    }
 }
 
 /// An agent's work waiting for independently reviewed work in another requirement.
@@ -1105,13 +1126,12 @@ pub struct NmkState {
     /// Global provider inherited at the last Codex launch, e.g. clearing it restores the workspace backend.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     global_codex_providers: BTreeMap<String, String>,
-    /// Codex sessions kept with the backend that created them.
+    /// Codex sessions kept with the backend that created them, provider -> node -> thread. The
+    /// only record of a node's threads on other providers: a node with no thread on its current
+    /// provider is told about these when its new session starts (O-40). Ledgers written before
+    /// this carried a `continue_sessions` copy of the same threads; it is ignored on load.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     inactive_codex_sessions: BTreeMap<String, BTreeMap<String, String>>,
-    /// The thread a node's next new Codex session continues after a provider switch, e.g.
-    /// k5 -> its old frank thread; dropped once the new session registers.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    continue_sessions: BTreeMap<String, String>,
     /// Hash of the role rules each node's session was last given (at its start, or in a
     /// rules-update note on resume, O-31), e.g. n-ws -> 0x5f…; a resumed session whose hash
     /// differs (or was never recorded) hears the current rules once.
@@ -1156,7 +1176,6 @@ impl Default for NmkState {
             session_providers: Default::default(),
             global_codex_providers: Default::default(),
             inactive_codex_sessions: Default::default(),
-            continue_sessions: Default::default(),
             rules_hashes: Default::default(),
         }
     }
@@ -1327,7 +1346,6 @@ impl NmkState {
             for sessions in self.inactive_codex_sessions.values_mut() {
                 sessions.remove(id);
             }
-            self.continue_sessions.remove(id);
             self.rules_hashes.remove(id);
             self.forget_resume_note(id);
         }
@@ -1561,8 +1579,6 @@ impl NmkState {
 
     /// Preserve the old node's Codex thread and restore its thread for the new backend.
     /// Example: a K2 backend switch leaves K3 sessions alone.
-    /// A node whose provider switch opens a new session remembers the old thread, so the new
-    /// one is told to read it (it continues the work; nothing is re-delivered).
     fn swap_codex_session(&mut self, id: &str, previous: String, current: &str) {
         if let Some(session) = self.session(id, AgentKind::Codex).map(str::to_owned) {
             // File the thread under the provider it was created on when that is known.
@@ -1573,8 +1589,7 @@ impl NmkState {
             self.inactive_codex_sessions
                 .entry(owner)
                 .or_default()
-                .insert(id.to_owned(), session.clone());
-            self.continue_sessions.insert(id.to_owned(), session);
+                .insert(id.to_owned(), session);
         }
         if let Some(sessions) = self.inactive_codex_sessions.get_mut(current)
             && let Some(session) = sessions.remove(id)
@@ -1583,7 +1598,6 @@ impl NmkState {
                 self.inactive_codex_sessions.remove(current);
             }
             // Back on a provider with its own thread: that thread is resumed as it was.
-            self.continue_sessions.remove(id);
             self.set_session(id, AgentKind::Codex, session);
             self.record_session_provider(id, AgentKind::Codex, current);
         }
@@ -1597,16 +1611,17 @@ impl NmkState {
         resumed && previous != Some(hash)
     }
 
-    /// The thread a node's new Codex session continues, e.g. k5 after frank -> openai ->
-    /// Some("01a25f…"); None once that session registered or with its own thread back.
-    pub fn continue_session(&self, id: &str) -> Option<&str> {
-        self.continue_sessions.get(id).map(String::as_str)
-    }
-
-    /// The new session registered: it has been told, e.g. k5's openai thread connected.
-    /// Returns whether anything was dropped.
-    pub fn forget_continue_session(&mut self, id: &str) -> bool {
-        self.continue_sessions.remove(id).is_some()
+    /// The node's Codex threads on providers other than `current` ("" = the CLI default),
+    /// which a new session on `current` is told to continue (O-40). Derived from the inactive
+    /// threads, so a switch made by any gsdv release counts, and once the new session registers
+    /// it is resumed instead (no note). Example: n-ws with a frank thread, now on openai ->
+    /// ["01a25cf5…"]; back on frank (its thread restored) -> [].
+    pub fn other_provider_threads(&self, id: &str, current: &str) -> Vec<String> {
+        self.inactive_codex_sessions
+            .iter()
+            .filter(|(provider, _)| provider.as_str() != current)
+            .filter_map(|(_, sessions)| sessions.get(id).cloned())
+            .collect()
     }
 
     /// Select the thread owned by an explicitly requested backend, e.g. A → B leaves A resumable.

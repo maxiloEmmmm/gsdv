@@ -54,19 +54,31 @@ pub enum NodeActivity<'a> {
     /// A K idles after a turn without any protocol command while it holds an undelivered
     /// assignment (O-29); the text is the shared status 「空闲 · 未交付」.
     Undelivered(&'a str),
+    /// A K waits for a free worktree (O-47); the text names its place, e.g.
+    /// 「等 worktree：前面 1 个」.
+    WorktreeWait(&'a str),
 }
 
 impl<'a> NodeActivity<'a> {
-    /// Combine the runtime's busy flag, attention status (provider retry, not ready) and
-    /// undelivered mark; the attention wins, as in M's K profile. Example:
-    /// `(true, Some("provider 繁忙…"), false)` -> `Attention`, `(false, None, true)` ->
-    /// `Undelivered("空闲 · 未交付")`.
-    pub fn of(busy: bool, retry: Option<&'a str>, undelivered: bool) -> Self {
-        match retry {
-            Some(status) => Self::Attention(status),
-            None if busy => Self::Busy,
-            None if undelivered => Self::Undelivered(gsdv_core::workspace::nmk::UNDELIVERED),
-            None => Self::Idle,
+    /// Combine the runtime's busy flag, attention status (provider retry, not ready), the
+    /// worktree wait and the undelivered mark; the attention wins, as in M's K profile.
+    /// Example: `(true, Some("provider 繁忙…"), None, false)` -> `Attention`,
+    /// `(false, None, Some("等 worktree：前面 0 个"), false)` -> `WorktreeWait`,
+    /// `(false, None, None, true)` -> `Undelivered("空闲 · 未交付")`.
+    pub fn of(
+        busy: bool,
+        retry: Option<&'a str>,
+        worktree_wait: Option<&'a str>,
+        undelivered: bool,
+    ) -> Self {
+        match (retry, worktree_wait) {
+            (Some(status), _) => Self::Attention(status),
+            (None, _) if busy => Self::Busy,
+            (None, Some(status)) => Self::WorktreeWait(status),
+            (None, None) if undelivered => {
+                Self::Undelivered(gsdv_core::workspace::nmk::UNDELIVERED)
+            }
+            (None, None) => Self::Idle,
         }
     }
 
@@ -74,7 +86,9 @@ impl<'a> NodeActivity<'a> {
     /// `Some("…429…")`, `Undelivered("空闲 · 未交付")` -> `Some("空闲 · 未交付")`.
     fn retry(self) -> Option<&'a str> {
         match self {
-            Self::Attention(status) | Self::Undelivered(status) => Some(status),
+            Self::Attention(status) | Self::Undelivered(status) | Self::WorktreeWait(status) => {
+                Some(status)
+            }
             Self::Idle | Self::Busy => None,
         }
     }
@@ -440,7 +454,9 @@ fn tree_row<'s>(
             paint_activity(ui, dot, state, &theme);
             response
         }
-        NodeActivity::Attention(status) | NodeActivity::Undelivered(status) => {
+        NodeActivity::Attention(status)
+        | NodeActivity::Undelivered(status)
+        | NodeActivity::WorktreeWait(status) => {
             paint_activity(ui, dot, state, &theme);
             ant::tooltip(response, status)
         }
@@ -584,9 +600,10 @@ fn manager_bar<'s>(
     action
 }
 
-/// Render a worker card with optional dispatch text; a provider retry or the undelivered mark
-/// takes the second line in the warning color. Example: idle K2 shows its title once; k4 after a
-/// 429 -> "K4" over "provider 繁忙，30 秒后重试（第 1 次）：…"; k2 after a quiet turn -> "空闲 · 未交付".
+/// Render a worker card with optional dispatch text; a provider retry, the worktree wait or the
+/// undelivered mark takes the second line in the warning color. Example: idle K2 shows its title
+/// once; k4 after a 429 -> "K4" over "provider 繁忙，30 秒后重试（第 1 次）：…"; k2 after a quiet
+/// turn -> "空闲 · 未交付"; k3 queued for a worktree -> "等 worktree：前面 0 个".
 fn worker_card(
     ui: &mut Ui,
     node: &Node,
@@ -667,7 +684,9 @@ fn paint_activity(ui: &Ui, center: egui::Pos2, activity: NodeActivity<'_>, theme
             let now = ui.input(|input| input.time);
             (3.0 + (now * 7.0).sin() as f32 * 0.7, theme.primary.normal)
         }
-        NodeActivity::Attention(_) | NodeActivity::Undelivered(_) => (3.0, theme.warning.normal),
+        NodeActivity::Attention(_)
+        | NodeActivity::Undelivered(_)
+        | NodeActivity::WorktreeWait(_) => (3.0, theme.warning.normal),
         NodeActivity::Idle => (2.5, theme.muted),
     };
     ui.painter().circle_filled(center, radius, color);

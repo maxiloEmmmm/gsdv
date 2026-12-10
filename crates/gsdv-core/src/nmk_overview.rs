@@ -70,6 +70,11 @@ pub struct Worker {
     /// 一轮结束没有任何协议命令、手上的派工还没交付时的变更（O-29），例：`Some("c7")`。
     /// 台账里没有这一项（运行时状态）：由拷出快照的一方补上。
     pub undelivered: Option<String>,
+    /// 当前派工（队列里最早的未交付变更），例：`Some("c23")`。
+    pub active: Option<String>,
+    /// 在等空闲 worktree 时，队列里排在它前面的 K 数（O-47），例：`Some(1)`。
+    /// 运行时状态：由拷出快照的一方补上。
+    pub worktree_wait: Option<usize>,
 }
 
 /// 台账摘要：变更与 K。
@@ -175,6 +180,8 @@ impl Ledger {
                 id: id.clone(),
                 label: worker.label.clone(),
                 undelivered: None,
+                active: state.active_assignment(id).map(str::to_owned),
+                worktree_wait: None,
             })
             .collect();
         Self { changes, workers }

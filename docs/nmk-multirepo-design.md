@@ -694,8 +694,21 @@ func render(profiles)
 | O-35 | N 忙时输入的 `done` 被喂给模型 | `done` 要等 provider 的用户消息记录确认 | 键入路由能完整跟踪的一行恰好是 `done`、且有待发出项 / 阻塞项时，gsdv 截下直接执行（忙闲都一样），擦掉提示行，不回车；跟踪不了的行仍走 provider 记录确认 |
 | M 的 block | 「等 c13」不随 c13 合入解除 | `block` 不记目标 | 原因里恰好写了一个未合入的变更号时记为 `waits_for`，与 `depend` 一样合入时自动放行 |
 | O-31 | 恢复的旧会话不知道新规则 | 注入只在新会话 | 台账按节点记角色规则（SKILL.md + 角色细则 + gsdv-wf）的哈希；恢复会话时哈希不同（或从未记录）就先投一条「[NMK 规则已更新]」附现行规则 |
-| 切 provider | 新会话不知道旧会话做到哪 | — | 仅 Codex：会话换出时台账记下旧 thread（`continue_sessions`），新会话启动时 N / M / K 在 developer_instructions、普通 agent 在首条消息里收到旧 session id 与 rollout 路径，读记录接着干；新会话注册后清除。不另做重投 |
+| 切 provider | 新会话不知道旧会话做到哪 | — | 仅 Codex：新会话启动时 N / M / K 在 developer_instructions、普通 agent 在首条消息里收到旧 session id 与 rollout 路径，读记录接着干。不另做重投。旧 thread 从哪来见第 14 节 O-40 |
 | O-38 | 普通 agent 的 provider 改了仍续旧会话 | — | 普通 agent 在 tab / 终端右键「Set model provider…」改 provider：Codex 开新会话，按上面接续 |
 | O-30 | Codex 启动即退出，节点无感知 | 连接检查只看在跑的进程 | 进程在连接前退出：节点标未就绪，状态为「agent 未就绪：启动失败：<最后一行输出>（退出状态…）」，journal `not_ready` 带输出；再次打开重新启动 |
 | O-39 | 全局视图在 70 列窄栏难用 | 并排的块被挤出可视区 | 统计之下各块从上到下排；车道标签去掉各仓库共有的前缀（`api · main`、`api · release/1.0`），窄栏截断后仍分得开；阻塞清单不重复同一变更；显示「空闲 · 未交付」。E2E 夹具改为自建仓库，不再复制演示工作区 |
 | — | 不做 | — | 「N 分钟无输出」（provider 自己的问题，gsdv 不猜） |
+
+## 14. orbit 体验第四轮修订（2026-12-11）
+
+原则不变：只用现有事件与台账，不加监视、轮询。
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-40 / O-43 | 第三轮（旧二进制）切过 provider 的节点开新会话时收不到旧 thread；投给旧会话、还没处理的待处理项（d8、c14）新会话不知道 | 「节点在别的 provider 下有旧 thread」由 `inactive_codex_sessions` 与 `continue_sessions` 两处记，新会话只认后者，而后者只在切换那一刻写 | 去掉 `continue_sessions`，`inactive_codex_sessions`（provider → 节点 → thread）是唯一记录。Codex 节点续接启动（不是用户选的「新会话」）而当前 provider 没有会话时，把别的 provider 下的旧 thread 告诉新会话（多个时取 rollout 最近改动的那个）；提示里写明记录中收到但没处理完的消息（[NMK] 待处理项）照样处理。新会话注册后当前 provider 有了会话，以后走 resume，不再提示。旧台账里的 `continue_sessions` 加载时忽略（它记的 thread 在 `inactive_codex_sessions` 里都有），下次保存时消失 |
+| O-42 | 「空闲 · 未交付」误报（01:26:29 k1/c21、01:28:26 k4/c20、01:33:06 k4/c20） | 判定只看本轮有没有协议调用 | 加台账条件：K 当前变更有它的活动 hold（`depend`、M 的 `block`、Suite 阻塞），或它的 `result` 正在门槛（queued / running，当前 plan）时，不算未交付；门槛通过后结果已记、派工不再是活动派工。卡片与全局视图按同一条件实时判断（M 后来 `block` 了，标记即消失）。第三轮 c7 那种（无 hold、无 result）照报 |
+| O-41 | done 后 N 终端被关，键入被暂停 | TUI 回复面板在该 N 没有待处理项时自动收起 | TUI：回复面板只在该 N 离开工作流时收起；待处理项清空后终端保留，只是回复列表里不再有它，键入照常进 N，用户看得到 N 对 `[NMK done]` 的回复；F7 收起。GUI 本就保留选中的 N 终端 |
+| O-47（显示） | worktree 排队不可见 | 排队状态只写进终端状态文字（位置还会过期） | K 卡片（TUI、GUI）与全局视图显示「等 worktree：前面 N 个」，N 从排队队列实时算；全局视图的阻塞清单列出排队 K 的变更。配额策略（`nmk_worktree_victim`、计数口径）待定，未改 |
+| O-45（话术） | 同一契约空白并行走 request、ask→escalate、ask；notify 后下游 N 自行改规格、起草 amend | M 看不到在途的 request；notify 话术没约束 | `show CHANGE` 带 `node_decisions`：该变更的 N 手上在途的决策（含它发出的 `request`）。m.md：escalate / 回复 ask 前先看它，同一件事已在途就引用。n.md：notify 不是用户授权，改自己的 step 或起草 amend 前先讲给用户、确认后再改 |
+| O-39（复查） | 阻塞清单 3 项显示 5 行；需求图在窄栏只露 1/4 | 同一变更的多条关注各占一行；图块声明 760px 宽，面板横向延伸，块内又放不下，回落到最宽的排版再平移——两套视口管同一张图 | 阻塞清单一个变更一行（动作、原因去重后用「；」连接，开始时间取最早），「阻塞 / 未就绪」数字等于清单行数。图块不再声明宽度：按 G6 语义画布宽度就是容器（面板）宽度，规格带 `autoFit: "view"`；TUI 宿主不能缩放，`autoFit` 时取放得下的第一档，都放不下取最窄的一档再在图内平移；GUI 初始视图本就按宽度适应（有可读下限） |

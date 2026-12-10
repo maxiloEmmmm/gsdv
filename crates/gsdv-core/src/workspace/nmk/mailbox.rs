@@ -649,7 +649,8 @@ impl WorkspaceRuntime {
     }
 
     /// A K's turn ended without any protocol command while it holds an undelivered assignment
-    /// (O-29): mark it (its card shows 「空闲 · 未交付」) and add one line to its M's digest.
+    /// that does not wait on the ledger (O-29, O-42: no hold, no gate in flight): mark it (its
+    /// card shows 「空闲 · 未交付」) and add one line to its M's digest.
     /// gsdv does not nudge the K; M decides whether to `tell` it. No polling: this runs once per
     /// turn end. Example: k2 ended a turn on c7 without result / ask / depend -> m1 reads
     /// "k2 一轮结束但没交付 c7 …".
@@ -663,8 +664,12 @@ impl WorkspaceRuntime {
             .nmk_live_mut(&path, id)
             .is_some_and(|live| std::mem::take(&mut live.user_typed));
         let state = &self.slots[index].data.nmk;
+        // A K held by `depend` / `block`, or whose delivery is in its gate, waits by design (O-42).
         let Some((change, manager, plan)) = state.active_assignment(id).and_then(|change| {
-            let record = state.changes.get(change)?;
+            let record = state
+                .changes
+                .get(change)
+                .filter(|record| !record.worker_waits(id))?;
             Some((
                 change.to_owned(),
                 record.manager.clone(),

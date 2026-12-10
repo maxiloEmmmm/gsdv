@@ -156,6 +156,8 @@ pub fn spec(snapshot: &Snapshot, facts: &Facts) -> Value {
     }
     json!({
         "height": HEIGHT,
+        // G6 autoFit：开始时把图适应到画布（面板宽度）；终端不能缩放，宿主取最紧凑的排版。
+        "autoFit": "view",
         "data": {"nodes": nodes, "edges": edges, "combos": combos},
         "node": {"style": {"labelPlacement": "bottom", "labelFontSize": 10}},
         // 嵌套三层：矩形比圆（直径取对角线，逐层放大）紧凑。
