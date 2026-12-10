@@ -13,6 +13,8 @@ use std::path::PathBuf;
 pub const KEY: &str = "nmk";
 /// Opaque capability set by the host for one running agent.
 pub const TOKEN_ENV: &str = "GSDV_NMK_TOKEN";
+/// Rejection when the caller has no NMK identity, e.g. a plain agent asked to hand work to NMK.
+pub const NOT_NMK: &str = "这是 gsdv 启动的 N/M/K 专用命令，你不是 NMK 角色；普通 agent 把工作交给 NMK 请按 `\"${GSDV_BIN:-gsdv}\" spec --help` 的流程（spec add-step / spec submit），不要寻找 token";
 
 /// A call bound to a specific workspace and agent process. Example: a manager dispatches ch-1 to k-2.
 #[derive(Deserialize, Serialize)]
@@ -726,6 +728,10 @@ fn parse(args: &[&str]) -> Result<Command> {
 /// Send a single RPC using the host-injected identity. Example: a rejected dispatch exits with the drain's error.
 #[cfg(unix)]
 pub fn call(command: Command) -> Result<Value> {
+    // No NMK identity: point plain agents at `gsdv spec` instead of a missing token.
+    if std::env::var_os(TOKEN_ENV).is_none_or(|token| token.is_empty()) {
+        bail!("{NOT_NMK}");
+    }
     call_with(TOKEN_ENV, command)
 }
 
