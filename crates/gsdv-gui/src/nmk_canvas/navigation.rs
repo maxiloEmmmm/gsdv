@@ -88,11 +88,11 @@ fn scope_control(
 }
 
 /// Show the selected project and task's children, e.g. task name opens MD and switches the Step column.
-pub(super) fn show(
+pub(super) fn show<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
     graph: &Graph,
-    busy: &impl Fn(&str) -> bool,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
     node_menu: &mut impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
     let mut path = [None; 3];
@@ -116,7 +116,7 @@ pub(super) fn show(
     };
     let mut action = graph
         .workspace
-        .and_then(|index| super::workspace::row(ui, view, graph, index, busy, node_menu));
+        .and_then(|index| super::workspace::row(ui, view, graph, index, activity, node_menu));
     let roots = children(None);
     let Some(root) = path[0].or_else(|| roots.first().copied()) else {
         return action;
@@ -178,7 +178,7 @@ pub(super) fn show(
                                 ui,
                                 view,
                                 node,
-                                busy,
+                                activity,
                                 view.active_titles.contains(node.id.as_str()),
                                 node_menu,
                             ) {
