@@ -18,11 +18,11 @@ impl GsdvGuiApp {
 
     /// Switches workspace by the aggregate Busy state.
     pub(super) fn switch_workspace_by_activity(&mut self, busy: bool) {
-        if self.common.workspace.slots.len() <= 1 {
+        if self.ctl.workspace.slots.len() <= 1 {
             return;
         }
         let candidates = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
@@ -38,17 +38,17 @@ impl GsdvGuiApp {
         }
         let position = candidates
             .iter()
-            .position(|index| *index == self.active_workspace());
+            .position(|index| *index == self.ctl.active_workspace());
         let next = match position {
             Some(position) => candidates.get((position + 1) % candidates.len()).copied(),
             None => candidates
                 .iter()
                 .copied()
-                .find(|index| *index > self.active_workspace())
+                .find(|index| *index > self.ctl.active_workspace())
                 .or_else(|| candidates.first().copied()),
         };
         if let Some(next) = next {
-            self.switch_workspace(next);
+            self.ctl.switch_workspace(next);
         }
     }
 
@@ -60,7 +60,7 @@ impl GsdvGuiApp {
         action: WorkspaceAction,
     ) {
         let Some(index) = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
@@ -70,15 +70,15 @@ impl GsdvGuiApp {
             return;
         };
         match action {
-            WorkspaceAction::Switch => self.switch_workspace(index),
-            WorkspaceAction::ToggleFocus => self.toggle_workspace_focus(index),
-            WorkspaceAction::Close => self.request_close_workspace(index),
+            WorkspaceAction::Switch => self.ctl.switch_workspace(index),
+            WorkspaceAction::ToggleFocus => self.ctl.toggle_workspace_focus(index),
+            WorkspaceAction::Close => self.ctl.request_close_workspace(index),
             WorkspaceAction::ChangeDirectory => {
                 self.change_workspace_directory_from_dialog(ctx, index)
             }
             WorkspaceAction::SetMode(mode) => {
-                self.set_workspace_mode(index, mode);
-                self.persist_workspaces();
+                self.ctl.set_workspace_mode(index, mode);
+                self.ctl.persist_workspaces();
             }
         }
     }
@@ -92,6 +92,7 @@ impl GsdvGuiApp {
     /// 适用场景：workspace rail 添加按钮。例：选中目录 -> 后台准备 workspace。
     pub(super) fn add_local_workspace_from_dialog(&mut self, ctx: &egui::Context) {
         let start_dir = self
+            .ctl
             .current_workspace()
             .map(|workspace| workspace.path.clone())
             .or_else(|| std::env::current_dir().ok());
@@ -103,13 +104,14 @@ impl GsdvGuiApp {
             return;
         };
         let existing_paths = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .map(|slot| (slot.id, slot.data.path.clone()))
             .collect();
-        self.spawn_workspace_add_task(path, self.common.default_agent_kind, existing_paths);
+        self.ctl
+            .spawn_workspace_add_task(path, self.ctl.default_agent_kind, existing_paths);
     }
 
     /// 打开目录选择器并派发本地 workspace 目录切换任务。
@@ -121,20 +123,14 @@ impl GsdvGuiApp {
         ctx: &egui::Context,
         index: usize,
     ) {
-        let Some(workspace) = self
-            .common
-            .workspace
-            .slots
-            .get(index)
-            .map(|slot| &slot.data)
-        else {
+        let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         let old_path = workspace.path.clone();
         let agent_kind = workspace.agent_kind;
         let dialog = rfd::FileDialog::new()
             .set_title(i18n::text(
-                self.common.app_language,
+                self.ctl.app_language,
                 "Change workspace directory",
             ))
             .set_directory(&old_path);
@@ -142,14 +138,14 @@ impl GsdvGuiApp {
             return;
         };
         let existing_paths = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .map(|slot| (slot.id, slot.data.path.clone()))
             .collect();
-        self.spawn_workspace_directory_change_task(
-            self.common.workspace.slots[index].id,
+        self.ctl.spawn_workspace_directory_change_task(
+            self.ctl.workspace.slots[index].id,
             old_path,
             new_path,
             agent_kind,
@@ -173,9 +169,9 @@ impl GsdvGuiApp {
     ///
     /// Example: focused column tabs `[a, b]` and `slot_index = 1` selects `b`.
     fn select_focused_agent_column_slot_by_index(&mut self, slot_index: usize) -> bool {
-        let index = self.active_workspace();
+        let index = self.ctl.active_workspace();
         let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -214,7 +210,7 @@ impl GsdvGuiApp {
         }
         column.active_slot = column_slot;
         if let Some(active) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -222,8 +218,8 @@ impl GsdvGuiApp {
         {
             *active = slot;
         }
-        self.persist_workspaces();
-        self.request_app_repaint();
+        self.ctl.persist_workspaces();
+        self.ctl.request_app_repaint();
         true
     }
 
@@ -233,10 +229,10 @@ impl GsdvGuiApp {
     /// workspace subagent when it exists.
     fn select_workspace_agent_slot_by_index(&mut self, slot_index: usize) {
         let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
         else {
             return;
@@ -261,9 +257,9 @@ impl GsdvGuiApp {
         if slot_index > 0 && slot == AgentSlotId::Main {
             return;
         }
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         if let Some(active) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -272,9 +268,9 @@ impl GsdvGuiApp {
             *active = slot.clone();
         }
         let column_slot = slot.to_column_slot();
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         if let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -293,13 +289,7 @@ impl GsdvGuiApp {
     ///
     /// Example: `Right` at row 0 col 0 -> focus row 0 col 1 when that column is visible.
     pub(super) fn move_agent_focus(&mut self, index: usize, direction: AgentFocusMove) {
-        let Some(workspace) = self
-            .common
-            .workspace
-            .slots
-            .get(index)
-            .map(|slot| &slot.data)
-        else {
+        let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         let Some(focus) =
@@ -310,7 +300,8 @@ impl GsdvGuiApp {
         let Some(next_focus) = next_agent_focus(&workspace.agent_rows, focus, direction) else {
             return;
         };
-        self.set_agent_focus(index, next_focus.row_index, next_focus.column_index);
+        self.ctl
+            .set_agent_focus(index, next_focus.row_index, next_focus.column_index);
     }
 }
 

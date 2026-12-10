@@ -271,7 +271,7 @@ pub(super) fn draw_agent_tab(
 /// 适用场景：pane tab。示例：Main -> workspace name，subagent -> 自定义名称。
 pub(super) fn agent_title(app: &WorkspaceApp, target: &AgentTarget) -> String {
     let Some(workspace) = app
-        .common
+        .ctl
         .workspace
         .slots
         .get(target.workspace_index)

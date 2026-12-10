@@ -15,8 +15,8 @@ impl WorkspaceApp {
         markdown_outline_collapsed: bool,
     ) {
         let tx = self.app_event_tx.clone();
-        let port = self.common.port.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        let port = self.ctl.port.clone();
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => gsdv_core::task::spawn_blocking(move || shared::LoadedText {
                     outline_entries: markdown_outline_entries(&text),

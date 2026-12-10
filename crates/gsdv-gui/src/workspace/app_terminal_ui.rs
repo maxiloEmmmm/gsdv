@@ -109,32 +109,32 @@ pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option
 impl GsdvGuiApp {
     pub(super) fn terminal_host_surface(&mut self, ui: &mut Ui, kind: TerminalSurfaceKind) {
         if kind == TerminalSurfaceKind::Agent {
-            let slot = self.active_agent_slot();
+            let slot = self.ctl.active_agent_slot();
             self.agent_terminal_host_surface(ui, slot, None, false);
             return;
         }
         self.ensure_terminal_host(ui.ctx(), kind);
         let accept_input = kind == TerminalSurfaceKind::Workspace
-            && matches!(self.top_input_layer(), Some((_, LayerKind::Terminal)))
+            && matches!(self.ctl.top_input_layer(), Some((_, LayerKind::Terminal)))
             && !self.suppress_default_agent_input;
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         let request_focus = accept_input;
         self.respawn_exited_terminal_host(ui.ctx(), kind);
         let agent_slot = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
         let spawn_key = TerminalSpawnKey {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             workspace_path: self
-                .common
+                .ctl
                 .workspace
                 .slots
-                .get(self.active_workspace())
+                .get(self.ctl.active_workspace())
                 .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone())
                 .unwrap_or_default(),
@@ -142,14 +142,14 @@ impl GsdvGuiApp {
             agent_slot: agent_slot.clone(),
         };
         let spawn_pending = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .any(|slot| slot.terminal_spawns.contains(&spawn_key));
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -172,7 +172,7 @@ impl GsdvGuiApp {
                 terminal_pending_panel(
                     ui,
                     i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         terminal_pending_message_for_kind(kind),
                     ),
                 );
@@ -187,12 +187,12 @@ impl GsdvGuiApp {
                 },
                 error.as_deref().unwrap_or("No backend error was reported."),
                 terminal_error_hint_for_kind(kind),
-                self.common.app_language,
+                self.ctl.app_language,
             );
-            let active_index = self.active_workspace();
+            let active_index = self.ctl.active_workspace();
             if retry
                 && let Some(hosts) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(active_index)
@@ -209,13 +209,9 @@ impl GsdvGuiApp {
             return;
         };
         let terminal_size = Vec2::new(ui.available_width(), ui.available_height().max(1.0));
-        let theme_mode = self.common.workspace.theme_mode;
+        let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size = terminal_font_size_for_kind(&self.font_settings, kind);
-        let custom_quick_replies = self
-            .common
-            .runtime_settings
-            .agent_custom_quick_replies
-            .clone();
+        let custom_quick_replies = self.ctl.runtime_settings.agent_custom_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let shortcut_scope = match kind {
                 TerminalSurfaceKind::Agent => agent_shortcut_scope,
@@ -259,13 +255,15 @@ impl GsdvGuiApp {
                 ui.ctx(),
                 click,
                 output.output_click_copy_only,
-                self.agent_slot_helix_work_dir(self.active_workspace(), &agent_slot),
+                self.ctl
+                    .agent_slot_helix_work_dir(self.ctl.active_workspace(), &agent_slot),
             );
         }
         if let Some(exit) = agent_exit
             && self.active_app_dialog().is_none()
         {
-            self.set_active_app_dialog(Some(AppDialog::AgentExitedAbnormally { exit }));
+            self.ctl
+                .set_active_app_dialog(Some(AppDialog::AgentExitedAbnormally { exit }));
         }
     }
 
@@ -277,17 +275,23 @@ impl GsdvGuiApp {
         grid_menu: Option<AgentGridMenuContext<'_>>,
         force_input: bool,
     ) {
-        if self.agent_slot_manually_stopped(self.active_workspace(), &agent_slot) {
-            if agent_stopped_panel(ui, self.common.app_language) {
-                self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::AgentStartRequested {
-                    ws: self.active_workspace_id(),
-                    agent_slot,
-                }));
+        if self
+            .ctl
+            .agent_slot_manually_stopped(self.ctl.active_workspace(), &agent_slot)
+        {
+            if agent_stopped_panel(ui, self.ctl.app_language) {
+                self.queue_frontend_event(AppEvent::Workspace(
+                    WorkspaceEvent::AgentStartRequested {
+                        ws: self.ctl.active_workspace_id(),
+                        agent_slot,
+                    },
+                ));
             }
             return;
         }
-        self.ensure_agent_terminal_host(self.active_workspace(), &agent_slot);
-        let focused_slot = self.focused_agent_slot(self.active_workspace());
+        self.ctl
+            .ensure_agent_terminal_host(self.ctl.active_workspace(), &agent_slot);
+        let focused_slot = self.ctl.focused_agent_slot(self.ctl.active_workspace());
         let slot_accepts_input = force_input || focused_slot.as_ref() == Some(&agent_slot);
         let accept_input = slot_accepts_input && self.center_surface_accepts_keyboard_input();
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
@@ -295,12 +299,12 @@ impl GsdvGuiApp {
         let request_focus = accept_input && !self.agent_terminal_yields_to_panel_diagram(ui.ctx());
         self.respawn_exited_agent_terminal_host(ui.ctx(), &agent_slot);
         let spawn_key = TerminalSpawnKey {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             workspace_path: self
-                .common
+                .ctl
                 .workspace
                 .slots
-                .get(self.active_workspace())
+                .get(self.ctl.active_workspace())
                 .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone())
                 .unwrap_or_default(),
@@ -308,14 +312,14 @@ impl GsdvGuiApp {
             agent_slot: agent_slot.clone(),
         };
         let spawn_pending = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .any(|slot| slot.terminal_spawns.contains(&spawn_key));
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -330,7 +334,7 @@ impl GsdvGuiApp {
                 terminal_pending_panel(
                     ui,
                     i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         terminal_pending_message_for_kind(TerminalSurfaceKind::Agent),
                     ),
                 );
@@ -341,12 +345,12 @@ impl GsdvGuiApp {
                 "Agent terminal failed to start",
                 error.as_deref().unwrap_or("No backend error was reported."),
                 terminal_error_hint_for_kind(TerminalSurfaceKind::Agent),
-                self.common.app_language,
+                self.ctl.app_language,
             );
-            let active_index = self.active_workspace();
+            let active_index = self.ctl.active_workspace();
             if retry
                 && let Some(hosts) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(active_index)
@@ -367,14 +371,10 @@ impl GsdvGuiApp {
             }
             return;
         }
-        let theme_mode = self.common.workspace.theme_mode;
+        let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size =
             terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
-        let custom_quick_replies = self
-            .common
-            .runtime_settings
-            .agent_custom_quick_replies
-            .clone();
+        let custom_quick_replies = self.ctl.runtime_settings.agent_custom_quick_replies.clone();
         let terminal_output = ui.allocate_ui(terminal_size, |ui| {
             let host_output = host.ui(
                 ui,
@@ -418,7 +418,7 @@ impl GsdvGuiApp {
             self.submit_active_agent_quick_reply(ui.ctx(), reply);
         }
         if let Some(action) = agent_tab_action {
-            self.handle_agent_tab_action(action);
+            self.ctl.handle_agent_tab_action(action);
         }
         if let Some(output) = host_output
             && let Some(click) = output.output_click
@@ -427,13 +427,15 @@ impl GsdvGuiApp {
                 ui.ctx(),
                 click,
                 output.output_click_copy_only,
-                self.agent_slot_helix_work_dir(self.active_workspace(), &agent_slot),
+                self.ctl
+                    .agent_slot_helix_work_dir(self.ctl.active_workspace(), &agent_slot),
             );
         }
         if let Some(exit) = agent_exit
             && self.active_app_dialog().is_none()
         {
-            self.set_active_app_dialog(Some(AppDialog::AgentExitedAbnormally { exit }));
+            self.ctl
+                .set_active_app_dialog(Some(AppDialog::AgentExitedAbnormally { exit }));
         }
     }
 
@@ -451,19 +453,19 @@ impl GsdvGuiApp {
         }
         match click {
             TerminalOutputClick::PathCandidate(click) => {
-                self.spawn_terminal_output_path_classify_task(
-                    self.active_workspace(),
+                self.ctl.spawn_terminal_output_path_classify_task(
+                    self.ctl.active_workspace(),
                     click,
                     helix_work_dir,
                 );
             }
             TerminalOutputClick::FileLine(click) => {
-                self.open_terminal_file_line(click, helix_work_dir);
+                self.ctl.open_terminal_file_line(click, helix_work_dir);
             }
             TerminalOutputClick::RevealPath(path) => {
-                self.spawn_reveal_path_task(path);
+                self.ctl.spawn_reveal_path_task(path);
             }
-            TerminalOutputClick::Url(url) => self.open_terminal_url_in_browser(&url),
+            TerminalOutputClick::Url(url) => self.ctl.open_terminal_url_in_browser(&url),
         }
     }
 
@@ -475,9 +477,11 @@ impl GsdvGuiApp {
     ) {
         let Some(text) = (match click {
             TerminalOutputClick::FileLine(click) => self
+                .ctl
                 .terminal_file_line_click_target(click)
                 .map(|(_, target)| target),
             TerminalOutputClick::PathCandidate(click) => self
+                .ctl
                 .terminal_file_line_click_target(click)
                 .map(|(_, target)| target),
             TerminalOutputClick::RevealPath(path) => Some(path.display().to_string()),
@@ -489,7 +493,8 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn ensure_terminal_host(&mut self, ctx: &egui::Context, kind: TerminalSurfaceKind) {
-        self.spawn_terminal_host_for_workspace(self.active_workspace(), kind);
+        self.ctl
+            .spawn_terminal_host_for_workspace(self.ctl.active_workspace(), kind);
     }
 
     /// Recreates a terminal host after its child process exits.
@@ -499,18 +504,18 @@ impl GsdvGuiApp {
         kind: TerminalSurfaceKind,
     ) {
         let agent_slot = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.terminals)
         else {
             return;
@@ -529,11 +534,14 @@ impl GsdvGuiApp {
         };
         if exited {
             if kind == TerminalSurfaceKind::Agent {
-                self.mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), &agent_slot);
+                self.ctl.mark_agent_slot_idle_after_terminal_exit(
+                    self.ctl.active_workspace(),
+                    &agent_slot,
+                );
             }
-            let active_index = self.active_workspace();
+            let active_index = self.ctl.active_workspace();
             let Some(hosts) = self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get_mut(active_index)
@@ -548,7 +556,8 @@ impl GsdvGuiApp {
                 TerminalSurfaceKind::Workspace => hosts.workspace = None,
                 TerminalSurfaceKind::Helix => {}
             }
-            self.spawn_terminal_host_for_workspace(self.active_workspace(), kind);
+            self.ctl
+                .spawn_terminal_host_for_workspace(self.ctl.active_workspace(), kind);
         }
     }
 
@@ -559,10 +568,10 @@ impl GsdvGuiApp {
         agent_slot: &AgentSlotId,
     ) {
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.terminals)
         else {
             return;
@@ -575,10 +584,11 @@ impl GsdvGuiApp {
         if !exited {
             return;
         }
-        self.mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), agent_slot);
-        let active_index = self.active_workspace();
+        self.ctl
+            .mark_agent_slot_idle_after_terminal_exit(self.ctl.active_workspace(), agent_slot);
+        let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -587,13 +597,14 @@ impl GsdvGuiApp {
             return;
         };
         hosts.agents.entry(agent_slot.clone()).or_default().host = None;
-        self.ensure_agent_terminal_host(self.active_workspace(), agent_slot);
+        self.ctl
+            .ensure_agent_terminal_host(self.ctl.active_workspace(), agent_slot);
     }
 
     pub(super) fn helix_host_surface(&mut self, ui: &mut Ui) {
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -608,15 +619,16 @@ impl GsdvGuiApp {
             .and_then(|host| host.helix_spec().cloned());
         if let Some(spec) = restart_spec {
             hosts.helix = None;
-            self.ensure_helix_host(spec, HelixReusePolicy::ExactTarget);
+            self.ctl
+                .ensure_helix_host(spec, HelixReusePolicy::ExactTarget);
         }
         let spawn_key = TerminalSpawnKey {
-            ws: self.active_workspace_id(),
+            ws: self.ctl.active_workspace_id(),
             workspace_path: self
-                .common
+                .ctl
                 .workspace
                 .slots
-                .get(self.active_workspace())
+                .get(self.ctl.active_workspace())
                 .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone())
                 .unwrap_or_default(),
@@ -624,16 +636,16 @@ impl GsdvGuiApp {
             agent_slot: AgentSlotId::Main,
         };
         let spawn_pending = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
             .any(|slot| slot.terminal_spawns.contains(&spawn_key));
-        let accept_input = matches!(self.top_input_layer(), Some((_, LayerKind::Helix)))
+        let accept_input = matches!(self.ctl.top_input_layer(), Some((_, LayerKind::Helix)))
             && !self.suppress_default_agent_input;
-        let active_index = self.active_workspace();
+        let active_index = self.ctl.active_workspace();
         let Some(hosts) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)
@@ -646,7 +658,7 @@ impl GsdvGuiApp {
                 terminal_pending_panel(
                     ui,
                     i18n::text(
-                        self.common.app_language,
+                        self.ctl.app_language,
                         terminal_pending_message_for_kind(TerminalSurfaceKind::Helix),
                     ),
                 );
@@ -660,7 +672,7 @@ impl GsdvGuiApp {
                     .as_deref()
                     .unwrap_or("No backend error was reported."),
                 terminal_error_hint_for_kind(TerminalSurfaceKind::Helix),
-                self.common.app_language,
+                self.ctl.app_language,
             );
             if retry {
                 hosts.helix_error = None;
@@ -668,7 +680,7 @@ impl GsdvGuiApp {
             return;
         };
         let terminal_size = Vec2::new(ui.available_width(), ui.available_height().max(1.0));
-        let theme_mode = self.common.workspace.theme_mode;
+        let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size =
             effective_surface_font_size(&self.font_settings, &self.font_settings.terminal);
         ui.allocate_ui(terminal_size, |ui| {
@@ -690,7 +702,7 @@ impl GsdvGuiApp {
         ctx: &egui::Context,
         text: &str,
     ) -> bool {
-        let Some(slot_id) = self.focused_agent_slot(self.active_workspace()) else {
+        let Some(slot_id) = self.ctl.focused_agent_slot(self.ctl.active_workspace()) else {
             return false;
         };
         self.submit_agent_quick_reply(ctx, &slot_id, text)
@@ -705,10 +717,11 @@ impl GsdvGuiApp {
         slot_id: &AgentSlotId,
         text: &str,
     ) -> bool {
-        self.ensure_agent_terminal_host(self.active_workspace(), slot_id);
-        let active_index = self.active_workspace();
+        self.ctl
+            .ensure_agent_terminal_host(self.ctl.active_workspace(), slot_id);
+        let active_index = self.ctl.active_workspace();
         let Some(host) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(active_index)

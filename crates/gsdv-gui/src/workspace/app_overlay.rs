@@ -67,7 +67,7 @@ impl GsdvGuiApp {
     /// Project opening order into Ant popup slots, e.g. a confirm above a drawer and its dropdown.
     fn overlay_z_index(&self, id: uiloop::OverlayId) -> i32 {
         let rank = self
-            .common
+            .ctl
             .overlays
             .iter()
             .position(|(entry, _)| entry == id)
@@ -80,7 +80,7 @@ impl GsdvGuiApp {
         AppModal {
             id: egui::Id::unique(("gsdv-dialog", id)),
             z: self.overlay_z_index(id),
-            active: self.top_input_layer().is_some_and(|(top, _)| top == id),
+            active: self.ctl.top_input_layer().is_some_and(|(top, _)| top == id),
         }
     }
 
@@ -91,13 +91,13 @@ impl GsdvGuiApp {
         kind: LayerKind,
         content: impl FnOnce(&mut Self, &mut Ui),
     ) {
-        let Some(id) = self.layer_id(kind) else {
+        let Some(id) = self.ctl.layer_id(kind) else {
             return;
         };
         let screen = ctx.content_rect();
         let rail_width = if self.app_fullscreen && kind != LayerKind::ExtraTools {
             0.0
-        } else if self.common.rail_collapsed {
+        } else if self.ctl.rail_collapsed {
             COMPACT_WORKSPACE_RAIL_WIDTH
         } else {
             WORKSPACE_RAIL_WIDTH
@@ -107,7 +107,7 @@ impl GsdvGuiApp {
             (screen.height() - BOTTOM_BAR_HEIGHT).max(1.0),
         );
         let bounds = Rect::from_min_size(egui::pos2(screen.right() - size.x, screen.top()), size);
-        let active = self.top_input_layer() == Some((id, kind));
+        let active = self.ctl.top_input_layer() == Some((id, kind));
         let mut open = true;
         let options = egui_antd::DialogOptions {
             size: size.x,
@@ -154,10 +154,10 @@ impl GsdvGuiApp {
 
     /// Paint visible interactive layers in their opening order, e.g. drawer then confirmation.
     pub(super) fn paint_layers(&mut self, ctx: &egui::Context) {
-        let workspace = self.current_workspace().map(|ws| &ws.path);
+        let workspace = self.ctl.current_workspace().map(|ws| &ws.path);
         // Copy only the discriminants; Leave editable modal payloads on their owning instances.
         let kinds: Vec<_> = self
-            .common
+            .ctl
             .overlays
             .iter()
             .filter_map(|(_, entry)| {

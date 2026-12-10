@@ -8,7 +8,7 @@ use super::*;
 impl GsdvGuiApp {
     /// 绘制栈中登记的表现。例如休息计时 -> 黑洞、哈基米和浮字。
     pub(super) fn paint_pomodoro_overlay(&mut self, ctx: &egui::Context) {
-        match self.current_pomodoro_overlay() {
+        match self.ctl.current_pomodoro_overlay() {
             Some(PomodoroOverlay::Warning) => self.pomodoro_work_peek_overlay(ctx),
             Some(PomodoroOverlay::Rest) => self.pomodoro_cat_overlay(ctx),
             None => {}
@@ -21,16 +21,16 @@ impl GsdvGuiApp {
             return;
         };
         let progress = pomodoro_work_progress(
-            &self.common.runtime_settings,
-            self.common.pomodoro.phase_started_at,
+            &self.ctl.runtime_settings,
+            self.ctl.pomodoro.phase_started_at,
         );
-        let warning_progress = pomodoro_warning_progress(&self.common.runtime_settings);
+        let warning_progress = pomodoro_warning_progress(&self.ctl.runtime_settings);
         if progress < warning_progress {
             return;
         }
         let reveal = ((progress - warning_progress) / (1.0 - warning_progress)).clamp(0.0, 1.0);
         let now = Instant::now();
-        let elapsed = now.duration_since(self.common.pomodoro.phase_started_at);
+        let elapsed = now.duration_since(self.ctl.pomodoro.phase_started_at);
         let pos = self.pomodoro_anim.cat_pos;
 
         egui::Area::new(egui::Id::unique("pomodoro-work-peek-overlay"))
@@ -45,14 +45,14 @@ impl GsdvGuiApp {
 
     /// 绘制休息相关阶段的哈基米。
     pub(super) fn pomodoro_cat_overlay(&mut self, ctx: &egui::Context) {
-        self.pomodoro_anim.sync(&self.common.pomodoro);
+        self.pomodoro_anim.sync(&self.ctl.pomodoro);
         let now = Instant::now();
         let screen = ctx.content_rect();
-        let phase = self.common.pomodoro.phase;
+        let phase = self.ctl.pomodoro.phase;
         let phase_elapsed = if phase == PomodoroPhase::WaitingForRestQuiet {
             now.duration_since(self.pomodoro_anim.rest_quiet_animation_started_at)
         } else {
-            now.duration_since(self.common.pomodoro.phase_started_at)
+            now.duration_since(self.ctl.pomodoro.phase_started_at)
         };
         let has_gravity_lens = matches!(
             phase,
@@ -76,20 +76,20 @@ impl GsdvGuiApp {
                 draw_hajimi_cat(ui, cat_rect, &texture, phase, phase_elapsed);
             });
 
-        if self.common.pomodoro.phase == PomodoroPhase::Resting {
+        if self.ctl.pomodoro.phase == PomodoroPhase::Resting {
             self.pomodoro_meow_overlay(ctx, now);
         }
     }
 
     /// 在 GUI 事件 drain 中推进装饰动画，例如 33ms 后移动休息猫并更新浮字。
     pub(super) fn advance_pomodoro_animation(&mut self, ctx: &egui::Context) {
-        if self.layer_id(LayerKind::Pomodoro).is_none() {
+        if self.ctl.layer_id(LayerKind::Pomodoro).is_none() {
             return;
         }
-        self.pomodoro_anim.sync(&self.common.pomodoro);
+        self.pomodoro_anim.sync(&self.ctl.pomodoro);
         let now = Instant::now();
         if matches!(
-            self.common.pomodoro.phase,
+            self.ctl.pomodoro.phase,
             PomodoroPhase::Working | PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
         ) {
             self.animate_pomodoro_cat(ctx.content_rect(), now);
@@ -97,7 +97,7 @@ impl GsdvGuiApp {
             self.pomodoro_anim.last_animation_at = now;
         }
         self.update_pomodoro_meows(now);
-        self.request_app_repaint();
+        self.ctl.request_app_repaint();
     }
 
     /// 在哈基米前景层内插入黑洞后处理：扭曲它之前画好的整屏 UI（同一帧），哈基米画在它之后。
@@ -114,7 +114,7 @@ impl GsdvGuiApp {
         }
 
         let painter = ui.painter();
-        let elapsed = now.duration_since(self.common.pomodoro.phase_started_at);
+        let elapsed = now.duration_since(self.ctl.pomodoro.phase_started_at);
         painter.add(egui::Shape::Callback(
             crate::workspace::gravity_lens::gravity_lens_callback(
                 crate::workspace::gravity_lens::GravityLensPaint {
@@ -165,7 +165,7 @@ impl GsdvGuiApp {
         self.pomodoro_anim
             .meows
             .retain(|meow| now.duration_since(meow.created_at) < Duration::from_millis(1400));
-        if self.common.pomodoro.phase != PomodoroPhase::Resting
+        if self.ctl.pomodoro.phase != PomodoroPhase::Resting
             || now < self.pomodoro_anim.next_meow_at
         {
             return;
@@ -188,13 +188,10 @@ impl GsdvGuiApp {
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
                 let painter = ui.painter();
-                let rest_remaining = pomodoro_rest_remaining(
-                    &self.common.runtime_settings,
-                    &self.common.pomodoro,
-                    now,
-                );
+                let rest_remaining =
+                    pomodoro_rest_remaining(&self.ctl.runtime_settings, &self.ctl.pomodoro, now);
                 let label = i18n::text_with_arg(
-                    self.common.app_language,
+                    self.ctl.app_language,
                     "Resting {time}",
                     "{time}",
                     format_minutes_seconds(rest_remaining),

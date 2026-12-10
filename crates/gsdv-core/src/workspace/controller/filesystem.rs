@@ -318,11 +318,11 @@ pub fn visible_file_scope(slot: &WorkspaceSlot) -> FileCheckScope {
 }
 
 /// Shared file check operations for a workspace event loop.
-pub trait FsActions: WorkspaceHost {
+impl WorkspaceController {
     /// Check one workspace now: charts and panel files everywhere, then its own files.
     ///
     /// Example: window regains focus -> `check_files(active, Stat)` stats the open file.
-    fn check_files(&mut self, ws: WorkspaceId, mode: FileCheckMode) {
+    pub fn check_files(&mut self, ws: WorkspaceId, mode: FileCheckMode) {
         self.push_effect(Effect::CheckChartFiles(mode));
         self.check_panel_files(mode);
         let Some(index) = self.workspace.slot_index(ws) else {
@@ -340,7 +340,7 @@ pub trait FsActions: WorkspaceHost {
     /// Stat one workspace's visible paths off the UI thread.
     ///
     /// Example: Outline tab, `README.md` open -> stats the root dir and `README.md`.
-    fn spawn_file_check(&self, index: usize, mode: FileCheckMode) {
+    pub fn spawn_file_check(&self, index: usize, mode: FileCheckMode) {
         let slot = &self.workspace.slots[index];
         let ws = slot.id;
         let workspace_path = slot.data.path.clone();
@@ -363,7 +363,7 @@ pub trait FsActions: WorkspaceHost {
     /// Merge a finished check: keep its stamps, reload what changed, run a pending check.
     ///
     /// Example: `docs` gained `new.md` -> outline refresh; a focus during the check runs next.
-    fn apply_files_checked(
+    pub fn apply_files_checked(
         &mut self,
         ws: WorkspaceId,
         workspace_path: PathBuf,
@@ -411,7 +411,7 @@ pub trait FsActions: WorkspaceHost {
     /// Reload the objects a check found changed.
     ///
     /// Example: workflow changed while its scan runs -> reload once that scan lands.
-    fn apply_file_changes(&mut self, index: usize, changes: FileChanges) {
+    pub fn apply_file_changes(&mut self, index: usize, changes: FileChanges) {
         if changes.outline {
             self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
         }
@@ -428,10 +428,10 @@ pub trait FsActions: WorkspaceHost {
             }
         }
     }
-    /// Run the workflow reload deferred by [`FsActions::apply_file_changes`].
+    /// Run the workflow reload deferred by [`WorkspaceController::apply_file_changes`].
     ///
     /// Example: step file edited during a scan -> a second scan after `WorkflowTreeLoaded`.
-    fn finish_deferred_workflow_reload(&mut self, index: usize) {
+    pub fn finish_deferred_workflow_reload(&mut self, index: usize) {
         let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
@@ -443,7 +443,7 @@ pub trait FsActions: WorkspaceHost {
     ///
     /// Example: editor saved `gsdv-spec/ps/a/task.md` -> workflow tree reloads; charts and
     /// panels reading that file rebuild.
-    fn refresh_after_own_write(&mut self, ws: WorkspaceId, path: &Path) {
+    pub fn refresh_after_own_write(&mut self, ws: WorkspaceId, path: &Path) {
         self.push_effect(Effect::CheckChartFiles(FileCheckMode::Stat));
         self.check_panel_files(FileCheckMode::Stat);
         let Some(index) = self.workspace.slot_index(ws) else {
@@ -464,7 +464,7 @@ pub trait FsActions: WorkspaceHost {
         }
     }
     /// Queue a check of the active workspace, e.g. after opening a file.
-    fn queue_active_file_check(&self) {
+    pub fn queue_active_file_check(&self) {
         self.queue_app_event(AppEvent::CheckFiles {
             ws: self.active_workspace_id(),
             mode: FileCheckMode::Stat,
@@ -473,7 +473,7 @@ pub trait FsActions: WorkspaceHost {
     /// Queue a check when the visible route changed since the last batch.
     ///
     /// Example: Agent -> Preview of workspace 2 -> one `CheckFiles { ws2, Stat }`.
-    fn queue_route_file_check(&mut self) {
+    pub fn queue_route_file_check(&mut self) {
         let route = *self.router.current();
         if self.file_check_route == Some(route) {
             return;
@@ -489,7 +489,7 @@ pub trait FsActions: WorkspaceHost {
     /// Route an agent's file signal to the workspaces that own it.
     ///
     /// Example: Claude wrote `/repo/docs/a.md` -> check the `/repo` workspace.
-    fn queue_agent_file_check(&self, workspace: &Path, paths: &[PathBuf]) {
+    pub fn queue_agent_file_check(&self, workspace: &Path, paths: &[PathBuf]) {
         for slot in &self.workspace.slots {
             let root = &slot.data.path;
             if root == workspace || paths.iter().any(|path| path.starts_with(root)) {
@@ -501,4 +501,3 @@ pub trait FsActions: WorkspaceHost {
         }
     }
 }
-impl<H: WorkspaceHost> FsActions for H {}

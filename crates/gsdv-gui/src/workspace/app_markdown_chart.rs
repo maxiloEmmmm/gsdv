@@ -18,20 +18,20 @@ struct ChartBuildInput {
 impl GsdvGuiApp {
     /// workspace 路径 -> 当前的文档序号（异步结果按路径路由，不按投递时的序号）。
     pub(super) fn workspace_document_index(&self, workspace: &std::path::Path) -> Option<usize> {
-        self.common
+        self.ctl
             .workspace
             .slots
             .iter()
             .map(|slot| &slot.data)
             .position(|candidate| candidate.path == workspace)
-            .filter(|index| *index < self.common.workspace.slots.len())
+            .filter(|index| *index < self.ctl.workspace.slots.len())
     }
 
     /// 按文档最新解析结果同步 chart 块（`MarkdownParsed` / `DocumentLoaded` 之后调用）。
     ///
     /// 只遍历已解析的 blocks；构建由预览绘制按需请求（Editor 模式与 TUI 不构建）。
     pub(super) fn sync_document_charts(&mut self, index: usize) {
-        if let Some(slot) = self.common.workspace.slots.get(index)
+        if let Some(slot) = self.ctl.workspace.slots.get(index)
             && let Some(view) = self.docs.get_mut(&slot.id)
             && view.markdown_charts.sync(&view.markdown_preview_blocks)
         {
@@ -52,7 +52,7 @@ impl GsdvGuiApp {
     /// 为什么每次都登记：`file=` 块的内容为空，文件改了块标识也不变，`sync` 看不出变化；版本戳只在
     /// 后台解析读文件时记下，重新解析后换成新戳，轮询才不会反复触发。
     fn watch_document_diagrams(&self, index: usize) {
-        let Some(slot) = self.common.workspace.slots.get(index) else {
+        let Some(slot) = self.ctl.workspace.slots.get(index) else {
             return;
         };
         let (Some(view), workspace) = (self.docs.get(&slot.id), &slot.data) else {
@@ -87,7 +87,7 @@ impl GsdvGuiApp {
             return;
         };
         let Some(view) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(index)
@@ -106,7 +106,7 @@ impl GsdvGuiApp {
         }
         if reparse {
             self.pending_markdown_reparse
-                .insert(self.common.workspace.slots[index].id);
+                .insert(self.ctl.workspace.slots[index].id);
         }
     }
 
@@ -117,7 +117,7 @@ impl GsdvGuiApp {
         id: u64,
         command: markdown_chart::MarkdownChartCommand,
     ) {
-        let Some(slot) = self.common.workspace.slots.get(index) else {
+        let Some(slot) = self.ctl.workspace.slots.get(index) else {
             return;
         };
         let workspace = slot.data.path.clone();
@@ -135,7 +135,7 @@ impl GsdvGuiApp {
                 // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
                 let origin = crate::workspace::chart_block::chart_origin(
                     absolute.as_deref(),
-                    self.common
+                    self.ctl
                         .workspace
                         .slots
                         .iter()
@@ -196,7 +196,7 @@ impl GsdvGuiApp {
         result: Result<markdown_chart::PreparedChart, String>,
     ) -> bool {
         let Some(view) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(index)
@@ -255,7 +255,7 @@ impl GsdvGuiApp {
                 }
             });
         }
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let gpu = gsdv_core::task::spawn_blocking(move || {
                 let started = std::time::Instant::now();
                 gpu.warm_up();
@@ -288,7 +288,7 @@ impl GsdvGuiApp {
         eprintln!("gsdv: chart GPU device lost ({reason}), charts use the CPU path");
         self.live_panel_view.chart_gpu = None;
         self.chart_gpu = None;
-        self.common.render_dirty = true;
+        self.ctl.render_dirty = true;
     }
 
     /// 后台构建 eguichart 场景（布局 + 细分），完成后投递 `ChartSceneReady`。
@@ -311,7 +311,7 @@ impl GsdvGuiApp {
             return;
         };
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let build_fonts = fonts.clone();
             // 超大图先交一个抽样的粗略场景（同一代数），完整场景随后到达（渐进绘制）。
             let coarse_tx = tx.clone();
@@ -352,7 +352,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let fonts = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let run = job.clone();
             let ctx = fonts.clone();
             let result = gsdv_core::task::spawn_blocking(move || run.run(ctx.as_ref()))
@@ -389,7 +389,7 @@ impl GsdvGuiApp {
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, .. } => {
                 let Some(view) = self.workspace_document_index(&workspace).and_then(|index| {
-                    let ws = self.common.workspace.slots[index].id;
+                    let ws = self.ctl.workspace.slots[index].id;
                     self.docs.get_mut(&ws)
                 }) else {
                     return;
@@ -406,7 +406,7 @@ impl GsdvGuiApp {
             ChartSceneOwner::LivePanelChart { .. } => false,
         };
         if accepted {
-            self.common.render_dirty = true;
+            self.ctl.render_dirty = true;
         }
     }
 
@@ -421,7 +421,7 @@ impl GsdvGuiApp {
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, id } => {
                 let Some(view) = self.workspace_document_index(&workspace).and_then(|index| {
-                    let ws = self.common.workspace.slots[index].id;
+                    let ws = self.ctl.workspace.slots[index].id;
                     self.docs.get_mut(&ws)
                 }) else {
                     return;
@@ -445,7 +445,7 @@ impl GsdvGuiApp {
                 .apply_chart_scene(&key, generation, scene),
         };
         if accepted {
-            self.common.render_dirty = true;
+            self.ctl.render_dirty = true;
         }
     }
 
@@ -457,7 +457,7 @@ impl GsdvGuiApp {
         result: Result<termchart::image::LoadedImage, String>,
     ) {
         if let Some(view) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(index)
@@ -479,7 +479,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match path {
                 Some(path) => gsdv_core::task::spawn_blocking(move || chart_image::load(&path))
                     .await
@@ -509,7 +509,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let build_background = background.clone();
             let (result, deps) = gsdv_core::task::spawn_blocking(move || {
                 markdown_chart::PreparedChart::build_resolved(
@@ -547,11 +547,11 @@ impl GsdvGuiApp {
         if ctx.will_discard() {
             return;
         }
-        let Some(ws) = self.common.workspace.slots.get(index).map(|slot| slot.id) else {
+        let Some(ws) = self.ctl.workspace.slots.get(index).map(|slot| slot.id) else {
             return;
         };
         for (id, command) in commands {
-            self.queue_app_event(AppEvent::MarkdownChartCommand { ws, id, command });
+            self.queue_frontend_event(AppEvent::MarkdownChartCommand { ws, id, command });
         }
         if let Some(at) = next_frame {
             // 动画唤醒：只请求重绘，不带业务状态。

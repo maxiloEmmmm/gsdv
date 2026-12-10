@@ -103,10 +103,12 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         }
         InputRuntimeKeyboardAction::LivePanel(command) => {
             terminal_input_suppressed = true;
-            events.push(AppEvent::Workspace(GsdvGuiApp::live_panel_command_event(
-                request.input_layer.map(|(id, _)| id),
-                command,
-            )));
+            events.push(AppEvent::Workspace(
+                shared::WorkspaceController::live_panel_command_event(
+                    request.input_layer.map(|(id, _)| id),
+                    command,
+                ),
+            ));
         }
         InputRuntimeKeyboardAction::LivePanelScroll(panel, scroll) => {
             terminal_input_suppressed = true;
@@ -717,12 +719,12 @@ impl GsdvGuiApp {
     /// Publish modifier-only input even when the backend emits no key event.
     /// Example: release Alt in fullscreen -> remove the actions on the next drain.
     pub(super) fn enqueue_workspace_action_visibility(&self, ctx: &egui::Context) {
-        let route = self.common.router.current();
+        let route = self.ctl.router.current();
         let has_actions =
-            route.spotlight || (self.app_fullscreen && !self.common.workspace.slots.is_empty());
+            route.spotlight || (self.app_fullscreen && !self.ctl.workspace.slots.is_empty());
         let visible = has_actions && ctx.input(|input| input.focused && input.modifiers.alt);
-        if visible != self.layer_id(LayerKind::WorkspaceActions).is_some() {
-            self.queue_app_event(AppEvent::SetWorkspaceActionsVisible(visible));
+        if visible != self.ctl.layer_id(LayerKind::WorkspaceActions).is_some() {
+            self.queue_frontend_event(AppEvent::SetWorkspaceActionsVisible(visible));
         }
     }
 }

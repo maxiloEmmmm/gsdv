@@ -13,7 +13,7 @@ impl GsdvGuiApp {
         task_path: &Path,
     ) -> Vec<markdown_preview::MarkdownBlock> {
         let mut blocks = markdown_preview::parse(markdown);
-        let Some(workspace) = self.current_workspace() else {
+        let Some(workspace) = self.ctl.current_workspace() else {
             return blocks;
         };
         let markdown_file = workspace.path.join(task_path);
@@ -22,8 +22,8 @@ impl GsdvGuiApp {
             .filter_map(|source| local_image::resolve_markdown_image(&markdown_file, source))
             .collect::<BTreeSet<_>>();
         for path in paths {
-            if !self.common.local_images.contains(&path) {
-                self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
+            if !self.ctl.local_images.contains(&path) {
+                self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::RequestLocalImage {
                     path,
                     gallery: false,
                 }));
@@ -33,7 +33,7 @@ impl GsdvGuiApp {
             &mut blocks,
             &markdown_file,
             local_image::LocalImages {
-                store: &self.common.local_images,
+                store: &self.ctl.local_images,
                 textures: &self.local_image_textures,
             },
         );
@@ -44,7 +44,7 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：文档加载或 Markdown 重解析完成。示例：两张相对图片 -> 两个去重请求。
     pub(super) fn request_document_local_images(&mut self, index: usize) {
-        let Some(slot) = self.common.workspace.slots.get(index) else {
+        let Some(slot) = self.ctl.workspace.slots.get(index) else {
             return;
         };
         let Some(path) = slot.document.absolute_path.as_ref() else {
@@ -59,7 +59,7 @@ impl GsdvGuiApp {
             .filter_map(|source| local_image::resolve_markdown_image(path, source))
             .collect::<BTreeSet<_>>();
         for path in paths {
-            self.request_local_image(path, false);
+            self.ctl.request_local_image(path, false);
         }
         self.decorate_document_images(index);
     }
@@ -68,7 +68,7 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：图片加载完成或文档重解析。示例：source -> TextureId。
     pub(super) fn decorate_document_images(&mut self, index: usize) {
-        let Some(slot) = self.common.workspace.slots.get(index) else {
+        let Some(slot) = self.ctl.workspace.slots.get(index) else {
             return;
         };
         let Some(markdown_path) = slot.document.absolute_path.as_ref() else {
@@ -81,7 +81,7 @@ impl GsdvGuiApp {
             &mut view.markdown_preview_blocks,
             markdown_path,
             local_image::LocalImages {
-                store: &self.common.local_images,
+                store: &self.ctl.local_images,
                 textures: &self.local_image_textures,
             },
         );
@@ -93,7 +93,7 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：socket 连续展示图片。示例：3 张 -> 左右翻页并提示新图。
     pub(super) fn image_gallery_overlay(&mut self, ctx: &egui::Context) {
-        let Some((id, gallery)) = self.image_gallery() else {
+        let Some((id, gallery)) = self.ctl.image_gallery() else {
             return;
         };
         let mut move_by = 0_isize;
@@ -162,7 +162,7 @@ impl GsdvGuiApp {
                 if let Some(path) = current {
                     ant::typography(ui, ant::TextKind::Secondary, path.display().to_string());
                     let images = local_image::LocalImages {
-                        store: &self.common.local_images,
+                        store: &self.ctl.local_images,
                         textures: &self.local_image_textures,
                     };
                     if let Some(image) = images.image_ref(path) {
@@ -209,15 +209,15 @@ impl GsdvGuiApp {
                 }
             });
         if let Some(size) = resize {
-            self.queue_app_event(AppEvent::ResizeImageGallery(id, size));
+            self.queue_frontend_event(AppEvent::ResizeImageGallery(id, size));
         }
         if move_by != 0 {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(
                 id, move_by,
             )));
         }
         if close || !open {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
         }
     }
 }

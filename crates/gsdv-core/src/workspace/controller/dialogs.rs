@@ -7,9 +7,9 @@ pub struct HelpShortcut {
 }
 
 /// Shared dialogs operations for a workspace event loop.
-pub trait DialogsActions: WorkspaceHost {
+impl WorkspaceController {
     /// 在 drain 中更换主弹窗，例如关闭工作流面板会一并关闭其二级确认。
-    fn set_active_app_dialog(&mut self, dialog: Option<AppDialog>) {
+    pub fn set_active_app_dialog(&mut self, dialog: Option<AppDialog>) {
         let was_settings = matches!(
             self.layer(LayerKind::App),
             Some(AppLayer::App(AppDialog::Settings))
@@ -26,8 +26,7 @@ pub trait DialogsActions: WorkspaceHost {
         self.set_layer(LayerKind::App, dialog.map(AppLayer::App));
     }
     /// 在工作流面板之上开启或关闭确认层，例如取消 -> 面板草稿保留。
-    fn set_workflow_quick_overlay_dialog(&mut self, dialog: Option<AppDialog>) {
+    pub fn set_workflow_quick_overlay_dialog(&mut self, dialog: Option<AppDialog>) {
         self.set_layer(LayerKind::Quick, dialog.map(AppLayer::Quick));
     }
 }
-impl<H: WorkspaceHost> DialogsActions for H {}

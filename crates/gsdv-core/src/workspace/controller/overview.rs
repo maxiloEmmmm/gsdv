@@ -88,11 +88,11 @@ impl Overviews {
 }
 
 /// 全局视图面板的 drain 侧操作。
-pub trait OverviewActions: WorkspaceHost {
+impl WorkspaceController {
     /// 处理一个全局视图事件（drain 内：只改内存状态，读 journal 与计算在后台）。
     ///
     /// 例：`Open` -> 回复 `{"panel": "nmk-overview"}`，后台算完后面板出现。
-    fn handle_overview_event(&mut self, event: OverviewEvent) {
+    pub fn handle_overview_event(&mut self, event: OverviewEvent) {
         match event {
             OverviewEvent::Open {
                 workspace,
@@ -142,7 +142,7 @@ pub trait OverviewActions: WorkspaceHost {
     /// 版本前进）就把面板标脏，再为可见的脏面板起合并计时。
     ///
     /// 例：k1 变忙（journal 多一行）-> 面板标脏，500 ms 后重算。
-    fn observe_overviews(&mut self, nmk: bool) {
+    pub fn observe_overviews(&mut self, nmk: bool) {
         if self.overviews.subs.is_empty() {
             return;
         }
@@ -159,8 +159,8 @@ pub trait OverviewActions: WorkspaceHost {
     /// 注销失效的面板（工作区已关，或投递过而用户关掉了它），再为可见的脏面板起合并计时。
     ///
     /// 例：面板被收起时标脏 -> 不算；F3 重新显示后的下一个事件起计时。
-    fn wake_overviews(&mut self) {
-        let parts = &mut **self;
+    pub fn wake_overviews(&mut self) {
+        let parts = &mut *self;
         let (panels, runtime) = (&parts.panels, &parts.workspace);
         parts.overviews.subs.retain(|sub| {
             let exists = panels
@@ -195,7 +195,7 @@ pub trait OverviewActions: WorkspaceHost {
     /// 拷快照，后台读 journal 并计算一次。
     ///
     /// 例：Due 到达且面板在前台 -> 一次后台计算，结果以 `Computed` 回到 drain。
-    fn compute_overview(&mut self, at: usize) {
+    pub fn compute_overview(&mut self, at: usize) {
         let sub = &self.overviews.subs[at];
         let (workspace, panel) = (sub.workspace.clone(), sub.panel.clone());
         let Ok(snapshot) = self.overview_snapshot(&workspace) else {
@@ -221,7 +221,7 @@ pub trait OverviewActions: WorkspaceHost {
     ///
     /// NMK 运行时不依赖视图，所以不要求工作区正显示 N:M:K。
     /// 例：没在 gsdv 里打开的目录 -> `Err("… is not open in gsdv")`。
-    fn open_overview(&mut self, workspace: &Path, panel: &str) -> Result<(), String> {
+    pub fn open_overview(&mut self, workspace: &Path, panel: &str) -> Result<(), String> {
         if self.workspace.slot_index_by_path(workspace).is_none() {
             return Err(format!("{} is not open in gsdv", workspace.display()));
         }
@@ -254,7 +254,7 @@ pub trait OverviewActions: WorkspaceHost {
     /// 投递一次计算结果：第一次（或面板被替换后）发 `layout`，之后只对变了的块发 `set`。
     ///
     /// 例：只有 c12 多了阻塞项 -> 三四个 `set`；用户已关掉面板 -> 丢弃并注销。
-    fn deliver_overview(&mut self, workspace: &Path, panel: &str, overview: Overview) {
+    pub fn deliver_overview(&mut self, workspace: &Path, panel: &str, overview: Overview) {
         let Some(at) = self.overviews.find(workspace, panel) else {
             return;
         };
@@ -296,7 +296,7 @@ pub trait OverviewActions: WorkspaceHost {
     /// 面板正在被看：工作区在前台，且它是该工作区前台、未收起的面板。
     ///
     /// 例：用户切到另一个面板标签 -> false。
-    fn overview_visible(&self, workspace: &Path, panel: &str) -> bool {
+    pub fn overview_visible(&self, workspace: &Path, panel: &str) -> bool {
         let active = self
             .workspace
             .slots
@@ -313,7 +313,7 @@ pub trait OverviewActions: WorkspaceHost {
     /// 从台账与最新一次需求加载拷出计算输入（O(变更数 + 节点数)，图是 Arc）。
     ///
     /// 例：工作区没打开 -> `Err`。
-    fn overview_snapshot(&self, workspace: &Path) -> Result<Snapshot, String> {
+    pub fn overview_snapshot(&self, workspace: &Path) -> Result<Snapshot, String> {
         let index = self
             .workspace
             .slot_index_by_path(workspace)
@@ -332,7 +332,6 @@ pub trait OverviewActions: WorkspaceHost {
         })
     }
 }
-impl<H: WorkspaceHost> OverviewActions for H {}
 
 /// 后台：读 journal 尾部并计算。阻塞 IO。例：没有 journal -> K 时间线为空。
 fn compute(snapshot: &Snapshot) -> Overview {

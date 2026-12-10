@@ -37,9 +37,9 @@ pub fn normalized_agent_fast_mode_value(kind: AgentKind, fast_mode: Option<bool>
 }
 
 /// Shared agent operations for a workspace event loop.
-pub trait AgentActions: WorkspaceHost {
+impl WorkspaceController {
     /// Returns the selected agent slot for the active workspace.
-    fn active_agent_slot(&self) -> AgentSlotId {
+    pub fn active_agent_slot(&self) -> AgentSlotId {
         if let Some(slot) = self.focused_agent_slot(self.active_workspace()) {
             return slot;
         }
@@ -57,7 +57,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the focused Agent slot, or none when every Agent cell is folded.
-    fn focused_agent_slot(&self, index: usize) -> Option<AgentSlotId> {
+    pub fn focused_agent_slot(&self, index: usize) -> Option<AgentSlotId> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         let focus = workspace.agent_focus?;
         if workspace.agent_rows.get(focus.row_index)?.collapsed {
@@ -76,7 +76,7 @@ pub trait AgentActions: WorkspaceHost {
             .then_some(slot)
     }
     /// 设置指定 workspace 的 Agent 槽位，适用于槽位右键菜单动作。
-    fn set_active_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+    pub fn set_active_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         if !self.ordinary_agent_slot_exists(index, &slot) {
             return;
         }
@@ -92,7 +92,7 @@ pub trait AgentActions: WorkspaceHost {
     /// Stop an Agent by hand: its process ends and it stays stopped until started again.
     ///
     /// Example: Stop on `main` of workspace 1 -> host dropped, `manually_stopped = true`.
-    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+    pub fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         if !self.agent_slot_exists(index, &slot) {
             return;
         }
@@ -122,7 +122,7 @@ pub trait AgentActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Checks whether an agent slot still exists in the workspace model.
-    fn agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
+    pub fn agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return false;
         };
@@ -137,7 +137,7 @@ pub trait AgentActions: WorkspaceHost {
     /// 判断槽位是否允许出现在一级 Agent 界面。
     ///
     /// 适用场景：恢复当前槽位或处理普通 Agent 菜单。例：Workflow Agent -> false。
-    fn ordinary_agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
+    pub fn ordinary_agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return false;
         };
@@ -152,7 +152,7 @@ pub trait AgentActions: WorkspaceHost {
     /// 返回 Agent 是否被用户手动停止，仅用于本次应用运行期间。
     ///
     /// 适用场景：tab 和内容区选择停止态 UI。示例：stopped slot -> true。
-    fn agent_slot_manually_stopped(&self, index: usize, slot: &AgentSlotId) -> bool {
+    pub fn agent_slot_manually_stopped(&self, index: usize, slot: &AgentSlotId) -> bool {
         self.workspace
             .slots
             .get(index)
@@ -163,7 +163,7 @@ pub trait AgentActions: WorkspaceHost {
     /// 重新启动手动停止的 Agent，并沿用已有 session id。
     ///
     /// 适用场景：用户点击停止占位区按钮。示例：stopped -> starting。
-    fn start_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+    pub fn start_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
         if !self.agent_slot_exists(index, &slot) {
             return;
         }
@@ -182,7 +182,7 @@ pub trait AgentActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Clears an agent slot session when a restart should not resume.
-    fn clear_agent_slot_session(&mut self, index: usize, slot: &AgentSlotId, resume: bool) {
+    pub fn clear_agent_slot_session(&mut self, index: usize, slot: &AgentSlotId, resume: bool) {
         if resume {
             return;
         }
@@ -218,7 +218,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured agent kind for one slot.
-    fn agent_slot_kind(&self, index: usize, slot: &AgentSlotId) -> Option<AgentKind> {
+    pub fn agent_slot_kind(&self, index: usize, slot: &AgentSlotId) -> Option<AgentKind> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => Some(workspace.agent_kind),
@@ -230,7 +230,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Updates the configured agent kind and starts a fresh session for one slot.
-    fn set_agent_slot_kind(&mut self, index: usize, slot: &AgentSlotId, next_kind: AgentKind) {
+    pub fn set_agent_slot_kind(&mut self, index: usize, slot: &AgentSlotId, next_kind: AgentKind) {
         let Some(workspace) = self
             .workspace
             .slots
@@ -286,7 +286,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Updates one agent slot model override without clearing its session id.
-    fn set_agent_slot_model(&mut self, index: usize, slot: AgentSlotId, model: String) {
+    pub fn set_agent_slot_model(&mut self, index: usize, slot: AgentSlotId, model: String) {
         let next_model = normalized_agent_model_value(&model);
         if self.agent_slot_model(index, &slot) == next_model {
             return;
@@ -334,7 +334,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot model provider override and restarts that slot.
-    fn set_agent_slot_model_provider(
+    pub fn set_agent_slot_model_provider(
         &mut self,
         index: usize,
         slot: AgentSlotId,
@@ -395,7 +395,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot working directory override and restarts that slot.
-    fn set_agent_slot_work_dir(&mut self, index: usize, slot: AgentSlotId, work_dir: String) {
+    pub fn set_agent_slot_work_dir(&mut self, index: usize, slot: AgentSlotId, work_dir: String) {
         let trimmed_work_dir = work_dir.trim();
         let next_work_dir = normalized_agent_work_dir_value(&work_dir);
         if !trimmed_work_dir.is_empty() && next_work_dir.is_none() {
@@ -451,7 +451,12 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one Agent slot Helix lookup directory without changing its Agent cwd.
-    fn set_agent_slot_helix_work_dir(&mut self, index: usize, slot: AgentSlotId, work_dir: String) {
+    pub fn set_agent_slot_helix_work_dir(
+        &mut self,
+        index: usize,
+        slot: AgentSlotId,
+        work_dir: String,
+    ) {
         let trimmed_work_dir = work_dir.trim();
         let next_work_dir = normalized_agent_work_dir_value(&work_dir);
         if !trimmed_work_dir.is_empty() && next_work_dir.is_none() {
@@ -496,7 +501,12 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot effort override without clearing its session id.
-    fn set_agent_slot_effort(&mut self, index: usize, slot: AgentSlotId, effort: Option<String>) {
+    pub fn set_agent_slot_effort(
+        &mut self,
+        index: usize,
+        slot: AgentSlotId,
+        effort: Option<String>,
+    ) {
         let Some(kind) = self.agent_slot_kind(index, &slot) else {
             return;
         };
@@ -547,7 +557,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Updates one agent slot fast-mode override without touching other slots.
-    fn set_agent_slot_fast_mode(
+    pub fn set_agent_slot_fast_mode(
         &mut self,
         index: usize,
         slot: AgentSlotId,
@@ -603,7 +613,7 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Returns the configured model override for one agent slot.
-    fn agent_slot_model(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
+    pub fn agent_slot_model(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_model.clone(),
@@ -615,7 +625,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured model provider override for one agent slot.
-    fn agent_slot_model_provider(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
+    pub fn agent_slot_model_provider(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_model_provider.clone(),
@@ -627,7 +637,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured working directory override for one agent slot.
-    fn agent_slot_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
+    pub fn agent_slot_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_work_dir.clone(),
@@ -639,7 +649,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured Helix lookup directory for one Agent slot.
-    fn agent_slot_helix_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
+    pub fn agent_slot_helix_work_dir(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.helix_work_dir.clone(),
@@ -651,7 +661,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured effort override for one agent slot.
-    fn agent_slot_effort(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
+    pub fn agent_slot_effort(&self, index: usize, slot: &AgentSlotId) -> Option<String> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_effort.clone(),
@@ -663,7 +673,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Returns the configured fast-mode override for one agent slot.
-    fn agent_slot_fast_mode(&self, index: usize, slot: &AgentSlotId) -> Option<bool> {
+    pub fn agent_slot_fast_mode(&self, index: usize, slot: &AgentSlotId) -> Option<bool> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
         match slot {
             AgentSlotId::Main => workspace.agent_fast_mode,
@@ -675,7 +685,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// 重启所有已经打开的 PTY，让新的网络代理配置进入子进程环境。
-    fn restart_open_terminal_hosts_for_network_settings(&mut self) {
+    pub fn restart_open_terminal_hosts_for_network_settings(&mut self) {
         let mut agent_requests = Vec::new();
         let mut workspace_requests = Vec::new();
         let mut helix_requests = Vec::new();
@@ -790,7 +800,7 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
     /// Restarts a specific workspace agent slot, optionally keeping its session id.
-    fn restart_agent_slot(&mut self, index: usize, slot: AgentSlotId, resume: bool) {
+    pub fn restart_agent_slot(&mut self, index: usize, slot: AgentSlotId, resume: bool) {
         self.clear_agent_slot_session(index, &slot, resume);
         self.persist_agent_slot_change(index, &slot);
 
@@ -813,7 +823,12 @@ pub trait AgentActions: WorkspaceHost {
         );
     }
     /// Switches a specific agent slot kind and starts a fresh session for it.
-    fn switch_agent_slot_kind(&mut self, index: usize, slot: AgentSlotId, next_kind: AgentKind) {
+    pub fn switch_agent_slot_kind(
+        &mut self,
+        index: usize,
+        slot: AgentSlotId,
+        next_kind: AgentKind,
+    ) {
         if self.agent_slot_kind(index, &slot) == Some(next_kind) {
             return;
         }
@@ -838,7 +853,7 @@ pub trait AgentActions: WorkspaceHost {
             ToastLevel::Success,
         );
     }
-    fn finish_pending_agent_theme_restarts(&mut self) {
+    pub fn finish_pending_agent_theme_restarts(&mut self) {
         let now = Instant::now();
         let mut restart_indexes = Vec::new();
         for (index, pending) in self
@@ -887,4 +902,3 @@ pub trait AgentActions: WorkspaceHost {
         }
     }
 }
-impl<H: WorkspaceHost> AgentActions for H {}

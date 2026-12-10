@@ -60,7 +60,7 @@ pub(in crate::workspace::app) enum Event {
 /// List a selected folder off the event loop, e.g. a read-only directory shows an error row.
 pub(super) fn list(app: &WorkspaceApp, id: uiloop::OverlayId, request: u64, path: PathBuf) {
     let tx = app.app_event_tx.clone();
-    gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+    gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
         let result = list_folders(&path).await.map_err(|error| error.to_string());
         let _ = tx.send(AppEvent::TuiDirectory(Event::Listed {
             id,
@@ -98,7 +98,7 @@ pub(super) fn create_form(
     kind: EntryKind,
     app: &WorkspaceApp,
 ) -> FormDialog {
-    let tr = |key| i18n::text(app.common.app_language, key);
+    let tr = |key| i18n::text(app.ctl.app_language, key);
     FormDialog {
         title: tr(match kind {
             EntryKind::Folder => "Create New Folder",
@@ -173,7 +173,7 @@ pub(in crate::workspace::app::tui_runtime) fn spawn_create(
     kind: EntryKind,
 ) {
     let tx = app.app_event_tx.clone();
-    gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+    gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
         let result = create(&path, kind)
             .await
             .map(|()| path)

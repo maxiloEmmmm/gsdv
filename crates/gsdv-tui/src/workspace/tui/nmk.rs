@@ -128,12 +128,12 @@ impl NativePane {
             self.terminal = Default::default();
             return None;
         }
-        let ws = app.current_workspace()?;
+        let ws = app.ctl.current_workspace()?;
         let provider = (*kind == AgentKind::Codex)
-            .then(|| app.common.workspace.nmk_node_codex_provider(ws, id))
+            .then(|| app.ctl.workspace.nmk_node_codex_provider(ws, id))
             .flatten();
         // A provider failure being retried is named in the header of the live terminal (O-21).
-        let title = match app.common.workspace.nmk_provider_retry(workspace, id) {
+        let title = match app.ctl.workspace.nmk_provider_retry(workspace, id) {
             Some(status) => format!("{} · {status}", name.unwrap_or(id)),
             None => name.unwrap_or(id).to_owned(),
         };
@@ -145,15 +145,13 @@ impl NativePane {
             provider.as_deref(),
             node_activity(app, id, busy_frame),
         );
-        let Some(host) = app.common.workspace.nmk_host_mut(workspace, id) else {
+        let Some(host) = app.ctl.workspace.nmk_host_mut(workspace, id) else {
             self.terminal = Default::default();
             let status = app
-                .common
+                .ctl
                 .workspace
                 .nmk_terminal_status(workspace, id)
-                .unwrap_or_else(|| {
-                    i18n::text(app.common.app_language, "Starting Agent terminal...")
-                });
+                .unwrap_or_else(|| i18n::text(app.ctl.app_language, "Starting Agent terminal..."));
             set_base_text(frame, rect.y, rect.x, status, rect.width);
             return None;
         };
@@ -167,13 +165,13 @@ impl NativePane {
         };
         self.terminal.live();
         let modes = app
-            .common
+            .ctl
             .workspace
             .nmk_host(workspace, id)
             .map(WorkspaceTerminalHost::tui_key_modes)
             .unwrap_or_default();
         if let Some(bytes) = termframe::input::encode_key(&key, modes) {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Input(
                     workspace.to_owned(),
                     id.clone(),
@@ -190,12 +188,12 @@ impl NativePane {
             return;
         };
         if let Some(click) = self.terminal.output_at(self.rect, event) {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenNmkOutput(
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenNmkOutput(
                 workspace.to_owned(),
                 id.clone(),
                 click,
             )));
-        } else if let Some(host) = app.common.workspace.nmk_host_mut(workspace, id) {
+        } else if let Some(host) = app.ctl.workspace.nmk_host_mut(workspace, id) {
             self.terminal.mouse(host, self.rect, event);
         }
     }
@@ -204,7 +202,7 @@ impl NativePane {
 impl NmkTui {
     /// Sync the drain-owned state, e.g. the final answer immediately invalidates its tab and input target.
     fn sync(&mut self, app: &WorkspaceApp) {
-        let Some(ws) = app.current_workspace() else {
+        let Some(ws) = app.ctl.current_workspace() else {
             return;
         };
         if self.workspace != ws.path {
@@ -213,13 +211,13 @@ impl NmkTui {
                 ..Default::default()
             };
         }
-        let Some(view) = app.common.workspace.nmk_view(&ws.path) else {
+        let Some(view) = app.ctl.workspace.nmk_view(&ws.path) else {
             return;
         };
         let requirements = app
-            .common
+            .ctl
             .workspace
-            .nmk_requirements(app.active_workspace());
+            .nmk_requirements(app.ctl.active_workspace());
         if self.reply.as_deref().is_some_and(|id| {
             !has_pending(&ws.nmk, id) || !requirements.iter().any(|node| node.id == id)
         }) {
@@ -230,7 +228,7 @@ impl NmkTui {
             }
             self.reply = None;
         }
-        let owner = |id| (id, app.common.workspace.nmk_agent_kind(ws, id));
+        let owner = |id| (id, app.ctl.workspace.nmk_agent_kind(ws, id));
         let main = view
             .selected
             .as_deref()
@@ -266,12 +264,12 @@ impl NmkTui {
         busy_frame: usize,
     ) -> Option<(u16, u16)> {
         self.sync(app);
-        let ws = app.current_workspace()?;
-        let view = app.common.workspace.nmk_view(&ws.path)?;
+        let ws = app.ctl.current_workspace()?;
+        let view = app.ctl.workspace.nmk_view(&ws.path)?;
         let requirements = app
-            .common
+            .ctl
             .workspace
-            .nmk_requirements(app.active_workspace());
+            .nmk_requirements(app.ctl.active_workspace());
         let tabs = pending_tabs(&ws.nmk, requirements);
         self.graph_rect = area;
         let preview = view.previewed_step();
@@ -296,7 +294,7 @@ impl NmkTui {
                 .filter(|_| self.reply.is_none())
                 .map(|node| node.id.as_str()),
             tabs.len(),
-            app.common.app_language,
+            app.ctl.app_language,
             busy_frame,
             &view.active_workflow_titles(&ws.nmk),
             |id| node_activity(app, id, busy_frame),
@@ -310,7 +308,7 @@ impl NmkTui {
                 &tabs,
                 self.reply.as_deref(),
                 view.startup.as_ref(),
-                app.common.app_language,
+                app.ctl.app_language,
             );
         }
         let (main_area, reply_area) = if let Some(id) = self.reply.as_deref() {
@@ -319,7 +317,7 @@ impl NmkTui {
                 pane_row(main_area, 2),
                 &tabs,
                 id,
-                app.common.app_language,
+                app.ctl.app_language,
             );
             (
                 TuiRect::default(),
@@ -348,7 +346,7 @@ impl NmkTui {
         if let Some(id) = self.reply.as_deref() {
             let blocks = gsdv_core::nmk_replies::blocks_for(&ws.nmk, id);
             let rows = nmk_replies::draw_blocks(
-                app.common.app_language,
+                app.ctl.app_language,
                 frame,
                 reply_body,
                 &blocks,
@@ -361,7 +359,7 @@ impl NmkTui {
             self.drafts_expanded
                 .retain(|id| drafts.iter().any(|draft| draft.id == *id));
             let rows = nmk_replies::draw_drafts(
-                app.common.app_language,
+                app.ctl.app_language,
                 frame,
                 reply_body,
                 drafts,
@@ -397,7 +395,7 @@ impl NmkTui {
             let row = TuiRect::new(area.x, area.bottom() - 1, area.width, 1);
             termframe::frame::fill(frame, row, termframe::Style::new().bg((58, 44, 10)));
             let text = termframe::text::clip_text_to(
-                notice.text(app.common.app_language),
+                notice.text(app.ctl.app_language),
                 usize::from(row.width),
             );
             styled_overlay_text(
@@ -468,7 +466,7 @@ impl NmkTui {
     /// Check live input ownership, e.g. an answered decision cannot capture the next queued shortcut.
     pub(super) fn terminal_selected(&self, app: &WorkspaceApp) -> bool {
         app.tui_nmk_active()
-            && app.current_workspace().is_some_and(|ws| {
+            && app.ctl.current_workspace().is_some_and(|ws| {
                 let reply_focused = self.workspace == ws.path
                     && self.focus == Focus::ReplyTerminal
                     && self
@@ -477,7 +475,7 @@ impl NmkTui {
                         .is_some_and(|id| has_pending(&ws.nmk, id));
                 reply_focused
                     || app
-                        .common
+                        .ctl
                         .workspace
                         .nmk_view(&ws.path)
                         .is_some_and(|view| view.selected.is_some())
@@ -534,7 +532,7 @@ impl NmkTui {
             && let Some((id, kind)) = &pane.target
         {
             pane.terminal.live();
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Input(
                     workspace,
                     id.clone(),
@@ -565,14 +563,14 @@ impl NmkTui {
                 .map(|(_, id)| *id)
         };
         if click && let Some((change, id)) = resume {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::ContinueBlock(self.workspace.clone(), change, id),
             )));
         } else if click
             && let Some(id) = &self.reply
             && let Some(draft) = draft_at(&self.drafts.discard)
         {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::DiscardDraft(self.workspace.clone(), id.clone(), draft),
             )));
         } else if click && let Some(draft) = draft_at(&self.drafts.toggle) {
@@ -618,7 +616,7 @@ impl NmkTui {
 
     /// Reuse normal graph actions, e.g. opening a pending N from its tree row also opens its reply tab.
     fn graph_action(&mut self, action: NmkCanvasAction, app: &mut WorkspaceApp) {
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
             RuntimeEvent::Canvas(self.workspace.clone(), action),
         )));
     }
@@ -628,6 +626,7 @@ impl NmkTui {
         match action {
             NmkCanvasAction::Select(id) => {
                 if app
+                    .ctl
                     .current_workspace()
                     .is_some_and(|ws| has_pending(&ws.nmk, &id))
                 {
@@ -635,7 +634,7 @@ impl NmkTui {
                 } else {
                     self.reply = None;
                     self.focus = Focus::MainTerminal;
-                    app.common
+                    app.ctl
                         .workspace
                         .nmk_canvas_action(&self.workspace, NmkCanvasAction::Select(id));
                 }
@@ -643,33 +642,29 @@ impl NmkTui {
             action @ NmkCanvasAction::PreviewStep(_) => {
                 self.reply = None;
                 self.focus = Focus::Graph;
-                app.common
-                    .workspace
-                    .nmk_canvas_action(&self.workspace, action);
+                app.ctl.workspace.nmk_canvas_action(&self.workspace, action);
             }
-            action => app
-                .common
-                .workspace
-                .nmk_canvas_action(&self.workspace, action),
+            action => app.ctl.workspace.nmk_canvas_action(&self.workspace, action),
         }
     }
 
     /// Open the existing N session on demand. Example: opening a tab while M is visible preserves M.
     fn open_reply(&mut self, id: String, app: &mut WorkspaceApp) {
         let Some(ws) = app
+            .ctl
             .current_workspace()
             .filter(|ws| ws.path == self.workspace && has_pending(&ws.nmk, &id))
         else {
             return;
         };
-        let kind = app.common.workspace.nmk_agent_kind(ws, &id);
-        let index = app.active_workspace();
-        if let Err(error) = app.common.workspace.start_nmk_node(index, &id) {
-            app.push_toast(error, ToastLevel::Error);
+        let kind = app.ctl.workspace.nmk_agent_kind(ws, &id);
+        let index = app.ctl.active_workspace();
+        if let Err(error) = app.ctl.workspace.start_nmk_node(index, &id) {
+            app.ctl.push_toast(error, ToastLevel::Error);
             return;
         }
         // A question can arrive while this same N is open above. Move its view to the reply pane.
-        app.common.workspace.nmk_close(&self.workspace, &id, kind);
+        app.ctl.workspace.nmk_close(&self.workspace, &id, kind);
         self.reply = Some(id);
         self.focus = Focus::ReplyTerminal;
     }
@@ -684,7 +679,7 @@ impl NmkTui {
             }
             Focus::MainTerminal => {
                 if let Some((id, kind)) = &self.main_terminal.target {
-                    app.common.workspace.nmk_close(&self.workspace, id, *kind);
+                    app.ctl.workspace.nmk_close(&self.workspace, id, *kind);
                     self.main_terminal = NativePane::default();
                 }
                 if self.focus == Focus::MainTerminal {
@@ -698,14 +693,14 @@ impl NmkTui {
 
 /// Obtain a live status glyph, e.g. a busy decision agent animates in its own terminal header.
 fn node_activity(app: &WorkspaceApp, id: &str, busy_frame: usize) -> nmk_graph::Activity {
-    let Some(ws) = app.current_workspace() else {
+    let Some(ws) = app.ctl.current_workspace() else {
         return nmk_graph::activity(false, false, false, busy_frame);
     };
     nmk_graph::activity(
-        app.common.workspace.nmk_node_busy(&ws.path, id),
-        app.common
+        app.ctl.workspace.nmk_node_busy(&ws.path, id),
+        app.ctl
             .workspace
-            .nmk_host_running(app.active_workspace(), id),
+            .nmk_host_running(app.ctl.active_workspace(), id),
         ws.nmk.agent_config(id).stopped,
         busy_frame,
     )

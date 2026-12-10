@@ -1,23 +1,23 @@
 use super::*;
 /// Shared extra tools operations for a workspace event loop.
-pub trait ExtraToolsActions: WorkspaceHost {
+impl WorkspaceController {
     /// 关闭外置工具 modal。
-    fn close_extra_tools(&mut self) {
+    pub fn close_extra_tools(&mut self) {
         self.set_layer(LayerKind::ExtraTools, None);
     }
     /// 标记下一帧需要重新扫描外置工具。
-    fn mark_extra_tools_scan_due(&mut self) {
+    pub fn mark_extra_tools_scan_due(&mut self) {
         self.extra_tools.next_scan_at = Instant::now();
     }
     /// 返回外置工具是否有到期事件需要进入 AppEvent。
-    fn extra_tools_event_due(&self) -> bool {
+    pub fn extra_tools_event_due(&self) -> bool {
         if self.layer(LayerKind::ExtraTools).is_none() {
             return false;
         }
         self.extra_tools_scan_due() || self.extra_tools_value_refresh_due()
     }
     /// 返回下一次外置工具后台工作需要唤醒 UI 的延迟。
-    fn next_extra_tools_delay(&self) -> Option<Duration> {
+    pub fn next_extra_tools_delay(&self) -> Option<Duration> {
         if self.layer(LayerKind::ExtraTools).is_none() {
             return None;
         }
@@ -40,14 +40,14 @@ pub trait ExtraToolsActions: WorkspaceHost {
         next
     }
     /// 派发外置工具扫描和 value 刷新任务。
-    fn process_extra_tools(&mut self) {
+    pub fn process_extra_tools(&mut self) {
         if self.extra_tools_scan_due() {
             self.spawn_extra_tools_scan_task();
         }
         self.spawn_due_extra_tool_value_tasks();
     }
     /// 合并外置工具扫描结果。
-    fn apply_extra_tools_scan_result(
+    pub fn apply_extra_tools_scan_result(
         &mut self,
         workspace_path: Option<PathBuf>,
         result: Result<ExtraToolsScanResult, String>,
@@ -76,7 +76,11 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 合并单个 value 刷新结果。
-    fn apply_extra_tool_value_result(&mut self, key: ExtraToolKey, result: Result<String, String>) {
+    pub fn apply_extra_tool_value_result(
+        &mut self,
+        key: ExtraToolKey,
+        result: Result<String, String>,
+    ) {
         let mut notification = None;
         if let Some(card) = self.extra_tool_card_mut(&key) {
             card.value_in_flight = false;
@@ -108,7 +112,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 合并 action 执行结果并触发一次 value 刷新。
-    fn apply_extra_tool_action_result(
+    pub fn apply_extra_tool_action_result(
         &mut self,
         key: ExtraToolKey,
         action: String,
@@ -133,7 +137,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 判断是否需要发起目录扫描。
-    fn extra_tools_scan_due(&self) -> bool {
+    pub fn extra_tools_scan_due(&self) -> bool {
         if self.extra_tools.scan_in_flight {
             return false;
         }
@@ -144,7 +148,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
             || Instant::now() >= self.extra_tools.next_scan_at
     }
     /// 判断是否有 card 的 value 刷新已到期。
-    fn extra_tools_value_refresh_due(&self) -> bool {
+    pub fn extra_tools_value_refresh_due(&self) -> bool {
         let now = Instant::now();
         self.extra_tool_cards().any(|card| {
             !card.processing
@@ -155,15 +159,15 @@ pub trait ExtraToolsActions: WorkspaceHost {
         })
     }
     /// 迭代当前所有外置工具 card。
-    fn extra_tool_cards(&self) -> impl Iterator<Item = &ExtraToolCard> {
+    pub fn extra_tool_cards(&self) -> impl Iterator<Item = &ExtraToolCard> {
         self.extra_tools
             .global
             .iter()
             .chain(self.extra_tools.workspace.iter())
     }
     /// 查找可修改的外置工具 card。
-    fn extra_tool_card_mut(&mut self, key: &ExtraToolKey) -> Option<&mut ExtraToolCard> {
-        let state_parts = &mut **self;
+    pub fn extra_tool_card_mut(&mut self, key: &ExtraToolKey) -> Option<&mut ExtraToolCard> {
+        let state_parts = &mut *self;
         state_parts
             .extra_tools
             .global
@@ -172,7 +176,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .find(|card| &card.key == key)
     }
     /// 启动目录扫描后台任务。
-    fn spawn_extra_tools_scan_task(&mut self) {
+    pub fn spawn_extra_tools_scan_task(&mut self) {
         if self.extra_tools.scan_in_flight {
             return;
         }
@@ -196,7 +200,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 启动所有到期 value 刷新任务。
-    fn spawn_due_extra_tool_value_tasks(&mut self) {
+    pub fn spawn_due_extra_tool_value_tasks(&mut self) {
         let now = Instant::now();
         let keys = self
             .extra_tool_cards()
@@ -214,7 +218,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         }
     }
     /// 启动单个 value 刷新任务。
-    fn spawn_extra_tool_value_task(&mut self, key: ExtraToolKey) {
+    pub fn spawn_extra_tool_value_task(&mut self, key: ExtraToolKey) {
         let Some(card) = self.extra_tool_card_mut(&key) else {
             return;
         };
@@ -243,7 +247,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 启动单个 action 后台任务。
-    fn start_extra_tool_action(&mut self, key: ExtraToolKey, action: String) {
+    pub fn start_extra_tool_action(&mut self, key: ExtraToolKey, action: String) {
         let workspace_path = self
             .current_workspace()
             .map(|workspace| workspace.path.clone());
@@ -292,7 +296,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 请求中断当前 action。
-    fn interrupt_extra_tool_action(&mut self, key: ExtraToolKey) {
+    pub fn interrupt_extra_tool_action(&mut self, key: ExtraToolKey) {
         let mut label = None;
         if let Some(card) = self.extra_tool_card_mut(&key) {
             label = Some(card.label.clone());
@@ -306,7 +310,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 保留用户输入和运行状态后合并扫描结果。
-    fn merge_extra_tool_cards(current: &mut Vec<ExtraToolCard>, scanned: Vec<ExtraToolCard>) {
+    pub fn merge_extra_tool_cards(current: &mut Vec<ExtraToolCard>, scanned: Vec<ExtraToolCard>) {
         let mut previous = current
             .drain(..)
             .map(|card| (card.key.clone(), card))
@@ -328,7 +332,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .collect();
     }
     /// 将 action stdout/stderr/退出状态写入通知栏。
-    fn push_extra_tool_action_notifications(
+    pub fn push_extra_tool_action_notifications(
         &mut self,
         label: &str,
         action: &str,
@@ -361,10 +365,9 @@ pub trait ExtraToolsActions: WorkspaceHost {
         }
     }
     /// 按行写入多行通知，避免超长文本挤在一行。
-    fn push_notification_block(&mut self, prefix: &str, label: &str, action: &str, text: &str) {
+    pub fn push_notification_block(&mut self, prefix: &str, label: &str, action: &str, text: &str) {
         for line in text.lines() {
             self.push_notification_line(format!("{prefix} {label} {action}: {line}"));
         }
     }
 }
-impl<H: WorkspaceHost> ExtraToolsActions for H {}

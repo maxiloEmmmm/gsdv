@@ -15,33 +15,33 @@ impl GsdvGuiApp {
         ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
         if collapsed {
             ui.vertical_centered(|ui| {
-                if spotlight_sidebar_toggle_button(ui, false, self.common.app_language).clicked() {
+                if spotlight_sidebar_toggle_button(ui, false, self.ctl.app_language).clicked() {
                     self.spotlight_sidebar_collapsed = false;
                 }
-                if spotlight_back_button(ui, self.common.app_language).clicked() {
+                if spotlight_back_button(ui, self.ctl.app_language).clicked() {
                     exit_requested = true;
                 }
             });
         } else {
             ui.horizontal(|ui| {
                 ui.add_space(2.0);
-                if spotlight_back_button(ui, self.common.app_language).clicked() {
+                if spotlight_back_button(ui, self.ctl.app_language).clicked() {
                     exit_requested = true;
                 }
-                if spotlight_sidebar_toggle_button(ui, true, self.common.app_language).clicked() {
+                if spotlight_sidebar_toggle_button(ui, true, self.ctl.app_language).clicked() {
                     self.spotlight_sidebar_collapsed = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(2.0);
                     if spotlight_rank_checkbox(
                         ui,
-                        self.common.spotlight_rank_mode,
-                        self.common.app_language,
+                        self.ctl.spotlight_rank_mode,
+                        self.ctl.app_language,
                     )
                     .clicked()
                     {
-                        self.queue_app_event(AppEvent::Workspace(
-                            WorkspaceEvent::SetSpotlightRank(!self.common.spotlight_rank_mode),
+                        self.queue_frontend_event(AppEvent::Workspace(
+                            WorkspaceEvent::SetSpotlightRank(!self.ctl.spotlight_rank_mode),
                         ));
                     }
                 });
@@ -50,12 +50,12 @@ impl GsdvGuiApp {
         ui.add_space(2.0);
         egui_antd::divider(ui, None);
 
-        let entries = self.spotlight_agents();
-        let active_slot = self.active_agent_slot();
+        let entries = self.ctl.spotlight_agents();
+        let active_slot = self.ctl.active_agent_slot();
         egui_antd::AntScrollArea::vertical().show(ui, |ui| {
             for entry in entries {
-                let selected =
-                    entry.workspace_index == self.active_workspace() && entry.slot == active_slot;
+                let selected = entry.workspace_index == self.ctl.active_workspace()
+                    && entry.slot == active_slot;
                 let response = if collapsed {
                     spotlight_compact_agent_row(ui, &entry, selected, &self.repaint_controller)
                 } else {
@@ -93,14 +93,14 @@ impl GsdvGuiApp {
                             true,
                             false,
                             &mut action,
-                            self.common.app_language,
+                            self.ctl.app_language,
                         );
                     }
                 });
                 if response.clicked() || response.secondary_clicked() || action.is_some() {
-                    self.queue_app_event(AppEvent::Workspace(
+                    self.queue_frontend_event(AppEvent::Workspace(
                         WorkspaceEvent::SelectSpotlightAgent {
-                            workspace: self.common.workspace.slots[entry.workspace_index]
+                            workspace: self.ctl.workspace.slots[entry.workspace_index]
                                 .data
                                 .path
                                 .clone(),
@@ -118,17 +118,17 @@ impl GsdvGuiApp {
     ///
     /// Example: selected stopped Agent -> existing start panel fills the right side.
     pub(super) fn spotlight_agent_surface(&mut self, ui: &mut Ui) {
-        let entries = self.spotlight_agents();
-        let active_slot = self.active_agent_slot();
+        let entries = self.ctl.spotlight_agents();
+        let active_slot = self.ctl.active_agent_slot();
         let selected = entries.into_iter().find(|entry| {
-            entry.workspace_index == self.active_workspace() && entry.slot == active_slot
+            entry.workspace_index == self.ctl.active_workspace() && entry.slot == active_slot
         });
         let Some(entry) = selected else {
             ui.centered_and_justified(|ui| {
                 egui_antd::typography(
                     ui,
                     egui_antd::TextKind::Secondary,
-                    i18n::text(self.common.app_language, "No spotlight agents"),
+                    i18n::text(self.ctl.app_language, "No spotlight agents"),
                 );
             });
             return;
@@ -155,7 +155,7 @@ impl GsdvGuiApp {
         Option<String>,
     )> {
         let workspace = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(entry.workspace_index)

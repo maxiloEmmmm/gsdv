@@ -1,13 +1,5 @@
-//! Native integration points and the state consumed by workspace actions.
+//! The workspace controller state consumed by workspace actions.
 use super::*;
-/// A frontend app that owns one `WorkspaceController`; core actions run on it through `DerefMut`.
-///
-/// It carries no callbacks: frontend work leaves core as `Effect`s or through `FrontendPort`.
-/// Example: `impl WorkspaceHost for GsdvGuiApp {}`.
-pub trait WorkspaceHost:
-    std::ops::DerefMut<Target = WorkspaceController> + Sized + 'static
-{
-}
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.
 pub struct WorkspaceController {

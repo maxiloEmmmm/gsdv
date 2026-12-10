@@ -642,7 +642,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
         crate::workspace::markdown_preview::parse("```chart\n{\"type\": \"interval\"}\n```\n");
     let charts = &mut app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts;
     charts.sync(&blocks);
@@ -659,7 +659,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
         },
     );
     assert_eq!(
-        app.common.workspace.slots[0].data.center_mode,
+        app.ctl.workspace.slots[0].data.center_mode,
         CenterMode::Preview
     );
     assert!(
@@ -674,7 +674,7 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
 
     let prepared = crate::workspace::markdown_chart::PreparedChart::build(&source, &background);
     app.docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .apply_prepared(id, &background, prepared);
@@ -757,14 +757,13 @@ fn pomodoro_work_timeout_starts_rest_directly() {
         rail_collapsed: false,
     });
     // New stores start with the pomodoro off; these tests drive an enabled timer.
-    app.common.runtime_settings.pomodoro_enabled = true;
-    app.common.pomodoro.phase_started_at = Instant::now()
-        - pomodoro_work_duration(&app.common.runtime_settings)
-        - Duration::from_secs(1);
+    app.ctl.runtime_settings.pomodoro_enabled = true;
+    app.ctl.pomodoro.phase_started_at =
+        Instant::now() - pomodoro_work_duration(&app.ctl.runtime_settings) - Duration::from_secs(1);
 
-    app.process_pomodoro_state();
+    app.ctl.process_pomodoro_state();
 
-    assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
+    assert_eq!(app.ctl.pomodoro.phase, PomodoroPhase::Resting);
 }
 
 /// 验证休息前冷静期结束后才重置并开始休息。
@@ -779,15 +778,15 @@ fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
         rail_collapsed: false,
     });
     // New stores start with the pomodoro off; these tests drive an enabled timer.
-    app.common.runtime_settings.pomodoro_enabled = true;
-    app.common
+    app.ctl.runtime_settings.pomodoro_enabled = true;
+    app.ctl
         .pomodoro
         .wait_for_rest_quiet(Instant::now() - POMODORO_REST_QUIET_DURATION);
 
-    app.process_pomodoro_state();
+    app.ctl.process_pomodoro_state();
 
-    assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
-    assert!(app.common.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(app.ctl.pomodoro.phase, PomodoroPhase::Resting);
+    assert!(app.ctl.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
 }
 
 /// 验证休息期间任意输入会回到等待安静。
@@ -802,8 +801,8 @@ fn pomodoro_resting_input_returns_to_quiet_wait() {
         rail_collapsed: false,
     });
     // New stores start with the pomodoro off; these tests drive an enabled timer.
-    app.common.runtime_settings.pomodoro_enabled = true;
-    app.common
+    app.ctl.runtime_settings.pomodoro_enabled = true;
+    app.ctl
         .pomodoro
         .start_resting(Instant::now() - Duration::from_secs(30));
     let ctx = egui::Context::default();
@@ -826,11 +825,8 @@ fn pomodoro_resting_input_returns_to_quiet_wait() {
         app.handle_app_event(&ctx, event);
     }
 
-    assert_eq!(
-        app.common.pomodoro.phase,
-        PomodoroPhase::WaitingForRestQuiet
-    );
-    assert!(app.common.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(app.ctl.pomodoro.phase, PomodoroPhase::WaitingForRestQuiet);
+    assert!(app.ctl.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
 }
 
 /// 验证 Cmd+B 只在 Agent 主界面打开外置工具。
@@ -862,7 +858,7 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
         })
     );
 
-    app.set_workspace_mode(0, CenterMode::Editor);
+    app.ctl.set_workspace_mode(0, CenterMode::Editor);
     let mut request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))
         .unwrap();
@@ -874,8 +870,9 @@ fn extra_tools_shortcut_only_opens_from_agent_workspace() {
         })
     );
 
-    app.set_workspace_mode(0, CenterMode::Agent);
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl.set_workspace_mode(0, CenterMode::Agent);
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let mut request = app
         .input_runtime_request(&ctx, ctx.input(Clone::clone))
         .unwrap();
@@ -899,7 +896,8 @@ fn extra_tools_drawer_keeps_terminal_and_agent_shortcuts() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
+    app.ctl
+        .set_layer(LayerKind::ExtraTools, Some(AppLayer::ExtraTools));
     let ctx = egui::Context::default();
 
     ctx.input_mut(|input| {
@@ -985,15 +983,15 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
         rail_collapsed: false,
     });
     let start = Instant::now();
-    app.common.pomodoro.start_resting(start);
-    app.pomodoro_anim.sync(&app.common.pomodoro);
+    app.ctl.pomodoro.start_resting(start);
+    app.pomodoro_anim.sync(&app.ctl.pomodoro);
     app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
     app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
     app.pomodoro_anim.last_animation_at = start;
-    app.common
+    app.ctl
         .pomodoro
         .wait_for_rest_quiet(start + Duration::from_millis(10));
-    app.pomodoro_anim.sync(&app.common.pomodoro);
+    app.pomodoro_anim.sync(&app.ctl.pomodoro);
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(60));
 
@@ -1112,10 +1110,10 @@ fn notification_toggle_opens_at_bottom() {
         rail_collapsed: false,
     });
     app.toggle_notifications();
-    assert!(app.layer(LayerKind::Notifications).is_some());
-    assert!(app.common.notifications.scroll_to_bottom);
+    assert!(app.ctl.layer(LayerKind::Notifications).is_some());
+    assert!(app.ctl.notifications.scroll_to_bottom);
     app.toggle_notifications();
-    assert!(app.layer(LayerKind::Notifications).is_none());
+    assert!(app.ctl.layer(LayerKind::Notifications).is_none());
 }
 
 #[test]
@@ -1294,7 +1292,7 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
         rail_collapsed: false,
     });
     let task_path = PathBuf::from("gsdv-spec/ps/project1/task-a.md");
-    app.common.workspace.slots[0].workflow.tree = Some(WorkflowTree {
+    app.ctl.workspace.slots[0].workflow.tree = Some(WorkflowTree {
         id: "wfroot".to_string(),
         repo_path: PathBuf::new(),
         spec_path: PathBuf::from("gsdv-spec"),
@@ -1326,50 +1324,49 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
         agents: Vec::new(),
         sub_workflows: Vec::new(),
     });
-    app.common.workspace.slots[0]
-        .workflow
-        .last_task_surface_target = Some(WorkflowSelectionTarget::Step {
-        task_path: task_path.clone(),
-        step_path: vec![0],
-    });
+    app.ctl.workspace.slots[0].workflow.last_task_surface_target =
+        Some(WorkflowSelectionTarget::Step {
+            task_path: task_path.clone(),
+            step_path: vec![0],
+        });
     let ctx = egui::Context::default();
 
     assert_eq!(
-        app.common.workspace.slots[0].outline_tab,
+        app.ctl.workspace.slots[0].outline_tab,
         OutlinePanelTab::Outline
     );
     app.dispatch_ui_command(&ctx, UiCommand::ToggleOutlineWorkflowTab);
     assert_eq!(
-        app.common.workspace.slots[0].outline_tab,
+        app.ctl.workspace.slots[0].outline_tab,
         OutlinePanelTab::Workflow
     );
     assert_eq!(
-        app.common.workspace.slots[0].data.center_mode,
+        app.ctl.workspace.slots[0].data.center_mode,
         CenterMode::Editor
     );
     assert_eq!(
-        app.common.workspace.slots[0].workflow.selected,
+        app.ctl.workspace.slots[0].workflow.selected,
         Some(WorkflowSelectionTarget::Step {
             task_path: task_path.clone(),
             step_path: vec![0],
         })
     );
-    assert!(app.common.workspace.slots[0].workflow.editor.is_some());
+    assert!(app.ctl.workspace.slots[0].workflow.editor.is_some());
     assert!(app.workflow_task_surface_visible());
 
     app.dispatch_ui_command(&ctx, UiCommand::ToggleOutlineWorkflowTab);
     assert_eq!(
-        app.common.workspace.slots[0].outline_tab,
+        app.ctl.workspace.slots[0].outline_tab,
         OutlinePanelTab::Outline
     );
     assert_eq!(
-        app.common.workspace.slots[0].data.center_mode,
+        app.ctl.workspace.slots[0].data.center_mode,
         CenterMode::Agent
     );
 
     app.dispatch_ui_command(&ctx, UiCommand::ToggleOutlineWorkflowTab);
     assert_eq!(
-        app.common.workspace.slots[0].workflow.selected,
+        app.ctl.workspace.slots[0].workflow.selected,
         Some(WorkflowSelectionTarget::Step {
             task_path,
             step_path: vec![0],
@@ -1560,7 +1557,8 @@ fn command_d_toggles_recent_agent_helix_targets_dialog_closed() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.set_active_app_dialog(Some(AppDialog::RecentAgentHelixTargets));
+    app.ctl
+        .set_active_app_dialog(Some(AppDialog::RecentAgentHelixTargets));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(egui::Key::D, egui::Modifiers::COMMAND);
@@ -1686,24 +1684,20 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.apply_agent_status_hook_data(AgentStatusHookData {
+    app.ctl.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-main".to_string(),
-        workspace: app.common.workspace.slots[0]
-            .data
-            .path
-            .display()
-            .to_string(),
+        workspace: app.ctl.workspace.slots[0].data.path.display().to_string(),
         status: "busy".to_string(),
         session_id: "session-main".to_string(),
         prompt: None,
     });
 
     assert_eq!(
-        app.common.workspace.slots[0].data.activity,
+        app.ctl.workspace.slots[0].data.activity,
         WorkspaceActivity::Busy
     );
     assert_eq!(
-        app.common.workspace.slots[0].data.session_id.as_deref(),
+        app.ctl.workspace.slots[0].data.session_id.as_deref(),
         Some("session-main")
     );
 }
@@ -1739,19 +1733,15 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.apply_agent_status_hook_data(AgentStatusHookData {
+    app.ctl.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-sub".to_string(),
-        workspace: app.common.workspace.slots[0]
-            .data
-            .path
-            .display()
-            .to_string(),
+        workspace: app.ctl.workspace.slots[0].data.path.display().to_string(),
         status: "idle".to_string(),
         session_id: "session-sub".to_string(),
         prompt: None,
     });
 
-    let subagent = &app.common.workspace.slots[0].data.subagents[0];
+    let subagent = &app.ctl.workspace.slots[0].data.subagents[0];
     assert_eq!(subagent.activity, WorkspaceActivity::Idle);
     assert_eq!(subagent.session_id.as_deref(), Some("session-sub"));
 }
@@ -1789,14 +1779,16 @@ fn close_active_workspace_selects_left_neighbor() {
         rail_collapsed: false,
     });
 
-    let middle = app.common.workspace.slots[1].id;
-    app.close_workspace_done(middle, Ok(()));
+    let middle = app.ctl.workspace.slots[1].id;
+    app.ctl.close_workspace_done(middle, Ok(()));
     app.apply_effects(&egui::Context::default());
 
-    assert_eq!(app.common.workspace.slots.len(), 2);
-    assert_eq!(app.active_workspace(), 0);
+    assert_eq!(app.ctl.workspace.slots.len(), 2);
+    assert_eq!(app.ctl.active_workspace(), 0);
     assert_eq!(
-        app.common.workspace.slots[app.active_workspace()].data.name,
+        app.ctl.workspace.slots[app.ctl.active_workspace()]
+            .data
+            .name,
         "left"
     );
 }
@@ -1819,13 +1811,13 @@ fn close_left_workspace_shifts_active_index() {
         rail_collapsed: false,
     });
 
-    let left = app.common.workspace.slots[0].id;
-    app.close_workspace_done(left, Ok(()));
+    let left = app.ctl.workspace.slots[0].id;
+    app.ctl.close_workspace_done(left, Ok(()));
     app.apply_effects(&egui::Context::default());
 
-    assert_eq!(app.common.workspace.slots.len(), 1);
-    assert_eq!(app.active_workspace(), 0);
-    assert_eq!(app.common.workspace.slots[0].data.name, "right");
+    assert_eq!(app.ctl.workspace.slots.len(), 1);
+    assert_eq!(app.ctl.active_workspace(), 0);
+    assert_eq!(app.ctl.workspace.slots[0].data.name, "right");
     assert!(app.active_app_dialog().is_none());
 }
 
@@ -1865,21 +1857,21 @@ fn close_workspace_keeps_id_keyed_state() {
         label: "Repo r001".to_string(),
     };
     let (left, middle, right) = (
-        app.common.workspace.slots[0].id,
-        app.common.workspace.slots[1].id,
-        app.common.workspace.slots[2].id,
+        app.ctl.workspace.slots[0].id,
+        app.ctl.workspace.slots[1].id,
+        app.ctl.workspace.slots[2].id,
     );
-    app.common.workspace.slots[0].file_check.pending = Some(FileCheckMode::Stat);
-    app.common.workspace.slots[2].file_check.pending = Some(FileCheckMode::Force);
-    app.common.workspace.slots[1].file_check.workflow_reload = true;
-    app.common.pending_workflow_agent_binding = Some((right, binding));
+    app.ctl.workspace.slots[0].file_check.pending = Some(FileCheckMode::Stat);
+    app.ctl.workspace.slots[2].file_check.pending = Some(FileCheckMode::Force);
+    app.ctl.workspace.slots[1].file_check.workflow_reload = true;
+    app.ctl.pending_workflow_agent_binding = Some((right, binding));
 
-    app.close_workspace_done(middle, Ok(()));
+    app.ctl.close_workspace_done(middle, Ok(()));
     app.apply_effects(&egui::Context::default());
 
     // right keeps its own pending check after moving to rail position 1; middle's is gone with its slot.
     let pending: Vec<_> = app
-        .common
+        .ctl
         .workspace
         .slots
         .iter()
@@ -1899,7 +1891,7 @@ fn close_workspace_keeps_id_keyed_state() {
         ]
     );
     assert_eq!(
-        app.common
+        app.ctl
             .pending_workflow_agent_binding
             .as_ref()
             .map(|(ws, _)| *ws),
@@ -1907,12 +1899,12 @@ fn close_workspace_keeps_id_keyed_state() {
     );
 
     // Closing the binding's own workspace drops it instead of pointing at a neighbour.
-    app.close_workspace_done(right, Ok(()));
+    app.ctl.close_workspace_done(right, Ok(()));
     app.apply_effects(&egui::Context::default());
-    assert!(app.common.pending_workflow_agent_binding.is_none());
-    assert_eq!(app.common.workspace.slots.len(), 1);
+    assert!(app.ctl.pending_workflow_agent_binding.is_none());
+    assert_eq!(app.ctl.workspace.slots.len(), 1);
     assert_eq!(
-        app.common.workspace.slots[0].file_check.pending,
+        app.ctl.workspace.slots[0].file_check.pending,
         Some(FileCheckMode::Stat)
     );
 }
@@ -2013,11 +2005,11 @@ fn file_check_reloads_clean_selected_markdown_document() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.common.workspace.slots[0].document.path = Some(PathBuf::from("note.md"));
-    app.common.workspace.slots[0].document.text = "old text\n".to_string();
-    app.common.workspace.slots[0].document.saved_text = "old text\n".to_string();
+    app.ctl.workspace.slots[0].document.path = Some(PathBuf::from("note.md"));
+    app.ctl.workspace.slots[0].document.text = "old text\n".to_string();
+    app.ctl.workspace.slots[0].document.saved_text = "old text\n".to_string();
     let ctx = egui::Context::default();
-    let ws = app.common.workspace.slots[0].id;
+    let ws = app.ctl.workspace.slots[0].id;
     let drain_until = |app: &mut GsdvGuiApp, done: &dyn Fn(&GsdvGuiApp) -> bool| {
         for _ in 0..100 {
             app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(20));
@@ -2028,21 +2020,21 @@ fn file_check_reloads_clean_selected_markdown_document() {
         }
     };
 
-    app.check_files(ws, FileCheckMode::Stat);
+    app.ctl.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
-        !app.common.workspace.slots[0].file_check.running
+        !app.ctl.workspace.slots[0].file_check.running
     });
-    assert_eq!(app.common.workspace.slots[0].document.text, "old text\n");
+    assert_eq!(app.ctl.workspace.slots[0].document.text, "old text\n");
 
     fs::write(root.join("note.md"), "newer text\n").unwrap();
-    app.check_files(ws, FileCheckMode::Stat);
+    app.ctl.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
-        app.common.workspace.slots[0].document.text == "newer text\n"
+        app.ctl.workspace.slots[0].document.text == "newer text\n"
     });
 
-    assert_eq!(app.common.workspace.slots[0].document.text, "newer text\n");
+    assert_eq!(app.ctl.workspace.slots[0].document.text, "newer text\n");
     assert_eq!(
-        app.common.workspace.slots[0].document.saved_text,
+        app.ctl.workspace.slots[0].document.saved_text,
         "newer text\n"
     );
     let _ = fs::remove_dir_all(root);
@@ -2062,9 +2054,9 @@ fn workspace_terminal_shortcut_closes_notifications_before_opening_drawer() {
 
     app.route_to_workspace_terminal_drawer();
 
-    assert!(app.layer(LayerKind::Notifications).is_none());
-    assert!(app.workspace_terminal_drawer_is_open());
-    assert!(app.common.notification_return_context.is_none());
+    assert!(app.ctl.layer(LayerKind::Notifications).is_none());
+    assert!(app.ctl.workspace_terminal_drawer_is_open());
+    assert!(app.ctl.notification_return_context.is_none());
 }
 
 #[test]
@@ -2082,19 +2074,19 @@ fn editor_preview_toggle_only_changes_markdown_modes() {
 
     app.toggle_markdown_editor_preview();
     assert_eq!(
-        app.current_workspace().unwrap().center_mode,
+        app.ctl.current_workspace().unwrap().center_mode,
         CenterMode::Preview
     );
     app.toggle_markdown_editor_preview();
     assert_eq!(
-        app.current_workspace().unwrap().center_mode,
+        app.ctl.current_workspace().unwrap().center_mode,
         CenterMode::Editor
     );
 
-    app.set_workspace_mode(0, CenterMode::Agent);
+    app.ctl.set_workspace_mode(0, CenterMode::Agent);
     app.toggle_markdown_editor_preview();
     assert_eq!(
-        app.current_workspace().unwrap().center_mode,
+        app.ctl.current_workspace().unwrap().center_mode,
         CenterMode::Agent
     );
 }
@@ -2113,16 +2105,17 @@ fn agent_markdown_shortcut_routes_to_agent_from_overlays() {
         rail_collapsed: false,
     });
     app.open_notifications();
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
-    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
     app.route_agent_markdown_shortcut();
 
-    let workspace = app.current_workspace().unwrap();
+    let workspace = app.ctl.current_workspace().unwrap();
     assert_eq!(workspace.center_mode, CenterMode::Agent);
-    assert!(app.layer(LayerKind::Notifications).is_none());
-    assert!(!app.workspace_terminal_drawer_is_open());
-    assert!(!app.helix_drawer_is_open());
+    assert!(app.ctl.layer(LayerKind::Notifications).is_none());
+    assert!(!app.ctl.workspace_terminal_drawer_is_open());
+    assert!(!app.ctl.helix_drawer_is_open());
 }
 
 #[test]
@@ -2136,13 +2129,13 @@ fn closing_notifications_restores_context_from_when_it_opened() {
         rail_collapsed: false,
     });
     app.open_notifications();
-    app.replace_workspace_page(0, CenterMode::Preview);
+    app.ctl.replace_workspace_page(0, CenterMode::Preview);
 
-    app.close_notifications_restoring_route();
+    app.ctl.close_notifications_restoring_route();
 
-    let workspace = app.current_workspace().unwrap();
+    let workspace = app.ctl.current_workspace().unwrap();
     assert_eq!(workspace.center_mode, CenterMode::Agent);
-    assert!(app.common.notification_return_context.is_none());
+    assert!(app.ctl.notification_return_context.is_none());
 }
 
 #[test]
@@ -2158,17 +2151,18 @@ fn closing_notifications_restores_editor_and_drawer() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     app.open_notifications();
-    app.replace_workspace_page(0, CenterMode::Agent);
-    app.set_layer(LayerKind::Terminal, None);
+    app.ctl.replace_workspace_page(0, CenterMode::Agent);
+    app.ctl.set_layer(LayerKind::Terminal, None);
 
-    app.close_notifications_restoring_route();
+    app.ctl.close_notifications_restoring_route();
 
-    let workspace = app.current_workspace().unwrap();
+    let workspace = app.ctl.current_workspace().unwrap();
     assert_eq!(workspace.center_mode, CenterMode::Editor);
     assert_eq!(workspace.previous_center_mode, CenterMode::Preview);
-    assert!(app.workspace_terminal_drawer_is_open());
+    assert!(app.ctl.workspace_terminal_drawer_is_open());
 }
 
 #[test]
@@ -2333,9 +2327,10 @@ fn workspace_terminal_drawer_opens() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
 
-    assert!(app.workspace_terminal_drawer_is_open());
+    assert!(app.ctl.workspace_terminal_drawer_is_open());
 }
 
 /// Verifies generic Helix launch uses the main agent work-dir override.
@@ -2356,7 +2351,10 @@ fn workspace_helix_workdir_uses_active_main_agent_work_dir() {
         rail_collapsed: false,
     });
 
-    assert_eq!(app.active_agent_or_workspace_work_dir(), Some(agent_dir));
+    assert_eq!(
+        app.ctl.active_agent_or_workspace_work_dir(),
+        Some(agent_dir)
+    );
 }
 
 /// Verifies generic Helix launch follows the selected subagent work-dir.
@@ -2404,9 +2402,13 @@ fn workspace_helix_workdir_uses_active_subagent_work_dir() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.set_active_agent_slot(0, AgentSlotId::Subagent("subagent-one".to_string()));
+    app.ctl
+        .set_active_agent_slot(0, AgentSlotId::Subagent("subagent-one".to_string()));
 
-    assert_eq!(app.active_agent_or_workspace_work_dir(), Some(subagent_dir));
+    assert_eq!(
+        app.ctl.active_agent_or_workspace_work_dir(),
+        Some(subagent_dir)
+    );
 }
 
 /// 验证普通 Helix 打开在相同 workdir 下复用现有会话。
@@ -2496,11 +2498,11 @@ fn recent_agent_helix_targets_move_existing_entry_to_front() {
         line: None,
     };
 
-    app.record_recent_agent_helix_target(first.clone());
-    app.record_recent_agent_helix_target(second.clone());
-    app.record_recent_agent_helix_target(first);
+    app.ctl.record_recent_agent_helix_target(first.clone());
+    app.ctl.record_recent_agent_helix_target(second.clone());
+    app.ctl.record_recent_agent_helix_target(first);
 
-    let targets = &app.common.workspace.slots[0].helix_recent;
+    let targets = &app.ctl.workspace.slots[0].helix_recent;
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].file, Some(PathBuf::from("src/a.rs")));
     assert_eq!(targets[0].line, Some(1));
@@ -2520,14 +2522,14 @@ fn recent_agent_helix_targets_keep_latest_ten() {
     });
 
     for index in 0..12 {
-        app.record_recent_agent_helix_target(HelixLaunchSpec {
+        app.ctl.record_recent_agent_helix_target(HelixLaunchSpec {
             workdir: PathBuf::from("/tmp/demo"),
             file: Some(PathBuf::from(format!("src/{index}.rs"))),
             line: Some(index + 1),
         });
     }
 
-    let targets = &app.common.workspace.slots[0].helix_recent;
+    let targets = &app.ctl.workspace.slots[0].helix_recent;
     assert_eq!(targets.len(), 10);
     assert_eq!(targets[0].file, Some(PathBuf::from("src/11.rs")));
     assert_eq!(targets[9].file, Some(PathBuf::from("src/2.rs")));
@@ -2592,15 +2594,16 @@ fn center_surface_input_is_blocked_by_top_keyboard_routes() {
 
     assert!(app.center_surface_accepts_keyboard_input());
 
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     assert!(!app.center_surface_accepts_keyboard_input());
 
-    app.set_layer(LayerKind::Terminal, None);
+    app.ctl.set_layer(LayerKind::Terminal, None);
     app.open_notifications();
     assert!(!app.center_surface_accepts_keyboard_input());
 
-    app.close_notifications_without_restore();
-    app.set_active_app_dialog(Some(AppDialog::Help));
+    app.ctl.close_notifications_without_restore();
+    app.ctl.set_active_app_dialog(Some(AppDialog::Help));
     assert!(!app.center_surface_accepts_keyboard_input());
 }
 
@@ -2638,7 +2641,8 @@ fn workspace_terminal_drawer_forwards_non_terminal_shortcuts() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(
@@ -2684,7 +2688,8 @@ fn workspace_terminal_drawer_keeps_recent_helix_modal_shortcut() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
+    app.ctl
+        .set_layer(LayerKind::Terminal, Some(AppLayer::Terminal));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(egui::Key::D, egui::Modifiers::ALT);
@@ -2714,7 +2719,7 @@ fn helix_drawer_leaves_alt_d_to_helix() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+    app.ctl.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
     let ctx = egui::Context::default();
     ctx.input_mut(|input| {
         *input = key_input(egui::Key::D, egui::Modifiers::ALT);
@@ -2865,9 +2870,9 @@ fn helix_drawer_is_workspace_scoped() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+    app.ctl.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
-    assert!(app.helix_drawer_is_open());
+    assert!(app.ctl.helix_drawer_is_open());
 }
 
 #[test]
@@ -2912,11 +2917,11 @@ fn helix_toggle_closes_drawer() {
         workspaces: vec![workspace],
         rail_collapsed: false,
     });
-    app.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+    app.ctl.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
     app.toggle_helix_drawer(&egui::Context::default());
 
-    assert!(!app.helix_drawer_is_open());
+    assert!(!app.ctl.helix_drawer_is_open());
 }
 
 /// 校验各 terminal surface 使用自己的启动中提示。
@@ -2984,11 +2989,11 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         .clear();
     let spec = r#"{"type":"line","data":[{"x":1,"y":2},{"x":2,"y":4}],"encode":{"x":"x","y":"y"}}"#;
     let text = format!("```chart\n{spec}\n```\n");
-    app.common.workspace.slots[0].document.text = text.clone();
+    app.ctl.workspace.slots[0].document.text = text.clone();
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             source_hash: markdown_text_hash(&text),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&text),
@@ -2996,20 +3001,20 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     );
     let id = app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .ids()[0];
     let background: std::sync::Arc<str> = std::sync::Arc::from("#ffffff");
     app.docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .begin_prepare(id, &background);
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.common.workspace.slots[0].data.path.clone(),
+            workspace: app.ctl.workspace.slots[0].data.path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -3019,7 +3024,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     let job = |app: &mut GsdvGuiApp| {
         let chart = app
             .docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .chart_mut(id)
@@ -3035,20 +3040,20 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     };
     let first = job(&mut app);
     let owner = markdown_chart::ChartSceneOwner::Markdown {
-        workspace: app.common.workspace.slots[0].data.path.clone(),
+        workspace: app.ctl.workspace.slots[0].data.path.clone(),
         id,
     };
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(first.clone())),
         },
     );
     let chart = app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .chart_mut(id)
@@ -3067,7 +3072,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     );
     assert!(
         !app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .chart_mut(id)
@@ -3079,7 +3084,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(second.clone())),
         },
@@ -3091,7 +3096,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         &ctx,
         AppEvent::ChartSceneReady {
             owner: markdown_chart::ChartSceneOwner::Markdown {
-                workspace: app.common.workspace.slots[0].data.path.clone(),
+                workspace: app.ctl.workspace.slots[0].data.path.clone(),
                 id: id ^ 1,
             },
             generation,
@@ -3100,7 +3105,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .chart_mut(id)
@@ -3118,7 +3123,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     );
     let chart = app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .chart_mut(id)
@@ -3142,11 +3147,11 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     let ctx = egui::Context::default();
     let spec = r#"{"type":"line","data":[{"x":1,"y":2}],"encode":{"x":"x","y":"y"}}"#;
     let text = format!("# Chart\n\n```chart\n{spec}\n```\n");
-    app.common.workspace.slots[0].document.text = text.clone();
+    app.ctl.workspace.slots[0].document.text = text.clone();
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             source_hash: markdown_text_hash(&text),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&text),
@@ -3154,13 +3159,13 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     let id = app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .ids()[0];
     let entry = app
         .docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_charts
         .entry(id)
@@ -3171,7 +3176,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::Prepare {
                 background: background.clone(),
@@ -3180,7 +3185,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .begin_prepare(id, &background)
@@ -3189,13 +3194,13 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
 
     app.docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_preview_metrics = Some(Default::default());
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.common.workspace.slots[0].data.path.clone(),
+            workspace: app.ctl.workspace.slots[0].data.path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -3204,7 +3209,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .entry(id)
@@ -3213,7 +3218,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_preview_metrics
             .is_none()
@@ -3221,13 +3226,13 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
 
     // 结果到了别的文档序号或已消失的块：丢弃，不影响当前文档。
     app.docs
-        .entry(app.common.workspace.slots[0].id)
+        .entry(app.ctl.workspace.slots[0].id)
         .or_default()
         .markdown_preview_metrics = Some(Default::default());
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.common.workspace.slots[0].data.path.clone(),
+            workspace: app.ctl.workspace.slots[0].data.path.clone(),
             id: id ^ 1,
             background: background.clone(),
             result: Err("stale".to_string()),
@@ -3236,7 +3241,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_preview_metrics
             .is_some()
@@ -3244,11 +3249,11 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
 
     // 只改其他段落：块标识不变，已 prepare 的结果保留。
     let edited = text.replace("# Chart", "# Edited chart");
-    app.common.workspace.slots[0].document.text = edited.clone();
+    app.ctl.workspace.slots[0].document.text = edited.clone();
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             source_hash: markdown_text_hash(&edited),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&edited),
@@ -3256,7 +3261,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert_eq!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .ids(),
@@ -3264,7 +3269,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     );
     assert!(
         app.docs
-            .entry(app.common.workspace.slots[0].id)
+            .entry(app.ctl.workspace.slots[0].id)
             .or_default()
             .markdown_charts
             .entry(id)
@@ -3321,7 +3326,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
         rail_collapsed: false,
     });
     let scope = scope_value(Path::new("/tmp/left"), "agent:1");
-    app.handle_panel_event(PanelAppEvent::Connected {
+    app.ctl.handle_panel_event(PanelAppEvent::Connected {
         conn: 1,
         hello: PanelHello {
             scope: Some(scope),
@@ -3332,7 +3337,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
             ack: false,
         },
     });
-    app.handle_panel_event(PanelAppEvent::Batch {
+    app.ctl.handle_panel_event(PanelAppEvent::Batch {
         conn: 1,
         events: vec![crate::workspace::panel::protocol::parse_event(
             &serde_json::json!(
@@ -3340,24 +3345,14 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
             ),
         )],
     });
-    assert!(
-        app.common
-            .panels
-            .workspace(Path::new("/tmp/left"))
-            .is_some()
-    );
-    assert_eq!(app.common.panel_files.len(), 1);
+    assert!(app.ctl.panels.workspace(Path::new("/tmp/left")).is_some());
+    assert_eq!(app.ctl.panel_files.len(), 1);
 
-    let left = app.common.workspace.slots[0].id;
-    app.close_workspace_done(left, Ok(()));
+    let left = app.ctl.workspace.slots[0].id;
+    app.ctl.close_workspace_done(left, Ok(()));
     app.apply_effects(&egui::Context::default());
-    assert!(
-        app.common
-            .panels
-            .workspace(Path::new("/tmp/left"))
-            .is_none()
-    );
-    assert!(app.common.panel_files.is_empty());
+    assert!(app.ctl.panels.workspace(Path::new("/tmp/left")).is_none());
+    assert!(app.ctl.panel_files.is_empty());
     assert_eq!(app.workspace_document_index(Path::new("/tmp/left")), None);
     assert_eq!(
         app.workspace_document_index(Path::new("/tmp/right")),
@@ -3377,18 +3372,18 @@ fn outline_refresh_result_marks_render_dirty() {
         workspaces: vec![test_workspace()],
         rail_collapsed: false,
     });
-    app.common.render_dirty = false;
-    let workspace_path = app.common.workspace.slots[0].data.path.clone();
+    app.ctl.render_dirty = false;
+    let workspace_path = app.ctl.workspace.slots[0].data.path.clone();
     app.handle_app_event(
         &ctx,
         AppEvent::Workspace(WorkspaceEvent::WorkspaceOutlineRefreshed {
-            ws: app.common.workspace.slots[0].id,
+            ws: app.ctl.workspace.slots[0].id,
             workspace_path,
             outline: Vec::new(),
             selected_file: None,
         }),
     );
-    assert!(app.common.render_dirty);
+    assert!(app.ctl.render_dirty);
 }
 
 /// Verifies headings inside report-layout columns stay in the outline, in document order,

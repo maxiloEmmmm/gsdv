@@ -6,27 +6,27 @@ use super::*;
 ///
 /// 适用场景：底栏 Settings。示例：已启用 SOCKS 代理 -> 表单回显 On 与原 URL。
 pub(super) fn network_settings_form(app: &WorkspaceApp) -> FormDialog {
-    let tr = |key| i18n::text(app.common.app_language, key);
+    let tr = |key| i18n::text(app.ctl.app_language, key);
     FormDialog {
         title: tr("Network Proxy").to_string(),
         fields: vec![
             FormField::Choice {
                 label: tr("Enable proxy").to_string(),
                 options: vec![tr("Off").to_string(), tr("On").to_string()],
-                selected: usize::from(app.common.workspace.network_settings.proxy_enabled),
+                selected: usize::from(app.ctl.workspace.network_settings.proxy_enabled),
             },
             FormField::Text {
                 label: tr("Proxy URL").to_string(),
-                value: app.common.workspace.network_settings.proxy.clone(),
+                value: app.ctl.workspace.network_settings.proxy.clone(),
             },
             FormField::Choice {
                 label: tr("Mirror protocol").to_string(),
                 options: vec![tr("Off").to_string(), tr("On").to_string()],
-                selected: usize::from(app.common.workspace.network_settings.mirror_proxy_protocol),
+                selected: usize::from(app.ctl.workspace.network_settings.mirror_proxy_protocol),
             },
             FormField::Text {
                 label: tr("Additional no_proxy").to_string(),
-                value: app.common.workspace.network_settings.no_proxy.clone(),
+                value: app.ctl.workspace.network_settings.no_proxy.clone(),
             },
         ],
         active: 0,

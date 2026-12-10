@@ -52,9 +52,9 @@ struct Grid {
 impl QuickActions {
     /// Build actions for the current route, e.g. a single-workspace NMK graph omits the hidden rail.
     fn new(app: &WorkspaceApp, state: &TuiState, items: Vec<MenuItem>) -> Self {
-        let tr = |key| i18n::text(app.common.app_language, key);
+        let tr = |key| i18n::text(app.ctl.app_language, key);
         let mut palette = Self::from_menu(tr("Quick actions").into(), items);
-        let covered = app.top_input_layer().is_some();
+        let covered = app.ctl.top_input_layer().is_some();
         let agents = app.tui_page() == Page::Agents;
         if covered {
             palette.add(tr("Back"), icons::BACK, None);
@@ -67,7 +67,7 @@ impl QuickActions {
             if state.nmk.terminal_selected(app) {
                 palette.add(tr("Close"), icons::CLOSE, Some(HitAction::CloseNmkTerminal));
             }
-            if let Some(ws) = app.current_workspace() {
+            if let Some(ws) = app.ctl.current_workspace() {
                 palette.add(
                     tr(if ws.nmk.mode.is_nmk() {
                         "Agents"
@@ -321,7 +321,7 @@ impl TuiState {
 
     /// Route a click or key to the front palette, e.g. Esc closes only that instance.
     pub(super) fn quick_input(&mut self, event: TerminalEvent, app: &mut WorkspaceApp) {
-        let Some((id, _)) = app.top_input_layer() else {
+        let Some((id, _)) = app.ctl.top_input_layer() else {
             return;
         };
         let Some(TuiLayer::Quick(palette)) = app.tui_layer_mut(id) else {

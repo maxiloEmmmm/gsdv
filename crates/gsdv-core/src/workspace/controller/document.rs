@@ -1,20 +1,20 @@
 use super::*;
 /// Shared document operations for a workspace event loop.
-pub trait DocumentActions: WorkspaceHost {
-    fn active_document(&self) -> Option<&DocumentState> {
+impl WorkspaceController {
+    pub fn active_document(&self) -> Option<&DocumentState> {
         self.workspace
             .slots
             .get(self.active_workspace())
             .map(|slot| &slot.document)
     }
-    fn active_document_mut(&mut self) -> Option<&mut DocumentState> {
+    pub fn active_document_mut(&mut self) -> Option<&mut DocumentState> {
         let active_index = self.active_workspace();
         self.workspace
             .slots
             .get_mut(active_index)
             .map(|slot| &mut slot.document)
     }
-    fn request_open_file(&mut self, path: PathBuf) {
+    pub fn request_open_file(&mut self, path: PathBuf) {
         let dirty = self
             .active_document()
             .is_some_and(|document| document.is_dirty() && document.path.as_ref() != Some(&path));
@@ -24,7 +24,7 @@ pub trait DocumentActions: WorkspaceHost {
             self.open_file_now(path);
         }
     }
-    fn open_file_now(&mut self, path: PathBuf) {
+    pub fn open_file_now(&mut self, path: PathBuf) {
         let index = self.active_workspace();
         if let Some(workspace) = self.current_workspace_mut() {
             workspace.selected_file = Some(path.clone());
@@ -47,7 +47,7 @@ pub trait DocumentActions: WorkspaceHost {
     /// Drop the open document of a workspace whose file is gone; the frontend drops its view.
     ///
     /// Example: `docs/a.md` deleted in workspace 1 -> empty document, `DocumentReset(ws1)`.
-    fn reset_document(&mut self, index: usize) {
+    pub fn reset_document(&mut self, index: usize) {
         let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
@@ -55,7 +55,7 @@ pub trait DocumentActions: WorkspaceHost {
         let ws = slot.id;
         self.push_effect(Effect::DocumentReset(ws));
     }
-    fn load_document(&mut self, path: PathBuf) {
+    pub fn load_document(&mut self, path: PathBuf) {
         let Some(workspace_root) = self
             .current_workspace()
             .map(|workspace| workspace.path.clone())
@@ -83,7 +83,7 @@ pub trait DocumentActions: WorkspaceHost {
             collapsed: markdown_outline_collapsed,
         });
     }
-    fn save_active_document(&mut self) {
+    pub fn save_active_document(&mut self) {
         let Some(workspace_root) = self
             .current_workspace()
             .map(|workspace| workspace.path.clone())
@@ -103,7 +103,7 @@ pub trait DocumentActions: WorkspaceHost {
         self.spawn_document_save_task(index, workspace_root, path, absolute, previous_text, text);
     }
     /// 记录当前 workspace 内一次 Markdown 查看或编辑。
-    fn record_recent_markdown_access(&mut self, index: usize, path: PathBuf) {
+    pub fn record_recent_markdown_access(&mut self, index: usize, path: PathBuf) {
         let edited_at_ms = current_unix_millis();
         let Some(workspace) = self
             .workspace
@@ -132,7 +132,7 @@ pub trait DocumentActions: WorkspaceHost {
         self.workspace.mark_workspace_store_dirty();
     }
     /// 重命名后同步最近访问 Markdown 记录。
-    fn rename_recent_markdown_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
+    pub fn rename_recent_markdown_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
         let Some(workspace) = self
             .workspace
             .slots
@@ -152,11 +152,10 @@ pub trait DocumentActions: WorkspaceHost {
             self.workspace.mark_workspace_store_dirty();
         }
     }
-    fn workspace_relative_or_absolute(&self, absolute: &Path) -> PathBuf {
+    pub fn workspace_relative_or_absolute(&self, absolute: &Path) -> PathBuf {
         self.current_workspace()
             .and_then(|workspace| absolute.strip_prefix(&workspace.path).ok())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| absolute.to_path_buf())
     }
 }
-impl<H: WorkspaceHost> DocumentActions for H {}

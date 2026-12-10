@@ -3,9 +3,9 @@ use super::*;
 pub const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 
 /// Shared notifications operations for a workspace event loop.
-pub trait NotificationsActions: WorkspaceHost {
+impl WorkspaceController {
     /// 遍历所有全局提示，例如按打开顺序取得「已保存」及其超时关闭标识。
-    fn toasts(&self) -> impl DoubleEndedIterator<Item = (uiloop::OverlayId, &Toast)> {
+    pub fn toasts(&self) -> impl DoubleEndedIterator<Item = (uiloop::OverlayId, &Toast)> {
         self.overlays
             .iter()
             .filter_map(|(id, entry)| match &entry.layer {
@@ -14,21 +14,21 @@ pub trait NotificationsActions: WorkspaceHost {
             })
     }
     /// 提交提示给 drain，例如保存按钮点击后显示「已保存」。
-    fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
+    pub fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
         self.queue_app_event(AppEvent::ShowToast(message.into(), level));
     }
-    fn close_notifications_without_restore(&mut self) {
+    pub fn close_notifications_without_restore(&mut self) {
         self.set_layer(LayerKind::Notifications, None);
         self.notification_return_context = None;
     }
-    fn close_notifications_restoring_route(&mut self) {
+    pub fn close_notifications_restoring_route(&mut self) {
         self.set_layer(LayerKind::Notifications, None);
         let Some(context) = self.notification_return_context.take() else {
             return;
         };
         self.restore_notification_return_context(context);
     }
-    fn restore_notification_return_context(&mut self, context: NotificationReturnContext) {
+    pub fn restore_notification_return_context(&mut self, context: NotificationReturnContext) {
         let Some(index) = self.workspace.slot_index(context.workspace) else {
             return;
         };
@@ -46,13 +46,13 @@ pub trait NotificationsActions: WorkspaceHost {
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
         self.persist_workspaces();
     }
-    fn push_notification_line(&mut self, line: impl Into<String>) {
+    pub fn push_notification_line(&mut self, line: impl Into<String>) {
         self.notifications.push_line(line);
     }
     /// Apply a shared NMK request in the event drain; frontend-only surfaces become effects.
     ///
     /// Example: `EntryError("/r", TooOld)` for an open workspace -> `Effect::NmkNotice{kind: EntryError}`.
-    fn apply_nmk_presentation(&mut self, event: Presentation) {
+    pub fn apply_nmk_presentation(&mut self, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
             Presentation::Toast(message, level) => self.push_toast(message, level),
@@ -119,10 +119,9 @@ pub trait NotificationsActions: WorkspaceHost {
         }
     }
     /// 保留番茄钟生命周期入口，但不再写入通知栏。
-    fn push_pomodoro_notification(&mut self, _message: impl AsRef<str>) {
+    pub fn push_pomodoro_notification(&mut self, _message: impl AsRef<str>) {
         // 触发条件：番茄钟状态机会频繁经过休息和返回工作阶段。
         // 不能继续走通知栏：外置工具输出需要保持可扫描。
         // 防止回归：哈基米提示刷屏挤掉脚本执行结果。
     }
 }
-impl<H: WorkspaceHost> NotificationsActions for H {}

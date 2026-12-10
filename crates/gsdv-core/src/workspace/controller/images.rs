@@ -1,10 +1,10 @@
 use super::*;
 /// Shared local image operations for a workspace event loop.
-pub trait LocalImageActions: WorkspaceHost {
+impl WorkspaceController {
     /// 请求本地图片；命中缓存时只处理画廊，不重复读取文件。
     ///
     /// 适用场景：Markdown 或 `image.show`。示例：同一路径第二次请求 -> 复用缓存。
-    fn request_local_image(&mut self, path: PathBuf, gallery: bool) {
+    pub fn request_local_image(&mut self, path: PathBuf, gallery: bool) {
         if self.local_images.ready(&path).is_some() {
             if gallery {
                 self.show_gallery_image(path);
@@ -34,7 +34,7 @@ pub trait LocalImageActions: WorkspaceHost {
     /// 显式刷新一张图片：未缓存时加载；已缓存时后台对比 mtime + 长度，变了才重新解码。
     ///
     /// 适用场景：Live Panel 重新设置同一路径（被覆盖的 screenshot.png）。
-    fn refresh_local_image(&mut self, path: PathBuf) {
+    pub fn refresh_local_image(&mut self, path: PathBuf) {
         let known = match self.local_images.begin_refresh(&path) {
             local_image::ImageRefresh::Pending => return,
             local_image::ImageRefresh::Load => None,
@@ -67,7 +67,7 @@ pub trait LocalImageActions: WorkspaceHost {
     ///
     /// Example: `/r/a.png` decoded while the gallery waits -> `ImageReady`, gallery shows it;
     /// the 65th image also evicts the least recently used one -> `ImageEvicted`.
-    fn local_image_loaded(
+    pub fn local_image_loaded(
         &mut self,
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
@@ -90,13 +90,13 @@ pub trait LocalImageActions: WorkspaceHost {
     /// Release one image's pixels; the frontend drops its texture.
     ///
     /// Example: a Live Panel deletes its screenshot -> pixels gone, `ImageEvicted`.
-    fn release_local_image(&mut self, path: &Path) {
+    pub fn release_local_image(&mut self, path: &Path) {
         if self.local_images.release(path) {
             self.push_effect(Effect::ImageEvicted(path.to_path_buf()));
         }
     }
     /// Share the gallery state with native and terminal renderers. Example: closed -> None.
-    fn image_gallery(&self) -> Option<(uiloop::OverlayId, &local_image::ImageGalleryState)> {
+    pub fn image_gallery(&self) -> Option<(uiloop::OverlayId, &local_image::ImageGalleryState)> {
         let (id, entry) = self.visible_layer(LayerKind::ImageGallery)?;
         match &entry.layer {
             AppLayer::ImageGallery(gallery) => Some((id, gallery)),
@@ -104,7 +104,7 @@ pub trait LocalImageActions: WorkspaceHost {
         }
     }
     /// Append without interrupting the current image or a newer modal. Example: first image -> open.
-    fn show_gallery_image(&mut self, path: PathBuf) {
+    pub fn show_gallery_image(&mut self, path: PathBuf) {
         if let Some(id) = self.layer_id(LayerKind::ImageGallery)
             && let Some(ScopedLayer {
                 layer: AppLayer::ImageGallery(gallery),
@@ -119,7 +119,7 @@ pub trait LocalImageActions: WorkspaceHost {
         }
     }
     /// Apply a queued navigation to its originating instance. Example: Right -> next cached image.
-    fn move_image_gallery(&mut self, id: uiloop::OverlayId, delta: isize) {
+    pub fn move_image_gallery(&mut self, id: uiloop::OverlayId, delta: isize) {
         if let Some(ScopedLayer {
             layer: AppLayer::ImageGallery(gallery),
             ..
@@ -130,9 +130,8 @@ pub trait LocalImageActions: WorkspaceHost {
         }
     }
     /// Clear the gallery's deferred display requests and release its instance. Example: close after Next.
-    fn close_image_gallery(&mut self, id: uiloop::OverlayId) {
+    pub fn close_image_gallery(&mut self, id: uiloop::OverlayId) {
         self.local_images.cancel_gallery_waiters();
         self.overlays.remove(id);
     }
 }
-impl<H: WorkspaceHost> LocalImageActions for H {}

@@ -7,29 +7,30 @@ use super::*;
 
 impl GsdvGuiApp {
     pub(super) fn open_notifications(&mut self) {
-        if self.layer(LayerKind::Notifications).is_none() {
-            self.common.notification_return_context = self.capture_notification_return_context();
-            self.set_layer(LayerKind::Notifications, Some(AppLayer::Notifications));
+        if self.ctl.layer(LayerKind::Notifications).is_none() {
+            self.ctl.notification_return_context = self.capture_notification_return_context();
+            self.ctl
+                .set_layer(LayerKind::Notifications, Some(AppLayer::Notifications));
         }
-        self.common.notifications.scroll_to_bottom = true;
+        self.ctl.notifications.scroll_to_bottom = true;
     }
 
     pub(super) fn toggle_notifications(&mut self) {
-        if self.layer(LayerKind::Notifications).is_some() {
-            self.close_notifications_restoring_route();
+        if self.ctl.layer(LayerKind::Notifications).is_some() {
+            self.ctl.close_notifications_restoring_route();
         } else {
             self.open_notifications();
         }
     }
 
     pub(super) fn capture_notification_return_context(&self) -> Option<NotificationReturnContext> {
-        let workspace = self.current_workspace()?;
+        let workspace = self.ctl.current_workspace()?;
         Some(NotificationReturnContext {
-            workspace: self.active_workspace_id(),
+            workspace: self.ctl.active_workspace_id(),
             center_mode: workspace.center_mode,
             previous_center_mode: workspace.previous_center_mode,
-            workspace_terminal_open: self.workspace_terminal_drawer_is_open(),
-            helix_open: self.helix_drawer_is_open(),
+            workspace_terminal_open: self.ctl.workspace_terminal_drawer_is_open(),
+            helix_open: self.ctl.helix_drawer_is_open(),
         })
     }
 
@@ -37,6 +38,7 @@ impl GsdvGuiApp {
     pub(super) fn toast_overlay(&self, ctx: &egui::Context) {
         let now = Instant::now();
         let mut visible = self
+            .ctl
             .toasts()
             .rev()
             .take_while(|(_, toast)| now.duration_since(toast.created_at) < TOAST_LIFETIME)

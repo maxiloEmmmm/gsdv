@@ -40,11 +40,11 @@ pub fn spotlight_entry_is_stopped(entry: &SpotlightAgentEntry) -> bool {
 }
 
 /// Shared spotlight operations for a workspace event loop.
-pub trait SpotlightActions: WorkspaceHost {
+impl WorkspaceController {
     /// Returns the stable id for one workspace Agent slot.
     ///
     /// Example: workspace 0 main slot -> `gsdv-abc`.
-    fn spotlight_agent_id(&self, workspace_index: usize, slot: &AgentSlotId) -> Option<String> {
+    pub fn spotlight_agent_id(&self, workspace_index: usize, slot: &AgentSlotId) -> Option<String> {
         let workspace = self
             .workspace
             .slots
@@ -62,14 +62,19 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Returns one Agent's persisted spotlight priority level.
     ///
     /// Example: registered at level 1 -> `Some(1)`.
-    fn spotlight_agent_level(&self, workspace_index: usize, slot: &AgentSlotId) -> Option<u8> {
+    pub fn spotlight_agent_level(&self, workspace_index: usize, slot: &AgentSlotId) -> Option<u8> {
         let agent_id = self.spotlight_agent_id(workspace_index, slot)?;
         self.spotlight_agents.get(&agent_id).copied()
     }
     /// Adds one Agent to spotlight or changes its persisted priority level.
     ///
     /// Example: ordinary Agent tab -> level 1 -> starred tab at priority 1.
-    fn set_agent_spotlight_level(&mut self, workspace_index: usize, slot: AgentSlotId, level: u8) {
+    pub fn set_agent_spotlight_level(
+        &mut self,
+        workspace_index: usize,
+        slot: AgentSlotId,
+        level: u8,
+    ) {
         let Some(agent_id) = self.spotlight_agent_id(workspace_index, &slot) else {
             return;
         };
@@ -82,7 +87,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Removes one Agent from spotlight without closing its underlying tab.
     ///
     /// Example: registered Agent -> cancel registration -> ordinary Agent tab.
-    fn remove_agent_spotlight(&mut self, workspace_index: usize, slot: AgentSlotId) {
+    pub fn remove_agent_spotlight(&mut self, workspace_index: usize, slot: AgentSlotId) {
         let Some(agent_id) = self.spotlight_agent_id(workspace_index, &slot) else {
             return;
         };
@@ -97,7 +102,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Applies the persisted rank-mode switch and reconciles the current leader.
     ///
     /// Example: disabled -> enabled -> select the first sorted spotlight Agent.
-    fn set_spotlight_rank_mode(&mut self, enabled: bool) {
+    pub fn set_spotlight_rank_mode(&mut self, enabled: bool) {
         if self.spotlight_rank_mode == enabled {
             return;
         }
@@ -110,7 +115,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Seeds runtime stop order for persisted stopped Agents during app startup.
     ///
     /// Example: two stored Idle Agents -> deterministic stop order 0 then 1.
-    fn initialize_spotlight_stopped_order(&mut self) {
+    pub fn initialize_spotlight_stopped_order(&mut self) {
         let stopped_ids = self
             .workspace
             .slots
@@ -137,7 +142,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Updates runtime stop order from one Agent slot's current state.
     ///
     /// Example: manually stopped Unknown Agent -> assign the next stop sequence.
-    fn sync_spotlight_slot_stop_order(&mut self, workspace_index: usize, slot: &AgentSlotId) {
+    pub fn sync_spotlight_slot_stop_order(&mut self, workspace_index: usize, slot: &AgentSlotId) {
         let Some(agent_id) = self.spotlight_agent_id(workspace_index, slot) else {
             return;
         };
@@ -149,7 +154,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Updates runtime stop order directly from a hook activity transition.
     ///
     /// Example: Busy -> Error -> assign stop sequence; Error -> Busy -> clear it.
-    fn sync_spotlight_hook_activity(&mut self, agent_id: &str, activity: WorkspaceActivity) {
+    pub fn sync_spotlight_hook_activity(&mut self, agent_id: &str, activity: WorkspaceActivity) {
         let stopped = spotlight_activity_is_stopped(activity)
             || self.spotlight_agent_manually_stopped(agent_id);
         self.record_spotlight_stopped_state(agent_id, stopped);
@@ -158,7 +163,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Finds whether one stable Agent id is currently manually stopped.
     ///
     /// Example: a late Busy hook after manual stop -> true keeps its stop order.
-    fn spotlight_agent_manually_stopped(&self, agent_id: &str) -> bool {
+    pub fn spotlight_agent_manually_stopped(&self, agent_id: &str) -> bool {
         self.workspace
             .slots
             .iter()
@@ -186,7 +191,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Records or clears one Agent's runtime stop sequence.
     ///
     /// Example: first stopped transition -> sequence 4; repeated Idle -> keep 4.
-    fn record_spotlight_stopped_state(&mut self, agent_id: &str, stopped: bool) {
+    pub fn record_spotlight_stopped_state(&mut self, agent_id: &str, stopped: bool) {
         if stopped {
             if self.spotlight_stopped_order.contains_key(agent_id) {
                 return;
@@ -202,7 +207,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Enters the global Agent browser and temporarily forces its dark theme.
     ///
     /// Example: workspace rail spotlight button -> dark global Agent list.
-    fn enter_spotlight_mode(&mut self) {
+    pub fn enter_spotlight_mode(&mut self) {
         if self.router.current().spotlight {
             return;
         }
@@ -223,7 +228,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Exits spotlight mode and keeps the selected Agent as the active workspace target.
     ///
     /// Example: selected reader Agent -> exit -> reader workspace Agent tab.
-    fn exit_spotlight_mode(&mut self) {
+    pub fn exit_spotlight_mode(&mut self) {
         if !self.router.current().spotlight {
             return;
         }
@@ -232,7 +237,7 @@ pub trait SpotlightActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Apply the theme of the selected layout, including on history traversal. Example: Back -> light workspace.
-    fn sync_spotlight_theme(&mut self) {
+    pub fn sync_spotlight_theme(&mut self) {
         let mode = if self.router.current().spotlight {
             let current = self.workspace.theme_mode;
             self.spotlight_return_theme.get_or_insert(current);
@@ -248,7 +253,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Collects spotlight Agents and orders stopped/error entries before active entries.
     ///
     /// Example: `[Busy A, Idle B]` -> `[Idle B, Busy A]`.
-    fn spotlight_agents(&self) -> Vec<SpotlightAgentEntry> {
+    pub fn spotlight_agents(&self) -> Vec<SpotlightAgentEntry> {
         let mut entries = Vec::new();
         for (workspace_index, workspace) in self
             .workspace
@@ -304,7 +309,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Selects a new first Agent only when rank mode observes a leader change.
     ///
     /// Example: level-1 Agent stops before current level-2 leader -> switch once.
-    fn reconcile_spotlight_leader(&mut self) {
+    pub fn reconcile_spotlight_leader(&mut self) {
         if !self.spotlight_rank_mode {
             self.spotlight_leader_agent_id = None;
             return;
@@ -332,7 +337,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Selects the first spotlight Agent when the current target is no longer a member.
     ///
     /// Example: remove selected member -> select the next sorted member.
-    fn normalize_spotlight_selection(&mut self) {
+    pub fn normalize_spotlight_selection(&mut self) {
         let entries = self.spotlight_agents();
         let current_slot = self.active_agent_slot();
         if entries.iter().any(|entry| {
@@ -348,7 +353,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Routes Agent input and terminal rendering to one spotlight entry.
     ///
     /// Example: click Agent from workspace 2 -> workspace 2 main terminal owns input.
-    fn prepare_spotlight_workspace(&mut self, workspace_index: usize, slot: AgentSlotId) {
+    pub fn prepare_spotlight_workspace(&mut self, workspace_index: usize, slot: AgentSlotId) {
         self.activate_workspace_route(workspace_index);
         self.replace_workspace_page(workspace_index, CenterMode::Agent);
         if let Some(workspace) = self
@@ -381,4 +386,3 @@ pub trait SpotlightActions: WorkspaceHost {
         self.set_active_agent_slot(workspace_index, slot);
     }
 }
-impl<H: WorkspaceHost> SpotlightActions for H {}

@@ -18,7 +18,7 @@ impl GsdvGuiApp {
         self.pending_font_settings_save = false;
         self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
         let settings = self.font_settings.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let _ =
                 gsdv_core::task::spawn_blocking(move || data::save_font_settings(&settings)).await;
         });
@@ -29,7 +29,7 @@ impl GsdvGuiApp {
         let pending = std::mem::take(&mut self.pending_markdown_reparse);
         for ws in pending {
             let Some(text) = self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter()
@@ -48,7 +48,7 @@ impl GsdvGuiApp {
         let mut changed = false;
         for ws in pending {
             if let Some(slot) = self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter_mut()
@@ -60,7 +60,7 @@ impl GsdvGuiApp {
             }
         }
         if changed {
-            self.common.workspace.mark_workspace_store_dirty();
+            self.ctl.workspace.mark_workspace_store_dirty();
         }
     }
 
@@ -70,7 +70,7 @@ impl GsdvGuiApp {
             return;
         }
         self.pending_input_repaint = false;
-        self.request_app_repaint();
+        self.ctl.request_app_repaint();
     }
 
     /// 后台读取字体文件并构建 egui 字体定义。
@@ -82,7 +82,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event_settings = settings.clone();
             let fonts =
                 gsdv_core::task::spawn_blocking(move || build_runtime_font_definitions(&settings))
@@ -108,16 +108,16 @@ impl GsdvGuiApp {
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = ctx.clone();
-        let dark = self.common.workspace.theme_mode == theme::ThemeMode::Dark;
-        let origin = self.markdown_origin(
-            self.common
+        let dark = self.ctl.workspace.theme_mode == theme::ThemeMode::Dark;
+        let origin = self.ctl.markdown_origin(
+            self.ctl
                 .workspace
                 .slots
                 .iter()
                 .find(|slot| slot.id == ws)
                 .and_then(|slot| slot.document.absolute_path.as_deref()),
         );
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = gsdv_core::task::spawn_blocking(move || {
                 let source_hash = markdown_text_hash(&text);
                 let outline_entries = markdown_outline_entries(&text);
@@ -156,9 +156,9 @@ impl GsdvGuiApp {
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let fonts = self.egui_ctx.clone();
-        let dark = self.common.workspace.theme_mode == theme::ThemeMode::Dark;
-        let origin = self.markdown_origin(Some(&absolute));
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        let dark = self.ctl.workspace.theme_mode == theme::ThemeMode::Dark;
+        let origin = self.ctl.markdown_origin(Some(&absolute));
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => gsdv_core::task::spawn_blocking(move || {
                     let mut preview_blocks = markdown_preview::parse(&text);
@@ -206,7 +206,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = gsdv_core::task::spawn_blocking(move || {
                 build_recent_markdown_diff_prompt(&workspace_root, &recent_paths, since_ms)
             })
@@ -224,7 +224,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event = match task {
                 FileMutationTask::CreateMarkdown {
                     ws,
@@ -304,7 +304,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event_path = path.clone();
             let result = gsdv_core::task::spawn_blocking(move || {
                 save_color_image_png(&path, &image)?;
@@ -329,7 +329,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let request_path = screenshot_request_path();
             let result = match tokio::fs::read_to_string(&request_path).await {
                 Ok(command) => match tokio::fs::remove_file(&request_path).await {

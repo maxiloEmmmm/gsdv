@@ -1693,10 +1693,12 @@ impl PanelView {
 /// 把面板 UI 命令投递到唯一事件队列。
 pub(super) fn queue_panel_commands(app: &WorkspaceApp, commands: Vec<PanelUiCommand>) {
     for command in commands {
-        app.queue_app_event(AppEvent::Workspace(WorkspaceApp::live_panel_command_event(
-            app.layer_id(LayerKind::LivePanel),
-            command,
-        )));
+        app.queue_frontend_event(AppEvent::Workspace(
+            shared::WorkspaceController::live_panel_command_event(
+                app.ctl.layer_id(LayerKind::LivePanel),
+                command,
+            ),
+        ));
     }
 }
 
@@ -1716,14 +1718,14 @@ impl TuiState {
 
     /// pane 布局用的主体：右 / 下分屏时让出面板区域。
     pub(super) fn panel_split_body(&self, app: &WorkspaceApp, body: TuiRect) -> TuiRect {
-        split_area(app.active_workspace_panels(), body, self.size)
+        split_area(app.ctl.active_workspace_panels(), body, self.size)
     }
 
     fn active_workspace_key(app: &WorkspaceApp) -> String {
-        app.common
+        app.ctl
             .workspace
             .slots
-            .get(app.active_workspace())
+            .get(app.ctl.active_workspace())
             .map(|slot| &slot.data)
             .map(|workspace| workspace.path.display().to_string())
             .unwrap_or_default()
@@ -1733,26 +1735,27 @@ impl TuiState {
     pub(super) fn sync_live_panel(&mut self, app: &mut WorkspaceApp) {
         let area = self.live_panel_area();
         let modal = |layout| placement_kind(layout, area) == PlacementKind::Modal;
-        app.common.panel_modal_fit = app_panel::PanelModalFit {
+        app.ctl.panel_modal_fit = app_panel::PanelModalFit {
             auto: modal(PanelLayout::Auto),
             right: modal(PanelLayout::Right),
             bottom: modal(PanelLayout::Bottom),
         };
-        app.sync_live_panel_overlay();
+        app.ctl.sync_live_panel_overlay();
         let viewports = self.live_panel_viewports(app, area);
-        if *app.common.panels.viewports() != viewports {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+        if *app.ctl.panels.viewports() != viewports {
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
                 PanelAppEvent::Viewports(viewports),
             )));
         }
         let workspace = Self::active_workspace_key(app);
         let panel = app
+            .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.visible());
         let mut requests = Vec::new();
         let mut builds = Vec::new();
         if self.panel_view.sync(
-            app.common.panels.rev(),
+            app.ctl.panels.rev(),
             &workspace,
             panel,
             Instant::now(),
@@ -1776,7 +1779,7 @@ impl TuiState {
         for (workbench, id, input) in builds {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
-            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+            gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
                 let result = gsdv_core::task::spawn_blocking(move || {
                     crate::workspace::panel::sync::build_panel_chart(&input, Some(&background))
                 })
@@ -1795,7 +1798,7 @@ impl TuiState {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
-            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+            gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
                 // 面板的块没有 Markdown 文件：`file=` / fetch 引用报出可读错误（面板图表保持内联）。
                 let (result, meta) =
                     gsdv_core::task::spawn_blocking(move || request.build(None, &background))
@@ -1819,13 +1822,13 @@ impl TuiState {
             let place = placement_for(layout, split, area, self.size);
             panel_body(&place).map(|body| PanelViewport::from_cells(body.width, body.height))
         };
-        let panels = app.active_workspace_panels();
+        let panels = app.ctl.active_workspace_panels();
         PanelViewports {
             workspace: app
-                .common
+                .ctl
                 .workspace
                 .slots
-                .get(app.active_workspace())
+                .get(app.ctl.active_workspace())
                 .map(|slot| &slot.data)
                 .map(|workspace| workspace.path.clone()),
             layouts: LayoutViewports {
@@ -1849,6 +1852,7 @@ impl TuiState {
     pub(super) fn next_live_panel_frame(&self, app: &WorkspaceApp) -> Option<Instant> {
         let now = Instant::now();
         let panel = app
+            .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.visible())?;
         let mut next = self.panel_view.next_frame(now);
@@ -1876,10 +1880,11 @@ impl TuiState {
 
     /// Render the matching placement pass, using the stack as modal owner.
     fn draw_panel_placement(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp, modal: bool) {
-        if modal != app.layer(LayerKind::LivePanel).is_some() {
+        if modal != app.ctl.layer(LayerKind::LivePanel).is_some() {
             return;
         }
         let visible = app
+            .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.visible().map(|panel| (panels, panel)));
         let Some((panels, panel)) = visible else {
@@ -1902,7 +1907,7 @@ impl TuiState {
             &workspace,
             place,
             false,
-            &app.common.local_images,
+            &app.ctl.local_images,
             &mut self.hit_regions,
             Instant::now(),
         );
@@ -1921,6 +1926,7 @@ impl TuiState {
             return true;
         }
         let active = app
+            .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.active());
         let kind = active.map(|panel| placement_kind(panel.layout(), self.live_panel_area()));

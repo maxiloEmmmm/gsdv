@@ -7,7 +7,7 @@ use super::*;
 impl GsdvGuiApp {
     pub(super) fn markdown_surface(&mut self, ui: &mut Ui, active_mode: CenterMode) {
         self.ensure_active_document_loaded();
-        let document_error = self.active_document().and_then(|document| {
+        let document_error = self.ctl.active_document().and_then(|document| {
             document
                 .load_error
                 .as_ref()
@@ -85,23 +85,23 @@ impl GsdvGuiApp {
                             scroll_y,
                             |app, ui, scroll_y| {
                                 let empty = app
-                                    .active_document()
+                                    .ctl.active_document()
                                     .is_none_or(|document| document.text.trim().is_empty());
                                 if empty {
                                     empty_document_panel(
                                         ui,
                                         i18n::text(
-                                            app.common.app_language,
+                                            app.ctl.app_language,
                                             "Select a markdown file to preview rendered content.",
                                         ),
-                                        app.common.app_language,
+                                        app.ctl.app_language,
                                     );
                                     scroll_y
                                 } else {
                                     let preview_width = (ui.available_width() - 4.0).max(80.0);
                                     let preview_height = ui.available_height().max(120.0);
-                                    let theme_mode = app.common.workspace.theme_mode;
-                                    let document_index = app.active_workspace();
+                                    let theme_mode = app.ctl.workspace.theme_mode;
+                                    let document_index = app.ctl.active_workspace();
                                     let mut chart_commands = Vec::new();
                                     let mut chart_next_frame = None;
                                     let next_scroll_y = ui.scope(|ui| {
@@ -242,7 +242,7 @@ impl GsdvGuiApp {
                                 let editor_font = effective_editor_font_id(&app.font_settings);
                                 let editor_interactive = !app.suppress_editor_input
                                     && app.center_surface_accepts_keyboard_input();
-                                let workspace_index = app.active_workspace();
+                                let workspace_index = app.ctl.active_workspace();
                                 let mut document_changed = false;
                                 let mut edited_path = None;
                                 let offset_y = if let Some((document, view)) =
@@ -320,19 +320,19 @@ impl GsdvGuiApp {
                                     empty_document_panel(
                                         ui,
                                         i18n::text(
-                                            app.common.app_language,
+                                            app.ctl.app_language,
                                             "Select a markdown file to start editing.",
                                         ),
-                                        app.common.app_language,
+                                        app.ctl.app_language,
                                     );
                                     scroll_y
                                 };
                                 if document_changed {
-                                    let ws = app.common.workspace.slots[workspace_index].id;
+                                    let ws = app.ctl.workspace.slots[workspace_index].id;
                                     app.pending_markdown_reparse.insert(ws);
                                 }
                                 if let Some(path) = edited_path {
-                                    app.record_recent_markdown_access(workspace_index, path);
+                                    app.ctl.record_recent_markdown_access(workspace_index, path);
                                 }
                                 offset_y
                             },
@@ -355,6 +355,7 @@ impl GsdvGuiApp {
         add_content: impl FnOnce(&mut Self, &mut Ui, f32) -> f32,
     ) -> f32 {
         let outline_collapsed = self
+            .ctl
             .current_workspace()
             .is_some_and(|workspace| workspace.markdown_outline_collapsed);
         if outline_collapsed {
@@ -367,14 +368,14 @@ impl GsdvGuiApp {
         let mut next_scroll_y = scroll_y;
         let mut target_scroll_y = None;
         let mut collapse_outline = false;
-        let active_workspace = self.active_workspace();
+        let active_workspace = self.ctl.active_workspace();
         StripBuilder::new(ui)
             .size(Size::exact(outline_width))
             .size(Size::exact(8.0))
             .size(Size::remainder())
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
-                    if let Some(document) = self.active_document() {
+                    if let Some(document) = self.ctl.active_document() {
                         let heading_offsets = use_preview_offsets.then(|| {
                             self.active_view().map_or(&[][..], |view| {
                                 view.markdown_preview_heading_offsets.as_slice()
@@ -390,7 +391,7 @@ impl GsdvGuiApp {
                             outline_width,
                             height,
                             scroll_y,
-                            self.common.app_language,
+                            self.ctl.app_language,
                         );
                         target_scroll_y = result.scroll_target;
                         collapse_outline = result.collapse_outline;
@@ -403,7 +404,7 @@ impl GsdvGuiApp {
             });
         if collapse_outline {
             self.pending_markdown_outline_collapse
-                .insert(self.active_workspace_id());
+                .insert(self.ctl.active_workspace_id());
         }
         next_scroll_y
     }

@@ -5,18 +5,18 @@ pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl GsdvGuiApp {
     /// Present one conversation beside the graph, e.g. a selected M leaves the other agents unrendered.
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
-        let index = self.active_workspace();
-        let path = self.common.workspace.slots[index].data.path.clone();
+        let index = self.ctl.active_workspace();
+        let path = self.ctl.workspace.slots[index].data.path.clone();
         let selected = self
-            .common
+            .ctl
             .workspace
             .nmk_view(&path)
             .and_then(|view| view.selected.clone());
         let empty = WorkspaceNodes::default();
-        let view = self.common.workspace.nmk_view(&path).unwrap_or(&empty);
-        let workspace = &self.common.workspace.slots[index].data;
+        let view = self.ctl.workspace.nmk_view(&path).unwrap_or(&empty);
+        let workspace = &self.ctl.workspace.slots[index].data;
         if let Some(error) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get(index)
@@ -26,7 +26,7 @@ impl GsdvGuiApp {
             egui_antd::typography(ui, egui_antd::TextKind::Secondary, error);
         }
         // 不致命的加载提示（顶层规格不参与 NMK、规格分支不可用的仓库等）。
-        if let Some(slot) = self.common.workspace.slots.get(index) {
+        if let Some(slot) = self.ctl.workspace.slots.get(index) {
             for notice in &slot.workflow.notices {
                 egui_antd::typography(ui, egui_antd::TextKind::Warning, notice);
             }
@@ -37,7 +37,7 @@ impl GsdvGuiApp {
         let mut node_action = None;
         let mut pause_action = None;
         let mut open_overview = false;
-        let language = self.common.app_language;
+        let language = self.ctl.app_language;
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
@@ -53,12 +53,12 @@ impl GsdvGuiApp {
                     .active_manager
                     .as_deref()
                     .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
-                language: self.common.app_language,
+                language: self.ctl.app_language,
             },
             |id| {
                 crate::nmk_canvas::NodeActivity::of(
-                    self.common.workspace.nmk_node_busy(&path, id),
-                    self.common.workspace.nmk_provider_retry(&path, id),
+                    self.ctl.workspace.nmk_node_busy(&path, id),
+                    self.ctl.workspace.nmk_provider_retry(&path, id),
                 )
             },
             |ui, id| {
@@ -77,17 +77,17 @@ impl GsdvGuiApp {
                 }
             },
         ) {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Canvas(path.clone(), action),
             )));
         }
         let owner = self
-            .common
+            .ctl
             .workspace
             .nmk_view(&path)
             .and_then(|v| v.workflow_node.clone())
             .or_else(|| {
-                self.common
+                self.ctl
                     .workspace
                     .nmk_view(&path)?
                     .requirements
@@ -104,7 +104,7 @@ impl GsdvGuiApp {
             if ui
                 .selectable_label(
                     selected.is_some(),
-                    i18n::text(self.common.app_language, "Agent"),
+                    i18n::text(self.ctl.app_language, "Agent"),
                 )
                 .clicked()
             {
@@ -112,7 +112,7 @@ impl GsdvGuiApp {
             }
         });
         if let Some(action) = tab_action {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Canvas(path.clone(), action),
             )));
         }
@@ -134,7 +134,7 @@ impl GsdvGuiApp {
             let graph = view
                 .canvas
                 .columns(&workspace.nmk, &view.requirements, &view.facts);
-            crate::nmk_canvas::workspace_summary(ui, graph, self.common.app_language);
+            crate::nmk_canvas::workspace_summary(ui, graph, self.ctl.app_language);
         }
         if let Some(target) = step_target.as_ref() {
             match target {
@@ -148,7 +148,7 @@ impl GsdvGuiApp {
         }
         if let Some(target) = step_target
             && self
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get(index)
@@ -156,25 +156,23 @@ impl GsdvGuiApp {
                 .and_then(|state| state.editor.as_ref())
                 .is_some_and(|editor| editor.target == target)
         {
-            let preview = self.common.workspace.slots[index]
-                .workflow
-                .preview_fragments;
+            let preview = self.ctl.workspace.slots[index].workflow.preview_fragments;
             ui.horizontal(|ui| {
-                let language = self.common.app_language;
+                let language = self.ctl.app_language;
                 let toggle = if preview { "Edit" } else { "Preview" };
                 if secondary_action(ui, i18n::text(language, toggle)).clicked() {
-                    self.queue_app_event(AppEvent::InputUiCommand(
+                    self.queue_frontend_event(AppEvent::InputUiCommand(
                         UiCommand::ToggleMarkdownEditorPreview,
                     ));
                 }
                 if primary_action(ui, i18n::text(language, "Save")).clicked() {
-                    self.queue_app_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
+                    self.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
                 }
             });
             self.workflow_step_editor_surface_inner(ui, true);
         }
         if let Some(action) = pause_action {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Canvas(path.clone(), action),
             )));
         }
@@ -183,7 +181,7 @@ impl GsdvGuiApp {
         }
         if open_overview {
             use gsdv_core::workspace::controller::OverviewEvent;
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
                 OverviewEvent::Open {
                     workspace: path.clone(),
                     panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),

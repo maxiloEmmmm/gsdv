@@ -15,7 +15,7 @@ fn paint(app: &mut GsdvGuiApp, ctx: &egui::Context, events: Vec<egui::Event>) ->
     };
     let mut output = ctx.run_ui(input, |ui| {
         app.process_logic_events(&ui.ctx().clone());
-        let mode = app.current_workspace().unwrap().center_mode;
+        let mode = app.ctl.current_workspace().unwrap().center_mode;
         app.workspace_center_surface(ui, mode);
     });
     output.textures_delta.clear();
@@ -25,7 +25,7 @@ fn paint(app: &mut GsdvGuiApp, ctx: &egui::Context, events: Vec<egui::Event>) ->
 /// Waits for a queued disk operation to merge, e.g. save -> clean document.
 fn wait_for(app: &mut GsdvGuiApp, ctx: &egui::Context, ready: impl Fn(&DocumentState) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready(&app.common.workspace.slots[0].document) {
+    while !ready(&app.ctl.workspace.slots[0].document) {
         assert!(
             Instant::now() < deadline,
             "timed out waiting for Markdown file operation"
@@ -89,7 +89,7 @@ fn markdown_editor_workspace_round_trip() {
     let shortcut = |key| key_input(key, egui::Modifiers::COMMAND).events;
     paint(&mut app, &ctx, shortcut(egui::Key::A));
     assert_eq!(
-        app.docs[&app.common.workspace.slots[0].id]
+        app.docs[&app.ctl.workspace.slots[0].id]
             .editor
             .selection()
             .unwrap()
@@ -108,21 +108,21 @@ fn markdown_editor_workspace_round_trip() {
             active_range_chars: Some(0..8),
         })],
     );
-    assert_eq!(app.common.workspace.slots[0].document.text, "initial");
+    assert_eq!(app.ctl.workspace.slots[0].document.text, "initial");
     assert!(app.pending_markdown_reparse.is_empty());
-    assert!(!app.common.workspace.slots[0].document.is_dirty());
+    assert!(!app.ctl.workspace.slots[0].document.is_dirty());
     paint(&mut app, &ctx, vec![ime("中文")]);
-    assert_eq!(app.common.workspace.slots[0].document.text, "中文");
-    assert!(app.common.workspace.slots[0].document.is_dirty());
+    assert_eq!(app.ctl.workspace.slots[0].document.text, "中文");
+    assert!(app.ctl.workspace.slots[0].document.is_dirty());
     paint(&mut app, &ctx, shortcut(egui::Key::Z));
-    assert_eq!(app.common.workspace.slots[0].document.text, "initial");
-    assert!(!app.common.workspace.slots[0].document.is_dirty());
+    assert_eq!(app.ctl.workspace.slots[0].document.text, "initial");
+    assert!(!app.ctl.workspace.slots[0].document.is_dirty());
     paint(&mut app, &ctx, shortcut(egui::Key::A));
     paint(&mut app, &ctx, vec![ime("中文")]);
 
     // Save and reparse consume the same owner events used by the shell.
-    app.queue_app_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
-    app.queue_app_event(AppEvent::ProcessPendingMarkdownReparse);
+    app.queue_frontend_event(AppEvent::InputUiCommand(UiCommand::SaveDocument));
+    app.queue_frontend_event(AppEvent::ProcessPendingMarkdownReparse);
     wait_for(&mut app, &ctx, |doc| doc.saved_text == "中文");
     assert_eq!(fs::read_to_string(&note).unwrap(), "中文");
     paint(
@@ -130,19 +130,19 @@ fn markdown_editor_workspace_round_trip() {
         &ctx,
         key_input(egui::Key::ArrowLeft, egui::Modifiers::SHIFT).events,
     );
-    let selection = app.docs[&app.common.workspace.slots[0].id]
+    let selection = app.docs[&app.ctl.workspace.slots[0].id]
         .editor
         .selection()
         .unwrap();
     assert_eq!(selection.primary.index.0, 1);
     assert_eq!(selection.secondary.index.0, 2);
 
-    app.queue_app_event(AppEvent::InputUiCommand(
+    app.queue_frontend_event(AppEvent::InputUiCommand(
         UiCommand::ToggleMarkdownEditorPreview,
     ));
     let mut preview = paint(&mut app, &ctx, vec![]);
     assert_eq!(
-        app.current_workspace().unwrap().center_mode,
+        app.ctl.current_workspace().unwrap().center_mode,
         CenterMode::Preview
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -156,16 +156,16 @@ fn markdown_editor_workspace_round_trip() {
         thread::sleep(Duration::from_millis(5));
         preview = paint(&mut app, &ctx, vec![]);
     }
-    app.queue_app_event(AppEvent::InputUiCommand(
+    app.queue_frontend_event(AppEvent::InputUiCommand(
         UiCommand::ToggleMarkdownEditorPreview,
     ));
     paint(&mut app, &ctx, vec![]);
     assert_eq!(
-        app.current_workspace().unwrap().center_mode,
+        app.ctl.current_workspace().unwrap().center_mode,
         CenterMode::Editor
     );
     assert_eq!(
-        app.docs[&app.common.workspace.slots[0].id]
+        app.docs[&app.ctl.workspace.slots[0].id]
             .editor
             .selection()
             .unwrap(),
@@ -173,16 +173,17 @@ fn markdown_editor_workspace_round_trip() {
     );
 
     fs::write(&note, "新中文").unwrap();
-    app.reload_clean_selected_documents(&BTreeSet::from([0]));
+    app.ctl
+        .reload_clean_selected_documents(&BTreeSet::from([0]));
     wait_for(&mut app, &ctx, |doc| doc.text == "新中文");
     paint(&mut app, &ctx, vec![]);
-    let reloaded = app.docs[&app.common.workspace.slots[0].id]
+    let reloaded = app.docs[&app.ctl.workspace.slots[0].id]
         .editor
         .selection()
         .unwrap();
     assert_eq!(reloaded.primary.index.0, 2);
     assert_eq!(reloaded.secondary.index.0, 3);
-    assert!(!app.common.workspace.slots[0].document.is_dirty());
+    assert!(!app.ctl.workspace.slots[0].document.is_dirty());
     drop(app);
     fs::remove_dir_all(root).unwrap();
 }

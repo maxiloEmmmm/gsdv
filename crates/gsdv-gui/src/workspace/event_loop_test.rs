@@ -98,7 +98,7 @@ impl EframeSim {
 
     fn run_frame(&mut self, app: &mut GsdvGuiApp) {
         assert!(
-            app.common.workspace.workspace_store_dirty_at.is_none(),
+            app.ctl.workspace.workspace_store_dirty_at.is_none(),
             "测试不能触发 store 写入"
         );
         let raw_input = egui::RawInput {
@@ -194,7 +194,7 @@ fn sim_app(sim: &EframeSim) -> GsdvGuiApp {
         spotlight_rank_mode: false,
     });
     // 不读用户设置里的番茄钟等定时功能，只保留确定的帧率。
-    app.common.runtime_settings = RuntimeSettings {
+    app.ctl.runtime_settings = RuntimeSettings {
         max_frame_rate: TEST_FPS,
         ..RuntimeSettings::default()
     };
@@ -419,22 +419,23 @@ fn expired_toasts_are_removed_by_event_not_by_paint() {
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
     });
-    app.push_global_layer(AppLayer::Toast(Toast {
+    app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "old".into(),
         level: gsdv_core::workspace::model::ToastLevel::Info,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
     }));
-    app.push_toast("fresh", ToastLevel::Info);
-    assert_eq!(app.next_toast_expiration_delay(), Some(Duration::ZERO));
+    app.ctl.push_toast("fresh", ToastLevel::Info);
+    assert_eq!(app.ctl.next_toast_expiration_delay(), Some(Duration::ZERO));
 
     app.drain_app_events(&ctx, Instant::now(), Duration::from_millis(50));
 
     let messages: Vec<_> = app
+        .ctl
         .toasts()
         .map(|(_, toast)| toast.message.as_str())
         .collect();
     assert_eq!(messages, ["fresh"]);
-    assert!(app.next_toast_expiration_delay().unwrap() > Duration::from_secs(3));
+    assert!(app.ctl.next_toast_expiration_delay().unwrap() > Duration::from_secs(3));
 }
 
 /// 窗口隐藏（只跑 logic）：业务截止时间（toast 过期）照样按时触发，且不按帧率空转。
@@ -445,7 +446,7 @@ fn egui_hidden_window_still_runs_business_deadlines_without_spinning() {
     sim.settle(&mut app);
 
     sim.hidden = true;
-    app.push_global_layer(AppLayer::Toast(Toast {
+    app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "expiring".into(),
         level: gsdv_core::workspace::model::ToastLevel::Info,
         created_at: Instant::now() - app_notifications::TOAST_LIFETIME + Duration::from_millis(200),
@@ -454,7 +455,10 @@ fn egui_hidden_window_still_runs_business_deadlines_without_spinning() {
     app.app_event_tx.send(visible_change_event()).unwrap();
     sim.run_for(&mut app, Duration::from_millis(700));
 
-    assert!(app.toasts().next().is_none(), "隐藏时 toast 也应按时过期");
+    assert!(
+        app.ctl.toasts().next().is_none(),
+        "隐藏时 toast 也应按时过期"
+    );
     assert!(
         sim.logic_only_calls <= 6,
         "隐藏时不应按帧率空转：logic 调用 {} 次",

@@ -18,29 +18,30 @@ use std::sync::Arc;
 impl GsdvGuiApp {
     /// 当前 workspace 的视图作用域（派生状态 key 前缀）。
     fn live_panel_scope(&self) -> Option<String> {
-        self.current_workspace()
+        self.ctl
+            .current_workspace()
             .map(|workspace| workspace.path.display().to_string())
     }
 
     /// 绘制前同步派生状态：面板版本不变时立即返回；慢工作派发到后台。
     pub(super) fn sync_live_panel_view(&mut self) {
-        self.sync_live_panel_overlay();
+        self.ctl.sync_live_panel_overlay();
         let Some(scope) = self.live_panel_scope() else {
             return;
         };
-        let rev = self.common.panels.rev();
+        let rev = self.ctl.panels.rev();
         let mut requests = Vec::new();
         let panel = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
-            .and_then(|workspace| self.common.panels.workspace(&workspace.path))
+            .and_then(|workspace| self.ctl.panels.workspace(&workspace.path))
             .and_then(|panels| panels.visible());
         let changed = self.live_panel_view.sync(rev, &scope, panel, &mut requests);
         if changed {
-            self.common.render_dirty = true;
+            self.ctl.render_dirty = true;
         }
         for request in requests {
             self.spawn_live_panel_request(request);
@@ -52,7 +53,7 @@ impl GsdvGuiApp {
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let fonts = repaint_ctx.clone();
             let event = gsdv_core::task::spawn_blocking(move || {
                 request.run_with_fonts(&background, fonts.as_ref())
@@ -81,7 +82,7 @@ impl GsdvGuiApp {
             {
                 let tx = self.app_event_tx.clone();
                 let (key, id, background) = (key.clone(), *id, background.clone());
-                gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+                gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
                     let build_background = background.clone();
                     let result = gsdv_core::task::spawn_blocking(move || {
                         markdown_chart::PreparedChart::build_resolved(
@@ -179,15 +180,15 @@ impl GsdvGuiApp {
         }
         let parsed = matches!(event, LivePanelViewEvent::MarkdownParsed { .. });
         if self.live_panel_view.apply(event) {
-            self.common.render_dirty = true;
+            self.ctl.render_dirty = true;
             if parsed {
                 // md 块里的图片走与文档预览相同的后台加载（已缓存的直接合并）。
                 for path in self.live_panel_view.markdown_image_paths() {
-                    self.request_local_image(path, false);
+                    self.ctl.request_local_image(path, false);
                 }
                 self.live_panel_view
                     .decorate_markdown_images(local_image::LocalImages {
-                        store: &self.common.local_images,
+                        store: &self.ctl.local_images,
                         textures: &self.local_image_textures,
                     });
             }
@@ -206,7 +207,7 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match path {
                 Some(path) => gsdv_core::task::spawn_blocking(move || {
                     crate::workspace::chart_image::load(&path)
@@ -238,8 +239,8 @@ impl GsdvGuiApp {
         &self,
         wants_keyboard_input: bool,
     ) -> Option<LivePanelKeyContext> {
-        let panel = self.active_workspace_panels()?.active()?;
-        let kind = if self.layer(LayerKind::LivePanel).is_some() {
+        let panel = self.ctl.active_workspace_panels()?.active()?;
+        let kind = if self.ctl.layer(LayerKind::LivePanel).is_some() {
             PlacementKind::Modal
         } else {
             self.live_panel_view
@@ -277,7 +278,7 @@ impl GsdvGuiApp {
             return true;
         }
         if !ctx.will_discard() {
-            self.queue_app_event(AppEvent::LivePanelView(
+            self.queue_frontend_event(AppEvent::LivePanelView(
                 LivePanelViewEvent::ReleaseDiagramFocus,
             ));
         }
@@ -286,7 +287,7 @@ impl GsdvGuiApp {
 
     /// 当前 workspace 有面板（Agent 终端让出 F3 / F4 / F6）。
     pub(super) fn active_workspace_has_live_panels(&self) -> bool {
-        self.active_workspace_panels().is_some()
+        self.ctl.active_workspace_panels().is_some()
     }
 
     /// Agent 终端的快捷键范围：有面板时让出 F3 / F4 / F6。
@@ -313,16 +314,17 @@ impl GsdvGuiApp {
             right: modal(PanelLayout::Right),
             bottom: modal(PanelLayout::Bottom),
         };
-        if self.common.panel_modal_fit != fit && !ui.ctx().will_discard() {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::LivePanelFit(fit)));
+        if self.ctl.panel_modal_fit != fit && !ui.ctx().will_discard() {
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::LivePanelFit(fit)));
         }
         let viewports = self.live_panel_viewports(&scope, area, screen);
-        if *self.common.panels.viewports() != viewports && !ui.ctx().will_discard() {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+        if *self.ctl.panels.viewports() != viewports && !ui.ctx().will_discard() {
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
                 PanelAppEvent::Viewports(viewports),
             )));
         }
         let visible = self
+            .ctl
             .active_workspace_panels()
             .and_then(|panels| panels.visible())
             .map(|panel| {
@@ -348,7 +350,8 @@ impl GsdvGuiApp {
         self.workspace_center_surface(&mut rest_ui, mode);
         ui.allocate_rect(area, Sense::hover());
 
-        if placement.kind == PlacementKind::Modal || self.layer(LayerKind::LivePanel).is_some() {
+        if placement.kind == PlacementKind::Modal || self.ctl.layer(LayerKind::LivePanel).is_some()
+        {
             return;
         }
         let mut out = PanelRenderOutput::default();
@@ -360,19 +363,19 @@ impl GsdvGuiApp {
             scope: &scope,
             kind: placement.kind,
             images: local_image::LocalImages {
-                store: &self.common.local_images,
+                store: &self.ctl.local_images,
                 textures: &self.local_image_textures,
             },
             now: Instant::now(),
             mode: theme::current_mode(),
         };
         let Some(panels) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
-            .and_then(|workspace| self.common.panels.workspace(&workspace.path))
+            .and_then(|workspace| self.ctl.panels.workspace(&workspace.path))
         else {
             return;
         };
@@ -403,7 +406,7 @@ impl GsdvGuiApp {
             live_panel::estimated_body(placement.kind, placement.rect)
         };
         let layout = |layout| Some(live_panel::viewport_px(body(layout, None)));
-        let panels = self.active_workspace_panels();
+        let panels = self.ctl.active_workspace_panels();
         let visible = panels
             .and_then(|panels| panels.visible())
             .map(|panel| panel.id.as_str());
@@ -416,6 +419,7 @@ impl GsdvGuiApp {
             });
         PanelViewports {
             workspace: self
+                .ctl
                 .current_workspace()
                 .map(|workspace| workspace.path.clone()),
             layouts: LayoutViewports {
@@ -440,20 +444,20 @@ impl GsdvGuiApp {
 
     /// Paint the modal stack instance. A newer confirmation receives keyboard and pointer input.
     pub(super) fn paint_live_panel_modal(&mut self, ctx: &egui::Context) {
-        let Some((id, _)) = self.visible_layer(LayerKind::LivePanel) else {
+        let Some((id, _)) = self.ctl.visible_layer(LayerKind::LivePanel) else {
             return;
         };
-        let top = self.top_input_layer() == Some((id, LayerKind::LivePanel));
+        let top = self.ctl.top_input_layer() == Some((id, LayerKind::LivePanel));
         let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
-            .get(self.active_workspace())
+            .get(self.ctl.active_workspace())
             .map(|slot| &slot.data)
         else {
             return;
         };
-        let Some(panels) = self.common.panels.workspace(&workspace.path) else {
+        let Some(panels) = self.ctl.panels.workspace(&workspace.path) else {
             return;
         };
         let Some(panel) = panels.visible() else {
@@ -474,7 +478,7 @@ impl GsdvGuiApp {
             scope: &scope,
             kind: PlacementKind::Modal,
             images: local_image::LocalImages {
-                store: &self.common.local_images,
+                store: &self.ctl.local_images,
                 textures: &self.local_image_textures,
             },
             now: Instant::now(),
@@ -563,7 +567,7 @@ impl GsdvGuiApp {
 
     /// 面板被收起时右下角的小标签：点击重新显示。
     fn live_panel_hidden_chip(&self, ui: &mut Ui, area: Rect) {
-        let Some(panels) = self.active_workspace_panels() else {
+        let Some(panels) = self.ctl.active_workspace_panels() else {
             return;
         };
         let Some(panel) = panels.active() else {
@@ -602,7 +606,7 @@ impl GsdvGuiApp {
             })
             .inner;
         if clicked && !ui.ctx().will_discard() {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Panel(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Panel(
                 PanelAppEvent::Ui(PanelUiCommand::Show),
             )));
         }
@@ -622,12 +626,12 @@ impl GsdvGuiApp {
             return;
         }
         for command in out.commands {
-            self.queue_app_event(AppEvent::Workspace(Self::live_panel_command_event(
-                id, command,
-            )));
+            self.queue_frontend_event(AppEvent::Workspace(
+                shared::WorkspaceController::live_panel_command_event(id, command),
+            ));
         }
         for event in out.events {
-            self.queue_app_event(AppEvent::LivePanelView(event));
+            self.queue_frontend_event(AppEvent::LivePanelView(event));
         }
     }
 }

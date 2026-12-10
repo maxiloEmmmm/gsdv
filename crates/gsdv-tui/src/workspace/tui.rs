@@ -551,31 +551,29 @@ impl WorkspaceApp {
         match action {
             TuiAppAction::Acknowledge => {}
             TuiAppAction::ManageNmk(path, id, action) => self
-                .common
+                .ctl
                 .workspace
                 .apply_nmk_agent_action(&path, &id, action),
             TuiAppAction::NmkSettingsEdit(parent, edit) => {
                 if let Some(TuiLayer::NmkSettings(table)) = self.tui_layer_mut(parent) {
                     table.apply(edit);
-                    self.mark_render_dirty();
+                    self.ctl.mark_render_dirty();
                 }
             }
             TuiAppAction::NmkWorkspaceModels(path, models, defaults) => {
-                self.common.workspace.apply_nmk_defaults(defaults);
-                self.common
-                    .workspace
-                    .apply_nmk_workspace_models(&path, models);
+                self.ctl.workspace.apply_nmk_defaults(defaults);
+                self.ctl.workspace.apply_nmk_workspace_models(&path, models);
             }
-            TuiAppAction::SelectWorkspace(index) => self.switch_workspace(index),
+            TuiAppAction::SelectWorkspace(index) => self.ctl.switch_workspace(index),
             TuiAppAction::SelectAgent {
                 workspace_index,
                 row_index,
                 column_index,
                 slot,
             } => {
-                self.switch_workspace(workspace_index);
+                self.ctl.switch_workspace(workspace_index);
                 if let Some(workspace) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(workspace_index)
@@ -587,34 +585,38 @@ impl WorkspaceApp {
                 {
                     column.active_slot = slot.to_column_slot();
                 }
-                self.set_agent_focus(workspace_index, row_index, column_index);
-                self.set_active_agent_slot(workspace_index, slot.clone());
-                self.ensure_agent_terminal_host(workspace_index, &slot);
+                self.ctl
+                    .set_agent_focus(workspace_index, row_index, column_index);
+                self.ctl
+                    .set_active_agent_slot(workspace_index, slot.clone());
+                self.ctl.ensure_agent_terminal_host(workspace_index, &slot);
             }
             TuiAppAction::SelectSpotlightAgent {
                 workspace_index,
                 slot,
             } => {
-                self.prepare_spotlight_workspace(workspace_index, slot.clone());
-                self.ensure_agent_terminal_host(workspace_index, &slot);
+                self.ctl
+                    .prepare_spotlight_workspace(workspace_index, slot.clone());
+                self.ctl.ensure_agent_terminal_host(workspace_index, &slot);
             }
-            TuiAppAction::ToggleWorkspaceFocus(index) => self.toggle_workspace_focus(index),
+            TuiAppAction::ToggleWorkspaceFocus(index) => self.ctl.toggle_workspace_focus(index),
             TuiAppAction::AddWorkspace(path) => {
                 let existing = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .iter()
                     .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
-                self.spawn_workspace_add_task(path, self.common.default_agent_kind, existing);
+                self.ctl
+                    .spawn_workspace_add_task(path, self.ctl.default_agent_kind, existing);
             }
             TuiAppAction::CreateDirectoryEntry { path, owner, kind } => {
                 directory_picker::spawn_create(self, path, owner, kind);
             }
             TuiAppAction::ExpandOutlineDirectory { index, key } => {
                 if let Some(workspace) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -622,26 +624,27 @@ impl WorkspaceApp {
                 {
                     set_outline_directory_expanded(&mut workspace.outline, &key);
                 }
-                self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
+                self.ctl
+                    .spawn_outline_refresh_tasks(BTreeSet::from([index]));
             }
             TuiAppAction::OpenMarkdown { index, path } => {
-                self.switch_workspace(index);
-                self.open_file_now(path);
+                self.ctl.switch_workspace(index);
+                self.ctl.open_file_now(path);
             }
             TuiAppAction::OpenTerminalOutput { index, slot, click } => {
-                if index != self.active_workspace() {
+                if index != self.ctl.active_workspace() {
                     // 触发条件：Spotlight pane 指向非当前 workspace 的 Agent。
                     // 不能丢弃点击：pane 已可见且用户明确点击了它的输出。
                     // 先复用跨 workspace 定位，防止分类结果因 active 不同被忽略。
-                    self.prepare_spotlight_workspace(index, slot.clone());
+                    self.ctl.prepare_spotlight_workspace(index, slot.clone());
                 }
                 match click {
                     TerminalOutputClick::PathCandidate(click) => {
-                        let Some(workspace) = self.agent_metadata_for_slot(index, &slot) else {
+                        let Some(workspace) = self.ctl.agent_metadata_for_slot(index, &slot) else {
                             return;
                         };
-                        let helix_work_dir = self.agent_slot_helix_work_dir(index, &slot);
-                        self.spawn_tui_terminal_output_path_classify_task(
+                        let helix_work_dir = self.ctl.agent_slot_helix_work_dir(index, &slot);
+                        self.ctl.spawn_tui_terminal_output_path_classify_task(
                             index,
                             click,
                             helix_work_dir,
@@ -649,10 +652,10 @@ impl WorkspaceApp {
                         );
                     }
                     click => {
-                        self.queue_app_event(AppEvent::Workspace(
+                        self.queue_frontend_event(AppEvent::Workspace(
                             WorkspaceEvent::TerminalOutputPathClassified {
                                 ws: self
-                                    .common
+                                    .ctl
                                     .workspace
                                     .slots
                                     .get(index)
@@ -666,8 +669,8 @@ impl WorkspaceApp {
                 }
             }
             TuiAppAction::OpenNmkOutput(path, id, click) => {
-                let index = self.active_workspace();
-                let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) else {
+                let index = self.ctl.active_workspace();
+                let Some(ws) = self.ctl.current_workspace().filter(|ws| ws.path == path) else {
                     return;
                 };
                 let dir = ws.nmk.agent_config(&id).helix_work_dir.clone();
@@ -678,11 +681,12 @@ impl WorkspaceApp {
                         .or_else(|| ws.nmk.worktrees.get(&id).map(|tree| tree.cwd.clone()));
                     metadata.helix_work_dir =
                         ws.nmk.worktrees.get(&id).map(|tree| tree.cwd.clone());
-                    self.spawn_tui_terminal_output_path_classify_task(index, file, dir, metadata);
+                    self.ctl
+                        .spawn_tui_terminal_output_path_classify_task(index, file, dir, metadata);
                 } else {
-                    self.queue_app_event(AppEvent::Workspace(
+                    self.queue_frontend_event(AppEvent::Workspace(
                         WorkspaceEvent::TerminalOutputPathClassified {
-                            ws: self.active_workspace_id(),
+                            ws: self.ctl.active_workspace_id(),
                             click,
                             helix_work_dir: dir,
                             origin: TerminalOutputClickOrigin::Tui,
@@ -691,13 +695,13 @@ impl WorkspaceApp {
                 }
             }
             TuiAppAction::OpenWorkspaceHelix { index } => {
-                self.switch_workspace(index);
-                self.open_workspace_helix_drawer();
+                self.ctl.switch_workspace(index);
+                self.ctl.open_workspace_helix_drawer();
             }
             TuiAppAction::SaveMarkdown { index, path, text } => {
-                self.switch_workspace(index);
+                self.ctl.switch_workspace(index);
                 let loaded = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get(index)
@@ -706,11 +710,11 @@ impl WorkspaceApp {
                         document.path.as_ref() == Some(&path) && document.loading_path.is_none()
                     });
                 if !loaded {
-                    self.open_file_now(path);
+                    self.ctl.open_file_now(path);
                     return;
                 }
                 if let Some(document) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -718,21 +722,21 @@ impl WorkspaceApp {
                 {
                     document.text = text;
                 }
-                self.save_active_document();
+                self.ctl.save_active_document();
             }
             TuiAppAction::OpenWorkflowTarget { index, target } => {
-                self.switch_workspace(index);
-                self.open_workflow_target_now(target);
+                self.ctl.switch_workspace(index);
+                self.ctl.open_workflow_target_now(target);
             }
             TuiAppAction::SaveWorkflowMarkdown {
                 index,
                 target,
                 text,
             } => {
-                self.switch_workspace(index);
-                self.open_workflow_target_now(target.clone());
+                self.ctl.switch_workspace(index);
+                self.ctl.open_workflow_target_now(target.clone());
                 if let Some(state) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -753,86 +757,82 @@ impl WorkspaceApp {
                         | WorkflowSelectionTarget::Project { .. } => return,
                     }
                 }
-                self.save_active_workflow_step(None);
+                self.ctl.save_active_workflow_step(None);
             }
             TuiAppAction::WorkflowMutation { index, request } => {
-                self.switch_workspace(index);
-                self.request_workflow_mutation(request);
+                self.ctl.switch_workspace(index);
+                self.ctl.request_workflow_mutation(request);
             }
             TuiAppAction::OpenWorkflowAgent { index, target } => {
-                self.switch_workspace(index);
-                self.request_workflow_agent(target);
+                self.ctl.switch_workspace(index);
+                self.ctl.request_workflow_agent(target);
             }
             TuiAppAction::AddWorkflowAgent {
                 index,
                 binding,
                 value,
             } => {
-                self.switch_workspace(index);
+                self.ctl.switch_workspace(index);
                 self.add_tui_workflow_agent(ctx, index, binding, value);
             }
             TuiAppAction::DestroyWorkflowAgent { index, target } => {
-                self.destroy_workflow_agent(index, &target);
+                self.ctl.destroy_workflow_agent(index, &target);
             }
             TuiAppAction::ChangeWorkspaceDirectory { index, path } => {
-                let Some(workspace) = self
-                    .common
-                    .workspace
-                    .slots
-                    .get(index)
-                    .map(|slot| &slot.data)
+                let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data)
                 else {
                     return;
                 };
                 let old_path = workspace.path.clone();
                 let kind = workspace.agent_kind;
                 let existing = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .iter()
                     .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
-                let ws = self.common.workspace.slots[index].id;
-                self.spawn_workspace_directory_change_task(ws, old_path, path, kind, existing);
+                let ws = self.ctl.workspace.slots[index].id;
+                self.ctl
+                    .spawn_workspace_directory_change_task(ws, old_path, path, kind, existing);
             }
-            TuiAppAction::CloseWorkspace(index) => self.close_workspace(index),
-            TuiAppAction::StartAgent { index, slot } => self.start_agent_slot(index, slot),
-            TuiAppAction::StopAgent { index, slot } => self.stop_agent_slot(index, slot),
+            TuiAppAction::CloseWorkspace(index) => self.ctl.close_workspace(index),
+            TuiAppAction::StartAgent { index, slot } => self.ctl.start_agent_slot(index, slot),
+            TuiAppAction::StopAgent { index, slot } => self.ctl.stop_agent_slot(index, slot),
             TuiAppAction::RestartAgent {
                 index,
                 slot,
                 resume,
-            } => self.restart_agent_slot(index, slot, resume),
+            } => self.ctl.restart_agent_slot(index, slot, resume),
             TuiAppAction::SetSpotlight { index, slot, level } => match level {
-                Some(level) => self.set_agent_spotlight_level(index, slot, level),
-                None => self.remove_agent_spotlight(index, slot),
+                Some(level) => self.ctl.set_agent_spotlight_level(index, slot, level),
+                None => self.ctl.remove_agent_spotlight(index, slot),
             },
             TuiAppAction::SwitchAgentKind { index, slot, kind } => {
-                self.switch_agent_slot_kind(index, slot, kind)
+                self.ctl.switch_agent_slot_kind(index, slot, kind)
             }
             TuiAppAction::SetAgentModel { index, slot, value } => {
-                self.set_agent_slot_model(index, slot, value)
+                self.ctl.set_agent_slot_model(index, slot, value)
             }
             TuiAppAction::SetAgentModelProvider { index, slot, value } => {
-                self.set_agent_slot_model_provider(index, slot, value)
+                self.ctl.set_agent_slot_model_provider(index, slot, value)
             }
             TuiAppAction::SetAgentEffort { index, slot, value } => {
-                self.set_agent_slot_effort(index, slot, value)
+                self.ctl.set_agent_slot_effort(index, slot, value)
             }
             TuiAppAction::SetAgentFastMode { index, slot, value } => {
-                self.set_agent_slot_fast_mode(index, slot, value)
+                self.ctl.set_agent_slot_fast_mode(index, slot, value)
             }
             TuiAppAction::SetAgentWorkDir { index, slot, value } => {
-                self.set_agent_slot_work_dir(index, slot, value)
+                self.ctl.set_agent_slot_work_dir(index, slot, value)
             }
             TuiAppAction::SetAgentHelixWorkDir { index, slot, value } => {
-                self.set_agent_slot_helix_work_dir(index, slot, value)
+                self.ctl.set_agent_slot_helix_work_dir(index, slot, value)
             }
             TuiAppAction::RenameSubagent { index, id, name } => {
-                self.rename_subagent(index, &id, name)
+                self.ctl.rename_subagent(index, &id, name)
             }
-            TuiAppAction::RemoveSubagent { index, id } => self.remove_subagent(index, &id),
+            TuiAppAction::RemoveSubagent { index, id } => self.ctl.remove_subagent(index, &id),
             TuiAppAction::AddAgent {
                 index,
                 column_id,
@@ -843,7 +843,7 @@ impl WorkspaceApp {
                 after_row,
                 value,
             } => {
-                if let Some(column_id) = self.add_agent_row(index, after_row) {
+                if let Some(column_id) = self.ctl.add_agent_row(index, after_row) {
                     self.add_tui_agent(ctx, index, column_id, value);
                 }
             }
@@ -852,64 +852,72 @@ impl WorkspaceApp {
                 row_index,
                 value,
             } => {
-                if let Some(column_id) = self.add_agent_column(index, row_index) {
+                if let Some(column_id) = self.ctl.add_agent_column(index, row_index) {
                     self.add_tui_agent(ctx, index, column_id, value);
                 }
             }
-            TuiAppAction::RemoveRow { index, row_index } => self.remove_agent_row(index, row_index),
+            TuiAppAction::RemoveRow { index, row_index } => {
+                self.ctl.remove_agent_row(index, row_index)
+            }
             TuiAppAction::RemoveColumn { index, column_id } => {
-                self.remove_agent_column(index, &column_id)
+                self.ctl.remove_agent_column(index, &column_id)
             }
             TuiAppAction::SetRowCollapsed {
                 index,
                 row_index,
                 collapsed,
-            } => self.set_agent_row_collapsed(index, row_index, collapsed),
+            } => self
+                .ctl
+                .set_agent_row_collapsed(index, row_index, collapsed),
             TuiAppAction::SetColumnCollapsed {
                 index,
                 row_index,
                 column_index,
                 collapsed,
-            } => self.set_agent_column_collapsed(index, row_index, column_index, collapsed),
+            } => self
+                .ctl
+                .set_agent_column_collapsed(index, row_index, column_index, collapsed),
             TuiAppAction::CollapseOtherColumns {
                 index,
                 row_index,
                 column_index,
-            } => self.collapse_other_agent_columns(index, row_index, column_index),
+            } => self
+                .ctl
+                .collapse_other_agent_columns(index, row_index, column_index),
             TuiAppAction::CollapseOtherRows { index, row_index } => {
-                self.collapse_other_agent_rows(index, row_index)
+                self.ctl.collapse_other_agent_rows(index, row_index)
             }
             TuiAppAction::EqualizeColumns { index, row_index } => {
-                self.equalize_agent_columns(index, row_index)
+                self.ctl.equalize_agent_columns(index, row_index)
             }
-            TuiAppAction::EqualizeRows { index } => self.equalize_agent_rows(index),
+            TuiAppAction::EqualizeRows { index } => self.ctl.equalize_agent_rows(index),
             TuiAppAction::MoveSubagentLeft {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_left(index, &column_id, &id),
+            } => self.ctl.move_subagent_left(index, &column_id, &id),
             TuiAppAction::MoveSubagentRight {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_right(index, &column_id, &id),
+            } => self.ctl.move_subagent_right(index, &column_id, &id),
             TuiAppAction::MoveSubagentToHead {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_to_head(index, &column_id, &id),
+            } => self.ctl.move_subagent_to_head(index, &column_id, &id),
             TuiAppAction::MoveSubagentToTail {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_to_tail(index, &column_id, &id),
+            } => self.ctl.move_subagent_to_tail(index, &column_id, &id),
             TuiAppAction::MoveSubagentToAdjacentColumn {
                 index,
                 row_index,
                 column_index,
                 id,
                 direction,
-            } => self.move_subagent_to_adjacent_column(
+            } => self.ctl.move_subagent_to_adjacent_column(
                 index,
                 row_index,
                 column_index,
@@ -922,12 +930,20 @@ impl WorkspaceApp {
                 column_index,
                 id,
                 direction,
-            } => self.move_subagent_to_adjacent_row(index, row_index, column_index, &id, direction),
+            } => self.ctl.move_subagent_to_adjacent_row(
+                index,
+                row_index,
+                column_index,
+                &id,
+                direction,
+            ),
             TuiAppAction::MoveSubagentToWorkspace {
                 index,
                 id,
                 target_index,
-            } => self.move_subagent_to_workspace(index, &id, target_index),
+            } => self
+                .ctl
+                .move_subagent_to_workspace(index, &id, target_index),
             TuiAppAction::ResizeColumns {
                 index,
                 row_index,
@@ -952,7 +968,7 @@ impl WorkspaceApp {
             } => self.resize_tui_agent_rows(index, top_index, bottom_index, delta, content_height),
             TuiAppAction::ExpandAllAgents { index } => {
                 if let Some(workspace) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -960,21 +976,21 @@ impl WorkspaceApp {
                 {
                     termframe::widgets::grid::expand_all(&mut workspace.agent_rows);
                 }
-                self.normalize_agent_focus(index);
-                self.persist_workspaces();
-                self.request_app_repaint();
+                self.ctl.normalize_agent_focus(index);
+                self.ctl.persist_workspaces();
+                self.ctl.request_app_repaint();
             }
             TuiAppAction::TerminalKey { index, slot, key } => {
                 if matches!(key, TerminalRemoteKey::Enter) {
                     // The TUI sends Enter here, not as bytes: it still ends the plain agent's
                     // prompt line for its `ok` check (`gsdv spec` writes).
-                    self.common
+                    self.ctl
                         .workspace
                         .spec_agent_slot_input(index, &slot, b"\r");
                 }
-                self.ensure_agent_terminal_host(index, &slot);
+                self.ctl.ensure_agent_terminal_host(index, &slot);
                 if let Some(host) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -992,7 +1008,7 @@ impl WorkspaceApp {
                 pointer_cell,
             } => {
                 if let Some(host) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -1009,7 +1025,7 @@ impl WorkspaceApp {
                 pointer_cell,
             } => {
                 if let Some(host) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -1025,7 +1041,7 @@ impl WorkspaceApp {
                 pointer_cell,
             } => {
                 if let Some(host) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -1042,7 +1058,7 @@ impl WorkspaceApp {
                 row,
             } => {
                 if let Some(host) = self
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get_mut(index)
@@ -1053,31 +1069,32 @@ impl WorkspaceApp {
                 }
             }
             TuiAppAction::SetPomodoroEnabled(enabled) => {
-                self.common.runtime_settings.pomodoro_enabled = enabled;
-                self.common.pending_runtime_settings_save = true;
-                self.common.pomodoro.start_working(Instant::now());
-                self.sync_pomodoro_overlay();
-                self.request_app_repaint();
+                self.ctl.runtime_settings.pomodoro_enabled = enabled;
+                self.ctl.pending_runtime_settings_save = true;
+                self.ctl.pomodoro.start_working(Instant::now());
+                self.ctl.sync_pomodoro_overlay();
+                self.ctl.request_app_repaint();
             }
-            TuiAppAction::SetSpotlightRankMode(enabled) => self.set_spotlight_rank_mode(enabled),
+            TuiAppAction::SetSpotlightRankMode(enabled) => {
+                self.ctl.set_spotlight_rank_mode(enabled)
+            }
             TuiAppAction::UpdatePomodoroSettings {
                 work_minutes,
                 rest_minutes,
                 warning_remaining_percent,
             } => {
-                self.common.runtime_settings.pomodoro_work_minutes =
+                self.ctl.runtime_settings.pomodoro_work_minutes =
                     work_minutes.clamp(data::MIN_POMODORO_MINUTES, data::MAX_POMODORO_MINUTES);
-                self.common.runtime_settings.pomodoro_rest_minutes =
+                self.ctl.runtime_settings.pomodoro_rest_minutes =
                     rest_minutes.clamp(data::MIN_POMODORO_MINUTES, data::MAX_POMODORO_MINUTES);
-                self.common
-                    .runtime_settings
-                    .pomodoro_warning_remaining_percent = warning_remaining_percent.clamp(
-                    data::MIN_POMODORO_WARNING_REMAINING_PERCENT,
-                    data::MAX_POMODORO_WARNING_REMAINING_PERCENT,
-                );
-                self.common.pending_runtime_settings_save = true;
-                self.sync_pomodoro_overlay();
-                self.request_app_repaint();
+                self.ctl.runtime_settings.pomodoro_warning_remaining_percent =
+                    warning_remaining_percent.clamp(
+                        data::MIN_POMODORO_WARNING_REMAINING_PERCENT,
+                        data::MAX_POMODORO_WARNING_REMAINING_PERCENT,
+                    );
+                self.ctl.pending_runtime_settings_save = true;
+                self.ctl.sync_pomodoro_overlay();
+                self.ctl.request_app_repaint();
             }
             TuiAppAction::UpdateNetworkSettings {
                 proxy_enabled,
@@ -1091,14 +1108,14 @@ impl WorkspaceApp {
                     no_proxy,
                     mirror_proxy_protocol,
                 };
-                if self.common.workspace.network_settings == settings {
+                if self.ctl.workspace.network_settings == settings {
                     return;
                 }
-                self.common.workspace.network_settings = settings;
-                self.common.pending_network_settings_save = true;
+                self.ctl.workspace.network_settings = settings;
+                self.ctl.pending_network_settings_save = true;
                 // 代理只在创建子进程时进入环境；重启已打开 host 才能立即生效。
-                self.restart_open_terminal_hosts_for_network_settings();
-                self.request_app_repaint();
+                self.ctl.restart_open_terminal_hosts_for_network_settings();
+                self.ctl.request_app_repaint();
             }
         }
     }
@@ -1114,7 +1131,7 @@ impl WorkspaceApp {
         content_width: u16,
     ) {
         let Some(row) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -1131,8 +1148,8 @@ impl WorkspaceApp {
             content_width,
             TUI_MIN_PANE_WIDTH,
         ) {
-            self.persist_workspaces();
-            self.request_app_repaint();
+            self.ctl.persist_workspaces();
+            self.ctl.request_app_repaint();
         }
     }
 
@@ -1146,7 +1163,7 @@ impl WorkspaceApp {
         content_height: u16,
     ) {
         let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -1162,8 +1179,8 @@ impl WorkspaceApp {
             content_height,
             TUI_MIN_PANE_HEIGHT,
         ) {
-            self.persist_workspaces();
-            self.request_app_repaint();
+            self.ctl.persist_workspaces();
+            self.ctl.request_app_repaint();
         }
     }
 
@@ -1187,7 +1204,7 @@ impl WorkspaceApp {
             .and_then(|path| data::normalize_stored_helix_work_dir(Some(PathBuf::from(path))));
         let effort =
             optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
-        self.add_subagent(
+        self.ctl.add_subagent(
             index,
             column_id,
             value.name.trim().to_string(),
@@ -1230,7 +1247,7 @@ impl WorkspaceApp {
             .and_then(|path| data::normalize_stored_helix_work_dir(Some(PathBuf::from(path))));
         let effort =
             optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
-        self.add_workflow_agent(
+        self.ctl.add_workflow_agent(
             index,
             binding,
             value.name.trim().to_string(),
@@ -1270,7 +1287,7 @@ pub fn run_tui(fps: u16) -> Result<()> {
     let mut app = WorkspaceApp::new(data, agent_launch);
     let ctx = FrontendWake::new(
         app.app_event_tx.coalescer(|| AppEvent::FrontendWake),
-        app.common.workspace.background_runtime.handle().clone(),
+        app.ctl.workspace.background_runtime.handle().clone(),
     );
     app.set_tui_page(Page::Agents);
     app.attach_frontend_runtime(&ctx);
@@ -1282,7 +1299,7 @@ pub fn run_tui(fps: u16) -> Result<()> {
         .context("failed to enter TUI terminal mode")?;
     let mut state = TuiState::new(fps, session.size(), session.capabilities());
     let result = state.run(session.writer(), &mut app, &ctx);
-    app.flush_workspace_store_on_exit();
+    app.ctl.flush_workspace_store_on_exit();
     result
 }
 
@@ -1311,15 +1328,15 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         match event {
             AppEvent::FrontendWake => self.ctx.reset(),
             AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(id, delta)) => {
-                if self.app.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
-                    self.app.move_image_gallery(id, delta);
+                if self.app.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                    self.app.ctl.move_image_gallery(id, delta);
                 }
             }
             AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id))
-                if self.app.layer_id(LayerKind::ImageGallery) == Some(id) =>
+                if self.app.ctl.layer_id(LayerKind::ImageGallery) == Some(id) =>
             {
-                if self.app.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
-                    self.app.close_image_gallery(id);
+                if self.app.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                    self.app.ctl.close_image_gallery(id);
                 }
             }
             AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app) {
@@ -1333,7 +1350,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 helix_work_dir,
                 origin: TerminalOutputClickOrigin::Tui,
             }) => {
-                if ws == self.app.active_workspace_id() {
+                if ws == self.app.ctl.active_workspace_id() {
                     if let Some(path) = self.app.apply_classified_tui_terminal_output_click(
                         self.ctx,
                         click,
@@ -1367,6 +1384,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 if self.app.tui_nmk_active()
                     && self
                         .app
+                        .ctl
                         .current_workspace()
                         .is_some_and(|ws| ws.path == path)
                     && matches!(
@@ -1404,9 +1422,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                             ..,
                         ))) => self
                             .app
+                            .ctl
                             .current_workspace()
                             .filter(|ws| ws.path == *path)
-                            .and_then(|ws| self.app.common.workspace.nmk_view(&ws.path))
+                            .and_then(|ws| self.app.ctl.workspace.nmk_view(&ws.path))
                             .is_some_and(|view| view.selected.as_deref() == Some(id.as_str())),
                         _ => false,
                     };
@@ -1430,7 +1449,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                         | AppEvent::Workspace(WorkspaceEvent::WorkflowTreeLoaded { .. })
                 ) || matches!(&event, AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::TerminalEvent(path, _, _, state)))
                     if state.kind == TerminalRuntimeEventKind::StateChanged
-                        && self.app.current_workspace().is_some_and(|ws| ws.path == *path));
+                        && self.app.ctl.current_workspace().is_some_and(|ws| ws.path == *path));
                 let mode_checked = matches!(
                     &event,
                     AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::ModeChecked(..)))
@@ -1460,8 +1479,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.sync_spotlight_rank_target(app);
         tui.sync_image_gallery_layer(app);
         // 切换工作区 / 视图是检查时机：路由变了就检查新路由的可见文件。
-        app.queue_route_file_check();
-        app.process_workspace_store_writer();
+        app.ctl.queue_route_file_check();
+        app.ctl.process_workspace_store_writer();
         tui.sync_layout_and_terminals(app, ctx);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
@@ -1475,7 +1494,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         // Sync passes above may call ctl methods directly; their effects land before the frame.
         app.apply_effects(ctx);
         // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
-        if std::mem::take(&mut app.common.render_dirty) {
+        if std::mem::take(&mut app.ctl.render_dirty) {
             tui.terminal_output_pending = true;
         }
         if tui.dirty || tui.terminal_output_pending {
@@ -1484,7 +1503,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         // 业务截止时间与 GUI 一样至少间隔一帧：到期项没被消费也不会空转。
         let frame_interval = Duration::from_secs_f64(1.0 / f64::from(tui.fps.max(1)));
         for delay in [
-            app.next_update_delay()
+            app.ctl
+                .next_update_delay()
                 .map(|delay| delay.max(frame_interval)),
             tui.next_busy_animation_delay(app),
             tui.next_pomodoro_countdown_delay(app),
@@ -1526,7 +1546,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
         // Drawing may call ctl methods directly; their effects must not outlive the frame.
         self.app.apply_effects(self.ctx);
         debug_assert!(
-            !self.app.common.has_effects(),
+            !self.app.ctl.has_effects(),
             "core effects must not outlive the frame"
         );
         // 数据更新的 morph 在绘制（布局）时才开始，`batch_end` 当时还看不到它：出帧后再按可见
@@ -2260,7 +2280,7 @@ impl TuiState {
         })
         .context("failed to spawn TUI input listener")?;
         self.terminal_output_notify = Some((
-            app.common.workspace.background_runtime.handle().clone(),
+            app.ctl.workspace.background_runtime.handle().clone(),
             event_loop
                 .sender()
                 .coalescer(|| AppEvent::TuiTerminalOutput),
@@ -2307,7 +2327,7 @@ impl TuiState {
     fn next_pomodoro_countdown_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
         let visible = app.tui_page() == Page::Agents
             || matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
-            || matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro)));
+            || matches!(app.ctl.top_input_layer(), Some((_, LayerKind::Pomodoro)));
         (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
     }
 
@@ -2316,13 +2336,13 @@ impl TuiState {
     /// 适用场景：专注模式后台状态变化。示例：全部活跃 -> 保持当前 Agent。
     fn sync_spotlight_rank_target(&mut self, app: &WorkspaceApp) {
         if app.tui_page() != Page::Agents
-            || !app.common.router.current().spotlight
-            || !app.common.spotlight_rank_mode
+            || !app.ctl.router.current().spotlight
+            || !app.ctl.spotlight_rank_mode
         {
             self.spotlight_rank_leader_agent_id = None;
             return;
         }
-        let leader = app.spotlight_agents().into_iter().find(|entry| {
+        let leader = app.ctl.spotlight_agents().into_iter().find(|entry| {
             entry.manually_stopped
                 || matches!(
                     entry.activity,
@@ -2365,9 +2385,9 @@ impl TuiState {
         }
         match app.tui_page() {
             Page::Workflow => {
-                let index = app.active_workspace();
+                let index = app.ctl.active_workspace();
                 let should_load = app
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get(index)
@@ -2376,17 +2396,17 @@ impl TuiState {
                         state.tree.is_none() && !state.loading && state.load_error.is_none()
                     });
                 if should_load {
-                    app.request_workflow_tree_refresh(index);
+                    app.ctl.request_workflow_tree_refresh(index);
                 }
                 let state = app
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .get(index)
                     .map(|slot| &slot.workflow);
                 sync_browser(
                     &mut self.workflow_browser,
-                    app.active_workspace_id(),
+                    app.ctl.active_workspace_id(),
                     state.and_then(|state| state.tree.as_ref()),
                 );
                 if let Some(selected) = state.and_then(|state| state.selected.clone()) {
@@ -2402,7 +2422,7 @@ impl TuiState {
                             .then_some(binding.target)
                     })
                     .and_then(|target| {
-                        app.common
+                        app.ctl
                             .workspace
                             .slots
                             .get(index)
@@ -2491,12 +2511,13 @@ impl TuiState {
     /// 适用场景：普通 Agent 网格与 Workflow 工作台共用。例：切换目标 -> 创建对应缓存。
     fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
         for pane in &self.visible_panes {
-            app.ensure_agent_terminal_host(pane.target.workspace_index, &pane.target.slot);
+            app.ctl
+                .ensure_agent_terminal_host(pane.target.workspace_index, &pane.target.slot);
             let body = pane_body_rect(pane);
             let terminal_lines = body.height.max(1);
             let terminal_cols = body.width.max(1);
             let Some(host) = app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get_mut(pane.target.workspace_index)
@@ -2549,10 +2570,10 @@ impl TuiState {
     ///
     /// 适用场景：同一 Agent 可出现在多个 pane，不能用 AgentTarget 猜焦点。示例：重复 target -> 仅 row/column 匹配项为 true。
     fn pane_is_focused(&self, app: &WorkspaceApp, pane: &PaneLayout) -> bool {
-        if app.common.router.current().spotlight || app.tui_page() == Page::Workflow {
+        if app.ctl.router.current().spotlight || app.tui_page() == Page::Workflow {
             return self.focused_target.as_ref() == Some(&pane.target);
         }
-        app.common
+        app.ctl
             .workspace
             .slots
             .get(pane.target.workspace_index)
@@ -2572,7 +2593,8 @@ impl TuiState {
             .iter()
             .find(|pane| self.pane_is_focused(app, pane))
             .is_some_and(|pane| {
-                app.agent_slot_activity(pane.target.workspace_index, &pane.target.slot)
+                app.ctl
+                    .agent_slot_activity(pane.target.workspace_index, &pane.target.slot)
                     == WorkspaceActivity::Busy
             });
         if busy {
@@ -2588,8 +2610,8 @@ impl TuiState {
     fn sync_markdown_workbenches(&mut self, app: &WorkspaceApp) {
         let changed = match app.tui_page() {
             Page::Agents if app.tui_nmk_active() => {
-                let ws = &app.common.workspace.slots[app.active_workspace()].data;
-                app.common
+                let ws = &app.ctl.workspace.slots[app.ctl.active_workspace()].data;
+                app.ctl
                     .workspace
                     .nmk_view(&ws.path)
                     .and_then(|view| view.previewed_step()?.markdown_target())
@@ -2597,10 +2619,10 @@ impl TuiState {
                         column_browser::sync_step_workbench(
                             "nmk-step",
                             &target,
-                            app.common
+                            app.ctl
                                 .workspace
                                 .slots
-                                .get(app.active_workspace())
+                                .get(app.ctl.active_workspace())
                                 .map(|slot| &slot.workflow),
                             &mut self.markdown_workbenches,
                             true,
@@ -2610,27 +2632,27 @@ impl TuiState {
             }
             Page::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
-                app.common
+                app.ctl
                     .workspace
                     .slots
-                    .get(app.active_workspace())
+                    .get(app.ctl.active_workspace())
                     .map(|slot| &slot.workflow),
                 &mut self.markdown_workbenches,
                 true,
-                app.common
+                app.ctl
                     .workspace
                     .slots
-                    .get(app.active_workspace())
+                    .get(app.ctl.active_workspace())
                     .map(|slot| &slot.data)
                     .map(|workspace| workspace.path.as_path())
                     .unwrap_or_else(|| Path::new(".")),
             ),
             Page::Directory => column_browser::sync_directory_workbench(
                 &self.directory_browser,
-                app.common
+                app.ctl
                     .workspace
                     .slots
-                    .get(app.active_workspace())
+                    .get(app.ctl.active_workspace())
                     .map(|slot| &slot.document),
                 &mut self.markdown_workbenches,
             ),
@@ -2665,7 +2687,7 @@ impl TuiState {
             // 只比较路径（不做 IO）；规范化与越界检查在后台解析时做。
             let origin = crate::workspace::chart_block::chart_origin(
                 item.markdown_file.as_deref(),
-                app.common
+                app.ctl
                     .workspace
                     .slots
                     .iter()
@@ -2707,7 +2729,7 @@ impl TuiState {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
-            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+            gsdv_core::task::spawn_on(&app.ctl.workspace.background_runtime, async move {
                 let (result, meta) = gsdv_core::task::spawn_blocking(move || {
                     request.build(origin.as_ref(), &background)
                 })
@@ -2949,7 +2971,7 @@ impl TuiState {
             .flat_map(|item| item.image_paths.iter().cloned())
             .collect::<BTreeSet<_>>();
         for path in paths {
-            app.request_local_image(path, false);
+            app.ctl.request_local_image(path, false);
         }
     }
 
@@ -2957,12 +2979,13 @@ impl TuiState {
     ///
     /// 适用场景：进入 Terminal、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
     fn sync_workspace_terminal(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
-        let index = app.active_workspace();
-        app.spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
+        let index = app.ctl.active_workspace();
+        app.ctl
+            .spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -3008,11 +3031,11 @@ impl TuiState {
     ///
     /// 适用场景：底栏打开 Helix 或文件点击完成。示例：120x40 -> Helix 120x39。
     fn sync_helix_terminal(&mut self, app: &mut WorkspaceApp) {
-        let index = app.active_workspace();
+        let index = app.ctl.active_workspace();
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app
-            .common
+            .ctl
             .workspace
             .slots
             .get_mut(index)
@@ -3072,8 +3095,8 @@ impl TuiState {
         };
         // Live Panel 右 / 下分屏时让出面板区域。
         let body = self.panel_split_body(app, body);
-        if app.common.router.current().spotlight {
-            let spotlight_agents = app.spotlight_agents();
+        if app.ctl.router.current().spotlight {
+            let spotlight_agents = app.ctl.spotlight_agents();
             let target = self
                 .focused_target
                 .clone()
@@ -3104,10 +3127,10 @@ impl TuiState {
             };
         }
         let Some(workspace) = app
-            .common
+            .ctl
             .workspace
             .slots
-            .get(app.active_workspace())
+            .get(app.ctl.active_workspace())
             .map(|slot| &slot.data)
         else {
             return AgentPaneLayout::default();
@@ -3123,7 +3146,7 @@ impl TuiState {
             },
             &mut grid,
         );
-        let workspace_index = app.active_workspace();
+        let workspace_index = app.ctl.active_workspace();
         let panes = grid
             .panes
             .iter()
@@ -3249,10 +3272,11 @@ impl TuiState {
     fn has_visible_busy_agent(&self, app: &WorkspaceApp) -> bool {
         if app.tui_nmk_active() {
             return app
-                .common
+                .ctl
                 .workspace
-                .nmk_has_busy_node(app.active_workspace())
+                .nmk_has_busy_node(app.ctl.active_workspace())
                 || app
+                    .ctl
                     .current_workspace()
                     .is_some_and(|ws| gsdv_core::nmk_canvas::rechecking(&ws.nmk));
         }
@@ -3263,28 +3287,31 @@ impl TuiState {
                 pane.tabs.as_slice()
             };
             slots.iter().any(|slot| {
-                app.agent_slot_activity(pane.target.workspace_index, slot)
+                app.ctl
+                    .agent_slot_activity(pane.target.workspace_index, slot)
                     == WorkspaceActivity::Busy
             })
         });
         if pane_busy || app.tui_page() != Page::Agents || self.sidebar_collapsed {
             return pane_busy;
         }
-        if app.common.router.current().spotlight {
+        if app.ctl.router.current().spotlight {
             return app
+                .ctl
                 .spotlight_agents()
                 .iter()
                 .any(|entry| entry.activity == WorkspaceActivity::Busy);
         }
-        app.common
+        app.ctl
             .workspace
             .slots
             .iter()
             .map(|slot| &slot.data)
             .enumerate()
             .any(|(index, workspace)| {
-                (!app.common.focus_filter_enabled || workspace.focused)
-                    && app.agent_slot_activity(index, &AgentSlotId::Main) == WorkspaceActivity::Busy
+                (!app.ctl.focus_filter_enabled || workspace.focused)
+                    && app.ctl.agent_slot_activity(index, &AgentSlotId::Main)
+                        == WorkspaceActivity::Busy
             })
     }
 
@@ -3294,25 +3321,23 @@ impl TuiState {
     fn refresh_state_fingerprint(&mut self, app: &WorkspaceApp) {
         let mut next = format!(
             "{}:{:?}:{:?}",
-            app.active_workspace(),
+            app.ctl.active_workspace(),
             app.tui_page(),
-            app.top_input_layer()
+            app.ctl.top_input_layer()
         );
         if app.tui_page() == Page::Agents {
             next.push_str(&format!(
                 ":{}:{}:{:?}:{:?}:{}:{}:{}",
-                app.common.router.current().spotlight,
-                app.common.spotlight_rank_mode,
-                app.common.pomodoro.phase,
-                app.common.runtime_settings.pomodoro_enabled,
-                app.common.runtime_settings.pomodoro_work_minutes,
-                app.common.runtime_settings.pomodoro_rest_minutes,
-                app.common
-                    .runtime_settings
-                    .pomodoro_warning_remaining_percent,
+                app.ctl.router.current().spotlight,
+                app.ctl.spotlight_rank_mode,
+                app.ctl.pomodoro.phase,
+                app.ctl.runtime_settings.pomodoro_enabled,
+                app.ctl.runtime_settings.pomodoro_work_minutes,
+                app.ctl.runtime_settings.pomodoro_rest_minutes,
+                app.ctl.runtime_settings.pomodoro_warning_remaining_percent,
             ));
             for (index, workspace) in app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter()
@@ -3339,10 +3364,10 @@ impl TuiState {
                 }
             }
         } else if let Some(workspace) = app
-            .common
+            .ctl
             .workspace
             .slots
-            .get(app.active_workspace())
+            .get(app.ctl.active_workspace())
             .map(|slot| &slot.data)
         {
             next.push_str(&format!(":{}", workspace.name));
@@ -3368,6 +3393,7 @@ impl TuiState {
     /// Mark a terminal repaint when the shared gallery changes. Example: a new image updates the count.
     fn sync_image_gallery_layer(&mut self, app: &WorkspaceApp) {
         let fingerprint = app
+            .ctl
             .image_gallery()
             .map(|(id, gallery)| (id, gallery.paths.len(), gallery.current, gallery.unseen));
         if self.image_gallery_fingerprint != fingerprint {
@@ -3382,7 +3408,7 @@ impl TuiState {
     fn refresh_pomodoro_countdown(&mut self, app: &WorkspaceApp) {
         if app.tui_page() != Page::Agents
             && !matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
-            && !matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro)))
+            && !matches!(app.ctl.top_input_layer(), Some((_, LayerKind::Pomodoro)))
         {
             return;
         }
@@ -3405,7 +3431,7 @@ impl TuiState {
             TerminalEvent::Key(key)
                 if key.code == KeyCode::Esc
                     && key.kind == KeyEventKind::Repeat
-                    && app.top_input_layer().is_some() => {}
+                    && app.ctl.top_input_layer().is_some() => {}
             TerminalEvent::Key(_) | TerminalEvent::Mouse(_) | TerminalEvent::Paste(_)
                 if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) =>
             {
@@ -3423,8 +3449,8 @@ impl TuiState {
             }
             TerminalEvent::FocusGained => {
                 // 终端重新获得焦点：外部编辑器可能改过可见文件，stat 一次。
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
-                    ws: app.active_workspace_id(),
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+                    ws: app.ctl.active_workspace_id(),
                     mode: FileCheckMode::Stat,
                 }));
             }
@@ -3433,7 +3459,7 @@ impl TuiState {
             // The selected CLI owns ordinary keys, including Escape, Tab and kitty release events.
             // Route it before workspace shortcuts so commands typed in the PTY stay in that process.
             TerminalEvent::Key(key)
-                if app.top_input_layer().is_none()
+                if app.ctl.top_input_layer().is_none()
                     && self.nmk.terminal_selected(app)
                     && !(key.code == KeyCode::F(8) && key.modifiers.is_empty()) =>
             {
@@ -3443,9 +3469,12 @@ impl TuiState {
             // Shift 本身只驱动原生选区状态机。
             TerminalEvent::Key(key) if is_shift_modifier_key(key.code) => {}
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                if matches!(app.top_input_layer(), Some((_, LayerKind::ImageGallery))) {
+                if matches!(
+                    app.ctl.top_input_layer(),
+                    Some((_, LayerKind::ImageGallery))
+                ) {
                     self.handle_gallery_key(key, app);
-                } else if matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
+                } else if matches!(app.ctl.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
                     self.handle_rest_key(key, app);
                 } else if matches!(app.tui_layer(), Some(TuiLayer::Pomodoro)) {
                     self.handle_pomodoro_key(key, app);
@@ -3461,16 +3490,16 @@ impl TuiState {
                     self.handle_overlay_key(key, app);
                 } else if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
                     self.handle_menu_key(key, app);
-                } else if matches!(app.top_input_layer(), Some((_, LayerKind::LivePanel))) {
+                } else if matches!(app.ctl.top_input_layer(), Some((_, LayerKind::LivePanel))) {
                     self.handle_live_panel_key(&key, app);
                 } else if self.handle_live_panel_key(&key, app) {
                     // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
                 } else if key.code == KeyCode::F(8) && key.modifiers.is_empty() {
                     if let Some(ws) = app
-                        .common
+                        .ctl
                         .workspace
                         .slots
-                        .get(app.active_workspace())
+                        .get(app.ctl.active_workspace())
                         .map(|slot| &slot.data)
                     {
                         self.apply_hit_action(
@@ -3505,7 +3534,9 @@ impl TuiState {
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
                         self.queue_terminal_bytes(app, bytes);
                     }
-                    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
+                    app.queue_frontend_event(AppEvent::Workspace(
+                        WorkspaceEvent::PomodoroInputDetected,
+                    ));
                 } else if app.tui_page() == Page::Workflow {
                     self.handle_workflow_key(key, app);
                 } else if app.tui_page() == Page::Directory {
@@ -3527,10 +3558,14 @@ impl TuiState {
                     }
                 } else if key.code == KeyCode::Enter {
                     self.queue_terminal_key(app, TerminalRemoteKey::Enter);
-                    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
+                    app.queue_frontend_event(AppEvent::Workspace(
+                        WorkspaceEvent::PomodoroInputDetected,
+                    ));
                 } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
                     self.queue_terminal_bytes(app, bytes);
-                    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
+                    app.queue_frontend_event(AppEvent::Workspace(
+                        WorkspaceEvent::PomodoroInputDetected,
+                    ));
                 }
             }
             _ => {}
@@ -3549,10 +3584,11 @@ impl TuiState {
             return false;
         }
         if key.code == KeyCode::F(2) {
-            app.set_spotlight_route(!app.common.router.current().spotlight);
+            app.ctl
+                .set_spotlight_route(!app.ctl.router.current().spotlight);
             self.spotlight_rank_leader_agent_id = None;
-            self.focused_target = if app.common.router.current().spotlight {
-                app.spotlight_agents().first().map(|entry| AgentTarget {
+            self.focused_target = if app.ctl.router.current().spotlight {
+                app.ctl.spotlight_agents().first().map(|entry| AgentTarget {
                     workspace_index: entry.workspace_index,
                     slot: entry.slot.clone(),
                 })
@@ -3583,10 +3619,10 @@ impl TuiState {
             }
             KeyCode::Up | KeyCode::Down => {
                 let Some(tree) = app
-                    .common
+                    .ctl
                     .workspace
                     .slots
-                    .get(app.active_workspace())
+                    .get(app.ctl.active_workspace())
                     .map(|slot| &slot.workflow)
                     .and_then(|state| state.tree.as_ref())
                 else {
@@ -3648,14 +3684,14 @@ impl TuiState {
     fn handle_pomodoro_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
         match key.code {
             KeyCode::Esc => app.close_tui_layer(),
-            KeyCode::Char(' ') => app.queue_app_event(AppEvent::TuiAction(
-                TuiAppAction::SetPomodoroEnabled(!app.common.runtime_settings.pomodoro_enabled),
+            KeyCode::Char(' ') => app.queue_frontend_event(AppEvent::TuiAction(
+                TuiAppAction::SetPomodoroEnabled(!app.ctl.runtime_settings.pomodoro_enabled),
             )),
             KeyCode::Char('w' | 'W') => {
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork))
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork))
             }
             KeyCode::Char('r' | 'R') => {
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest))
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest))
             }
             KeyCode::Char('s' | 'S') => {
                 app.open_tui_layer(TuiLayer::Form(pomodoro_settings_form(app)));
@@ -3669,7 +3705,7 @@ impl TuiState {
     ///
     /// 适用场景：Gallery 独占输入。示例：Right -> 下一张，Esc -> 清空队列。
     fn handle_gallery_key(&mut self, key: KeyEvent, app: &WorkspaceApp) {
-        let Some((id, LayerKind::ImageGallery)) = app.top_input_layer() else {
+        let Some((id, LayerKind::ImageGallery)) = app.ctl.top_input_layer() else {
             return;
         };
         let event = match key.code {
@@ -3680,7 +3716,7 @@ impl TuiState {
             }
             _ => return,
         };
-        app.queue_app_event(event);
+        app.queue_frontend_event(event);
         self.dirty = true;
     }
 
@@ -3689,7 +3725,7 @@ impl TuiState {
     /// 适用场景：Resting 或 ReadyToWork。示例：Esc -> StartPomodoroWork。
     fn handle_rest_key(&mut self, key: KeyEvent, app: &WorkspaceApp) {
         if key.code == KeyCode::Esc {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
 
             self.dirty = true;
         }
@@ -3709,13 +3745,13 @@ impl TuiState {
         }
         let relative = event.column.saturating_sub(x + 2);
         if relative < 12 {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SetPomodoroEnabled(
-                !app.common.runtime_settings.pomodoro_enabled,
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetPomodoroEnabled(
+                !app.ctl.runtime_settings.pomodoro_enabled,
             )));
         } else if relative < 27 {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroWork));
         } else if relative < 41 {
-            app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest));
+            app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::StartPomodoroRest));
         } else {
             app.open_tui_layer(TuiLayer::Form(pomodoro_settings_form(app)));
         }
@@ -3726,7 +3762,7 @@ impl TuiState {
     ///
     /// 适用场景：Alt+Up/Down。示例：当前第二项 + Down -> 第三项。
     fn cycle_agent(&mut self, app: &WorkspaceApp, forward: bool) {
-        if !app.common.router.current().spotlight {
+        if !app.ctl.router.current().spotlight {
             if self.visible_panes.is_empty() {
                 return;
             }
@@ -3742,7 +3778,7 @@ impl TuiState {
             };
             let pane = self.visible_panes[next].clone();
             self.focused_target = Some(pane.target.clone());
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SelectAgent {
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SelectAgent {
                 workspace_index: pane.target.workspace_index,
                 row_index: pane.row_index,
                 column_index: pane.column_index,
@@ -3751,8 +3787,9 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        let targets = if app.common.router.current().spotlight {
-            app.spotlight_agents()
+        let targets = if app.ctl.router.current().spotlight {
+            app.ctl
+                .spotlight_agents()
                 .into_iter()
                 .map(|entry| AgentTarget {
                     workspace_index: entry.workspace_index,
@@ -3809,9 +3846,9 @@ impl TuiState {
         if let Some(cache) = self.panes.get_mut(&target) {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
             ws: app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get(target.workspace_index)
@@ -3829,8 +3866,8 @@ impl TuiState {
         if let Some(cache) = self.workspace_terminal.as_mut() {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            ws: app.active_workspace_id(),
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
+            ws: app.ctl.active_workspace_id(),
             target: TerminalSurfaceKind::Workspace,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3844,8 +3881,8 @@ impl TuiState {
         if let Some(cache) = self.helix_terminal.as_mut() {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            ws: app.active_workspace_id(),
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
+            ws: app.ctl.active_workspace_id(),
             target: TerminalSurfaceKind::Helix,
             agent_slot: AgentSlotId::Main,
             bytes,
@@ -3863,7 +3900,7 @@ impl TuiState {
             cache.scroll_offset = 0;
             cache.frame = cache.source.view(0);
         }
-        app.queue_app_event(AppEvent::TuiAction(TuiAppAction::TerminalKey {
+        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::TerminalKey {
             index: target.workspace_index,
             slot: target.slot,
             key,
@@ -3874,14 +3911,14 @@ impl TuiState {
     ///
     /// 适用场景：终端粘贴。示例：表单打开时粘贴路径不会误发给 Agent。
     fn handle_paste(&mut self, text: String, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.top_input_layer()
+        if let Some((id, LayerKind::Native)) = app.ctl.top_input_layer()
             && let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)
         {
             table.paste(&text);
             self.dirty = true;
             return;
         }
-        if let Some((id, LayerKind::Native)) = app.top_input_layer()
+        if let Some((id, LayerKind::Native)) = app.ctl.top_input_layer()
             && let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id)
             && let Some(FormField::Text { value, .. }) = form.fields.get_mut(form.active)
         {
@@ -3889,7 +3926,7 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        if app.top_input_layer().is_some() {
+        if app.ctl.top_input_layer().is_some() {
             return;
         }
         if app.tui_nmk_active() {
@@ -3918,19 +3955,19 @@ impl TuiState {
             return;
         }
         self.queue_terminal_bytes(app, text.into_bytes());
-        app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
+        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
     }
 
     /// Route clicks and scrolls, e.g. a plain right click opens Quick actions.
     fn handle_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         let right = event.kind == MouseEventKind::Down(MouseButton::Right);
         // The front overlay owns its surface, including clicks outside its dialog.
-        if right && app.top_input_layer().is_some() {
+        if right && app.ctl.top_input_layer().is_some() {
             self.open_quick_actions(app, Vec::new());
             return;
         }
         if event.kind == MouseEventKind::Moved {
-            if app.top_input_layer().is_none()
+            if app.ctl.top_input_layer().is_none()
                 && matches!(app.tui_page(), Page::Agents | Page::Workflow)
             {
                 self.update_agent_output_hover(event.column, event.row);
@@ -3950,7 +3987,10 @@ impl TuiState {
             self.handle_overlay_mouse(event, app);
             return;
         }
-        if matches!(app.top_input_layer(), Some((_, LayerKind::ImageGallery))) {
+        if matches!(
+            app.ctl.top_input_layer(),
+            Some((_, LayerKind::ImageGallery))
+        ) {
             if let MouseEventKind::Down(MouseButton::Left) = event.kind
                 && let Some(action) = self.hit_regions.left_at(event.column, event.row).cloned()
                 && matches!(
@@ -3966,13 +4006,13 @@ impl TuiState {
             self.handle_pomodoro_mouse(event, app);
             return;
         }
-        if matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
+        if matches!(app.ctl.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
             return;
         }
         if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some((id, LayerKind::Native)) = app.top_input_layer()
+                    if let Some((id, LayerKind::Native)) = app.ctl.top_input_layer()
                         && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
                     {
                         let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
@@ -3986,7 +4026,7 @@ impl TuiState {
             }
             return;
         }
-        if matches!(app.top_input_layer(), Some((_, LayerKind::LivePanel))) {
+        if matches!(app.ctl.top_input_layer(), Some((_, LayerKind::LivePanel))) {
             self.handle_live_panel_mouse(&event, app);
             return;
         }
@@ -4023,7 +4063,7 @@ impl TuiState {
                 _ => None,
             }
             && let Some((index, ws)) = app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter()
@@ -4033,7 +4073,7 @@ impl TuiState {
         {
             use crate::workspace::nmk_canvas::NmkCanvasAction;
             use nmk::ContextTarget;
-            let tr = |key| i18n::text(app.common.app_language, key);
+            let tr = |key| i18n::text(app.ctl.app_language, key);
             let entry = |label: String, action: NmkCanvasAction| MenuItem {
                 label,
                 action: Some(MenuAction::NmkGraph(path.to_owned(), action)),
@@ -4051,7 +4091,7 @@ impl TuiState {
             };
             let items = match target {
                 ContextTarget::Settings => {
-                    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                         RuntimeEvent::Canvas(path.to_owned(), NmkCanvasAction::Models),
                     )));
                     return;
@@ -4062,34 +4102,28 @@ impl TuiState {
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
                     let config = ws.nmk.agent_config(id);
-                    let kind = app.common.workspace.nmk_agent_kind(ws, id);
+                    let kind = app.ctl.workspace.nmk_agent_kind(ws, id);
                     let owner = AgentMenuOwner::Node(path.to_owned(), id.to_owned());
                     let mut items = agent_controls(
                         &owner,
                         app,
                         Some(kind),
-                        config.stopped || !app.common.workspace.nmk_host_running(index, id),
-                        Some(
-                            app.common
-                                .workspace
-                                .nmk_model_effort(ws, id, kind)
-                                .1
-                                .as_str(),
-                        ),
+                        config.stopped || !app.ctl.workspace.nmk_host_running(index, id),
+                        Some(app.ctl.workspace.nmk_model_effort(ws, id, kind).1.as_str()),
                         (kind == AgentKind::Codex).then_some(true),
                     );
                     if matches!(target, ContextTarget::Node(_))
                         && crate::workspace::nmk_model::NmkRole::of(id)
                             == Some(crate::workspace::nmk_model::NmkRole::N)
                         && let Some(row) = app
-                            .common
+                            .ctl
                             .workspace
                             .nmk_requirements(index)
                             .iter()
                             .find(|row| row.id == id)
                     {
                         let commands: Vec<_> =
-                            gsdv_core::nmk_canvas::step_menu(row, app.common.app_language)
+                            gsdv_core::nmk_canvas::step_menu(row, app.ctl.app_language)
                                 .into_iter()
                                 .map(|(label, command)| entry(label.to_owned(), command))
                                 .collect();
@@ -4218,7 +4252,7 @@ impl TuiState {
                         .get(&pane.target)
                         .is_some_and(|cache| cache.frame.terminal_scroll);
                     if terminal_owns_scroll {
-                        app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
+                        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
                             index: pane.target.workspace_index,
                             slot: pane.target.slot.clone(),
                             delta,
@@ -4292,7 +4326,7 @@ impl TuiState {
                 .get(&pane.target)
                 .is_some_and(|cache| cache.frame.terminal_scroll);
             if terminal_owns_scroll {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
                     index: pane.target.workspace_index,
                     slot: pane.target.slot.clone(),
                     delta,
@@ -4368,8 +4402,8 @@ impl TuiState {
             .as_ref()
             .is_some_and(|cache| cache.frame.terminal_scroll);
         if terminal_owns_scroll {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollWorkspace {
-                index: app.active_workspace(),
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollWorkspace {
+                index: app.ctl.active_workspace(),
                 delta,
                 pointer_cell: Some((event.column, event.row)),
             }));
@@ -4400,8 +4434,8 @@ impl TuiState {
             }
             if event.row < self.size.1.saturating_sub(1) {
                 self.helix_primary_mouse_down = true;
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                    index: app.active_workspace(),
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
+                    index: app.ctl.active_workspace(),
                     kind: TerminalTuiMouseKind::Press,
                     column: event.column,
                     row: event.row,
@@ -4424,8 +4458,8 @@ impl TuiState {
             // 不能丢弃松开事件：Helix 会继续认为主键处于按下状态。
             // 防止回归：底栏仍由外层处理，同时 PTY 鼠标状态不会卡住。
             let row = event.row.min(self.size.1.saturating_sub(2));
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                index: app.active_workspace(),
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
+                index: app.ctl.active_workspace(),
                 kind,
                 column: event.column,
                 row,
@@ -4442,8 +4476,8 @@ impl TuiState {
             .as_ref()
             .is_some_and(|cache| cache.frame.terminal_scroll);
         if terminal_owns_scroll {
-            app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ScrollHelix {
-                index: app.active_workspace(),
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollHelix {
+                index: app.ctl.active_workspace(),
                 delta,
                 pointer_cell: Some((event.column, event.row)),
             }));
@@ -4468,7 +4502,7 @@ impl TuiState {
         let Some((target, _, matched)) = self.agent_output_match_at(column, row) else {
             return false;
         };
-        app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenTerminalOutput {
+        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenTerminalOutput {
             index: target.workspace_index,
             slot: target.slot,
             click: matched.click,
@@ -4570,7 +4604,7 @@ impl TuiState {
                 content_height,
             },
         };
-        app.queue_app_event(AppEvent::TuiAction(action));
+        app.queue_frontend_event(AppEvent::TuiAction(action));
         self.dirty = true;
     }
 
@@ -4581,10 +4615,10 @@ impl TuiState {
         if event.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
-        let Some((id, LayerKind::Native)) = app.top_input_layer() else {
+        let Some((id, LayerKind::Native)) = app.ctl.top_input_layer() else {
             return;
         };
-        let language = app.common.app_language;
+        let language = app.ctl.app_language;
         let Some(layer) = app.tui_layer_mut(id) else {
             return;
         };
@@ -4631,7 +4665,7 @@ impl TuiState {
             _ => keep = false,
         }
         if !keep {
-            app.common.overlays.remove(id);
+            app.ctl.overlays.remove(id);
         }
         if let Some((save, pending, x, y)) = markdown_decision {
             if save {
@@ -4657,8 +4691,8 @@ impl TuiState {
         self.workflow_browser.content_scroll = 0;
         self.workflow_browser.task_scroll = 0;
         self.workflow_browser.step_content_scroll = 0;
-        app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenWorkflowTarget {
-            index: app.active_workspace(),
+        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenWorkflowTarget {
+            index: app.ctl.active_workspace(),
             target,
         }));
         self.dirty = true;
@@ -4673,7 +4707,7 @@ impl TuiState {
             gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
         ) = &action
             && app
-                .common
+                .ctl
                 .workspace
                 .nmk_view(path)
                 .is_some_and(|view| view.preview_step.as_ref() == Some(id))
@@ -4710,7 +4744,11 @@ impl TuiState {
         }
         match action {
             HitAction::NmkCanvas(path, action) => {
-                if app.current_workspace().is_some_and(|ws| ws.path == path) {
+                if app
+                    .ctl
+                    .current_workspace()
+                    .is_some_and(|ws| ws.path == path)
+                {
                     self.markdown_workbenches.focused = None;
                     self.nmk.apply_graph_action(action, app);
                     self.dirty = true;
@@ -4723,7 +4761,7 @@ impl TuiState {
             }
             HitAction::OpenNmkOverview(workspace) => {
                 use gsdv_core::workspace::controller::OverviewEvent;
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
                     OverviewEvent::Open {
                         workspace,
                         panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
@@ -4734,16 +4772,18 @@ impl TuiState {
             }
             HitAction::SetNmkMode(path, mode) => {
                 if let Some(index) = app
-                    .common
+                    .ctl
                     .workspace
                     .slots
                     .iter()
                     .map(|slot| &slot.data)
                     .position(|ws| ws.path == path)
                 {
-                    app.set_spotlight_route(false);
-                    app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SelectWorkspace(index)));
-                    app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                    app.ctl.set_spotlight_route(false);
+                    app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SelectWorkspace(
+                        index,
+                    )));
+                    app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                         RuntimeEvent::Mode(path, mode),
                     )));
                     app.set_tui_page(Page::Agents);
@@ -4751,7 +4791,7 @@ impl TuiState {
                 }
             }
             HitAction::SelectWorkspace(index) => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SelectWorkspace(index)));
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SelectWorkspace(index)));
                 self.dirty = true;
             }
             HitAction::SelectAgent {
@@ -4760,7 +4800,7 @@ impl TuiState {
                 column_index,
             } => {
                 self.focused_target = Some(target.clone());
-                let action = if app.common.router.current().spotlight {
+                let action = if app.ctl.router.current().spotlight {
                     TuiAppAction::SelectSpotlightAgent {
                         workspace_index: target.workspace_index,
                         slot: target.slot,
@@ -4773,7 +4813,7 @@ impl TuiState {
                         slot: target.slot,
                     }
                 };
-                app.queue_app_event(AppEvent::TuiAction(action));
+                app.queue_frontend_event(AppEvent::TuiAction(action));
                 self.dirty = true;
             }
             HitAction::WorkspaceMenu(index) => self.open_workspace_menu(x, y, app, index),
@@ -4783,7 +4823,7 @@ impl TuiState {
                 workspace_index,
                 row_index,
             } => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SetRowCollapsed {
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetRowCollapsed {
                     index: workspace_index,
                     row_index,
                     collapsed: false,
@@ -4795,7 +4835,7 @@ impl TuiState {
                 row_index,
                 column_index,
             } => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SetColumnCollapsed {
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetColumnCollapsed {
                     index: workspace_index,
                     row_index,
                     column_index,
@@ -4804,14 +4844,15 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::ToggleSpotlight => {
-                app.set_spotlight_route(!app.common.router.current().spotlight);
+                app.ctl
+                    .set_spotlight_route(!app.ctl.router.current().spotlight);
                 self.spotlight_rank_leader_agent_id = None;
                 self.focused_target = None;
                 self.dirty = true;
             }
             HitAction::ToggleSpotlightRankMode => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SetSpotlightRankMode(
-                    !app.common.spotlight_rank_mode,
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetSpotlightRankMode(
+                    !app.ctl.spotlight_rank_mode,
                 )));
                 self.spotlight_rank_leader_agent_id = None;
                 self.dirty = true;
@@ -4822,14 +4863,14 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::RefreshFiles => {
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
-                    ws: app.active_workspace_id(),
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CheckFiles {
+                    ws: app.ctl.active_workspace_id(),
                     mode: FileCheckMode::Force,
                 }));
             }
             HitAction::NewWorkspace => self.open_workspace_picker(app),
             HitAction::UseWorkspaceDirectory(path) => {
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::AddWorkspace(path)));
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::AddWorkspace(path)));
                 self.dirty = true;
             }
             HitAction::DirectoryActions { depth, key } => {
@@ -4856,8 +4897,8 @@ impl TuiState {
             }
             HitAction::OpenWorkspaceHelix => {
                 app.set_tui_page(Page::Helix);
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenWorkspaceHelix {
-                    index: app.active_workspace(),
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenWorkspaceHelix {
+                    index: app.ctl.active_workspace(),
                 }));
                 self.dirty = true;
             }
@@ -4875,17 +4916,19 @@ impl TuiState {
                 self.directory_browser.selected_dirs.push(key.clone());
                 self.directory_browser.selected_file = None;
                 self.directory_browser.content_scroll = 0;
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::ExpandOutlineDirectory {
-                    index: app.active_workspace(),
-                    key,
-                }));
+                app.queue_frontend_event(AppEvent::TuiAction(
+                    TuiAppAction::ExpandOutlineDirectory {
+                        index: app.ctl.active_workspace(),
+                        key,
+                    },
+                ));
                 self.dirty = true;
             }
             HitAction::OpenDirectoryMarkdown(path) => {
                 self.directory_browser.selected_file = Some(path.clone());
                 self.directory_browser.content_scroll = 0;
-                app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
-                    index: app.active_workspace(),
+                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
+                    index: app.ctl.active_workspace(),
                     path,
                 }));
                 self.dirty = true;
@@ -4915,15 +4958,15 @@ impl TuiState {
                 }
                 match target {
                     Some(MarkdownWorkbenchTarget::Document(path)) => {
-                        app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
-                            index: app.active_workspace(),
+                        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::OpenMarkdown {
+                            index: app.ctl.active_workspace(),
                             path,
                         }));
                     }
                     Some(MarkdownWorkbenchTarget::Workflow(target)) => {
-                        app.queue_app_event(AppEvent::TuiAction(
+                        app.queue_frontend_event(AppEvent::TuiAction(
                             TuiAppAction::OpenWorkflowTarget {
-                                index: app.active_workspace(),
+                                index: app.ctl.active_workspace(),
                                 target,
                             },
                         ));
@@ -4953,13 +4996,13 @@ impl TuiState {
                 if let Some((target, text)) = request {
                     let action = match target {
                         MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                            index: app.active_workspace(),
+                            index: app.ctl.active_workspace(),
                             path,
                             text,
                         },
                         MarkdownWorkbenchTarget::Workflow(target) => {
                             TuiAppAction::SaveWorkflowMarkdown {
-                                index: app.active_workspace(),
+                                index: app.ctl.active_workspace(),
                                 target,
                                 text,
                             }
@@ -4968,7 +5011,7 @@ impl TuiState {
                     if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
                         item.saving = true;
                     }
-                    app.queue_app_event(AppEvent::TuiAction(action));
+                    app.queue_frontend_event(AppEvent::TuiAction(action));
                 }
                 self.dirty = true;
             }
@@ -4992,13 +5035,13 @@ impl TuiState {
             }
             HitAction::ChartArea(_) => {}
             HitAction::GalleryMove(id, delta) => {
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(
                     id, delta,
                 )));
                 self.dirty = true;
             }
             HitAction::GalleryClose(id) => {
-                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
+                app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id)));
                 self.dirty = true;
             }
         }
@@ -5014,7 +5057,7 @@ impl TuiState {
         context: WorkflowMenuContext,
         app: &mut WorkspaceApp,
     ) {
-        let tr = |key| i18n::text(app.common.app_language, key);
+        let tr = |key| i18n::text(app.ctl.app_language, key);
         let mut items = vec![
             MenuItem {
                 label: tr("Open").to_string(),
@@ -5025,9 +5068,9 @@ impl TuiState {
                 action: Some(MenuAction::CopyText(context.copy_path)),
             },
         ];
-        let index = app.active_workspace();
+        let index = app.ctl.active_workspace();
         let tree = app
-            .common
+            .ctl
             .workspace
             .slots
             .get(index)
@@ -5038,7 +5081,7 @@ impl TuiState {
                 crate::workspace::workflow::workflow_agent_binding(tree, &context.target)
             {
                 let existing =
-                    app.common
+                    app.ctl
                         .workspace
                         .slots
                         .get(index)
@@ -5066,13 +5109,13 @@ impl TuiState {
                     ));
                 } else {
                     let kind = app
-                        .common
+                        .ctl
                         .workspace
                         .slots
                         .get(index)
                         .map(|slot| &slot.data)
                         .map(|workspace| workspace.agent_kind)
-                        .unwrap_or(app.common.default_agent_kind);
+                        .unwrap_or(app.ctl.default_agent_kind);
                     items.push(MenuItem {
                         label: tr("Agent...").to_string(),
                         action: Some(MenuAction::Form(workflow_agent_form(
@@ -5090,7 +5133,7 @@ impl TuiState {
                         items.push(MenuItem {
                             label: tr("Add project...").to_string(),
                             action: Some(MenuAction::Form(workflow_add_project_form(
-                                app.common.app_language,
+                                app.ctl.app_language,
                                 index,
                                 owner.spec_path.clone(),
                             ))),
@@ -5111,7 +5154,7 @@ impl TuiState {
                         items.push(MenuItem {
                             label: tr("Add task...").to_string(),
                             action: Some(MenuAction::Form(workflow_add_task_form(
-                                app.common.app_language,
+                                app.ctl.app_language,
                                 index,
                                 owner.spec_path.clone(),
                                 project.key.clone(),
@@ -5120,7 +5163,7 @@ impl TuiState {
                         items.push(menu_confirm(
                             tr("Delete project"),
                             &i18n::text_with_arg(
-                                app.common.app_language,
+                                app.ctl.app_language,
                                 "Delete workflow project '{name}' and all tasks?",
                                 "{name}",
                                 &project.label,
@@ -5138,7 +5181,7 @@ impl TuiState {
                         items.push(MenuItem {
                             label: tr("Add step...").to_string(),
                             action: Some(MenuAction::Form(workflow_add_step_form(
-                                app.common.app_language,
+                                app.ctl.app_language,
                                 index,
                                 task.path.clone(),
                             ))),
@@ -5146,7 +5189,7 @@ impl TuiState {
                         items.push(menu_confirm(
                             tr("Delete task"),
                             &i18n::text_with_arg(
-                                app.common.app_language,
+                                app.ctl.app_language,
                                 "Delete workflow task '{name}'?",
                                 "{name}",
                                 &task.label,
@@ -5186,8 +5229,8 @@ impl TuiState {
     ///
     /// 适用场景：rail 行右键。示例：本地 workspace -> Change directory。
     fn open_workspace_menu(&mut self, x: u16, y: u16, app: &mut WorkspaceApp, index: usize) {
-        let tr = |key| i18n::text(app.common.app_language, key);
-        let Some(workspace) = app.common.workspace.slots.get(index).map(|slot| &slot.data) else {
+        let tr = |key| i18n::text(app.ctl.app_language, key);
+        let Some(workspace) = app.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
         let mut items = vec![
@@ -5220,7 +5263,7 @@ impl TuiState {
         items.push(MenuItem {
             label: tr("Change directory...").to_string(),
             action: Some(MenuAction::Form(change_workspace_path_form(
-                app.common.app_language,
+                app.ctl.app_language,
                 index,
             ))),
         });
@@ -5228,7 +5271,7 @@ impl TuiState {
             label: tr("Close workspace").to_string(),
             action: Some(MenuAction::Confirm {
                 message: i18n::text_with_arg(
-                    app.common.app_language,
+                    app.ctl.app_language,
                     "Close workspace '{name}'?",
                     "{name}",
                     &workspace.name,
@@ -5241,11 +5284,11 @@ impl TuiState {
 
     /// Open Quick actions for the clicked Agent, e.g. a stopped tab offers Start agent.
     fn open_agent_actions(&mut self, app: &mut WorkspaceApp, context: AgentMenuContext) {
-        let tr = |key| i18n::text(app.common.app_language, key);
+        let tr = |key| i18n::text(app.ctl.app_language, key);
         let target = &context.target;
         let workflow_target = match &target.slot {
             AgentSlotId::Subagent(id) => app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get(target.workspace_index)
@@ -5254,19 +5297,26 @@ impl TuiState {
                 .and_then(|agent| agent.workflow_target.clone()),
             AgentSlotId::Main => None,
         };
-        let stopped = app.agent_slot_manually_stopped(target.workspace_index, &target.slot);
+        let stopped = app
+            .ctl
+            .agent_slot_manually_stopped(target.workspace_index, &target.slot);
         let owner = AgentMenuOwner::Slot(target.clone());
         let mut items = agent_controls(
             &owner,
             app,
-            app.agent_slot_kind(target.workspace_index, &target.slot),
+            app.ctl
+                .agent_slot_kind(target.workspace_index, &target.slot),
             stopped,
-            app.agent_slot_effort(target.workspace_index, &target.slot)
+            app.ctl
+                .agent_slot_effort(target.workspace_index, &target.slot)
                 .as_deref(),
-            app.agent_slot_fast_mode(target.workspace_index, &target.slot),
+            app.ctl
+                .agent_slot_fast_mode(target.workspace_index, &target.slot),
         );
         if workflow_target.is_none() {
-            let spotlight_level = app.spotlight_agent_level(target.workspace_index, &target.slot);
+            let spotlight_level = app
+                .ctl
+                .spotlight_agent_level(target.workspace_index, &target.slot);
             let mut spotlight_items = Vec::new();
             if spotlight_level.is_some() {
                 spotlight_items.push(menu_queue(
@@ -5375,14 +5425,14 @@ impl TuiState {
         column_index: usize,
         column_id: &str,
     ) -> Vec<MenuItem> {
-        let tr = |key| i18n::text(app.common.app_language, key);
+        let tr = |key| i18n::text(app.ctl.app_language, key);
         let mut items = vec![
             MenuItem {
                 label: tr("Add agent tab...").to_string(),
                 action: Some(MenuAction::Form(add_agent_form(
                     workspace_index,
                     AddAgentPlacement::ExistingColumn(column_id.to_string()),
-                    app.common.default_agent_kind,
+                    app.ctl.default_agent_kind,
                     app,
                 ))),
             },
@@ -5391,7 +5441,7 @@ impl TuiState {
                 action: Some(MenuAction::Form(add_agent_form(
                     workspace_index,
                     AddAgentPlacement::NewRow(row_index),
-                    app.common.default_agent_kind,
+                    app.ctl.default_agent_kind,
                     app,
                 ))),
             },
@@ -5400,7 +5450,7 @@ impl TuiState {
                 action: Some(MenuAction::Form(add_agent_form(
                     workspace_index,
                     AddAgentPlacement::NewColumn(row_index),
-                    app.common.default_agent_kind,
+                    app.ctl.default_agent_kind,
                     app,
                 ))),
             },
@@ -5416,7 +5466,7 @@ impl TuiState {
             ),
         ];
         let Some(workspace) = app
-            .common
+            .ctl
             .workspace
             .slots
             .get(workspace_index)
@@ -5503,7 +5553,7 @@ impl TuiState {
         context: &AgentMenuContext,
         id: &str,
     ) -> Vec<MenuItem> {
-        let tr = |key| i18n::text(app.common.app_language, key);
+        let tr = |key| i18n::text(app.ctl.app_language, key);
         let (Some(row_index), Some(column_index), Some(column_id)) = (
             context.row_index,
             context.column_index,
@@ -5512,7 +5562,7 @@ impl TuiState {
             return Vec::new();
         };
         let Some(workspace) = app
-            .common
+            .ctl
             .workspace
             .slots
             .get(context.target.workspace_index)
@@ -5624,7 +5674,7 @@ impl TuiState {
             ));
         }
         let workspace_items = app
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
@@ -5684,7 +5734,7 @@ impl TuiState {
     ///
     /// 适用场景：Up/Down/Left/Right/Enter/Esc。示例：Right -> 打开二级菜单。
     fn handle_menu_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.top_input_layer()
+        if let Some((id, LayerKind::Native)) = app.ctl.top_input_layer()
             && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
         {
             let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
@@ -5708,10 +5758,10 @@ impl TuiState {
                 }
             }
             MenuKey::Closed(None) => {
-                app.common.overlays.remove(id);
+                app.ctl.overlays.remove(id);
             }
             MenuKey::Activated(item) => {
-                app.common.overlays.remove(id);
+                app.ctl.overlays.remove(id);
                 if let Some(action) = item.action {
                     self.apply_menu_action(action, app);
                 }
@@ -5723,14 +5773,14 @@ impl TuiState {
     /// Execute the same leaf from either menu surface, e.g. open an Agent model form.
     fn apply_menu_action(&mut self, action: MenuAction, app: &mut WorkspaceApp) {
         match action {
-            MenuAction::NmkGraph(path, action) => app.queue_app_event(AppEvent::Workspace(
+            MenuAction::NmkGraph(path, action) => app.queue_frontend_event(AppEvent::Workspace(
                 WorkspaceEvent::Nmk(RuntimeEvent::Canvas(path, action)),
             )),
             MenuAction::SetNmkMode(path, mode) => {
                 self.apply_hit_action(HitAction::SetNmkMode(path, mode), 0, 0, app);
             }
             MenuAction::Queue(action) => {
-                app.queue_app_event(AppEvent::TuiAction(action));
+                app.queue_frontend_event(AppEvent::TuiAction(action));
             }
             MenuAction::Form(form) => app.open_tui_layer(TuiLayer::Form(form)),
             MenuAction::Confirm { message, action } => {
@@ -5751,7 +5801,7 @@ impl TuiState {
 
     /// 滚轮移动菜单选择。
     fn move_menu_selection(&mut self, forward: bool, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.top_input_layer()
+        if let Some((id, LayerKind::Native)) = app.ctl.top_input_layer()
             && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
         {
             menu.move_selection(forward, self.size.1);
@@ -5777,9 +5827,9 @@ impl TuiState {
                 };
                 match action {
                     Ok(action) => {
-                        app.common.overlays.remove(id);
+                        app.ctl.overlays.remove(id);
                         app.close_quick_layers();
-                        app.queue_app_event(AppEvent::TuiAction(action));
+                        app.queue_frontend_event(AppEvent::TuiAction(action));
                     }
                     Err(error) => {
                         if let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id) {
@@ -5789,7 +5839,7 @@ impl TuiState {
                 }
             }
             DialogEvent::Cancel => {
-                app.common.overlays.remove(id);
+                app.ctl.overlays.remove(id);
             }
             DialogEvent::None => {}
         }
@@ -5807,17 +5857,17 @@ impl TuiState {
         match outcome {
             Outcome::None => {}
             Outcome::Cancel => {
-                app.common.overlays.remove(id);
+                app.ctl.overlays.remove(id);
             }
             Outcome::Open(layer) => app.open_tui_layer(*layer),
             Outcome::Submit => {
-                let language = app.common.app_language;
+                let language = app.ctl.app_language;
                 if let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)
                     && let Some(action) = table.submit(language)
                 {
-                    app.common.overlays.remove(id);
+                    app.ctl.overlays.remove(id);
                     app.close_quick_layers();
-                    app.queue_app_event(AppEvent::TuiAction(action));
+                    app.queue_frontend_event(AppEvent::TuiAction(action));
                 }
             }
         }
@@ -5826,10 +5876,10 @@ impl TuiState {
 
     /// Route a key into the top native terminal dialog, e.g. Escape dismisses just its instance.
     fn handle_overlay_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
-        let Some((id, LayerKind::Native)) = app.top_input_layer() else {
+        let Some((id, LayerKind::Native)) = app.ctl.top_input_layer() else {
             return;
         };
-        let language = app.common.app_language;
+        let language = app.ctl.app_language;
         let Some(layer) = app.tui_layer_mut(id) else {
             return;
         };
@@ -5859,7 +5909,7 @@ impl TuiState {
             },
             _ => return,
         };
-        app.common.overlays.remove(id);
+        app.ctl.overlays.remove(id);
         if let Some((save, pending, x, y)) = markdown_decision {
             if save {
                 self.save_dirty_workbenches(app);
@@ -5923,13 +5973,13 @@ impl TuiState {
                             self.busy_frame,
                         );
                         draw_markdown_workbench(
-                            app.common.app_language,
+                            app.ctl.app_language,
                             &mut self.markdown_workbenches,
                             "nmk-step",
                             &mut frame,
                             self.nmk.markdown_area(),
                             &mut self.hit_regions,
-                            &app.common.local_images,
+                            &app.ctl.local_images,
                         );
                     } else {
                         self.draw_panes(&mut frame, app);
@@ -5937,23 +5987,23 @@ impl TuiState {
                 }
                 Page::Workflow => {
                     column_browser::draw_workflow_columns(
-                        app.common.app_language,
+                        app.ctl.app_language,
                         &mut self.workflow_browser,
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.common
+                        app.ctl
                             .workspace
                             .slots
-                            .get(app.active_workspace())
+                            .get(app.ctl.active_workspace())
                             .map(|slot| &slot.workflow),
-                        app.common
+                        app.ctl
                             .workspace
                             .slots
-                            .get(app.active_workspace())
+                            .get(app.ctl.active_workspace())
                             .map(|slot| &slot.data),
                         &mut self.hit_regions,
-                        &app.common.local_images,
+                        &app.ctl.local_images,
                     );
                     if !self.visible_panes.is_empty() {
                         self.draw_panes(&mut frame, app);
@@ -5962,24 +6012,24 @@ impl TuiState {
                 }
                 Page::Directory => {
                     column_browser::draw_directory_columns(
-                        app.common.app_language,
+                        app.ctl.app_language,
                         &mut self.directory_browser,
                         &mut self.markdown_workbenches,
                         &mut frame,
                         self.size,
-                        app.active_workspace_id(),
-                        app.common
+                        app.ctl.active_workspace_id(),
+                        app.ctl
                             .workspace
                             .slots
-                            .get(app.active_workspace())
+                            .get(app.ctl.active_workspace())
                             .map(|slot| &slot.data),
-                        app.common
+                        app.ctl
                             .workspace
                             .slots
-                            .get(app.active_workspace())
+                            .get(app.ctl.active_workspace())
                             .map(|slot| &slot.document),
                         &mut self.hit_regions,
-                        &app.common.local_images,
+                        &app.ctl.local_images,
                     );
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
@@ -5996,6 +6046,7 @@ impl TuiState {
             self.draw_layer(&mut frame, app);
         }
         let cursor = app
+            .ctl
             .top_input_layer()
             .is_none()
             .then_some(self.cursor_position)
@@ -6017,7 +6068,7 @@ impl TuiState {
 
     /// Report whether the current workspace can display a rail, e.g. a lone NMK canvas cannot.
     fn workspace_sidebar_available(app: &WorkspaceApp) -> bool {
-        !app.tui_nmk_active() || app.common.workspace.slots.len() != 1
+        !app.tui_nmk_active() || app.ctl.workspace.slots.len() != 1
     }
 
     /// Allocate the rail when visible, e.g. collapsing it returns its columns to the Agent view.
@@ -6035,12 +6086,12 @@ impl TuiState {
     fn draw_chrome(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
         let (width, height) = self.size;
         let sidebar = self.workspace_sidebar_width(app);
-        if !self.sidebar_collapsed && app.common.router.current().spotlight {
-            let exit_label = i18n::text(app.common.app_language, "[Exit]");
-            let rank_label = if app.common.spotlight_rank_mode {
-                i18n::text(app.common.app_language, "[x] Rank")
+        if !self.sidebar_collapsed && app.ctl.router.current().spotlight {
+            let exit_label = i18n::text(app.ctl.app_language, "[Exit]");
+            let rank_label = if app.ctl.spotlight_rank_mode {
+                i18n::text(app.ctl.app_language, "[x] Rank")
             } else {
-                i18n::text(app.common.app_language, "[ ] Rank")
+                i18n::text(app.ctl.app_language, "[ ] Rank")
             };
             styled_overlay_text(frame, 0, 0, exit_label, (15, 23, 42), (250, 204, 21), true);
             styled_overlay_text(
@@ -6048,12 +6099,12 @@ impl TuiState {
                 0,
                 display_width(exit_label) as u16 + 1,
                 rank_label,
-                if app.common.spotlight_rank_mode {
+                if app.ctl.spotlight_rank_mode {
                     (255, 255, 255)
                 } else {
                     (148, 163, 184)
                 },
-                if app.common.spotlight_rank_mode {
+                if app.ctl.spotlight_rank_mode {
                     (37, 99, 235)
                 } else {
                     (11, 16, 22)
@@ -6087,13 +6138,12 @@ impl TuiState {
             }
         }
 
-        let list_start =
-            u16::from(app.common.router.current().spotlight && !self.sidebar_collapsed);
+        let list_start = u16::from(app.ctl.router.current().spotlight && !self.sidebar_collapsed);
         let available = usize::from(height.saturating_sub(1).saturating_sub(list_start));
         if sidebar == 0 {
             self.sidebar_scroll = 0;
-        } else if app.common.router.current().spotlight {
-            let entries = app.spotlight_agents();
+        } else if app.ctl.router.current().spotlight {
+            let entries = app.ctl.spotlight_agents();
             self.sidebar_scroll = self
                 .sidebar_scroll
                 .min(entries.len().saturating_sub(available.max(1)));
@@ -6147,14 +6197,14 @@ impl TuiState {
             }
         } else {
             let indices = app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter()
                 .map(|slot| &slot.data)
                 .enumerate()
                 .filter_map(|(index, workspace)| {
-                    (!app.common.focus_filter_enabled || workspace.focused).then_some(index)
+                    (!app.ctl.focus_filter_enabled || workspace.focused).then_some(index)
                 })
                 .collect::<Vec<_>>();
             self.sidebar_scroll = self
@@ -6166,9 +6216,9 @@ impl TuiState {
                 .take(available)
                 .enumerate()
             {
-                let workspace = &app.common.workspace.slots[*index].data;
+                let workspace = &app.ctl.workspace.slots[*index].data;
                 let y = list_start + screen_index as u16;
-                let selected = *index == app.active_workspace();
+                let selected = *index == app.ctl.active_workspace();
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
                 // Held NMK work after the name, e.g. "demo Blocked 2".
@@ -6180,7 +6230,7 @@ impl TuiState {
                 let blocked = if held > 0 {
                     format!(
                         " {} {held}",
-                        gsdv_core::i18n::text(app.common.app_language, "Blocked")
+                        gsdv_core::i18n::text(app.ctl.app_language, "Blocked")
                     )
                 } else {
                     String::new()
@@ -6217,12 +6267,10 @@ impl TuiState {
         let pomodoro = pomodoro_status(app);
         let pomodoro_width = display_width(&pomodoro).min(26) as u16;
         let pomodoro_x = width.saturating_sub(pomodoro_width.saturating_add(10));
-        let pomodoro_warning = app.common.runtime_settings.pomodoro_enabled
-            && app.common.pomodoro.phase == PomodoroPhase::Working
-            && pomodoro_work_progress(
-                &app.common.runtime_settings,
-                app.common.pomodoro.phase_started_at,
-            ) >= pomodoro_warning_progress(&app.common.runtime_settings);
+        let pomodoro_warning = app.ctl.runtime_settings.pomodoro_enabled
+            && app.ctl.pomodoro.phase == PomodoroPhase::Working
+            && pomodoro_work_progress(&app.ctl.runtime_settings, app.ctl.pomodoro.phase_started_at)
+                >= pomodoro_warning_progress(&app.ctl.runtime_settings);
         if pomodoro_x > 0 {
             set_base_text(
                 frame,
@@ -6238,13 +6286,13 @@ impl TuiState {
                 &pomodoro,
                 if pomodoro_warning {
                     (250, 204, 21)
-                } else if app.common.runtime_settings.pomodoro_enabled {
+                } else if app.ctl.runtime_settings.pomodoro_enabled {
                     (45, 212, 191)
                 } else {
                     (148, 163, 184)
                 },
                 (11, 16, 22),
-                app.common.runtime_settings.pomodoro_enabled,
+                app.ctl.runtime_settings.pomodoro_enabled,
             );
             self.hit_regions.push(HitRegion {
                 rect: TuiRect {
@@ -6258,7 +6306,7 @@ impl TuiState {
             });
         }
         if self.nmk.terminal_selected(app) {
-            let label = match app.common.app_language {
+            let label = match app.ctl.app_language {
                 AppLanguage::English => "[F7 Close]",
                 AppLanguage::Chinese => "[F7 关闭]",
                 AppLanguage::Japanese => "[F7 閉じる]",
@@ -6283,10 +6331,10 @@ impl TuiState {
         let bottom = self.size.1.saturating_sub(1);
         let x = 0;
         let workspace_name = app
-            .common
+            .ctl
             .workspace
             .slots
-            .get(app.active_workspace())
+            .get(app.ctl.active_workspace())
             .map(|slot| &slot.data)
             .map(|workspace| workspace.name.as_str())
             .unwrap_or("workspace");
@@ -6436,9 +6484,14 @@ impl TuiState {
                 };
                 let label = agent_title(app, &target);
                 let active = target == pane.target;
-                let stopped = app.agent_slot_manually_stopped(target.workspace_index, &target.slot);
-                let activity = app.agent_slot_activity(target.workspace_index, &target.slot);
+                let stopped = app
+                    .ctl
+                    .agent_slot_manually_stopped(target.workspace_index, &target.slot);
+                let activity = app
+                    .ctl
+                    .agent_slot_activity(target.workspace_index, &target.slot);
                 let star = if app
+                    .ctl
                     .spotlight_agent_level(target.workspace_index, &target.slot)
                     .is_some()
                 {
@@ -6544,7 +6597,10 @@ impl TuiState {
                     column_id: Some(pane.column_id.clone()),
                 })),
             });
-            if app.agent_slot_manually_stopped(pane.target.workspace_index, &pane.target.slot) {
+            if app
+                .ctl
+                .agent_slot_manually_stopped(pane.target.workspace_index, &pane.target.slot)
+            {
                 set_base_text(
                     frame,
                     body.y,
@@ -6555,7 +6611,7 @@ impl TuiState {
                 continue;
             }
             if let Some(error) = app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .get(pane.target.workspace_index)
@@ -6577,7 +6633,7 @@ impl TuiState {
                     frame,
                     body.y,
                     body.x,
-                    i18n::text(app.common.app_language, "Starting Agent..."),
+                    i18n::text(app.ctl.app_language, "Starting Agent..."),
                     body.width,
                 );
                 continue;
@@ -6599,10 +6655,10 @@ impl TuiState {
     ///
     /// 适用场景：普通多 pane 布局。示例：两列之间显示青色竖线并可左右拖动。
     fn draw_splitters(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
-        if app.common.router.current().spotlight || self.visible_panes.len() < 2 {
+        if app.ctl.router.current().spotlight || self.visible_panes.len() < 2 {
             return;
         }
-        let workspace_index = app.active_workspace();
+        let workspace_index = app.ctl.active_workspace();
         let focused_color = self.focused_pane_border_color(app);
         let mut rows = BTreeMap::<usize, Vec<PaneLayout>>::new();
         for pane in self.visible_panes.clone() {
@@ -6783,7 +6839,7 @@ impl TuiState {
 
     /// Paint terminal-visible instances bottom to top, e.g. leave the current form behind the gallery.
     fn draw_layer(&mut self, frame: &mut [RenderLine], app: &mut WorkspaceApp) {
-        let layers: Vec<_> = app.input_layers_in_scope().collect();
+        let layers: Vec<_> = app.ctl.input_layers_in_scope().collect();
         for (id, kind) in layers {
             self.hit_regions.clear();
             match kind {
@@ -6801,7 +6857,7 @@ impl TuiState {
                 }
                 _ => {}
             }
-            let language = app.common.app_language;
+            let language = app.ctl.app_language;
             let tr = |key| i18n::text(language, key);
             let Some(layer) = app.tui_layer_mut(id) else {
                 continue;
@@ -6852,7 +6908,7 @@ impl TuiState {
     ///
     /// 适用场景：socket 连续推图。示例：保持当前图并显示新图计数。
     fn draw_image_gallery(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
-        let Some((id, gallery)) = app.image_gallery() else {
+        let Some((id, gallery)) = app.ctl.image_gallery() else {
             return;
         };
         let width = self.size.0.saturating_sub(4).max(24);
@@ -6865,7 +6921,7 @@ impl TuiState {
             y,
             width,
             height,
-            i18n::text(app.common.app_language, "Image Gallery"),
+            i18n::text(app.ctl.app_language, "Image Gallery"),
         );
         let controls = format!(
             "[<]  {}/{}  [>]  [Close]{}",
@@ -6917,7 +6973,7 @@ impl TuiState {
             x + 2,
             &clip_text(&path.display().to_string(), width - 4),
         );
-        if let Some(image) = app.common.local_images.ready(path) {
+        if let Some(image) = app.ctl.local_images.ready(path) {
             markdown::draw_decoded_image(
                 frame,
                 TuiRect {
@@ -6928,7 +6984,7 @@ impl TuiState {
                 },
                 image,
             );
-        } else if let Some(error) = app.common.local_images.error(path) {
+        } else if let Some(error) = app.ctl.local_images.error(path) {
             overlay_text(frame, y + 4, x + 2, &clip_text(error, width - 4));
         }
     }
@@ -6947,17 +7003,17 @@ impl TuiState {
         for (target, text) in requests {
             let action = match target {
                 MarkdownWorkbenchTarget::Document(path) => TuiAppAction::SaveMarkdown {
-                    index: app.active_workspace(),
+                    index: app.ctl.active_workspace(),
                     path,
                     text,
                 },
                 MarkdownWorkbenchTarget::Workflow(target) => TuiAppAction::SaveWorkflowMarkdown {
-                    index: app.active_workspace(),
+                    index: app.ctl.active_workspace(),
                     target,
                     text,
                 },
             };
-            app.queue_app_event(AppEvent::TuiAction(action));
+            app.queue_frontend_event(AppEvent::TuiAction(action));
         }
         for item in self.markdown_workbenches.items.values_mut() {
             if item.dirty() {
@@ -7062,7 +7118,7 @@ fn add_agent_form(
     kind: AgentKind,
     app: &WorkspaceApp,
 ) -> FormDialog {
-    let tr = |key| i18n::text(app.common.app_language, key);
+    let tr = |key| i18n::text(app.ctl.app_language, key);
     let kinds = AgentKind::all();
     let selected = kinds.iter().position(|item| *item == kind).unwrap_or(0);
     FormDialog {
@@ -7116,12 +7172,12 @@ fn add_agent_form(
 
 /// Builds the provider field for the chosen agent type. Example: Claude -> `None`, `work`.
 fn new_agent_provider_field(kind: AgentKind, app: &WorkspaceApp) -> FormField {
-    let label = i18n::text(app.common.app_language, "Model provider").to_owned();
+    let label = i18n::text(app.ctl.app_language, "Model provider").to_owned();
     match kind {
         AgentKind::Claude => FormField::Choice {
             label,
-            options: std::iter::once(i18n::text(app.common.app_language, "None").to_owned())
-                .chain(app.common.claude_provider_names.iter().cloned())
+            options: std::iter::once(i18n::text(app.ctl.app_language, "None").to_owned())
+                .chain(app.ctl.claude_provider_names.iter().cloned())
                 .collect(),
             selected: 0,
         },
@@ -7214,14 +7270,14 @@ enum AgentMenuOwner {
 impl WorkspaceApp {
     /// Show the editable table for its requesting workspace, e.g. a toolbar or canvas-menu click.
     pub(super) fn open_nmk_settings_table(&mut self, path: &Path) {
-        if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
+        if let Some(ws) = self.ctl.current_workspace().filter(|ws| ws.path == path) {
             let provider = self
-                .common
+                .ctl
                 .workspace
                 .nmk_workspace_provider(ws, AgentKind::Codex);
             self.open_tui_layer(TuiLayer::NmkSettings(Box::new(nmk_settings::Table::new(
                 ws,
-                &self.common.workspace.nmk_defaults,
+                &self.ctl.workspace.nmk_defaults,
                 provider,
             ))));
         }
@@ -7247,18 +7303,20 @@ impl AgentMenuOwner {
 fn claude_provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner) -> MenuItem {
     let selected = match owner {
         AgentMenuOwner::Node(path, id) => app
+            .ctl
             .current_workspace()
             .filter(|ws| ws.path == *path)
             .and_then(|ws| ws.nmk.agent_config(id).claude_provider.clone()),
         AgentMenuOwner::Slot(target) => app
+            .ctl
             .agent_metadata_for_slot(target.workspace_index, &target.slot)
             .and_then(|metadata| metadata.agent_model_provider),
     };
     let providers = std::iter::once("")
-        .chain(app.common.claude_provider_names.iter().map(String::as_str))
+        .chain(app.ctl.claude_provider_names.iter().map(String::as_str))
         .map(|provider| {
             let title = if provider.is_empty() {
-                i18n::text(app.common.app_language, "None")
+                i18n::text(app.ctl.app_language, "None")
             } else {
                 provider
             };
@@ -7283,7 +7341,7 @@ fn claude_provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner) -> MenuItem 
         })
         .collect();
     menu_submenu(
-        i18n::text(app.common.app_language, "Set model provider"),
+        i18n::text(app.ctl.app_language, "Set model provider"),
         quick_icons::PROVIDER,
         providers,
     )
@@ -7299,7 +7357,7 @@ fn agent_controls(
     effort: Option<&str>,
     fast: Option<bool>,
 ) -> Vec<MenuItem> {
-    let tr = |key| i18n::text(app.common.app_language, key);
+    let tr = |key| i18n::text(app.ctl.app_language, key);
     let toggle = if stopped {
         owner.action(NmkAgentAction::Start, |index, slot| {
             TuiAppAction::StartAgent { index, slot }
@@ -7461,7 +7519,9 @@ fn agent_text_menu(
 ) -> MenuItem {
     let (value, submit) = match owner {
         AgentMenuOwner::Slot(target) => {
-            let meta = app.agent_metadata_for_slot(target.workspace_index, &target.slot);
+            let meta = app
+                .ctl
+                .agent_metadata_for_slot(target.workspace_index, &target.slot);
             let text = meta
                 .map(|m| match kind {
                     AgentTextField::Model => m.agent_model.unwrap_or_default(),
@@ -7487,7 +7547,7 @@ fn agent_text_menu(
         }
         AgentMenuOwner::Node(path, id) => {
             let text = app
-                .common
+                .ctl
                 .workspace
                 .slots
                 .iter()
@@ -7497,10 +7557,10 @@ fn agent_text_menu(
                     let c = ws.nmk.agent_config(id);
                     match kind {
                         AgentTextField::Model => c
-                            .model_override(app.common.workspace.nmk_agent_kind(ws, id))
+                            .model_override(app.ctl.workspace.nmk_agent_kind(ws, id))
                             .map(str::to_owned),
                         AgentTextField::ModelProvider => c
-                            .provider_override(app.common.workspace.nmk_agent_kind(ws, id))
+                            .provider_override(app.ctl.workspace.nmk_agent_kind(ws, id))
                             .map(str::to_owned),
                         AgentTextField::WorkDir => None,
                         AgentTextField::HelixWorkDir => {
@@ -7533,7 +7593,7 @@ fn agent_text_menu(
                 .trim_end_matches('…')
                 .to_string(),
             fields: vec![FormField::Text {
-                label: i18n::text(app.common.app_language, "Value").to_string(),
+                label: i18n::text(app.ctl.app_language, "Value").to_string(),
                 value,
             }],
             active: 0,
@@ -7629,7 +7689,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 model_provider: match kind {
                     AgentKind::Claude => form_choice(form, 3)
                         .checked_sub(1)
-                        .and_then(|index| app.common.claude_provider_names.get(index))
+                        .and_then(|index| app.ctl.claude_provider_names.get(index))
                         .cloned()
                         .unwrap_or_default(),
                     AgentKind::Codex => form_text(form, 3),
@@ -7673,7 +7733,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
             kind,
         } => {
             let name = directory_picker::entry_name(&form_text(form, 0), *kind)
-                .map_err(|key| i18n::text(app.common.app_language, key).to_string())?;
+                .map_err(|key| i18n::text(app.ctl.app_language, key).to_string())?;
             Ok(TuiAppAction::CreateDirectoryEntry {
                 path: parent.join(name),
                 owner: owner.clone(),
@@ -7785,7 +7845,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 spec_path: spec_path.clone(),
                 project_key: form_text(form, 0),
             };
-            if let Some(error) = app.workflow_mutation_key_error(&request) {
+            if let Some(error) = app.ctl.workflow_mutation_key_error(&request) {
                 return Err(error);
             }
             Ok(TuiAppAction::WorkflowMutation {
@@ -7803,7 +7863,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 project_key: project_key.clone(),
                 task_key: form_text(form, 0),
             };
-            if let Some(error) = app.workflow_mutation_key_error(&request) {
+            if let Some(error) = app.ctl.workflow_mutation_key_error(&request) {
                 return Err(error);
             }
             Ok(TuiAppAction::WorkflowMutation {
@@ -7817,7 +7877,7 @@ fn submit_form(form: &FormDialog, app: &WorkspaceApp) -> std::result::Result<Tui
                 key: form_text(form, 0),
                 desc: form_text(form, 1),
             };
-            if let Some(error) = app.workflow_mutation_key_error(&request) {
+            if let Some(error) = app.ctl.workflow_mutation_key_error(&request) {
                 return Err(error);
             }
             Ok(TuiAppAction::WorkflowMutation {

@@ -6,11 +6,11 @@ use gsdv_core::workspace::nmk::NmkInput;
 impl GsdvGuiApp {
     /// Render only the selected node's PTY. Example: reopening k1 uses its own process and selection buffer.
     pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
-        let language = self.common.app_language;
+        let language = self.ctl.app_language;
         self.nmk_provider_retry_banner(ui, path, id);
         let mut discard = None;
         if let Some(rows) = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
@@ -43,14 +43,14 @@ impl GsdvGuiApp {
             );
         }
         if let Some(draft) = discard {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::DiscardDraft(path.to_owned(), id.to_owned(), draft),
             )));
         }
         // Block items of this N's changes: [Continue] redoes the held action once.
         let mut resume = None;
         if let Some(workspace) = self
-            .common
+            .ctl
             .workspace
             .slots
             .iter()
@@ -86,32 +86,28 @@ impl GsdvGuiApp {
             }
         }
         if let Some((change, block)) = resume {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::ContinueBlock(path.to_owned(), change, block),
             )));
         }
-        let theme = self.common.workspace.theme_mode;
+        let theme = self.ctl.workspace.theme_mode;
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
-        let mut output = self
-            .common
-            .workspace
-            .nmk_host_mut(path, id)
-            .and_then(|host| {
-                host.ui(
-                    ui,
-                    theme,
-                    font,
-                    accept_input,
-                    accept_input,
-                    TerminalInputShortcutScope::AgentSurface,
-                    InputRoute::Output,
-                )
-            });
+        let mut output = self.ctl.workspace.nmk_host_mut(path, id).and_then(|host| {
+            host.ui(
+                ui,
+                theme,
+                font,
+                accept_input,
+                accept_input,
+                TerminalInputShortcutScope::AgentSurface,
+                InputRoute::Output,
+            )
+        });
         let kind = {
-            let workspace = &self.common.workspace.slots[self.active_workspace()].data;
-            self.common.workspace.nmk_agent_kind(workspace, id)
+            let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
+            self.ctl.workspace.nmk_agent_kind(workspace, id)
         };
         // Keys reach the PTY only through the NMK input event, which observes `done` and
         // the user's turn first.
@@ -127,7 +123,7 @@ impl GsdvGuiApp {
         } else {
             let rect = ui.available_rect_before_wrap();
             let status = self
-                .common
+                .ctl
                 .workspace
                 .nmk_terminal_status(path, id)
                 .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."));
@@ -140,7 +136,7 @@ impl GsdvGuiApp {
                 egui::Sense::click(),
             )
         };
-        let workspace = &self.common.workspace.slots[self.active_workspace()].data;
+        let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
         let config = workspace.nmk.agent_config(id);
         let mut slot_action = None;
         let mut pause_action = None;
@@ -150,7 +146,7 @@ impl GsdvGuiApp {
             if output.is_some() {
                 quick_reply = super::app_terminal_ui::agent_quick_reply_menu(
                     ui,
-                    &self.common.runtime_settings.agent_custom_quick_replies,
+                    &self.ctl.runtime_settings.agent_custom_quick_replies,
                 )
                 .map(str::to_owned);
                 egui_antd::divider(ui, None);
@@ -163,7 +159,7 @@ impl GsdvGuiApp {
             }
         });
         if let Some(action) = pause_action {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Canvas(path.to_owned(), action),
             )));
         }
@@ -175,7 +171,7 @@ impl GsdvGuiApp {
             self.nmk_terminal_action(ui.ctx(), path, id, action);
         }
         if close {
-            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+            self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                 RuntimeEvent::Close(path.to_owned(), id.to_owned(), kind),
             )));
         }
@@ -195,7 +191,7 @@ impl GsdvGuiApp {
     /// the GUI counterpart of the TUI terminal title (O-21). Nothing is drawn after a fine turn.
     /// Example: k4 after a 429 -> warning banner "K4 · provider 繁忙，30 秒后重试（第 1 次）：…429…".
     fn nmk_provider_retry_banner(&self, ui: &mut Ui, path: &Path, id: &str) {
-        let workspace = &self.common.workspace;
+        let workspace = &self.ctl.workspace;
         let Some(status) = workspace.nmk_provider_retry(path, id) else {
             return;
         };
@@ -229,20 +225,20 @@ impl GsdvGuiApp {
 
     /// Send user input to a node through the NMK input event. Example: `done\r` for an N.
     fn queue_nmk_input(&self, path: &Path, id: &str, kind: AgentKind, input: NmkInput) {
-        self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
             RuntimeEvent::Input(path.to_owned(), id.to_owned(), kind, input),
         )));
     }
 
     /// Draw Agent settings for the addressed graph node. Example: right-click an unopened K to configure it.
     pub(super) fn nmk_node_agent_menu(&self, ui: &mut Ui, id: &str) -> Option<AgentTabAction> {
-        let index = self.active_workspace();
-        let workspace = &self.common.workspace.slots[index].data;
+        let index = self.ctl.active_workspace();
+        let workspace = &self.ctl.workspace.slots[index].data;
         let state = &workspace.nmk;
         let config = state.agent_config(id);
-        let kind = self.common.workspace.nmk_agent_kind(workspace, id);
-        let language = self.common.app_language;
-        let (_, effort) = self.common.workspace.nmk_model_effort(workspace, id, kind);
+        let kind = self.ctl.workspace.nmk_agent_kind(workspace, id);
+        let language = self.ctl.app_language;
+        let (_, effort) = self.ctl.workspace.nmk_model_effort(workspace, id, kind);
         let mut action = None;
         let name = state
             .managers
@@ -252,7 +248,7 @@ impl GsdvGuiApp {
         agent_slot_context_menu(
             ui,
             AgentSlotId::Subagent(id.to_owned()),
-            !self.common.workspace.nmk_host_running(index, id),
+            !self.ctl.workspace.nmk_host_running(index, id),
             kind,
             config.model_override(kind),
             config.provider_override(kind),
@@ -278,7 +274,7 @@ impl GsdvGuiApp {
         ui: &mut Ui,
     ) -> Option<crate::workspace::nmk_canvas::NmkCanvasAction> {
         use crate::workspace::nmk_canvas::NmkCanvasAction;
-        let state = &self.common.workspace.slots[self.active_workspace()]
+        let state = &self.ctl.workspace.slots[self.ctl.active_workspace()]
             .data
             .nmk;
         let (label, action) = match &state.environment_pause {
@@ -289,7 +285,7 @@ impl GsdvGuiApp {
             None => ("Pause workspace", NmkCanvasAction::PauseWorkspace),
         };
         egui_antd::divider(ui, None);
-        if egui_antd::menu_action(ui, i18n::text(self.common.app_language, label)).clicked() {
+        if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, label)).clicked() {
             ui.close();
             return Some(action);
         }
@@ -330,11 +326,11 @@ impl GsdvGuiApp {
                     A::RenameSubagent { name, .. } => edit(NmkField::Name, name),
                     _ => return,
                 };
-                self.set_active_app_dialog(Some(dialog));
+                self.ctl.set_active_app_dialog(Some(dialog));
                 return;
             }
         };
-        self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+        self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
             RuntimeEvent::AgentAction(path.to_owned(), id.to_owned(), command),
         )));
     }

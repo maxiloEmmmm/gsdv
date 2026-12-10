@@ -19,11 +19,11 @@ pub fn workspace_activity_from_hook_status(status: &str) -> WorkspaceActivity {
 }
 
 /// Shared commands operations for a workspace event loop.
-pub trait CommandActions: WorkspaceHost {
+impl WorkspaceController {
     /// Show the Helix drawer of the active workspace after its host started.
     ///
     /// The terminal shows Helix as its own page, never as a drawer. Example: desktop -> drawer opens.
-    fn open_helix_drawer_for_active_workspace(&mut self) {
+    pub fn open_helix_drawer_for_active_workspace(&mut self) {
         if self.router.current().page.is_some() || self.workspace.slots.is_empty() {
             return;
         }
@@ -32,7 +32,7 @@ pub trait CommandActions: WorkspaceHost {
         self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
     }
     /// 将 Helix 选中的位置复制给 Agent，例如 main.rs:12。
-    fn copy_text_to_agent(&mut self, text: &str) {
+    pub fn copy_text_to_agent(&mut self, text: &str) {
         if self.copy_to_clipboard_and_paste_to_agent(text) {
             self.push_toast(
                 i18n::text(self.app_language, "Copied and pasted to agent"),
@@ -49,7 +49,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// 处理外部 hook 事件。
-    fn handle_external_hook(&mut self, event: hook::ExternalHookEvent) {
+    pub fn handle_external_hook(&mut self, event: hook::ExternalHookEvent) {
         hook::hook_info(format_args!(
             "app handle key={} data={}",
             event.key, event.data
@@ -103,7 +103,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// 应用 socket 直达的 Agent 状态变化。
-    fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
+    pub fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
         // Old globally installed hooks can still send classic status from NMK processes.
         // These scoped ids must never replace the classic workspace session through cwd fallback.
         if self
@@ -203,7 +203,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// Handles commands requested from the Agent tab context menu.
-    fn handle_agent_tab_action(&mut self, action: AgentTabAction) {
+    pub fn handle_agent_tab_action(&mut self, action: AgentTabAction) {
         match action {
             AgentTabAction::AddSubagentToColumn { column_id } => {
                 let agent_kind = self
@@ -501,7 +501,7 @@ pub trait CommandActions: WorkspaceHost {
             }
         }
     }
-    fn open_workspace_helix_drawer(&mut self) {
+    pub fn open_workspace_helix_drawer(&mut self) {
         if !self.helix_binary_available {
             self.spawn_helix_binary_check_task(HelixOpenRequest::WorkspaceRoot);
             return;
@@ -509,7 +509,7 @@ pub trait CommandActions: WorkspaceHost {
         self.open_checked_helix_request(HelixOpenRequest::WorkspaceRoot);
     }
     /// Opens Helix for a file target resolved by the terminal surface.
-    fn open_terminal_file_helix_drawer(&mut self, spec: HelixLaunchSpec) {
+    pub fn open_terminal_file_helix_drawer(&mut self, spec: HelixLaunchSpec) {
         self.record_recent_agent_helix_target(spec.clone());
         if !self.helix_binary_available {
             self.spawn_helix_binary_check_task(HelixOpenRequest::TerminalFile(spec));
@@ -518,7 +518,7 @@ pub trait CommandActions: WorkspaceHost {
         self.ensure_helix_host(spec, HelixReusePolicy::ExactTarget);
         self.open_helix_drawer_for_active_workspace();
     }
-    fn open_checked_workspace_helix_drawer(&mut self) {
+    pub fn open_checked_workspace_helix_drawer(&mut self) {
         let Some(workdir) = self.active_agent_or_workspace_work_dir() else {
             return;
         };
@@ -532,7 +532,7 @@ pub trait CommandActions: WorkspaceHost {
         );
         self.open_helix_drawer_for_active_workspace();
     }
-    fn open_checked_helix_request(&mut self, request: HelixOpenRequest) {
+    pub fn open_checked_helix_request(&mut self, request: HelixOpenRequest) {
         match request {
             HelixOpenRequest::WorkspaceRoot => self.open_checked_workspace_helix_drawer(),
             HelixOpenRequest::TerminalFile(spec) => {
@@ -542,7 +542,7 @@ pub trait CommandActions: WorkspaceHost {
         }
     }
     /// 记录最近通过 Agent 文件行打开的 Helix 目标。
-    fn record_recent_agent_helix_target(&mut self, spec: HelixLaunchSpec) {
+    pub fn record_recent_agent_helix_target(&mut self, spec: HelixLaunchSpec) {
         let active_index = self.active_workspace();
         let Some(targets) = self
             .workspace
@@ -564,7 +564,7 @@ pub trait CommandActions: WorkspaceHost {
         targets.truncate(10);
     }
     /// Returns the workdir used for opening the generic Helix drawer.
-    fn active_agent_or_workspace_work_dir(&self) -> Option<PathBuf> {
+    pub fn active_agent_or_workspace_work_dir(&self) -> Option<PathBuf> {
         let workspace_path = self
             .current_workspace()
             .map(|workspace| workspace.path.clone())?;
@@ -574,4 +574,3 @@ pub trait CommandActions: WorkspaceHost {
             .or(Some(workspace_path))
     }
 }
-impl<H: WorkspaceHost> CommandActions for H {}
