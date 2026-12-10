@@ -50,6 +50,9 @@ if ARGV.first == 'queue'
   end
   prefix = File.read(File.join(folder, thread + '.thread'))
   File.open(prefix + '.messages', 'a') { |file| file.puts message.to_json }
+  # A test drops <prefix>.fail-next holding a provider error: the turn this message starts
+  # fails with it (the agent's loop runs that turn from <prefix>.fail-now).
+  File.rename(prefix + '.fail-next', prefix + '.fail-now') rescue nil
   exit
 end
 unless ENV['GSDV_NMK_TOKEN']
@@ -80,6 +83,14 @@ unless ENV['GSDV_NMK_TOKEN']
         end
         hook.call(hook_event_name: 'UserPromptSubmit', prompt: line)
         File.open(plain + '.prompts', 'a') { |file| file.puts line.to_json }
+        # <folder>/plain.flap: one model request of this turn fails and is retried, like a
+        # provider reconnect (status hook PostModelRequest failed, then PreModelRequest).
+        if File.exist?(plain + '.flap')
+          File.delete(plain + '.flap')
+          hook.call(hook_event_name: 'PostModelRequest', status: 'failed')
+          hook.call(hook_event_name: 'PreModelRequest')
+          File.write(plain + '.flapped', line)
+        end
         sleep 0.05 until File.exist?(plain + '.stop')
         File.delete(plain + '.stop')
         hook.call(hook_event_name: 'Stop')
@@ -197,6 +208,43 @@ else
         sleep 0.4
         print "\e]0;Ready\a"
       end
+      # A provider failure: <prefix>.fail-now (a queued message started this turn) or
+      # <prefix>.fail-turn (a turn of its own, e.g. long work) holds the error; the turn
+      # ends with it in the rollout's task_complete, like a 429 or an account limit.
+      failed = [prefix + '.fail-now', prefix + '.fail-turn'].find { |path| File.exist?(path) }
+      if failed
+        error = File.read(failed)
+        File.delete(failed)
+        print "\e]0;Working\a"
+        sleep 0.4
+        File.open(rollout, 'a') do |file|
+          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {type: 'task_started'}}.to_json)
+          file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {
+            type: 'task_complete', last_agent_message: nil, error: {message: error}
+          }}.to_json)
+        end
+        File.write(prefix + '.failed', error)
+        sleep 0.2
+        print "\e]0;Ready\a"
+      end
+      # A test drops <prefix>.busy-run holding a JSON argv: one turn starts (Working), waits
+      # for <prefix>.go, then runs `gsdv nmk ARGV...` inside that same turn (like a model acting
+      # on a message the user steered into the running turn) and records it in <prefix>.ran.
+      busy_run = prefix + '.busy-run'
+      if File.exist?(busy_run)
+        args = JSON.parse(File.read(busy_run))
+        File.delete(busy_run)
+        print "\e]0;Working\a"
+        File.write(prefix + '.busy-running', Process.pid.to_s)
+        sleep 0.05 until File.exist?(prefix + '.go')
+        File.delete(prefix + '.go')
+        out, err, status = Open3.capture3(ENV.fetch('GSDV_BIN'), 'nmk', *args)
+        File.write(prefix + '.ran.new', {status: status.exitstatus, out: out, err: err}.to_json)
+        File.rename(prefix + '.ran.new', prefix + '.ran')
+        File.delete(prefix + '.busy-running')
+        sleep 0.4
+        print "\e]0;Ready\a"
+      end
       # A test drops <prefix>.busy holding seconds to keep this agent in one long turn, like
       # an N writing a document for the user; <prefix>.busy-done appears just before the turn
       # ends (title Ready), so a test can tell the turn ran to its end.
@@ -269,7 +317,11 @@ else
           sleep 0.4
           print "\e]0;Ready\a"
         end
+        # <prefix>.approval: this line answers a provider dialog (an approval), which the
+        # provider does not record as a user message.
+        approval = File.exist?(prefix + '.approval') && (File.delete(prefix + '.approval') || true)
         File.open(rollout, 'a') do |file|
+          next if approval
           payload = if ENV['NMK_FIXTURE_TYPED_USER_ITEMS']
             {type: 'item_completed', item: {type: 'UserMessage', content: [{type: 'text', text: terminal_line, text_elements: []}]}}
           else

@@ -80,7 +80,8 @@ def verify_reply_panel
     path = File.join(@tmp, 'manager-recoveries')
     File.file?(path) && (%w[m1] - File.readlines(path,chomp:true)).empty?
   end
-  abort 'pending list must replace managers' if first.include?('K1 Verify 1')
+  # O-27: the pending list takes only the rows it needs; the M tab and K cards stay reachable below it.
+  until_true('pending list must keep the managers reachable') { screen.include?('K1 Verify 1') }
   # Both edges of the five-cell document button must open the root Markdown.
   scope = '[ ▤ ] >_'
   line, y = shown(scope).lines.each_with_index.find { |row, _| row.include?(scope) }

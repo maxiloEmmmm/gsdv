@@ -177,7 +177,7 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     scope = texts(first).select { |text, _, _| text.match?(/\bcoord\b/) }.min_by { |_, _, y| y }
     abort "workspace row must sit above the Repo / Project scope: #{ws} #{scope}" unless scope && ws[2] < scope[2]
     puts 'PASS the workspace row sits above the Repo scope; the task shows Coordination and Handoff'
-    # 2. One M: the older M2 is merged into m1 (the pending list replaces the M tab here).
+    # 2. One M: the older M2 is merged into m1 (the pending list sits above the M tab).
     ledger = wait_for('merged ledger') do
       nmk_now = JSON.parse(File.read(store)).dig('workspaces', 0, 'nmk')
       nmk_now if nmk_now['managers'].keys == ['m1'] && nmk_now.dig('changes', 'c1', 'manager') == 'm1'
@@ -185,6 +185,12 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     abort 'the merged hold still names m2' unless ledger.dig('changes', 'c1', 'blocks', 0, 'action', 'work', 'agent') == 'm1'
     abort 'an M2 is still painted' if texts(request('capture')).any? { |text, _, _| text.match?(/\bM2\b/) }
     puts 'PASS one M: the older M2 is merged into m1'
+    # O-27: the pending list (the held c1) and the M1 tab are painted together (OCR reads the small heading loosely; the [Continue] button belongs to the list).
+    wait_for('pending list and the M1 tab together') do
+      frame = shot('03-pending-and-m1')
+      frame if row(frame, /Continue/) && row(frame, /M1/)
+    end
+    puts 'PASS O-27: pending items and the M1 tab are painted together'
     # 3. Opening the workspace row shows the aggregate in the work pane.
     click(ws[1], ws[2])
     summary = wait_for('workspace aggregate') do
