@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod agent_status_hook;
 pub mod claude_provider;
+pub mod codex_turns;
 pub mod data;
 pub mod file_log;
 pub mod file_sink;

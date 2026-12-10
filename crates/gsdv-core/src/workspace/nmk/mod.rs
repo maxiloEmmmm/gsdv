@@ -26,6 +26,7 @@ mod result;
 mod spec;
 mod spec_agent;
 mod suite;
+mod turn_check;
 mod worktree;
 pub use nodes::{NmkInput, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
@@ -92,6 +93,17 @@ pub enum RuntimeEvent {
     SpecCreated(PathBuf, String),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
+    /// How an agent's turn ended, read from its Codex rollout (generation-tagged), e.g. a
+    /// 429 -> its last batch is re-delivered after a backoff (O-21).
+    TurnEnded(PathBuf, String, u128, Option<crate::codex_turns::TurnEnd>),
+    /// The provider's record of a turn the user may have opened by a queued or steered message
+    /// (O-22 / O-24): the prompts typed after that Enter, then the request runs again.
+    TurnChecked(
+        Box<crate::nmk_socket::Request>,
+        tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+        crate::nmk_socket::Progress,
+        Vec<String>,
+    ),
     /// Provider confirmed or refused a digest for this agent generation.
     Delivered(
         PathBuf,
@@ -339,8 +351,10 @@ impl<D: Default> WorkspaceRuntime<D> {
                 self.nmk_connect_check(&path, &id, generation)
             }
             RuntimeEvent::SpecCreated(path, spec_id) => {
-                if let Some(view) = self.nmk_view_entry(&path) {
-                    view.ws_created.insert(spec_id);
+                // The ledger records what the workspace N created (G14=b), across restarts.
+                if let Some(index) = self.slot_index_by_path(&path) {
+                    self.slots[index].data.nmk.ws_created.insert(spec_id);
+                    self.mark_workspace_store_dirty();
                 }
             }
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
@@ -359,6 +373,12 @@ impl<D: Default> WorkspaceRuntime<D> {
                 self.nmk_terminal_error(&path, &id, generation, error)
             }
             RuntimeEvent::Flush(path, agent) => self.nmk_flush(&path, &agent),
+            RuntimeEvent::TurnEnded(path, agent, generation, end) => {
+                self.nmk_turn_ended(&path, &agent, generation, end)
+            }
+            RuntimeEvent::TurnChecked(request, reply, progress, prompts) => {
+                self.nmk_turn_checked(*request, reply, progress, prompts)
+            }
             RuntimeEvent::Delivered(path, agent, generation, entries, result) => {
                 self.nmk_delivered(&path, &agent, generation, entries, result)
             }

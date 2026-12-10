@@ -74,6 +74,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             live.user_enter_at = Some(Instant::now());
         } else if entered {
             live.queued_enter_at = Some(Instant::now());
+            live.queued_enter_wall = Some(chrono::Utc::now());
         }
         if let Some(host) = &mut live.host {
             if !host.has_exited() {

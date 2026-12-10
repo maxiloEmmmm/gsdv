@@ -1,6 +1,8 @@
 //! `gsdv spec graph [--format json|g6]`：在 CLI 进程内只读计算跨仓库规格关系图（设计 2.3 / 3.2）。
 //!
-//! 发现仓库 -> 只读加载各仓库的规格树（不迁移、不写盘，不依赖 controller）-> 建图 -> 输出。
+//! 发现仓库 -> 各仓库的规格从规格分支读（G1：CLI 自己的规格检出，放在 gsdv 自管目录，不碰仓库目录与
+//! gsdv 进程的检出）-> 建图 -> 输出。仓库目录切在别的分支时图仍完整；规格分支不可用（没有默认分支、
+//! 分支上还没有 `gsdv-spec`）时才退回只读仓库目录，并在 `sources` 里写明原因。
 //! 工作区根取 `GSDV_WORKSPACE_DIR`，没有时取当前目录；工作区根可以不是 git 仓库、顶层可以没有 `gsdv-spec`。
 
 use std::path::{Path, PathBuf};
@@ -8,8 +10,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::spec_graph::{EdgeKind, Graph, NodeKind};
-use crate::workflow::{self, GSDV_SPEC_DIR, WorkflowTree};
-use crate::workspace_repos::{self, Repos};
+use crate::spec_source::{self, Checkout, Synced};
+use crate::workflow::{self, WorkflowTree};
+use crate::workspace_repos::{self, Repo, Repos};
+
+/// gsdv 自管目录下 CLI 自己的规格检出子目录：`<store>/nmk/<ws>/spec-cli`（与 gsdv 进程的 `spec` 分开，
+/// 两个进程不共用私有索引）。
+const CLI_SPEC_SUBDIR: &str = "spec-cli";
+/// 串行化同一工作区多个 CLI 进程的检出写入的锁文件名（在 `spec-cli` 旁边）。
+const CLI_LOCK_FILE: &str = "spec-cli.lock";
 
 /// 工作区根的环境变量。
 const WORKSPACE_ENV: &str = "GSDV_WORKSPACE_DIR";
@@ -38,8 +47,18 @@ Read-only relation graph of every repository's gsdv-spec under the workspace
 options that go straight into a ```g6 block: nodes referenced more than once are red, unresolved
 entries are amber diamonds, done nodes are green.
 
-add-step and submit are for a plain Agent terminal: they run only after the user replied `ok`
-in this conversation, and only within the turn that reply opened.
+Repositories are read from their spec branch (the documents a K and every N use), also when the
+repository directory is on another branch; `sources` says where each one came from.
+
+add-step and submit are for a plain Agent terminal, only when the user explicitly asked to hand
+work over to NMK:
+  - never edit files under gsdv-spec/ yourself; these commands are the only way to write them
+    (they commit to the repository's spec branch);
+  - first tell the user the task, the step title and body (behavior, acceptance, a
+    `### 需要验证如下` section of `#### … case` items) and the brief you will submit, then end the
+    turn and wait;
+  - run add-step and submit only after the user replied exactly `ok`, within the turn that reply
+    opened; without it both are refused, so ask again instead of retrying.
 ";
 
 /// 输出格式。
@@ -60,6 +79,17 @@ pub struct Loaded {
     pub trees: Vec<WorkflowTree>,
     /// 有 `gsdv-spec` 但加载失败的仓库：(相对路径, 错误)。
     pub errors: Vec<(PathBuf, String)>,
+    /// 进了图的仓库各自读自哪里（相对路径为键）。
+    pub sources: std::collections::BTreeMap<PathBuf, Source>,
+}
+
+/// 一个仓库的规格读自哪里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// 规格分支（CLI 的规格检出），例：`main`。
+    Branch(String),
+    /// 仓库目录（规格分支不可用），带原因。
+    Directory(String),
 }
 
 /// 运行 `gsdv spec …` 并返回退出码。
@@ -170,23 +200,109 @@ fn workspace_root() -> Result<PathBuf, String> {
         .map_err(|error| format!("{}: {error}", root.display()))
 }
 
-/// 发现仓库并只读加载其中有 `gsdv-spec` 的规格树（没有的跳过，G6=b）。
+/// 发现仓库并加载有规格的仓库：规格分支可用时读它（CLI 的规格检出），否则只读仓库目录（G6=b：都没有规格的跳过）。
 ///
-/// 例：`/w`（非 git、无顶层 spec）下 `core/a`、`svc/b` 都有 spec -> 两棵树。
+/// 例：`/w`（非 git、无顶层 spec）下 `core/a` 目录切在 `release/1.0`、规格分支 `main` -> 读 `main` 上的文档。
 pub fn load(root: &Path) -> Loaded {
     let repos = workspace_repos::discover(root);
     let mut loaded = Loaded::default();
+    // gsdv 按它打开的工作区路径（不一定规范化，例如 /tmp 与 /private/tmp）给自管目录取名：agent 环境里的
+    // GSDV_WORKSPACE_DIR 原样就是那个路径。
+    let base = std::env::var_os(WORKSPACE_ENV)
+        .filter(|value| !value.is_empty())
+        .and_then(|raw| crate::nmk_worktree::workspace_dir(Path::new(&raw)))
+        .or_else(|| crate::nmk_worktree::workspace_dir(root));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok();
+    // 同一工作区的 CLI 进程串行写自己的检出；第一次要写时才拿锁，锁随文件句柄释放。
+    let mut lock = None;
     for repo in &repos.list {
-        if !repo.path.join(GSDV_SPEC_DIR).is_dir() {
-            continue;
-        }
-        match workflow::load_workflow_tree_at_repo(root, &repo.rel) {
-            Ok(tree) => loaded.trees.push(tree),
+        let branch = match (&runtime, base.as_deref()) {
+            (Some(runtime), Some(base)) => {
+                runtime
+                    .block_on(spec_branch(base, repo))
+                    .and_then(|branch| {
+                        if lock.is_none() {
+                            lock = lock_cli_checkouts(base);
+                        }
+                        runtime.block_on(branch_read(base, repo, branch))
+                    })
+            }
+            _ => Err("没有 gsdv 存储目录".to_owned()),
+        };
+        let (read, source) = match branch {
+            Ok((dir, branch)) => (dir, Source::Branch(branch)),
+            Err(_) if !workflow::has_workflow_spec(&repo.path) => continue,
+            Err(reason) => (repo.path.clone(), Source::Directory(reason)),
+        };
+        match workflow::load_workflow_tree_from(root, &repo.rel, &read) {
+            Ok(tree) => {
+                loaded.trees.push(tree);
+                loaded.sources.insert(repo.rel.clone(), source);
+            }
             Err(error) => loaded.errors.push((repo.rel.clone(), error)),
         }
     }
     loaded.repos = repos;
     loaded
+}
+
+/// 一个仓库的规格分支：gsdv 进程检出的声明 > 仓库目录的声明 > `origin/HEAD`；都没有时 Err（退回读目录的原因）。
+/// 例：gsdv 检出的 root.md 写 `目标分支：main` -> `Ok("main")`。
+async fn spec_branch(base: &Path, repo: &Repo) -> Result<String, String> {
+    let declared = crate::workflow_load::root_decl(&Checkout::of(base, repo).root)
+        .or_else(|| crate::workflow_load::root_decl(&repo.path));
+    let origin = crate::nmk_target::origin_head(&repo.path)
+        .await
+        .ok()
+        .flatten();
+    crate::nmk_target::pick_default(declared.as_deref(), None, origin.as_deref())
+        .map_err(|error| error.to_string())
+}
+
+/// 把规格分支物化到 CLI 自己的检出并返回它的根；以分支自己 root.md 的 `目标分支：` 为准（目录在旧分支上时
+/// 声明可能不同，最多再跟一次）。Err 是退回读目录的原因。
+/// 例：目录在 `release/1.0`、规格分支 `main` -> `Ok((<检出根>, "main"))`。
+async fn branch_read(
+    base: &Path,
+    repo: &Repo,
+    mut branch: String,
+) -> Result<(PathBuf, String), String> {
+    let checkout = Checkout::of(&base.join(CLI_SPEC_SUBDIR), repo);
+    for _ in 0..2 {
+        match spec_source::sync(&repo.path, &checkout, &branch).await {
+            Ok(Synced::Ready(_)) => {}
+            Ok(Synced::NoBranch) => return Err(format!("规格分支 {branch} 不存在")),
+            Ok(Synced::NoSpec) => return Err(format!("规格分支 {branch} 上没有 gsdv-spec")),
+            Ok(Synced::Blocked(paths)) => {
+                return Err(format!("CLI 规格检出被改动挡住：{}", paths.join(", ")));
+            }
+            Err(error) => return Err(format!("{error:#}")),
+        }
+        match crate::workflow_load::root_decl(&checkout.root) {
+            Some(own) if own != branch => branch = own,
+            _ => return Ok((checkout.root.clone(), branch)),
+        }
+    }
+    Ok((checkout.root.clone(), branch))
+}
+
+/// 拿同一工作区 CLI 检出的排他锁（阻塞到拿到）；拿不到（目录不可写）时 None，照常继续。
+/// 例：两个 agent 同时 `gsdv spec graph` -> 后一个等前一个写完检出。
+fn lock_cli_checkouts(base: &Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    std::fs::create_dir_all(base).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(base.join(CLI_LOCK_FILE))
+        .ok()?;
+    // SAFETY: flock 只作用于这个打开的文件描述符。
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0;
+    locked.then_some(file)
 }
 
 /// 图的 JSON：`nodes`、`edges`、`problems`（未解析条目）、`lints`、`collisions`、`errors`、`skipped`。
@@ -266,6 +382,17 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
         .iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>();
+    let sources = loaded
+        .sources
+        .iter()
+        .map(|(rel, source)| {
+            let value = match source {
+                Source::Branch(branch) => json!({"spec_branch": branch}),
+                Source::Directory(reason) => json!({"directory": reason}),
+            };
+            (rel.display().to_string(), value)
+        })
+        .collect::<serde_json::Map<_, _>>();
     json!({
         "nodes": nodes,
         "edges": edges,
@@ -274,6 +401,7 @@ pub fn graph_json(loaded: &Loaded, graph: &Graph) -> Value {
         "collisions": collisions,
         "errors": errors,
         "skipped": skipped,
+        "sources": sources,
     })
 }
 

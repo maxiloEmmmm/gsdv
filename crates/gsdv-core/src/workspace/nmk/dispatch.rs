@@ -7,6 +7,7 @@ mod agent_settings;
 mod handoff;
 mod notify;
 mod report;
+mod request;
 mod show;
 mod steps;
 mod target;
@@ -36,6 +37,11 @@ impl<D: Default> WorkspaceRuntime<D> {
         reply: tokio::sync::oneshot::Sender<Reply>,
         progress: crate::nmk_socket::Progress,
     ) {
+        // A turn the user may have opened by a queued or steered message is looked up in the
+        // provider's record first (O-22 / O-24), then the command comes back.
+        let Some((request, reply, progress)) = self.nmk_turn_check(request, reply, progress) else {
+            return;
+        };
         // A plain agent's first submit waits for the NMK engine's git check, then comes back.
         let Some((request, reply, progress)) = self.spec_agent_engage(request, reply, progress)
         else {
@@ -373,6 +379,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 text,
             } => self.nmk_report(index, actor, &change_id, &step, &text),
             Command::Handoff { node, text } => self.nmk_handoff(index, actor, &node, &text),
+            Command::Request { node, text } => self.nmk_request(index, actor, &node, &text),
             Command::HandoffWithdraw { node } => self.nmk_handoff_withdraw(index, actor, &node),
             Command::Withdraw {
                 decision_id,
@@ -464,14 +471,25 @@ impl<D: Default> WorkspaceRuntime<D> {
                 }
                 let reason = format!("{actor} waits for the fix {fix}");
                 state.check_block_work(&manager, &change_id, Some(actor), &reason)?;
-                // A generic hold like any other: the user continues it once the fix is in.
+                // A hold that names what it waits for: gsdv continues it once the fix lands
+                // (O-25); the user can still continue it earlier.
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: actor.to_owned(),
                 };
-                self.nmk_hold(index, &change_id, action, &reason);
+                self.nmk_hold(index, &change_id, action.clone(), &reason);
+                if let Some(block) = self.slots[index]
+                    .data
+                    .nmk
+                    .changes
+                    .get_mut(&change_id)
+                    .and_then(|change| change.blocks.iter_mut().find(|b| b.action == action))
+                {
+                    block.waits_for = Some(fix.clone());
+                    self.mark_workspace_store_dirty();
+                }
                 Ok(
                     json!({"change_id": change_id, "held": actor, "reason": reason,
-                    "next": "End this turn; the user continues your work once the fix is in."}),
+                    "next": format!("End this turn; gsdv continues your work once {fix} lands (or the user continues it earlier).")}),
                 )
             }
             Command::Run { change_id, plan } => {
@@ -552,7 +570,7 @@ impl<D: Default> WorkspaceRuntime<D> {
     }
 
     /// Detect a user-started turn, e.g. typing “开始全部” in the Task N.
-    fn nmk_user_turn(&self, index: usize, actor: &str) -> bool {
+    pub(super) fn nmk_user_turn(&self, index: usize, actor: &str) -> bool {
         let workspace = &self.slots[index].data;
         self.nmk_view(&workspace.path)
             .and_then(|view| view.live.get(actor))
@@ -1245,6 +1263,19 @@ impl<D: Default> WorkspaceRuntime<D> {
         if decision.kind == NmkDecisionKind::LocalQuestion {
             state.answer(origin, id, text)?;
             self.mark_nmk_topology_dirty(index);
+            return Ok(());
+        }
+        if decision.kind == NmkDecisionKind::Request {
+            // The answer goes back to the requesting N; offline it reads it on its next start.
+            let requester = decision.manager.clone();
+            state.answer(origin, id, text)?;
+            self.mark_nmk_topology_dirty(index);
+            if let Some(entry) = crate::nmk_digest::request_answer_entry(
+                id,
+                &self.slots[index].data.nmk.decisions[id],
+            ) {
+                self.nmk_notify(index, &requester, Some(origin), entry);
+            }
             return Ok(());
         }
         let recipient = decision.recipient().to_owned();

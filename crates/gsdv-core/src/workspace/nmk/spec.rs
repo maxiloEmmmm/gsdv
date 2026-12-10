@@ -234,9 +234,10 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
             {
                 return Err(refs_error(&job, problem).await);
             }
+            // The commit names the node by its title, not the fragment's first line (O-28).
             message = format!(
                 "spec({node}): {}",
-                job.edit.summary().chars().take(100).collect::<String>()
+                target.label.trim().chars().take(100).collect::<String>()
             );
             let new =
                 nmk_trunk::commit_document(&job.repo, &old, &document, next.into_bytes(), &message)
@@ -367,10 +368,10 @@ impl<D: Default> WorkspaceRuntime<D> {
             .ok_or_else(|| format!("{text} 没有对应的节点（仓库还没有规格？）"))
     }
 
-    /// Resolve the caller's authorized target and capture a background job (design 2.12, G14=a):
-    /// any N keeps its scope (Replace its own node, AddStep in its task); the workspace N only
-    /// creates (Init / AddProject / AddTask / AddStep, any repository); an ordinary agent only
-    /// adds steps. Example: (Node("n-ws"), "zettos-build", Init) -> a job on zettos-build's spec
+    /// Resolve the caller's authorized target and capture a background job (design 2.12, G14=b):
+    /// any N keeps its scope (Replace its own node, AddStep in its task); the workspace N creates
+    /// (Init / AddProject / AddTask / AddStep, any repository) and edits only what it created and
+    /// still owns (`NmkState::ws_owns`); an ordinary agent only adds steps. Example: (Node("n-ws"), "zettos-build", Init) -> a job on zettos-build's spec
     /// branch.
     pub(super) fn nmk_spec_job(
         &self,
@@ -393,8 +394,13 @@ impl<D: Default> WorkspaceRuntime<D> {
                     let bootstrap = node.kind == Repo
                         && self.nmk_spec_branch(index, &node.repo).is_err()
                         && declared_branch(new).is_some();
-                    if !bootstrap {
-                        return Err(format!("工作区 N 只能新建：修改 {target} 交给 {}", node.id));
+                    // G14=b: a node it created, not handed off and without any change yet.
+                    let owned = self.slots[index].data.nmk.ws_owns(&node.spec_id);
+                    if !bootstrap && !owned {
+                        return Err(format!(
+                            "工作区 N 只能修改自己新建、尚未交接且还没有变更的节点：修改 {target} 交给 {}",
+                            node.id
+                        ));
                     }
                     let rel = node.repo.clone();
                     (Some(node), rel)

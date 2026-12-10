@@ -1,6 +1,8 @@
 //! Generic block items in the runtime: produce or refresh one, drop it when its action
 //! succeeds, and redo the held action once when the user continues (a click on [Continue]
-//! or `done` in the change's N). gsdv neither detects nor releases a block by itself.
+//! or `done` in the change's N). gsdv continues one by itself only on an event the block is
+//! structurally tied to: the change a `depend` names landed, a prerequisite of the change's
+//! part completed (Land and Suite holds, G4=b / O-16). M's free-text `block` stays manual.
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_journal::{self, NmkEvent};
@@ -98,6 +100,19 @@ impl<D: Default> WorkspaceRuntime<D> {
         change_id: &str,
         id: u64,
     ) -> Result<String, String> {
+        self.nmk_redo(index, change_id, id, None)
+    }
+
+    /// Redo a held action once: `auto` is None for the user's [Continue] / `done` (journal
+    /// `continue`), or the event gsdv continued it on (journal `auto_continue`).
+    /// Example: (c8, 7313, Some("c7 landed")) -> k3 hears "gsdv released the hold on c8 …".
+    fn nmk_redo(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        id: u64,
+        auto: Option<&str>,
+    ) -> Result<String, String> {
         let path = self.slots[index].data.path.clone();
         let change = self.slots[index]
             .data
@@ -114,11 +129,18 @@ impl<D: Default> WorkspaceRuntime<D> {
         let label = block.label(change_id);
         let plan = change.plan_round();
         let manager = change.manager.clone();
-        nmk_journal::record(
-            &path,
-            NmkEvent::Continue,
-            json!({"change": change_id, "action": block.action}),
-        );
+        match auto {
+            None => nmk_journal::record(
+                &path,
+                NmkEvent::Continue,
+                json!({"change": change_id, "action": block.action}),
+            ),
+            Some(why) => nmk_journal::record(
+                &path,
+                NmkEvent::AutoContinue,
+                json!({"change": change_id, "action": block.action, "block": id, "why": why}),
+            ),
+        }
         // A continue is one of the moments the shared checkout is looked at (the user may have
         // committed or switched back) and a deferred check-off is tried.
         self.slots[index].nmk.get_or_insert_default().tick_retry = true;
@@ -150,10 +172,15 @@ impl<D: Default> WorkspaceRuntime<D> {
             }
             BlockedAction::Work { agent } => {
                 self.nmk_unhold(index, change_id, &block.action);
-                let text = format!(
-                    "The user released the hold on {change_id} ({}). Continue the work.",
-                    block.reason.lines().next().unwrap_or_default()
-                );
+                let reason = block.reason.lines().next().unwrap_or_default();
+                let text = match auto {
+                    None => format!(
+                        "The user released the hold on {change_id} ({reason}). Continue the work."
+                    ),
+                    Some(why) => format!(
+                        "gsdv released the hold on {change_id} ({reason}): {why}. Continue the work."
+                    ),
+                };
                 self.nmk_notify(
                     index,
                     agent,
@@ -172,6 +199,36 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
         self.mark_nmk_topology_dirty(index);
         Ok(label)
+    }
+
+    /// Continue holds once by gsdv itself, on an event that may have removed their cause:
+    /// `held` lists (change, block ID). Journaled as `auto_continue` with the event.
+    /// Example: c7 landed -> [("c8", 7313)] continues k3's `depend c7` hold.
+    pub(super) fn nmk_auto_continue(&mut self, index: usize, held: Vec<(String, u64)>, why: &str) {
+        for (change, id) in held {
+            if let Err(error) = self.nmk_redo(index, &change, id, Some(why)) {
+                log::warn!("auto continue {change}: {error}");
+            }
+        }
+    }
+
+    /// A change landed: continue once every hold that waits for it (`depend FIX`, O-25).
+    /// Example: c7 landed on common main -> k3's "k3 waits for the fix c7" on c8 is released.
+    pub(super) fn nmk_release_dependents(&mut self, index: usize, landed: &str) {
+        let held: Vec<(String, u64)> = self.slots[index]
+            .data
+            .nmk
+            .changes
+            .iter()
+            .flat_map(|(id, change)| {
+                change
+                    .blocks
+                    .iter()
+                    .filter(|block| block.waits_for.as_deref() == Some(landed))
+                    .map(move |block| (id.clone(), block.id))
+            })
+            .collect();
+        self.nmk_auto_continue(index, held, &format!("{landed} landed"));
     }
 
     /// Continue the item the user clicked, e.g. [Continue] on "c84 合入被挡".

@@ -34,7 +34,7 @@ pub(super) fn context(
     branches: &BTreeMap<PathBuf, String>,
 ) -> String {
     let mut text = String::from(
-        "You are the workspace N (scope workspace). You have no document of your own: create nodes in the repositories, then `\"$GSDV_BIN\" nmk handoff NODE TEXT` them to their N.\n仓库清单（名字 · 相对路径 · spec · 默认分支）：\n",
+        "You are the workspace N (scope workspace). You have no document of your own: create nodes in the repositories, then `\"${GSDV_BIN:-gsdv}\" nmk handoff NODE TEXT` them to their N.\n仓库清单（名字 · 相对路径 · spec · 默认分支）：\n",
     );
     let list = repos.map(|repos| repos.list.as_slice()).unwrap_or_default();
     if list.is_empty() {
@@ -72,7 +72,7 @@ pub(super) fn context(
         );
     }
     text.push_str(
-        "关系图：`\"$GSDV_BIN\" spec graph`（JSON），`\"$GSDV_BIN\" spec graph --format g6`（可放进 ```g6 块或 Live Panel）。每次改完引用看一次：成环与竞争（入度 > 1）。\n\n",
+        "关系图：`\"${GSDV_BIN:-gsdv}\" spec graph`（JSON），`\"${GSDV_BIN:-gsdv}\" spec graph --format g6`（可放进 ```g6 块或 Live Panel）。每次改完引用看一次：成环与竞争（入度 > 1）。\n\n",
     );
     text
 }

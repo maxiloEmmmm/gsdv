@@ -97,6 +97,14 @@ pub enum NmkEvent {
     SourceMoved,
     /// M told another step's N about a defect found while working on one of its changes.
     Report,
+    /// An N asked the N of another document to change it (`request`, O-14).
+    Request,
+    /// gsdv continued a hold once by itself after the event it waited for (O-16 / O-25).
+    AutoContinue,
+    /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
+    ProviderRetry,
+    /// The provider's record was read to tell whether the user opened a turn (O-22 / O-24).
+    TurnCheck,
     /// A K portrait for a development change was built (change, ms, rows).
     Profile,
     /// An N's `spec` command committed a requirement change to the trunk.
@@ -154,6 +162,10 @@ impl NmkEvent {
             Self::Notify => "notify",
             Self::SourceMoved => "source_moved",
             Self::Report => "report",
+            Self::Request => "request",
+            Self::AutoContinue => "auto_continue",
+            Self::ProviderRetry => "provider_retry",
+            Self::TurnCheck => "turn_check",
             Self::Profile => "profile",
             Self::Spec => "spec",
             Self::SpecUntick => "spec_untick",

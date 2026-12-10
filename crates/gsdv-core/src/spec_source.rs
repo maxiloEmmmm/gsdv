@@ -235,19 +235,21 @@ fn refused_paths(err: &str) -> Vec<String> {
     paths
 }
 
-/// 检出相对私有索引的未提交改动（改动、删除与未跟踪文件，尊重 `.gitignore`），路径相对 `gsdv-spec/`。
+/// 检出相对私有索引的未提交改动（改动、删除与未跟踪文件，尊重 `.gitignore` 并排除 workflow sidecar），路径相对 `gsdv-spec/`。
 ///
 /// 适用场景：N 一轮结束后的审计。例：N 直接改了 `ps/x/root.md` -> `["ps/x/root.md"]`。
 pub async fn dirty(repo: &Path, checkout: &Checkout) -> Result<Vec<String>> {
     let _guard = LOCK.lock().await;
     let _ = git_exit(repo, &["update-index", "-q", "--refresh"], &checkout.env()).await?;
     let changed = git_raw(repo, &["diff-files", "--name-only", "-z"], &checkout.env()).await?;
-    let untracked = git_raw(
-        repo,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &checkout.env(),
-    )
-    .await?;
+    // sidecar 的忽略规则由 gsdv 自己带上，不依赖仓库里的 `.gitignore`（O-12）。
+    let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+    let excludes: Vec<String> = crate::workflow::WORKFLOW_SIDECAR_PATTERNS
+        .iter()
+        .map(|pattern| format!("--exclude={pattern}"))
+        .collect();
+    args.extend(excludes.iter().map(String::as_str));
+    let untracked = git_raw(repo, &args, &checkout.env()).await?;
     let mut paths: Vec<String> = changed
         .split(|byte| *byte == 0)
         .chain(untracked.split(|byte| *byte == 0))

@@ -687,6 +687,9 @@ pub enum NmkDecisionKind {
     LocalQuestion,
     /// A defect in the N's step found while M worked on another step's change (`report`).
     Report,
+    /// Another N asks this N to change its document (`request`, O-14); `manager` holds the
+    /// requesting N, which gets the answer, and `change_id` is empty.
+    Request,
 }
 
 impl NmkDecisionKind {
@@ -1030,6 +1033,11 @@ pub struct NmkState {
     /// each goes away once delivered (2.12).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
+    /// Graph IDs of nodes the workspace N created and still owns (G14=b), e.g.
+    /// "orbit-api#cmyr/qtqw": it may still edit them until it hands them off or a change is
+    /// submitted on them or below them; then they belong to their own N.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub ws_created: BTreeSet<String>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub delivered: BTreeMap<String, VecDeque<u64>>,
@@ -1116,6 +1124,7 @@ impl Default for NmkState {
             environment_pause: None,
             resume_note: None,
             handoffs: Default::default(),
+            ws_created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
             awaits: Default::default(),
@@ -1770,6 +1779,30 @@ impl NmkState {
             }
         }
     }
+    /// Whether `spec_id` is `owner` or lies below it in the graph ID scheme, e.g.
+    /// ("api#a1b2/c3d4/k3f9aa", "api#a1b2") -> true; ("api#a1b2x", "api#a1b2") -> false.
+    pub fn spec_id_within(spec_id: &str, owner: &str) -> bool {
+        spec_id == owner
+            || spec_id
+                .strip_prefix(owner)
+                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
+    }
+
+    /// The workspace N still owns this node (G14=b): it created it, has not handed it off and
+    /// no change was submitted on it or below it. Example: a task n-ws added a minute ago -> true.
+    pub fn ws_owns(&self, spec_id: &str) -> bool {
+        self.ws_created.contains(spec_id)
+    }
+
+    /// Hand every workspace-N node at or above `spec_id` over to its own N, e.g. a submit on
+    /// step "api#a1b2/c3d4/k3f9aa" releases "api#a1b2/c3d4" and "api#a1b2". Returns whether any went.
+    pub fn release_ws_created(&mut self, spec_id: &str) -> bool {
+        let before = self.ws_created.len();
+        self.ws_created
+            .retain(|owner| !Self::spec_id_within(spec_id, owner));
+        before != self.ws_created.len()
+    }
+
     /// Open a change for the submitting node and capture its manager. Development comes
     /// only from a step's N; smoke and research from any N. Example: task N + smoke -> c4.
     pub fn submit_change(
@@ -1782,6 +1815,9 @@ impl NmkState {
         if kind == NmkTaskKind::Development && source.kind != WorkflowAgentTargetKind::Step {
             return Err(DEVELOPMENT_FROM_STEP.into());
         }
+        // The first change on a node (or below it) hands the workspace N's nodes above it over
+        // to their own N (G14=b).
+        self.release_ws_created(&source.spec_id);
         let id = next_id(&self.changes, "c");
         self.changes.insert(
             id.clone(),
@@ -2466,6 +2502,43 @@ impl NmkState {
                 answer: None,
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Report,
+            },
+        );
+        Ok((id, true))
+    }
+
+    /// Open (or find the same pending) document change request from one N to the N of the
+    /// document, e.g. step N n-…-mbliyd -> project N n-…-cmyr "契约加 DELETE" -> ("d21", true).
+    pub fn request(
+        &mut self,
+        requester: &str,
+        target: &str,
+        text: &str,
+    ) -> Result<(String, bool), String> {
+        require_text(text)?;
+        let text = text.trim();
+        if let Some((id, _)) = self.decisions.iter().find(|(_, decision)| {
+            decision.kind == NmkDecisionKind::Request
+                && decision.pending()
+                && decision.manager == requester
+                && decision.source_n == target
+                && decision.question == text
+        }) {
+            return Ok((id.clone(), false));
+        }
+        let id = next_id(&self.decisions, "d");
+        self.decisions.insert(
+            id.clone(),
+            NmkDecision {
+                source_n: target.to_owned(),
+                manager: requester.to_owned(),
+                worker: None,
+                worker_plan: None,
+                change_id: String::new(),
+                question: text.to_owned(),
+                answer: None,
+                withdrawal_reason: None,
+                kind: NmkDecisionKind::Request,
             },
         );
         Ok((id, true))

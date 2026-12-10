@@ -16,8 +16,7 @@ pub const OK_WORD: &str = "ok";
 pub const TOKEN_ENV: &str = "GSDV_SPEC_TOKEN";
 
 /// Rejection when the user has not replied `ok` in the agent's current turn.
-pub const NEEDS_OK: &str =
-    "先请用户在本对话里回复 ok（只对用户开启的这一轮有效），再执行 spec 写命令";
+pub const NEEDS_OK: &str = "先请用户在本对话里回复 ok（只对用户开启的这一轮有效），再执行 spec 写命令；规则见 `\"${GSDV_BIN:-gsdv}\" spec --help`";
 
 /// Retryable refusal of a plain agent's spec write before the workspace's specs were loaded
 /// once (a workspace that never showed its workflow); the load starts with the refusal.
@@ -73,6 +72,13 @@ pub struct SpecAgent {
     busy: bool,
     /// The user's last Enter while idle, and whether it was confirmed as `ok`.
     candidate: Option<Candidate>,
+    /// The user's Enter while the agent was busy: the provider queues that message for the
+    /// next turn or steers it into the running one (O-22).
+    queued: Option<Candidate>,
+    /// Provider of the agent's terminal, from its last input.
+    kind: Option<AgentKind>,
+    /// Its provider session (the Codex thread), from its last input.
+    session: Option<String>,
 }
 
 /// Plain agents of every open workspace, keyed by (workspace, agent ID); single owner of the
@@ -134,6 +140,8 @@ impl<D: Default> WorkspaceRuntime<D> {
             .spec_agents
             .entry((workspace.to_owned(), agent.to_owned()))
             .or_default();
+        entry.kind = Some(kind);
+        entry.session.clone_from(&session);
         for key in keys {
             match key {
                 Key::Enter => {
@@ -142,7 +150,14 @@ impl<D: Default> WorkspaceRuntime<D> {
                     entry.line.clear();
                     entry.uncertain = false;
                     if entry.busy {
-                        // Enter during a turn opens no user turn.
+                        // Enter during a turn: the message is queued for the next turn or
+                        // steered into this one; it counts once the provider consumed it.
+                        entry.queued = Some(Candidate {
+                            at: chrono::Utc::now(),
+                            typed_ok: is_ok(&typed),
+                            reliable,
+                            confirmed: false,
+                        });
                         continue;
                     }
                     let at = chrono::Utc::now();
@@ -198,6 +213,10 @@ impl<D: Default> WorkspaceRuntime<D> {
         else {
             return;
         };
+        // A hook prompt with no candidate is the queued message starting its own turn.
+        if at.is_none() && entry.candidate.is_none() {
+            entry.candidate = entry.queued.take();
+        }
         let Some(candidate) = entry.candidate.as_mut() else {
             return;
         };
@@ -213,7 +232,9 @@ impl<D: Default> WorkspaceRuntime<D> {
         );
     }
 
-    /// A plain agent's turn started or ended (status hook); the end of a turn ends its ok.
+    /// A plain agent's turn started or ended (status hook: UserPromptSubmit / Stop, not a
+    /// failed model request the provider retries); the end of a turn ends its ok. A message the
+    /// user queued during the previous turn opens this one.
     /// Example: Stop after the authorized turn -> the next write command is refused.
     pub fn spec_agent_activity(&mut self, workspace: &Path, agent: &str, busy: bool) {
         let entry = self
@@ -223,7 +244,83 @@ impl<D: Default> WorkspaceRuntime<D> {
         if entry.busy && !busy {
             entry.candidate = None;
         }
+        let started = !entry.busy && busy;
         entry.busy = busy;
+        if !started || entry.candidate.is_some() {
+            return;
+        }
+        let Some(queued) = entry.queued.take() else {
+            return;
+        };
+        let at = queued.at;
+        entry.candidate = Some(queued);
+        if entry.kind == Some(AgentKind::Codex)
+            && let Some(session) = entry.session.clone()
+        {
+            let tx = self.app_event_tx.clone();
+            let path = workspace.to_owned();
+            let agent = agent.to_owned();
+            self.background_runtime.spawn(async move {
+                if let Some(prompt) =
+                    crate::session_stream::next_codex_user_input(&session, at).await
+                {
+                    (tx)(RuntimeEvent::SpecPrompt(path, agent, Some(at), prompt));
+                }
+            });
+        }
+    }
+
+    /// The Codex session and Enter time to look up for a plain agent's write command without a
+    /// confirmed `ok`, when the user typed while the agent was busy (O-22).
+    /// Example: "ok" steered into the running turn -> Some((thread, Enter time)).
+    pub(super) fn spec_agent_queued_probe(
+        &self,
+        workspace: &Path,
+        agent: &str,
+    ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+        let entry = self
+            .spec_agents
+            .get(&(workspace.to_owned(), agent.to_owned()))?;
+        if entry
+            .candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.confirmed)
+            || entry.kind != Some(AgentKind::Codex)
+        {
+            return None;
+        }
+        Some((entry.session.clone()?, entry.queued.as_ref()?.at))
+    }
+
+    /// The provider's first prompt after the busy-time Enter: `ok` makes it the confirmed
+    /// candidate of this turn; the queued Enter is used up either way.
+    /// Example: Some("ok") with "ok" typed -> confirmed.
+    pub(super) fn spec_agent_queued_checked(
+        &mut self,
+        workspace: &Path,
+        agent: &str,
+        prompt: Option<&str>,
+    ) {
+        let Some(entry) = self
+            .spec_agents
+            .get_mut(&(workspace.to_owned(), agent.to_owned()))
+        else {
+            return;
+        };
+        let Some(mut queued) = entry.queued.take() else {
+            return;
+        };
+        let Some(prompt) = prompt else {
+            return;
+        };
+        queued.confirmed = is_ok(prompt) && (!queued.reliable || queued.typed_ok);
+        crate::nmk_journal::record(
+            workspace,
+            crate::nmk_journal::NmkEvent::SpecOk,
+            json!({"agent": agent, "confirmed": queued.confirmed, "queued": true,
+                "typed_ok": queued.typed_ok, "reliable": queued.reliable}),
+        );
+        entry.candidate = Some(queued);
     }
 
     /// Check a plain agent's call: its capability, then the user's `ok` in the current turn.

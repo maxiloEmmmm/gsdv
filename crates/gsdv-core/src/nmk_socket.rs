@@ -225,6 +225,13 @@ pub enum Command {
         /// Symptom, reproduction and impact.
         text: String,
     },
+    /// N: ask the N of another document (usually the project or task above) to change it.
+    Request {
+        /// The node whose document should change: `仓库名#id`, `仓库名` or the N's ID.
+        node: String,
+        /// What should change and why.
+        text: String,
+    },
     /// Workspace N: hand a node it created over to that node's N with a note.
     Handoff {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
@@ -340,15 +347,17 @@ N (requirement):
   gsdv nmk amend CHANGE TEXT
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
-Workspace N (no document; only creates, then hands off):
+  gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
+                                               it; the answer comes back to you
+  gsdv nmk accept CHANGE ROUND
+  gsdv nmk return CHANGE ROUND FEEDBACK
+  gsdv nmk answer DECISION TEXT
+Workspace N (n-ws; no document; edits only nodes it created until handoff or their first change):
   gsdv nmk spec init REPO --file FILE          first root.md of a repository without a spec
   gsdv nmk spec add-project REPO --name NAME --file FILE
   gsdv nmk spec add-task REPO#pppp --name NAME --file FILE
   gsdv nmk spec add-step REPO#pppp/tttt --title TITLE --file FILE
-  gsdv nmk accept CHANGE ROUND
-  gsdv nmk return CHANGE ROUND FEEDBACK
-  gsdv nmk answer DECISION TEXT
-Workspace N (n-ws):
+  gsdv nmk spec edit NODE --old-file FILE --new-file FILE   a node it created and still owns
   gsdv nmk handoff NODE TEXT                   hand a node (仓库名#id | 仓库名 | N ID) to its N with a note
   gsdv nmk handoff --withdraw NODE             withdraw your handoffs to NODE its N has not received yet
 M (manager):
@@ -632,6 +641,10 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["report", change, step, body] => Command::Report {
             change_id: text(change),
             step: text(step),
+            text: text(body),
+        },
+        ["request", node, body] => Command::Request {
+            node: text(node),
             text: text(body),
         },
         ["handoff", "--withdraw", node] => Command::HandoffWithdraw { node: text(node) },

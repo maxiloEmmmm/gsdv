@@ -1,7 +1,9 @@
 //! 工作区规格树加载（NMK 多仓库 3.1）：由仓库发现驱动，只把有规格的仓库放进树（G6=b）。
 //!
-//! NMK 开启的工作区从 gsdv 自管的规格检出读（`spec_source`，树里的路径是检出里的绝对路径）；未开启的读仓库目录
-//! （行为不变，非 NMK 用户不产生检出）。顺序：git 同步（async）-> 读文件（`spawn_blocking`）。
+//! 不论视图、不论 NMK 引擎是否运行，都从 gsdv 自管的规格检出读（`spec_source`，树里的路径是检出里的绝对
+//! 路径）：仓库目录切在别的分支时树不变（O-19）。只有规格分支不可用（没有默认分支、分支上还没有规格）或没有
+//! gsdv 存储目录时才读仓库目录。gsdv 不往仓库目录写任何运行文件（O-12）。
+//! 顺序：git 同步（async）-> 读文件（`spawn_blocking`）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,13 +24,15 @@ pub struct LoadRequest {
     pub workspace: PathBuf,
     /// 缓存的仓库清单；None 时先扫描（首次打开、用户重新扫描、遇到未知仓库名）。
     pub repos: Option<Arc<Repos>>,
-    /// NMK 开启时的输入；None 表示读仓库目录。
+    /// 规格检出的输入；None 表示读仓库目录（只有测试与没有存储目录时）。
     pub nmk: Option<NmkLoad>,
 }
 
-/// NMK 开启的工作区加载规格检出所需的事实。
+/// 加载规格检出所需的事实。
 #[derive(Debug, Clone)]
 pub struct NmkLoad {
+    /// NMK 引擎在运行：只用来决定是否提示「顶层规格不参与 NMK」。
+    pub engaged: bool,
     /// 工作区自管目录 `<store>/nmk/<ws-hash>`；没有（测试里没设 store）时退回读仓库目录。
     pub dir: Option<PathBuf>,
     /// 迁移根仓库的旧主干（台账 `legacy_trunks`），例：`{"": "main"}`。
@@ -126,7 +130,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
             migrate: true,
         });
         sources.insert(PathBuf::new(), SpecSource::Directory);
-        if nmk.is_some() {
+        if nmk.as_ref().is_some_and(|nmk| nmk.engaged) {
             notices.push(TOP_LEVEL_NOTICE.to_owned());
         }
     }
@@ -242,18 +246,23 @@ pub async fn load(request: LoadRequest) -> Loaded {
     }
 }
 
+/// 目录下规格根文件的 `目标分支：` 声明（未提交也算）；没有规格或没写时 None。
+///
+/// 适用场景：解析规格分支（加载、`gsdv spec graph`）。例：`/r`（root.md 写 `目标分支：main`）-> `Some("main")`。
+pub fn root_decl(root: &Path) -> Option<String> {
+    workflow::workflow_root_content(root).and_then(|text| {
+        spec_refs::parse(&text, Level::Repo)
+            .decl(DeclKey::TargetBranch)
+            .map(str::to_owned)
+    })
+}
+
 /// 读磁盘上的规格事实：顶层是否有不属于仓库的规格，以及每个仓库（与 `repos.list` 同序）的目录 / 检出声明。
 ///
 /// 例：`/w`（非 git）有 `gsdv-spec/`、`svc/b` 有规格 -> `(true, [DiskFacts{dir_spec: true, ..}])`。
 fn disk_facts(workspace: &Path, repos: &Repos, dir: Option<&Path>) -> (bool, Vec<DiskFacts>) {
     let top_spec = repos.by_rel(Path::new("")).is_none() && workflow::has_workflow_spec(workspace);
-    let decl = |root: &Path| {
-        workflow::workflow_root_content(root).and_then(|text| {
-            spec_refs::parse(&text, Level::Repo)
-                .decl(DeclKey::TargetBranch)
-                .map(str::to_owned)
-        })
-    };
+    let decl = root_decl;
     let facts = repos
         .list
         .iter()

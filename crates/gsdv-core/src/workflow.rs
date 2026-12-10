@@ -31,8 +31,9 @@ pub const STEP_ID_LEN: usize = 6;
 pub const WORKFLOW_AGENT_FILE: &str = ".gsdv-wf-agents";
 /// workflow agent sidecar 的 task 文件后缀。
 pub const WORKFLOW_TASK_AGENT_SUFFIX: &str = ".gsdv-wf-agents";
-/// gsdv-spec 下必须忽略的 workflow agent sidecar 规则。
-const WORKFLOW_GITIGNORE_RULES: [&str; 2] = [".gsdv-wf-agents", ".*.gsdv-wf-agents"];
+/// workflow agent sidecar 的忽略规则：gsdv 不往仓库写 `.gitignore`（O-12），只在自己的规格检出里按这些
+/// 规则排除（`spec_source::dirty`）。例：`ps/a1b2.x/.gsdv-wf-agents`、`ps/a1b2.x/.c3d4.gsdv-wf-agents`。
+pub const WORKFLOW_SIDECAR_PATTERNS: [&str; 2] = [".gsdv-wf-agents", ".*.gsdv-wf-agents"];
 
 /// 判断字符串是否是固定长度的小写 base36 ID。
 ///
@@ -154,7 +155,6 @@ fn migrate_workflow_repo(repo_root: &Path) -> Result<(), String> {
     if !spec_root.is_dir() {
         return Err(format!("{} not found", spec_root.display()));
     }
-    ensure_workflow_gitignore(&spec_root)?;
     migrate_repo_root_file(&spec_root)?;
     let projects_root = spec_root.join(PROJECTS_DIR);
     let project_dirs = sorted_dirs(&projects_root)?
@@ -196,39 +196,6 @@ fn migrate_workflow_repo(repo_root: &Path) -> Result<(), String> {
         migrate_project_tasks(&final_dir)?;
     }
     Ok(())
-}
-
-/// 创建或增量补齐 gsdv-spec/.gitignore 的 sidecar 通配规则。
-///
-/// 适用场景：初始化和惰性迁移；保留用户已有内容。例：已有一条规则 -> 只追加缺失项。
-fn ensure_workflow_gitignore(spec_root: &Path) -> Result<(), String> {
-    let path = spec_root.join(".gitignore");
-    let current = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
-    };
-    let existing = current
-        .lines()
-        .map(str::trim)
-        .collect::<std::collections::BTreeSet<_>>();
-    let missing = WORKFLOW_GITIGNORE_RULES
-        .iter()
-        .filter(|rule| !existing.contains(**rule))
-        .copied()
-        .collect::<Vec<_>>();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let mut next = current;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
-    }
-    for rule in missing {
-        next.push_str(rule);
-        next.push('\n');
-    }
-    atomic_write(&path, next.as_bytes())
 }
 
 /// 将旧 root.md 迁移为带四位 Repo ID 的根文件。
@@ -1689,7 +1656,6 @@ fn init_workflow_root(workspace_root: &Path) -> Result<(), String> {
     let spec_root = workspace_root.join(GSDV_SPEC_DIR);
     fs::create_dir_all(&spec_root)
         .map_err(|error| format!("failed to create {}: {error}", spec_root.display()))?;
-    ensure_workflow_gitignore(&spec_root)?;
     if workflow_root_file(&spec_root)?.is_some() {
         return Ok(());
     }
@@ -1741,16 +1707,12 @@ pub fn new_workflow_task_file(existing: &[String], key: &str) -> Result<String, 
     Ok(format!("{id}.{TASK_PREFIX}{key}.{MARKDOWN_EXT}"))
 }
 
-/// 新仓库规格的根文件名 `<id>.root.md` 与 `.gitignore` 内容（sidecar 规则）。
+/// 新仓库规格的根文件名 `<id>.root.md`（不带 `.gitignore`：gsdv 不往仓库写运行文件的忽略规则）。
 ///
-/// 适用场景：工作区 N 的 `spec init`。例：-> `("c3d4.root.md", ".gsdv-wf-agents\n.*.gsdv-wf-agents\n")`。
-pub fn new_workflow_root_files() -> (String, String) {
+/// 适用场景：工作区 N 的 `spec init`。例：-> `"c3d4.root.md"`。
+pub fn new_workflow_root_file() -> String {
     let id = generate_short_id(NODE_ID_LEN, std::iter::empty());
-    let ignore = WORKFLOW_GITIGNORE_RULES
-        .iter()
-        .map(|rule| format!("{rule}\n"))
-        .collect();
-    (format!("{id}.root.md"), ignore)
+    format!("{id}.root.md")
 }
 
 /// 规格目录下的项目目录名（`ps`）。例：`gsdv-spec/ps/a1b2.p` 的中间段。

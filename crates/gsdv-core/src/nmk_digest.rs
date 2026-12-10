@@ -120,7 +120,7 @@ pub fn digest(
         NmkRole::M => MANAGER_TAIL,
         NmkRole::K => WORKER_TAIL,
         NmkRole::N if entries.iter().any(|entry| entry.request_development) => {
-            "The user requested development for this Step. Read its specification and run `\"$GSDV_BIN\" nmk submit development TEXT` with the scope of the work. Present any separate questions or reviews to the user."
+            "The user requested development for this Step. Read its specification and run `\"${GSDV_BIN:-gsdv}\" nmk submit development TEXT` with the scope of the work. Present any separate questions or reviews to the user."
         }
         NmkRole::N => REQUIREMENT_TAIL,
     });
@@ -319,8 +319,28 @@ pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
             decision.question,
             decision.change_id
         ),
+        NmkDecisionKind::Request => format!(
+            "request {id} from {from}: change your document; reply_to={from}\n{}\nShow it to the user and decide together. To do it: change your document with `gsdv nmk spec edit`, `gsdv nmk notify` the parts below, then `gsdv nmk answer {id} TEXT` with what changed (or why not); the answer goes back to {from}.",
+            decision.question
+        ),
     };
     Some(MailEntry::new(None, text).about(Question::Asked(id.to_owned())))
+}
+
+/// The event a requesting N receives when its document change request was answered, the same
+/// text online and in its catch-up digest so it arrives once. Example: d21 answered by the
+/// project N -> "answer d21 to your request from n-…-cmyr …".
+pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
+    let answer = decision.answer.as_deref()?;
+    (decision.kind == NmkDecisionKind::Request).then(|| {
+        MailEntry::new(
+            None,
+            format!(
+                "answer {id} to your request from {}\nRequest: {}\nAnswer: {answer}\nRe-read the documents it names before you continue.",
+                decision.source_n, decision.question
+            ),
+        )
+    })
 }
 
 /// Everything a requirement still owes the user, as the events it would have received
@@ -339,6 +359,15 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
         .into_iter()
         .filter_map(|(id, decision)| decision_entry(id, decision))
         .collect();
+    // Answers to this N's own document change requests (delivered once, by content hash).
+    entries.extend(
+        state
+            .decisions
+            .iter()
+            .filter(|(_, decision)| decision.manager == requirement)
+            .filter_map(|(id, decision)| request_answer_entry(id, decision))
+            .filter(|entry| !state.was_delivered(requirement, entry.hash)),
+    );
     let mut reviews: Vec<(&String, &NmkChange)> = state
         .changes
         .iter()

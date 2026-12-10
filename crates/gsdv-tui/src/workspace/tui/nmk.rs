@@ -132,10 +132,15 @@ impl NativePane {
         let provider = (*kind == AgentKind::Codex)
             .then(|| app.nmk_node_codex_provider(ws, id))
             .flatten();
+        // A provider failure being retried is named in the header of the live terminal (O-21).
+        let title = match app.common.workspace.nmk_provider_retry(workspace, id) {
+            Some(status) => format!("{} · {status}", name.unwrap_or(id)),
+            None => name.unwrap_or(id).to_owned(),
+        };
         self.close = draw_terminal_header(
             frame,
             header,
-            name.unwrap_or(id),
+            &title,
             *kind,
             provider.as_deref(),
             node_activity(app, id, busy_frame),
@@ -278,7 +283,7 @@ impl NmkTui {
             preview
                 .filter(|_| self.reply.is_none())
                 .map(|node| node.id.as_str()),
-            !tabs.is_empty(),
+            tabs.len(),
             app.common.app_language,
             busy_frame,
             &view.active_workflow_titles(&ws.nmk),

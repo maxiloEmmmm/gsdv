@@ -164,6 +164,9 @@ impl Edit {
     }
 }
 
+/// The heading line of a task's trailing reference list.
+const DOC_REFERENCES: &str = super::spec_refs::DOC_REFERENCES;
+
 /// Line where a task file's trailing `## References` starts, e.g. after the last step.
 fn references_start(doc: &str) -> Option<usize> {
     let lines = doc.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -192,7 +195,7 @@ pub fn create(
 ) -> Result<(SpecFiles, String)> {
     use super::workflow::{
         GSDV_SPEC_DIR, WORKFLOW_PROJECTS_DIR, is_repo_root_path, new_workflow_project_dir,
-        new_workflow_root_files, new_workflow_task_file,
+        new_workflow_root_file, new_workflow_task_file,
     };
     let spec = format!("{GSDV_SPEC_DIR}/");
     match change {
@@ -207,14 +210,12 @@ pub fn create(
                 bail!("this repository already has a spec root; edit it through its N");
             }
             lint(body, ledger, paths, Lint::Document)?;
-            let (root, ignore) = new_workflow_root_files();
+            let root = new_workflow_root_file();
             let id = root.trim_end_matches(".root.md").to_owned();
-            let mut files = vec![(format!("{spec}{root}"), body.clone().into_bytes())];
-            let ignore_path = format!("{spec}.gitignore");
-            if !paths.contains(&ignore_path) {
-                files.push((ignore_path, ignore.into_bytes()));
-            }
-            Ok((files, id))
+            Ok((
+                vec![(format!("{spec}{root}"), body.clone().into_bytes())],
+                id,
+            ))
         }
         Edit::AddProject { name, body } => {
             let projects = format!("{spec}{WORKFLOW_PROJECTS_DIR}/");
@@ -353,12 +354,25 @@ pub fn edit(
                 .expect("exactly one match");
             let matches = scope.match_indices(old).collect::<Vec<_>>();
             let at = matches[0].0;
-            // A level-2 heading in a step or task would cut the node short.
+            // A level-2 heading in a step or task would cut the node short. A task fragment may
+            // keep its `## References` heading on both sides (O-28): it stays the first line of
+            // the trailing list, only the entries below it change.
             let rules = match node.kind {
                 Step | Task => Lint::Section,
                 _ => Lint::Document,
             };
-            lint(new, ledger, paths, rules)?;
+            let heading =
+                |text: &str| text.lines().next().map(str::trim_end) == Some(DOC_REFERENCES);
+            let mut checked = new.as_str();
+            if node.kind == Task && (heading(old) || heading(new)) {
+                if heading(old) != heading(new) {
+                    bail!(
+                        "task 的 `{DOC_REFERENCES}` 标题行要么 old 与 new 都以它开头，要么都不带（只替换引用条目）"
+                    );
+                }
+                checked = new.split_once('\n').map_or("", |(_, rest)| rest);
+            }
+            lint(checked, ledger, paths, rules)?;
             let replaced = format!("{}{}{}", &scope[..at], new, &scope[at + old.len()..]);
             let replacement = if node.kind == Step {
                 assign_cases(&replaced, scope, ledger, paths)?
