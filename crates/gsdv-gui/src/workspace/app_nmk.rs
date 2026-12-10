@@ -58,7 +58,8 @@ impl GsdvGuiApp {
             |id| {
                 crate::nmk_canvas::NodeActivity::of(
                     self.ctl.workspace.nmk_node_busy(&path, id),
-                    self.ctl.workspace.nmk_provider_retry(&path, id),
+                    self.ctl.workspace.nmk_node_attention(&path, id),
+                    self.ctl.workspace.nmk_undelivered(&path, id).is_some(),
                 )
             },
             |ui, id| {

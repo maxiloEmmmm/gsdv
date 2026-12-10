@@ -765,6 +765,18 @@ pub async fn locate_session_file(agent_kind: AgentKind, session_id: &str) -> Opt
     .flatten()
 }
 
+/// Path of a Codex thread's rollout, found by walking the sessions tree. Blocking: call it only
+/// on a blocking thread (a terminal spawn). Example: "01a25fb5-…" ->
+/// Some("~/.codex/sessions/2026/12/10/rollout-2026-12-10T19-27-10-01a25fb5-….jsonl").
+pub fn codex_rollout_blocking(session_id: &str) -> Option<PathBuf> {
+    let home = crate::home::home_dir()?;
+    let root = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("sessions");
+    find_session_file(&root, session_id, 0)
+}
+
 /// Model provider a Codex thread was created on, from its rollout's `session_meta` line.
 ///
 /// Example: a thread started with `-c model_provider="example-provider"` -> Some("example-provider"); unknown -> None.

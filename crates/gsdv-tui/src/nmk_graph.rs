@@ -36,26 +36,48 @@ const MUTED: (u8, u8, u8) = (151, 166, 184);
 const GOLD: (u8, u8, u8) = (232, 179, 57);
 const CYAN: (u8, u8, u8) = (74, 206, 196);
 
-/// Live node activity glyph and its terminal color.
-pub type Activity = (&'static str, (u8, u8, u8));
+/// Live node activity glyph, its terminal color and a status for the K card's second line
+/// (O-29: 「空闲 · 未交付」), e.g. ("○", MUTED, None).
+pub type Activity = (&'static str, (u8, u8, u8), Option<&'static str>);
 
-/// Choose a frame of the node's activity. Example: a live idle M displays ○.
-pub fn activity(busy: bool, running: bool, stopped: bool, frame: usize) -> Activity {
-    let state = if busy {
+/// What the runtime knows about a node, for its marker.
+#[derive(Clone, Copy, Default)]
+pub struct NodeState {
+    /// A turn is running.
+    pub busy: bool,
+    /// Its process is alive.
+    pub running: bool,
+    /// The user stopped it.
+    pub stopped: bool,
+    /// It never connected, or its process exited before connecting (O-30).
+    pub not_ready: bool,
+    /// An idle K left its assignment undelivered after a quiet turn (O-29).
+    pub undelivered: bool,
+}
+
+/// Choose a frame of the node's activity: a not-ready node is a gold `!`, an idle K that left
+/// its assignment undelivered after a quiet turn is gold with the shared status. Example: a
+/// live idle M displays ○; k2 after a turn without `result` -> ("○", GOLD, Some("空闲 · 未交付")).
+pub fn activity(node: NodeState, frame: usize) -> Activity {
+    let state = if node.busy {
         WorkspaceActivity::Busy
-    } else if running {
+    } else if node.not_ready {
+        WorkspaceActivity::Error
+    } else if node.running {
         WorkspaceActivity::Idle
     } else {
         WorkspaceActivity::Unknown
     };
-    let color = if busy {
+    let undelivered = node.undelivered && !node.busy;
+    let color = if node.busy {
         CYAN
-    } else if stopped {
+    } else if node.stopped || node.not_ready || undelivered {
         GOLD
     } else {
         MUTED
     };
-    (status_marker(state, stopped, frame), color)
+    let status = undelivered.then_some(gsdv_core::workspace::nmk::UNDELIVERED);
+    (status_marker(state, node.stopped, frame), color, status)
 }
 
 /// Choose the language of tree controls, e.g. Chinese -> 待验收.

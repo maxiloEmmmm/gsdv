@@ -355,9 +355,13 @@ impl WorkspaceController {
         else {
             return;
         };
-        match &slot {
+        // A Codex thread stays on the provider it was created on: another provider means a
+        // new session, told where the old record is so it carries on (O-38).
+        let fresh = kind == AgentKind::Codex;
+        let old_session = match &slot {
             AgentSlotId::Main => {
                 workspace.agent_model_provider = next_provider.clone();
+                fresh.then(|| workspace.session_id.take()).flatten()
             }
             AgentSlotId::Subagent(id) => {
                 let Some(subagent) = workspace
@@ -368,8 +372,9 @@ impl WorkspaceController {
                     return;
                 };
                 subagent.agent_model_provider = next_provider.clone();
+                fresh.then(|| subagent.session_id.take()).flatten()
             }
-        }
+        };
         self.persist_agent_slot_change(index, &slot);
         if let Some(dirty_at) = self.workspace.workspace_store_dirty_at.as_mut() {
             // Provider changes are discrete. Let the existing async writer take this snapshot
@@ -383,6 +388,13 @@ impl WorkspaceController {
             .map(|slot| &mut slot.terminals)
         {
             hosts.agents.remove(&slot);
+            if old_session.is_some() {
+                hosts
+                    .agents
+                    .entry(slot.clone())
+                    .or_default()
+                    .continue_session = old_session;
+            }
         }
         self.ensure_agent_terminal_host(index, &slot);
         self.push_toast(

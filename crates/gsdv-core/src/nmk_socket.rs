@@ -372,9 +372,10 @@ M (manager):
   gsdv nmk answer QUESTION TEXT
   gsdv nmk withdraw DECISION REASON
   gsdv nmk report CHANGE TARGET TEXT           defect or companion change found during CHANGE; TARGET is a
-                                               step ID, N ID, 仓库名 or 仓库名#id; its N decides with the user
+                                               step ID, N ID, 仓库名, 仓库名#id or the repository's relative
+                                               path (infra/orbit-deploy[#id]); its N decides with the user
   gsdv nmk await CHANGE
-  gsdv nmk block CHANGE REASON [--worker K]    hold work; only the user releases it
+  gsdv nmk block CHANGE REASON [--worker K]    hold work; released by the user, or when the change REASON names lands
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN

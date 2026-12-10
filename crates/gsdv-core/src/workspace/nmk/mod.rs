@@ -28,7 +28,7 @@ mod spec_agent;
 mod suite;
 mod turn_check;
 mod worktree;
-pub use nodes::{NmkInput, WorkspaceNodes};
+pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};
 
 /// What one workflow load learned about the workspace's repositories, installed with the

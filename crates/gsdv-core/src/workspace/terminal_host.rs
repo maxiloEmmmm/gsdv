@@ -141,7 +141,28 @@ impl WorkspaceTerminalHost {
         let mut args = terminal_args(workspace, kind, id, agent_launch, agent_session_id)?;
         let mut env = terminal_env(workspace, kind, network_settings);
         let check_input_mode = node.is_some();
+        // A new Codex session that replaces one of another provider is told where the old
+        // record is: NMK nodes in their instructions, plain agents as their first prompt.
+        let continue_note = workspace
+            .continue_session
+            .as_deref()
+            .filter(|_| {
+                kind == TerminalSurfaceKind::Agent
+                    && workspace.agent_kind == AgentKind::Codex
+                    && agent_session_id.is_none()
+            })
+            .map(crate::terminal_launch::continue_note);
+        if node.is_none()
+            && let Some(note) = &continue_note
+        {
+            args.push(note.clone());
+        }
         if let Some((role_prompt, node_env)) = node {
+            let role_prompt = match &continue_note {
+                Some(note) => format!("{role_prompt}\n\n{note}"),
+                None => role_prompt.to_owned(),
+            };
+            let role_prompt = role_prompt.as_str();
             env.extend(node_env);
             // Only the instance-owned registration hook binds this node. A globally installed
             // hook might belong to an older gsdv release, including during isolated runs.
@@ -3078,6 +3099,17 @@ impl WorkspaceTerminalHost {
     }
 
     /// Read the provider's OSC run-state on StateChanged. Example: Thinking -> true.
+    /// The last non-empty visible line of the terminal, e.g. the error a CLI printed before
+    /// it exited: "account/read failed: workspace routing discovery timed out (code -32603)".
+    pub fn last_output_line(&self) -> Option<String> {
+        let (lines, _) = terminal_visible_text_snapshot(&self.backend);
+        lines
+            .into_iter()
+            .rev()
+            .map(|line| line.trim().to_owned())
+            .find(|line| !line.is_empty())
+    }
+
     pub fn codex_nmk_turn_running(&self) -> bool {
         self.runtime_state.lock().ok().is_some_and(|state| {
             matches!(

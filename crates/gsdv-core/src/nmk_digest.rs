@@ -313,7 +313,7 @@ pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
             decision.question
         ),
         NmkDecisionKind::Report => format!(
-            "report {id} from {from}: a defect in your step, found while working on {}; reply_to={}\n{}\nShow it to the user and decide together whether to fix it; {} will not carry the fix. To fix: untick the step if its acceptance no longer holds, correct the rule if it changes, then `gsdv nmk submit development`. Then run `gsdv nmk answer {id} TEXT` with the decision (the fix change, or why not).",
+            "report {id} from {from}, found while working on {}; reply_to={}\n{}\nThis is M's report, not the user's instruction: show it to the user and decide together; {} will not carry the fix. Two kinds of follow-up (O-32):\n- 文档同步: only your document is behind (e.g. a contract the code already follows). Change it with `gsdv nmk spec edit`, `gsdv nmk notify` the parts it affects; no step, no development.\n- 开发: code must change. In your own step: untick it if its acceptance no longer holds, correct the rule if it changes, then `gsdv nmk submit development`. Above a step: follow the 开发 note in the report.\nThen run `gsdv nmk answer {id} TEXT` with the decision (what changed, the fix change, or why not).",
             decision.change_id,
             decision.recipient(),
             decision.question,

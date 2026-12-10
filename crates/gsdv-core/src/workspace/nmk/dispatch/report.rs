@@ -7,15 +7,19 @@ use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_journal::{self, NmkEvent};
 use serde_json::json;
 
-/// Appended to a report whose target is not a step (2.10).
-const NEW_STEP_NOTE: &str =
-    "与用户确认后在本节点下建 step（`spec add-step`），由新 step 的 N 提交。";
+/// Appended to a report whose target is a task (2.10): the task N lists its steps.
+const TASK_STEP_NOTE: &str =
+    "开发：与用户确认后在本 task 下建 step（`spec add-step`），由新 step 的 N 提交。";
+/// Appended to a report whose target is a repository or project: only a task lists steps
+/// (its parent owns the list, O-34), so the N passes the work on instead of adding one.
+const ABOVE_TASK_NOTE: &str = "开发：step 只能建在 task 下，由 task 的 N 建。与用户确认后：已有合适的 task 时 `gsdv nmk request` 它的 N 建 step；没有时请用户让工作区 N 新建 task 与 step。";
 
 impl WorkspaceRuntime {
     /// Record and deliver a report, e.g. m1 `report c86 lpsjl1 'EPERM …'` -> d20 for the N of
     /// step lpsjl1, online now or in its first digest once opened. A target that is not a step
-    /// (`仓库名`, `仓库名#pppp/tttt`, a repo / project / task N) gets the same `report` decision,
-    /// asking its N to add a step for it with the user (2.10).
+    /// (`仓库名`, a relative path such as `infra/orbit-deploy`, `仓库名#pppp/tttt`, a repo /
+    /// project / task N) gets the same `report` decision with a 开发 note for its level: a task N
+    /// adds the step, a repository / project N passes it to a task (2.10, O-34).
     pub(in crate::workspace::nmk) fn nmk_report(
         &mut self,
         index: usize,
@@ -31,13 +35,14 @@ impl WorkspaceRuntime {
         if target == crate::nmk_model::WORKSPACE_N {
             return Err("the workspace N takes no reports: name the repository or node".into());
         }
-        let step = self
-            .nmk_requirement(index, &target)
-            .is_some_and(|n| n.kind == WorkflowAgentTargetKind::Step);
-        let text = if step {
-            text.trim().to_owned()
-        } else {
-            format!("{}\n{NEW_STEP_NOTE}", text.trim())
+        let note = match self.nmk_requirement(index, &target).map(|n| n.kind) {
+            Some(WorkflowAgentTargetKind::Task) => Some(TASK_STEP_NOTE),
+            Some(WorkflowAgentTargetKind::Step) | None => None,
+            Some(_) => Some(ABOVE_TASK_NOTE),
+        };
+        let text = match note {
+            Some(note) => format!("{}\n{note}", text.trim()),
+            None => text.trim().to_owned(),
         };
         let (id, created) = self.slots[index]
             .data

@@ -234,10 +234,15 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
             {
                 return Err(refs_error(&job, problem).await);
             }
-            // The commit names the node by its title, not the fragment's first line (O-28).
+            // The commit names the node by its title, not the fragment's first line (O-28); a
+            // new step is named by its own title, not its task's.
+            let subject = match &job.edit {
+                nmk_spec::Edit::AddStep { title, .. } => title.as_str(),
+                _ => target.label.as_str(),
+            };
             message = format!(
                 "spec({node}): {}",
-                target.label.trim().chars().take(100).collect::<String>()
+                subject.trim().chars().take(100).collect::<String>()
             );
             let new =
                 nmk_trunk::commit_document(&job.repo, &old, &document, next.into_bytes(), &message)
@@ -453,11 +458,19 @@ impl WorkspaceRuntime {
                     .find(|node| &node.id == authorized)
                     .cloned()
                     .ok_or("unknown requirement")?;
-                if target != authorized
-                    && authorized.rsplit('-').next() != Some(target)
-                    && target != node.spec_id
-                {
-                    return Err("spec edit is outside your requirement scope".into());
+                // `仓库名#stepid` (or any other spelling) of the authorized node is that node,
+                // not a scope violation (O-36).
+                let same = target == authorized
+                    || authorized.rsplit('-').next() == Some(target)
+                    || target == node.spec_id
+                    || self
+                        .nmk_spec_target(index, target)
+                        .is_ok_and(|named| &named.id == authorized);
+                if !same {
+                    return Err(format!(
+                        "spec edit is outside your requirement scope: you may change {} (and add steps to your task); ask the N of another node with `gsdv nmk request NODE TEXT`",
+                        node.spec_id
+                    ));
                 }
                 let rel = node.repo.clone();
                 (Some(node), rel)

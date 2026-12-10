@@ -14,14 +14,18 @@ const COLOR_BUSY: &str = "#2563eb";
 /// 一毫秒对应的分钟数。
 const MS_PER_MIN: f64 = 60_000.0;
 
-/// 车道图：x 为车道（带已合入数），y 为变更数，按阶段堆叠。
+/// 车道图：x 为车道（仓库名去掉各车道共有的前缀、带分支与已合入数），y 为变更数，按阶段堆叠。
+/// 窄栏里轴标签只剩十来格（O-39）：去掉共有前缀后 `api · main` 与 `api · release/1.0`、
+/// `cli · main` 都分得开。
 ///
-/// 例：`orbit-web · main` 有 1 个合入中、已合入 2 ->
-/// `[{lane: "orbit-web · main（已合入 2）", stage: "合入中", n: 1}, …]`。
+/// 例：`orbit-web · main` 与 `orbit-api · main`，web 有 1 个合入中、已合入 2 ->
+/// `[{lane: "web · main（已合入 2）", stage: "合入中", n: 1}, …]`。
 pub fn lanes(facts: &Facts) -> Chart {
+    let prefix = shared_prefix(facts.lanes.iter().map(|row| row.lane.as_str()));
     let mut data = Vec::new();
     for row in &facts.lanes {
-        let lane = format!("{}（已合入 {}）", row.lane, row.landed);
+        let shown = row.lane.strip_prefix(prefix).unwrap_or(&row.lane);
+        let lane = format!("{shown}（已合入 {}）", row.landed);
         for ((stage, _), n) in LANE_STAGES.iter().zip([row.open, row.review, row.landing]) {
             data.push(json!({"lane": lane, "stage": stage, "n": n, "key": format!("{}:{stage}", row.lane)}));
         }
@@ -100,6 +104,32 @@ pub fn activity(workers: &[Worker], activity: &[Activity], now_ms: u64) -> Chart
         "animate": {"update": {"duration": 600}},
     });
     Chart { spec, data }
+}
+
+/// 各车道名共有的前缀，截到最后一个 `-`、`_`、`.` 或 `/` 之后；只有一条车道或没有共有部分时为空。
+///
+/// 例：["orbit-api · main", "orbit-web · main"] -> "orbit-"；["api · main"] -> ""。
+fn shared_prefix<'a>(mut lanes: impl Iterator<Item = &'a str>) -> &'a str {
+    let Some(first) = lanes.next() else {
+        return "";
+    };
+    let mut common = first.len();
+    let mut many = false;
+    for lane in lanes {
+        many = true;
+        common = first
+            .char_indices()
+            .zip(lane.chars())
+            .take_while(|((at, a), b)| *at < common && a == b)
+            .last()
+            .map_or(0, |((at, a), _)| at + a.len_utf8());
+    }
+    if !many {
+        return "";
+    }
+    first[..common]
+        .rfind(['-', '_', '.', '/'])
+        .map_or("", |at| &first[..at + 1])
 }
 
 /// 保留一位小数，数据小、过渡稳定。例：`-12.345` -> `-12.3`。

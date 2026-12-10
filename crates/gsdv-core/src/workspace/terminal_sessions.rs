@@ -25,4 +25,7 @@ pub struct AgentHostSlot {
     pub error: Option<String>,
     /// Whether the user stopped this Agent for the current app run.
     pub manually_stopped: bool,
+    /// Codex thread the next spawn's new session continues after the user changed this
+    /// Agent's provider (O-38); taken by that spawn, e.g. the old frank thread.
+    pub continue_session: Option<String>,
 }

@@ -324,9 +324,17 @@ impl WorkspaceController {
             .as_ref()
             .map(|view| (view.requirements.clone(), view.facts.clone()))
             .unwrap_or_default();
+        let mut ledger = nmk_overview::Ledger::from_state(&slot.data.nmk);
+        // 「空闲 · 未交付」是运行时状态（O-29），不在台账里。
+        for worker in &mut ledger.workers {
+            worker.undelivered = self
+                .workspace
+                .nmk_undelivered(workspace, &worker.id)
+                .map(str::to_owned);
+        }
         Ok(Snapshot {
             workspace: workspace.to_path_buf(),
-            ledger: nmk_overview::Ledger::from_state(&slot.data.nmk),
+            ledger,
             requirements,
             facts,
         })

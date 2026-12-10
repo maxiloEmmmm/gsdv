@@ -195,12 +195,8 @@ impl Facts {
                     since: Some(block.since),
                 });
             }
-            // 前置未完成、但还没变成合入阻塞项的：提前标出。
-            let held = change
-                .blocks
-                .iter()
-                .any(|block| block.action == BlockedAction::Land);
-            if !waits.is_empty() && !held {
+            // 前置未完成、但还没有阻塞项的：提前标出（有阻塞项时那一行已经在清单里，O-39）。
+            if !waits.is_empty() && change.blocks.is_empty() {
                 unready_rows.push(AttentionRow {
                     change: change.id.clone(),
                     path: path.clone(),
@@ -224,6 +220,30 @@ impl Facts {
             }
         }
         attention.extend(unready_rows);
+        // K 空闲但手上的派工没交付（O-29）：一轮结束没有任何协议命令。
+        for worker in &snapshot.ledger.workers {
+            let Some(change) = worker.undelivered.as_deref() else {
+                continue;
+            };
+            let path = snapshot
+                .ledger
+                .changes
+                .iter()
+                .find(|row| row.id == change)
+                .and_then(|row| by_n.get(row.target.as_str()))
+                .map_or_else(String::new, |node| node.path.clone());
+            attention.push(AttentionRow {
+                change: change.to_owned(),
+                path,
+                action: format!("{} 的工作", worker.id),
+                reason: format!(
+                    "{} {}：一轮结束没有任何 gsdv 命令",
+                    worker.id,
+                    crate::workspace::nmk::UNDELIVERED
+                ),
+                since: None,
+            });
+        }
         let nodes = (0..graph.nodes.len())
             .map(|at| node_fact(graph, &own, at))
             .collect();
