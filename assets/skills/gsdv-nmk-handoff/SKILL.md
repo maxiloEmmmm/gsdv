@@ -1,6 +1,6 @@
 ---
 name: gsdv-nmk-handoff
-description: "Use only within gsdv. Use only when the user explicitly asks to hand work over to NMK (N:M:K scheduling), e.g. \"give this to NMK\", \"open a task / step for NMK\", \"let N:M:K build it\". Covers finding the place with `gsdv spec graph`, adding a step with `gsdv spec add-step` and submitting it with `gsdv spec submit`, each only after the user replied ok in this conversation. Not for ordinary work in this conversation."
+description: "Use only within gsdv. Use only when the user explicitly asks to hand work over to NMK (N:M:K scheduling), e.g. \"交给 NMK\", \"提给 NMK\", \"give this to NMK\", \"open a task / step for NMK\", \"let N:M:K build it\". The plain agent's path (not gsdv-wf-view or `gsdv nmk`). Covers finding the place with `gsdv spec graph`, adding a step with `gsdv spec add-step` and submitting it with `gsdv spec submit`, each only after the user replied ok in this conversation. Not for ordinary work in this conversation."
 ---
 
 The user asked you to hand work over to gsdv's N:M:K scheduler: a step N owns the requirement, M schedules it and a K builds and verifies it in its own worktree. You prepare the step and submit it; you do not build it here. Every command prints one JSON line on success, and on failure exits non-zero with the reason. Run gsdv as `"${GSDV_BIN:-gsdv}"`: a `gsdv` earlier on PATH may be another version. `"${GSDV_BIN:-gsdv}" spec --help` prints the same rules from the running gsdv.
