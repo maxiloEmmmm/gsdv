@@ -102,15 +102,6 @@ Propose separate steps under the right tasks — siblings in the same task, neve
 
 Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
 
-## Outside NMK roles (a plain agent)
-
-A plain agent in a gsdv workspace may add a step or submit development for one only after the user replied exactly `ok` in this conversation to that proposal; the permission covers the user's current turn only:
-
-- `gsdv spec add-step repo#pppp/tttt --title T --file F` creates a step (ID unique in the repository, references checked).
-- `gsdv spec submit repo#ssssss TEXT` submits development for that step to its N's manager; it needs N:M:K turned on for the workspace (gsdv says so otherwise), add-step does not.
-
-Without that `ok` gsdv refuses both. `gsdv spec graph` needs no confirmation.
-
 <route>
 <r.next>
   1. Find the first unchecked step across all project tasks, ordered by project name and task name.

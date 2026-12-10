@@ -750,7 +750,9 @@ pub trait TasksActions: WorkspaceHost {
         else {
             return;
         };
-        if key.kind == TerminalSurfaceKind::Agent && slot.data.nmk.enabled {
+        if key.kind == TerminalSurfaceKind::Agent
+            && slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+        {
             return;
         }
         if !slot.terminal_spawns.insert(key.clone()) {

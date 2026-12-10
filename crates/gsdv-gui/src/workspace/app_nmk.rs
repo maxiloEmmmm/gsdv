@@ -174,10 +174,6 @@ fn nmk_entry_error_layer(message: String) -> AppLayer {
 }
 
 impl GsdvGuiApp {
-    /// Whether the active route allows NMK managers to resume.
-    pub(super) fn nmk_view_visible(&self) -> bool {
-        true
-    }
     /// Apply a shared request in the workspace event drain, for example a Git version failure.
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
@@ -185,6 +181,14 @@ impl GsdvGuiApp {
             Presentation::Toast(message, level) => self.push_toast(message, level),
             Presentation::Steps(outcome) => {
                 self.push_toast(outcome.message(self.common.app_language), outcome.level())
+            }
+            Presentation::EngineUnavailable(path, problem) => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let message = problem.message(self.common.app_language);
+                self.push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
             }
             Presentation::EntryError(path, problem) => {
                 let message = problem.message(self.common.app_language);
@@ -250,7 +254,7 @@ impl GsdvGuiApp {
                     .slots
                     .get(i)
                     .map(|slot| &slot.data)
-                    .is_some_and(|w| w.path == path && w.nmk.enabled)
+                    .is_some_and(|w| w.path == path && w.nmk.mode.is_nmk())
                 {
                     self.enter_nmk_workspace();
                     if let Some(id) = selected {

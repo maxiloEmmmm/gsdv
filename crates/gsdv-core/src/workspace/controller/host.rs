@@ -44,7 +44,6 @@ pub trait WorkspaceHost:
         input: RemoteAgentImage,
     ) -> RemoteApiResult;
     fn next_live_panel_tick_delay(&self) -> Option<Duration>;
-    fn nmk_view_visible(&self) -> bool;
     fn open_helix_drawer_for_active_workspace(&mut self);
     fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
     fn remembered_workspace_route(&self, index: usize) -> AppRoute<Self::Page>;

@@ -201,7 +201,7 @@ impl GsdvGuiApp {
         mut input: egui::InputState,
     ) -> Option<InputRuntimeRequest> {
         let workspace = self.current_workspace();
-        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.enabled)
+        let nmk_mode = workspace.is_some_and(|workspace| workspace.nmk.mode.is_nmk())
             && !self.common.router.current().spotlight;
         let input_layer = self.top_input_layer();
         if workspace.is_none() && input_layer.is_none() {
@@ -372,7 +372,7 @@ impl GsdvGuiApp {
             ))) => {
                 let target = self
                     .current_workspace()
-                    .filter(|ws| ws.nmk.enabled && ws.path == path)
+                    .filter(|ws| ws.nmk.mode.is_nmk() && ws.path == path)
                     .and_then(|_| self.common.workspace.nmk_view(&path))
                     .and_then(|view| view.requirements.iter().find(|row| row.id == id))
                     .and_then(|row| row.markdown_target());

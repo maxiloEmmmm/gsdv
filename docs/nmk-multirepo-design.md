@@ -183,6 +183,7 @@ K 发现需要别的仓库里的一行配套改动时：K `ask` M → M `report 
   1. 输入路由为普通 Agent 终端维护同样的行缓冲；agent 空闲时用户按 Enter，就记下一个候选（时刻、这一行、是否可靠）。
   2. 写命令到达时，取 provider 记录里候选时刻之后的第一条用户消息（Codex 读 rollout，即 `session_stream::next_codex_user_input`；Claude 由普通 hook 的 `UserPromptSubmit` 转来原文）。去掉首尾空白后等于 `ok`（不区分大小写），并且行缓冲可靠时它也等于 `ok`，才执行。
   3. 一次 ok 授权的范围见 G11。不走待确认区，也不需要 `done`。
+- **与视图无关**（第 11 节）：`submit` 在 Agents 视图下同样可用；工作区的 NMK 引擎没启用时，这次 submit 先触发 git 检查，通过后再执行。用法只写在 `gsdv-nmk-handoff` skill 里，只在用户明确要求交给 NMK 时使用；gsdv-wf 不再描述普通 agent 的 spec 写命令。
 
 ### 2.12 工作区 N
 
@@ -653,4 +654,12 @@ func render(profiles)
 | O-05 | 仓库 N 的 git 命令打到外层仓库 | N 的 cwd 一律是工作区根 | 仓库 / project / task / step 的 N 在所在仓库根，工作区 N 仍在工作区根 |
 | O-04 / O-06 | 交接话术与撤回 | 交接只有「新建」话术；只有送达一条删除路径 | 交接记 `created`（工作区 N 本次运行新建的节点），话术区分新建与已有；N 的 digest 尾句不再提 accept / return；`handoff --withdraw NODE` 撤回未送达的交接（单一控制者：发送方），目标节点被删除时清掉 |
 | O-09 等 | 番茄钟吞输入；顶栏只有图标；trunk 字样 | — | 新 store 默认关闭番茄钟（已保存的设置不变）；TUI 顶栏显示 `[ ▤ ] 仓库名` 与「交接」「未定默认分支」标记；M 的摘要用「目标分支」 |
+
+## 11. 普通 agent 与 NMK 解耦（2026-12-10，用户确认）
+
+| # | 决定 | 落点 |
+|---|---|---|
+| D-1 | 普通 agent 平时不知道 NMK：add-step / submit 的说明从 gsdv-wf 移到单独的 `gsdv-nmk-handoff` skill，description 写明只在用户明确要求交给 NMK 时使用 | `assets/skills/gsdv-nmk-handoff/`，`install.rs` 的 `BUNDLED_SKILLS` |
+| D-2 | Agents / N:M:K 只是视图（`NmkState.mode: WorkspaceMode`，存储仍用旧字段名 `enabled`）。NMK 引擎阶段 `EngineStage { Off, Checking, Ready }` 由运行时单独持有（`WorkspaceNodes.entry`），视图只读。引擎第一次被需要时做 git 检查：打开视图（`EngineWaiter::OpenView`）、普通 agent submit（`Request`，检查后重放）、恢复有在途工作的台账（`Restore`）。失败回到 `Off`，下次需要再查；视图弹窗、submit 回复 `NMK 无法启动：…` 与界面提示（`EngineUnavailable` toast）。规格检出、磁盘护栏、车道、`resume_nmk_workspace` 都看引擎阶段，不看视图 | `workspace/nmk_entry.rs`、`nmk/nodes.rs`（`nmk_engage`、`finish_nmk_entry`、`restore_nmk_mode`、`set_nmk_mode`）、`nmk/spec_agent.rs`（`spec_agent_engage`）、`migrate.rs`（`nmk_git_ready`） |
+| D-3 | M 按需启动：`resume_nmk_workspace` 只拉起 `manager_has_open_work`（自己的变更未验收且不在等 N 验收，或有未答的 K 问题）或信箱有待投事件的 M；其余由 `nmk_notify` 在事件到达时拉起（git 检查中到达的，检查完成后由 resume 拉起）。N 由用户打开，K 随派工启动 | `nmk_scheduler::manager_has_open_work` / `ledger_in_flight` |
 
