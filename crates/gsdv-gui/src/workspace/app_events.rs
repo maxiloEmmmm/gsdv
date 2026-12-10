@@ -18,6 +18,8 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
     fn handle(&mut self, event: AppEvent, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         crate::workspace::perf_log::count("app.drain_event");
         self.app.handle_app_event(self.ctx, event);
+        // Core tails run before the next event or frame sees the new state.
+        self.app.apply_effects(self.ctx);
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {

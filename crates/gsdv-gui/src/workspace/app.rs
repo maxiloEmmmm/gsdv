@@ -123,6 +123,9 @@ mod app_document;
 #[path = "app_events.rs"]
 mod app_events;
 
+#[path = "app_effects.rs"]
+mod app_effects;
+
 #[path = "app_commands.rs"]
 mod app_commands;
 
@@ -952,7 +955,13 @@ impl eframe::App for GsdvGuiApp {
         self.process_workspace_store_writer(&ctx);
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
+        // Rendering may call ctl methods directly; their effects run before the frame closes.
+        self.apply_effects(&ctx);
         self.finish_update_frame(&ctx);
+        debug_assert!(
+            !self.common.has_effects(),
+            "core effects must not outlive the frame"
+        );
         self.frame_stats
             .end_frame(&ctx, ui_started_at.elapsed(), self.last_paint_gate_wait);
     }
@@ -1205,9 +1214,6 @@ impl WorkspaceHost for GsdvGuiApp {
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
         self.apply_local_image_loaded(ctx, path, result)
-    }
-    fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
-        self.apply_nmk_presentation(ctx, event)
     }
     fn apply_workspace_add_result(
         &mut self,

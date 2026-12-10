@@ -1461,6 +1461,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                         && self.app.tui_nmk_active());
             }
         }
+        // Core tails run before the next event or frame sees the new state.
+        self.app.apply_effects(self.ctx);
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
@@ -1485,6 +1487,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.refresh_state_fingerprint(app);
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_busy_animation(app);
+        // Sync passes above may call ctl methods directly; their effects land before the frame.
+        app.apply_effects(ctx);
         // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
         if std::mem::take(&mut app.common.render_dirty) {
             tui.terminal_output_pending = true;
@@ -1534,6 +1538,12 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
         if let Err(error) = self.tui.draw(self.stdout, self.app) {
             self.fail(error, loop_ctx);
         }
+        // Drawing may call ctl methods directly; their effects must not outlive the frame.
+        self.app.apply_effects(self.ctx);
+        debug_assert!(
+            !self.app.common.has_effects(),
+            "core effects must not outlive the frame"
+        );
         // 数据更新的 morph 在绘制（布局）时才开始，`batch_end` 当时还看不到它：出帧后再按可见
         // 图表的下一帧安排唤醒，否则第二帧要等别的事件，动画直接跳到终态。
         if let Some(at) = self.tui.next_chart_frame() {

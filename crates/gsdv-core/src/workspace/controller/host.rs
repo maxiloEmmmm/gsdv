@@ -17,7 +17,6 @@ pub trait WorkspaceHost:
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     );
-    fn apply_nmk_presentation(&mut self, ctx: &Self::Context, event: Presentation);
     fn apply_workspace_add_result(
         &mut self,
         ctx: &Self::Context,
@@ -147,6 +146,8 @@ pub struct WorkspaceController {
     pub remote_server_task: Option<tokio::task::JoinHandle<()>>,
     /// Global in-memory pomodoro state for the current app session.
     pub pomodoro: PomodoroState,
+    /// Frontend work left by core transitions; the frontend drains it after each event.
+    pub(crate) effects: Vec<Effect>,
 }
 impl WorkspaceController {
     /// Restore saved workspaces and attach their runtime to the frontend queue.
@@ -223,6 +224,7 @@ impl WorkspaceController {
             remote_server_generation: 0,
             remote_server_task: None,
             pomodoro: PomodoroState::new(Instant::now()),
+            effects: Vec::new(),
         }
     }
 }

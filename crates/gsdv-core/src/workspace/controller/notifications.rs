@@ -49,6 +49,75 @@ pub trait NotificationsActions: WorkspaceHost {
     fn push_notification_line(&mut self, line: impl Into<String>) {
         self.notifications.push_line(line);
     }
+    /// Apply a shared NMK request in the event drain; frontend-only surfaces become effects.
+    ///
+    /// Example: `EntryError("/r", TooOld)` for an open workspace -> `Effect::NmkNotice{kind: EntryError}`.
+    fn apply_nmk_presentation(&mut self, ctx: &Self::Context, event: Presentation) {
+        match event {
+            Presentation::Repaint => self.mark_render_dirty(),
+            Presentation::Toast(message, level) => self.push_toast(message, level),
+            Presentation::Steps(outcome) => {
+                self.push_toast(outcome.message(self.app_language), outcome.level())
+            }
+            Presentation::EntryError(path, problem) => {
+                // A closed workspace has no surface left to own the modal.
+                if self.workspace.slot_index_by_path(&path).is_some() {
+                    let message = problem.message(self.app_language);
+                    self.push_effect(Effect::NmkNotice {
+                        path,
+                        message,
+                        kind: NmkNoticeKind::EntryError,
+                    });
+                }
+            }
+            Presentation::EngineUnavailable(path, problem) => {
+                let message = problem.message(self.app_language);
+                self.push_effect(Effect::NmkNotice {
+                    path,
+                    message,
+                    kind: NmkNoticeKind::EngineUnavailable,
+                });
+            }
+            Presentation::Models(path) => self.push_effect(Effect::NmkModels(path)),
+            Presentation::Refresh(path) => {
+                if let Some(i) = self.workspace.slot_index_by_path(&path) {
+                    self.request_workflow_tree_refresh(ctx, i);
+                }
+            }
+            Presentation::Rescan(path) => {
+                if let Some(i) = self.workspace.slot_index_by_path(&path) {
+                    self.request_workflow_tree_refresh_with_scan(ctx, i, true);
+                }
+            }
+            Presentation::CheckFiles(path) => {
+                if let Some(i) = self.workspace.slot_index_by_path(&path) {
+                    let ws = self.workspace.slots[i].id;
+                    self.check_files(ctx, ws, FileCheckMode::Stat);
+                }
+            }
+            Presentation::Resume(path, selected) => {
+                let i = self.active_workspace();
+                if self
+                    .workspace
+                    .slots
+                    .get(i)
+                    .map(|slot| &slot.data)
+                    .is_some_and(|w| w.path == path && w.nmk.mode.is_nmk())
+                {
+                    self.enter_nmk_workspace();
+                    if let Some(id) = selected {
+                        match self.workspace.start_nmk_node(i, &id) {
+                            Ok(()) => {
+                                self.workspace.slots[i].nmk.get_or_insert_default().selected =
+                                    Some(id)
+                            }
+                            Err(err) => self.push_toast(err, ToastLevel::Error),
+                        }
+                    }
+                }
+            }
+        }
+    }
     /// 保留番茄钟生命周期入口，但不再写入通知栏。
     fn push_pomodoro_notification(&mut self, _message: impl AsRef<str>) {
         // 触发条件：番茄钟状态机会频繁经过休息和返回工作阶段。

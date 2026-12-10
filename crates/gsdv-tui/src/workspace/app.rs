@@ -62,6 +62,9 @@ mod app_panel;
 #[path = "app_events.rs"]
 mod app_events;
 
+#[path = "app_effects.rs"]
+mod app_effects;
+
 #[path = "app_commands.rs"]
 mod app_commands;
 
@@ -336,9 +339,6 @@ impl WorkspaceHost for WorkspaceApp {
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
         self.apply_local_image_loaded(path, result)
-    }
-    fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
-        self.apply_nmk_presentation(ctx, event)
     }
     fn apply_workspace_add_result(
         &mut self,

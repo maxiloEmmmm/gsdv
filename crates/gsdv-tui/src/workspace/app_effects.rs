@@ -1,0 +1,34 @@
+//! Terminal execution of the effects core transitions leave behind.
+//!
+//! Runs in the TUI loop right after each event and once per batch and frame, so no
+//! frame is drawn between a core transition and its terminal tail.
+
+use super::*;
+use shared::{Effect, NmkNoticeKind};
+
+impl WorkspaceApp {
+    /// Apply every pending core effect to the terminal state, oldest first.
+    ///
+    /// Example: `NmkNotice("/r", "git too old")` while `/r` is open -> dismissable confirm layer.
+    pub(super) fn apply_effects(&mut self, _ctx: &FrontendWake) {
+        for effect in self.common.take_effects() {
+            match effect {
+                // The TUI paints no toasts: both kinds get the same dismissable notice; the
+                // Agents view goes on behind it.
+                Effect::NmkNotice {
+                    path,
+                    message,
+                    kind: NmkNoticeKind::EntryError | NmkNoticeKind::EngineUnavailable,
+                } => {
+                    if self.common.workspace.slot_index_by_path(&path).is_some() {
+                        self.common.overlays.push(ScopedLayer {
+                            owner: Some(path),
+                            layer: tui_runtime::TuiOverlay::nmk_entry_error(message),
+                        });
+                    }
+                }
+                Effect::NmkModels(path) => self.open_nmk_settings_table(&path),
+            }
+        }
+    }
+}
