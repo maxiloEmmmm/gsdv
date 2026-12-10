@@ -39,6 +39,11 @@ pprof-run = [
     "dep:serde_json",
 ]
 
+# Dev keeps only line tables: backtraces still have file:line, the debug build dir
+# and cold builds shrink (~4.9G -> 2.6G, 243s -> 199s); lldb loses local variables.
+[profile.dev]
+debug = "line-tables-only"
+
 # Daily verification build for agents (E2E, screenshots, manual runs): release optimizations,
 # but workspace crates compile incrementally in 256 codegen units, so a one-line edit in
 # gsdv-core relinks in about a minute instead of the several minutes `release` takes.
