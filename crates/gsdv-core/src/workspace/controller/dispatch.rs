@@ -515,8 +515,19 @@ pub trait DispatchActions: WorkspaceHost {
             host.write_bytes(&bytes);
         }
     }
-    /// Consume shared workspace events, forwarding native UI input to its frontend.
+    /// Consume shared workspace events, then let open NMK overview panels see what changed.
+    ///
+    /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty.
     fn handle_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
+        let nmk = matches!(
+            event,
+            AppEvent::Nmk(_) | AppEvent::WorkflowTreeLoaded { .. }
+        );
+        self.apply_workspace_event(ctx, event);
+        self.observe_overviews(nmk);
+    }
+    /// Apply one shared workspace event, forwarding native UI input to its frontend.
+    fn apply_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
         match event {
             AppEvent::LivePanelCommand(id, command) => self.handle_live_panel_command(id, command),
             AppEvent::Nmk(event) => self.workspace.handle(event),
@@ -988,6 +999,7 @@ pub trait DispatchActions: WorkspaceHost {
                 self.sync_live_panel_overlay();
             }
             AppEvent::Panel(event) => self.handle_panel_event(event),
+            AppEvent::NmkOverview(event) => self.handle_overview_event(event),
         }
     }
 }

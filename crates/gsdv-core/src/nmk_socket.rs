@@ -331,6 +331,8 @@ const HELP: &str = "\
 Any role:
   gsdv nmk show [CHANGE]                       your slice of the ledger (max 3 per turn)
   gsdv nmk show --workers CHANGE               M: K portrait of CHANGE (counts as a show)
+  gsdv nmk overview [--panel ID] [--markdown]  Live Panel of the whole workspace's NMK state
+                                               (graph, lanes, K activity, blocks, open changes)
 N (requirement):
   gsdv nmk ask-n CHANGE QUESTION               mark your own spoken question as awaiting reply
   gsdv nmk withdraw DECISION REASON            clear your obsolete local question
@@ -393,6 +395,10 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> i32 {
     if matches!(words.as_slice(), ["--help" | "-h" | "help"]) {
         print!("{HELP}");
         return 0;
+    }
+    // Read-only and identity-free: any gsdv terminal (N, M, K, the user's shell) may ask.
+    if let ["overview", rest @ ..] = words.as_slice() {
+        return crate::nmk_overview::request::run_cli(rest);
     }
     match parse(&words).and_then(call) {
         Ok(reply) => {

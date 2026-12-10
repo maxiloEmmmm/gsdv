@@ -341,6 +341,37 @@ impl PanelHost {
         work
     }
 
+    /// app 自己产生的面板事件（如 NMK 全局视图）：直接应用到 workspace 的面板 `panel`，不经连接；
+    /// 面板没有流式生产者，标为静态。返回需要后台执行的工作与被拒事件的原因。
+    ///
+    /// 适用场景：drain 内投递后台算好的内容。示例：首个 `layout` -> 面板出现并成为前台。
+    pub fn apply_owned(
+        &mut self,
+        workspace: &Path,
+        panel: &str,
+        events: Vec<PanelEvent>,
+        now: Instant,
+    ) -> (Vec<(PathBuf, PanelWork)>, Vec<String>) {
+        let panels = self.workspaces.entry(workspace.to_path_buf()).or_default();
+        let mut work = Vec::new();
+        let mut errors = Vec::new();
+        for event in events {
+            let (items, result) = panels.apply_checked(event, panel, None, now, false);
+            work.extend(
+                items
+                    .into_iter()
+                    .map(|item| (workspace.to_path_buf(), item)),
+            );
+            if let Err(error) = result {
+                errors.push(error.message);
+            }
+        }
+        panels.mark_static(panel);
+        self.bump();
+        self.retain_unreferenced_releases(&mut work);
+        (work, errors)
+    }
+
     /// workspace 关闭：丢弃它的全部面板与连接（之后这些连接的事件被忽略）。
     /// 返回需要停止 / 释放的后台工作（md 轮询、data URL 图片）。
     pub fn remove_workspace(&mut self, workspace: &Path) -> Vec<PanelWork> {

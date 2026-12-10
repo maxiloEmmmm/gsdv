@@ -81,6 +81,13 @@ impl QuickActions {
                     )),
                 );
                 palette.add(tr("Refresh"), icons::REFRESH, Some(HitAction::RefreshFiles));
+                if ws.nmk.mode.is_nmk() {
+                    palette.add(
+                        tr("NMK overview"),
+                        icons::OVERVIEW,
+                        Some(HitAction::OpenNmkOverview(ws.path.clone())),
+                    );
+                }
             }
         }
         palette.footer = palette.tiles.len();
