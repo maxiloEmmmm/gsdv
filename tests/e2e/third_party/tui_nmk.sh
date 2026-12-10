@@ -283,7 +283,10 @@ begin
   api=Process.spawn(ruby,File.expand_path('tests/e2e/fixtures/nmk_loopback.rb'),@tmp,
     out:@tmp+'/api.log',err:[:child,:out],pgroup:true)
   @url="http://127.0.0.1:#{Timeout.timeout(12) { sleep 0.05 until File.size?(@tmp+'/port'); File.read(@tmp+'/port') }}"
+  # The native TUI otherwise fetches the latest release and, once a newer one exists, opens a
+  # blocking "Update available" prompt on its next launch, so the node never starts its session.
   File.write(@tmp+'/codex/config.toml',<<~TOML)
+    check_for_update_on_startup = false
     model = "gpt-5.4"
     model_provider = "fixture"
     [projects.#{@workspace.to_json}]
@@ -330,6 +333,10 @@ begin
       {source_n:@reply_node,manager:'m1',change_id:'c2',question:question}
     end
     decisions[:d9].merge!(worker:'k5',worker_plan:0)
+  else
+    # M starts on demand (dfc16a9): c1 only waits for its N, so M1 needs a change of its own.
+    changes[:c4]={source_n:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',
+      text:'Search filters',workers:[],results:{},reviews:[]}
   end
   File.write(@store,{active:0,language:'english',runtime_settings:{remote_server_enabled:false},workspaces:[{path:@workspace,agent_kind:'codex',nmk:{managers:{m1:'M1'},workers:workers,changes:changes,decisions:decisions}}]}.to_json)
   begin
