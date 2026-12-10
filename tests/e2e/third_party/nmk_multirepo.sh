@@ -53,6 +53,18 @@
 # O-24 N 在一轮进行中被插话（Codex steer，不开新轮），同一轮里的 submit 算用户开启；不插话则被拒。
 # O-21 / O-26 provider 429：消费 digest 的那一轮失败 -> 这批消息带中断说明按退避重投、节点终端标题显示
 #    「provider 繁忙」；不是 digest 开启的轮次失败（并发上限）-> K 收到继续说明。
+# 第三轮（orbit 体验）：
+# O-35 `done` 由 gsdv 截下执行（N 正忙时也一样）：模型收不到这一行（输入被擦掉，没有回车）。
+# M 的 block 原因写了在等的变更号：该变更合入时自动放行（与 depend 一致）。
+# O-30 N 的 Codex 启动即退出（连接前）：journal not_ready 带最后一行输出，终端标题显示「未就绪：启动失败」；
+#    再次打开正常启动。
+# O-36 / step 标题：step N 用 `仓库名#stepid` 指自己（同一节点），标题行作为片段首行时可改标题文字（ID 与
+#    勾选框不变）；task N 的片段带 step 标题行时报错给出正确写法。O-28：add-step 的提交信息取 step 标题。
+# O-29 K 的一轮没有任何协议调用就结束、手上派工未交付：M 的 digest 有「一轮结束但没交付」，K 卡片显示
+#    「空闲 · 未交付」；下一轮有协议调用时不再报，标记消失。
+# O-34 report 目标接受相对路径（infra/orbit-deploy、infra/orbit-deploy#x59z/zkbe）；task 与仓库 N 的开发说明不同；
+#    O-32 report 话术区分「文档同步」与「开发」。
+# 切 provider（Codex）：K 换 provider 后以新会话启动，启动参数里告诉它旧 session id 与 rollout 路径。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -282,7 +294,7 @@ end
 
 # 打开 step 的 N，让它验收一次交付并在它的回复区确认 done。
 # 示例：accept_change('orbit-web', 'board', '收藏删除按钮', 'n-…-6r6z1y', 'c3')。
-def accept_change(repo, task, title, n_id, change)
+def accept_change(repo, task, title, n_id, change, busy: false)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   pick_repo(repo)
   browse(task)
@@ -293,12 +305,18 @@ def accept_change(repo, task, title, n_id, change)
   fail("accept did not draft for #{change}: #{drafted}") unless drafted['pending']
   until_true("#{n_id} drafts were not persisted") { registry.dig('drafts', n_id).to_a.any? }
   # 「Awaiting reply」列表里点这个 N 的回复区（行首是 `task / step`），在里面输入 done。
-  confirm_done("#{task} / #{title}", n_id)
+  confirm_done("#{task} / #{title}", n_id, busy: busy)
 end
 
 # 在某个 N 的回复区（「Awaiting reply」列表里行首为 tab 的一行）输入 done，等它的待发出项执行。
 # 示例：confirm_done('api / fav-delete', 'n-…-daux')。
-def confirm_done(tab, n_id)
+def confirm_done(tab, n_id, busy: false)
+  # O-35：busy 时先让这个 N 进入一个长轮次，done 在轮次进行中输入。
+  if busy
+    File.delete(prefix(n_id) + '.busy-done') rescue nil
+    File.write(prefix(n_id) + '.busy', '12')
+    until_true("#{n_id} did not start its long turn") { journal.reverse.find { |row| row['agent'] == n_id && %w[busy idle].include?(row['ev']) }&.dig('ev') == 'busy' }
+  end
   # 列表在重排时一次点击可能落空（或开了别的浮层）：Escape 后重点，最多 4 次。
   focused = 4.times.any? do
     frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| line.start_with?(tab) } }
@@ -313,8 +331,14 @@ def confirm_done(tab, n_id)
   prior = File.size?(input).to_i
   tmux('send-keys', '-l', '-t', 'nmk:0.0', 'done')
   tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
-  until_true("#{n_id} did not receive done") { File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("done\r") }
   until_true("#{n_id} did not apply the drafts") { registry.dig('drafts', n_id).to_a.empty? }
+  fail("#{n_id} finished its long turn before done applied") if busy && File.exist?(prefix(n_id) + '.busy-done')
+  # gsdv took the line: the provider saw "done" typed and erased, never submitted.
+  typed = until_true("#{n_id} did not see done erased") do
+    bytes = File.binread(input).byteslice(prior..) if File.size?(input).to_i > prior
+    bytes if bytes&.include?("done\x7f\x7f\x7f\x7f")
+  end
+  fail("#{n_id} received a submitted done: #{typed.inspect}") if typed.include?("\r")
   until_true("#{n_id} did not get the done receipt") { count(n_id, '[NMK done]') > 0 }
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
 end
@@ -843,6 +867,9 @@ begin
     registry.dig('changes', changes[audit_step], 'blocks').to_a.find { |block| block['waits_for'] == changes['mbliyd'] }
   end
   fail("depend block #{depend_block}") unless depend_block['action'] == {'work' => {'agent' => audit_k['GSDV_AGENT_ID']}}
+  # M 的 block 写明等 [1] 的变更：它也记着等这个变更（合入时自动放行）。
+  m_block = cli(m1, 'block', changes[audit_step], "等 #{changes['mbliyd']} 合入：审计依赖删除接口")
+  fail("M block reply #{m_block}") unless m_block['waits_for'] == changes['mbliyd']
 
   # 2+3. [3] 先验收：前置未完成的 Land 阻塞项；同车道后面的 sort_step 照样合入（目录在 feature，只移引用）。
   accept_change('orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
@@ -872,7 +899,8 @@ begin
   puts 'PASS directory on feature with uncommitted edits: main moves by ref only; branch, edits and files untouched'
 
   continues = journal.count { |row| row['ev'] == 'continue' }
-  accept_change('orbit-api', 'fav-delete', '删除收藏接口', sources['mbliyd'], changes['mbliyd'])
+  accept_change('orbit-api', 'fav-delete', '删除收藏接口', sources['mbliyd'], changes['mbliyd'], busy: true)
+  puts 'PASS O-35: done typed while the N is in a long turn is run by gsdv at once; the provider never gets the line (typed, erased, no Enter)'
   accept_change('orbit-config', 'routes', '放行删除收藏接口', sources['n51xrw'], changes['n51xrw'])
   until_true('[1] and [2] did not land') { %w[mbliyd n51xrw].all? { |step| registry.dig('changes', changes[step], 'landed_at') } }
   until_true('the depend hold was not released when its change landed') do
@@ -880,7 +908,10 @@ begin
   end
   received(audit_k['GSDV_AGENT_ID'], "gsdv released the hold on #{changes[audit_step]}")
   fail('no auto_continue for the depend hold') unless journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == changes[audit_step] }
-  puts 'PASS O-25: a K waiting with depend is released by gsdv when that change lands (auto_continue, no [Continue])' 
+  fail('M hold not released') unless journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == changes[audit_step] && row['action'] == {'work' => {'agent' => 'm1'}} }
+  received('m1', "gsdv released the hold on #{changes[audit_step]} (等 #{changes['mbliyd']} 合入")
+  puts 'PASS O-25: a K waiting with depend is released by gsdv when that change lands (auto_continue, no [Continue])'
+  puts "PASS M block naming #{changes['mbliyd']}: released by gsdv when it lands, like depend"
   fail('[1] not ticked') unless git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md').include?('## [x]mbliyd')
   fail('[2] not ticked') unless git(config, 'show', 'main:gsdv-spec/ps/np4m.gate/jusc.task-routes.md').include?('## [x]n51xrw')
   until_true('[3] did not land by itself after its prerequisites', 45) { registry.dig('changes', changes['6r6z1y'], 'landed_at') }
@@ -1029,6 +1060,9 @@ begin
   task = create.('spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body)
   File.write(body, "按比例放量。\n\n### 需要验证如下\n#### 按比例放量 case\n放量 10% 时只有一成流量到新版。\n")
   step = create.('spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body)
+  # O-28：add-step 的提交信息取新 step 的标题，不是 task 名。
+  subject = git(deploy, 'log', '-1', '--format=%s').strip
+  fail("add-step commit subject #{subject}") unless subject == "spec(#{step}): 按比例放量"
   files = git(deploy, 'ls-tree', '-r', '--name-only', 'main', '--', 'gsdv-spec').lines.map(&:strip)
   task_file = files.find { |f| f.include?("#{project}.ops/#{task}.task-rollout.md") }
   fail("new nodes not on orbit-deploy main: #{files}") unless task_file && files.any? { |f| f.end_with?("#{project}.ops/root.md") } &&
@@ -1136,8 +1170,43 @@ begin
   until_true('request not answered') { registry.dig('decisions', decision, 'answer') }
   pick_repo('orbit-api')
   browse('fav-delete')
+  # O-30：这次启动时 Codex 打印一行错误就退出（连接 gsdv 之前）：节点显示未就绪与原因。
+  fail_start = File.join(@log, 'fail-start-mbliyd')
+  File.write(fail_start, 'account/read failed: workspace routing discovery timed out (code -32603)')
+  rows = journal.size
   node_menu('删除收藏接口', 'Start agent')
+  not_ready = until_true('no not_ready row for the failed start') do
+    journal.drop(rows).find { |row| row['ev'] == 'not_ready' && row['agent'] == sources['mbliyd'] }
+  end
+  fail("not_ready row #{not_ready}") unless not_ready['output'].to_s.include?('account/read failed') && not_ready['exited']
+  # 打开它的终端（再启动一次，仍失败）：终端标题写明未就绪与它最后打印的那一行。
+  open_terminal('删除收藏接口')
+  until_true('the terminal header lacks the failed start') { screen.include?('agent 未就绪：启动失败：account/read failed') }
+  File.delete(fail_start)
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  open_terminal('删除收藏接口')
   received(sources['mbliyd'], "answer #{decision} to your request from #{daux_n}")
+  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; the terminal header names it); opening it again starts it'
+  # O-36 / step 标题：step N 用 `仓库名#stepid` 指自己；片段以标题行开头时改标题文字（ID 与勾选框不变）。
+  requester = identity(sources['mbliyd'])
+  daux_doc = 'gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md'
+  heading = git(api, 'show', "main:#{daux_doc}").lines.find { |line| line.match?(/\A## \[[ x]\]mbliyd /) }.chomp
+  renamed = heading.sub('删除收藏接口', '删除收藏接口（204）')
+  old_frag = File.join(root, 'title-old.md')
+  new_frag = File.join(root, 'title-new.md')
+  File.write(old_frag, heading)
+  File.write(new_frag, renamed)
+  edited = cli(requester, 'spec', 'edit', 'orbit-api#mbliyd', '--old-file', old_frag, '--new-file', new_frag)
+  fail("rename #{edited}") unless edited['node'] == 'mbliyd'
+  fail('step title not renamed on main') unless git(api, 'show', "main:#{daux_doc}").include?(renamed)
+  File.write(new_frag, renamed.sub('mbliyd', 'zzzzzz'))
+  rejected(requester, '只改标题文字', 'spec', 'edit', 'mbliyd', '--old-file', old_frag, '--new-file', new_frag)
+  File.write(old_frag, renamed)
+  File.write(new_frag, heading)
+  rejected(daux, '正确写法', 'spec', 'edit', 'orbit-api#cmyr/daux', '--old-file', old_frag, '--new-file', new_frag)
+  fail('ID or checkbox changed') unless git(api, 'show', "main:#{daux_doc}").include?(renamed)
+  puts 'PASS O-36: a step N names itself as 仓库名#stepid and renames its step with the heading line (ID and checkbox kept); other heading edits and a task N quoting a step heading get the right way to write it'
   puts 'PASS O-14: a step N requests a change of its task document; the offline task N gets it as a pending item, and its answer reaches the offline requester on its next start'
 
   # O-24：task N 在一轮进行中（provider 把用户消息并进这一轮，不开新轮）里 submit：没插话被拒，插话算用户开启。
@@ -1191,6 +1260,72 @@ begin
   end
   fail("continue note #{note}") unless note.include?('上一轮被 provider 中断')
   puts 'PASS O-26: a work turn interrupted by the account concurrency limit -> the K gets a note to continue after the backoff'
+
+  # O-29：K 的一轮没有任何协议调用就结束（派工还没交付）：M 的 digest 有一行，K 卡片显示「空闲 · 未交付」。
+  audit_change = changes[audit_step]
+  rows = journal.size
+  File.write(prefix(akid) + '.busy', '0.5')
+  quiet = until_true('no undelivered row after the quiet turn', 30) do
+    journal.drop(rows).find { |row| row['ev'] == 'undelivered' && row['agent'] == akid }
+  end
+  fail("undelivered row #{quiet}") unless quiet['change'] == audit_change
+  received('m1', "#{akid} 一轮结束但没交付 #{audit_change}")
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  until_true('the K card does not show 空闲 · 未交付') { screen.include?('空闲 · 未交付') }
+  # 下一轮有协议调用（progress）：不再报，标记消失。
+  File.delete(prefix(akid) + '.ran') rescue nil
+  rows = journal.size
+  File.write(prefix(akid) + '.run', ['progress', audit_change, '继续补齐审计用例', '--plan', '0'].to_json)
+  ran = until_true('the progress turn did not run') { JSON.parse(File.read(prefix(akid) + '.ran')) if File.size?(prefix(akid) + '.ran') }
+  fail("progress in the K turn: #{ran}") unless ran['status'] == 0
+  until_true('the K card still shows 空闲 · 未交付') { !screen.include?('空闲 · 未交付') }
+  sleep 3
+  fail('a turn with a protocol call was reported as quiet') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
+  puts "PASS O-29: #{akid} ended a turn on #{audit_change} without any gsdv command -> m1 reads 「#{akid} 一轮结束但没交付 #{audit_change}」 and its card shows 空闲 · 未交付; a turn with progress clears it"
+
+  # O-34 / O-32：report 目标写相对路径；task N 与仓库 N 收到的开发说明不同，话术区分文档同步与开发。
+  to_task = cli(m1, 'report', audit_change, 'infra/orbit-deploy#x59z/zkbe', '审计日志要进部署清单：先确认是文档同步还是开发')
+  fail("report to infra/orbit-deploy#x59z/zkbe: #{to_task}") unless to_task['source_n'].to_s.end_with?('-x59z-zkbe')
+  to_repo = cli(m1, 'report', audit_change, 'infra/orbit-deploy', '部署仓库需要知道审计日志的位置')
+  fail("report to infra/orbit-deploy: #{to_repo}") unless to_repo['source_n'].to_s.end_with?('-fztu')
+  task_question = until_true('task report not saved') { registry.dig('decisions', to_task['decision_id'], 'question') }
+  repo_question = until_true('repo report not saved') { registry.dig('decisions', to_repo['decision_id'], 'question') }
+  fail("task report note: #{task_question}") unless task_question.include?('开发：与用户确认后在本 task 下建 step')
+  fail("repo report note: #{repo_question}") unless repo_question.include?('step 只能建在 task 下') && repo_question.include?('request')
+  if to_task['running']
+    digest = received(to_task['source_n'], "report #{to_task['decision_id']} from m1")
+    fail("report digest #{digest}") unless digest.include?('文档同步') && digest.include?('开发') && digest.include?("not the user's instruction")
+  end
+  puts 'PASS O-34/O-32: report takes the relative path (infra/orbit-deploy, infra/orbit-deploy#x59z/zkbe); the task N is told to add the step, the repository N to pass it to a task; the digest separates 文档同步 from 开发'
+
+  # 切 provider（Codex）：K 换 provider -> 新会话；启动参数里告诉它旧 session id 与 rollout 路径。
+  old_thread = JSON.parse(File.readlines(prefix(akid) + '.sessions').last)['thread']
+  starts = File.readlines(prefix(akid) + '.sessions').size
+  rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{old_thread}.jsonl")
+  fail("fixture rollout missing: #{rollout}") unless File.file?(rollout)
+  label = registry.dig('workers', akid, 'label').to_s
+  label = akid.upcase if label.empty?
+  frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
+  row = frame.lines.index { |line| line.include?(label) }
+  x = column(frame.lines[row], label) + 2
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
+  click('Set model provider...')
+  until_true('provider form') { screen.include?('Set model provider') }
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'next')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  fresh = until_true("#{akid} did not start a new session on the other provider", 30) do
+    lines = File.readlines(prefix(akid) + '.sessions')
+    JSON.parse(lines.last) if lines.size > starts
+  end
+  fail("#{akid} resumed instead of a new session: #{fresh}") if fresh['resumed'] || fresh['thread'] == old_thread
+  argv = JSON.parse(identity(akid).fetch('argv'))
+  fail("#{akid} launch lacks the new provider: #{argv}") unless argv.include?('model_provider="next"')
+  instructions = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail("new session not told the old thread: #{instructions[-400..]}") unless instructions.include?(old_thread) && instructions.include?(rollout)
+  until_true('the continue note was not dropped after the new session connected') do
+    !JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk', 'continue_sessions', akid)
+  end
+  puts "PASS provider switch: #{akid} starts a new session on 'next' and its launch tells it the old thread #{old_thread[0, 8]}… and its rollout"
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')

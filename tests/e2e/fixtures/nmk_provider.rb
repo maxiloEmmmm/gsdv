@@ -56,6 +56,8 @@ if ARGV.first == 'queue'
   exit
 end
 unless ENV['GSDV_NMK_TOKEN']
+  # Each plain Agent launch appends its argv, so a test can see resume / provider / first prompt.
+  File.open(File.join(folder, 'plain.argv'), 'a') { |file| file.puts ARGV.to_json }
   puts 'Workspace terminal'
   if ENV['NMK_FIXTURE_PLAIN_TURNS'] && ENV['GSDV_SPEC_TOKEN']
     # A plain Agent terminal acting like Claude: its status hook reports each typed line as the
@@ -138,6 +140,17 @@ connect_turn = Dir.glob(File.join(folder, 'connect-turn-*')).find do |path|
   id.end_with?('-' + File.basename(path).delete_prefix('connect-turn-'))
 end
 print "\e]0;Working\a" if connect_turn
+# A test drops <folder>/fail-start-<suffix> holding an error line: the node whose ID ends with
+# -<suffix> prints it and exits before `nmk connect`, like Codex quitting on "account/read
+# failed"; every start fails until the test deletes the file.
+fail_start = Dir.glob(File.join(folder, 'fail-start-*')).find do |path|
+  id.end_with?('-' + File.basename(path).delete_prefix('fail-start-'))
+end
+if fail_start
+  File.write(prefix + '.fail-start.json', facts.to_json)
+  puts File.read(fail_start)
+  exit 1
+end
 _, error, status = if server
   Open3.capture3({'CLAUDE_CODE_MESSAGING_SOCKET'=>socket_path}, ENV.fetch('GSDV_BIN'), 'agent-status-hook', '--nmk',
     stdin_data: {hook_event_name:'SessionStart',session_id:thread}.to_json)
