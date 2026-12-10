@@ -138,16 +138,26 @@ def verify_reply_panel
   shown('Review  c3/1  Search keyboard navigation')
   abort 'source N was restarted before review' unless registry.dig('sessions',@reply_node,'codex') == n_session
   reply('return','c3','1','Keep focus after returning.')
-  until_true('the last reply should restore the full-height workspace') do
+  # O-41: the last reply only empties the reply list; the answered N keeps its terminal until F7.
+  until_true('the last reply should empty the reply list and keep the N terminal') do
     frame = screen
     !frame.include?('Awaiting reply') && frame.include?('K1 Verify 1') &&
-      !frame.include?('Search project  ·  codex')
+      frame.include?('Search project  ·  codex')
   end
-  abort 'one of the decisions was not recorded' unless %w[d9 d10 d11].all? { |id| registry.dig('decisions',id,'answer') }
-  abort 'review outcomes were not recorded' unless registry.dig('changes','c1','reviews',0,'status') == 'accepted' &&
-    registry.dig('changes','c3','reviews',0,'status','returned','feedback') == 'Keep focus after returning.'
+  abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
+  # The store writer persists the ledger after the screen updates; wait for the written outcomes.
+  until_true('decisions and review outcomes were not recorded') do
+    ledger = registry
+    returned = ledger.dig('changes','c3','reviews',0,'status')
+    %w[d9 d10 d11].all? { |id| ledger.dig('decisions',id,'answer') } &&
+      ledger.dig('changes','c1','reviews',0,'status') == 'accepted' &&
+      returned.is_a?(Hash) && returned.dig('returned','feedback') == 'Keep focus after returning.'
+  end
   key('F7')
-  shown('K1 Verify 1')
+  until_true('F7 should close the answered N and restore the full-height workspace') do
+    frame = screen
+    frame.include?('K1 Verify 1') && !frame.include?('Search project  ·  codex')
+  end
 end
 
 # Open role defaults from the visible settings entry.
@@ -310,12 +320,18 @@ begin
   File.write(@tmp+'/claude/.claude.json',{hasCompletedOnboarding:true,theme:'dark',
     customApiKeyResponses:{approved:['local-test-only']},
     projects:{@workspace=>{hasTrustDialogAccepted:true}}}.to_json)
-  File.write(@workspace+'/gsdv-spec/r001.root.md',"# Requirements\n")
+  reply_panel = ENV['GSDV_TUI_E2E_SCENE'] == 'replies'
+  # The replies scene assigns K5 to c2. Without an origin, root.md must name the default branch
+  # (2d318b9f), otherwise K5's work is blocked and that block joins the N's reply tab. The default
+  # scene declares none: without a spec branch the workflow is read from the repository directory,
+  # so its uncommitted "Live step" edit shows (with one it is read from the branch's commits).
+  root_md = reply_panel ? "# Requirements\n\n目标分支：main\n" : "# Requirements\n"
+  File.write(@workspace+'/gsdv-spec/r001.root.md',root_md)
   File.write(project+'/root.md',"# Desktop\n")
   File.write(project+'/t001.task-navigation.md',"# Navigation\n\n## [x]aaaaaa Keyboard\n")
   File.write(project+'/t002.task-search.md',"# Search\n\n## [ ]bbbbbb Search project\n")
   # A runnable NMK workspace needs a committed branch and a local commit identity.
-  [%w[init -q], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
+  [%w[init -q -b main], %w[config user.name NMK-Fixture], %w[config user.email nmk@example.test],
    %w[add -A], %w[commit -qm base]].each do |args|
     abort "fixture git #{args.first} failed" unless system('git', '-C', @workspace, *args)
   end
@@ -323,7 +339,6 @@ begin
   changes={c1:{source_n:'n-root-r001-p001-t002-bbbbbb',manager:'m1',kind:'development',
     text:'Verify project search',workers:[],results:{},
     reviews:[{round:1,summary:'Search is ready for acceptance',results:{},status:'pending'}]}}
-  reply_panel = ENV['GSDV_TUI_E2E_SCENE'] == 'replies'
   decisions={}
   if reply_panel
     changes[:c2]={source_n:@reply_node,manager:'m1',kind:'development',text:'Search settings',workers:['k5'],results:{},reviews:[]}
