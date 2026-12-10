@@ -148,7 +148,8 @@ watch 默认填自己的 id）。
   16px = 1 行；GUI 宽 1px = 1pt、高 1px = 1.5pt）。没写 `width` 的块取父级宽度，但不窄于内容的固有宽度：
   段落 min(最长段落, 320px)（可换行，不窄于 40 列）、代码块 / 日志按最长行（上限 120 列）、表格按各列内容
   （单列上限 60 列）、chart 按 spec `width`（没有时 320px）、mermaid / g6 320px、stat / steps / progress 按文字。
-  固有宽度在内容变化时由 `gsdv-core/src/panel/measure.rs` 测好缓存在块上（log / table 追加只测新行），排版只读。
+  固有宽度在内容变化时由 `gsdv-core/src/panel/measure.rs` 测好缓存在块上（log / table 追加只测新行；md 整篇解析
+  派到后台，结果以 `PanelAppEvent::MarkdownMeasured` 写回，回来之前沿用上一次的宽度或按字节数估的下限），排版只读。
   `row` 的最小宽度 = 子块之和 + 间距；写了 `width` 的子块保留宽度，其余先保证各自的固有宽度，多出的宽度按
   `weights` 分配。宽度之和超过可见宽度时画布向右延伸，内容不压缩：
   GUI `ScrollArea::both`，TUI 先画到离屏行再按列贴出可见部分（Shift+滚轮 / 横向滚轮 / modal 里 ← →），

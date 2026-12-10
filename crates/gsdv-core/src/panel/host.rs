@@ -37,6 +37,13 @@ pub enum PanelAppEvent {
         stamp: crate::workspace::controller::FsStamp,
         text: String,
     },
+    /// 后台测好的 md 块固有宽度（`rev` 是测量时块的版本）。
+    MarkdownMeasured {
+        workspace: PathBuf,
+        panel: String,
+        rev: u64,
+        natural: u32,
+    },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
@@ -270,8 +277,22 @@ impl PanelHost {
                 text,
                 ..
             } => {
+                if let Some(panels) = self.workspaces.get_mut(&workspace) {
+                    let (changed, items) = panels.apply_file_text(&panel, &path, text);
+                    work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
+                    if changed {
+                        self.bump();
+                    }
+                }
+            }
+            PanelAppEvent::MarkdownMeasured {
+                workspace,
+                panel,
+                rev,
+                natural,
+            } => {
                 if let Some(panels) = self.workspaces.get_mut(&workspace)
-                    && panels.apply_file_text(&panel, &path, text)
+                    && panels.apply_markdown_measure(&panel, rev, natural)
                 {
                     self.bump();
                 }

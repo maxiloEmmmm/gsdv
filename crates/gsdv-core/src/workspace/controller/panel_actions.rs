@@ -189,6 +189,24 @@ pub trait PanelActions: WorkspaceHost {
                     let _ = tokio::fs::remove_file(&path).await;
                 });
             }
+            PanelWork::MeasureMarkdown { panel, rev, text } => {
+                // 整篇解析不在 drain 里做：后台测完再以事件写回。
+                let tx = self.events.clone();
+                self.workspace.background_runtime.spawn(async move {
+                    let natural = tokio::task::spawn_blocking(move || {
+                        crate::panel::measure::markdown_natural(&text)
+                    })
+                    .await;
+                    if let Ok(natural) = natural {
+                        let _ = tx.send(AppEvent::Panel(PanelAppEvent::MarkdownMeasured {
+                            workspace,
+                            panel,
+                            rev,
+                            natural,
+                        }));
+                    }
+                });
+            }
             PanelWork::MaterializeImage { data, path } => {
                 let tx = self.events.clone();
                 self.workspace.background_runtime.spawn(async move {

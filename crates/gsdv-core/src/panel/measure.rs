@@ -2,6 +2,8 @@
 //!
 //! 单位是 spec px（8px = 1 终端列）：文字按显示列宽换算，TUI 与 GUI 用同一份结果。
 //! 块的固有宽度是它可读所需的最小宽度；视口更窄时画布向右延伸，内容不被压缩。
+//! md 要整篇解析，在后台跑 [`markdown_natural`]（结果经 `AppEvent` 写回）；其余块在 model 里同步测量，
+//! log / table 追加只测新行。
 
 use super::model::PanelBlock;
 use super::protocol::BlockKind;
@@ -56,13 +58,15 @@ fn px(columns: usize) -> u32 {
         .saturating_mul(PX_PER_COLUMN)
 }
 
-/// 完整测量一个块（不含子块）。
+/// 完整测量一个块（不含子块）；md 只给 O(1) 的下限，整篇测量见 [`markdown_job`]。
 ///
-/// 适用场景：块创建、`set`、md 追加、md 文件读到之后。
-/// 示例：两列表格 `["name","latency"]`、行 `["a","3"]` -> natural (4+2+7)*8+32 = 136，columns `[4, 7]`。
+/// 适用场景：块创建、`set`。
+/// 示例：两列表格 `["name","latency"]`、行 `["a","3"]` -> natural (4+2+7)*8+32 = 136，columns `[4, 7]`；
+/// md `"hi"` -> 16。
 pub fn measure(block: &PanelBlock) -> BlockMeasure {
     let natural = match &block.kind {
-        BlockKind::Md(md) => markdown_natural(&markdown_text(md, block)),
+        // 后台结果回来之前的下限：按字节数估计，不超过段落下限。
+        BlockKind::Md(md) => px(markdown_text(md, block).len()).min(PROSE_MIN_PX),
         BlockKind::Chart(chart) => chart
             .spec
             .get("width")
@@ -109,7 +113,23 @@ pub fn measure(block: &PanelBlock) -> BlockMeasure {
     }
 }
 
-/// 追加后增量加宽：log 只看新行、table 只看新行（被挤出缓冲的旧行不收窄，下次完整测量时更新）。
+/// md 块需要后台测量的文本：内联文本或已读到的文件内容；空文本、文件还没读到时为 `None`。
+///
+/// 适用场景：md 内容变化后派发后台测量。示例：`text: "# Plan"` -> `Some("# Plan")`。
+pub fn markdown_job(block: &PanelBlock) -> Option<String> {
+    let BlockKind::Md(md) = &block.kind else {
+        return None;
+    };
+    let text = match (&md.file, &block.file_text) {
+        (Some(_), Some(text)) => text,
+        (Some(_), None) => return None,
+        (None, _) => &md.text,
+    };
+    (!text.is_empty()).then(|| text.clone())
+}
+
+/// 追加后增量加宽：log 只看新行、table 只看新行（被挤出缓冲的旧行不收窄，下次完整测量时更新）；
+/// md 保持上一次的宽度，等后台测量结果。
 ///
 /// 适用场景：`append` 的高频路径。示例：log 新增一行 200 列 -> natural 升到 120 列上限。
 pub fn widen_after_append(block: &mut PanelBlock, appended: usize) {
@@ -128,6 +148,7 @@ pub fn widen_after_append(block: &mut PanelBlock, appended: usize) {
             block.measure.natural = table_natural(&columns);
             block.measure.columns = columns;
         }
+        BlockKind::Md(_) => {}
         _ => block.measure = measure(block),
     }
 }
@@ -197,7 +218,7 @@ fn table_natural(columns: &[u16]) -> u32 {
 /// Markdown 的固有宽度：段落取 min(最长段落, 下限)，代码块取最长行，表格取各列之和，
 /// ```` ```chart ```` 取 spec `width`（没有时取图表下限），mermaid / g6 取图下限。
 ///
-/// 示例：一段短文字 `"hi"` -> 16；带 `"width": 640` 的 ```` ```chart ```` -> 640。
+/// 整篇解析，只在后台调用。示例：一段短文字 `"hi"` -> 16；带 `"width": 640` 的 ```` ```chart ```` -> 640。
 pub fn markdown_natural(text: &str) -> u32 {
     let mut prose = 0_usize;
     let mut inline = 0_usize;
