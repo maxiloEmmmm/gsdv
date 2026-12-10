@@ -146,10 +146,10 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     theme::configure(&ctx);
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-        RuntimeEvent::Mode(left_path.clone(), true),
+        RuntimeEvent::Mode(left_path.clone(), gsdv_core::nmk_model::WorkspaceMode::Nmk),
     )));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.slots[0].data.nmk.enabled {
+    while !app.slots[0].data.nmk.mode.is_nmk() {
         app.process_logic_events(&ctx);
         assert!(Instant::now() < deadline, "NMK entry did not complete");
         std::thread::yield_now();
@@ -180,7 +180,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     ));
     assert_frame(&mut app, &ctx, vec![], "M1");
     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-        RuntimeEvent::Mode(left_path, false),
+        RuntimeEvent::Mode(left_path, gsdv_core::nmk_model::WorkspaceMode::Agents),
     )));
     assert_frame(&mut app, &ctx, vec![], "left unsaved draft");
     drop(app);

@@ -1772,7 +1772,7 @@ enum HitAction {
     /// NMK graph navigation follows the Markdown draft guard, e.g. Step A -> Step B.
     NmkCanvas(PathBuf, gsdv_core::nmk_canvas::NmkCanvasAction),
     /// Choose the saved mode for a workspace by path. Example: F8 -> N:M:K.
-    SetNmkMode(PathBuf, bool),
+    SetNmkMode(PathBuf, crate::workspace::nmk_model::WorkspaceMode),
     /// Return from the native node terminal to its graph. Example: click F7 in the footer.
     CloseNmkTerminal,
     /// Re-read the active workspace's outline, workflow, document, charts and panels.
@@ -1953,7 +1953,7 @@ enum MenuAction {
     /// Apply a graph command to its originating workspace, e.g. assign n1 to m2.
     NmkGraph(PathBuf, crate::workspace::nmk_canvas::NmkCanvasAction),
     /// Navigate from a workspace context menu. Example: Agents -> ordinary panes.
-    SetNmkMode(PathBuf, bool),
+    SetNmkMode(PathBuf, crate::workspace::nmk_model::WorkspaceMode),
     /// 直接投递业务动作。
     Queue(TuiAppAction),
     /// 打开一个表单。
@@ -3489,7 +3489,7 @@ impl TuiState {
                         .map(|slot| &slot.data)
                     {
                         self.apply_hit_action(
-                            HitAction::SetNmkMode(ws.path.clone(), !ws.nmk.enabled),
+                            HitAction::SetNmkMode(ws.path.clone(), ws.nmk.mode.toggled()),
                             0,
                             0,
                             app,
@@ -4735,7 +4735,7 @@ impl TuiState {
                     .key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), app);
                 self.dirty = true;
             }
-            HitAction::SetNmkMode(path, enabled) => {
+            HitAction::SetNmkMode(path, mode) => {
                 if let Some(index) = app
                     .common
                     .workspace
@@ -4747,7 +4747,7 @@ impl TuiState {
                     app.set_spotlight_route(false);
                     app.queue_app_event(AppEvent::TuiAction(TuiAppAction::SelectWorkspace(index)));
                     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
-                        RuntimeEvent::Mode(path, enabled),
+                        RuntimeEvent::Mode(path, mode),
                     )));
                     app.set_tui_page(TuiMainView::Agents);
                     self.dirty = true;
@@ -5196,7 +5196,7 @@ impl TuiState {
         let mut items = vec![
             menu_queue(tr("Open"), TuiAppAction::SelectWorkspace(index)),
             MenuItem {
-                label: if workspace.nmk.enabled {
+                label: if workspace.nmk.mode.is_nmk() {
                     tr("Agents")
                 } else {
                     "N:M:K"
@@ -5204,7 +5204,7 @@ impl TuiState {
                 .into(),
                 action: Some(MenuAction::SetNmkMode(
                     workspace.path.clone(),
-                    !workspace.nmk.enabled,
+                    workspace.nmk.mode.toggled(),
                 )),
             },
             menu_queue(
@@ -5729,8 +5729,8 @@ impl TuiState {
             MenuAction::NmkGraph(path, action) => app.queue_app_event(AppEvent::Workspace(
                 WorkspaceEvent::Nmk(RuntimeEvent::Canvas(path, action)),
             )),
-            MenuAction::SetNmkMode(path, enabled) => {
-                self.apply_hit_action(HitAction::SetNmkMode(path, enabled), 0, 0, app);
+            MenuAction::SetNmkMode(path, mode) => {
+                self.apply_hit_action(HitAction::SetNmkMode(path, mode), 0, 0, app);
             }
             MenuAction::Queue(action) => {
                 app.queue_app_event(AppEvent::TuiAction(action));
@@ -6175,7 +6175,7 @@ impl TuiState {
                 let prefix = if selected { "›" } else { " " };
                 let activity = super::app_chrome::workspace_effective_activity(workspace);
                 // Held NMK work after the name, e.g. "demo Blocked 2".
-                let held = if workspace.nmk.enabled {
+                let held = if workspace.nmk.mode.is_nmk() {
                     gsdv_core::nmk_replies::block_count(&workspace.nmk)
                 } else {
                     0

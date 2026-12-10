@@ -28,15 +28,18 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.nmk_publish_tick_watch();
     }
 
-    /// Tell the probe what to watch, e.g. two NMK workspaces.
+    /// Tell the probe what to watch: every workspace whose NMK engine runs, whatever its view.
+    /// Example: two engaged workspaces -> both paths.
     pub(super) fn nmk_publish_tick_watch(&self) {
         let watch = TickWatch {
             paths: self
                 .slots
                 .iter()
-                .map(|slot| &slot.data)
-                .filter(|ws| ws.nmk.enabled)
-                .map(|ws| ws.path.clone())
+                .filter(|slot| {
+                    slot.nmk.as_ref().map(WorkspaceNodes::engine)
+                        == Some(crate::workspace::nmk_entry::EngineStage::Ready)
+                })
+                .map(|slot| slot.data.path.clone())
                 .collect(),
         };
         self.nmk_tick_watch.send_if_modified(|current| {

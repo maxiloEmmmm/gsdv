@@ -519,11 +519,7 @@ pub trait DispatchActions: WorkspaceHost {
     fn handle_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
         match event {
             AppEvent::LivePanelCommand(id, command) => self.handle_live_panel_command(id, command),
-            AppEvent::Nmk(event) => {
-                let active = self.active_workspace();
-                let visible = self.nmk_view_visible();
-                self.workspace.handle(event, active, visible);
-            }
+            AppEvent::Nmk(event) => self.workspace.handle(event),
             AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(ctx, event),
             AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
             AppEvent::RequestLocalImage { path, gallery } => {

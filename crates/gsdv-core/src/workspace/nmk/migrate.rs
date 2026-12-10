@@ -437,15 +437,16 @@ async fn migrate_item(
     })
 }
 impl<D: Default> WorkspaceRuntime<D> {
-    /// Whether the git check passed in this process; starts it otherwise (in the background).
-    /// M, K and the lane wait for it. Example: first visit after start -> false.
+    /// Whether the git check passed in this process; starts it otherwise (in the background),
+    /// once the engine is engaged. M, K and the lane wait for it. Example: first need -> false.
     pub(super) fn nmk_git_ready(&mut self, index: usize) -> bool {
         let path = self.slots[index].data.path.clone();
         let view = self.slots[index].nmk.get_or_insert_default();
         if view.git_ready {
             return true;
         }
-        if view.git_checking {
+        // Nothing needed NMK yet (or git itself failed): no migration, no repository checks.
+        if view.git_checking || view.engine() != crate::workspace::nmk_entry::EngineStage::Ready {
             return false;
         }
         let Some(dir) = nmk_worktree::workspace_dir(&path) else {
@@ -592,10 +593,6 @@ impl<D: Default> WorkspaceRuntime<D> {
         if let Some(view) = self.nmk_view_mut(&path) {
             view.git_ready = true;
         }
-        (self.present)(Presentation::Resume(
-            self.slots[index].data.path.clone(),
-            None,
-        ));
         if self.slots[index].data.nmk.upgrade_dependencies() {
             self.mark_workspace_store_dirty();
             self.mark_nmk_topology_dirty(index);
@@ -608,6 +605,8 @@ impl<D: Default> WorkspaceRuntime<D> {
         // Recorded gate and landing runs go on before the lane picks its next job (G8).
         self.nmk_suite_resume(index);
         self.nmk_run_merge(index);
+        // Managers with work and workers with open assignments start now, in either view.
+        self.resume_nmk_workspace(index);
     }
 
     /// The manager whose tab shows a git pause, e.g. the open M, else m1.

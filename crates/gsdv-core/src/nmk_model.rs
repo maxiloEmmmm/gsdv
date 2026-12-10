@@ -956,12 +956,54 @@ pub const GIT_ACTOR: &str = "git check";
 /// `convert_to_lanes` lifts such a pause (a repository directory's branch no longer matters).
 pub const TRUNK_ACTOR: &str = "git trunk";
 
+/// Which view a workspace shows. Only a view: the NMK runtime (ledger, lanes, running N, M
+/// and K) does not depend on it. Stored as the older `enabled` flag, e.g. `true` -> `Nmk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum WorkspaceMode {
+    /// The ordinary Agent grid.
+    #[default]
+    Agents,
+    /// The N:M:K canvas.
+    Nmk,
+}
+
+impl WorkspaceMode {
+    /// Whether the N:M:K canvas is shown, e.g. `Agents` -> false.
+    pub fn is_nmk(self) -> bool {
+        self == Self::Nmk
+    }
+
+    /// The other view, for the rail toggle, e.g. `Agents` -> `Nmk`.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Agents => Self::Nmk,
+            Self::Nmk => Self::Agents,
+        }
+    }
+}
+
+impl From<bool> for WorkspaceMode {
+    /// Read the stored flag, e.g. `true` -> `Nmk`.
+    fn from(nmk: bool) -> Self {
+        if nmk { Self::Nmk } else { Self::Agents }
+    }
+}
+
+impl From<WorkspaceMode> for bool {
+    /// Write the stored flag, e.g. `Agents` -> `false`.
+    fn from(mode: WorkspaceMode) -> Self {
+        mode == WorkspaceMode::Nmk
+    }
+}
+
 /// Durable workspace relationships. Requirement labels and topology come from the live workflow.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NmkState {
-    /// Whether the workspace currently uses this view.
-    pub enabled: bool,
+    /// The view the workspace shows (stored under the older name `enabled`).
+    #[serde(rename = "enabled")]
+    pub mode: WorkspaceMode,
     /// Shared model defaults and backend for all NMK sessions in the workspace.
     pub models: NmkWorkspaceModels,
     /// Explicit manager IDs and user-visible names.
@@ -1063,7 +1105,7 @@ impl Default for NmkState {
     /// Start with m1 and no sessions, e.g. opening an existing workspace starts zero processes.
     fn default() -> Self {
         Self {
-            enabled: false,
+            mode: WorkspaceMode::Agents,
             models: Default::default(),
             managers: BTreeMap::from([(FIRST_MANAGER.into(), FIRST_MANAGER.to_uppercase())]),
             workers: Default::default(),

@@ -1,8 +1,9 @@
 use super::*;
+use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
 use crate::{
     nmk_canvas::{self, NmkCanvasAction, StepsOutcome},
     nmk_journal::NmkEvent,
-    nmk_model::{Effort, NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels},
+    nmk_model::{Effort, NmkDefaults, NmkRequirement, NmkRole, NmkWorkspaceModels, WorkspaceMode},
     nmk_native_delivery::{NativeAddress, NativeDelivery, clear_codex_queue},
 };
 mod environment;
@@ -15,7 +16,8 @@ pub use input::NmkInput;
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
 pub struct WorkspaceNodes {
-    /// Identifies the pending mode switch; a closed workspace discards its result.
+    /// The NMK engine's stage and the callers waiting for its git check (runtime-owned; views
+    /// only read it). A closed workspace discards a pending result.
     entry: crate::workspace::nmk_entry::NmkEntry,
     /// Latest pending directory edit for each node and menu field.
     pub(super) directory_requests: BTreeMap<String, u64>,
@@ -180,6 +182,11 @@ fn session_provider_notice(id: &str, recorded: &str, configured: &str) -> String
     )
 }
 impl WorkspaceNodes {
+    /// The NMK engine's stage, e.g. `Ready` once git passed; views read it, the runtime owns it.
+    pub fn engine(&self) -> EngineStage {
+        self.entry.stage()
+    }
+
     /// Collect animated titles for both frontends, e.g. a busy Step N lights its Task and Project.
     pub fn active_workflow_titles<'a>(
         &'a self,
@@ -243,15 +250,17 @@ impl WorkspaceNodes {
     }
 }
 impl<D: Default> WorkspaceRuntime<D> {
-    /// Resume each manager when its NMK workspace is first visited, e.g. A -> B -> A audits A once.
+    /// Pick up the runtime of an engaged workspace whatever its view: managers with work and
+    /// workers with open assignments start; idempotent. Example: a ledger with no open change
+    /// -> no M is started.
     pub fn resume_nmk_workspace(&mut self, index: usize) {
-        let Some(workspace) = self.slots.get(index).map(|slot| &slot.data) else {
+        let Some(slot) = self.slots.get(index) else {
             return;
         };
-        if !workspace.nmk.enabled
+        if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready)
             || !self.nmk_socket_ready
             || *self.workspace_store_paused.borrow()
-            || workspace.nmk.environment_pause.is_some()
+            || slot.data.nmk.environment_pause.is_some()
         {
             return;
         }
@@ -261,12 +270,22 @@ impl<D: Default> WorkspaceRuntime<D> {
             return;
         }
         self.nmk_merge_managers(index);
-        let workspace = &self.slots[index].data;
-        let managers: Vec<_> = workspace
-            .nmk
+        let slot = &self.slots[index];
+        let state = &slot.data.nmk;
+        // M starts on demand: only with work in the ledger or mail waiting (an event that
+        // arrived during the git check). Without work no idle M is kept.
+        let managers: Vec<_> = state
             .managers
             .keys()
-            .filter(|id| !workspace.nmk.agent_config(id).stopped)
+            .filter(|id| !state.agent_config(id).stopped)
+            .filter(|id| {
+                crate::nmk_scheduler::manager_has_open_work(state, id)
+                    || slot
+                        .nmk
+                        .as_ref()
+                        .and_then(|view| view.mailboxes.get(*id))
+                        .is_some_and(|mailbox| mailbox.has_pending())
+            })
             .cloned()
             .collect();
         for manager in managers {
@@ -284,7 +303,27 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
     }
 
-    /// Complete a requested switch after verifying Git. Example: unavailable Git -> keep workspace mode.
+    /// Ask for the workspace's NMK engine (git check on first need); a Ready engine answers
+    /// the waiter at once. Example: first plain-agent submit -> check, then the submit runs.
+    pub(super) fn nmk_engage(&mut self, index: usize, waiter: EngineWaiter) {
+        let tx = self.app_event_tx.clone();
+        let path = self.slots[index].data.path.clone();
+        let handle = self.background_runtime.handle().clone();
+        let ready = self.slots[index].nmk.get_or_insert_default().entry.request(
+            waiter,
+            &handle,
+            move |generation, result| {
+                (tx)(RuntimeEvent::ModeChecked(path, generation, result));
+            },
+        );
+        if let Some(waiter) = ready {
+            self.nmk_answer_waiter(index, waiter, &Ok(()));
+        }
+    }
+
+    /// Apply the engine's git check: Ready loads the workflow from the spec checkouts and
+    /// picks up the runtime; then each waiter gets its answer. Example: old git -> the submit
+    /// is refused with the reason, the view stays on Agents and a notice shows.
     pub(super) fn finish_nmk_entry(
         &mut self,
         path: &Path,
@@ -294,19 +333,71 @@ impl<D: Default> WorkspaceRuntime<D> {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let slot = &mut self.slots[index];
-        let Some(view) = slot.nmk.as_mut() else {
+        let Some(view) = self.slots[index].nmk.as_mut() else {
             return;
         };
-        let Some(result) = view.entry.finish(&mut slot.data.nmk, generation, result) else {
+        let Some((result, waiters)) = view.entry.finish(generation, result) else {
             return;
         };
-        match result {
-            Ok(()) => self.refresh_nmk_mode(index),
-            Err(message) => {
-                (self.present)(Presentation::EntryError(path.to_owned(), message));
-                self.mark_workspace_store_dirty();
+        match &result {
+            Ok(()) => {
+                // The runtime reads specs from its checkouts from now on (G1).
+                (self.present)(Presentation::Refresh(path.to_owned()));
+                self.nmk_publish_tick_watch();
+                self.resume_nmk_workspace(index);
             }
+            Err(problem) => {
+                log::warn!("NMK git check failed for {}: {problem:?}", path.display());
+            }
+        }
+        // One notice per kind of caller: the view's modal, or a toast for background needs.
+        if let Err(problem) = &result {
+            let view = waiters
+                .iter()
+                .any(|waiter| matches!(waiter, EngineWaiter::OpenView));
+            let background = waiters
+                .iter()
+                .any(|waiter| !matches!(waiter, EngineWaiter::OpenView));
+            if view {
+                (self.present)(Presentation::EntryError(path.to_owned(), problem.clone()));
+            }
+            if background {
+                (self.present)(Presentation::EngineUnavailable(
+                    path.to_owned(),
+                    problem.clone(),
+                ));
+            }
+        }
+        for waiter in waiters {
+            self.nmk_answer_waiter(index, waiter, &result);
+        }
+        self.mark_workspace_store_dirty();
+        self.mark_render_dirty();
+    }
+
+    /// Answer one engine waiter. Example: OpenView + Ok -> the N:M:K view shows.
+    fn nmk_answer_waiter(
+        &mut self,
+        index: usize,
+        waiter: EngineWaiter,
+        result: &Result<(), crate::nmk_git::GitProblem>,
+    ) {
+        match (waiter, result) {
+            (EngineWaiter::OpenView, Ok(())) => {
+                self.slots[index].data.nmk.mode = WorkspaceMode::Nmk;
+                self.refresh_nmk_mode(index);
+            }
+            (EngineWaiter::Request(request, reply, progress), Ok(())) => {
+                self.reply_to_nmk_request(*request, reply, progress);
+            }
+            (EngineWaiter::Request(_, reply, _), Err(problem)) => {
+                let _ = reply.send(Err(format!(
+                    "{}: {}",
+                    super::spec_agent::NMK_UNAVAILABLE,
+                    problem.message(crate::data::AppLanguage::English)
+                )));
+            }
+            (EngineWaiter::Restore, _) | (EngineWaiter::OpenView, Err(_)) => {}
         }
     }
 
@@ -357,6 +448,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         view.statuses.clear();
         // Every agent stopped, so the Ks with open work are resumed again.
         view.resumed = false;
+        self.resume_nmk_workspace(index);
         (self.present)(Presentation::Resume(path.to_owned(), selected_n));
         self.mark_render_dirty();
     }
@@ -454,7 +546,9 @@ impl<D: Default> WorkspaceRuntime<D> {
         {
             self.nmk_move_changes_to_steps(index);
             self.nmk_drop_stale_handoffs(index);
-            if self.slots[index].data.nmk.enabled {
+            if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
+                == Some(EngineStage::Ready)
+            {
                 // A new graph may have completed parts: redo landings held for them (G4=b),
                 // and tell M which parts waiting for them it may dispatch now (O-11).
                 if !first_load {
@@ -564,55 +658,43 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_workspace_store_dirty();
     }
 
-    /// Revalidate a stored mode before restoring the workspace, e.g. reopening after Git was removed.
+    /// Restore a workspace's NMK on open: a stored N:M:K view is revalidated (git check) before
+    /// it shows; a ledger with work in flight engages the engine in either view; anything else
+    /// starts nothing. Example: Agents view + an open change -> engine check, then K resumes.
     pub fn restore_nmk_mode(&mut self, index: usize) {
-        if std::mem::take(&mut self.slots[index].data.nmk.enabled) {
-            let path = self.slots[index].data.path.clone();
-            self.set_nmk_mode(&path, true);
+        let state = &mut self.slots[index].data.nmk;
+        if std::mem::take(&mut state.mode) == WorkspaceMode::Nmk {
+            self.nmk_engage(index, EngineWaiter::OpenView);
+        } else if crate::nmk_scheduler::ledger_in_flight(state) {
+            self.nmk_engage(index, EngineWaiter::Restore);
         }
     }
 
-    /// Select the workspace's view, e.g. Agents -> N:M:K starts only the workflow scan.
-    pub(super) fn set_nmk_mode(&mut self, path: &Path, enabled: bool) {
-        let Some(index) = self
-            .slots
-            .iter()
-            .map(|slot| &slot.data)
-            .position(|w| w.path == path)
-        else {
+    /// Select the workspace's view. Opening N:M:K engages the engine first; leaving it only
+    /// changes the view (the runtime keeps running). Example: N:M:K -> Agents keeps k2 working.
+    pub(super) fn set_nmk_mode(&mut self, path: &Path, mode: WorkspaceMode) {
+        let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
-        let slot = &mut self.slots[index];
-        if enabled {
-            let tx = self.app_event_tx.clone();
-            let path = path.to_owned();
-            slot.nmk.get_or_insert_default().entry.request(
-                &slot.data.nmk,
-                self.background_runtime.handle(),
-                move |generation, result| {
-                    (tx)(RuntimeEvent::ModeChecked(path, generation, result));
-                },
-            );
-        } else {
-            slot.nmk
-                .get_or_insert_default()
-                .entry
-                .leave(&mut slot.data.nmk);
-            // Leaving NMK: the workflow reads the repository directories again (G1 checkouts
-            // are an NMK-only source).
-            (self.present)(Presentation::Refresh(path.to_owned()));
-            self.refresh_nmk_mode(index);
+        match mode {
+            WorkspaceMode::Nmk => {
+                if self.slots[index].data.nmk.mode != WorkspaceMode::Nmk {
+                    self.nmk_engage(index, EngineWaiter::OpenView);
+                }
+            }
+            WorkspaceMode::Agents => {
+                let slot = &mut self.slots[index];
+                slot.nmk.get_or_insert_default().entry.leave_view();
+                slot.data.nmk.mode = WorkspaceMode::Agents;
+                self.refresh_nmk_mode(index);
+            }
         }
     }
 
     /// Refresh the current presentation, e.g. successful entry → show the workflow graph.
     fn refresh_nmk_mode(&mut self, index: usize) {
-        if self.slots[index].data.nmk.enabled {
+        if self.slots[index].data.nmk.mode == WorkspaceMode::Nmk {
             (self.present)(Presentation::Refresh(self.slots[index].data.path.clone()));
-            (self.present)(Presentation::Resume(
-                self.slots[index].data.path.clone(),
-                None,
-            ));
         }
         self.mark_workspace_store_dirty();
         self.mark_render_dirty();
@@ -624,7 +706,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             .slots
             .iter()
             .map(|slot| &slot.data)
-            .position(|w| w.path == path && w.nmk.enabled)
+            .position(|w| w.path == path && w.nmk.mode == WorkspaceMode::Nmk)
         else {
             return;
         };

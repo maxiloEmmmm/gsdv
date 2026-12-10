@@ -48,9 +48,9 @@ pub struct SpecFacts {
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.
 pub enum RuntimeEvent {
-    /// Change mode for the workspace that produced the rail click.
-    Mode(PathBuf, bool),
-    /// Environment check completed for one workspace entry request. Example: Git 2.39 -> show a message.
+    /// Change the view of the workspace that produced the rail click.
+    Mode(PathBuf, crate::nmk_model::WorkspaceMode),
+    /// The NMK engine's git check finished for one workspace. Example: Git 2.39 -> show a message.
     ModeChecked(PathBuf, u128, Result<(), crate::nmk_git::GitProblem>),
     /// Apply the agent context menu to its originating workspace and node, e.g. restart k1.
     AgentAction(PathBuf, String, crate::nmk_model::NmkAgentAction),
@@ -163,8 +163,11 @@ pub enum RuntimeEvent {
 
 /// Requests for the owning frontend, e.g. an unsuccessful mode switch opens a workspace dialog.
 pub enum Presentation {
-    /// Entry check failed for this workspace; the frontend words the problem.
+    /// Opening the N:M:K view failed its git check; the frontend words the problem (modal).
     EntryError(PathBuf, crate::nmk_git::GitProblem),
+    /// NMK could not start for a plain agent's submit or a restored ledger; the frontend words
+    /// the problem as a notice and the Agents view goes on.
+    EngineUnavailable(PathBuf, crate::nmk_git::GitProblem),
     /// Open the model settings for the active workspace.
     Models(PathBuf),
     /// Refresh the workflow of the addressed workspace.
@@ -174,7 +177,7 @@ pub enum Presentation {
     Rescan(PathBuf),
     /// Check the addressed workspace's visible files, e.g. after a landing or an agent's turn.
     CheckFiles(PathBuf),
-    /// Resume managers if the workspace is visible and optionally restore its previously open N.
+    /// The runtime resumed; a visible N:M:K view may restore its previously open N.
     Resume(PathBuf, Option<String>),
     /// Show a transient notification at this severity.
     Toast(String, ToastLevel),
@@ -300,13 +303,14 @@ impl<D: Default> WorkspaceRuntime<D> {
     fn push_toast(&self, message: impl Into<String>, level: ToastLevel) {
         (self.present)(Presentation::Toast(message.into(), level));
     }
-    /// Apply an event from the application's drain. The active index and visibility come from its current route.
-    pub fn handle(&mut self, event: RuntimeEvent, active: usize, visible: bool) {
+    /// Apply an event from the application's drain, whatever view the workspace shows.
+    /// Example: `SocketReady` -> every engaged workspace resumes.
+    pub fn handle(&mut self, event: RuntimeEvent) {
         match event {
             RuntimeEvent::ModeChecked(path, generation, result) => {
                 self.finish_nmk_entry(&path, generation, result)
             }
-            RuntimeEvent::Mode(path, enabled) => self.set_nmk_mode(&path, enabled),
+            RuntimeEvent::Mode(path, mode) => self.set_nmk_mode(&path, mode),
             RuntimeEvent::AgentAction(path, id, action) => {
                 self.apply_nmk_agent_action(&path, &id, action);
             }
@@ -320,8 +324,9 @@ impl<D: Default> WorkspaceRuntime<D> {
             RuntimeEvent::SocketReady => {
                 self.nmk_socket_ready = true;
                 self.start_nmk_guards();
-                if visible {
-                    self.resume_nmk_workspace(active);
+                // The runtime does not depend on the view: every engaged workspace resumes.
+                for index in 0..self.slots.len() {
+                    self.resume_nmk_workspace(index);
                 }
             }
             RuntimeEvent::Canvas(path, action) => self.nmk_canvas_action(&path, action),

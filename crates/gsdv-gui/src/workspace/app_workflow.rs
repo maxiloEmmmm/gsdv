@@ -334,7 +334,7 @@ impl GsdvGuiApp {
     /// 当前 workspace 是否正在显示 workflow task 工作台。
     pub(super) fn workflow_task_surface_visible(&self) -> bool {
         if self.current_workspace().is_some_and(|ws| {
-            ws.nmk.enabled
+            ws.nmk.mode.is_nmk()
                 && self
                     .common
                     .workspace

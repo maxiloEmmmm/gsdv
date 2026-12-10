@@ -1053,7 +1053,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     state.set_session(&step.id, AgentKind::Codex, "codex-thread".to_owned());
     state.set_session(&step.id, AgentKind::Claude, "claude-session".to_owned());
     state.set_provider(&step.id, AgentKind::Claude);
-    state.enabled = true;
+    state.mode = crate::nmk_model::WorkspaceMode::Nmk;
     save_workspace_store(
         &loaded.workspaces,
         0,
@@ -1064,7 +1064,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     );
     let restored = load_initial_gui_data(AgentKind::Codex);
     let state = &restored.workspaces[0].nmk;
-    assert!(state.enabled);
+    assert_eq!(state.mode, crate::nmk_model::WorkspaceMode::Nmk);
     assert_eq!(state.decisions[&decision].source_n, step.id);
     assert_eq!(state.decisions[&decision].manager, manager);
     assert_eq!(
@@ -1099,7 +1099,7 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
         Some("final-before-close")
     );
     let other_workspace = new_workspace(root.clone(), AgentKind::Codex);
-    assert!(!other_workspace.nmk.enabled);
+    assert!(!other_workspace.nmk.mode.is_nmk());
     save_workspace_store(&[reopened], 0, false, false, &BTreeMap::new(), false);
     assert!(load_store().closed_nmk.is_empty());
     fs::write(&task, body.replace("Review", "Renamed")).unwrap();
