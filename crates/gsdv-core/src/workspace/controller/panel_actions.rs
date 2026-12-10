@@ -185,14 +185,14 @@ pub trait PanelActions: WorkspaceHost {
             }
             PanelWork::ReleaseImage { path } => {
                 self.local_images.release(&path);
-                self.workspace.background_runtime.spawn(async move {
+                crate::task::spawn_on(&self.workspace.background_runtime, async move {
                     let _ = tokio::fs::remove_file(&path).await;
                 });
             }
             PanelWork::MaterializeImage { data, path } => {
                 let tx = self.events.clone();
-                self.workspace.background_runtime.spawn(async move {
-                    let written = tokio::task::spawn_blocking({
+                crate::task::spawn_on(&self.workspace.background_runtime, async move {
+                    let written = crate::task::spawn_blocking({
                         let path = path.clone();
                         move || write_data_url(&data, &path)
                     })
@@ -229,8 +229,8 @@ pub trait PanelActions: WorkspaceHost {
             })
             .collect();
         let tx = self.events.clone();
-        self.workspace.background_runtime.spawn(async move {
-            let loaded = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let loaded = crate::task::spawn_blocking(move || {
                 note_file_check("fs.check_panels");
                 jobs.into_iter()
                     .filter(|(key, seen)| {

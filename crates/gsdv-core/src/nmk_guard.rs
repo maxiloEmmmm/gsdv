@@ -87,7 +87,7 @@ pub async fn run_ticks(mut watch: watch::Receiver<TickWatch>, send: impl Fn(Tick
         tokio::time::sleep(interval).await;
         let current = watch.borrow_and_update().clone();
         let paths = current.paths;
-        let free = tokio::task::spawn_blocking(move || {
+        let free = crate::task::spawn_blocking(move || {
             paths
                 .into_iter()
                 .map(|path| {

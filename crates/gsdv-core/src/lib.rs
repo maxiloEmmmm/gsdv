@@ -43,6 +43,7 @@ pub mod spec_cli;
 pub mod spec_graph;
 pub mod spec_refs;
 pub mod spec_source;
+pub mod task;
 pub mod workflow;
 pub mod workflow_load;
 pub mod workspace_repos;

@@ -19,12 +19,14 @@ impl<D: Default> WorkspaceRuntime<D> {
     pub(super) fn start_nmk_guards(&mut self) {
         let tx = self.app_event_tx.clone();
         let watch = self.nmk_tick_watch.subscribe();
-        self.background_runtime
-            .spawn(nmk_guard::run_ticks(watch, move |report| {
-                tx(RuntimeEvent::Tick(report))
-            }));
-        self.background_runtime
-            .spawn(nmk_guard::hold_awake(self.nmk_awake.subscribe()));
+        crate::task::spawn_on(
+            &self.background_runtime,
+            nmk_guard::run_ticks(watch, move |report| tx(RuntimeEvent::Tick(report))),
+        );
+        crate::task::spawn_on(
+            &self.background_runtime,
+            nmk_guard::hold_awake(self.nmk_awake.subscribe()),
+        );
         self.nmk_publish_tick_watch();
     }
 
@@ -164,7 +166,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             .map(|(change, _)| change.clone())
             .collect();
         let known: BTreeSet<String> = workspace.nmk.changes.keys().cloned().collect();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let mut expired = expired;
             // Evidence of a change that left the ledger (withdrawn) also ages out after 7 days.
             if let Ok(mut entries) = tokio::fs::read_dir(dir.join("evidence")).await {

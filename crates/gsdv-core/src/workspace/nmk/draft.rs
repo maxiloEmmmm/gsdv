@@ -176,7 +176,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                         let path = path.to_owned();
                         let time = candidate.time;
                         let tx = self.app_event_tx.clone();
-                        self.background_runtime.spawn(async move {
+                        crate::task::spawn_on(&self.background_runtime, async move {
                             if let Some(prompt) =
                                 crate::session_stream::next_codex_user_input(&session, time).await
                             {

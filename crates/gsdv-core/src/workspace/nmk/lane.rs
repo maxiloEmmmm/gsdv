@@ -712,7 +712,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             report(0, 0, &item);
         }
         let lane = job.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let quiet = |_: usize, _: usize, _: &str| {};
             let progress: nmk_integration::Progress<'_> = match &startup {
                 Some(report) => report,

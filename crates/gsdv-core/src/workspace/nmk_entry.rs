@@ -22,7 +22,9 @@ impl NmkEntry {
         }
         let generation = rand::random();
         self.pending = Some(generation);
-        runtime.spawn(async move { complete(generation, crate::nmk_git::require_version().await) });
+        crate::task::spawn_on(&runtime, async move {
+            complete(generation, crate::nmk_git::require_version().await)
+        });
     }
 
     /// Leave NMK and discard a pending check, e.g. a late success keeps Agents active.

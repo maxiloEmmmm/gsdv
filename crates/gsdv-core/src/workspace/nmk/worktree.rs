@@ -337,7 +337,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         );
         let tx = self.app_event_tx.clone();
         let worker = worker.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let result: WorktreeReady = async {
                 if let Some(old) = &old_repo {
                     // The tree belongs to another repository: keep its work, then drop it.
@@ -548,7 +548,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         };
         nmk_journal::record(&path, NmkEvent::WorktreeRemoved, json!({"agent": worker}));
         let worker = worker.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(repo) = repo {
                 let _ = nmk_worktree::remove(&repo, &dir, &worker).await;
             } else {
@@ -576,7 +576,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             })
             .unwrap_or_default();
         let scope = agent.unwrap_or("*").to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let stopped = nmk_procs::stop_marked(prefixes, keep).await;
             if stopped.is_empty() {
                 return;

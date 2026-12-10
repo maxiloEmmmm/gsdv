@@ -173,7 +173,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 // One check, not polling: a node that has not connected by then is reported.
                 let tx = self.app_event_tx.clone();
                 let (check_path, check_id) = (path.to_owned(), id.to_owned());
-                self.background_runtime.spawn(async move {
+                crate::task::spawn_on(&self.background_runtime, async move {
                     tokio::time::sleep(connect_timeout()).await;
                     (tx)(RuntimeEvent::ConnectCheck(check_path, check_id, generation));
                 });

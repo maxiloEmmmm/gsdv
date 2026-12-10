@@ -341,7 +341,7 @@ impl FrontendWake {
     /// Queue a system clipboard update, e.g. copy session → session id.
     pub(crate) fn copy_text(&self, text: String) {
         let clipboard = self.clipboard.clone();
-        self.runtime.spawn_blocking(move || {
+        gsdv_core::task::spawn_blocking_on(&self.runtime, move || {
             let mut owner = clipboard.blocking_lock();
             if owner.is_none() {
                 *owner = arboard::Clipboard::new().ok();

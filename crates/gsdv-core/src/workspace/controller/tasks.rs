@@ -161,7 +161,7 @@ pub async fn run_external_hook_server(
             let tx = tx.clone();
             let repaint_ctx = repaint_ctx.clone();
 
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 let mut len = [0_u8; 4];
                 if let Err(error) = stream.read_exact(&mut len).await {
                     hook::hook_info(format_args!("server read length failed error={error}"));
@@ -241,7 +241,7 @@ pub async fn run_external_hook_server(
             let tx = tx.clone();
             let repaint_ctx = repaint_ctx.clone();
 
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 let mut len = [0_u8; 4];
                 if let Err(error) = pipe.read_exact(&mut len).await {
                     hook::hook_info(format_args!("server read length failed error={error}"));
@@ -456,7 +456,7 @@ pub trait TasksActions: WorkspaceHost {
         let repaint_ctx = self.wake(&context);
         let tx = self.events.clone();
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             if let Err(error) = run_external_hook_server(tx, repaint_ctx).await {
                 eprintln!("gsdv hook server failed: {error}");
             }
@@ -513,8 +513,8 @@ pub trait TasksActions: WorkspaceHost {
             let tx = self.events.clone();
             let repaint_ctx = self.wake(ctx);
 
-            self.workspace.background_runtime.spawn(async move {
-                let result = tokio::task::spawn_blocking(move || {
+            crate::task::spawn_on(&self.workspace.background_runtime, async move {
+                let result = crate::task::spawn_blocking(move || {
                     data::refresh_workspace_outline_parts(
                         &workspace_path,
                         &attached_outline_dirs,
@@ -557,8 +557,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || {
                 let path = path.canonicalize().unwrap_or(path);
                 if let Some((ws, existing_path)) =
                     existing_paths.into_iter().find(|(_, existing_path)| {
@@ -599,8 +599,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || {
                 let canonical_new = new_path.canonicalize().unwrap_or(new_path);
                 let canonical_old = old_path.canonicalize().unwrap_or_else(|_| old_path.clone());
                 if canonical_new == canonical_old {
@@ -658,7 +658,7 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let error = async {
                 let path = data::workspace_memo_path(&workspace_path)?;
                 if let Some(parent) = path.parent()
@@ -690,7 +690,7 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = tokio::fs::write(&absolute, text.as_bytes())
                 .await
                 .map_err(|error| format!("Failed to save {}: {error}", absolute.display()));
@@ -723,8 +723,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || {
                 delete_workspace_close_sidecars(&workspace_path)
             })
             .await
@@ -765,8 +765,8 @@ pub trait TasksActions: WorkspaceHost {
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
         let terminal_event_sink = self.terminal_runtime_event_sink(ctx);
         let tx = self.events.clone();
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || {
                 WorkspaceTerminalHost::spawn(
                     Arc::new(move || spawn_ctx.request_repaint()),
                     &workspace,
@@ -861,8 +861,8 @@ pub trait TasksActions: WorkspaceHost {
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
         let terminal_event_sink = self.terminal_runtime_event_sink(ctx);
         let tx = self.events.clone();
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || {
                 WorkspaceTerminalHost::spawn_helix(
                     Arc::new(move || spawn_ctx.request_repaint()),
                     &workspace,
@@ -912,8 +912,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let spec = tokio::task::spawn_blocking(move || HelixLaunchSpec {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let spec = crate::task::spawn_blocking(move || HelixLaunchSpec {
                 // 触发条件：Agent 输出文件被点击且配置了 Code work-dir。
                 // 不能只使用文件所在仓库：用户可能需要从指定目录加载编辑器上下文。
                 // 防止回归：未配置时保留原有仓库根目录回退行为。
@@ -949,9 +949,9 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let click =
-                tokio::task::spawn_blocking(move || classify_terminal_output_path_click(click))
+                crate::task::spawn_blocking(move || classify_terminal_output_path_click(click))
                     .await;
             if let Ok(Some(click)) = click {
                 let _ = tx.send(AppEvent::TerminalOutputPathClassified {
@@ -986,8 +986,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let click = tokio::task::spawn_blocking(move || {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let click = crate::task::spawn_blocking(move || {
                 classify_tui_terminal_output_path_click(click, workspace)
             })
             .await;
@@ -1012,8 +1012,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let available = tokio::task::spawn_blocking(|| {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let available = crate::task::spawn_blocking(|| {
                 Command::new("hx")
                     .arg("--version")
                     .output()
@@ -1030,8 +1030,8 @@ pub trait TasksActions: WorkspaceHost {
         let tx = self.events.clone();
         let repaint_ctx = self.wake(ctx);
 
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || reveal_path_command(&absolute))
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || reveal_path_command(&absolute))
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
             let _ = tx.send(AppEvent::RevealPathFinished { result });

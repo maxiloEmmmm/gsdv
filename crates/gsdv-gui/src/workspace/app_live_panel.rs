@@ -55,9 +55,9 @@ impl GsdvGuiApp {
         let repaint_ctx = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let fonts = repaint_ctx.clone();
-            let event = tokio::task::spawn_blocking(move || {
+            let event = gsdv_core::task::spawn_blocking(move || {
                 request.run_with_fonts(&background, fonts.as_ref())
             })
             .await;
@@ -84,9 +84,9 @@ impl GsdvGuiApp {
             {
                 let tx = self.app_event_tx.clone();
                 let (key, id, background) = (key.clone(), *id, background.clone());
-                self.common.workspace.background_runtime.spawn(async move {
+                gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
                     let build_background = background.clone();
-                    let result = tokio::task::spawn_blocking(move || {
+                    let result = gsdv_core::task::spawn_blocking(move || {
                         markdown_chart::PreparedChart::build_resolved(
                             &source,
                             &info,
@@ -206,14 +206,14 @@ impl GsdvGuiApp {
         let tx = self.app_event_tx.clone();
         let repaint_ctx = self.common.app_repaint_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        self.common.workspace.background_runtime.spawn(async move {
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match path {
-                Some(path) => {
-                    tokio::task::spawn_blocking(move || crate::workspace::chart_image::load(&path))
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| result)
-                }
+                Some(path) => gsdv_core::task::spawn_blocking(move || {
+                    crate::workspace::chart_image::load(&path)
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result),
                 None => Err(format!("unsupported image source: {src}")),
             };
             let _ = tx.send(AppEvent::LivePanelView(

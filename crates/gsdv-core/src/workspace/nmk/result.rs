@@ -280,7 +280,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         reply: tokio::sync::oneshot::Sender<Reply>,
     ) {
         let tx = self.app_event_tx.clone();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let outcome =
                 nmk_branch::check_result(&begin.tree, &begin.branch, &begin.trunk, &begin.others)
                     .await

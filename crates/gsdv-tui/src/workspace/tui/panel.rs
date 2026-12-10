@@ -1781,8 +1781,8 @@ impl TuiState {
         for (workbench, id, input) in builds {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
-            app.common.workspace.background_runtime.spawn(async move {
-                let result = tokio::task::spawn_blocking(move || {
+            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+                let result = gsdv_core::task::spawn_blocking(move || {
                     crate::workspace::panel::sync::build_panel_chart(&input, Some(&background))
                 })
                 .await
@@ -1800,10 +1800,10 @@ impl TuiState {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
-            app.common.workspace.background_runtime.spawn(async move {
+            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
                 // 面板的块没有 Markdown 文件：`file=` / fetch 引用报出可读错误（面板图表保持内联）。
                 let (result, meta) =
-                    tokio::task::spawn_blocking(move || request.build(None, &background))
+                    gsdv_core::task::spawn_blocking(move || request.build(None, &background))
                         .await
                         .unwrap_or_else(|error| (Err(error.to_string()), Default::default()));
                 let _ = tx.send(AppEvent::TuiChartBuilt(TuiChartBuilt {

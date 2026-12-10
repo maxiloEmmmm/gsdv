@@ -2725,8 +2725,8 @@ impl TuiState {
             let tx = app.app_event_tx.clone();
             let background = background.clone();
             let id = request.id;
-            app.common.workspace.background_runtime.spawn(async move {
-                let (result, meta) = tokio::task::spawn_blocking(move || {
+            gsdv_core::task::spawn_on(&app.common.workspace.background_runtime, async move {
+                let (result, meta) = gsdv_core::task::spawn_blocking(move || {
                     request.build(origin.as_ref(), &background)
                 })
                 .await

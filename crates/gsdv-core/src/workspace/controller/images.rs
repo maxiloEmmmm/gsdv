@@ -19,8 +19,8 @@ pub trait LocalImageActions: WorkspaceHost {
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
 
         let event_path = path.clone();
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || local_image::decode(path))
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || local_image::decode(path))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|result| result);
@@ -46,8 +46,8 @@ pub trait LocalImageActions: WorkspaceHost {
         let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
 
         let event_path = path.clone();
-        self.workspace.background_runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || match known {
+        crate::task::spawn_on(&self.workspace.background_runtime, async move {
+            let result = crate::task::spawn_blocking(move || match known {
                 Some(stamp) => local_image::decode_if_changed(path, stamp),
                 None => Some(local_image::decode(path)),
             })

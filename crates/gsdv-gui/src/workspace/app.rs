@@ -271,7 +271,7 @@ fn spawn_input_runtime(
     app_event_tx: AppEventSender,
 ) -> tokio::sync::mpsc::UnboundedSender<InputRuntimeRequest> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<InputRuntimeRequest>();
-    runtime_handle.spawn(async move {
+    gsdv_core::task::spawn_on(&runtime_handle, async move {
         while let Some(request) = rx.recv().await {
             let repaint_ctx = request.repaint_ctx.clone();
             let repaint_controller = request.repaint_controller.clone();

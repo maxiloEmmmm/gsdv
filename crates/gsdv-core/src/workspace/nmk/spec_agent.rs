@@ -154,7 +154,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                         let tx = self.app_event_tx.clone();
                         let path = workspace.to_owned();
                         let agent = agent.to_owned();
-                        self.background_runtime.spawn(async move {
+                        crate::task::spawn_on(&self.background_runtime, async move {
                             if let Some(prompt) =
                                 crate::session_stream::next_codex_user_input(&session, at).await
                             {

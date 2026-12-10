@@ -114,7 +114,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let tx = self.app_event_tx.clone();
         let path = path.to_owned();
         let agent = agent.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             tokio::time::sleep(COALESCE).await;
             (tx)(RuntimeEvent::Flush(path, agent));
         });
@@ -248,7 +248,7 @@ impl<D: Default> WorkspaceRuntime<D> {
         let tx = self.app_event_tx.clone();
         let path = path.to_owned();
         let agent = agent.to_owned();
-        self.background_runtime.spawn(async move {
+        crate::task::spawn_on(&self.background_runtime, async move {
             let result = receipt.result().await;
             (tx)(RuntimeEvent::Delivered(
                 path, agent, generation, entries, result,

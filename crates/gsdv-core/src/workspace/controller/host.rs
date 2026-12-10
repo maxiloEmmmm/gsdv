@@ -123,7 +123,7 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Current snapshots of recently closed paths, including changes not yet saved by the writer.
     pub pending_closed_nmk: BTreeMap<PathBuf, Arc<crate::nmk_model::NmkState>>,
     /// 当前 workspace 写入任务；退出时按序等待它再保存最新 dirty 快照。
-    pub workspace_store_writer: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    pub workspace_store_writer: Option<crate::task::BlockingHandle<std::io::Result<()>>>,
     /// An asynchronous snapshot result has yet to reach the drain.
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.

@@ -64,7 +64,7 @@ pub fn start(runtime: &tokio::runtime::Handle) {
     sink()
         .started
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    runtime.spawn(async move {
+    crate::task::spawn_on(&runtime, async move {
         // Known sizes avoid a metadata call per line.
         let mut sizes: HashMap<PathBuf, u64> = HashMap::new();
         let mut batch = Vec::new();
