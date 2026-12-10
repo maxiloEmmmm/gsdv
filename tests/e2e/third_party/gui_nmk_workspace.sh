@@ -1,8 +1,9 @@
 #!/bin/sh
 # Verify the multi-repo NMK roles in the native macOS GUI (real GPU frames read back with Vision
 # OCR): the workspace node row above the Repo scope, the coordination badge and the 「交接」
-# (Handoff) mark on a task, the workspace aggregate in the work pane, and one M tab only (an
-# older store's M2 is merged into m1).
+# (Handoff) mark on a task, the workspace aggregate in the work pane, one M tab only (an
+# older store's M2 is merged into m1), and a provider failure (429) of a K being retried: its
+# card and its terminal banner name「provider 繁忙，N 秒后重试（第 n 次）：原因」(O-21).
 # Example: sh tests/e2e/third_party/gui_nmk_workspace.sh target/debug/gsdv /tmp/gsdv-gui-ws
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -11,6 +12,7 @@ require 'tmpdir'
 require 'fileutils'
 require 'json'
 require 'open3'
+require 'digest'
 
 # Poll a condition that crosses the app event loop. Example: the workspace row is painted.
 def wait_for(description, seconds = 40)
@@ -43,21 +45,22 @@ def shot(name, verb = 'capture')
   frame
 end
 
-# OCR rows [text, x, y] in window points (Vision, accurate).
-def texts(file)
+# OCR rows [text, x, y] in window points (Vision, accurate); `zh` also reads Simplified Chinese
+# (core status texts such as 「provider 繁忙」). Example: texts(frame, zh: true).
+def texts(file, zh: false)
   @ocr_cache ||= {}
-  @ocr_cache[file] ||= begin
-    out, err, status = Open3.capture3(@ocr, file)
+  @ocr_cache[[file, zh]] ||= begin
+    out, err, status = Open3.capture3(@ocr, file, *(zh ? ['zh'] : []))
     abort err unless status.success?
     JSON.parse(out)
   end
-  @last_text = @ocr_cache[file].map(&:first)
-  @ocr_cache[file]
+  @last_text = @ocr_cache[[file, zh]].map(&:first)
+  @ocr_cache[[file, zh]]
 end
 
 # First OCR row matching `pattern`. Example: row(frame, /Workspace orbitws/) -> [text, x, y].
-def row(file, pattern)
-  texts(file).find { |text, _, _| text.match?(pattern) }
+def row(file, pattern, zh: false)
+  texts(file, zh: zh).find { |text, _, _| text.match?(pattern) }
 end
 
 # Click a window point and let the next frame paint. Example: click(120, 40).
@@ -101,6 +104,10 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
+    // A second argument `zh` also reads Simplified Chinese (core status texts).
+    if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "zh" {
+      request.recognitionLanguages = ["zh-Hans", "en-US"]
+    }
     try VNImageRequestHandler(cgImage: image).perform([request])
     var rows: [[Any]] = []
     for observation in request.results ?? [] {
@@ -147,17 +154,24 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
   MD
   File.write(File.join(project, 't002.task-ui.md'), "# UI\n\n## [ ]dddddd Delete button\nOpen.\n")
   commit(workspace)
+  # K1 already has its private worktree (a K starts only in one), so the stub K can be opened.
+  k1_tree = File.join(tmp, 'k1-tree')
+  _, err, ok = Open3.capture3('git', '-C', workspace, 'worktree', 'add', '-q', '-b', 'nmk/k1-probe', k1_tree)
+  abort "fixture worktree: #{err}" unless ok.success?
   task_n = 'n-root-r001-p001-t001'
   change = {source_n: 'n-root-r001-p001-t002-dddddd', manager: 'm2', kind: 'development', text: 'Delete button',
             workers: [], results: {}, reviews: [],
             blocks: [{id: 7, action: {work: {agent: 'm2'}}, reason: 'Wait for svc-b', since: 0}]}
   nmk = {enabled: true, git_native: true, managers: {m1: 'M1', m2: 'M2'}, changes: {c1: change},
+         workers: {k1: {manager: 'm1', label: 'Probe'}}, worktrees: {k1: {path: k1_tree, cwd: k1_tree}},
          handoffs: {task_n => [{from: 'n-ws', text: 'Backend done in svc-b; agree the UI acceptance next', at: 1}]}}
   File.write(store, JSON.generate(active: 0, rail_collapsed: false, theme_mode: 'light', language: 'english',
     runtime_settings: {remote_server_enabled: false},
     workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]))
   env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'HOME' => home, 'TMPDIR' => tmp,
          'NMK_FIXTURE_DIR' => peers, 'GSDV_SCREENSHOT_REQUEST_POLL' => '1', 'GSDV_STORE_PATH' => store,
+         # The provider retry stays on screen while the frames are read (no re-delivery meanwhile).
+         'GSDV_NMK_PROVIDER_RETRY_SECS' => '600',
          'LANG' => 'en_US.UTF-8', 'TERM' => 'xterm-256color'}
   log = File.join(tmp, 'gui.log')
   gui = Process.spawn(env, binary, chdir: tmp, out: log, err: [:child, :out], unsetenv_others: true)
@@ -205,9 +219,36 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
     abort "no-spec repository missing: #{labels}" unless labels.any? { |text| text.match?(/No ?spec/i) }
     abort "coordination line missing: #{labels}" unless labels.any? { |text| text.match?(/oordination.*Blocked/) }
     # The default branch column: orbitws / svc-b resolve main, svc-c (no spec, no origin) has none.
-    abort "default branch column missing: #{labels}" unless labels.any? { |text| text.match?(/De[ft]ault branch/i) && !text.match?(/\ANo de/i) }
+    # The small heading is read loosely, e.g. "Verault branch".
+    abort "default branch column missing: #{labels}" unless labels.any? { |text| text.match?(/[DV]e[frt]ault branch/i) && !text.match?(/\ANo de/i) }
     abort "no-default-branch mark missing: #{labels}" unless labels.any? { |text| text.match?(/No de[ft]ault branch/i) }
     puts 'PASS the workspace aggregate lists repositories, default branches, steps, open work and coordination nodes'
+    # 4. O-21: K1's turn ends with a provider 429 -> its card and its terminal banner name the retry.
+    card = wait_for('K1 card') { row(shot('04-k1-card'), /K1 Probe/) }
+    click(card[1], card[2])
+    k1 = File.join(peers, Digest::SHA256.hexdigest('k1'))
+    wait_for('K1 connected') { File.file?(k1 + '.json') }
+    File.write(k1 + '.fail-turn', 'exceeded retry limit, last status: 429 Too Many Requests')
+    wait_for('K1 failing turn') { File.file?(k1 + '.failed') }
+    events = Dir.glob(File.join(tmp, 'nmk', '*', 'events.jsonl')).first
+    wait_for('provider_retry journal row') do
+      events ||= Dir.glob(File.join(tmp, 'nmk', '*', 'events.jsonl')).first
+      events && File.readlines(events).map { |line| JSON.parse(line) }
+                     .find { |row| row['ev'] == 'provider_retry' && row['agent'] == 'k1' }
+    end
+    wait_for('provider retry on the K card and the terminal banner') do
+      frame = shot('05-provider-retry')
+      rows = texts(frame, zh: true)
+      title = rows.find { |text, _, _| text.match?(/\AK1 Probe\z/) }
+      # Banner above K1's terminal: "K1 Probe · provider 繁忙，600 秒后重试（第 1 次）：…429…".
+      banner = rows.find { |text, _, _| text.include?('429') && text.include?('繁忙') && text.include?('600') }
+      # The card's second line (clipped): "provider 繁忙，600 秒…" right under its title.
+      line = title && rows.find do |text, x, y|
+        text.match?(/provider/) && !text.include?('429') && (y - title[2]).between?(8, 32) && (x - title[1]).abs < 120
+      end
+      frame if banner && line
+    end
+    puts 'PASS O-21: a K turn failed with 429 -> its card and its terminal banner show the provider retry'
   ensure
     if $! && @images && File.file?(File.join(@captures, 'latest.txt'))
       last = File.read(File.join(@captures, 'latest.txt')).strip

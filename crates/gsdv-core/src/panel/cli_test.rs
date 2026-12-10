@@ -263,16 +263,21 @@ fn read_acks_parses_hello_results_and_done() {
     assert_eq!(old_server, AckOutcome::Unsupported);
 }
 
-/// 假 gsdv：读完客户端的帧（直到 EOF）后按 `reply` 回写，再保持连接 `hold` 不关。
+/// 假 gsdv：按帧读到客户端的 bye 后按 `reply` 回写，`hold` 返回前连接不关。
+/// 例：`fake_server("", || sleep(800ms))` -> 不回执的旧版 gsdv。
 #[cfg(unix)]
 fn fake_server(
     reply: &'static str,
-    hold: Duration,
+    hold: impl FnOnce() + Send + 'static,
 ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
-    use std::io::Write;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Parallel tests start in the same clock tick: a counter keeps their sockets apart.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "gsdv-ack-{}-{}",
+        "gsdv-ack-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -283,10 +288,22 @@ fn fake_server(
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     let handle = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut sink = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stream, &mut sink);
+        // 帧 = 4 字节大端长度 + `panel:…`。读到 bye 帧为止，不等写端关闭的 EOF：
+        // 负载下曾出现客户端已 shutdown、这里的 read_to_end 却一直等不到 EOF 的互等。
+        loop {
+            let mut len = [0_u8; 4];
+            if stream.read_exact(&mut len).is_err() {
+                break;
+            }
+            let mut payload = vec![0_u8; u32::from_be_bytes(len) as usize];
+            if stream.read_exact(&mut payload).is_err()
+                || String::from_utf8_lossy(&payload).contains("\"bye\"")
+            {
+                break;
+            }
+        }
         let _ = stream.write_all(reply.as_bytes());
-        std::thread::sleep(hold);
+        hold();
     });
     (path, handle)
 }
@@ -294,7 +311,7 @@ fn fake_server(
 #[cfg(unix)]
 #[test]
 fn old_gsdv_that_never_acks_times_out_quietly() {
-    let (path, server) = fake_server("", Duration::from_millis(800));
+    let (path, server) = fake_server("", || std::thread::sleep(Duration::from_millis(800)));
     let started = std::time::Instant::now();
     let outcome = client::send_oneshot_with(
         path.to_str().unwrap(),
@@ -314,16 +331,23 @@ fn old_gsdv_that_never_acks_times_out_quietly() {
 #[cfg(unix)]
 #[test]
 fn busy_gsdv_that_acks_hello_only_reports_no_acknowledgement() {
-    let (path, server) = fake_server("{\"ack\":\"hello\",\"v\":1}\n", Duration::from_millis(900));
+    // 忙的 gsdv：回执 hello 后不给结果；连接一直开着，客户端返回后测试才显式放行。
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (path, server) = fake_server("{\"ack\":\"hello\",\"v\":1}\n", move || {
+        let _ = held.recv();
+    });
+    // 不依赖墙钟：hello 的时限是一个任何负载下都到不了的上界（客户端阻塞到 hello 行到达），
+    // 结果的时限为零（hello 一到即已过期），结论只取决于「回执了 hello、没有 done」。
     let outcome = client::send_oneshot_with(
         path.to_str().unwrap(),
         "p",
         &[json!({"op": "layout"})],
-        Duration::from_millis(300),
-        Duration::from_millis(600),
+        Duration::from_secs(3600),
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(outcome, AckOutcome::TimedOut);
+    release.send(()).unwrap();
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
