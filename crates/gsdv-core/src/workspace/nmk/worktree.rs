@@ -86,10 +86,10 @@ impl WorkspaceRuntime {
                     let view = self.slots[index].nmk.get_or_insert_default();
                     view.worktree_queue.push_back(worker.to_owned());
                     let position = view.worktree_queue.len();
-                    view.statuses.insert(
-                        worker.to_owned(),
-                        format!("Waiting for a free worktree (queue position {position})"),
-                    );
+                    // The live place in the queue is read from the queue itself (its card and
+                    // the overview); the header only names the wait.
+                    view.statuses
+                        .insert(worker.to_owned(), "Waiting for a free worktree".into());
                     nmk_journal::record(
                         &path,
                         NmkEvent::WorktreeQueued,

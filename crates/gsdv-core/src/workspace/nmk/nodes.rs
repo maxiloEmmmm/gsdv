@@ -12,7 +12,7 @@ mod step_sources;
 mod terminal;
 mod workspace_n;
 pub use input::NmkInput;
-pub use terminal::UNDELIVERED;
+pub use terminal::{UNDELIVERED, worktree_wait_status};
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
@@ -1102,12 +1102,6 @@ impl WorkspaceRuntime {
         metadata.agent_id = id.to_owned();
         metadata.agent_kind = kind;
         metadata.session_id = ws.nmk.session(id, kind).map(str::to_owned);
-        // A new Codex session after a provider switch is told where its old thread is.
-        metadata.continue_session = ws
-            .nmk
-            .continue_session(id)
-            .filter(|_| kind == AgentKind::Codex && metadata.session_id.is_none())
-            .map(str::to_owned);
         let model = ws.nmk.agent_model(id, kind, &self.nmk_defaults).to_owned();
         metadata.agent_model = Some(model.clone());
         // Codex: node > role > shared NMK > workspace/launch provider. Claude has no NMK
@@ -1148,6 +1142,11 @@ impl WorkspaceRuntime {
             && metadata.session_id.is_some()
             && ws.nmk.session_provider(id, kind).is_none();
         metadata.agent_model_provider = (!provider.is_empty()).then(|| provider.clone());
+        // A Codex node continuing its work (not a user-chosen fresh session) without a thread
+        // on this provider is told where its threads on other providers are (O-40).
+        if kind == AgentKind::Codex && resume && metadata.session_id.is_none() {
+            metadata.continue_sessions = ws.nmk.other_provider_threads(id, &provider);
+        }
         let effort = ws.nmk.models.effort(id, kind, &self.nmk_defaults);
         metadata.agent_effort = Some(effort.as_str().to_owned());
         metadata.agent_fast_mode = (kind == AgentKind::Codex).then_some(true);
@@ -1248,9 +1247,6 @@ impl WorkspaceRuntime {
                 };
                 metadata.agent_model_provider = (!provider.is_empty()).then_some(provider);
                 metadata.session_id = session;
-                if metadata.session_id.is_some() {
-                    metadata.continue_session = None;
-                }
             }
             // Journaled here, after the rollout probe, so a resumed session's first start
             // records the provider it really runs on ("" = the CLI default).

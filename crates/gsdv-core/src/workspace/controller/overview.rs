@@ -325,12 +325,13 @@ impl WorkspaceController {
             .map(|view| (view.requirements.clone(), view.facts.clone()))
             .unwrap_or_default();
         let mut ledger = nmk_overview::Ledger::from_state(&slot.data.nmk);
-        // 「空闲 · 未交付」是运行时状态（O-29），不在台账里。
+        // 「空闲 · 未交付」（O-29）与 worktree 排队（O-47）是运行时状态，不在台账里。
         for worker in &mut ledger.workers {
             worker.undelivered = self
                 .workspace
                 .nmk_undelivered(workspace, &worker.id)
                 .map(str::to_owned);
+            worker.worktree_wait = self.workspace.nmk_worktree_wait(workspace, &worker.id);
         }
         Ok(Snapshot {
             workspace: workspace.to_path_buf(),

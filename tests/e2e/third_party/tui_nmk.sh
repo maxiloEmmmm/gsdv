@@ -475,10 +475,9 @@ begin
       frame = screen
       !frame.include?('Awaiting reply') && frame.include?('M1')
     end
-    # Closing the answered reply pane pauses typing until Esc, so stray keys reach no agent.
-    shown('Typing is paused')
-    key('Escape')
-    until_true('Esc did not resume typing') { !screen.include?('Typing is paused') }
+    # O-41: the answered N keeps its terminal (no pause); F7 closes the reply pane.
+    abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
+    key('F7')
     running_before_pin = codex_children
     open_model_provider('M1')
     key('Enter')

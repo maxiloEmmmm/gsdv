@@ -10,6 +10,9 @@
 # 3. 状态变化原地更新：M 对 c6 `block` 后，同一面板（仍只有一个标签）的阻塞清单出现原因、统计变化。
 # 4. GUI：工作区节点汇总页的「NMK overview」按钮打开同样的面板（截图 + OCR），`block` 后原地更新；
 #    结束时关闭自己启动的 GUI。
+# O-47 / O-39（第四轮）：只允许一个 worktree 时 k3 排队，它的 K 卡片显示「等 worktree：前面 0 个」；阻塞清单
+#    一个变更一行（c5 的「未就绪」与 k3 的 worktree 排队合成一行）；关系图不声明宽度（`autoFit`），窄栏的面板
+#    不再横向延伸（没有「↔ a-b/W」）。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -275,13 +278,14 @@ begin
     c4: change(api_n, '标签接口', workers: ['k2'], results: {k2: 'done'},
                reviews: [{round: 1, summary: '接口与存储', results: {k2: 'done'}, status: 'pending'}],
                base: {repo: 'orbit-api', branch: 'main'}),
-    # cli 的标签刚提交：前置未完成（未就绪）。
-    c5: change(cli_n, '命令行标签'),
+    # cli 的标签刚提交：前置未完成（未就绪）；派给 k3，k3 在等 worktree（只允许一个，k1 占着）。
+    c5: change(cli_n, '命令行标签', workers: ['k3']),
     # deploy 的 status：待派工；之后 M 对它 block（状态变化）。
     c6: change(deploy_n, 'status 显示版本')
   }
   nmk = {enabled: true, git_native: true, multi_repo: true, managers: {m1: 'M1'},
-         workers: {k1: {manager: 'm1', label: 'common 字段'}, k2: {manager: 'm1', label: 'api 标签'}},
+         workers: {k1: {manager: 'm1', label: 'common 字段'}, k2: {manager: 'm1', label: 'api 标签'},
+                   k3: {manager: 'm1', label: 'cli 标签'}},
          changes: changes, land_queue: ['c3']}
   File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
                       runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
@@ -295,7 +299,9 @@ begin
 
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
-         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+         'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
+         # O-47：一个 worktree，k1 占着，k3 排队。
+         'GSDV_NMK_MAX_WORKTREES=1']
   # NMK_OV_GUI_ONLY=1：只跑 GUI 段（调试 GUI 时省掉 TUI 段）。
   unless ENV['NMK_OV_GUI_ONLY'] == '1'
     command = Shellwords.join([*env, @binary, 'tui', '--fps', '30'])
@@ -347,6 +353,20 @@ begin
       fail("markdown lacks #{needle}") unless markdown.include?(needle)
     end
     fail('markdown should have two charts') unless markdown.scan('```chart').size == 2
+    # O-39：一个变更一行：c5 的「未就绪」与 k3 的 worktree 排队（O-47）在同一行。
+    attention = markdown[/#### 阻塞清单\n(.*?)#### 在途变更/m, 1].to_s
+    c5_rows = attention.lines.select { |line| line.start_with?('| c5 |') }
+    fail("c5 should have one block-list row: #{c5_rows}") unless c5_rows.size == 1 &&
+      c5_rows.first.include?('前置未完成') && c5_rows.first.include?('等 worktree：前面 0 个')
+    changes = attention.lines.select { |line| line.match?(/\A\| c\d+ \|/) }.map { |line| line.split('|')[1].strip }
+    fail("a change has more than one block-list row: #{changes}") unless changes.uniq.size == changes.size
+    # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
+    fail('the overview graph lacks autoFit') unless markdown.include?('"autoFit": "view"')
+    puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
+    # O-47：k3 的 K 卡片显示排队位置。
+    until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
+    puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'
+
     out, err, status = Open3.capture3({'HOME' => @home}, @binary, 'chart-check', '--strict', md, '--render')
     fail("chart-check --strict failed:\n#{out}\n#{err}") unless status.success?
     File.write(File.join(@shots, 'chart-check.txt'), out + err)
@@ -390,6 +410,16 @@ begin
       nil
     end
     File.write(File.join(@shots, '03b-tui-narrow-tables.txt'), bottom)
+    # O-39：关系图块不再声明 760px：画布就是面板的可见宽度，放不下时在图里平移（图自己的提示
+    # 「▸ 1–<可见宽>/<图宽>」），而不是靠面板横向滚动露出一截。表格的最小宽度仍可能让面板横向滚动。
+    graph_hint = [narrow, lanes, bottom].join("\n")[/[◂ ][▸ ] 1–(\d+)\/(\d+)/]
+    if graph_hint
+      seen, total = graph_hint.match(/1–(\d+)\/(\d+)/).captures.map(&:to_i)
+      # 面板横向滚动（表格更宽时）的可见列数与图的视口一致：图按面板宽度排、在图里平移。
+      visible = [narrow, lanes, bottom].join("\n")[/↔ 1-(\d+)\//, 1]&.to_i
+      fail("the graph viewport #{seen} is not the panel width #{visible}: #{graph_hint}") if visible && seen != visible
+      puts "PASS O-39 graph: autoFit picks the narrowest layout (#{total} columns) and pans inside the #{seen}-column panel"
+    end
     puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling (#{@shots}/03-tui-narrow-lanes.txt)"
     tmux('kill-server')
   end
@@ -398,6 +428,10 @@ begin
   # 新的台账副本：c6 的阻塞项去掉，GUI 里再加一次。
   state = JSON.parse(File.read(@store))
   state['workspaces'][0]['nmk']['changes']['c6']['blocks'] = []
+  # GUI 段不测排队：去掉 k3 与 c5 的派工（K 数仍是 2，统计卡「0/2」）。
+  state['workspaces'][0]['nmk']['workers'].delete('k3')
+  state['workspaces'][0]['nmk']['changes']['c5']['workers'] = []
+  state['workspaces'][0]['nmk']['changes']['c5']['dispatch_rounds'] = {}
   File.write(@store, state.to_json)
   captures = File.join(@tmp, 'target', 'gsdv-screenshots')
   request_file = File.join(captures, 'capture.request')

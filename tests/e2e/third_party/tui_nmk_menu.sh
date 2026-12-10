@@ -511,22 +511,29 @@ begin
   until_true('answer draft missing from the reply pane') { screen.include?('Ctrl+K') }
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'done')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('no notice after the reply pane closed') { screen.include?('Reply pane closed') }
+  until_true('the answer was not sent') { registry.dig('decisions', 'd1', 'answer') }
+  # O-41: the answered N keeps its terminal (its row leaves the reply list); typing goes on to it.
+  until_true('the answered N lost its terminal') { screen.include?("codex native session #{KEYBOARD_N}") }
+  abort 'typing paused after the last item was answered' if screen.include?('Typing is paused')
+  keyboard_typed = File.join(providers, Digest::SHA256.hexdigest(KEYBOARD_N) + '.stdin')
+  prior = File.size?(keyboard_typed).to_i
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'marjie macOS')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  sleep 1
+  until_true('typing after done did not reach the answered N') do
+    File.size?(keyboard_typed).to_i > prior && File.binread(keyboard_typed).byteslice(prior..).include?("marjie macOS\r")
+  end
   typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
-  abort "held keys reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
-  abort 'the notice went away while keys were held' unless screen.include?('Reply pane closed')
+  abort "typing after done reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
   ledger = registry
-  # The resumed workspace merged the older M2 into m1 once; held keys created nothing.
-  abort "held keys created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
-  tmux('send-keys', '-t', 'menu:0.0', 'Escape')
-  until_true('Esc did not clear the notice') { !screen.include?('Reply pane closed') }
+  # The resumed workspace merged the older M2 into m1 once; typing created nothing.
+  abort "typing created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
+  # F7 closes the reply pane; the upper terminal takes the input again.
+  tmux('send-keys', '-t', 'menu:0.0', 'F7')
+  until_true('F7 did not close the reply pane') { !screen.include?("codex native session #{KEYBOARD_N}") }
   tmux('send-keys', '-l', '-t', 'menu:0.0', 'zq7')
   tmux('send-keys', '-t', 'menu:0.0', 'Enter')
-  until_true('after Esc the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
-  puts 'PASS a reply pane closing under the user holds keys with a notice until Esc'
+  until_true('after F7 the upper terminal did not get input') { File.exist?(typed) && File.read(typed) == "zq7\r" }
+  puts 'PASS O-41: after done the reply pane keeps the answered N and typing goes on to it; F7 hands input back to the upper terminal'
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Timeout.timeout(8) do

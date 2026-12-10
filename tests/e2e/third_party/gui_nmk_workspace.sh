@@ -4,7 +4,9 @@
 # (Handoff) mark on a task, the workspace aggregate in the work pane, one M tab only (an
 # older store's M2 is merged into m1), and a provider failure (429) of a K being retried: its
 # card and its terminal banner name「provider 繁忙，N 秒后重试（第 n 次）：原因」(O-21); then a K turn
-# that ends without any gsdv command while K1 holds c2 undelivered: its card shows「空闲 · 未交付」(O-29).
+# that ends without any gsdv command while K1 holds c2 undelivered: its card shows「空闲 · 未交付」(O-29);
+# with one worktree allowed, K2 waits for it and its card shows「等 worktree：前面 0 个」(O-47); and
+# typing done in an N opened from the reply list keeps that N's terminal on screen (O-41).
 # Example: sh tests/e2e/third_party/gui_nmk_workspace.sh target/debug/gsdv /tmp/gsdv-gui-ws
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -269,6 +271,57 @@ Dir.mktmpdir('gsdv-gui-ws', '/tmp') do |tmp|
       frame if line
     end
     puts 'PASS O-29: a K turn without any gsdv command on an undelivered assignment -> its card shows 空闲 · 未交付'
+    # Second launch for O-47 / O-41 (a separate layout, so the cards and rows above are read as
+    # before): one worktree allowed, K1 holds it, K2 gets an assignment and queues; a question
+    # for the Local part N.
+    Process.kill('TERM', gui)
+    Process.wait(gui)
+    state = JSON.parse(File.read(store))
+    nmk_now = state.dig('workspaces', 0, 'nmk')
+    nmk_now['workers']['k2'] = {'manager' => 'm1', 'label' => 'Queue'}
+    nmk_now['changes']['c3'] = {'source_n' => 'n-root-r001-p001-t002-dddddd', 'manager' => 'm1', 'kind' => 'development',
+                                'text' => 'Queued work', 'workers' => ['k2'], 'dispatch_rounds' => {'k2' => 0},
+                                'results' => {}, 'reviews' => [], 'blocks' => []}
+    nmk_now['decisions'] = (nmk_now['decisions'] || {}).merge('d1' => {'source_n' => 'n-root-r001-p001-t001-aaaaaa',
+      'manager' => 'm1', 'change_id' => 'c2', 'question' => 'Which key opens search?', 'answer' => nil})
+    File.write(store, state.to_json)
+    gui = Process.spawn(env.merge('GSDV_NMK_MAX_WORKTREES' => '1'), binary, chdir: tmp, out: log,
+                        err: [:child, :out], unsetenv_others: true)
+    request('focus:on')
+    # 6. O-47: K2 waits for the only worktree -> 「等 worktree：前面 0 个」 on its card.
+    wait_for('worktree_queued journal row') do
+      File.readlines(events).map { |line| JSON.parse(line) }.find { |row| row['ev'] == 'worktree_queued' && row['agent'] == 'k2' }
+    end
+    wait_for('「等 worktree：前面 0 个」 on the K2 card') do
+      frame = shot('07-worktree-wait')
+      rows = texts(frame, zh: true)
+      # Small mixed text: OCR reads the card loosely (e.g. "KY Oueue", "Worktree：即日0").
+      title = rows.find { |text, _, _| text.match?(/\AK. .ueue\z/) }
+      line = title && rows.find do |text, x, y|
+        text.match?(/\A等? ?worktree/i) && (y - title[2]).between?(8, 32) && (x - title[1]).abs < 120
+      end
+      frame if line
+    end
+    puts 'PASS O-47: a K waiting for a free worktree -> its card shows 等 worktree：前面 0 个'
+    # 7. O-41: open the Local part N from the reply list, answer d1, type done: its terminal stays.
+    n_id = 'n-root-r001-p001-t001-aaaaaa'
+    reply_row = wait_for('reply row of d1') { row(shot('08-reply-list'), /Which key opens search/) }
+    click(reply_row[1], reply_row[2])
+    n_file = File.join(peers, Digest::SHA256.hexdigest(n_id))
+    scope = JSON.parse(wait_for('Local part N connected') { File.size?(n_file + '.json') && File.read(n_file + '.json') })
+    scope = scope.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+    _, err, status = Open3.capture3(scope, binary, 'nmk', 'answer', 'd1', 'Ctrl+K')
+    abort "answer failed: #{err}" unless status.success?
+    terminal = wait_for('the N terminal') { row(shot('09-n-terminal'), /codex native s/) }
+    click(terminal[1], terminal[2])
+    request('text:done')
+    request('key:Enter')
+    wait_for('d1 answered by done') { JSON.parse(File.read(store)).dig('workspaces', 0, 'nmk', 'decisions', 'd1', 'answer') }
+    wait_for('the N terminal after done') do
+      frame = shot('10-after-done')
+      frame if row(frame, /codex native s/) && !row(frame, /Which key opens search/)
+    end
+    puts 'PASS O-41: after done the N opened from the reply list keeps its terminal on screen'
   ensure
     if $! && @images && File.file?(File.join(@captures, 'latest.txt'))
       last = File.read(File.join(@captures, 'latest.txt')).strip

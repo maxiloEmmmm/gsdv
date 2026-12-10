@@ -64,7 +64,14 @@
 #    「空闲 · 未交付」；下一轮有协议调用时不再报，标记消失。
 # O-34 report 目标接受相对路径（infra/orbit-deploy、infra/orbit-deploy#x59z/zkbe）；task 与仓库 N 的开发说明不同；
 #    O-32 report 话术区分「文档同步」与「开发」。
-# 切 provider（Codex）：K 换 provider 后以新会话启动，启动参数里告诉它旧 session id 与 rollout 路径。
+# 切 provider（Codex）：K 换 provider 后以新会话启动，启动参数里告诉它旧 session id 与 rollout 路径；
+#    新会话注册后再启动是 resume，不再提示。
+# 第四轮（orbit 体验）：
+# O-40 / O-43 旧二进制切过 provider 的台账（只有 `inactive_codex_sessions.frank`，旧字段 `continue_sessions`
+#    被忽略）：n-ws 第一次在当前 provider 启动时，developer_instructions 里有 frank 下的旧 session id 与 rollout
+#    路径和「没处理完的消息照样处理」；它注册后再启动是 resume，不再提示。
+# O-42 K `depend` 之后一轮没有任何命令：不报「未交付」（M 收不到，卡片不显示）。
+# O-41 done 之后回复面板里的 N 终端保留（没有「Typing is paused」），键入照常进这个 N。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -135,6 +142,15 @@ def node_menu(label, item)
   row = menu.lines.index { |line| line.include?(item) }
   x = column(menu.lines[row], item) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# 右键 K 卡片（标签所在行）并点菜单项。示例：k_card_menu('K3', 'Restart agent')。
+def k_card_menu(label, item)
+  frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
+  row = frame.lines.index { |line| line.include?(label) }
+  x = column(frame.lines[row], label) + 2
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
+  click(item)
 end
 
 # 顶栏所在行与第 nth 个 ▾ 的列（0 起；第 0 个是仓库，第 1 个是 project）。示例：top_picker(0) -> [1, 18]。
@@ -340,7 +356,21 @@ def confirm_done(tab, n_id, busy: false)
   end
   fail("#{n_id} received a submitted done: #{typed.inspect}") if typed.include?("\r")
   until_true("#{n_id} did not get the done receipt") { count(n_id, '[NMK done]') > 0 }
-  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  # O-41：done 之后这个 N 的终端还在（回复列表里不再有它），键入不暂停。
+  until_true("#{n_id} terminal closed after done") { screen.include?("codex native session #{n_id}") }
+  fail("typing paused after done in #{n_id}") if screen.include?('Typing is paused')
+  if @typed_after_done.nil?
+    # 第一次：done 之后接着打的字进这个 N（用户能接着和它聊）。
+    prior = File.size?(input).to_i
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', 'zq9 after done')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    until_true("#{n_id} did not get the typing after done") do
+      File.size?(input).to_i > prior && File.binread(input).byteslice(prior..).include?("zq9 after done\r")
+    end
+    @typed_after_done = n_id
+    puts "PASS O-41: after done the reply pane keeps #{n_id}'s terminal (no pause); typing goes on to it"
+  end
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
 end
 
 # 树上标签为 label 的一行（窄列里标题会被截断，例如带 Blocked 标记时 `fav-delete` 显示为 `fav-del`）：
@@ -627,7 +657,15 @@ begin
   File.write(File.join(web, 'notes.txt'), "user notes\n")
   web_feature = head(web, 'feature')
 
-  nmk = {enabled: true, git_native: true, managers: {m1: 'M1'}}
+  # O-40：旧二进制切过 provider 的台账：n-ws 只在 frank 下有会话（`inactive_codex_sessions`），没有当前 provider
+  # 的会话；旧字段 `continue_sessions` 加载时被忽略。旧会话的 rollout 里有一条没处理完的待处理项。
+  legacy_thread = '01a25cf5-0000-4000-8000-00000000fa11'
+  legacy_rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{legacy_thread}.jsonl")
+  FileUtils.mkdir_p(File.dirname(legacy_rollout))
+  File.write(legacy_rollout, {type: 'event_msg', payload: {type: 'user_message', message: '[NMK] d8 待处理'}}.to_json + "\n")
+  nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
+         inactive_codex_sessions: {frank: {'n-ws' => legacy_thread}},
+         continue_sessions: {'k77' => '01a25cf5-0000-4000-8000-0000000dead0'}}
   # 主 Agent 是 Claude（普通 agent 的 ok 走 UserPromptSubmit hook）；N/M/K 用 Codex 桩（done 走 rollout）。
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       nmk_defaults: {agent: 'codex'},
@@ -980,6 +1018,29 @@ begin
   # 7. 工作区 N。
   node_menu('Workspace mrws', 'Start agent')
   nws = identity('n-ws')
+  # O-40 / O-43：当前 provider 下没有会话、frank 下有：新会话的 developer_instructions 告诉它旧 thread 与 rollout。
+  first = JSON.parse(File.readlines(prefix('n-ws') + '.sessions').last)
+  fail("n-ws resumed a thread it does not have on this provider: #{first}") if first['resumed']
+  told = JSON.parse(nws.fetch('argv')).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail("n-ws not told its frank thread: #{told[-500..]}") unless told.include?(legacy_thread) && told.include?(legacy_rollout) &&
+                                                               told.include?('还没处理完的消息')
+  until_true('n-ws session not registered') { registry.dig('sessions', 'n-ws', 'codex') == first['thread'] }
+  fail('the legacy continue_sessions field survived a save') if registry.key?('continue_sessions')
+  fail('the frank thread left the ledger') unless registry.dig('inactive_codex_sessions', 'frank', 'n-ws') == legacy_thread
+  # 注册之后再启动：resume 自己的新会话，不再提示旧 thread。
+  starts = File.readlines(prefix('n-ws') + '.sessions').size
+  node_menu('Workspace mrws', 'Stop agent')
+  until_true('n-ws not stopped') { registry.dig('agent_configs', 'n-ws', 'stopped') }
+  node_menu('Workspace mrws', 'Start agent')
+  again = until_true('n-ws did not start again') do
+    lines = File.readlines(prefix('n-ws') + '.sessions')
+    JSON.parse(lines.last) if lines.size > starts
+  end
+  fail("n-ws did not resume its own session: #{again}") unless again['resumed'] && again['thread'] == first['thread']
+  nws = identity('n-ws')
+  retold = JSON.parse(nws.fetch('argv')).find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail('n-ws was told its old thread again after registering') if retold.include?(legacy_thread)
+  puts "PASS O-40/O-43: a node switched by an older gsdv (only inactive_codex_sessions.frank) is told its frank thread #{legacy_thread[0, 8]}… and rollout on its first start (pending items included); once registered it resumes without the note"
   fail("n-ws cwd #{nws['cwd']}") unless File.realpath(nws['cwd']) == File.realpath(@workspace)
   rejected(nws, '工作区 N', 'submit', 'development', 'Not mine')
   File.write(body, "# 运维\n\n部署运维。\n")
@@ -1322,10 +1383,44 @@ begin
   fail("#{akid} launch lacks the new provider: #{argv}") unless argv.include?('model_provider="next"')
   instructions = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
   fail("new session not told the old thread: #{instructions[-400..]}") unless instructions.include?(old_thread) && instructions.include?(rollout)
-  until_true('the continue note was not dropped after the new session connected') do
-    !JSON.parse(File.read(@store)).fetch('workspaces').first.dig('nmk', 'continue_sessions', akid)
+  until_true('the new session did not register') { registry.dig('sessions', akid, 'codex') == fresh['thread'] }
+  fail('the old thread is not kept with its provider') unless registry['inactive_codex_sessions'].to_h.values.any? { |threads| threads[akid] == old_thread }
+  # 注册之后再启动：resume 新会话，不再提示旧 thread。
+  starts = File.readlines(prefix(akid) + '.sessions').size
+  k_card_menu(label, 'Restart agent')
+  click('Resume session')
+  confirm = until_true('restart confirmation') { text = screen; text if text.include?('resume its session') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter') if confirm
+  again = until_true("#{akid} did not restart", 30) do
+    lines = File.readlines(prefix(akid) + '.sessions')
+    JSON.parse(lines.last) if lines.size > starts
   end
-  puts "PASS provider switch: #{akid} starts a new session on 'next' and its launch tells it the old thread #{old_thread[0, 8]}… and its rollout"
+  fail("#{akid} did not resume its new session: #{again}") unless again['resumed'] && again['thread'] == fresh['thread']
+  argv = JSON.parse(identity(akid).fetch('argv'))
+  retold = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail("#{akid} was told its old thread again after registering") if retold.include?(old_thread)
+  puts "PASS provider switch: #{akid} starts a new session on 'next' and its launch tells it the old thread #{old_thread[0, 8]}… and its rollout; once registered a restart resumes it without the note"
+
+  # O-42：K 用 depend 等别的变更之后，一轮没有任何命令不算「未交付」（第三轮的 c7 那种仍报，见 O-29 段）。
+  waited = cli(identity(akid), 'depend', cli_change, '--change', audit_change, '--plan', '0')
+  fail("depend reply #{waited}") unless waited['held'] == akid
+  until_true('the depend hold is missing') do
+    registry.dig('changes', audit_change, 'blocks').to_a.any? { |block| block['waits_for'] == cli_change }
+  end
+  rows = journal.size
+  undelivered_before = count('m1', "#{akid} 一轮结束但没交付")
+  File.delete(prefix(akid) + '.busy-done') rescue nil
+  File.write(prefix(akid) + '.busy', '0.5')
+  until_true('the quiet turn after depend did not run') { File.exist?(prefix(akid) + '.busy-done') }
+  until_true('the quiet turn after depend did not end') do
+    journal.drop(rows).any? { |row| row['agent'] == akid && row['ev'] == 'idle' }
+  end
+  sleep 3
+  fail('a quiet turn of a K held by depend was reported as undelivered') if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
+  fail('m1 was told a held K left its work undelivered') if count('m1', "#{akid} 一轮结束但没交付") > undelivered_before
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  fail('the held K card shows 空闲 · 未交付') if screen.include?('空闲 · 未交付')
+  puts "PASS O-42: after #{akid} depends on #{cli_change}, a turn without any command is not reported as undelivered (no journal row, no M line, no card mark)"
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')

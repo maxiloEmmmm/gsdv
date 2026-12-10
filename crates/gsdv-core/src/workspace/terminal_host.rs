@@ -143,15 +143,11 @@ impl WorkspaceTerminalHost {
         let check_input_mode = node.is_some();
         // A new Codex session that replaces one of another provider is told where the old
         // record is: NMK nodes in their instructions, plain agents as their first prompt.
-        let continue_note = workspace
-            .continue_session
-            .as_deref()
-            .filter(|_| {
-                kind == TerminalSurfaceKind::Agent
-                    && workspace.agent_kind == AgentKind::Codex
-                    && agent_session_id.is_none()
-            })
-            .map(crate::terminal_launch::continue_note);
+        let continue_note = (kind == TerminalSurfaceKind::Agent
+            && workspace.agent_kind == AgentKind::Codex
+            && agent_session_id.is_none())
+        .then(|| crate::terminal_launch::continue_note(&workspace.continue_sessions))
+        .flatten();
         if node.is_none()
             && let Some(note) = &continue_note
         {
