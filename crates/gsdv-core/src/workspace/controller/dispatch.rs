@@ -529,7 +529,12 @@ pub trait DispatchActions: WorkspaceHost {
     /// Apply one shared workspace event, forwarding native UI input to its frontend.
     fn apply_workspace_event(&mut self, ctx: &Self::Context, event: AppEvent) {
         match event {
-            AppEvent::LivePanelCommand(id, command) => self.handle_live_panel_command(id, command),
+            AppEvent::LivePanelCommand(id, command) => {
+                // A delayed command addresses the instance it was issued from; only the top one acts.
+                if self.top_input_layer() == Some((id, LayerKind::LivePanel)) {
+                    self.handle_panel_event(PanelAppEvent::Ui(command));
+                }
+            }
             AppEvent::Nmk(event) => self.workspace.handle(event),
             AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(ctx, event),
             AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
@@ -627,7 +632,7 @@ pub trait DispatchActions: WorkspaceHost {
                 self.apply_spec_checkout_committed(ctx, index, workspace_path, result);
             }
             AppEvent::WorkspaceAddPrepared { result } => {
-                self.apply_workspace_add_result(ctx, result);
+                self.apply_workspace_add_result(result);
             }
             AppEvent::WorkspaceDirectoryChangePrepared { result } => {
                 self.apply_workspace_directory_change_result(ctx, result);
@@ -789,7 +794,7 @@ pub trait DispatchActions: WorkspaceHost {
                 self.apply_file_mutation_result(ctx, result);
             }
             AppEvent::WorkspaceCloseSidecarsDeleted { ws, result } => {
-                self.apply_workspace_close_sidecar_result(ctx, ws, result);
+                self.close_workspace_done(ws, result);
             }
             AppEvent::TerminalHostSpawned { key, result } => {
                 let spawned = result.is_ok();

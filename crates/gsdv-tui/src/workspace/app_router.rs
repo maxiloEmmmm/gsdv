@@ -3,15 +3,6 @@
 use super::*;
 
 impl WorkspaceApp {
-    /// 恢复目标工作区的桌面页面，同时保留当前前端的布局。例如在专注列表中切到 B。
-    pub(super) fn remembered_workspace_route(&self, index: usize) -> AppRoute {
-        AppRoute {
-            page: self.common.router.current().page,
-            spotlight: self.common.router.current().spotlight,
-            ..AppRoute::remembered(index, &self.common.workspace.slots)
-        }
-    }
-
     /// 提供字符前端当前页面，例如 TUI 启动后的第一个目的地为 Agents。
     pub(super) fn tui_page(&self) -> Page {
         self.common.router.current().page.unwrap_or_default()

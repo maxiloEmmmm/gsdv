@@ -11,6 +11,13 @@ use shared::{
 };
 use shared::{AppLayer, AppRoute, Page, ScopedLayer};
 type AppEventSender = uiloop::Sender<AppEvent>;
+/// Layers the terminal draws and routes input to; Pomodoro only while resting (core rule).
+const INPUT_LAYERS: shared::LayerMask = shared::LayerMask::of(&[
+    LayerKind::Native,
+    LayerKind::LivePanel,
+    LayerKind::ImageGallery,
+    LayerKind::Pomodoro,
+]);
 use shared::DocumentState;
 use shared::LayerKind;
 
@@ -49,9 +56,6 @@ use std::{env, fs};
 
 #[path = "app_overlay.rs"]
 mod app_overlay;
-
-#[path = "app_dialogs.rs"]
-mod app_dialogs;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
@@ -195,6 +199,7 @@ impl WorkspaceApp {
                 theme::current_mode(),
                 background_runtime,
                 workspace_events,
+                INPUT_LAYERS,
             ),
         };
         app.initialize_spotlight_stopped_order();
@@ -315,20 +320,6 @@ impl WorkspaceApp {
 }
 impl WorkspaceHost for WorkspaceApp {
     type Context = FrontendWake;
-    fn handle_live_panel_command(
-        &mut self,
-        id: uiloop::OverlayId,
-        command: gsdv_core::panel::host::PanelUiCommand,
-    ) {
-        let top = if self.common.router.current().page.is_some() {
-            self.tui_input_layer()
-        } else {
-            self.top_input_layer()
-        };
-        if top == Some((id, LayerKind::LivePanel)) {
-            self.handle_panel_event(crate::workspace::panel::host::PanelAppEvent::Ui(command));
-        }
-    }
     fn apply_local_image_loaded(
         &mut self,
         _ctx: &FrontendWake,
@@ -337,27 +328,6 @@ impl WorkspaceHost for WorkspaceApp {
     ) {
         self.apply_local_image_loaded(path, result)
     }
-    fn apply_workspace_add_result(
-        &mut self,
-        _ctx: &FrontendWake,
-        result: Result<WorkspaceAddTaskResult, String>,
-    ) {
-        self.apply_workspace_add_result(result)
-    }
-    fn apply_workspace_close_sidecar_result(
-        &mut self,
-        _ctx: &FrontendWake,
-        ws: WorkspaceId,
-        result: Result<(), String>,
-    ) {
-        self.apply_workspace_close_sidecar_result(_ctx, ws, result)
-    }
-    fn close_overlay(&mut self, id: uiloop::OverlayId) {
-        self.close_overlay(id)
-    }
-    fn enter_nmk_workspace(&mut self) {
-        self.enter_nmk_workspace()
-    }
     fn handle_remote_agent_image(
         &mut self,
         ctx: &FrontendWake,
@@ -365,17 +335,8 @@ impl WorkspaceHost for WorkspaceApp {
     ) -> RemoteApiResult {
         self.handle_remote_agent_image(ctx, input)
     }
-    fn open_helix_drawer_for_active_workspace(&mut self) {
-        self.open_helix_drawer_for_active_workspace()
-    }
     fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
         self.process_pending_settings_side_effects(ctx)
-    }
-    fn remembered_workspace_route(&self, index: usize) -> AppRoute {
-        self.remembered_workspace_route(index)
-    }
-    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
-        self.reset_workspace_runtime_for_directory_change(index)
     }
     fn spawn_document_load_task(
         &self,
@@ -385,8 +346,5 @@ impl WorkspaceHost for WorkspaceApp {
         markdown_outline_collapsed: bool,
     ) {
         self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
-    }
-    fn sync_live_panel_overlay(&mut self) {
-        self.sync_live_panel_overlay()
     }
 }

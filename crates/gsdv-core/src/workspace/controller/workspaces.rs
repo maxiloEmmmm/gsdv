@@ -62,6 +62,108 @@ pub trait WorkspacesActions: WorkspaceHost {
             self.switch_workspace(index);
         }
     }
+    /// Apply an add-workspace task result: switch to an open one or append the new workspace.
+    ///
+    /// Example: `New("/r/b")` with one open workspace -> b appended at index 1 and shown.
+    fn apply_workspace_add_result(&mut self, result: Result<WorkspaceAddTaskResult, String>) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.set_active_app_dialog(Some(AppDialog::Message {
+                    title: i18n::text(self.app_language, "Add Workspace Failed").to_string(),
+                    message: error,
+                }));
+                return;
+            }
+        };
+        match result {
+            WorkspaceAddTaskResult::Existing { ws, path } => {
+                let runtime = &self.workspace;
+                if let Some(index) = runtime
+                    .slot_index(ws)
+                    .filter(|&index| runtime.slots[index].data.path == path)
+                    .or_else(|| runtime.slot_index_by_path(&path))
+                {
+                    self.switch_workspace(index);
+                }
+                return;
+            }
+            WorkspaceAddTaskResult::New { mut workspace } => {
+                if let Some(index) = self.workspace.slot_index_by_path(&workspace.path) {
+                    self.switch_workspace(index);
+                    return;
+                }
+                if let Some(recent) = self.pending_closed_nmk.remove(&workspace.path) {
+                    workspace.nmk = Arc::unwrap_or_clone(recent);
+                }
+                self.workspace.slots.push(WorkspaceSlot::new(*workspace));
+            }
+        }
+        let ws = self.workspace.slots[self.workspace.slots.len() - 1].id;
+        self.push_effect(Effect::WorkspaceOpened(ws));
+        self.overlays
+            .retain(|_, entry| entry.owner.is_some() || entry.layer.kind() != LayerKind::App);
+        let index = self.workspace.slots.len() - 1;
+        self.workspace.restore_nmk_mode(index);
+        if index == 0 {
+            // 从空窗口打开首个工作区时，用它替换启动占位页。
+            let route = self.remembered_workspace_route(index);
+            self.router.replace(route);
+            self.enter_nmk_workspace();
+        } else {
+            self.activate_workspace_route(index);
+        }
+        self.ensure_active_workspace_visible();
+        self.mark_extra_tools_scan_due();
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+        self.persist_workspaces();
+    }
+    /// Remove a workspace once its sidecars are deleted; a failure only reports.
+    ///
+    /// Example: close the middle of three (rail position 1) -> slot removed, frontends told
+    /// `WorkspaceClosed { position: 1 }`.
+    fn close_workspace_done(&mut self, ws: WorkspaceId, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.set_active_app_dialog(Some(AppDialog::Message {
+                title: i18n::text(self.app_language, "Close Workspace Failed").to_string(),
+                message: error,
+            }));
+            return;
+        }
+        // 找不到说明已经关闭。
+        let Some(index) = self.workspace.slot_index(ws) else {
+            return;
+        };
+        let workspace_path = self.workspace.slots[index].data.path.clone();
+        self.forget_workspace_overlays(index, &workspace_path);
+        let closed = self.workspace.slots.remove(index);
+        self.pending_closed_nmk
+            .insert(closed.data.path, Arc::new(closed.data.nmk));
+        // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。
+        self.close_workspace_panels(&workspace_path);
+        self.forget_closed_workspace(ws, index);
+        self.enter_nmk_workspace();
+        self.ensure_active_workspace_visible();
+        self.mark_extra_tools_scan_due();
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+        self.persist_workspaces();
+        self.push_effect(Effect::WorkspaceClosed {
+            ws,
+            position: index,
+        });
+    }
+    /// Drop runtime state that cannot follow a workspace to a new root.
+    ///
+    /// Example: Agent running in `/repo/a`, switch to `/repo/b` -> no terminal host; frontends
+    /// drop their derived state through `WorkspaceReset`.
+    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
+        let Some(slot) = self.workspace.slots.get_mut(index) else {
+            return;
+        };
+        slot.reset_for_directory_change();
+        let ws = slot.id;
+        self.push_effect(Effect::WorkspaceReset(ws));
+    }
     /// 应用本地 workspace 目录切换后台任务结果。
     ///
     /// 适用场景：目录选择器返回后只切换当前 workspace root。

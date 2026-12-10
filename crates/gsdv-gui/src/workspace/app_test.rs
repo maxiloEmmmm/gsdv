@@ -1790,7 +1790,8 @@ fn close_active_workspace_selects_left_neighbor() {
     });
 
     let middle = app.common.workspace.slots[1].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
+    app.close_workspace_done(middle, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     assert_eq!(app.common.workspace.slots.len(), 2);
     assert_eq!(app.active_workspace(), 0);
@@ -1819,7 +1820,8 @@ fn close_left_workspace_shifts_active_index() {
     });
 
     let left = app.common.workspace.slots[0].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
+    app.close_workspace_done(left, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     assert_eq!(app.common.workspace.slots.len(), 1);
     assert_eq!(app.active_workspace(), 0);
@@ -1872,7 +1874,8 @@ fn close_workspace_keeps_id_keyed_state() {
     app.common.workspace.slots[1].file_check.workflow_reload = true;
     app.common.pending_workflow_agent_binding = Some((right, binding));
 
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
+    app.close_workspace_done(middle, Ok(()));
+    app.apply_effects(&egui::Context::default());
 
     // right keeps its own pending check after moving to rail position 1; middle's is gone with its slot.
     let pending: Vec<_> = app
@@ -1904,7 +1907,8 @@ fn close_workspace_keeps_id_keyed_state() {
     );
 
     // Closing the binding's own workspace drops it instead of pointing at a neighbour.
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), right, Ok(()));
+    app.close_workspace_done(right, Ok(()));
+    app.apply_effects(&egui::Context::default());
     assert!(app.common.pending_workflow_agent_binding.is_none());
     assert_eq!(app.common.workspace.slots.len(), 1);
     assert_eq!(
@@ -3345,7 +3349,8 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
     assert_eq!(app.common.panel_files.len(), 1);
 
     let left = app.common.workspace.slots[0].id;
-    app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
+    app.close_workspace_done(left, Ok(()));
+    app.apply_effects(&egui::Context::default());
     assert!(
         app.common
             .panels

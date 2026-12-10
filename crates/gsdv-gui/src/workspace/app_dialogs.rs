@@ -8,26 +8,6 @@ use egui_antd::{TextKind, typography};
 pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand};
 
 impl GsdvGuiApp {
-    /// 清理和重映射关闭工作区关联的浮层，例如关闭索引 0 时原索引 2 的目标变为 1。
-    pub(super) fn forget_workspace_overlays(&mut self, removed: usize, path: &Path) {
-        self.common.overlays.retain_mut(|_, entry| {
-            if entry.owner.as_deref() == Some(path) {
-                return false;
-            }
-            if let AppLayer::App(dialog) = &mut entry.layer
-                && let Some(target) = dialog.workspace_target_mut()
-            {
-                if *target == removed {
-                    return false;
-                }
-                if *target > removed {
-                    *target -= 1;
-                }
-            }
-            true
-        });
-    }
-
     /// 读取当前工作区的主弹窗，例如 Help -> Some(Help)。
     pub(super) fn active_app_dialog(&self) -> Option<AppDialog> {
         match self.layer(LayerKind::App)? {

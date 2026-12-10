@@ -33,6 +33,18 @@ pub enum Effect {
     WakeAfter(Duration),
     /// Stat the files charts read (`file=`, fetch data) and rebuild the changed blocks.
     CheckChartFiles(FileCheckMode),
+    /// A workspace joined the rail; the GUI applies its runtime fonts.
+    WorkspaceOpened(WorkspaceId),
+    /// The workspace root changed; the frontend drops what it derived from the old root.
+    WorkspaceReset(WorkspaceId),
+    /// The workspace left the rail at this rail position; the frontend drops its derived state
+    /// and retargets index-addressed native layers.
+    WorkspaceClosed {
+        /// Id of the removed workspace.
+        ws: WorkspaceId,
+        /// Rail position it had, e.g. closing the middle of three -> 1.
+        position: usize,
+    },
 }
 
 impl WorkspaceController {

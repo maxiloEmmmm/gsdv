@@ -184,18 +184,6 @@ impl GsdvGuiApp {
         ));
     }
 
-    pub(super) fn open_helix_drawer_for_active_workspace(&mut self) {
-        // 终端已在自己的 Helix 主路由绘制 PTY；后台启动完成不应再打开桌面抽屉。
-        if self.common.workspace.slots.is_empty() {
-            return;
-        }
-        self.set_layer(LayerKind::Terminal, None);
-        self.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
-        self.queue_app_event(AppEvent::Workspace(
-            WorkspaceEvent::SyncTerminalEventRepaintFlags,
-        ));
-    }
-
     /// 切换当前工作区的 Helix 抽屉，例如关闭的抽屉 -> 打开工作区根目录。
     pub(super) fn toggle_helix_drawer(&mut self, ctx: &egui::Context) {
         if self.helix_drawer_is_open() {

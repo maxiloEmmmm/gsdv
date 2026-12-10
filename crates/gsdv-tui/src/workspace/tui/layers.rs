@@ -2,46 +2,9 @@
 use super::*;
 
 impl WorkspaceApp {
-    /// Layers understood by the terminal, bottom to top. Example: skip a work warning until rest.
-    pub(super) fn tui_layers(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = (uiloop::OverlayId, LayerKind)> + '_ {
-        let workspace = self.current_workspace().map(|workspace| &workspace.path);
-        self.common.overlays.iter().filter_map(move |(id, entry)| {
-            if entry.owner.is_some() && entry.owner.as_ref() != workspace {
-                return None;
-            }
-            let kind = entry.layer.kind();
-            match kind {
-                LayerKind::Native | LayerKind::LivePanel | LayerKind::ImageGallery => {
-                    Some((id, kind))
-                }
-                LayerKind::Pomodoro
-                    if self.common.runtime_settings.pomodoro_enabled
-                        && matches!(
-                            self.common.pomodoro.phase,
-                            PomodoroPhase::WaitingForRestQuiet
-                                | PomodoroPhase::Resting
-                                | PomodoroPhase::ReadyToWork
-                        ) =>
-                {
-                    Some((id, kind))
-                }
-                _ => None,
-            }
-        })
-    }
-
-    /// Top terminal overlay, e.g. a newly opened gallery covers a form.
-    pub(in crate::workspace::app) fn tui_input_layer(
-        &self,
-    ) -> Option<(uiloop::OverlayId, LayerKind)> {
-        self.tui_layers().next_back()
-    }
-
     /// Read native TUI controls only when topmost, e.g. a toast does not hide a form.
     pub(super) fn tui_layer(&self) -> Option<&TuiLayer> {
-        let (_, LayerKind::Native) = self.tui_input_layer()? else {
+        let (_, LayerKind::Native) = self.top_input_layer()? else {
             return None;
         };
         match self.layer(LayerKind::Native)? {
@@ -96,7 +59,7 @@ impl WorkspaceApp {
 
     /// Dismiss only the currently focused native instance, e.g. Esc on Pomodoro controls.
     pub(super) fn close_tui_layer(&mut self) {
-        if let Some((id, LayerKind::Native)) = self.tui_input_layer() {
+        if let Some((id, LayerKind::Native)) = self.top_input_layer() {
             self.common.overlays.remove(id);
         }
     }

@@ -20,6 +20,17 @@ pub fn workspace_activity_from_hook_status(status: &str) -> WorkspaceActivity {
 
 /// Shared commands operations for a workspace event loop.
 pub trait CommandActions: WorkspaceHost {
+    /// Show the Helix drawer of the active workspace after its host started.
+    ///
+    /// The terminal shows Helix as its own page, never as a drawer. Example: desktop -> drawer opens.
+    fn open_helix_drawer_for_active_workspace(&mut self) {
+        if self.router.current().page.is_some() || self.workspace.slots.is_empty() {
+            return;
+        }
+        self.set_layer(LayerKind::Terminal, None);
+        self.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
+        self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
+    }
     /// 将 Helix 选中的位置复制给 Agent，例如 main.rs:12。
     fn copy_text_to_agent(&mut self, ctx: &Self::Context, text: &str) {
         if self.copy_to_clipboard_and_paste_to_agent(ctx, text) {

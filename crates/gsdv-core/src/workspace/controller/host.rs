@@ -5,39 +5,18 @@ pub trait WorkspaceHost:
     std::ops::DerefMut<Target = WorkspaceController> + Sized + 'static
 {
     type Context: Clone + Send + Sync + 'static;
-    fn handle_live_panel_command(
-        &mut self,
-        id: uiloop::OverlayId,
-        command: crate::panel::host::PanelUiCommand,
-    );
     fn apply_local_image_loaded(
         &mut self,
         ctx: &Self::Context,
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     );
-    fn apply_workspace_add_result(
-        &mut self,
-        ctx: &Self::Context,
-        result: Result<WorkspaceAddTaskResult, String>,
-    );
-    fn apply_workspace_close_sidecar_result(
-        &mut self,
-        _ctx: &Self::Context,
-        ws: WorkspaceId,
-        result: Result<(), String>,
-    );
-    fn close_overlay(&mut self, id: uiloop::OverlayId);
-    fn enter_nmk_workspace(&mut self);
     fn handle_remote_agent_image(
         &mut self,
         ctx: &Self::Context,
         input: RemoteAgentImage,
     ) -> RemoteApiResult;
-    fn open_helix_drawer_for_active_workspace(&mut self);
     fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
-    fn remembered_workspace_route(&self, index: usize) -> AppRoute;
-    fn reset_workspace_runtime_for_directory_change(&mut self, index: usize);
     fn spawn_document_load_task(
         &self,
         ws: WorkspaceId,
@@ -45,7 +24,6 @@ pub trait WorkspaceHost:
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
     );
-    fn sync_live_panel_overlay(&mut self);
 }
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.
@@ -140,15 +118,20 @@ pub struct WorkspaceController {
     pub pomodoro: PomodoroState,
     /// Frontend work left by core transitions; the frontend drains it after each event.
     pub(crate) effects: Vec<Effect>,
+    /// Layer kinds this frontend routes input to, fixed at construction.
+    pub(crate) input_layers: LayerMask,
 }
 impl WorkspaceController {
     /// Restore saved workspaces and attach their runtime to the frontend queue.
+    ///
+    /// `input_layers` is the frontend's constant input mask, e.g. the TUI routes only its own layers.
     pub fn new(
         value: InitialGuiData,
         agent_launch: crate::agent::AgentLaunchConfig,
         mode: ThemeMode,
         background_runtime: Arc<tokio::runtime::Runtime>,
         workspace_events: AppEventSender,
+        input_layers: LayerMask,
     ) -> Self {
         let workspace = WorkspaceRuntime::new(
             value.workspaces,
@@ -217,6 +200,7 @@ impl WorkspaceController {
             remote_server_task: None,
             pomodoro: PomodoroState::new(Instant::now()),
             effects: Vec::new(),
+            input_layers,
         }
     }
 }

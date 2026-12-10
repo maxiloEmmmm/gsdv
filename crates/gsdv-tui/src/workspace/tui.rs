@@ -1326,14 +1326,14 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         match event {
             AppEvent::FrontendWake => self.ctx.reset(),
             AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(id, delta)) => {
-                if self.app.tui_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                if self.app.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.app.move_image_gallery(id, delta);
                 }
             }
             AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id))
                 if self.app.layer_id(LayerKind::ImageGallery) == Some(id) =>
             {
-                if self.app.tui_input_layer() == Some((id, LayerKind::ImageGallery)) {
+                if self.app.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.app.close_image_gallery(id);
                 }
             }
@@ -2322,7 +2322,7 @@ impl TuiState {
     fn next_pomodoro_countdown_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
         let visible = app.tui_page() == Page::Agents
             || matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
-            || matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)));
+            || matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro)));
         (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
     }
 
@@ -3311,7 +3311,7 @@ impl TuiState {
             "{}:{:?}:{:?}",
             app.active_workspace(),
             app.tui_page(),
-            app.tui_input_layer()
+            app.top_input_layer()
         );
         if app.tui_page() == Page::Agents {
             next.push_str(&format!(
@@ -3397,7 +3397,7 @@ impl TuiState {
     fn refresh_pomodoro_countdown(&mut self, app: &WorkspaceApp) {
         if app.tui_page() != Page::Agents
             && !matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
-            && !matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)))
+            && !matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro)))
         {
             return;
         }
@@ -3420,7 +3420,7 @@ impl TuiState {
             TerminalEvent::Key(key)
                 if key.code == KeyCode::Esc
                     && key.kind == KeyEventKind::Repeat
-                    && app.tui_input_layer().is_some() => {}
+                    && app.top_input_layer().is_some() => {}
             TerminalEvent::Key(_) | TerminalEvent::Mouse(_) | TerminalEvent::Paste(_)
                 if matches!(app.tui_layer(), Some(TuiLayer::Quick(_))) =>
             {
@@ -3448,7 +3448,7 @@ impl TuiState {
             // The selected CLI owns ordinary keys, including Escape, Tab and kitty release events.
             // Route it before workspace shortcuts so commands typed in the PTY stay in that process.
             TerminalEvent::Key(key)
-                if app.tui_input_layer().is_none()
+                if app.top_input_layer().is_none()
                     && self.nmk.terminal_selected(app)
                     && !(key.code == KeyCode::F(8) && key.modifiers.is_empty()) =>
             {
@@ -3458,9 +3458,9 @@ impl TuiState {
             // Shift 本身只驱动原生选区状态机。
             TerminalEvent::Key(key) if is_shift_modifier_key(key.code) => {}
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                if matches!(app.tui_input_layer(), Some((_, LayerKind::ImageGallery))) {
+                if matches!(app.top_input_layer(), Some((_, LayerKind::ImageGallery))) {
                     self.handle_gallery_key(key, app);
-                } else if matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro))) {
+                } else if matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
                     self.handle_rest_key(key, app);
                 } else if matches!(app.tui_layer(), Some(TuiLayer::Pomodoro)) {
                     self.handle_pomodoro_key(key, app);
@@ -3476,7 +3476,7 @@ impl TuiState {
                     self.handle_overlay_key(key, app);
                 } else if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
                     self.handle_menu_key(key, app);
-                } else if matches!(app.tui_input_layer(), Some((_, LayerKind::LivePanel))) {
+                } else if matches!(app.top_input_layer(), Some((_, LayerKind::LivePanel))) {
                     self.handle_live_panel_key(&key, app);
                 } else if self.handle_live_panel_key(&key, app) {
                     // Live Panel：F3 / F4 / F6，modal 可见时接管键盘。
@@ -3684,7 +3684,7 @@ impl TuiState {
     ///
     /// 适用场景：Gallery 独占输入。示例：Right -> 下一张，Esc -> 清空队列。
     fn handle_gallery_key(&mut self, key: KeyEvent, app: &WorkspaceApp) {
-        let Some((id, LayerKind::ImageGallery)) = app.tui_input_layer() else {
+        let Some((id, LayerKind::ImageGallery)) = app.top_input_layer() else {
             return;
         };
         let event = match key.code {
@@ -3889,14 +3889,14 @@ impl TuiState {
     ///
     /// 适用场景：终端粘贴。示例：表单打开时粘贴路径不会误发给 Agent。
     fn handle_paste(&mut self, text: String, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+        if let Some((id, LayerKind::Native)) = app.top_input_layer()
             && let Some(TuiLayer::NmkSettings(table)) = app.tui_layer_mut(id)
         {
             table.paste(&text);
             self.dirty = true;
             return;
         }
-        if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+        if let Some((id, LayerKind::Native)) = app.top_input_layer()
             && let Some(TuiLayer::Form(form)) = app.tui_layer_mut(id)
             && let Some(FormField::Text { value, .. }) = form.fields.get_mut(form.active)
         {
@@ -3904,7 +3904,7 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        if app.tui_input_layer().is_some() {
+        if app.top_input_layer().is_some() {
             return;
         }
         if app.tui_nmk_active() {
@@ -3940,12 +3940,12 @@ impl TuiState {
     fn handle_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         let right = event.kind == MouseEventKind::Down(MouseButton::Right);
         // The front overlay owns its surface, including clicks outside its dialog.
-        if right && app.tui_input_layer().is_some() {
+        if right && app.top_input_layer().is_some() {
             self.open_quick_actions(app, Vec::new());
             return;
         }
         if event.kind == MouseEventKind::Moved {
-            if app.tui_input_layer().is_none()
+            if app.top_input_layer().is_none()
                 && matches!(app.tui_page(), Page::Agents | Page::Workflow)
             {
                 self.update_agent_output_hover(event.column, event.row);
@@ -3965,7 +3965,7 @@ impl TuiState {
             self.handle_overlay_mouse(event, app);
             return;
         }
-        if matches!(app.tui_input_layer(), Some((_, LayerKind::ImageGallery))) {
+        if matches!(app.top_input_layer(), Some((_, LayerKind::ImageGallery))) {
             if let MouseEventKind::Down(MouseButton::Left) = event.kind
                 && let Some(action) = self.hit_regions.left_at(event.column, event.row).cloned()
                 && matches!(
@@ -3981,13 +3981,13 @@ impl TuiState {
             self.handle_pomodoro_mouse(event, app);
             return;
         }
-        if matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro))) {
+        if matches!(app.top_input_layer(), Some((_, LayerKind::Pomodoro))) {
             return;
         }
         if matches!(app.tui_layer(), Some(TuiLayer::Menu(_))) {
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+                    if let Some((id, LayerKind::Native)) = app.top_input_layer()
                         && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
                     {
                         let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
@@ -4001,7 +4001,7 @@ impl TuiState {
             }
             return;
         }
-        if matches!(app.tui_input_layer(), Some((_, LayerKind::LivePanel))) {
+        if matches!(app.top_input_layer(), Some((_, LayerKind::LivePanel))) {
             self.handle_live_panel_mouse(&event, app);
             return;
         }
@@ -4596,7 +4596,7 @@ impl TuiState {
         if event.kind != MouseEventKind::Down(MouseButton::Left) {
             return;
         }
-        let Some((id, LayerKind::Native)) = app.tui_input_layer() else {
+        let Some((id, LayerKind::Native)) = app.top_input_layer() else {
             return;
         };
         let language = app.common.app_language;
@@ -5699,7 +5699,7 @@ impl TuiState {
     ///
     /// 适用场景：Up/Down/Left/Right/Enter/Esc。示例：Right -> 打开二级菜单。
     fn handle_menu_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+        if let Some((id, LayerKind::Native)) = app.top_input_layer()
             && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
         {
             let menu = std::mem::replace(menu, ContextMenu::new(0, 0, Vec::new()));
@@ -5766,7 +5766,7 @@ impl TuiState {
 
     /// 滚轮移动菜单选择。
     fn move_menu_selection(&mut self, forward: bool, app: &mut WorkspaceApp) {
-        if let Some((id, LayerKind::Native)) = app.tui_input_layer()
+        if let Some((id, LayerKind::Native)) = app.top_input_layer()
             && let Some(TuiLayer::Menu(menu)) = app.tui_layer_mut(id)
         {
             menu.move_selection(forward, self.size.1);
@@ -5841,7 +5841,7 @@ impl TuiState {
 
     /// Route a key into the top native terminal dialog, e.g. Escape dismisses just its instance.
     fn handle_overlay_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
-        let Some((id, LayerKind::Native)) = app.tui_input_layer() else {
+        let Some((id, LayerKind::Native)) = app.top_input_layer() else {
             return;
         };
         let language = app.common.app_language;
@@ -6011,7 +6011,7 @@ impl TuiState {
             self.draw_layer(&mut frame, app);
         }
         let cursor = app
-            .tui_input_layer()
+            .top_input_layer()
             .is_none()
             .then_some(self.cursor_position)
             .flatten();
@@ -6798,7 +6798,7 @@ impl TuiState {
 
     /// Paint terminal-visible instances bottom to top, e.g. leave the current form behind the gallery.
     fn draw_layer(&mut self, frame: &mut [RenderLine], app: &mut WorkspaceApp) {
-        let layers: Vec<_> = app.tui_layers().collect();
+        let layers: Vec<_> = app.input_layers_in_scope().collect();
         for (id, kind) in layers {
             self.hit_regions.clear();
             match kind {

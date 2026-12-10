@@ -94,6 +94,28 @@ pub trait PanelActions: WorkspaceHost {
             .has_running_visible(&workspace.path)
             .then_some(LIVE_PANEL_TICK)
     }
+    /// Reconcile the current panel with its workspace's stack entry. Stream updates preserve its ID.
+    ///
+    /// The desktop hides modal panels in spotlight; a terminal page always shows them.
+    /// Example: panel p turns modal at this window size -> LivePanel(p) layer pushed.
+    fn sync_live_panel_overlay(&mut self) {
+        let route = self.router.current();
+        let available = route.page.is_some() || !route.spotlight;
+        let next = self
+            .active_workspace_panels()
+            .and_then(WorkspacePanels::visible)
+            .filter(|panel| available && self.panel_modal_fit.is_modal(panel.layout()))
+            .map(|panel| panel.id.as_str());
+        let old = match self.layer(LayerKind::LivePanel) {
+            Some(AppLayer::LivePanel(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        if old != next {
+            let layer = next.map(|id| AppLayer::LivePanel(id.to_owned()));
+            self.set_layer(LayerKind::LivePanel, layer);
+            self.render_dirty = true;
+        }
+    }
     /// Hide a modal panel while retaining its data for F3. Example: Escape in panel p -> Hide(p).
     fn hide_live_panel_modal(&mut self) {
         if let Some(AppLayer::LivePanel(id)) = self.layer(LayerKind::LivePanel) {

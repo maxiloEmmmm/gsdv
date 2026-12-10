@@ -19,6 +19,43 @@ pub trait NavigationActions: WorkspaceHost {
             ..current
         });
     }
+    /// Whether the NMK view of the active workspace is on screen.
+    ///
+    /// The desktop (no page) always shows it; the terminal only on its Agents page outside
+    /// spotlight. Example: TUI on Directory -> false.
+    fn nmk_view_visible(&self) -> bool {
+        let route = self.router.current();
+        match route.page {
+            None => true,
+            Some(page) => {
+                page == Page::Agents
+                    && !route.spotlight
+                    && self
+                        .current_workspace()
+                        .is_some_and(|ws| ws.nmk.mode.is_nmk())
+            }
+        }
+    }
+    /// Resume the active workspace's NMK agents when its view is visible.
+    ///
+    /// Example: TUI switches back from the workspace terminal to Agents -> agents resume.
+    fn enter_nmk_workspace(&mut self) {
+        if self.nmk_view_visible() {
+            let active = self.active_workspace();
+            self.workspace.resume_nmk_workspace(active);
+        }
+    }
+    /// Route to a workspace's last page, keeping the current layout and terminal page.
+    ///
+    /// Example: TUI on Directory switches to B -> B / Editor on Directory.
+    fn remembered_workspace_route(&self, index: usize) -> AppRoute {
+        let current = self.router.current();
+        AppRoute {
+            spotlight: current.spotlight,
+            page: current.page,
+            ..AppRoute::remembered(index, &self.workspace.slots)
+        }
+    }
     /// 访问工作区上次停留的页面。例如 A / Editor -> B / Editor。
     fn activate_workspace_route(&mut self, index: usize) {
         if index < self.workspace.slots.len() {

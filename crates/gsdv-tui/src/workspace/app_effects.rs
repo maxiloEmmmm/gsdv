@@ -32,6 +32,19 @@ impl WorkspaceApp {
                 // TuiLoop::batch_end registers pending deadlines with uiloop.
                 Effect::WakeAfter(_) => {}
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
+                Effect::WorkspaceClosed { position, .. } => {
+                    // Index-addressed native forms and confirmations follow the closed tab.
+                    self.common
+                        .overlays
+                        .retain_mut(|_, entry| match &mut entry.layer {
+                            AppLayer::Native(layer) => layer
+                                .downcast_mut::<tui_runtime::TuiOverlay>()
+                                .is_none_or(|overlay| overlay.forget_workspace(position)),
+                            _ => true,
+                        });
+                }
+                // The terminal derives nothing per workspace that outlives a frame.
+                Effect::WorkspaceOpened(_) | Effect::WorkspaceReset(_) => {}
             }
         }
     }

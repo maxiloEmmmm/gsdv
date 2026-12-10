@@ -3,12 +3,6 @@ use super::*;
 use gsdv_core::nmk_canvas::NmkCanvasAction;
 pub(super) use gsdv_core::workspace::nmk::WorkspaceNodes;
 impl GsdvGuiApp {
-    /// Resume agents for the desktop workspace after selection, e.g. tab A → tab B.
-    pub(super) fn enter_nmk_workspace(&mut self) {
-        let active = self.active_workspace();
-        self.common.workspace.resume_nmk_workspace(active);
-    }
-
     /// Present one conversation beside the graph, e.g. a selected M leaves the other agents unrendered.
     pub(super) fn nmk_surface(&mut self, ui: &mut Ui) {
         let index = self.active_workspace();

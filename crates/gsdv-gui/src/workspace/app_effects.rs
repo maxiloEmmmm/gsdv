@@ -40,6 +40,16 @@ impl GsdvGuiApp {
                 Effect::Theme(mode) => theme::set_mode(ctx, mode),
                 Effect::WakeAfter(delay) => self.schedule_timed_update(ctx, delay),
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
+                Effect::WorkspaceOpened(_) => {
+                    self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone())
+                }
+                Effect::WorkspaceReset(ws) | Effect::WorkspaceClosed { ws, .. } => {
+                    self.outline_tree_rects.remove(&ws);
+                    self.docs.remove(&ws);
+                    self.outline_favorites_only.remove(&ws);
+                    self.pending_markdown_reparse.remove(&ws);
+                    self.pending_markdown_outline_collapse.remove(&ws);
+                }
                 Effect::NmkModels(path) => {
                     if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
                         self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
