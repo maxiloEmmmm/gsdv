@@ -1,7 +1,9 @@
 ---
 name: gsdv-wf-view
-description: 在 gsdv 的 N:M:K 工作区中按注入的角色工作：N 与用户讨论并写需求文档，M 拆分工作和裁决，K 开发与验证。协议命令见 `"${GSDV_BIN:-gsdv}" nmk --help`，角色细则见 n.md / m.md / k.md。
+description: 仅用于 gsdv 启动时注入了 NMK 角色（`GSDV_NMK_ROLE` 为 n/m/k）的会话：N 与用户讨论并写需求文档，M 拆分和裁决，K 开发与验证。普通 agent 要把工作交给 NMK 用 gsdv-nmk-handoff（`gsdv spec`），不要用本 skill，也不要找 token。
 ---
+
+**先确认身份**：本 skill 只适用于环境里有 `GSDV_NMK_ROLE`（n/m/k）的会话。没有它，你就是普通 agent，不是 N/M/K：用户让你「交给 NMK / 提给 NMK」时用 `gsdv-nmk-handoff` skill，按 `"${GSDV_BIN:-gsdv}" spec --help` 的流程 `spec add-step` / `spec submit`；不要调用 `gsdv nmk`，也不要寻找 token。
 
 用户是架构师，只在 N 中讨论文档、决定架构。多条需求线并行推进：N 写清需求并提交，M 拆分和裁决，K 开发和测试。机械的调度由 gsdv 确定性完成，LLM 只做需要判断的事。
 
