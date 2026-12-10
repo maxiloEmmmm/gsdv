@@ -602,6 +602,9 @@ def round7(tmp, binary)
   # Enter while the N's turn runs answers the provider (an approval, a queued message); it
   # reaches the terminal through the input event but does not open a user turn.
   long_turn(keyboard, 3)
+  # An approval answers a provider dialog: the provider records no user message for it, so
+  # the turn stays gsdv's (a message steered into the turn would count, see nmk_multirepo O-24).
+  File.write(prefix(keyboard) + '.approval', '')
   user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
   rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
   until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }

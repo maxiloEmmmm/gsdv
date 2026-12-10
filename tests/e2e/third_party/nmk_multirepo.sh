@@ -37,6 +37,22 @@
 #    它里面新建 task；其余修改仍被拒。
 # O-08 step N 在连接轮次（Working）中被输入并排队的消息，在它开始的那一轮 submit development 成功。
 # O-05 step N 的 cwd 是所在仓库根，工作区 N 是工作区根；N 的注入带 gsdv-wf（O-02）。
+# 第二轮（orbit 体验）：
+# O-12 gsdv 不往任何仓库目录写文件（没有 gsdv-spec/.gitignore）；O-19 仓库目录切到没有该节点的发版线、
+#    视图切换与重新扫描后，交接仍在（需求树读规格检出）。
+# O-15 仓库目录在 release/1.0 时 `gsdv spec graph` 仍读规格分支 main，图完整，`sources` 写明。
+# O-22 普通 agent：轮次中输入的 ok 排队、在它开启的下一轮生效；该轮里一次失败的模型请求不清掉 ok。
+# O-25 K `depend` 的变更合入后，阻塞项由 gsdv 自动放行（journal auto_continue，没有人点继续）。
+# O-16 [4] 的门槛因前置未合入而 invalid -> Suite 阻塞；前置完成时 gsdv 自动重跑一次并通过；
+#    [前置完成] 列出部分下每个未完成的变更及状态（门槛被挡、合入中）。
+# O-27 有待确认项时 TUI 左下仍显示 M 标签。
+# O-28 已验收轮次再 accept 回复「已验收」；spec 提交信息取节点标题；task 片段可带 `## References` 标题行。
+# G14=b（O-13）工作区 N 能改自己新建、尚未交接的节点；交接后被拒。
+# O-14 step N `request` 上层 task 修改文档：成为 task N 的待确认项（离线补投），task N done 后答复回到
+#    离线的请求方（下次启动补投）。
+# O-24 N 在一轮进行中被插话（Codex steer，不开新轮），同一轮里的 submit 算用户开启；不插话则被拒。
+# O-21 / O-26 provider 429：消费 digest 的那一轮失败 -> 这批消息带中断说明按退避重投、节点终端标题显示
+#    「provider 繁忙」；不是 digest 开启的轮次失败（并发上限）-> K 收到继续说明。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -269,7 +285,7 @@ end
 def accept_change(repo, task, title, n_id, change)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   pick_repo(repo)
-  click("#{task} >_")
+  browse(task)
   node_menu(title, 'Start agent')
   n = identity(n_id)
   received(n_id, change)
@@ -277,7 +293,12 @@ def accept_change(repo, task, title, n_id, change)
   fail("accept did not draft for #{change}: #{drafted}") unless drafted['pending']
   until_true("#{n_id} drafts were not persisted") { registry.dig('drafts', n_id).to_a.any? }
   # 「Awaiting reply」列表里点这个 N 的回复区（行首是 `task / step`），在里面输入 done。
-  tab = "#{task} / #{title}"
+  confirm_done("#{task} / #{title}", n_id)
+end
+
+# 在某个 N 的回复区（「Awaiting reply」列表里行首为 tab 的一行）输入 done，等它的待发出项执行。
+# 示例：confirm_done('api / fav-delete', 'n-…-daux')。
+def confirm_done(tab, n_id)
   # 列表在重排时一次点击可能落空（或开了别的浮层）：Escape 后重点，最多 4 次。
   focused = 4.times.any? do
     frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| line.start_with?(tab) } }
@@ -296,6 +317,60 @@ def accept_change(repo, task, title, n_id, change)
   until_true("#{n_id} did not apply the drafts") { registry.dig('drafts', n_id).to_a.empty? }
   until_true("#{n_id} did not get the done receipt") { count(n_id, '[NMK done]') > 0 }
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+end
+
+# 树上标签为 label 的一行（窄列里标题会被截断，例如带 Blocked 标记时 `fav-delete` 显示为 `fav-del`）：
+# 返回 [行号, 标签起始列, 行文本]。示例：tree_row('fav-delete') -> [3, 1, "fav-del >_ Blocked c5 …"]。
+def tree_row(label)
+  prefixes = label.length.downto([5, label.length].min).map { |n| label[0, n] }
+  until_true("#{label} not in the tree") do
+    lines = screen.lines
+    prefixes.lazy.filter_map do |prefix|
+      pattern = /(?:\A|[\s│])#{Regexp.escape(prefix)}[^ │]* >_/
+      row = lines.index { |line| line.match?(pattern) }
+      next unless row
+      start = lines[row].index(pattern)
+      start += 1 unless lines[row][start..].start_with?(prefix)
+      [row, column(lines[row], lines[row][start..]), lines[row]]
+    end.first
+  end
+end
+
+# 左键点树上一行的标签（进入它的下一列）。示例：browse('fav-delete')。
+def browse(label)
+  row, x, = tree_row(label)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
+end
+
+# 右键树上一行的标签并点菜单项。示例：row_menu('fav-delete', 'Start agent')。
+def row_menu(label, item)
+  row, x, = tree_row(label)
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) }
+  at = menu.lines.index { |line| line.include?(item) }
+  mx = column(menu.lines[at], item) + item.length / 2 + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{mx};#{at + 1}M\e[<0;#{mx};#{at + 1}m")
+end
+
+# 打开树上一行的终端（点它后面的 `>_`）。示例：open_terminal('fav-delete')。
+def open_terminal(label)
+  row, x, line = tree_row(label)
+  x = column(line, line[line.index('>_', line.index(label[0, 5]))..]) + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# `gsdv spec graph` 的 JSON（CLI 进程，与 agent 同样的环境）。示例：spec_graph['sources']。
+def spec_graph
+  out, err, status = Open3.capture3({'HOME' => @home, 'GSDV_WORKSPACE_DIR' => @workspace, 'GSDV_STORE_PATH' => @store},
+                                    @binary, 'spec', 'graph')
+  fail("spec graph: #{err}") unless status.success?
+  JSON.parse(out)
+end
+
+# 仓库目录里没有 gsdv 写下的东西（未跟踪或改动的文件）。示例：clean_repo!(api)。
+def clean_repo!(dir, *paths)
+  dirty = git(dir, 'status', '--porcelain', '--untracked-files=all', '--', *paths)
+  fail("gsdv wrote into #{dir}:\n#{dirty}") unless dirty.empty?
 end
 
 # 变更上的 Land 阻塞项。示例：land_block('c3') -> {"reason" => "前置未完成：…"}。
@@ -366,7 +441,8 @@ begin
     # 从未需要 NMK：没有 M、没有规格检出。
     sleep 2
     fail('M started although NMK was never needed') if File.exist?(prefix('m1') + '.json')
-    fail('spec checkouts exist although NMK was never needed') if Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).any?
+    # O-12：gsdv 不往仓库目录写任何文件（不论视图）。
+    clean_repo!(aapi)
     needs_ok = '先请用户在本对话里回复 ok'
     ok, _, err = spec(plain, 'submit', 'orbit-api#mbliyd', 'no ok yet')
     fail("submit without ok in the Agents view: #{ok} #{err}") if ok || !err.include?(needs_ok)
@@ -398,6 +474,11 @@ begin
     am1 = identity('m1')
     received('m1', "submit #{change} development plan 0 from a plain agent")
     fail('the view left Agents after submit') if registry['enabled']
+    # O-19：Agents 视图下需求树也从规格检出加载；仓库目录仍然干净。
+    until_true('the Agents view did not load the tree from a spec checkout') do
+      Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec', 'orbit-api-*', 'gsdv-spec')).any?
+    end
+    clean_repo!(aapi)
     k = identity(cli(am1, 'dispatch', change, 'Implement mbliyd', '--plan', '0', '--new').fetch('worker_id'))
     kid = k.fetch('GSDV_AGENT_ID')
     received(kid, change)
@@ -468,6 +549,12 @@ begin
       exit
     end
     cases = steps.fetch(ENV.fetch('NMK_SUITE').delete_prefix('s'))
+    # `needs-api` names another repository's file the run needs on its main (like a web Suite that
+    # needs the real api): missing -> no result, which gsdv treats as an environment fault.
+    if File.exist?('needs-api')
+      repo, file = File.read('needs-api').strip.split(':', 2)
+      exit 3 unless system('git', '-C', repo, 'cat-file', '-e', "main:#{file}", err: File::NULL)
+    end
     status = File.exist?('suite-fail') ? 'failed' : 'passed'
     puts JSON.generate(cases: cases.to_h { |name| [name, {status: status}] })
   SUITE
@@ -525,7 +612,7 @@ begin
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
          'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=12',
-         'GSDV_NMK_CONNECT_TIMEOUT_SECS=3']
+         'GSDV_NMK_CONNECT_TIMEOUT_SECS=3', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=claude'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   @nmk_dir = until_true('journal folder missing') do
@@ -544,6 +631,21 @@ begin
   sleep 2
   fail('M started in a workspace without work') if File.exist?(prefix('m1') + '.json')
   puts 'PASS empty ledger: the N:M:K view loads every spec checkout and starts no M'
+  (repos - [web]).each { |dir| clean_repo!(dir) }
+  clean_repo!(web, 'gsdv-spec')
+  puts 'PASS O-12: gsdv wrote nothing into any repository directory (no gsdv-spec/.gitignore)'
+  # O-15：orbit-api 目录切到 release/1.0，spec graph 仍从规格分支 main 读。
+  git(api, 'switch', '-q', 'release/1.0')
+  graph = spec_graph
+  ids = graph['nodes'].map { |node| node['id'] }
+  fail("spec graph lost main's documents with the directory on release/1.0: #{ids.grep(/orbit-api/)}") unless
+    ids.include?('orbit-api#cmyr/daux/mbliyd') && ids.include?('orbit-api#cmyr/daux')
+  fail("spec graph sources #{graph['sources']}") unless graph.dig('sources', 'orbit-api') == {'spec_branch' => 'main'}
+  docs = graph['nodes'].select { |node| node['repo'] == 'orbit-api' }.map { |node| node['document'] }
+  fail("spec graph documents point into the repository directory: #{docs.first}") if docs.any? { |doc| doc.start_with?(api + '/') }
+  clean_repo!(api)
+  git(api, 'switch', '-q', 'main')
+  puts 'PASS O-15: with orbit-api on release/1.0 spec graph still reads its spec branch main (sources says so); the directory stays clean'
 
   # 6. 普通 agent：主 Agent 终端（F8 切到经典视图）。
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
@@ -577,9 +679,17 @@ begin
   fail("a non-ok prompt confirmed: #{row}") unless row['confirmed'] == false
   ok, _, err = spec(plain, 'add-step', 'orbit-web#qkia/m8io', '--title', '收藏排序', '--file', body)
   fail("add-step after a non-ok prompt: #{ok} #{err}") if ok || !err.include?(needs_ok)
+  # O-22：ok 在轮次进行中输入（provider 排队），这一轮结束后由它开启的下一轮算用户开启；那一轮里一次
+  # 失败的模型请求（provider 重连）不结束轮次，ok 仍有效（下面的 add-step / submit 都在这一轮里）。
+  File.write(File.join(@log, 'plain.flap'), '')
+  rows = journal.size
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'ok')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  sleep 0.5
   end_turn.()
-  row = type_line.('ok')
+  row = until_true('the queued ok was not confirmed') { journal.drop(rows).find { |r| r['ev'] == 'spec_ok' } }
   fail("ok was not confirmed: #{row}") unless row['confirmed'] == true && row['typed_ok'] == true
+  until_true('the ok turn had no failed model request') { File.exist?(File.join(@log, 'plain.flapped')) }
   web_main = head(web, 'main')
   added = spec_ok(plain, 'add-step', 'orbit-web#qkia/m8io', '--title', '收藏排序', '--file', body)
   sort_step = added.fetch('node')
@@ -619,6 +729,7 @@ begin
   fail("submit after the turn: #{ok} #{err}") if ok || !err.include?(needs_ok)
   rows = journal.select { |row| row['ev'] == 'spec_ok' }
   fail("spec_ok rows #{rows}") unless rows.map { |row| row['confirmed'] } == [false, true]
+  puts 'PASS O-22: an ok typed during a turn opens the next turn; a failed model request inside it does not end the turn or its ok'
   puts "PASS plain agent: refused without ok (and after a non-ok prompt); ok + UserPromptSubmit lets add-step land on the repository's spec branch and submit open #{changes.size} changes from the step Ns in the classic view, starting M on demand; refused after Stop"
   # 回到 N:M:K 视图继续。
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
@@ -691,48 +802,7 @@ begin
   # 交付：web 两个、api [1]、config [2]、cli [4]。
   [sort_step, '6r6z1y', 'mbliyd', 'n51xrw'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
 
-  # 2+3. [3] 先验收：前置未完成的 Land 阻塞项；同车道后面的 sort_step 照样合入（目录在 feature，只移引用）。
-  accept_change('orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
-  block = until_true('[3] was not held for its prerequisites') { land_block(changes['6r6z1y']) }
-  fail("[3] reason #{block['reason']}") unless block['reason'].start_with?('前置未完成：') &&
-    block['reason'].include?('orbit-api#cmyr/daux/mbliyd（orbit-api#cmyr/daux [1]）') &&
-    block['reason'].include?('orbit-config#np4m/jusc/n51xrw（orbit-api#cmyr/daux [2]）')
-  web_main = head(web, 'main')
-  accept_change('orbit-web', 'board', '收藏排序', sources[sort_step], changes[sort_step])
-  until_true('the change behind [3] did not land') { registry.dig('changes', changes[sort_step], 'landed_at') }
-  fail('[3] landed before its prerequisites') if registry.dig('changes', changes['6r6z1y'], 'landed_at')
-  fail('sort change not on orbit-web main') unless git(web, 'show', "main:#{changes[sort_step]}.txt") == "#{changes[sort_step]} work\n"
-  fail('sort step not ticked on main') unless git(web, 'show', "main:#{board}").include?("## [x]#{sort_step} 收藏排序")
-  fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature' && head(web, 'feature') == web_feature
-  fail('orbit-web user edits touched') unless File.read(File.join(web, 'style.css')).end_with?("/* user edit on feature */\n") &&
-    File.read(File.join(web, 'notes.txt')) == "user notes\n" && !File.exist?(File.join(web, "#{changes[sort_step]}.txt"))
-  puts 'PASS prerequisite: [3] accepted first gets a Land block starting with 前置未完成： and the change behind it in the same lane lands'
-  puts 'PASS directory on feature with uncommitted edits: main moves by ref only; branch, edits and files untouched'
-
-  continues = journal.count { |row| row['ev'] == 'continue' }
-  accept_change('orbit-api', 'fav-delete', '删除收藏接口', sources['mbliyd'], changes['mbliyd'])
-  accept_change('orbit-config', 'routes', '放行删除收藏接口', sources['n51xrw'], changes['n51xrw'])
-  until_true('[1] and [2] did not land') { %w[mbliyd n51xrw].all? { |step| registry.dig('changes', changes[step], 'landed_at') } }
-  fail('[1] not ticked') unless git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md').include?('## [x]mbliyd')
-  fail('[2] not ticked') unless git(config, 'show', 'main:gsdv-spec/ps/np4m.gate/jusc.task-routes.md').include?('## [x]n51xrw')
-  until_true('[3] did not land by itself after its prerequisites', 45) { registry.dig('changes', changes['6r6z1y'], 'landed_at') }
-  fail("[3] kept its block: #{land_block(changes['6r6z1y'])}") if land_block(changes['6r6z1y'])
-  fail('[3] not on orbit-web main') unless git(web, 'show', "main:#{changes['6r6z1y']}.txt") == "#{changes['6r6z1y']} work\n"
-  fail('[3] not ticked') unless git(web, 'show', "main:#{board}").include?('## [x]6r6z1y')
-  fail('someone pressed [Continue]') unless journal.count { |row| row['ev'] == 'continue' } == continues
-  fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
-  puts 'PASS prerequisites done (landed and ticked): the held [3] lands by itself without [Continue] (G4=b)'
-
-  # O-11：[1]、[2] 完成 -> M 收到 [前置完成]，列出 [4] 还没派工的变更。
   cli_change = changes['mcbbp6']
-  released = received('m1', '[前置完成]', 45)
-  # 列出的是这次刚完成、解除了 [4] 最后一个前置的那一个（[2] 后验收）。
-  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 未派工") &&
-    released.include?('orbit-config#np4m/jusc/n51xrw 已完成')
-  fail("[前置完成] lists a part being worked on: #{released}") if released.include?('6r6z1y：')
-  fail('no released row in the journal') unless journal.any? { |row| row['ev'] == 'released' }
-  puts 'PASS O-11: prerequisites done -> M gets [前置完成] listing the released [4] whose change is not dispatched yet'
-
   # O-10：派 [4] 给新 K，K 停在「对话框」（fixture 不 connect）：连接检查生成 ready 阻塞项。
   File.write(File.join(@log, 'hang-k'), '')
   hung = cli(m1, 'dispatch', cli_change, 'Implement mcbbp6', '--plan', '0', '--new').fetch('worker_id')
@@ -752,8 +822,89 @@ begin
   received(hung, "assignment #{cli_change}")
   until_true('the ready block stayed after the K connected') { registry.dig('changes', cli_change, 'blocks').to_a.empty? }
   check_branch.('mcbbp6', cli_repo, 'nmk/main-fav-delete-mcbbp6')
-  deliver(workers['mcbbp6'], cli_change, "#{cli_change}.txt")
+  # O-16：[4] 的门槛要 orbit-api main 上已有 [1] 的交付（像 web 的 Suite 要真实 api）：前置没合入时
+  # Suite 无结果（invalid），自动重试一次后成为 Suite 阻塞项。
+  ctree = tree_of.('mcbbp6')
+  File.write(File.join(ctree, 'needs-api'), "#{api}:#{changes['mbliyd']}.txt\n")
+  File.write(File.join(ctree, "#{cli_change}.txt"), "#{cli_change} work\n")
+  git(ctree, 'add', '--', 'needs-api', "#{cli_change}.txt")
+  git(ctree, 'commit', '-q', '-m', "#{cli_change} work")
+  reply = cli(workers['mcbbp6'], 'result', cli_change, "#{cli_change} done", '--plan', '0')
+  fail("#{cli_change} gate did not queue: #{reply}") unless reply['gate'] == 'queued'
+  until_true('[4] gate did not become a Suite block', 60) do
+    registry.dig('changes', cli_change, 'blocks').to_a.find { |block| block['action'] == 'suite' }
+  end
   puts 'PASS O-10: a K held before nmk connect gets a ready block (journal not_ready, shown on the step); once it connects the block goes and the assignment arrives'
+  # O-25：audit 的 K 用 depend 等 [1]（mbliyd）的变更：生成记着它的阻塞项。
+  audit_k = workers[audit_step]
+  held = cli(audit_k, 'depend', changes['mbliyd'], '--change', changes[audit_step], '--plan', '0')
+  fail("depend reply #{held}") unless held['held'] == audit_k['GSDV_AGENT_ID']
+  depend_block = until_true('depend block missing') do
+    registry.dig('changes', changes[audit_step], 'blocks').to_a.find { |block| block['waits_for'] == changes['mbliyd'] }
+  end
+  fail("depend block #{depend_block}") unless depend_block['action'] == {'work' => {'agent' => audit_k['GSDV_AGENT_ID']}}
+
+  # 2+3. [3] 先验收：前置未完成的 Land 阻塞项；同车道后面的 sort_step 照样合入（目录在 feature，只移引用）。
+  accept_change('orbit-web', 'board', '收藏删除按钮', sources['6r6z1y'], changes['6r6z1y'])
+  block = until_true('[3] was not held for its prerequisites') { land_block(changes['6r6z1y']) }
+  fail("[3] reason #{block['reason']}") unless block['reason'].start_with?('前置未完成：') &&
+    block['reason'].include?('orbit-api#cmyr/daux/mbliyd（orbit-api#cmyr/daux [1]）') &&
+    block['reason'].include?('orbit-config#np4m/jusc/n51xrw（orbit-api#cmyr/daux [2]）')
+  # O-27：[3] 的阻塞项挂在「Awaiting reply」时，左下仍显示 M 标签。
+  until_true('the M tab is hidden by the pending list') do
+    frame = screen
+    frame.include?('Awaiting reply') && frame.lines.any? { |line| line.match?(/\bM1\b/) }
+  end
+  puts 'PASS O-27: with pending items listed the M tab stays visible'
+  web_main = head(web, 'main')
+  accept_change('orbit-web', 'board', '收藏排序', sources[sort_step], changes[sort_step])
+  again = cli(identity(sources[sort_step]), 'accept', changes[sort_step], '1')
+  fail("accept after done: #{again}") unless again['already'] == 'accepted'
+  puts 'PASS O-28: accept of a round already confirmed with done says it is accepted instead of failing' 
+  until_true('the change behind [3] did not land') { registry.dig('changes', changes[sort_step], 'landed_at') }
+  fail('[3] landed before its prerequisites') if registry.dig('changes', changes['6r6z1y'], 'landed_at')
+  fail('sort change not on orbit-web main') unless git(web, 'show', "main:#{changes[sort_step]}.txt") == "#{changes[sort_step]} work\n"
+  fail('sort step not ticked on main') unless git(web, 'show', "main:#{board}").include?("## [x]#{sort_step} 收藏排序")
+  fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature' && head(web, 'feature') == web_feature
+  fail('orbit-web user edits touched') unless File.read(File.join(web, 'style.css')).end_with?("/* user edit on feature */\n") &&
+    File.read(File.join(web, 'notes.txt')) == "user notes\n" && !File.exist?(File.join(web, "#{changes[sort_step]}.txt"))
+  puts 'PASS prerequisite: [3] accepted first gets a Land block starting with 前置未完成： and the change behind it in the same lane lands'
+  puts 'PASS directory on feature with uncommitted edits: main moves by ref only; branch, edits and files untouched'
+
+  continues = journal.count { |row| row['ev'] == 'continue' }
+  accept_change('orbit-api', 'fav-delete', '删除收藏接口', sources['mbliyd'], changes['mbliyd'])
+  accept_change('orbit-config', 'routes', '放行删除收藏接口', sources['n51xrw'], changes['n51xrw'])
+  until_true('[1] and [2] did not land') { %w[mbliyd n51xrw].all? { |step| registry.dig('changes', changes[step], 'landed_at') } }
+  until_true('the depend hold was not released when its change landed') do
+    registry.dig('changes', changes[audit_step], 'blocks').to_a.none? { |block| block['waits_for'] }
+  end
+  received(audit_k['GSDV_AGENT_ID'], "gsdv released the hold on #{changes[audit_step]}")
+  fail('no auto_continue for the depend hold') unless journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == changes[audit_step] }
+  puts 'PASS O-25: a K waiting with depend is released by gsdv when that change lands (auto_continue, no [Continue])' 
+  fail('[1] not ticked') unless git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md').include?('## [x]mbliyd')
+  fail('[2] not ticked') unless git(config, 'show', 'main:gsdv-spec/ps/np4m.gate/jusc.task-routes.md').include?('## [x]n51xrw')
+  until_true('[3] did not land by itself after its prerequisites', 45) { registry.dig('changes', changes['6r6z1y'], 'landed_at') }
+  fail("[3] kept its block: #{land_block(changes['6r6z1y'])}") if land_block(changes['6r6z1y'])
+  fail('[3] not on orbit-web main') unless git(web, 'show', "main:#{changes['6r6z1y']}.txt") == "#{changes['6r6z1y']} work\n"
+  fail('[3] not ticked') unless git(web, 'show', "main:#{board}").include?('## [x]6r6z1y')
+  fail('someone pressed [Continue]') unless journal.count { |row| row['ev'] == 'continue' } == continues
+  fail('orbit-web directory left feature') unless git(web, 'symbolic-ref', '--short', 'HEAD').strip == 'feature'
+  puts 'PASS prerequisites done (landed and ticked): the held [3] lands by itself without [Continue] (G4=b)'
+
+  # O-11 / O-16：[1]、[2] 完成 -> M 收到 [前置完成]，列出部分下每个未完成的变更及状态；[4] 被前置挡住的
+  # 门槛由 gsdv 重跑一次并通过。
+  released = received('m1', '[前置完成]', 45)
+  # 列出的是这次刚完成、解除了 [4] 最后一个前置的那一个（[2] 后验收）。
+  fail("[前置完成] lacks [4]: #{released}") unless released.include?("mcbbp6：#{cli_change} 门槛被挡，gsdv 重跑一次") &&
+    released.include?('orbit-config#np4m/jusc/n51xrw 已完成')
+  fail("[前置完成] lacks the held landing of [3]: #{released}") unless released.include?("6r6z1y：#{changes['6r6z1y']} 合入中")
+  fail('no released row in the journal') unless journal.any? { |row| row['ev'] == 'released' }
+  until_true('[4] Suite gate was not rerun by itself', 60) { registry.dig('changes', cli_change, 'results', workers['mcbbp6'].fetch('GSDV_AGENT_ID')) }
+  fail('[4] kept its Suite block') if registry.dig('changes', cli_change, 'blocks').to_a.any? { |block| block['action'] == 'suite' }
+  fail('no auto_continue for the Suite hold') unless journal.any? { |row| row['ev'] == 'auto_continue' && row['change'] == cli_change }
+  fail('someone pressed [Continue]') unless journal.count { |row| row['ev'] == 'continue' } == continues
+  puts 'PASS O-11/O-16: prerequisites done -> M gets [前置完成] with every open change of the released parts and its state; the Suite gate held by the missing prerequisite reruns by itself and passes'
+
 
   # 8. 发版线：7bajhf 派给 orbit-config 的 K（已落地空闲），它换到 orbit-api 的 worktree 以原会话重启。
   release_head = head(api, 'release/1.0')
@@ -819,6 +970,25 @@ begin
   until_true('handoff mark stayed') { screen.lines.none? { |l| l.include?('[ ▤ ] orbit-worker') && l.include?('Handoff') } }
   puts 'PASS O-06: handing over an existing repository node marks its top bar title; handoff --withdraw removes it before delivery'
 
+  # O-19：交接给 orbit-api 的 fav-delete task（N 未打开），仓库目录切到没有它的 release/1.0，切视图、重新扫描：
+  # 需求树读规格检出，交接仍在；仓库目录不被写。
+  handed = cli(nws, 'handoff', 'orbit-api#cmyr/daux', '协同 task 的契约请和用户再确认一次。')
+  daux_n = handed.fetch('node')
+  git(api, 'switch', '-q', 'release/1.0')
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  until_true('Agents view not shown') { !screen.include?('[ ▤ ]') && !registry['enabled'] }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  until_true('NMK canvas not back') { screen.include?('[ ▤ ]') && registry['enabled'] }
+  quick = 'source tests/e2e/fixtures/tui_quick_action.sh; tui_quick_action "$0" "$1" "$2"'
+  fail('Refresh quick action failed') unless system('bash', '-c', quick, @socket, 'nmk:0.0', 'Refresh')
+  sleep 3
+  fail('the handoff was dropped while the directory was on release/1.0') unless registry.dig('handoffs', daux_n).to_a.size == 1
+  fail('handoff dropped in the journal') if journal.any? { |row| row['ev'] == 'handoff' && row['dropped'] }
+  clean_repo!(api)
+  git(api, 'switch', '-q', 'main')
+  cli(nws, 'handoff', '--withdraw', 'orbit-api#cmyr/daux')
+  puts 'PASS O-19: with orbit-api on release/1.0, a view switch and a rescan keep the handoff (tree from the spec checkout); the directory stays clean'
+
   # O-03：工作区 N 给 orbit-worker 的 root.md 加 `目标分支：main`：提交直接进 main，之后规格分支即 main。
   worker_root = git(worker_repo, 'ls-tree', '-r', '--name-only', 'HEAD', '--', 'gsdv-spec').lines.map(&:strip).find { |f| f.end_with?('.root.md') }
   first = git(worker_repo, 'show', "HEAD:#{worker_root}").lines.first
@@ -835,7 +1005,7 @@ begin
   until_true('picker still says No default branch') { !picker_line(0, 'orbit-worker').include?('No default branch') }
   File.write(old_file, "#{first}\n目标分支：main\n")
   File.write(new_file, "#{first}\n目标分支：main\n\n再加一句。\n")
-  rejected(nws, '工作区 N 只能新建', 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
+  rejected(nws, '工作区 N 只能修改自己新建', 'spec', 'edit', 'orbit-worker', '--old-file', old_file, '--new-file', new_file)
   File.write(body, "# 运维\n\n部署运维。\n")
   deploy_main = head(deploy, 'main')
   project = cli(nws, 'spec', 'add-project', 'orbit-deploy', '--name', 'ops', '--file', body).fetch('node')
@@ -864,11 +1034,30 @@ begin
   fail("new nodes not on orbit-deploy main: #{files}") unless task_file && files.any? { |f| f.end_with?("#{project}.ops/root.md") } &&
     git(deploy, 'show', "main:#{task_file}").include?("]#{step} 按比例放量")
   fail('orbit-deploy main did not move by three commits') unless git(deploy, 'rev-parse', 'main~3').strip == deploy_main
+  # G14=b（O-13）：工作区 N 还能修改自己新建、尚未交接的 task；O-28：提交信息取标题；task 片段可带
+  # `## References` 标题行（old 与 new 都带），只带一边时报清楚的错。
+  task_id = "orbit-deploy##{project}/#{task}"
+  fail("ws_created lacks the task: #{registry['ws_created']}") unless registry['ws_created'].to_a.include?(task_id)
+  File.write(old_file, '')
+  File.write(new_file, "## References\n[1] https://example.com/rollout\n")
+  cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
+  fail("spec commit subject #{git(deploy, 'log', '-1', '--format=%s')}") unless git(deploy, 'log', '-1', '--format=%s').strip == "spec(#{task}): rollout"
+  File.write(old_file, "## References\n[1] https://example.com/rollout\n")
+  File.write(new_file, "## References\n[1] https://example.com/rollout\n[2] https://example.com/rfc\n")
+  cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
+  fail('References edit with the heading did not land') unless git(deploy, 'show', "main:#{task_file}").include?('[2] https://example.com/rfc')
+  File.write(old_file, "[2] https://example.com/rfc\n")
+  File.write(new_file, "## References\n[2] https://example.com/rfc2\n")
+  rejected(nws, '标题行要么 old 与 new 都以它开头', 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
+  puts 'PASS G14=b/O-28: the workspace N edits a task it created (References with their heading); the commit is titled by the node; a one-sided heading is refused clearly'
   handed = cli(nws, 'handoff', "orbit-deploy##{project}/#{task}", '先和用户确认放量比例。')
   fail("handoff #{handed}") unless handed['delivered'].to_s.include?('opens')
   task_n = handed.fetch('node')
   until_true('handoff not in the ledger') { registry.dig('handoffs', task_n).to_a.size == 1 }
   rejected(nws, '工作区 N', 'submit', 'smoke', 'Not mine either')
+  fail('the handed-off task is still owned by the workspace N') if registry['ws_created'].to_a.include?(task_id)
+  rejected(nws, '工作区 N 只能修改自己新建', 'spec', 'edit', task_id, '--old-file', new_file, '--new-file', old_file)
+  puts 'PASS G14=b: after handoff the task belongs to its N and the workspace N may no longer edit it' 
   pick_repo('orbit-deploy')
   pick(1, 'ops') unless screen.include?('>_ ops▾')
   until_true('ops project not selected') { screen.include?('>_ ops▾') }
@@ -922,6 +1111,86 @@ begin
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts "PASS O-08: a message typed during the N's connect turn opens the next turn as the user's; submit development succeeds"
   puts 'PASS O-05/O-02: a step N runs in its repository root (the workspace N in the workspace root) and gets the current gsdv-wf'
+
+  # O-14：step N（mbliyd）请上层 task（fav-delete）修改文档。task N 不在线：请求是它打开后的第一条
+  # digest 里的待确认项；请求方随后下线，task N done 后的答复在请求方下次启动时补投。
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  pick_repo('orbit-api')
+  browse('fav-delete')
+  node_menu('删除收藏接口', 'Start agent') unless (Process.kill(0, File.readlines(prefix(sources['mbliyd']) + '.pids').last.to_i) rescue false)
+  requester = identity(sources['mbliyd'])
+  request = cli(requester, 'request', 'orbit-api#cmyr/daux', '契约：删除接口成功返回 204，写进 task 的流程')
+  decision = request.fetch('decision_id')
+  daux_n = request.fetch('source_n')
+  fail("request #{request}") unless daux_n.end_with?('-daux')
+  until_true("decision #{decision} is not a request in the ledger") { registry.dig('decisions', decision, 'kind') == 'request' }
+  rejected(requester, 'your own node', 'request', sources['mbliyd'], 'x')
+  node_menu('删除收藏接口', 'Stop agent')
+  until_true('requester not stopped') { registry.dig('agent_configs', sources['mbliyd'], 'stopped') }
+  row_menu('fav-delete', 'Start agent')
+  daux = identity(daux_n)
+  received(daux_n, "request #{decision} from #{sources['mbliyd']}")
+  drafted = cli(daux, 'answer', decision, '已写进 task 流程：删除成功返回 204')
+  fail("answer did not draft: #{drafted}") unless drafted['pending']
+  confirm_done('api / fav-delete', daux_n)
+  until_true('request not answered') { registry.dig('decisions', decision, 'answer') }
+  pick_repo('orbit-api')
+  browse('fav-delete')
+  node_menu('删除收藏接口', 'Start agent')
+  received(sources['mbliyd'], "answer #{decision} to your request from #{daux_n}")
+  puts 'PASS O-14: a step N requests a change of its task document; the offline task N gets it as a pending item, and its answer reaches the offline requester on its next start'
+
+  # O-24：task N 在一轮进行中（provider 把用户消息并进这一轮，不开新轮）里 submit：没插话被拒，插话算用户开启。
+  rows = journal.size
+  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  until_true('task N turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
+  File.write(prefix(daux_n) + '.go', '')
+  ran = until_true('the in-turn submit did not run') { JSON.parse(File.read(prefix(daux_n) + '.ran')) if File.size?(prefix(daux_n) + '.ran') }
+  fail("submit in a gsdv turn without the user: #{ran}") if ran['status'] == 0 || !ran['err'].include?('这一轮不是由用户开启')
+  File.delete(prefix(daux_n) + '.ran')
+  until_true('task N turn did not end') { !File.exist?(prefix(daux_n) + '.busy-running') }
+  File.write(prefix(daux_n) + '.busy-run', ['submit', 'smoke', '按删除流程走一遍'].to_json)
+  until_true('task N second turn did not start') { File.exist?(prefix(daux_n) + '.busy-running') }
+  open_terminal('fav-delete')
+  sleep 0.5
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', '按删除流程跑一次 smoke')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  until_true('typed line not recorded') { File.binread(prefix(daux_n) + '.stdin').include?("smoke\r") rescue false }
+  File.write(prefix(daux_n) + '.go', '')
+  ran = until_true('the steered submit did not run') { JSON.parse(File.read(prefix(daux_n) + '.ran')) if File.size?(prefix(daux_n) + '.ran') }
+  fail("submit after the user steered into the turn: #{ran}") unless ran['status'] == 0 && ran['out'].include?('change_id')
+  fail('no turn_check row') unless journal.drop(rows).any? { |row| row['ev'] == 'turn_check' && row['user_prompts'].to_i >= 1 }
+  tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  puts 'PASS O-24: a submit inside a gsdv turn is refused, and allowed once the user steered a message into that turn'
+
+  # O-21：消费 digest 的那一轮被 provider 以 429 结束 -> 这批消息带中断说明按退避重投；终端标题显示原因。
+  akid = audit_k.fetch('GSDV_AGENT_ID')
+  File.write(prefix(akid) + '.fail-next', 'exceeded retry limit, last status: 429 Too Many Requests')
+  cli(m1, 'tell', akid, 'provider failure probe', '--change', changes[audit_step])
+  until_true('the failing turn did not run') { File.exist?(prefix(akid) + '.failed') }
+  retry_row = until_true('no provider_retry row') { journal.find { |row| row['ev'] == 'provider_retry' && row['agent'] == akid } }
+  fail("provider_retry #{retry_row}") unless retry_row['kind'] == 'provider 繁忙' && retry_row['events'].to_i >= 1
+  again = until_true('the batch was not re-delivered', 30) do
+    probes = digests(akid).select { |digest| digest.include?('provider failure probe') }
+    probes.last if probes.size >= 2
+  end
+  fail("re-delivery lacks the note: #{again}") unless again.include?('上一轮被 provider 中断（provider 繁忙')
+  # 打开这个 K 的终端：标题带 provider 繁忙与原因。
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  quick_open = audit_k['GSDV_AGENT_ID']
+  label = registry.dig('workers', quick_open, 'label').to_s
+  label = quick_open.upcase if label.empty?
+  click(label)
+  until_true('the K terminal header lacks the provider status') { screen.include?('provider 繁忙') && screen.include?('429') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  puts 'PASS O-21: a digest turn failed with 429 -> the same messages come back after the backoff with a note; the K terminal header names the provider failure'
+  # O-26：不是 digest 开启的轮次（长时间工作）被账号并发上限打断 -> K 收到继续说明，不静默停摆。
+  File.write(prefix(akid) + '.fail-turn', 'stream disconnected before completion: Concurrency limit exceeded for account, please retry later')
+  note = until_true('no continue note after the interrupted turn', 30) do
+    digests(akid).find { |digest| digest.include?('Concurrency limit exceeded') }
+  end
+  fail("continue note #{note}") unless note.include?('上一轮被 provider 中断')
+  puts 'PASS O-26: a work turn interrupted by the account concurrency limit -> the K gets a note to continue after the backoff'
 
   # 5. 仓库重名：old/orbit-api。
   dup = File.join(@workspace, 'old', 'orbit-api')

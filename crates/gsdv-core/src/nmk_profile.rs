@@ -69,6 +69,8 @@ pub enum WorkerStatus {
     Idle,
     /// 进程启动后一直没有连接 gsdv（可能停在交互对话框），派工送不到。
     NotReady,
+    /// provider 失败了它的上一轮（429、过载、并发上限），gsdv 正按退避重投。
+    ProviderRetry,
     /// 已停放，派工会自动恢复。
     Parked,
     /// 被重复熔断停下，只有用户能恢复。
@@ -84,6 +86,7 @@ impl WorkerStatus {
             Self::Busy => "忙",
             Self::Idle => "空闲",
             Self::NotReady => "未就绪（未连接，可能停在对话框）",
+            Self::ProviderRetry => "provider 失败，gsdv 重试中",
             Self::Parked => "停放",
             Self::Tripped => "熔断",
             Self::Stopped => "用户停止",

@@ -39,6 +39,10 @@ pub struct NmkBlock {
     pub reason: String,
     /// Unix milliseconds when it was first produced.
     pub since: u64,
+    /// The change this hold waits for (`depend FIX`, O-25): when it lands gsdv continues the
+    /// hold once by itself, e.g. Some("c7"); None for holds only the user releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
 }
 
 /// Keep at most one item per action, e.g. a second refusal of c84's landing updates the first.
@@ -70,6 +74,7 @@ impl Blocks for Vec<NmkBlock> {
             action,
             reason: reason.to_owned(),
             since: now,
+            waits_for: None,
         });
         true
     }

@@ -36,6 +36,16 @@ impl<D: Default> WorkspaceRuntime<D> {
             .is_some_and(|node| node.stalled)
     }
 
+    /// The provider-failure status of a node while gsdv re-delivers after a backoff, e.g. k4
+    /// -> Some("provider 繁忙，30 秒后重试（第 1 次）：…429…"); None when its last turn was fine.
+    pub fn nmk_provider_retry(&self, path: &Path, id: &str) -> Option<&str> {
+        let view = self.nmk_view(path)?;
+        view.mailboxes
+            .get(id)
+            .filter(|mailbox| mailbox.provider_failures > 0)?;
+        view.statuses.get(id).map(String::as_str)
+    }
+
     /// Check if the active NMK view needs animation frames, e.g. an unopened pane has no running turn.
     pub fn nmk_has_busy_node(&self, index: usize) -> bool {
         self.slots

@@ -62,6 +62,20 @@ pub trait CommandActions: WorkspaceHost {
             }
             hook::AGENT_FILES_KEY => {
                 if let Ok(files) = serde_json::from_str::<AgentFilesHookData>(&event.data) {
+                    // A plain agent (NMK nodes never send this) wrote a spec document directly:
+                    // NMK reads the spec branch, so the user should know it went nowhere (O-18).
+                    if let Some(path) = files.paths.iter().find(|path| {
+                        path.components()
+                            .any(|part| part.as_os_str() == crate::workflow::GSDV_SPEC_DIR)
+                    }) {
+                        self.push_toast(
+                            format!(
+                                "An agent edited {} directly: specs are written only by `gsdv spec` commands (to the spec branch); NMK does not see this edit",
+                                path.display()
+                            ),
+                            ToastLevel::Warning,
+                        );
+                    }
                     self.queue_agent_file_check(&files.workspace, &files.paths);
                 }
             }
@@ -101,11 +115,19 @@ pub trait CommandActions: WorkspaceHost {
             self.workspace
                 .spec_agent_prompt(&workspace_path, &status.agent_id, None, prompt);
         }
-        self.workspace.spec_agent_activity(
-            &workspace_path,
-            &status.agent_id,
-            activity == crate::data::WorkspaceActivity::Busy,
-        );
+        // Only turn boundaries count: a failed model request (status error) is retried by the
+        // provider inside the same turn, so it neither ends the turn nor its ok (O-22).
+        match activity {
+            crate::data::WorkspaceActivity::Busy => {
+                self.workspace
+                    .spec_agent_activity(&workspace_path, &status.agent_id, true)
+            }
+            crate::data::WorkspaceActivity::Idle => {
+                self.workspace
+                    .spec_agent_activity(&workspace_path, &status.agent_id, false)
+            }
+            crate::data::WorkspaceActivity::Error | crate::data::WorkspaceActivity::Unknown => {}
+        }
         let normalized_workspace = workspace_path.canonicalize().unwrap_or(workspace_path);
         let mut render_changed = false;
         let mut session_changed = false;

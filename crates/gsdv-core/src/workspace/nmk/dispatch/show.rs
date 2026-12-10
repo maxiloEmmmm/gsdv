@@ -216,6 +216,6 @@ impl<D: Default> WorkspaceRuntime<D> {
         json!({"role":"n","scope":crate::nmk_model::WORKSPACE_SCOPE,
             "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
             "handoffs":state.handoffs,
-            "graph":"run `\"$GSDV_BIN\" spec graph` for every node and reference"})
+            "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

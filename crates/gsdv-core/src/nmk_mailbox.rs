@@ -144,6 +144,16 @@ pub struct Mailbox {
     pub failures: u32,
     /// A flush is in flight; new entries wait for its confirmation.
     pub in_flight: bool,
+    /// The last batch handed to a Codex agent, kept until the turn that consumed it ended
+    /// without a provider error (O-21); a failed turn puts it back.
+    pub unconfirmed: Vec<MailEntry>,
+    /// How the agent's last turn ended is being read from its rollout; the next flush waits
+    /// so a new batch does not replace the one that turn may have lost.
+    pub checking: bool,
+    /// Consecutive turns the provider failed (429, overload, dropped stream).
+    pub provider_failures: u32,
+    /// No flush before this moment: the backoff after a provider failure.
+    pub retry_at: Option<Instant>,
 }
 
 impl Mailbox {
@@ -208,5 +218,15 @@ impl Mailbox {
         self.oldest = None;
         self.failures = 0;
         self.in_flight = false;
+        self.unconfirmed.clear();
+        self.checking = false;
+        self.provider_failures = 0;
+        self.retry_at = None;
+    }
+
+    /// Whether an entry with this hash waits for its turn's outcome, e.g. a re-sent dispatch
+    /// while the turn that got the first copy still runs -> true.
+    pub fn unconfirmed_contains(&self, hash: u64) -> bool {
+        self.unconfirmed.iter().any(|entry| entry.hash == hash)
     }
 }

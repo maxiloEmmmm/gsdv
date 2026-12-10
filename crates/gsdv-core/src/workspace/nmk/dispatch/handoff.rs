@@ -26,10 +26,11 @@ impl<D: Default> WorkspaceRuntime<D> {
         if target == WORKSPACE_N {
             return Err("hand a node over to its own N, not to the workspace N".into());
         }
-        let created = self
+        let spec_id = self
             .nmk_requirement(index, &target)
-            .zip(self.nmk_view(&self.slots[index].data.path))
-            .is_some_and(|(node, view)| view.ws_created.contains(&node.spec_id));
+            .map(|node| node.spec_id.clone())
+            .unwrap_or_default();
+        let created = self.slots[index].data.nmk.ws_owns(&spec_id);
         let handoff = NmkHandoff {
             from: actor.to_owned(),
             text: text.to_owned(),
@@ -50,6 +51,8 @@ impl<D: Default> WorkspaceRuntime<D> {
             .entry(target.clone())
             .or_default()
             .push(handoff);
+        // Handing a node over ends the workspace N's ownership of it (G14=b).
+        state.ws_created.remove(&spec_id);
         let running = self.nmk_host_running(index, &target);
         nmk_journal::record(
             &self.slots[index].data.path,

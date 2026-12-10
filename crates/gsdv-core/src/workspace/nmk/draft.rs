@@ -36,6 +36,25 @@ impl<D: Default> WorkspaceRuntime<D> {
     /// Queue a validated N decision and replace its previous version for the same target.
     pub(super) fn nmk_draft(&mut self, index: usize, actor: &str, action: Action) -> Reply {
         let state = &mut self.slots[index].data.nmk;
+        // Accepting a round the user already confirmed with `done` is a no-op, not an error
+        // (O-28): the N often repeats `accept` after `[NMK done]`.
+        if let Action::Review {
+            change,
+            round,
+            feedback: None,
+        } = &action
+            && let Some(found) = state.changes.get(change.as_str())
+            && found.source_n == actor
+            && found.reviews.iter().any(|review| {
+                review.round == *round
+                    && review.status == crate::nmk_model::NmkReviewStatus::Accepted
+            })
+        {
+            return Ok(
+                json!({"already": "accepted", "change": change, "round": round,
+                "next": "这一轮已经验收通过（用户已输入 done），不需要再 accept；按 [NMK done] 报告的结果继续。"}),
+            );
+        }
         action.validate(state, actor)?;
         let label = action.label();
         let rows = state.drafts.entry(actor.to_owned()).or_default();

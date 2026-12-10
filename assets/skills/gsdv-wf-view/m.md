@@ -24,7 +24,7 @@
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
 - 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
 - 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
-- 前置（协同文档里的 `（前置：[1]）`）只挡合入：gsdv 照常把后者交给你派工，合入时才排在前者之后。后者需要前者的产物才能开工时（例如按版本固定依赖、需要 bump 到前者合入后的提交），先不派，等前置完成：前置部分完成时 gsdv 给你一条 `[前置完成]`，列出因此解除前置、仍未派工或在等待的部分，你再决定现在派工。不需要前者产物的照常并行派工。
+- 前置（协同文档里的 `（前置：[1]）`）只挡合入：gsdv 照常把后者交给你派工，合入时才排在前者之后。后者需要前者的产物才能开工时（例如按版本固定依赖、需要 bump 到前者合入后的提交），先不派，等前置完成：前置部分完成时 gsdv 给你一条 `[前置完成]`，列出因此解除前置的部分里每个未完成的变更和它的状态（未派工、开发中及其 K、等待中、门槛被挡、等验收），你再决定现在派工或 `tell` 在做的 K 接入前者的产物。不需要前者产物的照常并行派工。被前置挡住的合入、因前置未合入而被挡的 Suite 门槛由 gsdv 各自动重做一次；K 用 `depend` 等的变更合入时，gsdv 自动放行它。
 - 工作需要等待别的条件（另一个 N 的变更、外部依赖）时，用 `block CHANGE "原因" [--worker K]` 生成一条阻塞项，原因写清在等什么，例如“等 c90 合入：它改了共用的租约接口”。gsdv 不理解原因，也不会自动解除：它出现在该变更 N 的待确认区和画布上，用户点 [继续] 或在 N 里输入 done 才解除，届时你（和 K）会收到通知。合入被挡、Suite 环境故障也会生成阻塞项，由用户处理，你不需要 `run` 或重试。
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A "等 c90 合入"`。问题属于 A 自己的 step 时照常在 A 里处理。
 - 配套改动：K 用 `ask` 告诉你 A 需要别的仓库里的一处改动时，`report A 仓库名 TEXT`（或 `仓库名#pppp/tttt` 指向具体的 project / task），写清要改什么、为什么。那个节点的 N 和用户确认后建一个小 step，由新 step 的 N 提交；答复带回新 step。A 要等它时照旧 `depend` 或 `block`。
@@ -58,9 +58,9 @@
 ## 例子
 
 ```sh
-"$GSDV_BIN" nmk dispatch c7 '删除接口与迁移，写入 src/store/；接口 delete_category() 返回 Result<(), InUse>' --plan 0 --to k3
-"$GSDV_BIN" nmk dispatch c9 '计划页空态 UI；背景：store 的 delete_category() 已在 c7 定义' --plan 0 --new --label '计划页'
-"$GSDV_BIN" nmk tell k4 'delete_category() 返回 Result<(), InUse>，InUse 时显示提示' --change c7
-"$GSDV_BIN" nmk await c7
-"$GSDV_BIN" nmk report c9 lpsjl1 '公共租约收尾在锁已被别人释放时报 EPERM；复现：k1 在隔离夹具里 lease-release 两次；影响 c9 的 GUI 验收'
+"${GSDV_BIN:-gsdv}" nmk dispatch c7 '删除接口与迁移，写入 src/store/；接口 delete_category() 返回 Result<(), InUse>' --plan 0 --to k3
+"${GSDV_BIN:-gsdv}" nmk dispatch c9 '计划页空态 UI；背景：store 的 delete_category() 已在 c7 定义' --plan 0 --new --label '计划页'
+"${GSDV_BIN:-gsdv}" nmk tell k4 'delete_category() 返回 Result<(), InUse>，InUse 时显示提示' --change c7
+"${GSDV_BIN:-gsdv}" nmk await c7
+"${GSDV_BIN:-gsdv}" nmk report c9 lpsjl1 '公共租约收尾在锁已被别人释放时报 EPERM；复现：k1 在隔离夹具里 lease-release 两次；影响 c9 的 GUI 验收'
 ```

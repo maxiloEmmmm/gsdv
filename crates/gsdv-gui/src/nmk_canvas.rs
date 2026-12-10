@@ -68,14 +68,15 @@ pub fn show(
             );
             ui.separator();
             let replies = gsdv_core::nmk_replies::pending_tabs(view.state, view.requirements);
-            if replies.is_empty() {
-                if let Some(next) = manager_group(ui, &view, graph, &busy, &mut node_menu) {
-                    action = Some(next);
-                }
-            } else {
+            // Pending items take at most half of the lower area and scroll; the manager group
+            // (M tabs, K cards and their terminals) stays reachable below them (O-27).
+            if !replies.is_empty() {
+                let most = (ui.available_height() * 0.5).floor();
                 ui.strong(gsdv_core::i18n::text(view.language, "Awaiting reply"));
                 ant::AntScrollArea::vertical()
                     .id_salt("nmk-replies")
+                    .max_height(most)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for reply in replies {
                             let description = reply.description(view.language);
@@ -111,12 +112,16 @@ pub fn show(
                             }
                         }
                     });
+                ui.separator();
+            }
+            if let Some(next) = manager_group(ui, &view, graph, &busy, &mut node_menu) {
+                action = Some(next);
             }
         });
     action
 }
 
-/// Draw the manager and worker group when its pane has no pending replies, e.g. M1 -> K1.
+/// Draw the manager and worker group below any pending replies, e.g. M1 -> K1.
 fn manager_group(
     ui: &mut Ui,
     view: &DesktopView<'_>,

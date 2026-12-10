@@ -48,6 +48,9 @@ pub struct WorkspaceNodes {
     pub(super) flush_scheduled: BTreeSet<String>,
     /// Change lines each manager saw in its last digest, for the ledger delta.
     pub(super) digest_lines: BTreeMap<String, BTreeMap<String, String>>,
+    /// Managers whose next digest carries their recovery summary: that digest has no ledger
+    /// delta (the summary lists the open changes), whatever moved since it was written.
+    pub(super) summary_pending: BTreeSet<String>,
     /// When each running K became idle without work, for automatic parking.
     pub(super) idle_since: BTreeMap<String, Instant>,
     /// Workers whose worktree is being prepared; they start once it is ready.
@@ -96,9 +99,6 @@ pub struct WorkspaceNodes {
     /// The agent that paused the workspace with `halt`, kept until its turn ends or the
     /// deadline passes so its command result is recorded, e.g. ("m1", now + 60 s).
     pub(super) halting: Option<(String, Instant)>,
-    /// Graph IDs of nodes the workspace N created in this run, e.g. {"orbit-deploy#a1b2"}: a
-    /// handoff to one of them says "created" rather than "existing".
-    pub(super) ws_created: BTreeSet<String>,
     /// Development submits whose K portrait is being built, as (manager, change); the
     /// manager's digest waits for it, e.g. ("m1", "c84").
     pub(super) profiling: BTreeSet<(String, String)>,
@@ -117,7 +117,7 @@ pub struct LiveNode {
     /// Discards delayed events from previous instances.
     pub(super) generation: u128,
     /// Provider for this instance's transcript.
-    kind: AgentKind,
+    pub(super) kind: AgentKind,
     /// Model and effort passed to this generation, e.g. an active M keeps its launch settings.
     model: String,
     /// Reasoning level passed to this generation.
@@ -140,6 +140,11 @@ pub struct LiveNode {
     /// Enter pressed while a turn ran (e.g. gsdv's `nmk connect`): the provider queues that
     /// message and runs it as the next turn, which is then a user turn.
     pub(super) queued_enter_at: Option<Instant>,
+    /// Wall-clock time of that Enter, to find the message in the provider's record when Codex
+    /// steers it into the running turn instead of starting a new one (O-24).
+    pub(super) queued_enter_wall: Option<chrono::DateTime<chrono::Utc>>,
+    /// Wall-clock start of the current (or last) turn, to read how it ended (O-21).
+    pub(super) turn_started_wall: Option<chrono::DateTime<chrono::Utc>>,
     /// The one-shot connect check found no registered session: the provider is likely held by
     /// an interactive dialog; cleared when the session registers.
     pub(super) stalled: bool,
@@ -272,11 +277,15 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.nmk_merge_managers(index);
         let slot = &self.slots[index];
         let state = &slot.data.nmk;
+        // M's recovery summary lists every open change with its lane, which the first spec
+        // load settles: M resumes once that load is in (the load calls back here).
+        let loaded = slot.nmk.as_ref().is_some_and(|view| view.facts.loaded);
         // M starts on demand: only with work in the ledger or mail waiting (an event that
         // arrived during the git check). Without work no idle M is kept.
         let managers: Vec<_> = state
             .managers
             .keys()
+            .filter(|_| loaded)
             .filter(|id| !state.agent_config(id).stopped)
             .filter(|id| {
                 crate::nmk_scheduler::manager_has_open_work(state, id)
@@ -557,6 +566,10 @@ impl<D: Default> WorkspaceRuntime<D> {
                 self.nmk_retry_prerequisites(index);
                 // Lanes wait for the first load (targets and prerequisites come from the graph).
                 self.nmk_run_merge(index);
+                if first_load {
+                    // An M with open work waited for the first load (its summary lists lanes).
+                    self.resume_nmk_workspace(index);
+                }
                 if resume {
                     // Ks that waited for the first load to learn their repository start now.
                     self.nmk_resume_workers(index);
@@ -567,15 +580,19 @@ impl<D: Default> WorkspaceRuntime<D> {
         }
     }
 
-    /// Drop handoffs to nodes that left a loaded repository (the document was removed): their
-    /// N will never open. A repository missing from the load keeps its handoffs.
+    /// Drop handoffs to nodes that left a repository loaded from its spec branch (the document
+    /// was removed): their N will never open. Other repositories keep their handoffs.
     /// Example: n-ws handed off task c3d4, the user deleted it -> the handoff goes.
     fn nmk_drop_stale_handoffs(&mut self, index: usize) {
+        let facts = self.nmk_facts(index);
         let requirements = self.nmk_requirements(index);
         let ids: BTreeSet<&str> = requirements.iter().map(|node| node.id.as_str()).collect();
+        // Only a repository read from its spec branch can say a node is gone; one read from its
+        // directory (no spec branch yet) may simply sit on another branch (O-19).
         let repos: Vec<String> = requirements
             .iter()
             .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Repo)
+            .filter(|node| facts.spec_branches.contains_key(&node.repo))
             .map(|node| format!("{}-", node.id))
             .collect();
         let stale: Vec<String> = self.slots[index]
@@ -603,10 +620,11 @@ impl<D: Default> WorkspaceRuntime<D> {
         self.mark_workspace_store_dirty();
     }
 
-    /// Tell M about parts whose prerequisites completed since `old` and that still have open
-    /// changes nobody works on: prerequisites only hold landing (G3), so M decides whether the
-    /// later part needs the earlier one's result before it starts (a pinned version, a bump).
-    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工".
+    /// Tell M about parts whose prerequisites completed since `old`, with every open change
+    /// below them (undispatched, in progress, waiting): prerequisites only hold landing (G3),
+    /// so M decides whether a later part needs the earlier one's result now (a pinned version,
+    /// a bump). Suite holds on those changes are continued once (O-16).
+    /// Example: common#7a95g2 ticked -> m1 gets "[前置完成] … - api#…/mbliyd：c7 未派工；c8 开发中（k3）".
     fn nmk_notify_released(&mut self, index: usize, old: &crate::spec_graph::Graph) {
         let facts = self.nmk_facts(index);
         let released = super::coord::Index::new(
@@ -626,10 +644,14 @@ impl<D: Default> WorkspaceRuntime<D> {
         waited.dedup();
         let lines: Vec<String> = released.iter().map(super::coord::Released::line).collect();
         let text = format!(
-            "[前置完成] {} 已完成。因此解除前置的部分（仍未派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），现在可以派工；不需要的照常处理。",
+            "[前置完成] {} 已完成。因此解除前置的部分与其中每个未完成的变更（未派工 / 已派工 / 等待中）：\n{}\n前置只挡合入：需要前者的产物才能开工的（例如按版本固定依赖、需要 bump），未派工的现在可以派工，已派工的可 `tell` 对应 K 现在接入；被前置挡住的合入与门槛由 gsdv 各重做一次，`depend` 等这个变更的 K 由 gsdv 放行。",
             waited.join("，"),
             lines.join("\n")
         );
+        let suite_holds: Vec<(String, u64)> = released
+            .iter()
+            .flat_map(|part| part.suite_holds.iter().cloned())
+            .collect();
         crate::nmk_journal::record(
             &self.slots[index].data.path,
             NmkEvent::Released,
@@ -640,6 +662,12 @@ impl<D: Default> WorkspaceRuntime<D> {
             crate::nmk_model::FIRST_MANAGER,
             None,
             crate::nmk_mailbox::MailEntry::new(None, text),
+        );
+        // A Suite gate held while the prerequisite was missing runs once more (O-16).
+        self.nmk_auto_continue(
+            index,
+            suite_holds,
+            &format!("prerequisites {} done", waited.join(",")),
         );
     }
 
@@ -1010,7 +1038,7 @@ impl<D: Default> WorkspaceRuntime<D> {
             String::new()
         };
         let role_prompt = format!(
-            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"$GSDV_BIN\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}{document_rules}",
+            "Your gsdv NMK role is {}. Node ID: {id}. Scope: {scope}.\nThe running gsdv supplied the current gsdv-wf-view instructions below. Follow them directly. Run gsdv commands through \"${{GSDV_BIN:-gsdv}}\" nmk ... so they address this workspace.\n{}\n\n{context}{role_rules}{document_rules}",
             role.as_str(),
             include_str!("../../../../../assets/skills/gsdv-wf-view/SKILL.md")
         );
@@ -1248,6 +1276,8 @@ impl<D: Default> WorkspaceRuntime<D> {
                 delivered_at: None,
                 user_enter_at: None,
                 queued_enter_at: None,
+                queued_enter_wall: None,
+                turn_started_wall: None,
                 stalled: false,
                 development_requested: false,
                 audit: None,
@@ -1255,8 +1285,14 @@ impl<D: Default> WorkspaceRuntime<D> {
             },
         );
         let mailbox = view.mailboxes.entry(id.clone()).or_default();
-        // A fresh process never saw the in-flight batch of the previous one.
+        // A fresh process never saw the in-flight batch of the previous one, and the turn-end
+        // verdict and provider backoff of the old process no longer apply (its recovery
+        // summary or backlog replaces the unconfirmed batch).
         mailbox.in_flight = false;
+        mailbox.checking = false;
+        mailbox.unconfirmed.clear();
+        mailbox.provider_failures = 0;
+        mailbox.retry_at = None;
         let mut told_resume = false;
         let mut handed = false;
         if let Some(summary) = recovery
@@ -1267,10 +1303,10 @@ impl<D: Default> WorkspaceRuntime<D> {
             handed = role == NmkRole::K;
             mailbox.requeue(vec![crate::nmk_mailbox::MailEntry::recovery(summary)]);
             if role == NmkRole::M {
-                // The summary already lists every open change; the next ledger delta starts
-                // from it instead of repeating the whole ledger (accepted changes included).
-                view.digest_lines
-                    .insert(id.clone(), crate::nmk_digest::manager_lines(&ws.nmk, &id));
+                // The summary already lists every open change; the digest carrying it has no
+                // ledger delta and the next delta starts from that digest (lanes a resumed K
+                // settles in between are not repeated as the whole ledger).
+                view.summary_pending.insert(id.clone());
             }
         } else if let Some(note) = ws
             .nmk

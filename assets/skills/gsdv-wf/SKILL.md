@@ -61,7 +61,7 @@ References use paper style: cite `[n]` in the text and list entries at the end �
 - A step, task or project target is a **part**. `（前置：[a]，[b]）` may follow a part entry and only names other part entries of the same list: this part lands only after those parts are done.
 - **Self first**: a step lists only documents, code and URLs. Coordination across parts is written in a task or project; a task or project that lists parts is a coordination item, done when its own children and every listed part are done.
 - Work owned by someone else outside gsdv is a plain reference (URL or document), never a part.
-- After changing references run `gsdv spec graph` and check two things before handing off: no cycle (two items waiting for each other), and no node with reference in-degree above 1 (two coordination items competing for one part). Fix a competition with the user: split the part, or lift both into one shared coordination item that the two lines reference.
+- After changing references run `"${GSDV_BIN:-gsdv}" spec graph` and check two things before handing off: no cycle (two items waiting for each other), and no node with reference in-degree above 1 (two coordination items competing for one part). Fix a competition with the user: split the part, or lift both into one shared coordination item that the two lines reference.
 
 ## What each document says
 

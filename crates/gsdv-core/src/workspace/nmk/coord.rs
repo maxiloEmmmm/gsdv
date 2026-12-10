@@ -126,9 +126,12 @@ pub struct Released {
     pub part: String,
     /// Prerequisites that just completed, e.g. [`orbit-common#a1b2/c3d4/7a95g2`].
     pub waited: Vec<String>,
-    /// Open changes below the part not being worked on: (change, why), e.g.
-    /// ("c7", "未派工") or ("c9", "等待中：等 common 合入").
+    /// Every open change below the part with where it stands: (change, state), e.g.
+    /// ("c7", "未派工"), ("c8", "开发中（k3）") or ("c9", "等待中：k5 waits for the fix c7").
     pub changes: Vec<(String, String)>,
+    /// Suite holds on those changes, continued once now that the prerequisites are in
+    /// (O-16): (change, block ID).
+    pub suite_holds: Vec<(String, u64)>,
 }
 
 impl Released {
@@ -271,6 +274,7 @@ impl<'a> Index<'a> {
                 continue;
             }
             let mut changes = Vec::new();
+            let mut suite_holds = Vec::new();
             for step in graph.reachable_steps(part) {
                 if graph.nodes[step].checked {
                     continue;
@@ -280,15 +284,33 @@ impl<'a> Index<'a> {
                 };
                 for id in self.open.get(n.id.as_str()).into_iter().flatten() {
                     let change = &self.state.changes[*id];
-                    let held = change.blocks.iter().find(|block| {
+                    let first_line = |block: &crate::nmk_block::NmkBlock| {
+                        block.reason.lines().next().unwrap_or_default().to_owned()
+                    };
+                    let work = change.blocks.iter().find(|block| {
                         matches!(block.action, crate::nmk_block::BlockedAction::Work { .. })
                     });
-                    if let Some(block) = held {
-                        let reason = block.reason.lines().next().unwrap_or_default();
-                        changes.push(((*id).to_owned(), format!("等待中：{reason}")));
-                    } else if phase(change) == Phase::Submitted {
-                        changes.push(((*id).to_owned(), "未派工".to_owned()));
-                    }
+                    let suite = change
+                        .blocks
+                        .iter()
+                        .find(|block| block.action == crate::nmk_block::BlockedAction::Suite);
+                    let why = if let Some(block) = work {
+                        format!("等待中：{}", first_line(block))
+                    } else if let Some(block) = suite {
+                        suite_holds.push(((*id).to_owned(), block.id));
+                        format!("门槛被挡，gsdv 重跑一次：{}", first_line(block))
+                    } else {
+                        match phase(change) {
+                            Phase::Submitted => "未派工".to_owned(),
+                            Phase::Working => {
+                                format!("开发中（{}）", change.current_workers().join("、"))
+                            }
+                            Phase::Delivered => "已交付，门槛或试用中".to_owned(),
+                            Phase::Review => "等用户验收".to_owned(),
+                            Phase::Landing => "合入中（被前置挡住的合入由 gsdv 重做）".to_owned(),
+                        }
+                    };
+                    changes.push(((*id).to_owned(), why));
                 }
             }
             if !changes.is_empty() {
@@ -297,6 +319,7 @@ impl<'a> Index<'a> {
                     part: graph.nodes[part].id.clone(),
                     waited: from.iter().map(|at| graph.nodes[*at].id.clone()).collect(),
                     changes,
+                    suite_holds,
                 });
             }
         }

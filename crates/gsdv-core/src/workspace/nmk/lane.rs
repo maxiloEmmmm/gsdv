@@ -1136,6 +1136,8 @@ impl<D: Default> WorkspaceRuntime<D> {
                 );
                 self.mark_workspace_store_dirty();
                 self.mark_nmk_topology_dirty(index);
+                // Holds that wait for this change (`depend`) are continued once now (O-25).
+                self.nmk_release_dependents(index, change_id);
                 if ticked {
                     // The step was checked off with the squash: the spec checkout and the
                     // graph follow, and landings waiting for it are redone (G4=b).
