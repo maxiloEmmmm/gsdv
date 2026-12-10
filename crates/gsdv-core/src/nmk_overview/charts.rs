@@ -41,7 +41,7 @@ pub fn lanes(facts: &Facts) -> Chart {
             },
             "y": {"nice": true},
         },
-        "axis": {"x": {"title": false}, "y": {"title": "变更数", "labelFormatter": ",.0f"}},
+        "axis": {"x": {"title": false}, "y": {"title": "变更数", "labelFormatter": ",.0f", "tickFilter": "d % 1 === 0"}},
         "legend": {"color": {"position": "top"}},
         "animate": {"update": {"duration": 600}},
     });
