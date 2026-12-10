@@ -205,7 +205,7 @@ impl GsdvGuiApp {
             .overlays
             .retain(|_, entry| entry.owner.is_some() || entry.layer.kind() != LayerKind::App);
         let index = self.common.workspace.slots.len() - 1;
-        self.restore_nmk_mode(index);
+        self.common.workspace.restore_nmk_mode(index);
         if index == 0 {
             // 从空窗口打开首个工作区时，用它替换启动占位页。
             self.common

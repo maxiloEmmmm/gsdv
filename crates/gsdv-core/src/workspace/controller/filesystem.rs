@@ -340,13 +340,13 @@ pub trait FsActions: WorkspaceHost {
     /// Stat one workspace's visible paths off the UI thread.
     ///
     /// Example: Outline tab, `README.md` open -> stats the root dir and `README.md`.
-    fn spawn_file_check(&self, ctx: &Self::Context, index: usize, mode: FileCheckMode) {
+    fn spawn_file_check(&self, _ctx: &Self::Context, index: usize, mode: FileCheckMode) {
         let slot = &self.workspace.slots[index];
         let ws = slot.id;
         let workspace_path = slot.data.path.clone();
         let scope = visible_file_scope(slot);
         let tx = self.events.clone();
-        let wake = self.wake(ctx);
+        let wake = self.port.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let Ok(stamps) = crate::task::spawn_blocking(move || scope.stamp()).await else {
                 return;

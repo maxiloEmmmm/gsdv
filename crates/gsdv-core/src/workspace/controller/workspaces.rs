@@ -133,7 +133,7 @@ pub trait WorkspacesActions: WorkspaceHost {
                     .retain(|_, entry| entry.owner.as_ref() != Some(&old_path));
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
-                self.restore_nmk_mode(index);
+                self.workspace.restore_nmk_mode(index);
                 self.activate_workspace_route(index);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
@@ -776,7 +776,7 @@ pub trait WorkspacesActions: WorkspaceHost {
     /// subagent as its last tab and active slot.
     fn move_subagent_to_grid_cell(
         &mut self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         index: usize,
         source_row_index: usize,
         source_column_index: usize,
@@ -847,7 +847,7 @@ pub trait WorkspacesActions: WorkspaceHost {
         }
         self.persist_workspaces();
         self.request_app_repaint();
-        self.wake(ctx).request_repaint();
+        self.port.request_repaint();
     }
     /// Returns the current subagent index inside one workspace.
     fn subagent_index(&self, index: usize, id: &str) -> Option<usize> {
@@ -1103,7 +1103,7 @@ pub trait WorkspacesActions: WorkspaceHost {
     }
     /// 标记 workspace metadata 和 subagent sidecar 需要异步保存。
     fn persist_workspaces(&mut self) {
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
     }
 }
 impl<H: WorkspaceHost> WorkspacesActions for H {}

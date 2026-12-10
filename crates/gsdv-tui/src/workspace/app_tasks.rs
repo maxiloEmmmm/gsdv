@@ -44,8 +44,7 @@ impl WorkspaceApp {
         markdown_outline_collapsed: bool,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
+        let port = self.common.port.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
                 Ok(text) => gsdv_core::task::spawn_blocking(move || shared::LoadedText {
@@ -66,9 +65,7 @@ impl WorkspaceApp {
             });
             // The request is made by the task because completion may happen
             // after the dispatch-triggered frame has already been consumed.
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
+            port.request_repaint();
         });
     }
 }

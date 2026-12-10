@@ -29,7 +29,14 @@ impl GsdvGuiApp {
                 }));
             }
         }
-        markdown_preview::decorate_images(&mut blocks, &markdown_file, &self.common.local_images);
+        markdown_preview::decorate_images(
+            &mut blocks,
+            &markdown_file,
+            local_image::LocalImages {
+                store: &self.common.local_images,
+                textures: &self.local_image_textures,
+            },
+        );
         blocks
     }
 
@@ -73,7 +80,10 @@ impl GsdvGuiApp {
         markdown_preview::decorate_images(
             &mut view.markdown_preview_blocks,
             markdown_path,
-            &self.common.local_images,
+            local_image::LocalImages {
+                store: &self.common.local_images,
+                textures: &self.local_image_textures,
+            },
         );
         view.markdown_preview_metrics = None;
         view.markdown_preview_metrics_width = 0.0;
@@ -88,15 +98,20 @@ impl GsdvGuiApp {
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
-        let gallery = self
-            .common
-            .local_images
-            .finish_request(ctx, path.clone(), result);
+        let gallery = self.local_image_textures.finish(
+            ctx,
+            &mut self.common.local_images,
+            path.clone(),
+            result,
+        );
         for index in 0..self.common.workspace.slots.len() {
             self.decorate_document_images(index);
         }
         self.live_panel_view
-            .decorate_markdown_images(&self.common.local_images);
+            .decorate_markdown_images(local_image::LocalImages {
+                store: &self.common.local_images,
+                textures: &self.local_image_textures,
+            });
         if gallery && self.common.local_images.ready(&path).is_some() {
             self.show_gallery_image(path);
         }
@@ -175,17 +190,20 @@ impl GsdvGuiApp {
                 ant::divider(ui, None);
                 if let Some(path) = current {
                     ant::typography(ui, ant::TextKind::Secondary, path.display().to_string());
-                    if let Some(image) = self.common.local_images.ready(path) {
+                    let images = local_image::LocalImages {
+                        store: &self.common.local_images,
+                        textures: &self.local_image_textures,
+                    };
+                    if let Some(image) = images.image_ref(path) {
                         let available = ui.available_size();
-                        let original =
-                            Vec2::new(image.decoded.width as f32, image.decoded.height as f32);
+                        let original = Vec2::new(image.width as f32, image.height as f32);
                         let scale = (available.x / original.x)
                             .min(available.y / original.y)
                             .clamp(0.01, 1.0);
                         ui.centered_and_justified(|ui| {
-                            ui.add(egui::Image::new((image.texture.id(), original * scale)));
+                            ui.add(egui::Image::new((image.texture_id, original * scale)));
                         });
-                    } else if let Some(error) = self.common.local_images.error(path) {
+                    } else if let Some(error) = images.error(path) {
                         ant::typography(ui, ant::TextKind::Danger, error);
                     } else {
                         ant::spin(ui, "");

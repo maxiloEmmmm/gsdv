@@ -83,7 +83,7 @@ impl GsdvGuiApp {
             }
         }
         if changed {
-            self.mark_workspace_store_dirty();
+            self.common.workspace.mark_workspace_store_dirty();
         }
     }
 
@@ -176,9 +176,9 @@ impl GsdvGuiApp {
         markdown_outline_collapsed: bool,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
-        let fonts = self.common.app_repaint_ctx.clone();
+        let fonts = self.egui_ctx.clone();
         let dark = self.common.workspace.theme_mode == theme::ThemeMode::Dark;
         let origin = self.markdown_origin(Some(&absolute));
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
@@ -245,7 +245,7 @@ impl GsdvGuiApp {
     /// Dispatches explicit filesystem mutations away from update.
     pub(super) fn spawn_file_mutation_task(&self, task: FileMutationTask) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let event = match task {
@@ -325,7 +325,7 @@ impl GsdvGuiApp {
     /// Dispatches screenshot image persistence away from update.
     pub(super) fn spawn_screenshot_save_task(&self, path: PathBuf, image: Arc<egui::ColorImage>) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let event_path = path.clone();

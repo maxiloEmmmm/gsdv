@@ -550,9 +550,10 @@ impl WorkspaceApp {
     pub(super) fn apply_tui_action(&mut self, ctx: &FrontendWake, action: TuiAppAction) {
         match action {
             TuiAppAction::Acknowledge => {}
-            TuiAppAction::ManageNmk(path, id, action) => {
-                self.apply_nmk_agent_action(&path, &id, action)
-            }
+            TuiAppAction::ManageNmk(path, id, action) => self
+                .common
+                .workspace
+                .apply_nmk_agent_action(&path, &id, action),
             TuiAppAction::NmkSettingsEdit(parent, edit) => {
                 if let Some(TuiLayer::NmkSettings(table)) = self.tui_layer_mut(parent) {
                     table.apply(edit);
@@ -560,8 +561,10 @@ impl WorkspaceApp {
                 }
             }
             TuiAppAction::NmkWorkspaceModels(path, models, defaults) => {
-                self.apply_nmk_defaults(defaults);
-                self.apply_nmk_workspace_models(&path, models);
+                self.common.workspace.apply_nmk_defaults(defaults);
+                self.common
+                    .workspace
+                    .apply_nmk_workspace_models(&path, models);
             }
             TuiAppAction::SelectWorkspace(index) => self.switch_workspace(index),
             TuiAppAction::SelectAgent {
@@ -1284,7 +1287,7 @@ pub fn run_tui(fps: u16) -> Result<()> {
         app.app_event_tx.coalescer(|| AppEvent::FrontendWake),
         app.common.workspace.background_runtime.handle().clone(),
     );
-    app.set_tui_page(TuiMainView::Agents);
+    app.set_tui_page(Page::Agents);
     app.attach_frontend_runtime(&ctx);
 
     let mut session = termframe::Session::builder()
@@ -1716,24 +1719,6 @@ struct AgentOutputHover {
     start_column: usize,
     /// token 结束字符列。
     end_column: usize,
-}
-
-/// TUI 当前占据主区域的一级视图。
-///
-/// 适用场景：底栏在 Agent、Workflow 与 workspace terminal 间切换。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum TuiMainView {
-    /// 多 Agent 主视图。
-    #[default]
-    Agents,
-    /// 只读 Workflow 浏览器。
-    Workflow,
-    /// Finder 风格的 Markdown 目录浏览器。
-    Directory,
-    /// 当前 workspace 的交互式 terminal。
-    Terminal,
-    /// 当前 workspace 的嵌入式 Helix。
-    Helix,
 }
 
 /// 当前 workspace terminal 的差量渲染缓存。
@@ -2325,7 +2310,7 @@ impl TuiState {
 
     /// 番茄倒计时可见时，按秒检查剩余分钟是否变化。
     fn next_pomodoro_countdown_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
-        let visible = app.tui_page() == TuiMainView::Agents
+        let visible = app.tui_page() == Page::Agents
             || matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
             || matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)));
         (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
@@ -2335,7 +2320,7 @@ impl TuiState {
     ///
     /// 适用场景：专注模式后台状态变化。示例：全部活跃 -> 保持当前 Agent。
     fn sync_spotlight_rank_target(&mut self, app: &WorkspaceApp) {
-        if app.tui_page() != TuiMainView::Agents
+        if app.tui_page() != Page::Agents
             || !app.common.router.current().spotlight
             || !app.common.spotlight_rank_mode
         {
@@ -2379,12 +2364,12 @@ impl TuiState {
             }
             return;
         }
-        if app.tui_page() != TuiMainView::Agents && !self.layout_restore_regions.is_empty() {
+        if app.tui_page() != Page::Agents && !self.layout_restore_regions.is_empty() {
             self.layout_restore_regions.clear();
             self.dirty = true;
         }
         match app.tui_page() {
-            TuiMainView::Workflow => {
+            Page::Workflow => {
                 let index = app.active_workspace();
                 let should_load = app
                     .common
@@ -2462,14 +2447,14 @@ impl TuiState {
                 }
                 return;
             }
-            TuiMainView::Directory => {
+            Page::Directory => {
                 if !self.visible_panes.is_empty() {
                     self.visible_panes.clear();
                     self.dirty = true;
                 }
                 return;
             }
-            TuiMainView::Terminal => {
+            Page::Terminal => {
                 if !self.visible_panes.is_empty() {
                     self.visible_panes.clear();
                     self.dirty = true;
@@ -2477,7 +2462,7 @@ impl TuiState {
                 self.sync_workspace_terminal(app, ctx);
                 return;
             }
-            TuiMainView::Helix => {
+            Page::Helix => {
                 if !self.visible_panes.is_empty() {
                     self.visible_panes.clear();
                     self.dirty = true;
@@ -2485,7 +2470,7 @@ impl TuiState {
                 self.sync_helix_terminal(app);
                 return;
             }
-            TuiMainView::Agents => {}
+            Page::Agents => {}
         }
         let next = self.compute_pane_layout(app);
         if pane_layout_fingerprint(&next.panes) != pane_layout_fingerprint(&self.visible_panes)
@@ -2569,7 +2554,7 @@ impl TuiState {
     ///
     /// 适用场景：同一 Agent 可出现在多个 pane，不能用 AgentTarget 猜焦点。示例：重复 target -> 仅 row/column 匹配项为 true。
     fn pane_is_focused(&self, app: &WorkspaceApp, pane: &PaneLayout) -> bool {
-        if app.common.router.current().spotlight || app.tui_page() == TuiMainView::Workflow {
+        if app.common.router.current().spotlight || app.tui_page() == Page::Workflow {
             return self.focused_target.as_ref() == Some(&pane.target);
         }
         app.common
@@ -2607,7 +2592,7 @@ impl TuiState {
     /// 适用场景：异步加载、保存或 watcher 刷新到达。示例：保存成功 -> dirty 清除。
     fn sync_markdown_workbenches(&mut self, app: &WorkspaceApp) {
         let changed = match app.tui_page() {
-            TuiMainView::Agents if app.tui_nmk_active() => {
+            Page::Agents if app.tui_nmk_active() => {
                 let ws = &app.common.workspace.slots[app.active_workspace()].data;
                 app.common
                     .workspace
@@ -2628,7 +2613,7 @@ impl TuiState {
                         )
                     })
             }
-            TuiMainView::Workflow => column_browser::sync_workflow_workbenches(
+            Page::Workflow => column_browser::sync_workflow_workbenches(
                 &self.workflow_browser,
                 app.common
                     .workspace
@@ -2645,7 +2630,7 @@ impl TuiState {
                     .map(|workspace| workspace.path.as_path())
                     .unwrap_or_else(|| Path::new(".")),
             ),
-            TuiMainView::Directory => column_browser::sync_directory_workbench(
+            Page::Directory => column_browser::sync_directory_workbench(
                 &self.directory_browser,
                 app.common
                     .workspace
@@ -2654,7 +2639,7 @@ impl TuiState {
                     .map(|slot| &slot.document),
                 &mut self.markdown_workbenches,
             ),
-            TuiMainView::Agents | TuiMainView::Terminal | TuiMainView::Helix => false,
+            Page::Agents | Page::Terminal | Page::Helix => false,
         };
         if changed {
             self.dirty = true;
@@ -3207,11 +3192,11 @@ impl TuiState {
             return;
         }
         self.nmk.unmount_terminal();
-        if matches!(app.tui_page(), TuiMainView::Terminal | TuiMainView::Helix) {
+        if matches!(app.tui_page(), Page::Terminal | Page::Helix) {
             let cache = match app.tui_page() {
-                TuiMainView::Terminal => self.workspace_terminal.as_mut(),
-                TuiMainView::Helix => self.helix_terminal.as_mut(),
-                TuiMainView::Agents | TuiMainView::Workflow | TuiMainView::Directory => None,
+                Page::Terminal => self.workspace_terminal.as_mut(),
+                Page::Helix => self.helix_terminal.as_mut(),
+                Page::Agents | Page::Workflow | Page::Directory => None,
             };
             if let Some(cache) = cache
                 && cache.source.update(
@@ -3268,7 +3253,10 @@ impl TuiState {
     /// 适用场景：控制 Busy 动画生命周期。示例：同 column 的非活动 Busy tab -> true。
     fn has_visible_busy_agent(&self, app: &WorkspaceApp) -> bool {
         if app.tui_nmk_active() {
-            return app.nmk_has_busy_node(app.active_workspace())
+            return app
+                .common
+                .workspace
+                .nmk_has_busy_node(app.active_workspace())
                 || app
                     .current_workspace()
                     .is_some_and(|ws| gsdv_core::nmk_canvas::rechecking(&ws.nmk));
@@ -3284,7 +3272,7 @@ impl TuiState {
                     == WorkspaceActivity::Busy
             })
         });
-        if pane_busy || app.tui_page() != TuiMainView::Agents || self.sidebar_collapsed {
+        if pane_busy || app.tui_page() != Page::Agents || self.sidebar_collapsed {
             return pane_busy;
         }
         if app.common.router.current().spotlight {
@@ -3315,7 +3303,7 @@ impl TuiState {
             app.tui_page(),
             app.tui_input_layer()
         );
-        if app.tui_page() == TuiMainView::Agents {
+        if app.tui_page() == Page::Agents {
             next.push_str(&format!(
                 ":{}:{}:{:?}:{:?}:{}:{}:{}",
                 app.common.router.current().spotlight,
@@ -3363,7 +3351,7 @@ impl TuiState {
             .map(|slot| &slot.data)
         {
             next.push_str(&format!(":{}", workspace.name));
-            if app.tui_page() == TuiMainView::Workflow {
+            if app.tui_page() == Page::Workflow {
                 for agent in workspace
                     .subagents
                     .iter()
@@ -3397,7 +3385,7 @@ impl TuiState {
     ///
     /// 适用场景：底栏、快捷面板中的番茄钟和全屏 R。示例：25m -> 24m 重绘一次。
     fn refresh_pomodoro_countdown(&mut self, app: &WorkspaceApp) {
-        if app.tui_page() != TuiMainView::Agents
+        if app.tui_page() != Page::Agents
             && !matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
             && !matches!(app.tui_input_layer(), Some((_, LayerKind::Pomodoro)))
         {
@@ -3512,34 +3500,31 @@ impl TuiState {
                     && self.markdown_workbenches.handle_key(key)
                 {
                     self.dirty = true;
-                } else if matches!(
-                    app.tui_page(),
-                    TuiMainView::Workflow | TuiMainView::Directory
-                ) && self.route_chart_key(&key)
+                } else if matches!(app.tui_page(), Page::Workflow | Page::Directory)
+                    && self.route_chart_key(&key)
                 {
                     // 获得焦点的预览图表消费了方向键、缩放或 Esc。
-                } else if app.tui_page() == TuiMainView::Workflow && !self.visible_panes.is_empty()
-                {
+                } else if app.tui_page() == Page::Workflow && !self.visible_panes.is_empty() {
                     if key.code == KeyCode::Enter {
                         self.queue_terminal_key(app, TerminalRemoteKey::Enter);
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
                         self.queue_terminal_bytes(app, bytes);
                     }
                     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::PomodoroInputDetected));
-                } else if app.tui_page() == TuiMainView::Workflow {
+                } else if app.tui_page() == Page::Workflow {
                     self.handle_workflow_key(key, app);
-                } else if app.tui_page() == TuiMainView::Directory {
+                } else if app.tui_page() == Page::Directory {
                     if key.code == KeyCode::Esc {
-                        app.set_tui_page(TuiMainView::Agents);
+                        app.set_tui_page(Page::Agents);
                         self.dirty = true;
                     }
-                } else if app.tui_page() == TuiMainView::Terminal {
+                } else if app.tui_page() == Page::Terminal {
                     if key.code == KeyCode::Enter {
                         self.queue_workspace_terminal_bytes(app, vec![b'\r']);
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Workspace) {
                         self.queue_workspace_terminal_bytes(app, bytes);
                     }
-                } else if app.tui_page() == TuiMainView::Helix {
+                } else if app.tui_page() == Page::Helix {
                     if key.code == KeyCode::Enter {
                         self.queue_helix_terminal_bytes(app, vec![b'\r']);
                     } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Helix) {
@@ -3565,7 +3550,7 @@ impl TuiState {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
             return true;
         }
-        if app.tui_page() != TuiMainView::Agents {
+        if app.tui_page() != Page::Agents {
             return false;
         }
         if key.code == KeyCode::F(2) {
@@ -3598,7 +3583,7 @@ impl TuiState {
     fn handle_workflow_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) {
         match key.code {
             KeyCode::Esc => {
-                app.set_tui_page(TuiMainView::Agents);
+                app.set_tui_page(Page::Agents);
                 self.focused_target = None;
             }
             KeyCode::Up | KeyCode::Down => {
@@ -3926,17 +3911,14 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        if matches!(
-            app.tui_page(),
-            TuiMainView::Workflow | TuiMainView::Directory
-        ) {
+        if matches!(app.tui_page(), Page::Workflow | Page::Directory) {
             return;
         }
-        if app.tui_page() == TuiMainView::Terminal {
+        if app.tui_page() == Page::Terminal {
             self.queue_workspace_terminal_bytes(app, text.into_bytes());
             return;
         }
-        if app.tui_page() == TuiMainView::Helix {
+        if app.tui_page() == Page::Helix {
             self.queue_helix_terminal_bytes(app, text.into_bytes());
             return;
         }
@@ -3954,7 +3936,7 @@ impl TuiState {
         }
         if event.kind == MouseEventKind::Moved {
             if app.tui_input_layer().is_none()
-                && matches!(app.tui_page(), TuiMainView::Agents | TuiMainView::Workflow)
+                && matches!(app.tui_page(), Page::Agents | Page::Workflow)
             {
                 self.update_agent_output_hover(event.column, event.row);
             } else if self.output_hover.take().is_some() {
@@ -4085,21 +4067,31 @@ impl TuiState {
                 ],
                 ContextTarget::Node(id) | ContextTarget::Terminal(id) => {
                     let config = ws.nmk.agent_config(id);
-                    let kind = app.nmk_agent_kind(ws, id);
+                    let kind = app.common.workspace.nmk_agent_kind(ws, id);
                     let owner = AgentMenuOwner::Node(path.to_owned(), id.to_owned());
                     let mut items = agent_controls(
                         &owner,
                         app,
                         Some(kind),
-                        config.stopped || !app.nmk_host_running(index, id),
-                        Some(app.nmk_model_effort(ws, id, kind).1.as_str()),
+                        config.stopped || !app.common.workspace.nmk_host_running(index, id),
+                        Some(
+                            app.common
+                                .workspace
+                                .nmk_model_effort(ws, id, kind)
+                                .1
+                                .as_str(),
+                        ),
                         (kind == AgentKind::Codex).then_some(true),
                     );
                     if matches!(target, ContextTarget::Node(_))
                         && crate::workspace::nmk_model::NmkRole::of(id)
                             == Some(crate::workspace::nmk_model::NmkRole::N)
-                        && let Some(row) =
-                            app.nmk_requirements(index).iter().find(|row| row.id == id)
+                        && let Some(row) = app
+                            .common
+                            .workspace
+                            .nmk_requirements(index)
+                            .iter()
+                            .find(|row| row.id == id)
                     {
                         let commands: Vec<_> =
                             gsdv_core::nmk_canvas::step_menu(row, app.common.app_language)
@@ -4139,18 +4131,15 @@ impl TuiState {
             self.dirty |= event.kind != MouseEventKind::Moved;
             return;
         }
-        if matches!(
-            app.tui_page(),
-            TuiMainView::Workflow | TuiMainView::Directory
-        ) {
+        if matches!(app.tui_page(), Page::Workflow | Page::Directory) {
             self.handle_column_view_mouse(event, app);
             return;
         }
-        if app.tui_page() == TuiMainView::Terminal {
+        if app.tui_page() == Page::Terminal {
             self.handle_workspace_terminal_mouse(event, app);
             return;
         }
-        if app.tui_page() == TuiMainView::Helix {
+        if app.tui_page() == Page::Helix {
             self.handle_helix_terminal_mouse(event, app);
             return;
         }
@@ -4353,7 +4342,7 @@ impl TuiState {
                 scroll.saturating_add(direction as usize)
             };
         };
-        if app.tui_page() == TuiMainView::Directory {
+        if app.tui_page() == Page::Directory {
             apply_scroll(&mut self.directory_browser.content_scroll);
         } else if event.row < self.size.1.saturating_sub(1) {
             apply_scroll(&mut self.workflow_browser.content_scroll);
@@ -4762,7 +4751,7 @@ impl TuiState {
                     app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
                         RuntimeEvent::Mode(path, mode),
                     )));
-                    app.set_tui_page(TuiMainView::Agents);
+                    app.set_tui_page(Page::Agents);
                     self.dirty = true;
                 }
             }
@@ -4857,28 +4846,28 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::OpenWorkflow => {
-                app.set_tui_page(TuiMainView::Workflow);
+                app.set_tui_page(Page::Workflow);
                 self.workflow_browser.workspace = None;
                 self.dirty = true;
             }
             HitAction::OpenDirectory => {
-                app.set_tui_page(TuiMainView::Directory);
+                app.set_tui_page(Page::Directory);
                 self.directory_browser.workspace = None;
                 self.dirty = true;
             }
             HitAction::OpenWorkspaceTerminal => {
-                app.set_tui_page(TuiMainView::Terminal);
+                app.set_tui_page(Page::Terminal);
                 self.dirty = true;
             }
             HitAction::OpenWorkspaceHelix => {
-                app.set_tui_page(TuiMainView::Helix);
+                app.set_tui_page(Page::Helix);
                 app.queue_app_event(AppEvent::TuiAction(TuiAppAction::OpenWorkspaceHelix {
                     index: app.active_workspace(),
                 }));
                 self.dirty = true;
             }
             HitAction::ExitAuxiliaryView => {
-                app.set_tui_page(TuiMainView::Agents);
+                app.set_tui_page(Page::Agents);
                 self.focused_target = None;
                 self.dirty = true;
             }
@@ -5920,7 +5909,7 @@ impl TuiState {
             );
         } else {
             match app.tui_page() {
-                TuiMainView::Agents => {
+                Page::Agents => {
                     self.draw_chrome(&mut frame, app);
                     if app.tui_nmk_active() {
                         let sidebar = self.workspace_sidebar_width(app);
@@ -5951,7 +5940,7 @@ impl TuiState {
                         self.draw_panes(&mut frame, app);
                     }
                 }
-                TuiMainView::Workflow => {
+                Page::Workflow => {
                     column_browser::draw_workflow_columns(
                         app.common.app_language,
                         &mut self.workflow_browser,
@@ -5976,7 +5965,7 @@ impl TuiState {
                     }
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
-                TuiMainView::Directory => {
+                Page::Directory => {
                     column_browser::draw_directory_columns(
                         app.common.app_language,
                         &mut self.directory_browser,
@@ -5999,11 +5988,11 @@ impl TuiState {
                     );
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
-                TuiMainView::Terminal => {
+                Page::Terminal => {
                     self.draw_workspace_terminal(&mut frame);
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
-                TuiMainView::Helix => {
+                Page::Helix => {
                     self.draw_helix_terminal(&mut frame);
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
@@ -6942,7 +6931,7 @@ impl TuiState {
                     width: width - 4,
                     height: height - 5,
                 },
-                &image.decoded,
+                image,
             );
         } else if let Some(error) = app.common.local_images.error(path) {
             overlay_text(frame, y + 4, x + 2, &clip_text(error, width - 4));
@@ -7231,10 +7220,13 @@ impl WorkspaceApp {
     /// Show the editable table for its requesting workspace, e.g. a toolbar or canvas-menu click.
     pub(super) fn open_nmk_settings_table(&mut self, path: &Path) {
         if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
-            let provider = self.nmk_workspace_provider(ws, AgentKind::Codex);
+            let provider = self
+                .common
+                .workspace
+                .nmk_workspace_provider(ws, AgentKind::Codex);
             self.open_tui_layer(TuiLayer::NmkSettings(Box::new(nmk_settings::Table::new(
                 ws,
-                &self.nmk_defaults,
+                &self.common.workspace.nmk_defaults,
                 provider,
             ))));
         }
@@ -7510,10 +7502,10 @@ fn agent_text_menu(
                     let c = ws.nmk.agent_config(id);
                     match kind {
                         AgentTextField::Model => c
-                            .model_override(app.nmk_agent_kind(ws, id))
+                            .model_override(app.common.workspace.nmk_agent_kind(ws, id))
                             .map(str::to_owned),
                         AgentTextField::ModelProvider => c
-                            .provider_override(app.nmk_agent_kind(ws, id))
+                            .provider_override(app.common.workspace.nmk_agent_kind(ws, id))
                             .map(str::to_owned),
                         AgentTextField::WorkDir => None,
                         AgentTextField::HelixWorkDir => {

@@ -114,11 +114,7 @@ pub trait LifecycleActions: WorkspaceHost {
     /// 通过无参 FPS 闸门请求一次 egui 唤醒。
     fn request_repaint(&self) {
         crate::perf_log::count("app.request_repaint_gate");
-        let Some(ctx) = self.app_repaint_ctx.as_ref() else {
-            crate::perf_log::count("app.request_repaint_no_ctx");
-            return;
-        };
-        self.wake(ctx).request_repaint();
+        self.port.request_repaint();
     }
     /// 标记完整 UI frame 已变脏，并调度下一次允许的 repaint。
     fn mark_render_dirty(&mut self) {

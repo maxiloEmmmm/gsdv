@@ -45,7 +45,7 @@ impl WorkspaceApp {
             return None;
         };
         match self.layer(LayerKind::Native)? {
-            AppLayer::Native(layer) => Some(&layer.0),
+            AppLayer::Native(layer) => layer.downcast_ref::<TuiOverlay>().map(|overlay| &overlay.0),
             _ => None,
         }
     }
@@ -53,7 +53,9 @@ impl WorkspaceApp {
     /// Read one editable native instance, e.g. paste into its active text field.
     pub(super) fn tui_layer_mut(&mut self, id: uiloop::OverlayId) -> Option<&mut TuiLayer> {
         match &mut self.common.overlays.get_mut(id)?.layer {
-            AppLayer::Native(layer) => Some(&mut layer.0),
+            AppLayer::Native(layer) => layer
+                .downcast_mut::<TuiOverlay>()
+                .map(|overlay| &mut overlay.0),
             _ => None,
         }
     }

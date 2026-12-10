@@ -29,7 +29,7 @@ pub trait StoreActions: WorkspaceHost {
             return;
         }
         self.workspace.workspace_store_dirty_at = None;
-        self.start_workspace_store_save(Some(self.wake(ctx)));
+        self.start_workspace_store_save(Some(self.port.clone()));
     }
     /// Handle the background result in the app drain, e.g. ENOSPC -> retry and suspend new NMK work.
     fn workspace_store_saved(&mut self, result: Result<(), String>) {
@@ -41,7 +41,7 @@ pub trait StoreActions: WorkspaceHost {
                 }
                 self.workspace_store_retry_at = None;
                 if self.workspace.workspace_store_dirty_at.is_none() {
-                    self.nmk_finalize_saved_migrations();
+                    self.workspace.nmk_finalize_saved_migrations();
                 }
                 if self.workspace.workspace_store_dirty_at.is_none()
                     && self.workspace.workspace_store_paused.send_replace(false)
@@ -50,10 +50,10 @@ pub trait StoreActions: WorkspaceHost {
                 }
             }
             Err(error) => {
-                self.mark_workspace_store_dirty();
+                self.workspace.mark_workspace_store_dirty();
                 self.workspace_store_retry_at = Some(Instant::now() + WORKSPACE_STORE_RETRY_DELAY);
                 if !self.workspace.workspace_store_paused.send_replace(true) {
-                    self.pause_nmk_for_store_failure(&error);
+                    self.workspace.pause_nmk_for_store_failure(&error);
                     self.push_toast(
                         format!("Save workspace: {error}. NMK paused."),
                         ToastLevel::Error,
@@ -63,7 +63,7 @@ pub trait StoreActions: WorkspaceHost {
         }
     }
     /// Spawn one snapshot write, e.g. a debounced edit or the final state at exit.
-    fn start_workspace_store_save(&mut self, repaint: Option<FrontendWake>) {
+    fn start_workspace_store_save(&mut self, repaint: Option<FrontendPort>) {
         self.workspace_store_save_pending = repaint.is_some();
         let workspaces: Vec<WorkspaceViewData> = self
             .workspace

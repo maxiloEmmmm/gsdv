@@ -98,7 +98,7 @@ impl EframeSim {
 
     fn run_frame(&mut self, app: &mut GsdvGuiApp) {
         assert!(
-            app.workspace_store_dirty_at.is_none(),
+            app.common.workspace.workspace_store_dirty_at.is_none(),
             "测试不能触发 store 写入"
         );
         let raw_input = egui::RawInput {
@@ -198,7 +198,7 @@ fn sim_app(sim: &EframeSim) -> GsdvGuiApp {
         max_frame_rate: TEST_FPS,
         ..RuntimeSettings::default()
     };
-    app.common.app_repaint_ctx = Some(sim.ctx.clone());
+    app.bind_egui_context(&sim.ctx);
     app.event_frames.attach(&sim.ctx);
     app
 }

@@ -4,6 +4,7 @@
 
 use eframe::egui;
 pub(crate) use gsdv_core::workspace::local_image::*;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::{io::Cursor, sync::Arc};
@@ -18,46 +19,25 @@ pub(crate) struct LocalImageRef {
     pub height: usize,
 }
 
-/// Frontend-owned rendering resources paired with the shared image cache.
+/// GUI 纹理表：路径 -> egui 纹理；像素、LRU 与淘汰在 core `LocalImageStore`。
+///
+/// 适用场景：解码完成上传纹理、缓存淘汰或释放后丢弃纹理。示例：`/r/a.png` -> TextureHandle。
 #[derive(Default)]
-pub(crate) struct LocalImageStore(
-    gsdv_core::workspace::local_image::LocalImageStore<egui::TextureHandle>,
-);
-impl std::ops::Deref for LocalImageStore {
-    type Target = gsdv_core::workspace::local_image::LocalImageStore<egui::TextureHandle>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for LocalImageStore {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-impl LocalImageStore {
-    /// 合并后台结果并在成功时创建 GUI 纹理。
+pub(crate) struct LocalImageTextures(BTreeMap<PathBuf, egui::TextureHandle>);
+impl LocalImageTextures {
+    /// 把后台解码结果交给 core 缓存，再按结果上传或丢弃纹理；返回画廊是否在等这张图。
     ///
-    /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：RGBA -> Ready。
-    pub(crate) fn finish_request(
+    /// 适用场景：`AppEvent::Workspace(WorkspaceEvent::LocalImageLoaded)`。示例：RGBA -> 纹理 + Ready。
+    pub(crate) fn finish(
         &mut self,
         ctx: &egui::Context,
+        store: &mut LocalImageStore,
         path: PathBuf,
         result: Result<DecodedLocalImage, String>,
     ) -> bool {
-        let entry = match result {
-            Ok(decoded)
-                if decoded.width.max(decoded.height) > ctx.input(|i| i.max_texture_side) =>
-            {
-                // A valid decoded file can still exceed the active backend's texture limit.
-                // Keep a normal load error here so limited backends do not panic during the drain.
-                Err(format!(
-                    "Image {}x{} exceeds this renderer's texture limit: {}",
-                    decoded.width,
-                    decoded.height,
-                    path.display()
-                ))
-            }
-            Ok(decoded) => {
+        let finished = store.finish(path.clone(), result);
+        match store.ready(&path) {
+            Some(decoded) => {
                 let color = egui::ColorImage::from_rgba_unmultiplied(
                     [decoded.width, decoded.height],
                     decoded.rgba.as_slice(),
@@ -67,23 +47,53 @@ impl LocalImageStore {
                     color,
                     egui::TextureOptions::LINEAR,
                 );
-                Ok(ReadyLocalImage { decoded, texture })
+                self.0.insert(path, texture);
             }
-            Err(error) => Err(error),
-        };
-        self.finish(path, entry)
+            None => {
+                self.0.remove(&path);
+            }
+        }
+        for evicted in &finished.evicted {
+            self.0.remove(evicted);
+        }
+        finished.gallery
     }
 
+    /// 丢弃 core 已不再持有像素的纹理。
+    ///
+    /// 适用场景：Live Panel 释放截图（core `release`）后回收 GPU 内存。示例：release -> 纹理 drop。
+    pub(crate) fn prune(&mut self, store: &LocalImageStore) {
+        self.0.retain(|path, _| store.is_ready(path));
+    }
+}
+
+/// 渲染时同时读取 core 像素缓存与 GUI 纹理的只读视图。
+///
+/// 适用场景：Markdown 装饰、Live Panel 与画廊绘制。示例：`LocalImages { store, textures }.image_ref(p)`。
+#[derive(Clone, Copy)]
+pub(crate) struct LocalImages<'a> {
+    /// core 像素缓存（读取时刷新 LRU）。
+    pub store: &'a LocalImageStore,
+    /// GUI 纹理表。
+    pub textures: &'a LocalImageTextures,
+}
+impl LocalImages<'_> {
     /// 返回 GUI Markdown 使用的纹理快照。
     ///
     /// 适用场景：加载完成后装饰 Markdown block。示例：Ready -> Some(ref)。
     pub(crate) fn image_ref(&self, path: &Path) -> Option<LocalImageRef> {
-        let ready = self.ready(path)?;
+        let decoded = self.store.ready(path)?;
+        let texture = self.textures.0.get(path)?;
         Some(LocalImageRef {
-            texture_id: ready.texture.id(),
-            width: ready.decoded.width,
-            height: ready.decoded.height,
+            texture_id: texture.id(),
+            width: decoded.width,
+            height: decoded.height,
         })
+    }
+
+    /// 返回图片加载错误。示例：超过纹理上限 -> 错误字符串。
+    pub(crate) fn error(&self, path: &Path) -> Option<&str> {
+        self.store.error(path)
     }
 }
 

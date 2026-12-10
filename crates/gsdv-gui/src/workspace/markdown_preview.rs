@@ -208,7 +208,7 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
 pub(crate) fn decorate_images(
     blocks: &mut [MarkdownBlock],
     markdown_file: &std::path::Path,
-    store: &local_image::LocalImageStore,
+    store: local_image::LocalImages<'_>,
 ) {
     for block in blocks {
         match block {

@@ -242,7 +242,7 @@ impl GsdvGuiApp {
             return;
         }
         let tx = self.app_event_tx.clone();
-        let ctx = self.common.app_repaint_ctx.clone();
+        let ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         {
             // device 丢失：回调在 wgpu 的线程上，只投递事件（持有这个后端的图表已自动改走 CPU 路径）。
@@ -302,7 +302,7 @@ impl GsdvGuiApp {
     ) {
         let tx = self.app_event_tx.clone();
         let generation = job.generation();
-        let Some(fonts) = self.common.app_repaint_ctx.clone() else {
+        let Some(fonts) = self.egui_ctx.clone() else {
             let _ = tx.send(AppEvent::ChartSceneReady {
                 owner,
                 generation,
@@ -350,7 +350,7 @@ impl GsdvGuiApp {
         job: crate::workspace::diagram::RelayoutJob,
     ) {
         let tx = self.app_event_tx.clone();
-        let fonts = self.common.app_repaint_ctx.clone();
+        let fonts = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let run = job.clone();
@@ -477,7 +477,7 @@ impl GsdvGuiApp {
     ) {
         let path = chart_image::resolve(base, &src);
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match path {
@@ -507,7 +507,7 @@ impl GsdvGuiApp {
         background: Arc<str>,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let build_background = background.clone();

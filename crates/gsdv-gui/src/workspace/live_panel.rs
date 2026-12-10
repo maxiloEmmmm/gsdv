@@ -9,7 +9,7 @@
 //!   在 pass 不会被丢弃时投递。
 
 use crate::workspace::chart_image::{self, ChartImages};
-use crate::workspace::local_image::LocalImageStore;
+use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
     ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
@@ -975,7 +975,7 @@ impl LivePanelView {
     }
 
     /// 把已加载图片的纹理引用合并进 md 块（解析完成、图片加载完成时调用）。
-    pub(crate) fn decorate_markdown_images(&mut self, store: &LocalImageStore) {
+    pub(crate) fn decorate_markdown_images(&mut self, store: LocalImages<'_>) {
         for entry in self.markdown.values_mut() {
             if let (Some(blocks), Some(base)) = (entry.blocks.as_mut(), entry.base.as_ref()) {
                 markdown_preview::decorate_images(blocks, base, store);
@@ -1192,7 +1192,7 @@ impl PanelRenderOutput {
 pub(crate) struct PanelRenderCtx<'a> {
     pub scope: &'a str,
     pub kind: PlacementKind,
-    pub images: &'a LocalImageStore,
+    pub images: LocalImages<'a>,
     pub now: Instant,
     pub mode: theme::ThemeMode,
 }
@@ -2114,7 +2114,7 @@ fn render_image(
     path: Option<&std::path::Path>,
     height: Option<u32>,
     width: f32,
-    images: &LocalImageStore,
+    images: LocalImages<'_>,
 ) {
     let Some(path) = path else {
         ant::typography(ui, ant::TextKind::Secondary, "(no image)");

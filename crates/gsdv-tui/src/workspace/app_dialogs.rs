@@ -13,7 +13,10 @@ impl WorkspaceApp {
                 return false;
             }
             if let AppLayer::Native(layer) = &mut entry.layer {
-                return layer.forget_workspace(removed);
+                // Only TUI overlays are pushed here; a foreign payload has no workspace target.
+                return layer
+                    .downcast_mut::<tui_runtime::TuiOverlay>()
+                    .is_none_or(|overlay| overlay.forget_workspace(removed));
             }
             if let AppLayer::App(dialog) = &mut entry.layer
                 && let Some(target) = dialog.workspace_target_mut()
