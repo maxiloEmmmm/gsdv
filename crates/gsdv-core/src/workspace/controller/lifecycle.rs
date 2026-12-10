@@ -88,14 +88,14 @@ pub fn count_next_update_candidate(label: &'static str, duration: Option<Duratio
 }
 
 /// Shared lifecycle operations for a workspace event loop.
-pub trait LifecycleActions: WorkspaceHost {
-    fn current_workspace(&self) -> Option<&WorkspaceViewData> {
+impl WorkspaceController {
+    pub fn current_workspace(&self) -> Option<&WorkspaceViewData> {
         self.workspace
             .slots
             .get(self.active_workspace())
             .map(|slot| &slot.data)
     }
-    fn current_workspace_mut(&mut self) -> Option<&mut WorkspaceViewData> {
+    pub fn current_workspace_mut(&mut self) -> Option<&mut WorkspaceViewData> {
         let active_index = self.active_workspace();
         self.workspace
             .slots
@@ -103,21 +103,21 @@ pub trait LifecycleActions: WorkspaceHost {
             .map(|slot| &mut slot.data)
     }
     /// Returns the configured lower bound between application-driven frames.
-    fn max_repaint_interval(&self) -> Duration {
+    pub fn max_repaint_interval(&self) -> Duration {
         max_frame_rate_interval(self.runtime_settings.max_frame_rate)
     }
     /// 请求一次完整 UI repaint，适用于可见状态已经变脏的场景。
-    fn request_app_repaint(&mut self) {
+    pub fn request_app_repaint(&mut self) {
         crate::perf_log::count("app.request_repaint");
         self.mark_render_dirty();
     }
     /// 通过无参 FPS 闸门请求一次 egui 唤醒。
-    fn request_repaint(&self) {
+    pub fn request_repaint(&self) {
         crate::perf_log::count("app.request_repaint_gate");
         self.port.request_repaint();
     }
     /// 标记完整 UI frame 已变脏，并调度下一次允许的 repaint。
-    fn mark_render_dirty(&mut self) {
+    pub fn mark_render_dirty(&mut self) {
         crate::perf_log::count("app.mark_render_dirty");
         self.render_dirty = true;
         if !self.rendering_frame {
@@ -125,14 +125,14 @@ pub trait LifecycleActions: WorkspaceHost {
         }
     }
     /// 唤醒 UI，让 FPS 闸门决定具体 repaint 时间。
-    fn schedule_dirty_render(&self) {
+    pub fn schedule_dirty_render(&self) {
         crate::perf_log::count("app.schedule_dirty_render");
         self.request_repaint();
     }
     /// 最近一个业务截止时间（store debounce、watchdog、toast、番茄钟等）。
     ///
     /// GUI 与 TUI 共用：到点后由 `enqueue_update_events` 把到期项转成 AppEvent。
-    fn next_update_delay(&self) -> Option<Duration> {
+    pub fn next_update_delay(&self) -> Option<Duration> {
         let workspace_store = self.next_workspace_store_save_delay();
         count_next_update_candidate("app.next_update.workspace_store", workspace_store);
         let mut next = workspace_store;
@@ -159,14 +159,14 @@ pub trait LifecycleActions: WorkspaceHost {
         min_optional_duration(next, extra_tools)
     }
     /// 判断番茄钟状态机是否需要进入事件队列。
-    fn pomodoro_state_event_due(&self) -> bool {
+    pub fn pomodoro_state_event_due(&self) -> bool {
         self.desired_pomodoro_overlay() != self.current_pomodoro_overlay()
             || self
                 .next_pomodoro_state_delay()
                 .is_some_and(|delay| delay.is_zero())
     }
     /// 返回番茄钟状态机的最近截止时间，不包含纯动画帧。
-    fn next_pomodoro_state_delay(&self) -> Option<Duration> {
+    pub fn next_pomodoro_state_delay(&self) -> Option<Duration> {
         if !self.runtime_settings.pomodoro_enabled {
             return None;
         }
@@ -189,7 +189,7 @@ pub trait LifecycleActions: WorkspaceHost {
         }
     }
     /// 返回番茄钟计时器或动画需要的最近唤醒时间。
-    fn next_pomodoro_delay(&self) -> Option<Duration> {
+    pub fn next_pomodoro_delay(&self) -> Option<Duration> {
         if !self.runtime_settings.pomodoro_enabled {
             return None;
         }
@@ -212,7 +212,7 @@ pub trait LifecycleActions: WorkspaceHost {
         }
     }
     /// 返回 Busy Agent 无输出自动继续的最近唤醒时间。
-    fn next_agent_busy_watchdog_delay(&self) -> Option<Duration> {
+    pub fn next_agent_busy_watchdog_delay(&self) -> Option<Duration> {
         let now = Instant::now();
         let delay = agent_busy_auto_go_delay(&self.runtime_settings);
         self.workspace
@@ -238,7 +238,7 @@ pub trait LifecycleActions: WorkspaceHost {
             .min()
     }
     /// 返回 workspace store writer 的最近合并保存时间。
-    fn next_workspace_store_save_delay(&self) -> Option<Duration> {
+    pub fn next_workspace_store_save_delay(&self) -> Option<Duration> {
         self.workspace.workspace_store_dirty_at.map(|dirty_at| {
             let save_at = dirty_at + WORKSPACE_STORE_SAVE_DEBOUNCE;
             save_at
@@ -247,7 +247,7 @@ pub trait LifecycleActions: WorkspaceHost {
         })
     }
     /// 返回主题变化触发的 Agent 延迟重启最近时间。
-    fn next_pending_agent_theme_restart_delay(&self) -> Option<Duration> {
+    pub fn next_pending_agent_theme_restart_delay(&self) -> Option<Duration> {
         let now = Instant::now();
         self.workspace
             .slots
@@ -257,18 +257,17 @@ pub trait LifecycleActions: WorkspaceHost {
             .min()
     }
     /// 安排最早提示的过期唤醒，例如两条提示剩余 1 秒、3 秒时返回 1 秒。
-    fn next_toast_expiration_delay(&self) -> Option<Duration> {
+    pub fn next_toast_expiration_delay(&self) -> Option<Duration> {
         // 每个 Toast 的寿命相同，按打开顺序遍历时首项即最早到期。
         let (_, first) = self.toasts().next()?;
         Some(notifications::TOAST_LIFETIME.saturating_sub(first.created_at.elapsed()))
     }
     /// 查找活动工作区的终端抽屉，例如切换到无抽屉的工作区 -> false。
-    fn workspace_terminal_drawer_is_open(&self) -> bool {
+    pub fn workspace_terminal_drawer_is_open(&self) -> bool {
         self.layer(LayerKind::Terminal).is_some()
     }
     /// 查找活动工作区的 Helix 抽屉，例如打开 diff 的文件 -> true。
-    fn helix_drawer_is_open(&self) -> bool {
+    pub fn helix_drawer_is_open(&self) -> bool {
         self.layer(LayerKind::Helix).is_some()
     }
 }
-impl<H: WorkspaceHost> LifecycleActions for H {}

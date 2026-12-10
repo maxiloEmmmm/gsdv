@@ -75,7 +75,8 @@ impl GsdvGuiApp {
                 if let Some(binding) =
                     crate::workspace::workflow::workflow_agent_binding(tree, &selection)
                 {
-                    self.destroy_workflow_agent(self.active_workspace(), &binding.target);
+                    self.common
+                        .destroy_workflow_agent(self.active_workspace(), &binding.target);
                 }
             }
         }
@@ -174,7 +175,8 @@ impl GsdvGuiApp {
             self.handle_agent_tab_action(action);
         }
         if destroy {
-            self.destroy_workflow_agent(self.active_workspace(), &target);
+            self.common
+                .destroy_workflow_agent(self.active_workspace(), &target);
             return false;
         }
         egui_antd::divider_with(
@@ -230,7 +232,8 @@ impl GsdvGuiApp {
         }
         *current_tab = tab;
         if tab == OutlinePanelTab::Workflow {
-            self.request_workflow_tree_refresh(self.active_workspace());
+            self.common
+                .request_workflow_tree_refresh(self.active_workspace());
         }
         // 切换左栏 tab 是检查时机：大纲与文档可能在外部改过。
         self.queue_active_file_check();
@@ -278,7 +281,8 @@ impl GsdvGuiApp {
             self.set_active_app_dialog(None);
             return;
         }
-        self.request_workflow_tree_refresh(self.active_workspace());
+        self.common
+            .request_workflow_tree_refresh(self.active_workspace());
         let active_index = self.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
             self.request_workflow_quick_target(ctx, target);
@@ -300,7 +304,8 @@ impl GsdvGuiApp {
             return;
         };
         workspace.previous_center_mode = CenterMode::Agent;
-        self.set_workspace_mode(self.active_workspace(), CenterMode::Agent);
+        self.common
+            .set_workspace_mode(self.active_workspace(), CenterMode::Agent);
         self.persist_workspaces();
     }
 
@@ -310,7 +315,8 @@ impl GsdvGuiApp {
             return;
         };
         workspace.previous_center_mode = CenterMode::Editor;
-        self.set_workspace_mode(self.active_workspace(), CenterMode::Editor);
+        self.common
+            .set_workspace_mode(self.active_workspace(), CenterMode::Editor);
         self.persist_workspaces();
         let active_index = self.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {

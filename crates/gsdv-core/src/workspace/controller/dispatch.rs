@@ -12,17 +12,17 @@ pub fn terminal_runtime_app_event_label(kind: TerminalRuntimeEventKind) -> &'sta
 }
 
 /// Shared dispatch operations for a workspace event loop.
-pub trait DispatchActions: WorkspaceHost {
+impl WorkspaceController {
     /// 投递 AppEvent，是跨线程/跨模块请求 UI 状态变化的唯一入口。
     ///
     /// channel 关闭只会发生在 app 退出阶段，丢弃错误即可。
     /// 入队后由 sender 的 waker 唤醒 UI，避免 render/handler 后半段产生的事件滞留。
-    fn queue_app_event(&self, event: AppEvent) {
+    pub fn queue_app_event(&self, event: AppEvent) {
         crate::perf_log::count("app.queue_event");
         let _ = self.events.send(event);
     }
     /// 判断是否存在 settings 保存副作用。
-    fn has_pending_settings_side_effects(&self) -> bool {
+    pub fn has_pending_settings_side_effects(&self) -> bool {
         self.pending_runtime_settings_save
             || self.pending_language_settings_save
             || self.pending_network_settings_save
@@ -30,7 +30,7 @@ pub trait DispatchActions: WorkspaceHost {
             || self.pending_default_agent_kind_save
     }
     /// 根据当前前台 route 开关 terminal 事件 repaint。
-    fn sync_terminal_event_repaint_flags(&mut self) {
+    pub fn sync_terminal_event_repaint_flags(&mut self) {
         let active_workspace = self.active_workspace();
         let workspace_terminal_open = self.workspace_terminal_drawer_is_open();
         let helix_open = self.helix_drawer_is_open();
@@ -66,7 +66,7 @@ pub trait DispatchActions: WorkspaceHost {
     ///
     /// 原始 PTY event 已由 terminal 自有 runtime 处理完成；这里不能
     /// 再 drain terminal 内部队列，只能更新 app 级轻量状态。
-    fn apply_terminal_runtime_event(&mut self, event: TerminalRuntimeEvent) {
+    pub fn apply_terminal_runtime_event(&mut self, event: TerminalRuntimeEvent) {
         crate::perf_log::count(terminal_runtime_app_event_label(event.kind));
         if std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
             && let Some((workspace_index, slot)) = self.agent_terminal_slot_by_id(event.id)
@@ -89,7 +89,7 @@ pub trait DispatchActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 判断 terminal runtime 事件是否来自当前可见 terminal surface。
-    fn terminal_runtime_event_visible(&self, terminal_id: u64) -> bool {
+    pub fn terminal_runtime_event_visible(&self, terminal_id: u64) -> bool {
         let Some(workspace) = self.current_workspace() else {
             return false;
         };
@@ -132,7 +132,7 @@ pub trait DispatchActions: WorkspaceHost {
                 .is_some_and(|host| host.id() == terminal_id)
     }
     /// 记录指定 terminal 的 Agent 输出，用于 busy watchdog。
-    fn record_agent_terminal_output(&mut self, terminal_id: u64) {
+    pub fn record_agent_terminal_output(&mut self, terminal_id: u64) {
         let now = Instant::now();
         let Some((index, slot)) = self.agent_terminal_slot_by_id(terminal_id) else {
             return;
@@ -147,7 +147,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// 查找 terminal id 对应的 Agent slot。
-    fn agent_terminal_slot_by_id(&self, terminal_id: u64) -> Option<(usize, AgentSlotId)> {
+    pub fn agent_terminal_slot_by_id(&self, terminal_id: u64) -> Option<(usize, AgentSlotId)> {
         for (index, hosts) in self
             .workspace
             .slots
@@ -168,7 +168,7 @@ pub trait DispatchActions: WorkspaceHost {
         None
     }
     /// 处理 Busy Agent 的无输出自动继续。
-    fn process_agent_busy_watchdogs(&mut self) {
+    pub fn process_agent_busy_watchdogs(&mut self) {
         let now = Instant::now();
         let delay = agent_busy_auto_go_delay(&self.runtime_settings);
         let mut sends = Vec::new();
@@ -227,7 +227,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// Advances the pomodoro timer and handles ready-to-work input.
-    fn process_pomodoro_state(&mut self) {
+    pub fn process_pomodoro_state(&mut self) {
         if !self.runtime_settings.pomodoro_enabled {
             self.sync_pomodoro_overlay();
             return;
@@ -291,7 +291,7 @@ pub trait DispatchActions: WorkspaceHost {
         self.sync_pomodoro_overlay();
     }
     /// 处理 input runtime 检测到的番茄钟相关输入。
-    fn process_pomodoro_input_detected(&mut self) {
+    pub fn process_pomodoro_input_detected(&mut self) {
         if !self.runtime_settings.pomodoro_enabled {
             return;
         }
@@ -321,7 +321,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// 应用文件系统修改结果里轻量的 UI 状态部分。
-    fn apply_file_mutation_result(&mut self, result: FileMutationResult) {
+    pub fn apply_file_mutation_result(&mut self, result: FileMutationResult) {
         let (FileMutationResult::CreateMarkdown { ws, .. }
         | FileMutationResult::CreateFolder { ws, .. }
         | FileMutationResult::Rename { ws, .. }
@@ -451,7 +451,7 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
     /// 写入 input runtime 解析出的 terminal 输入字节。
-    fn apply_input_terminal_bytes(
+    pub fn apply_input_terminal_bytes(
         &mut self,
         ws: WorkspaceId,
         target: TerminalSurfaceKind,
@@ -511,7 +511,7 @@ pub trait DispatchActions: WorkspaceHost {
     /// Consume shared workspace events, then let open NMK overview panels see what changed.
     ///
     /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty.
-    fn handle_workspace_event(&mut self, event: AppEvent) {
+    pub fn handle_workspace_event(&mut self, event: AppEvent) {
         let nmk = matches!(
             event,
             AppEvent::Nmk(_) | AppEvent::WorkflowTreeLoaded { .. }
@@ -520,7 +520,7 @@ pub trait DispatchActions: WorkspaceHost {
         self.observe_overviews(nmk);
     }
     /// Apply one shared workspace event, forwarding native UI input to its frontend.
-    fn apply_workspace_event(&mut self, event: AppEvent) {
+    pub fn apply_workspace_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::LivePanelCommand(id, command) => {
                 // A delayed command addresses the instance it was issued from; only the top one acts.
@@ -1000,4 +1000,3 @@ pub trait DispatchActions: WorkspaceHost {
         }
     }
 }
-impl<H: WorkspaceHost> DispatchActions for H {}

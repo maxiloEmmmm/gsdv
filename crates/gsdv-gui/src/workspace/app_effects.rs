@@ -74,12 +74,13 @@ impl GsdvGuiApp {
                 }
                 Effect::NmkModels(path) => {
                     if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
-                        self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
-                            path,
-                            models: ws.nmk.models.clone(),
-                            defaults: self.common.workspace.nmk_defaults.clone(),
-                            column_text: String::new(),
-                        }));
+                        self.common
+                            .set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
+                                path,
+                                models: ws.nmk.models.clone(),
+                                defaults: self.common.workspace.nmk_defaults.clone(),
+                                column_text: String::new(),
+                            }));
                     }
                 }
             }

@@ -245,7 +245,8 @@ impl GsdvGuiApp {
             if let Some(binding) =
                 crate::workspace::workflow::workflow_agent_binding(&tree, &target)
             {
-                self.destroy_workflow_agent(self.active_workspace(), &binding.target);
+                self.common
+                    .destroy_workflow_agent(self.active_workspace(), &binding.target);
             }
         } else if let Some(target) = open_agent_target {
             self.request_workflow_agent(target);

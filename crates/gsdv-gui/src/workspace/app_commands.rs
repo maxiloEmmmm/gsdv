@@ -113,7 +113,8 @@ impl GsdvGuiApp {
             CenterMode::Terminal => CenterMode::Agent,
             mode => mode,
         };
-        self.set_workspace_mode(self.active_workspace(), mode);
+        self.common
+            .set_workspace_mode(self.active_workspace(), mode);
         self.persist_workspaces();
     }
 
@@ -124,7 +125,8 @@ impl GsdvGuiApp {
         let (center_mode, previous_center_mode) =
             agent_markdown_toggle_modes(workspace.center_mode, workspace.previous_center_mode);
         workspace.previous_center_mode = previous_center_mode;
-        self.set_workspace_mode(self.active_workspace(), center_mode);
+        self.common
+            .set_workspace_mode(self.active_workspace(), center_mode);
         self.persist_workspaces();
     }
 
@@ -150,7 +152,8 @@ impl GsdvGuiApp {
             return;
         };
         workspace.previous_center_mode = CenterMode::Agent;
-        self.replace_workspace_page(self.active_workspace(), CenterMode::Agent);
+        self.common
+            .replace_workspace_page(self.active_workspace(), CenterMode::Agent);
         self.persist_workspaces();
     }
 

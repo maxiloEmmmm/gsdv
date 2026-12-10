@@ -186,7 +186,8 @@ impl GsdvGuiApp {
             CenterMode::Agent | CenterMode::Terminal => return,
         };
         workspace.previous_center_mode = mode;
-        self.set_workspace_mode(self.active_workspace(), mode);
+        self.common
+            .set_workspace_mode(self.active_workspace(), mode);
     }
 
     /// 请求 egui 截图；截图完成时回调投递 `AppEvent::ScreenshotCaptured`。

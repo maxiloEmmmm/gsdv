@@ -1686,17 +1686,18 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.apply_agent_status_hook_data(AgentStatusHookData {
-        agent_id: "agent-main".to_string(),
-        workspace: app.common.workspace.slots[0]
-            .data
-            .path
-            .display()
-            .to_string(),
-        status: "busy".to_string(),
-        session_id: "session-main".to_string(),
-        prompt: None,
-    });
+    app.common
+        .apply_agent_status_hook_data(AgentStatusHookData {
+            agent_id: "agent-main".to_string(),
+            workspace: app.common.workspace.slots[0]
+                .data
+                .path
+                .display()
+                .to_string(),
+            status: "busy".to_string(),
+            session_id: "session-main".to_string(),
+            prompt: None,
+        });
 
     assert_eq!(
         app.common.workspace.slots[0].data.activity,
@@ -1739,17 +1740,18 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         rail_collapsed: false,
     });
 
-    app.apply_agent_status_hook_data(AgentStatusHookData {
-        agent_id: "agent-sub".to_string(),
-        workspace: app.common.workspace.slots[0]
-            .data
-            .path
-            .display()
-            .to_string(),
-        status: "idle".to_string(),
-        session_id: "session-sub".to_string(),
-        prompt: None,
-    });
+    app.common
+        .apply_agent_status_hook_data(AgentStatusHookData {
+            agent_id: "agent-sub".to_string(),
+            workspace: app.common.workspace.slots[0]
+                .data
+                .path
+                .display()
+                .to_string(),
+            status: "idle".to_string(),
+            session_id: "session-sub".to_string(),
+            prompt: None,
+        });
 
     let subagent = &app.common.workspace.slots[0].data.subagents[0];
     assert_eq!(subagent.activity, WorkspaceActivity::Idle);

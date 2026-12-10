@@ -1,9 +1,9 @@
 use super::*;
 
 /// Shared terminal ui operations for a workspace event loop.
-pub trait TerminalUiActions: WorkspaceHost {
+impl WorkspaceController {
     /// 应用后台分类后的终端路径点击动作。
-    fn apply_classified_terminal_output_click(
+    pub fn apply_classified_terminal_output_click(
         &mut self,
         click: TerminalOutputClick,
         helix_work_dir: Option<PathBuf>,
@@ -24,7 +24,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// Opens a clicked Agent terminal URL in the system browser.
-    fn open_terminal_url_in_browser(&mut self, url: &str) {
+    pub fn open_terminal_url_in_browser(&mut self, url: &str) {
         if let Err(error) = webbrowser::open(url) {
             self.push_toast(
                 i18n::text_with_arg(
@@ -38,7 +38,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// Ensures a specific Agent terminal slot exists without changing selection.
-    fn ensure_agent_terminal_host(&mut self, workspace_index: usize, slot_id: &AgentSlotId) {
+    pub fn ensure_agent_terminal_host(&mut self, workspace_index: usize, slot_id: &AgentSlotId) {
         if workspace_index >= self.workspace.slots.len() {
             return;
         }
@@ -85,7 +85,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// Builds terminal launch metadata for an agent slot.
-    fn agent_metadata_for_slot(
+    pub fn agent_metadata_for_slot(
         &self,
         workspace_index: usize,
         slot: &AgentSlotId,
@@ -108,7 +108,7 @@ pub trait TerminalUiActions: WorkspaceHost {
     /// 构造本地 terminal 的统一启动元数据。
     ///
     /// 适用场景：Agent 和 Workspace Terminal 共用。例：workspace -> 启动元数据。
-    fn terminal_metadata_for_workspace(
+    pub fn terminal_metadata_for_workspace(
         &self,
         workspace_index: usize,
     ) -> Option<TerminalWorkspaceMetadata> {
@@ -119,7 +119,11 @@ pub trait TerminalUiActions: WorkspaceHost {
             .map(TerminalWorkspaceMetadata::from_workspace)
     }
     /// Returns the last known activity for an agent slot.
-    fn agent_slot_activity(&self, workspace_index: usize, slot: &AgentSlotId) -> WorkspaceActivity {
+    pub fn agent_slot_activity(
+        &self,
+        workspace_index: usize,
+        slot: &AgentSlotId,
+    ) -> WorkspaceActivity {
         let Some(workspace) = self
             .workspace
             .slots
@@ -141,7 +145,7 @@ pub trait TerminalUiActions: WorkspaceHost {
     /// Marks an Agent slot idle when its child process exits before hooks settle.
     ///
     /// Example: `Busy + child exit` -> `Idle`; `Unknown + child exit` -> `Unknown`.
-    fn mark_agent_slot_idle_after_terminal_exit(
+    pub fn mark_agent_slot_idle_after_terminal_exit(
         &mut self,
         workspace_index: usize,
         slot: &AgentSlotId,
@@ -185,7 +189,7 @@ pub trait TerminalUiActions: WorkspaceHost {
             self.request_app_repaint();
         }
     }
-    fn spawn_terminal_host_for_workspace(
+    pub fn spawn_terminal_host_for_workspace(
         &mut self,
         workspace_index: usize,
         kind: TerminalSurfaceKind,
@@ -285,7 +289,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         }
     }
     /// 确保 Helix host 符合当前打开策略。
-    fn ensure_helix_host(&mut self, spec: HelixLaunchSpec, reuse_policy: HelixReusePolicy) {
+    pub fn ensure_helix_host(&mut self, spec: HelixLaunchSpec, reuse_policy: HelixReusePolicy) {
         if self.active_workspace() >= self.workspace.slots.len() {
             return;
         }
@@ -325,7 +329,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         };
         self.spawn_helix_host_task(key, workspace, spec);
     }
-    fn copy_to_clipboard_and_paste_to_agent(&mut self, text: &str) -> bool {
+    pub fn copy_to_clipboard_and_paste_to_agent(&mut self, text: &str) -> bool {
         let active_index = self.active_workspace();
         crate::hook::hook_info(format_args!(
             "copy-to-agent start workspace={} slot={:?} text={}",
@@ -364,7 +368,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         true
     }
     /// Opens a clicked Agent terminal `path:line` with the file-type owner.
-    fn open_terminal_file_line(
+    pub fn open_terminal_file_line(
         &mut self,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
@@ -382,7 +386,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         self.open_terminal_file_line_in_helix(click, file, target, helix_work_dir);
     }
     /// Opens a clicked Agent terminal Markdown file in the native editor.
-    fn open_terminal_markdown_file(&mut self, file: std::path::PathBuf) {
+    pub fn open_terminal_markdown_file(&mut self, file: std::path::PathBuf) {
         let path = self.workspace_relative_or_absolute(&file);
         self.request_open_file(path);
         if let Some(workspace) = self.current_workspace_mut() {
@@ -392,7 +396,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         self.persist_workspaces();
     }
     /// Opens a clicked Agent terminal non-Markdown `path:line` in Helix.
-    fn open_terminal_file_line_in_helix(
+    pub fn open_terminal_file_line_in_helix(
         &mut self,
         click: TerminalFileLineClick,
         file: std::path::PathBuf,
@@ -415,7 +419,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         );
     }
     /// Formats the final Helix target for a clicked Agent file reference.
-    fn terminal_file_line_click_target(
+    pub fn terminal_file_line_click_target(
         &self,
         click: &TerminalFileLineClick,
     ) -> Option<(std::path::PathBuf, String)> {
@@ -431,4 +435,3 @@ pub trait TerminalUiActions: WorkspaceHost {
         Some((file, target))
     }
 }
-impl<H: WorkspaceHost> TerminalUiActions for H {}

@@ -2,14 +2,8 @@ use gsdv_core::workspace::controller as shared;
 use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
-use shared::{
-    AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
-    NavigationActions, NotificationsActions, OverlayActions, PanelActions, PomodoroActions,
-    PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
-    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId, WorkspacesActions,
-};
 use shared::{AppLayer, AppRoute, Page, ScopedLayer};
+use shared::{FileCheckMode, PomodoroPhase, WorkspaceId};
 type AppEventSender = uiloop::Sender<AppEvent>;
 /// Layers the terminal draws and routes input to; Pomodoro only while resting (core rule).
 const INPUT_LAYERS: shared::LayerMask = shared::LayerMask::of(&[
@@ -318,4 +312,3 @@ impl WorkspaceApp {
         let _ = self.app_event_tx.send(event);
     }
 }
-impl WorkspaceHost for WorkspaceApp {}

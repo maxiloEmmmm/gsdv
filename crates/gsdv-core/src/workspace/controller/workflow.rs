@@ -4,11 +4,11 @@ pub const WORKFLOW_AGENT_BOOTSTRAP_PROMPT_TEMPLATE: &str =
     "当前gsdv-wf 关注的路径是$path,请你对它进行综合的评估, 简短的回答概况";
 
 /// Shared workflow operations for a workspace event loop.
-pub trait WorkflowActions: WorkspaceHost {
+impl WorkspaceController {
     /// 判断目标自身或任一后代是否存在 Busy Workflow Agent。
     ///
     /// 适用场景：Outline/Quick Modal 状态标签；上级自身没有 Agent 也会冒泡。例：Step Busy -> Repo Busy。
-    fn workflow_selection_is_busy(
+    pub fn workflow_selection_is_busy(
         &self,
         tree: &WorkflowTree,
         selection: &WorkflowSelectionTarget,
@@ -48,7 +48,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 在 Workflow Agent 首次 host 创建成功后发送且只发送一次固定提示词。
     ///
     /// 适用场景：新建且未 resume 的 Agent；已有 session 不发送。例：pending + task path -> paste + submit。
-    fn submit_workflow_agent_bootstrap(&mut self, key: &TerminalSpawnKey) {
+    pub fn submit_workflow_agent_bootstrap(&mut self, key: &TerminalSpawnKey) {
         if key.kind != TerminalSurfaceKind::Agent {
             return;
         }
@@ -117,7 +117,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 在 terminal runtime 更新后重试尚未发送的 Workflow Agent 首次提示词。
     ///
     /// 适用场景：Codex 冷启动时 composer 晚于 PTY 建立。例：首个可输入帧 -> 原子发送提示词与 Enter。
-    fn submit_workflow_agent_bootstrap_for_terminal(&mut self, terminal_id: u64) {
+    pub fn submit_workflow_agent_bootstrap_for_terminal(&mut self, terminal_id: u64) {
         let Some((index, agent_slot)) = self.agent_terminal_slot_by_id(terminal_id) else {
             return;
         };
@@ -140,7 +140,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 打开目标已有 Workflow Agent，或复用 AddSubagent 面板创建它。
     ///
     /// 适用场景：Repo/Project/Task/Step 右键 Agent。例：已有记录 -> 右侧直接显示。
-    fn request_workflow_agent(&mut self, target: WorkflowSelectionTarget) {
+    pub fn request_workflow_agent(&mut self, target: WorkflowSelectionTarget) {
         let index = self.active_workspace();
         let binding = self
             .workspace
@@ -222,7 +222,7 @@ pub trait WorkflowActions: WorkspaceHost {
     ///
     /// 适用场景：AddSubagent 面板带 pending Workflow binding 提交。例：Task -> task sidecar + host。
     #[allow(clippy::too_many_arguments)]
-    fn add_workflow_agent(
+    pub fn add_workflow_agent(
         &mut self,
         index: usize,
         binding: WorkflowAgentBinding,
@@ -305,7 +305,7 @@ pub trait WorkflowActions: WorkspaceHost {
     ///
     /// 适用场景：创建、session 更新、配置变更与销毁；AppEvent drain 不做 IO。
     /// 例：内存快照 -> atomic file。
-    fn request_workflow_agent_sidecar_save(&mut self, index: usize, sidecar_path: PathBuf) {
+    pub fn request_workflow_agent_sidecar_save(&mut self, index: usize, sidecar_path: PathBuf) {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
@@ -339,7 +339,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 启动一个 sidecar 当前最新快照的后台写入。
     ///
     /// 适用场景：首次 dirty 或上一代写完后仍有更新。例：revision 2 等 revision 1 完成后启动。
-    fn start_workflow_agent_sidecar_save(&mut self, key: (PathBuf, PathBuf)) {
+    pub fn start_workflow_agent_sidecar_save(&mut self, key: (PathBuf, PathBuf)) {
         let Some(state) = self.workflow_agent_sidecar_saves.get_mut(&key) else {
             return;
         };
@@ -377,7 +377,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 消费一次 sidecar 写入结果，并在期间又变脏时启动下一代。
     ///
     /// 适用场景：后台 writer AppEvent。例：revision 1 完成但 latest=3 -> 直接写 revision 3。
-    fn finish_workflow_agent_sidecar_save(
+    pub fn finish_workflow_agent_sidecar_save(
         &mut self,
         workspace_path: PathBuf,
         sidecar_path: PathBuf,
@@ -400,7 +400,11 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 返回一个运行时 Agent 槽位对应的 Workflow sidecar。
     ///
     /// 适用场景：复用普通 Agent 设置菜单后选择正确 persistence writer。例：普通 subagent -> None。
-    fn workflow_agent_sidecar_for_slot(&self, index: usize, slot: &AgentSlotId) -> Option<PathBuf> {
+    pub fn workflow_agent_sidecar_for_slot(
+        &self,
+        index: usize,
+        slot: &AgentSlotId,
+    ) -> Option<PathBuf> {
         let AgentSlotId::Subagent(id) = slot else {
             return None;
         };
@@ -417,7 +421,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 按 Agent 类型把配置变化写入普通 store 或 Workflow sidecar。
     ///
     /// 适用场景：Switch/Model/Effort/Workdir 等复用菜单。例：WF slot -> 只写分层 JSON。
-    fn persist_agent_slot_change(&mut self, index: usize, slot: &AgentSlotId) {
+    pub fn persist_agent_slot_change(&mut self, index: usize, slot: &AgentSlotId) {
         if let Some(sidecar_path) = self.workflow_agent_sidecar_for_slot(index, slot) {
             self.request_workflow_agent_sidecar_save(index, sidecar_path);
         } else {
@@ -427,13 +431,13 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 销毁一个 Workflow Agent：先断开 host，再删除关联记录并写回 sidecar。
     ///
     /// 适用场景：右键 Destroy Agent 与 Workflow 级联删除。例：Step Agent -> host exit + JSON record removed。
-    fn destroy_workflow_agent(&mut self, index: usize, target: &data::WorkflowAgentTarget) {
+    pub fn destroy_workflow_agent(&mut self, index: usize, target: &data::WorkflowAgentTarget) {
         self.destroy_workflow_agent_targets(index, &BTreeSet::from([target.clone()]));
     }
     /// 批量销毁目标集合，确保同一 sidecar 只写一次最终快照。
     ///
     /// 适用场景：删除 Project/Task 与 Merge Steps。例：三个 Step Agent -> 一次 task sidecar 写回。
-    fn destroy_workflow_agent_targets(
+    pub fn destroy_workflow_agent_targets(
         &mut self,
         index: usize,
         targets: &BTreeSet<data::WorkflowAgentTarget>,
@@ -492,7 +496,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 返回一次 Workflow mutation 成功后必须销毁的稳定 Agent 目标。
     ///
     /// 适用场景：文件修改成功后再清理关联，失败不误杀 Agent。例：Merge -> 所有参与 Step target。
-    fn workflow_agent_targets_removed_by_mutation(
+    pub fn workflow_agent_targets_removed_by_mutation(
         &self,
         index: usize,
         request: &WorkflowMutationRequest,
@@ -597,7 +601,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 判断 workflow 后台结果是否仍属于当前 workspace。
     ///
     /// 适用场景：切换 workspace 目录后丢弃旧结果。例：`same path -> true`。
-    fn workflow_request_identity_matches(&self, index: usize, workspace_path: &Path) -> bool {
+    pub fn workflow_request_identity_matches(&self, index: usize, workspace_path: &Path) -> bool {
         self.workspace
             .slots
             .get(index)
@@ -605,7 +609,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .is_some_and(|workspace| workspace.path == workspace_path)
     }
     /// 返回指定 workspace 切回 workflow 时要恢复的 task 工作台目标。
-    fn workflow_task_surface_target_to_restore_for(
+    pub fn workflow_task_surface_target_to_restore_for(
         &self,
         index: usize,
     ) -> Option<WorkflowSelectionTarget> {
@@ -616,7 +620,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .or_else(|| first_workflow_task_target(state.tree.as_ref()?))
     }
     /// 请求刷新指定 workspace 的 workflow tree；还没有仓库清单时先扫描。
-    fn request_workflow_tree_refresh(&mut self, index: usize) {
+    pub fn request_workflow_tree_refresh(&mut self, index: usize) {
         let scan = self
             .workspace
             .slots
@@ -630,7 +634,11 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 适用场景：首次 / 手动扫描发现仓库，其余刷新复用缓存的仓库清单。加载中再来的请求不丢：记下，
     /// 加载完再来一次（spec 提交后的刷新因此不会丢）。
     /// 例：`scan=false + 缓存 [core/a, svc/b] -> 只读这两个仓库的规格`。
-    fn request_workflow_tree_refresh_with_scan(&mut self, index: usize, scan_sub_workflows: bool) {
+    pub fn request_workflow_tree_refresh_with_scan(
+        &mut self,
+        index: usize,
+        scan_sub_workflows: bool,
+    ) {
         let Some(slot) = self.workspace.slots.get_mut(index) else {
             return;
         };
@@ -663,7 +671,7 @@ pub trait WorkflowActions: WorkspaceHost {
     }
     /// 后台加载 workflow tree：git 同步规格检出在 async 里，读文件在 spawn_blocking 里，结果回投
     /// `AppEvent::WorkflowTreeLoaded`。
-    fn spawn_workflow_tree_load_task(
+    pub fn spawn_workflow_tree_load_task(
         &self,
         index: usize,
         request: crate::workflow_load::LoadRequest,
@@ -706,7 +714,7 @@ pub trait WorkflowActions: WorkspaceHost {
         });
     }
     /// 应用 workflow tree 加载结果；加载期间又有刷新请求时再来一次。
-    fn apply_workflow_tree_loaded(
+    pub fn apply_workflow_tree_loaded(
         &mut self,
         index: usize,
         workspace_path: PathBuf,
@@ -791,7 +799,7 @@ pub trait WorkflowActions: WorkspaceHost {
     ///
     /// 适用场景：编辑器保存 / 增删改之后决定要不要提交到规格分支。
     /// 例：`<store>/nmk/<ws>/spec/a-1a2b3c4d/gsdv-spec/ps/x/root.md` -> `(/w/svc/a, 检出, "main")`。
-    fn spec_checkout_for_path(
+    pub fn spec_checkout_for_path(
         &self,
         index: usize,
         path: &Path,
@@ -818,7 +826,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 普通 Markdown 编辑器保存的文件在规格检出里时，以用户身份提交到规格分支（结果经事件回投）。
     ///
     /// 适用场景：NMK 工作区里打开 root.md / project root.md 保存之后。例：保存检出里的 root.md -> 一次提交。
-    fn commit_spec_checkout_after_save(&mut self, index: usize, path: &Path) {
+    pub fn commit_spec_checkout_after_save(&mut self, index: usize, path: &Path) {
         let Some((repo, checkout, branch)) = self.spec_checkout_for_path(index, path) else {
             return;
         };
@@ -840,7 +848,7 @@ pub trait WorkflowActions: WorkspaceHost {
         });
     }
     /// 应用编辑器提交规格检出的结果：失败要可见，成功则重载树。
-    fn apply_spec_checkout_committed(
+    pub fn apply_spec_checkout_committed(
         &mut self,
         index: usize,
         workspace_path: PathBuf,
@@ -861,7 +869,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 用 sidecar 快照替换当前 workspace 的 Workflow Agent，同时保留运行态 activity。
     ///
     /// 适用场景：Workflow 刷新或 Remote 重载。例：普通 subagent + 2 个 WF Agent -> 后两者按 target 更新。
-    fn merge_loaded_workflow_agents(&mut self, index: usize, tree: &WorkflowTree) {
+    pub fn merge_loaded_workflow_agents(&mut self, index: usize, tree: &WorkflowTree) {
         let loaded = workflow_trees(tree)
             .flat_map(|tree| tree.agents.iter().cloned())
             .collect::<Vec<_>>();
@@ -894,11 +902,11 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 不再询问未保存状态，直接打开 workflow 目标。
-    fn open_workflow_target_now(&mut self, target: WorkflowSelectionTarget) {
+    pub fn open_workflow_target_now(&mut self, target: WorkflowSelectionTarget) {
         self.open_workflow_target_now_with_mode(target, WorkflowTargetOpenMode::Workspace);
     }
     /// 按指定 UI 影响范围直接打开 workflow 目标。
-    fn open_workflow_target_now_with_mode(
+    pub fn open_workflow_target_now_with_mode(
         &mut self,
         target: WorkflowSelectionTarget,
         open_mode: WorkflowTargetOpenMode,
@@ -1036,7 +1044,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 优先复用同 task 的未保存编辑器，否则从当前 tree 重建。
-    fn reusable_or_fresh_workflow_task_editor(
+    pub fn reusable_or_fresh_workflow_task_editor(
         &self,
         task_path: &Path,
     ) -> Option<WorkflowTaskEditor> {
@@ -1050,7 +1058,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .or_else(|| self.workflow_editor_for_task(task_path))
     }
     /// 从已加载 tree 中查找 task 并构建说明编辑器。
-    fn workflow_editor_for_task(&self, task_path: &Path) -> Option<WorkflowTaskEditor> {
+    pub fn workflow_editor_for_task(&self, task_path: &Path) -> Option<WorkflowTaskEditor> {
         let state = self
             .workspace
             .slots
@@ -1062,7 +1070,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .map(workflow_task_editor_from_node)
     }
     /// 从已加载 tree 中查找 step 并构建编辑器。
-    fn workflow_editor_for_step(
+    pub fn workflow_editor_for_step(
         &self,
         task_path: &Path,
         step_path: &[usize],
@@ -1083,11 +1091,11 @@ pub trait WorkflowActions: WorkspaceHost {
         None
     }
     /// 保存当前 workflow step 片段。
-    fn save_active_workflow_step(&mut self, pending_target: Option<WorkflowSelectionTarget>) {
+    pub fn save_active_workflow_step(&mut self, pending_target: Option<WorkflowSelectionTarget>) {
         self.save_active_workflow_step_with_mode(pending_target, WorkflowTargetOpenMode::Workspace);
     }
     /// 保存当前 workflow step，并按指定 UI 范围打开后续目标。
-    fn save_active_workflow_step_with_mode(
+    pub fn save_active_workflow_step_with_mode(
         &mut self,
         pending_target: Option<WorkflowSelectionTarget>,
         pending_target_mode: WorkflowTargetOpenMode,
@@ -1123,7 +1131,7 @@ pub trait WorkflowActions: WorkspaceHost {
         self.spawn_workflow_step_save_task(active_workspace, path, selected, request, commit);
     }
     /// 后台保存 workflow step 片段；文档在规格检出里时随后提交到规格分支（`commit`）。
-    fn spawn_workflow_step_save_task(
+    pub fn spawn_workflow_step_save_task(
         &self,
         index: usize,
         workspace_path: PathBuf,
@@ -1161,7 +1169,7 @@ pub trait WorkflowActions: WorkspaceHost {
         });
     }
     /// 应用 workflow 片段保存结果。
-    fn apply_workflow_step_saved(
+    pub fn apply_workflow_step_saved(
         &mut self,
         index: usize,
         workspace_path: PathBuf,
@@ -1223,7 +1231,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 派发 workflow tree 右键菜单文件修改任务。
-    fn request_workflow_mutation(&mut self, request: WorkflowMutationRequest) {
+    pub fn request_workflow_mutation(&mut self, request: WorkflowMutationRequest) {
         let index = self.active_workspace();
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
@@ -1235,7 +1243,7 @@ pub trait WorkflowActions: WorkspaceHost {
         self.spawn_workflow_mutation_task(index, workspace_path, request, commit);
     }
     /// 后台执行 workflow tree 文件修改；目标在规格检出里时在检出上改，再提交到规格分支（`commit`）。
-    fn spawn_workflow_mutation_task(
+    pub fn spawn_workflow_mutation_task(
         &self,
         index: usize,
         workspace_path: PathBuf,
@@ -1279,7 +1287,7 @@ pub trait WorkflowActions: WorkspaceHost {
         });
     }
     /// 应用 workflow tree 文件修改完成后的 UI 状态变化。
-    fn apply_workflow_mutation_finished(
+    pub fn apply_workflow_mutation_finished(
         &mut self,
         index: usize,
         workspace_path: PathBuf,
@@ -1319,7 +1327,11 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 清理 workflow 修改后已经失效的当前选择和文档状态。
-    fn cleanup_after_workflow_mutation(&mut self, index: usize, request: &WorkflowMutationRequest) {
+    pub fn cleanup_after_workflow_mutation(
+        &mut self,
+        index: usize,
+        request: &WorkflowMutationRequest,
+    ) {
         match request {
             WorkflowMutationRequest::RenameProject {
                 project_path,
@@ -1395,7 +1407,11 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 在 AddStep 刷新 tree 后自动打开新追加的 step。
-    fn select_newly_added_workflow_step_after_reload(&mut self, index: usize, task_path: &Path) {
+    pub fn select_newly_added_workflow_step_after_reload(
+        &mut self,
+        index: usize,
+        task_path: &Path,
+    ) {
         let Some(state) = self
             .workspace
             .slots
@@ -1417,7 +1433,7 @@ pub trait WorkflowActions: WorkspaceHost {
         state.pending_target_after_save_mode = Some(WorkflowTargetOpenMode::Workspace);
     }
     /// 重写指向已重命名目录前缀的文档和 workflow 状态路径。
-    fn rename_workflow_document_prefix(
+    pub fn rename_workflow_document_prefix(
         &mut self,
         index: usize,
         old_prefix: &Path,
@@ -1468,7 +1484,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 重写 Project 重命名后 Workflow Agent 的 sidecar 路径并写回最新快照。
     ///
     /// 适用场景：目录已在后台完成 rename；旧 writer 不得重建旧目录。例：`a.old -> a.new`。
-    fn rename_workflow_agent_sidecars(
+    pub fn rename_workflow_agent_sidecars(
         &mut self,
         index: usize,
         old_prefix: &Path,
@@ -1511,7 +1527,12 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 重写指向已重命名 task 文件的文档和 workflow 状态路径。
-    fn rename_workflow_document_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
+    pub fn rename_workflow_document_path(
+        &mut self,
+        index: usize,
+        old_path: &Path,
+        new_path: &Path,
+    ) {
         if let Some(document) = self
             .workspace
             .slots
@@ -1553,7 +1574,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 清理指向某个 step 子树的 workflow 片段编辑器。
-    fn clear_workflow_editor_for_step_subtree(
+    pub fn clear_workflow_editor_for_step_subtree(
         &mut self,
         index: usize,
         task_path: &Path,
@@ -1592,7 +1613,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 清理指向已删除路径前缀的文档和 workflow 状态。
-    fn clear_workflow_document_under_prefix(&mut self, index: usize, prefix: &Path) {
+    pub fn clear_workflow_document_under_prefix(&mut self, index: usize, prefix: &Path) {
         if self
             .workspace
             .slots
@@ -1626,7 +1647,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 清理指向已删除单文件的文档和 workflow 状态。
-    fn clear_workflow_document_path(&mut self, index: usize, path: &Path) {
+    pub fn clear_workflow_document_path(&mut self, index: usize, path: &Path) {
         if self
             .workspace
             .slots
@@ -1665,7 +1686,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 返回 workflow 修改 key 在当前 tree 中的校验错误。
-    fn workflow_mutation_key_error(&self, request: &WorkflowMutationRequest) -> Option<String> {
+    pub fn workflow_mutation_key_error(&self, request: &WorkflowMutationRequest) -> Option<String> {
         match request {
             WorkflowMutationRequest::InitRoot => None,
             WorkflowMutationRequest::AddProject {
@@ -1757,7 +1778,7 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
     /// 检查 project key 是否和现有 project 重复。
-    fn workflow_project_duplicate_error(
+    pub fn workflow_project_duplicate_error(
         &self,
         spec_path: &Path,
         current_key: &str,
@@ -1778,7 +1799,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .then(|| format!("project already exists: {key}"))
     }
     /// 检查 task 是否和同 project 现有 task key 重复。
-    fn workflow_task_duplicate_error(
+    pub fn workflow_task_duplicate_error(
         &self,
         project_path: &Path,
         key: &str,
@@ -1802,7 +1823,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .then(|| format!("task already exists at this level: {key}"))
     }
     /// 检查 step 是否和同级 step key 重复。
-    fn workflow_step_duplicate_error(
+    pub fn workflow_step_duplicate_error(
         &self,
         task_path: &Path,
         key: &str,
@@ -1822,7 +1843,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .then(|| format!("step already exists at this level: {key}"))
     }
     /// 合并 step 时只检查未参与合并的同名 step。
-    fn workflow_step_duplicate_error_for_merge(
+    pub fn workflow_step_duplicate_error_for_merge(
         &self,
         task_path: &Path,
         key: &str,
@@ -1842,7 +1863,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .then(|| format!("step already exists at this level: {key}"))
     }
     /// 返回指定 task path 当前对应的 task key。
-    fn workflow_task_key_for_path(&self, task_path: &Path) -> Option<String> {
+    pub fn workflow_task_key_for_path(&self, task_path: &Path) -> Option<String> {
         let tree = self
             .workspace
             .slots
@@ -1855,7 +1876,7 @@ pub trait WorkflowActions: WorkspaceHost {
             .map(workflow_task_key)
     }
     /// 返回指定 step path 当前对应的 step title。
-    fn workflow_step_title(&self, task_path: &Path, step_path: &[usize]) -> Option<String> {
+    pub fn workflow_step_title(&self, task_path: &Path, step_path: &[usize]) -> Option<String> {
         let tree = self
             .workspace
             .slots
@@ -1867,7 +1888,7 @@ pub trait WorkflowActions: WorkspaceHost {
         workflow_step_node_at_path(&task.steps, step_path).map(|step| step.title.clone())
     }
     /// 清理合并 step 后失效的编辑器和多选状态。
-    fn clear_after_workflow_step_merge(
+    pub fn clear_after_workflow_step_merge(
         &mut self,
         index: usize,
         task_path: &Path,
@@ -1903,7 +1924,6 @@ pub trait WorkflowActions: WorkspaceHost {
         }
     }
 }
-impl<H: WorkspaceHost> WorkflowActions for H {}
 
 /// 一次 workflow 加载里除树以外、由 workflow 状态保管的结果。
 #[derive(Debug, Clone)]

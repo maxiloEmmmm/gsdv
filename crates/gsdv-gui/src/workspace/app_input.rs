@@ -103,10 +103,12 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         }
         InputRuntimeKeyboardAction::LivePanel(command) => {
             terminal_input_suppressed = true;
-            events.push(AppEvent::Workspace(GsdvGuiApp::live_panel_command_event(
-                request.input_layer.map(|(id, _)| id),
-                command,
-            )));
+            events.push(AppEvent::Workspace(
+                shared::WorkspaceController::live_panel_command_event(
+                    request.input_layer.map(|(id, _)| id),
+                    command,
+                ),
+            ));
         }
         InputRuntimeKeyboardAction::LivePanelScroll(panel, scroll) => {
             terminal_input_suppressed = true;

@@ -71,12 +71,14 @@ impl GsdvGuiApp {
         match action {
             OutlineAction::OpenEditor(path) => {
                 self.request_open_file(path);
-                self.set_workspace_mode(self.active_workspace(), CenterMode::Editor);
+                self.common
+                    .set_workspace_mode(self.active_workspace(), CenterMode::Editor);
                 self.persist_workspaces();
             }
             OutlineAction::OpenPreview(path) => {
                 self.request_open_file(path);
-                self.set_workspace_mode(self.active_workspace(), CenterMode::Preview);
+                self.common
+                    .set_workspace_mode(self.active_workspace(), CenterMode::Preview);
                 self.persist_workspaces();
             }
             OutlineAction::CreateMarkdown(dir) => {
@@ -165,7 +167,8 @@ impl GsdvGuiApp {
         workspace.attached_outline_dirs.push(path);
         self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
+        self.common
+            .spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
     }
 
     /// 从当前 workspace outline 移除附加目录记录，不删除目录本身。
@@ -192,7 +195,8 @@ impl GsdvGuiApp {
         }
         self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
+        self.common
+            .spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
     }
 
     /// 刷新图标 / 右键刷新：不比较版本戳，强制重读当前 workspace 的大纲、workflow 与文档。
@@ -354,7 +358,7 @@ impl GsdvGuiApp {
     pub(super) fn rename_path(&mut self, path: PathBuf, name: String) {
         let absolute = self.resolve_outline_target(&path);
         let Some(parent) = absolute.parent() else {
-            self.set_active_app_dialog(Some(AppDialog::Message {
+            self.common.set_active_app_dialog(Some(AppDialog::Message {
                 title: i18n::text(self.common.app_language, "Rename Failed").to_string(),
                 message: i18n::text(self.common.app_language, "Cannot resolve parent directory.")
                     .to_string(),
@@ -390,7 +394,7 @@ impl GsdvGuiApp {
                     .any(|attached| attached == &absolute)
         });
         if is_outline_root {
-            self.set_active_app_dialog(Some(AppDialog::Message {
+            self.common.set_active_app_dialog(Some(AppDialog::Message {
                 title: i18n::text(self.common.app_language, "Delete Failed").to_string(),
                 message: i18n::text(self.common.app_language, "Cannot delete an outline root.")
                     .to_string(),

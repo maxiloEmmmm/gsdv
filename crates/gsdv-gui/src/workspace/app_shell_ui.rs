@@ -609,10 +609,11 @@ impl GsdvGuiApp {
                         .clicked()
                         && let Some(workspace) = self.current_workspace()
                     {
-                        self.set_active_app_dialog(Some(AppDialog::CreateMarkdown {
-                            dir: workspace.path.clone(),
-                            name: String::new(),
-                        }));
+                        self.common
+                            .set_active_app_dialog(Some(AppDialog::CreateMarkdown {
+                                dir: workspace.path.clone(),
+                                name: String::new(),
+                            }));
                     }
                 });
             });
@@ -754,7 +755,8 @@ impl GsdvGuiApp {
             .unwrap_or_default();
         let workflow_not_initialized = workflow_root_missing(tree.as_ref());
         if tree.is_none() && !loading && load_error.is_none() {
-            self.request_workflow_tree_refresh(self.active_workspace());
+            self.common
+                .request_workflow_tree_refresh(self.active_workspace());
         }
         let mut target = None;
         let mut toggled_project_key = None;
@@ -1521,7 +1523,8 @@ impl GsdvGuiApp {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            self.set_agent_row_collapsed(self.active_workspace(), row_index, false);
+            self.common
+                .set_agent_row_collapsed(self.active_workspace(), row_index, false);
         }
     }
 
@@ -1627,7 +1630,7 @@ impl GsdvGuiApp {
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            self.set_agent_column_collapsed(
+            self.common.set_agent_column_collapsed(
                 self.active_workspace(),
                 row_index,
                 column_index,
@@ -1667,7 +1670,8 @@ impl GsdvGuiApp {
                 .is_some_and(|pos| input.pointer.any_pressed() && column_rect.contains(pos))
         });
         if clicked_inside {
-            self.set_agent_focus(self.active_workspace(), row_index, column_index);
+            self.common
+                .set_agent_focus(self.active_workspace(), row_index, column_index);
         }
         let tab_top_gap = 0.0;
         let tab_height = 34.0;
@@ -2201,7 +2205,8 @@ impl GsdvGuiApp {
         {
             column.active_slot = slot.to_column_slot();
         }
-        self.set_agent_focus(self.active_workspace(), row_index, column_index);
+        self.common
+            .set_agent_focus(self.active_workspace(), row_index, column_index);
         self.persist_workspaces();
         self.request_app_repaint();
     }

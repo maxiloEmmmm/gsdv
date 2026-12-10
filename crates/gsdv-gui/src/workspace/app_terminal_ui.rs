@@ -286,7 +286,8 @@ impl GsdvGuiApp {
             }
             return;
         }
-        self.ensure_agent_terminal_host(self.active_workspace(), &agent_slot);
+        self.common
+            .ensure_agent_terminal_host(self.active_workspace(), &agent_slot);
         let focused_slot = self.focused_agent_slot(self.active_workspace());
         let slot_accepts_input = force_input || focused_slot.as_ref() == Some(&agent_slot);
         let accept_input = slot_accepts_input && self.center_surface_accepts_keyboard_input();
@@ -489,7 +490,8 @@ impl GsdvGuiApp {
     }
 
     pub(super) fn ensure_terminal_host(&mut self, ctx: &egui::Context, kind: TerminalSurfaceKind) {
-        self.spawn_terminal_host_for_workspace(self.active_workspace(), kind);
+        self.common
+            .spawn_terminal_host_for_workspace(self.active_workspace(), kind);
     }
 
     /// Recreates a terminal host after its child process exits.
@@ -529,7 +531,8 @@ impl GsdvGuiApp {
         };
         if exited {
             if kind == TerminalSurfaceKind::Agent {
-                self.mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), &agent_slot);
+                self.common
+                    .mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), &agent_slot);
             }
             let active_index = self.active_workspace();
             let Some(hosts) = self
@@ -548,7 +551,8 @@ impl GsdvGuiApp {
                 TerminalSurfaceKind::Workspace => hosts.workspace = None,
                 TerminalSurfaceKind::Helix => {}
             }
-            self.spawn_terminal_host_for_workspace(self.active_workspace(), kind);
+            self.common
+                .spawn_terminal_host_for_workspace(self.active_workspace(), kind);
         }
     }
 
@@ -575,7 +579,8 @@ impl GsdvGuiApp {
         if !exited {
             return;
         }
-        self.mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), agent_slot);
+        self.common
+            .mark_agent_slot_idle_after_terminal_exit(self.active_workspace(), agent_slot);
         let active_index = self.active_workspace();
         let Some(hosts) = self
             .common
@@ -587,7 +592,8 @@ impl GsdvGuiApp {
             return;
         };
         hosts.agents.entry(agent_slot.clone()).or_default().host = None;
-        self.ensure_agent_terminal_host(self.active_workspace(), agent_slot);
+        self.common
+            .ensure_agent_terminal_host(self.active_workspace(), agent_slot);
     }
 
     pub(super) fn helix_host_surface(&mut self, ui: &mut Ui) {
@@ -705,7 +711,8 @@ impl GsdvGuiApp {
         slot_id: &AgentSlotId,
         text: &str,
     ) -> bool {
-        self.ensure_agent_terminal_host(self.active_workspace(), slot_id);
+        self.common
+            .ensure_agent_terminal_host(self.active_workspace(), slot_id);
         let active_index = self.active_workspace();
         let Some(host) = self
             .common

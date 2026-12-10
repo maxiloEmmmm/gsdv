@@ -1,12 +1,12 @@
 use super::*;
 /// Shared store operations for a workspace event loop.
-pub trait StoreActions: WorkspaceHost {
+impl WorkspaceController {
     /// 处理 workspace store writer 的 dirty 合并和后台保存。
     ///
     /// 触发条件：UI state owner 标记 workspace store dirty。
     /// 不能作为 AppEvent：持久化是业务副作用，不是 render state。
     /// 防止回归：高频 UI 变更在事件 drain 里同步写盘。
-    fn process_workspace_store_writer(&mut self) {
+    pub fn process_workspace_store_writer(&mut self) {
         let Some(delay) = self.next_workspace_store_save_delay() else {
             return;
         };
@@ -32,7 +32,7 @@ pub trait StoreActions: WorkspaceHost {
         self.start_workspace_store_save(Some(self.port.clone()));
     }
     /// Handle the background result in the app drain, e.g. ENOSPC -> retry and suspend new NMK work.
-    fn workspace_store_saved(&mut self, result: Result<(), String>) {
+    pub fn workspace_store_saved(&mut self, result: Result<(), String>) {
         self.workspace_store_save_pending = false;
         match result {
             Ok(()) => {
@@ -63,7 +63,7 @@ pub trait StoreActions: WorkspaceHost {
         }
     }
     /// Spawn one snapshot write, e.g. a debounced edit or the final state at exit.
-    fn start_workspace_store_save(&mut self, repaint: Option<FrontendPort>) {
+    pub fn start_workspace_store_save(&mut self, repaint: Option<FrontendPort>) {
         self.workspace_store_save_pending = repaint.is_some();
         let workspaces: Vec<WorkspaceViewData> = self
             .workspace
@@ -106,7 +106,7 @@ pub trait StoreActions: WorkspaceHost {
         ));
     }
     /// Finish older writes before saving any remaining dirty state, e.g. switch providers and quit.
-    fn flush_workspace_store_on_exit(&mut self) {
+    pub fn flush_workspace_store_on_exit(&mut self) {
         let saved = self.finish_workspace_store_save();
         if self.workspace.workspace_store_dirty_at.take().is_some()
             || saved.is_err()
@@ -119,7 +119,7 @@ pub trait StoreActions: WorkspaceHost {
         }
     }
     /// Wait only during shutdown so an older snapshot cannot finish after the final one.
-    fn finish_workspace_store_save(&mut self) -> std::io::Result<()> {
+    pub fn finish_workspace_store_save(&mut self) -> std::io::Result<()> {
         let Some(task) = self.workspace_store_writer.take() else {
             return Ok(());
         };
@@ -132,7 +132,7 @@ pub trait StoreActions: WorkspaceHost {
     /// Dispatch the persistence the settings controls requested, in the event drain.
     ///
     /// Example: pomodoro disabled in Settings -> clock reset, overlay removed, settings saved.
-    fn process_pending_settings_side_effects(&mut self) {
+    pub fn process_pending_settings_side_effects(&mut self) {
         if self.pending_runtime_settings_save {
             self.pending_runtime_settings_save = false;
             // 设置编辑已入队；禁用时在同一 drain 内复位时钟并移除旧的休息浮层。
@@ -159,31 +159,30 @@ pub trait StoreActions: WorkspaceHost {
             self.spawn_default_agent_kind_save(self.default_agent_kind);
         }
     }
-    fn spawn_runtime_settings_save(&self, settings: RuntimeSettings) {
+    pub fn spawn_runtime_settings_save(&self, settings: RuntimeSettings) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ =
                 crate::task::spawn_blocking(move || data::save_runtime_settings(&settings)).await;
         });
     }
     /// 将语言设置持久化派发到后台，避免阻塞 UI 更新。
-    fn spawn_app_language_save(&self, language: AppLanguage) {
+    pub fn spawn_app_language_save(&self, language: AppLanguage) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ = crate::task::spawn_blocking(move || data::save_app_language(language)).await;
         });
     }
     /// 将默认 agent 类型持久化派发到后台。
-    fn spawn_default_agent_kind_save(&self, agent_kind: AgentKind) {
+    pub fn spawn_default_agent_kind_save(&self, agent_kind: AgentKind) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ = crate::task::spawn_blocking(move || data::save_default_agent_kind(agent_kind))
                 .await;
         });
     }
     /// Dispatches network settings persistence away from update.
-    fn spawn_network_settings_save(&self, settings: NetworkSettings) {
+    pub fn spawn_network_settings_save(&self, settings: NetworkSettings) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ =
                 crate::task::spawn_blocking(move || data::save_network_settings(&settings)).await;
         });
     }
 }
-impl<H: WorkspaceHost> StoreActions for H {}

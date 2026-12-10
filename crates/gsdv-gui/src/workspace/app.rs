@@ -2,15 +2,10 @@ use gsdv_core::workspace::controller as shared;
 use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
-use shared::{
-    AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
-    ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
-    MarkdownOutlinePanelResult, NavigationActions, NotificationsActions, OverlayActions,
-    PanelActions, PomodoroActions, PomodoroPhase, PomodoroState, RemoteServerActions,
-    SpotlightActions, StoreActions, TasksActions, TerminalUiActions, Toast, WorkflowActions,
-    WorkspaceHost, WorkspaceId, WorkspacesActions,
-};
 use shared::{AppLayer, AppRoute, ScopedLayer};
+use shared::{
+    FileCheckMode, MarkdownOutlinePanelResult, PomodoroPhase, PomodoroState, Toast, WorkspaceId,
+};
 type AppEventSender = uiloop::Sender<AppEvent>;
 /// Layers that take desktop input: passive Pomodoro, toasts and the Alt toolbar never do.
 const INPUT_LAYERS: shared::LayerMask = shared::LayerMask::all_except(&[
@@ -1225,4 +1220,3 @@ impl GsdvGuiApp {
         let _ = self.app_event_tx.send(event);
     }
 }
-impl WorkspaceHost for GsdvGuiApp {}

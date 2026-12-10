@@ -84,11 +84,11 @@ impl PanelModalFit {
 pub const LIVE_PANEL_TICK: Duration = Duration::from_secs(1);
 
 /// Shared panel actions operations for a workspace event loop.
-pub trait PanelActions: WorkspaceHost {
+impl WorkspaceController {
     /// A running, visible panel refreshes its elapsed time once a second.
     ///
     /// Example: running panel in the active workspace -> `Some(1s)`; none -> `None`.
-    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
+    pub fn next_live_panel_tick_delay(&self) -> Option<Duration> {
         let workspace = self.current_workspace()?;
         self.panels
             .has_running_visible(&workspace.path)
@@ -98,7 +98,7 @@ pub trait PanelActions: WorkspaceHost {
     ///
     /// The desktop hides modal panels in spotlight; a terminal page always shows them.
     /// Example: panel p turns modal at this window size -> LivePanel(p) layer pushed.
-    fn sync_live_panel_overlay(&mut self) {
+    pub fn sync_live_panel_overlay(&mut self) {
         let route = self.router.current();
         let available = route.page.is_some() || !route.spotlight;
         let next = self
@@ -117,14 +117,14 @@ pub trait PanelActions: WorkspaceHost {
         }
     }
     /// Hide a modal panel while retaining its data for F3. Example: Escape in panel p -> Hide(p).
-    fn hide_live_panel_modal(&mut self) {
+    pub fn hide_live_panel_modal(&mut self) {
         if let Some(AppLayer::LivePanel(id)) = self.layer(LayerKind::LivePanel) {
             let cmd = crate::panel::host::PanelUiCommand::Hide(id.clone());
             self.handle_panel_event(PanelAppEvent::Ui(cmd));
         }
     }
     /// Bind a user command to its modal instance when applicable. Example: delayed close -> old ID.
-    fn live_panel_command_event(
+    pub fn live_panel_command_event(
         id: Option<uiloop::OverlayId>,
         command: crate::panel::host::PanelUiCommand,
     ) -> AppEvent {
@@ -134,7 +134,7 @@ pub trait PanelActions: WorkspaceHost {
         }
     }
     /// 合并面板事件（drain 内：只改内存状态，慢工作派发到后台）。
-    fn handle_panel_event(&mut self, event: PanelAppEvent) {
+    pub fn handle_panel_event(&mut self, event: PanelAppEvent) {
         if let PanelAppEvent::FileLoaded {
             workspace,
             panel,
@@ -151,7 +151,7 @@ pub trait PanelActions: WorkspaceHost {
             }
         }
         let index = self.active_workspace();
-        let parts = &mut **self;
+        let parts = &mut *self;
         let known = parts
             .workspace
             .slots
@@ -178,7 +178,7 @@ pub trait PanelActions: WorkspaceHost {
         self.wake_overviews();
     }
     /// 当前 workspace 的面板。
-    fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
+    pub fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
         let workspace = self
             .workspace
             .slots
@@ -187,7 +187,7 @@ pub trait PanelActions: WorkspaceHost {
         self.panels.workspace(&workspace.path)
     }
     /// workspace 关闭：丢弃它的面板与连接、md 文件绑定，释放 data URL 图片。
-    fn close_workspace_panels(&mut self, workspace: &Path) {
+    pub fn close_workspace_panels(&mut self, workspace: &Path) {
         for item in self.panels.remove_workspace(workspace) {
             self.dispatch_panel_work(workspace.to_path_buf(), item);
         }
@@ -195,7 +195,7 @@ pub trait PanelActions: WorkspaceHost {
         self.panel_files.retain(|(ws, _, _), _| ws != workspace);
         self.render_dirty = true;
     }
-    fn dispatch_panel_work(&mut self, workspace: PathBuf, work: PanelWork) {
+    pub fn dispatch_panel_work(&mut self, workspace: PathBuf, work: PanelWork) {
         match work {
             PanelWork::WatchFile { panel, path } => {
                 let key = (workspace, panel, path);
@@ -264,7 +264,7 @@ pub trait PanelActions: WorkspaceHost {
     /// Re-read panel-bound md files at a check moment; `Stat` reads only changed ones.
     ///
     /// Example: Claude rewrote `plan.md` shown in a panel -> its hook check reloads that panel.
-    fn check_panel_files(&self, mode: FileCheckMode) {
+    pub fn check_panel_files(&self, mode: FileCheckMode) {
         if self.panel_files.is_empty() {
             return;
         }
@@ -274,7 +274,11 @@ pub trait PanelActions: WorkspaceHost {
     /// Read panel files off the UI thread; each result returns as `PanelAppEvent::FileLoaded`.
     ///
     /// Example: `Stat` with an unchanged stamp -> no read, no event.
-    fn spawn_panel_file_loads(&self, keys: Vec<(PathBuf, String, PathBuf)>, mode: FileCheckMode) {
+    pub fn spawn_panel_file_loads(
+        &self,
+        keys: Vec<(PathBuf, String, PathBuf)>,
+        mode: FileCheckMode,
+    ) {
         let jobs: Vec<_> = keys
             .into_iter()
             .map(|key| {
@@ -313,4 +317,3 @@ pub trait PanelActions: WorkspaceHost {
         });
     }
 }
-impl<H: WorkspaceHost> PanelActions for H {}

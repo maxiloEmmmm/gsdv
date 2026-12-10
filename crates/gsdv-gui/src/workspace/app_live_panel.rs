@@ -622,9 +622,9 @@ impl GsdvGuiApp {
             return;
         }
         for command in out.commands {
-            self.queue_app_event(AppEvent::Workspace(Self::live_panel_command_event(
-                id, command,
-            )));
+            self.queue_app_event(AppEvent::Workspace(
+                shared::WorkspaceController::live_panel_command_event(id, command),
+            ));
         }
         for event in out.events {
             self.queue_app_event(AppEvent::LivePanelView(event));

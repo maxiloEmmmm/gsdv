@@ -1,18 +1,18 @@
 use super::*;
 /// Shared navigation operations for a workspace event loop.
-pub trait NavigationActions: WorkspaceHost {
+impl WorkspaceController {
     /// 定位当前工作区的业务状态。例如 A / Preview -> A 的索引。
-    fn active_workspace(&self) -> usize {
+    pub fn active_workspace(&self) -> usize {
         self.workspace
             .slot_index(self.router.current().workspace)
             .unwrap_or(0)
     }
     /// Stable id of the workspace on screen. Example: A / Preview -> A's id.
-    fn active_workspace_id(&self) -> WorkspaceId {
+    pub fn active_workspace_id(&self) -> WorkspaceId {
         self.router.current().workspace
     }
     /// 切换当前布局。例如工作区 A 进入 Spotlight，退出时仍显示同一工作区。
-    fn set_spotlight_route(&mut self, enabled: bool) {
+    pub fn set_spotlight_route(&mut self, enabled: bool) {
         let current = *self.router.current();
         self.router.replace(AppRoute {
             spotlight: enabled,
@@ -23,7 +23,7 @@ pub trait NavigationActions: WorkspaceHost {
     ///
     /// The desktop (no page) always shows it; the terminal only on its Agents page outside
     /// spotlight. Example: TUI on Directory -> false.
-    fn nmk_view_visible(&self) -> bool {
+    pub fn nmk_view_visible(&self) -> bool {
         let route = self.router.current();
         match route.page {
             None => true,
@@ -39,7 +39,7 @@ pub trait NavigationActions: WorkspaceHost {
     /// Resume the active workspace's NMK agents when its view is visible.
     ///
     /// Example: TUI switches back from the workspace terminal to Agents -> agents resume.
-    fn enter_nmk_workspace(&mut self) {
+    pub fn enter_nmk_workspace(&mut self) {
         if self.nmk_view_visible() {
             let active = self.active_workspace();
             self.workspace.resume_nmk_workspace(active);
@@ -48,7 +48,7 @@ pub trait NavigationActions: WorkspaceHost {
     /// Route to a workspace's last page, keeping the current layout and terminal page.
     ///
     /// Example: TUI on Directory switches to B -> B / Editor on Directory.
-    fn remembered_workspace_route(&self, index: usize) -> AppRoute {
+    pub fn remembered_workspace_route(&self, index: usize) -> AppRoute {
         let current = self.router.current();
         AppRoute {
             spotlight: current.spotlight,
@@ -57,7 +57,7 @@ pub trait NavigationActions: WorkspaceHost {
         }
     }
     /// 访问工作区上次停留的页面。例如 A / Editor -> B / Editor。
-    fn activate_workspace_route(&mut self, index: usize) {
+    pub fn activate_workspace_route(&mut self, index: usize) {
         if index < self.workspace.slots.len() {
             let route = self.remembered_workspace_route(index);
             self.router.push(route);
@@ -67,7 +67,7 @@ pub trait NavigationActions: WorkspaceHost {
         }
     }
     /// 更新工作区页面。后台工作区只记住下次打开的位置，例如 B 的文档刚加载完毕。
-    fn replace_workspace_page(&mut self, index: usize, mode: CenterMode) {
+    pub fn replace_workspace_page(&mut self, index: usize, mode: CenterMode) {
         let Some(workspace) = self
             .workspace
             .slots
@@ -88,11 +88,11 @@ pub trait NavigationActions: WorkspaceHost {
         }
     }
     /// 原地切换工作台内容，例如 Preview -> Editor。
-    fn set_workspace_mode(&mut self, index: usize, mode: CenterMode) {
+    pub fn set_workspace_mode(&mut self, index: usize, mode: CenterMode) {
         self.replace_workspace_page(index, mode);
     }
     /// 将历史目的地投影到工作区的恢复记录，并派发导航副作用。例如 B -> A / Preview。
-    fn navigate_history(&mut self, forward: bool) {
+    pub fn navigate_history(&mut self, forward: bool) {
         let old_workspace = self.active_workspace_id();
         // 聚焦过滤生效时跳过 rail 隐藏的工作区；找不到目的地则还原游标。
         let mut skipped = 0;
@@ -145,7 +145,7 @@ pub trait NavigationActions: WorkspaceHost {
     /// 工作区移除后删掉历史和记录里属于它的项；其余按 id 记录，无需前移。
     ///
     /// 适用场景：slot 已从 rail 位置 `position` 移除。例：关闭 B（位置 1）-> 历史回落到 A。
-    fn forget_closed_workspace(&mut self, closed: WorkspaceId, position: usize) {
+    pub fn forget_closed_workspace(&mut self, closed: WorkspaceId, position: usize) {
         if self
             .pending_workflow_agent_binding
             .as_ref()
@@ -167,4 +167,3 @@ pub trait NavigationActions: WorkspaceHost {
         }
     }
 }
-impl<H: WorkspaceHost> NavigationActions for H {}

@@ -1,8 +1,8 @@
 use super::*;
 /// Shared overlay operations for a workspace event loop.
-pub trait OverlayActions: WorkspaceHost {
+impl WorkspaceController {
     /// Find the presented instance of a kind, e.g. Quick in the active workspace.
-    fn visible_layer(&self, kind: LayerKind) -> Option<(uiloop::OverlayId, &ScopedLayer)> {
+    pub fn visible_layer(&self, kind: LayerKind) -> Option<(uiloop::OverlayId, &ScopedLayer)> {
         let workspace = self.current_workspace().map(|ws| &ws.path);
         self.overlays.top_matching(|entry| {
             entry.layer.kind() == kind
@@ -10,19 +10,19 @@ pub trait OverlayActions: WorkspaceHost {
         })
     }
     /// Read the active instance payload, e.g. a Help dialog.
-    fn layer(&self, kind: LayerKind) -> Option<&AppLayer> {
+    pub fn layer(&self, kind: LayerKind) -> Option<&AppLayer> {
         self.visible_layer(kind).map(|(_, entry)| &entry.layer)
     }
     /// Address a close event to the exact instance visible at click time.
-    fn layer_id(&self, kind: LayerKind) -> Option<uiloop::OverlayId> {
+    pub fn layer_id(&self, kind: LayerKind) -> Option<uiloop::OverlayId> {
         self.visible_layer(kind).map(|(id, _)| id)
     }
     /// Insert a window-wide instance, e.g. a timed toast.
-    fn push_global_layer(&mut self, layer: AppLayer) -> uiloop::OverlayId {
+    pub fn push_global_layer(&mut self, layer: AppLayer) -> uiloop::OverlayId {
         self.overlays.push(ScopedLayer { owner: None, layer })
     }
     /// Replace a singleton in its scope, e.g. open a new Help instance or close the drawer.
-    fn set_layer(&mut self, kind: LayerKind, layer: Option<AppLayer>) {
+    pub fn set_layer(&mut self, kind: LayerKind, layer: Option<AppLayer>) {
         if let Some(id) = self.layer_id(kind) {
             self.overlays.remove(id);
         }
@@ -41,7 +41,7 @@ pub trait OverlayActions: WorkspaceHost {
         }
     }
     /// Drop all instances of one kind, e.g. dismiss workspace terminal drawers for spotlight.
-    fn clear_layer_kind(&mut self, kind: LayerKind) {
+    pub fn clear_layer_kind(&mut self, kind: LayerKind) {
         self.overlays.retain(|_, entry| entry.layer.kind() != kind);
     }
     /// Layers in scope that take this frontend's input, bottom to top.
@@ -49,7 +49,7 @@ pub trait OverlayActions: WorkspaceHost {
     /// A layer counts when it is window-wide or owned by the current workspace and its kind is in
     /// the frontend mask; Pomodoro counts only while the enabled clock is in a rest phase.
     /// Example: TUI with a form under a gallery -> `[(7, Native), (9, ImageGallery)]`.
-    fn input_layers_in_scope(
+    pub fn input_layers_in_scope(
         &self,
     ) -> impl DoubleEndedIterator<Item = (uiloop::OverlayId, LayerKind)> + '_ {
         let workspace = self.current_workspace().map(|ws| &ws.path);
@@ -70,13 +70,13 @@ pub trait OverlayActions: WorkspaceHost {
         })
     }
     /// Pick the last visible interactive instance, e.g. skip a toast above a confirmation.
-    fn top_input_layer(&self) -> Option<(uiloop::OverlayId, LayerKind)> {
+    pub fn top_input_layer(&self) -> Option<(uiloop::OverlayId, LayerKind)> {
         self.input_layers_in_scope().next_back()
     }
     /// Apply a close from a widget or Escape; an event from a replaced instance is stale.
     ///
     /// Example: Escape on the topmost Help dialog (id 9) -> `close_overlay(9)` removes it.
-    fn close_overlay(&mut self, id: uiloop::OverlayId) {
+    pub fn close_overlay(&mut self, id: uiloop::OverlayId) {
         let Some((top, kind)) = self.top_input_layer() else {
             return;
         };
@@ -101,7 +101,7 @@ pub trait OverlayActions: WorkspaceHost {
     ///
     /// Native payloads are frontend-typed: the frontend retargets them on `WorkspaceClosed`.
     /// Example: closing index 0 -> a rename dialog for index 2 now targets index 1.
-    fn forget_workspace_overlays(&mut self, removed: usize, path: &Path) {
+    pub fn forget_workspace_overlays(&mut self, removed: usize, path: &Path) {
         self.overlays.retain_mut(|_, entry| {
             if entry.owner.as_deref() == Some(path) {
                 return false;
@@ -120,4 +120,3 @@ pub trait OverlayActions: WorkspaceHost {
         });
     }
 }
-impl<H: WorkspaceHost> OverlayActions for H {}

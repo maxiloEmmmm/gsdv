@@ -1693,10 +1693,12 @@ impl PanelView {
 /// 把面板 UI 命令投递到唯一事件队列。
 pub(super) fn queue_panel_commands(app: &WorkspaceApp, commands: Vec<PanelUiCommand>) {
     for command in commands {
-        app.queue_app_event(AppEvent::Workspace(WorkspaceApp::live_panel_command_event(
-            app.layer_id(LayerKind::LivePanel),
-            command,
-        )));
+        app.queue_app_event(AppEvent::Workspace(
+            shared::WorkspaceController::live_panel_command_event(
+                app.layer_id(LayerKind::LivePanel),
+                command,
+            ),
+        ));
     }
 }
 

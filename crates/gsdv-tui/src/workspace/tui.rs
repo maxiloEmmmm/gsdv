@@ -3549,7 +3549,8 @@ impl TuiState {
             return false;
         }
         if key.code == KeyCode::F(2) {
-            app.set_spotlight_route(!app.common.router.current().spotlight);
+            app.common
+                .set_spotlight_route(!app.common.router.current().spotlight);
             self.spotlight_rank_leader_agent_id = None;
             self.focused_target = if app.common.router.current().spotlight {
                 app.spotlight_agents().first().map(|entry| AgentTarget {
@@ -4804,7 +4805,8 @@ impl TuiState {
                 self.dirty = true;
             }
             HitAction::ToggleSpotlight => {
-                app.set_spotlight_route(!app.common.router.current().spotlight);
+                app.common
+                    .set_spotlight_route(!app.common.router.current().spotlight);
                 self.spotlight_rank_leader_agent_id = None;
                 self.focused_target = None;
                 self.dirty = true;

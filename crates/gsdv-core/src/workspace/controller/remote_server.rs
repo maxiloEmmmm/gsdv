@@ -1,8 +1,8 @@
 use super::*;
 /// Shared remote server operations for a workspace event loop.
-pub trait RemoteServerActions: WorkspaceHost {
+impl WorkspaceController {
     /// Restarts the embedded remote server listener from current runtime settings.
-    fn restart_remote_server(&mut self, announce_stopped: bool) {
+    pub fn restart_remote_server(&mut self, announce_stopped: bool) {
         self.remote_server_generation = self.remote_server_generation.wrapping_add(1);
         let generation = self.remote_server_generation;
         let settings = self.runtime_settings.remote_server_settings();
@@ -53,7 +53,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         ));
     }
     /// Applies a remote server listener success event to visible UI state.
-    fn apply_remote_server_started(&mut self, generation: u64, address: String) {
+    pub fn apply_remote_server_started(&mut self, generation: u64, address: String) {
         if generation != self.remote_server_generation {
             return;
         }
@@ -68,7 +68,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         );
     }
     /// Applies a remote server listener failure event to visible UI state.
-    fn apply_remote_server_failed(&mut self, generation: u64, error: String) {
+    pub fn apply_remote_server_failed(&mut self, generation: u64, error: String) {
         if generation != self.remote_server_generation {
             return;
         }
@@ -84,12 +84,12 @@ pub trait RemoteServerActions: WorkspaceHost {
         );
     }
     /// 处理 remote HTTP API 通过 AppEvent 投递的请求。
-    fn handle_remote_api_envelope(&mut self, envelope: RemoteApiEnvelope) {
+    pub fn handle_remote_api_envelope(&mut self, envelope: RemoteApiEnvelope) {
         let result = self.handle_remote_api_request(envelope.request);
         let _ = envelope.reply.send(result);
     }
     /// 在 GUI 主线程处理一个 remote API 请求。
-    fn handle_remote_api_request(&mut self, request: RemoteApiRequest) -> RemoteApiResult {
+    pub fn handle_remote_api_request(&mut self, request: RemoteApiRequest) -> RemoteApiResult {
         match request {
             RemoteApiRequest::Workspace => {
                 RemoteApiResult::Ok(RemoteApiPayload::Workspace(self.web_workspace_response()))
@@ -115,7 +115,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         }
     }
     /// 构造 Remote Web 的 workspace 元数据响应。
-    fn web_workspace_response(&self) -> WebWorkspaceResponse {
+    pub fn web_workspace_response(&self) -> WebWorkspaceResponse {
         WebWorkspaceResponse {
             language: self.app_language,
             spotlight_rank_mode: self.spotlight_rank_mode,
@@ -140,7 +140,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         }
     }
     /// 处理 remote agent 文本输入。
-    fn handle_remote_agent_input(&mut self, input: RemoteAgentInput) -> RemoteApiResult {
+    pub fn handle_remote_agent_input(&mut self, input: RemoteAgentInput) -> RemoteApiResult {
         if input.text.trim().is_empty() {
             return RemoteApiResult::Err(remote_bad_request(
                 "invalid_request",
@@ -176,7 +176,7 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// A desktop copies decoded pixels (port `copy_image`), so the clipboard holds the image
     /// before the paste key is written; a terminal frontend has its system clipboard already set.
     /// Example: `Decoded("ws1/main", 800x600)` on the desktop -> clipboard image, Ctrl+V, submit.
-    fn handle_remote_agent_image(&mut self, input: RemoteAgentImage) -> RemoteApiResult {
+    pub fn handle_remote_agent_image(&mut self, input: RemoteAgentImage) -> RemoteApiResult {
         let copy_image = self.port.copy_image.clone();
         match (input, copy_image) {
             (RemoteAgentImage::Decoded(target, image), Some(copy_image)) => {
@@ -216,7 +216,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         }
     }
     /// 处理 remote agent 原始控制字节输入。
-    fn handle_remote_agent_bytes(
+    pub fn handle_remote_agent_bytes(
         &mut self,
         target: RemoteAgentTarget,
         bytes: &[u8],
@@ -241,7 +241,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
     /// 处理 remote agent 输出订阅请求。
-    fn handle_remote_agent_output_subscribe(
+    pub fn handle_remote_agent_output_subscribe(
         &mut self,
         target: RemoteAgentTarget,
     ) -> RemoteApiResult {
@@ -273,7 +273,7 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// Creates a lightweight session-file subscription descriptor for one Agent.
     ///
     /// Example: Codex Agent -> Agent-change receiver without cloning terminal rows.
-    fn handle_remote_agent_session_subscribe(
+    pub fn handle_remote_agent_session_subscribe(
         &mut self,
         target: RemoteAgentTarget,
     ) -> RemoteApiResult {
@@ -296,7 +296,7 @@ pub trait RemoteServerActions: WorkspaceHost {
     }
     /// 在 AppEvent drain 中处理当前 Web 会话的交互式终端滚轮。
     /// 例：lines=3 -> 复用桌面终端上滚三行的处理。
-    fn handle_remote_agent_scroll(&mut self, input: RemoteAgentScroll) -> RemoteApiResult {
+    pub fn handle_remote_agent_scroll(&mut self, input: RemoteAgentScroll) -> RemoteApiResult {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
@@ -309,7 +309,7 @@ pub trait RemoteServerActions: WorkspaceHost {
     /// Handles one key from the currently owning Web terminal session.
     ///
     /// Example: `up` -> current Agent PTY receives CSI A.
-    fn handle_remote_agent_key(&mut self, input: RemoteAgentKey) -> RemoteApiResult {
+    pub fn handle_remote_agent_key(&mut self, input: RemoteAgentKey) -> RemoteApiResult {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
             return RemoteApiResult::Err(remote_not_found());
         };
@@ -324,7 +324,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
     /// 处理 remote agent terminal resize。
-    fn handle_remote_agent_resize(&mut self, input: RemoteAgentResize) -> RemoteApiResult {
+    pub fn handle_remote_agent_resize(&mut self, input: RemoteAgentResize) -> RemoteApiResult {
         if input.cols == 0
             || input.rows == 0
             || input.cols > REMOTE_AGENT_RESIZE_MAX_COLS
@@ -350,7 +350,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
     /// 查找 remote agent 目标对应的 workspace index 和 agent slot。
-    fn remote_agent_slot(&self, target: &RemoteAgentTarget) -> Option<(usize, AgentSlotId)> {
+    pub fn remote_agent_slot(&self, target: &RemoteAgentTarget) -> Option<(usize, AgentSlotId)> {
         if target.workspace_id.trim().is_empty() || target.agent_id.trim().is_empty() {
             return None;
         }
@@ -374,7 +374,7 @@ pub trait RemoteServerActions: WorkspaceHost {
             })
     }
     /// 返回指定 Agent slot 已就绪的 terminal host。
-    fn remote_agent_host_mut(
+    pub fn remote_agent_host_mut(
         &mut self,
         workspace_index: usize,
         slot_id: &AgentSlotId,
@@ -389,7 +389,11 @@ pub trait RemoteServerActions: WorkspaceHost {
             .as_mut()
     }
     /// 判断 remote 请求目标 agent 是否正在后台创建 terminal host。
-    fn remote_agent_spawn_pending(&self, workspace_index: usize, slot_id: &AgentSlotId) -> bool {
+    pub fn remote_agent_spawn_pending(
+        &self,
+        workspace_index: usize,
+        slot_id: &AgentSlotId,
+    ) -> bool {
         let Some(slot) = self.workspace.slots.get(workspace_index) else {
             return false;
         };
@@ -407,7 +411,7 @@ pub trait RemoteServerActions: WorkspaceHost {
         })
     }
     /// 清理 remote WebSocket 退出后的 Agent terminal 占用状态。
-    fn apply_remote_agent_output_closed(&mut self, target: RemoteAgentTarget, session_id: u64) {
+    pub fn apply_remote_agent_output_closed(&mut self, target: RemoteAgentTarget, session_id: u64) {
         let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
             return;
         };
@@ -417,4 +421,3 @@ pub trait RemoteServerActions: WorkspaceHost {
         host.finish_remote_output_session(session_id);
     }
 }
-impl<H: WorkspaceHost> RemoteServerActions for H {}
