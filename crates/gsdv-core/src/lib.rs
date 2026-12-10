@@ -22,6 +22,7 @@ pub mod nmk_keys;
 pub mod nmk_mailbox;
 pub mod nmk_model;
 pub mod nmk_native_delivery;
+pub mod nmk_overview;
 pub mod nmk_procs;
 pub mod nmk_profile;
 pub mod nmk_profile_facts;

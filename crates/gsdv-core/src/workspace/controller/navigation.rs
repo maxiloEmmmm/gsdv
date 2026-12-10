@@ -25,6 +25,8 @@ pub trait NavigationActions: WorkspaceHost {
             let route = self.remembered_workspace_route(index);
             self.router.push(route);
             self.enter_nmk_workspace();
+            // 切回工作区时它的 NMK 全局视图可能又可见了。
+            self.wake_overviews();
         }
     }
     /// 更新工作区页面。后台工作区只记住下次打开的位置，例如 B 的文档刚加载完毕。

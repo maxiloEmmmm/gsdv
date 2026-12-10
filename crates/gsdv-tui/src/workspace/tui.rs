@@ -1777,6 +1777,8 @@ enum HitAction {
     CloseNmkTerminal,
     /// Re-read the active workspace's outline, workflow, document, charts and panels.
     RefreshFiles,
+    /// Open the workspace's NMK overview Live Panel, kept up to date while visible.
+    OpenNmkOverview(PathBuf),
     /// 选择 workspace。
     SelectWorkspace(usize),
     /// 选择 Agent pane/tab。
@@ -4733,6 +4735,17 @@ impl TuiState {
             HitAction::CloseNmkTerminal => {
                 self.nmk
                     .key(KeyEvent::new(KeyCode::F(7), KeyModifiers::NONE), app);
+                self.dirty = true;
+            }
+            HitAction::OpenNmkOverview(workspace) => {
+                use gsdv_core::workspace::controller::OverviewEvent;
+                app.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+                    OverviewEvent::Open {
+                        workspace,
+                        panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
+                        reply: None,
+                    },
+                )));
                 self.dirty = true;
             }
             HitAction::SetNmkMode(path, enabled) => {

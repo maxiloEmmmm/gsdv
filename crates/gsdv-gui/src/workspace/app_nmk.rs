@@ -42,6 +42,8 @@ impl GsdvGuiApp {
             .and_then(|step| step.markdown_target());
         let mut node_action = None;
         let mut pause_action = None;
+        let mut open_overview = false;
+        let language = self.common.app_language;
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
@@ -61,6 +63,13 @@ impl GsdvGuiApp {
             },
             |id| self.nmk_node_busy(&path, id),
             |ui, id| {
+                // The workspace node opens the NMK overview Live Panel.
+                if id == crate::workspace::nmk_model::WORKSPACE_N
+                    && egui_antd::menu_action(ui, i18n::text(language, "NMK overview")).clicked()
+                {
+                    ui.close();
+                    open_overview = true;
+                }
                 if let Some(action) = self.nmk_node_agent_menu(ui, id) {
                     node_action = Some((id.to_owned(), action));
                 }
@@ -111,7 +120,18 @@ impl GsdvGuiApp {
         if let Some(id) = selected.as_deref() {
             self.nmk_terminal_surface(ui, &path, id);
         } else if view.preview_step.as_deref() == Some(crate::workspace::nmk_model::WORKSPACE_N) {
-            // The workspace node has no document: its aggregate takes the work pane.
+            // The workspace node has no document: its aggregate takes the work pane, under the
+            // button that opens the NMK overview Live Panel.
+            if ui
+                .add(
+                    egui_antd::Button::new(i18n::text(language, "NMK overview"))
+                        .size(egui_antd::Size::Small)
+                        .color(egui_antd::ButtonColor::Primary),
+                )
+                .clicked()
+            {
+                open_overview = true;
+            }
             let graph = view
                 .canvas
                 .columns(&workspace.nmk, &view.requirements, &view.facts);
@@ -161,6 +181,16 @@ impl GsdvGuiApp {
         }
         if let Some((id, action)) = node_action {
             self.nmk_terminal_action(ui.ctx(), &path, &id, action);
+        }
+        if open_overview {
+            use gsdv_core::workspace::controller::OverviewEvent;
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+                OverviewEvent::Open {
+                    workspace: path.clone(),
+                    panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
+                    reply: None,
+                },
+            )));
         }
     }
 }

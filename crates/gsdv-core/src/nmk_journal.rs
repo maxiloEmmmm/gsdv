@@ -6,6 +6,7 @@
 use super::{file_sink, nmk_worktree};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Kind of a journal row, written as its `ev` string, e.g. Start -> "start".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +166,15 @@ impl NmkEvent {
 /// Longest string kept per field, e.g. a result body is cut to 240 chars.
 const FIELD_CHARS: usize = 240;
 
+/// Rows recorded by this process, in any workspace; a view derived from the journal (the NMK
+/// overview panel) compares it to notice new events without reading the file.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Number of rows recorded so far by this process. Example: after two `record` calls -> 2.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
 /// Append one event for `workspace`, e.g. (Cmd, {"agent":"k2","change":"c4"})
 /// -> `{"at":1764633600123,"time":"2025-12-02T08:00:00.123+08:00","ev":"dispatch",…}`.
 /// `at` (Unix ms) is for arithmetic; `time` is the same instant as gsdv.log writes it.
@@ -172,6 +182,7 @@ pub fn record(workspace: &Path, event: NmkEvent, fields: Value) {
     let Some(dir) = nmk_worktree::workspace_dir(workspace) else {
         return;
     };
+    REVISION.fetch_add(1, Ordering::Relaxed);
     let at = file_sink::now_ms();
     let mut line = json!({"at": at, "time": file_sink::local_stamp(at), "ev": event.as_str()});
     if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), shorten(fields)) {

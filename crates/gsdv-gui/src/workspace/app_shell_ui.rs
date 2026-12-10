@@ -1252,11 +1252,12 @@ impl GsdvGuiApp {
 
         let location = self.common.router.current();
         let index = self.active_workspace();
+        let current_mode = location.center_mode();
         if self.common.workspace.slots[index].data.nmk.enabled {
-            self.nmk_surface(ui);
+            // The NMK view shares the work area with Live Panels (e.g. the NMK overview).
+            self.workspace_center_with_live_panel(ui, current_mode);
             return;
         }
-        let current_mode = location.center_mode();
         let markdown_outline_collapsed = self.common.workspace.slots[index]
             .data
             .markdown_outline_collapsed;
@@ -1358,8 +1359,17 @@ impl GsdvGuiApp {
         });
     }
 
-    /// Renders the route content that remains visible in F11 app fullscreen.
+    /// Renders the route content that remains visible in F11 app fullscreen; an NMK workspace
+    /// shows its NMK view. Example: N:M:K on -> tree, manager group and work pane.
     pub(super) fn workspace_center_surface(&mut self, ui: &mut Ui, current_mode: CenterMode) {
+        if self.common.workspace.slots[self.active_workspace()]
+            .data
+            .nmk
+            .enabled
+        {
+            self.nmk_surface(ui);
+            return;
+        }
         let workflow_context = (self
             .common
             .workspace

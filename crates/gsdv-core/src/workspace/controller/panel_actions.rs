@@ -140,6 +140,8 @@ pub trait PanelActions: WorkspaceHost {
         for (workspace, item) in work {
             self.dispatch_panel_work(workspace, item);
         }
+        // 用户切回 / 重新显示 NMK 全局视图：积压的变化现在算。
+        self.wake_overviews();
     }
     /// 当前 workspace 的面板。
     fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
