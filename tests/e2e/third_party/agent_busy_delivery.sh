@@ -108,7 +108,9 @@ begin
            'GSDV_STORE_PATH'=>File.join(dir, 'store')}
     if client == 'codex'
       env['CODEX_HOME'] = profile
+      # Codex checks for updates on launch and later blocks the TUI with an update prompt.
       File.write(File.join(profile, 'config.toml'), <<~TOML)
+        check_for_update_on_startup = false
         model = "gpt-5.4"
         model_provider = "fixture"
         [projects.#{dir.to_json}]
