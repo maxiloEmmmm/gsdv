@@ -4,7 +4,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
-binary="${1:-$repo_root/target/debug/gsdv}"
+binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 remote_port="${2:-20179}"
 visual_copy="${3-}"

@@ -234,7 +234,7 @@ def start_tui
   end
 end
 
-binary=File.realpath(ARGV.fetch(0))
+binary=File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @images=File.expand_path(ARGV[1]) if ARGV[1]
 @socket="gsdv-nmk-#{Process.pid}"
 @external=ENV['GSDV_TUI_E2E_PANE']

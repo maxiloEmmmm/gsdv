@@ -101,7 +101,7 @@ def make_repo(dir, root_id, task)
   git(dir, 'commit', '-q', '-m', 'base')
 end
 
-binary = File.expand_path(ARGV.fetch(0, 'target/debug/gsdv'))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multi-repo-#{Process.pid}"

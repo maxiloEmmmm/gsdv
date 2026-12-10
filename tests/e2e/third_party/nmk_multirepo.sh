@@ -300,7 +300,7 @@ def land_block(change)
   registry.dig('changes', change, 'blocks').to_a.find { |block| block['action'] == 'land' }
 end
 
-binary = File.expand_path(ARGV.fetch(0, 'target/debug/gsdv'))
+binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 orbit = File.expand_path(ARGV.fetch(1, '~/Downloads/code/_TEST/demo/orbit'))
 abort "orbit fixture missing: #{orbit}" unless File.directory?(File.join(orbit, 'orbit-api'))
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
