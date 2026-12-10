@@ -4,7 +4,8 @@
 # Covers: scripted layout + progress + streaming chart + log, default panel (`--panel`), quick
 # commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
 # exit-code and stdout fidelity, the two-way canvas (declared `width`, Shift+wheel / horizontal
-# wheel scrolling) and the viewport the one-shot commands report.
+# wheel scrolling), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
+# more) and the viewport the one-shot commands report.
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
 
@@ -252,5 +253,59 @@ gsdv_client panel set --id wide --block east --json '{"width":null}' >/dev/null
 wait_gone '↔'
 wait_for 'eastword'
 snapshot 13-canvas-fit
+
+# 8. Natural widths: blocks without `width` keep the width their content needs. A row of a table,
+# a 480 px chart and a passage is wider than the visible area: nothing is squeezed, the rest of the
+# row waits off-screen for Shift+wheel, and a wider terminal shows more of it at once.
+gsdv_client panel send --id natural - >/dev/null <<'JSON'
+{"op":"layout","title":"Natural widths","layout":"right","blocks":[
+ {"type":"row","children":[
+  {"id":"tbl","type":"table","columns":["service","region","p99"],"rows":[["alpha-service-gateway-primary","us-east-1","182 ms"],["beta-cache","eu-west-2","9 ms"]]},
+  {"id":"fig","type":"chart","height":160,"spec":{"type":"interval","width":480,"data":[{"zone":"north","ms":12},{"zone":"south","ms":30}],"encode":{"x":"zone","y":"ms"}}},
+  {"id":"txt","type":"md","text":"Passage words stay readable beside the table and the figure, wrapping at forty columns instead of a few characters."}]}]}
+JSON
+wait_for 'Natural widths'
+# The longest cell is shown whole instead of being cut to fit the visible width.
+wait_for 'alpha-service-gateway-primary'
+wait_for '↔ 1-'
+# Table 50 + chart 60 + passage 40 columns, plus gaps.
+canvas_cols="$(capture | sed -nE 's/.*↔ [0-9]+-[0-9]+\/([0-9]+).*/\1/p' | head -n 1)"
+(( canvas_cols >= 150 )) || fail "natural row canvas is only $canvas_cols columns"
+if capture | grep -F 'Passage words' >/dev/null; then fail "passage visible before scrolling"; fi
+snapshot 14-natural-left
+for _ in {1..14}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
+# The passage keeps about forty columns per line.
+wait_for 'Passage words stay readable beside'
+wait_gone 'alpha-service-gateway-primary'
+snapshot 15-natural-right
+# A wider terminal fits the whole row: table and passage together, no sideways indicator.
+tmux -L "$socket_name" resize-window -t "$session_name" -x 420 -y 48
+wait_for 'alpha-service-gateway-primary'
+wait_for 'Passage words stay readable beside'
+wait_gone '↔'
+snapshot 16-natural-wide
+tmux -L "$socket_name" resize-window -t "$session_name" -x 160 -y 48
+
+# 9. A single wide table and a long code line keep their width too.
+gsdv_client panel send --id single - >/dev/null <<'JSON'
+{"op":"layout","title":"Single wide","layout":"right","blocks":[
+ {"id":"cfg","type":"table","columns":["key","value","note"],"rows":[["listen_address","0.0.0.0:8443","public TLS endpoint terminated at the edge"],["pool_size","64","connections per worker"]]},
+ {"id":"code","type":"md","text":"```sh\ncargo test -p gsdv-core --lib panel::canvas -- --nocapture --test-threads=1   # tail-marker-zz\n```"}]}
+JSON
+wait_for 'Single wide'
+wait_for 'cargo test -p gsdv-core'
+wait_for '↔ 1-'
+if capture | grep -F 'tail-marker-zz' >/dev/null; then fail "code line end visible before scrolling"; fi
+snapshot 17-single-left
+for _ in {1..6}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
+# The end of the code line is on the same row as its middle: scrolled, not wrapped.
+wait_for '--test-threads=1   # tail-marker-zz'
+snapshot 18-single-right
+tmux -L "$socket_name" resize-window -t "$session_name" -x 420 -y 48
+wait_for 'public TLS endpoint terminated at the edge'
+wait_for 'cargo test -p gsdv-core --lib panel::canvas -- --nocapture --test-threads=1   # tail-marker-zz'
+wait_gone '↔'
+snapshot 19-single-wide
+tmux -L "$socket_name" resize-window -t "$session_name" -x 160 -y 48
 
 printf 'PASS: tui live panel\n'
