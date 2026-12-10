@@ -60,9 +60,10 @@ def find(file)
   row && [row[1], row[2]]
 end
 
-# Header button labelled exactly `word` (OCR may add an icon glyph). Example: button(f, 'Rest').
+# Header button word. OCR may append a stray glyph ("Reseti"), so `Reset` matches by prefix;
+# `Rest` and `Work` must match exactly. Example: button(f, 'Rest') -> [1380, 52].
 def button(file, word)
-  find(file) { |t| t.split.include?(word) || t.end_with?(word) && !t.include?('Resting') }
+  find(file) { |t| word == 'Reset' ? t.start_with?(word) : t == word }
 end
 
 @binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
@@ -91,12 +92,20 @@ Dir.mktmpdir('gsdv-gui-pomodoro', '/tmp') do |tmp|
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: image).perform([request])
     var rows: [[Any]] = []
+    // One row per word: header buttons sit close enough that Vision reads them as one line.
     for observation in request.results ?? [] {
       guard let candidate = observation.topCandidates(1).first else { continue }
-      let box = observation.boundingBox
-      rows.append([candidate.string,
-                   Int(box.midX * CGFloat(image.width) / ratio),
-                   Int((1 - box.midY) * CGFloat(image.height) / ratio)])
+      let text = candidate.string
+      var start = text.startIndex
+      while start < text.endIndex {
+        let end = text[start...].firstIndex(of: " ") ?? text.endIndex
+        if start < end, let box = try? candidate.boundingBox(for: start..<end)?.boundingBox {
+          rows.append([String(text[start..<end]),
+                       Int(box.midX * CGFloat(image.width) / ratio),
+                       Int((1 - box.midY) * CGFloat(image.height) / ratio)])
+        }
+        start = end < text.endIndex ? text.index(after: end) : end
+      }
     }
     FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: rows))
   SWIFT
