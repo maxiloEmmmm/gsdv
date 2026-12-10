@@ -80,8 +80,20 @@ impl PanelModalFit {
     }
 }
 
+/// Refresh period of a running Live Panel's elapsed time.
+pub const LIVE_PANEL_TICK: Duration = Duration::from_secs(1);
+
 /// Shared panel actions operations for a workspace event loop.
 pub trait PanelActions: WorkspaceHost {
+    /// A running, visible panel refreshes its elapsed time once a second.
+    ///
+    /// Example: running panel in the active workspace -> `Some(1s)`; none -> `None`.
+    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
+        let workspace = self.current_workspace()?;
+        self.panels
+            .has_running_visible(&workspace.path)
+            .then_some(LIVE_PANEL_TICK)
+    }
     /// Hide a modal panel while retaining its data for F3. Example: Escape in panel p -> Hide(p).
     fn hide_live_panel_modal(&mut self) {
         if let Some(AppLayer::LivePanel(id)) = self.layer(LayerKind::LivePanel) {

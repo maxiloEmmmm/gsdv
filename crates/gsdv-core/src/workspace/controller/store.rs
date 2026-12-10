@@ -6,13 +6,13 @@ pub trait StoreActions: WorkspaceHost {
     /// 触发条件：UI state owner 标记 workspace store dirty。
     /// 不能作为 AppEvent：持久化是业务副作用，不是 render state。
     /// 防止回归：高频 UI 变更在事件 drain 里同步写盘。
-    fn process_workspace_store_writer(&mut self, ctx: &Self::Context) {
+    fn process_workspace_store_writer(&mut self, _ctx: &Self::Context) {
         let Some(delay) = self.next_workspace_store_save_delay() else {
             return;
         };
         if !delay.is_zero() {
             crate::perf_log::count("app.schedule_timed_update.store_debounce");
-            self.schedule_timed_update(ctx, delay);
+            self.push_effect(Effect::WakeAfter(delay));
             return;
         }
         if self.workspace_store_save_pending
@@ -25,7 +25,7 @@ pub trait StoreActions: WorkspaceHost {
             // 不能直接再开保存：短时间多次修改会把 writer 打爆。
             // 防止回归：大量 UI 状态变化导致同一 store 快照重复写盘。
             crate::perf_log::count("app.schedule_timed_update.store_in_flight");
-            self.schedule_timed_update(ctx, WORKSPACE_STORE_SAVE_DEBOUNCE);
+            self.push_effect(Effect::WakeAfter(WORKSPACE_STORE_SAVE_DEBOUNCE));
             return;
         }
         self.workspace.workspace_store_dirty_at = None;

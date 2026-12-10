@@ -20,13 +20,15 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         self.app.handle_app_event(self.ctx, event);
         // Core tails run before the next event or frame sees the new state.
         self.app.apply_effects(self.ctx);
+        // The animation clock follows each pomodoro phase change as it happens.
+        self.app.pomodoro_anim.sync(&self.app.common.pomodoro);
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         self.app.enqueue_workspace_action_visibility(self.ctx);
         self.app.enqueue_update_events();
         if self.app.layer_id(LayerKind::Pomodoro).is_some()
-            && self.app.common.pomodoro.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
+            && self.app.pomodoro_anim.last_animation_at.elapsed() >= POMODORO_ANIMATION_FRAME
         {
             self.app.queue_app_event(AppEvent::AdvancePomodoroAnimation);
         }

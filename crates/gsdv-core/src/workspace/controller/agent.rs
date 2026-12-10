@@ -89,6 +89,38 @@ pub trait AgentActions: WorkspaceHost {
             *active = slot;
         }
     }
+    /// Stop an Agent by hand: its process ends and it stays stopped until started again.
+    ///
+    /// Example: Stop on `main` of workspace 1 -> host dropped, `manually_stopped = true`.
+    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
+        if !self.agent_slot_exists(index, &slot) {
+            return;
+        }
+        self.mark_agent_slot_idle_after_terminal_exit(index, &slot);
+        if let Some(hosts) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.terminals)
+        {
+            let host_slot = hosts.agents.entry(slot.clone()).or_default();
+            host_slot.manually_stopped = true;
+            host_slot.error = None;
+            if let Some(mut host) = host_slot.host.take() {
+                host.stop_process();
+            }
+        }
+        self.sync_spotlight_slot_stop_order(index, &slot);
+        if let Some(states) = self
+            .workspace
+            .slots
+            .get_mut(index)
+            .map(|slot| &mut slot.busy_watchdogs)
+        {
+            states.remove(&slot);
+        }
+        self.request_app_repaint();
+    }
     /// Checks whether an agent slot still exists in the workspace model.
     fn agent_slot_exists(&self, index: usize, slot: &AgentSlotId) -> bool {
         let Some(workspace) = self.workspace.slots.get(index).map(|slot| &slot.data) else {

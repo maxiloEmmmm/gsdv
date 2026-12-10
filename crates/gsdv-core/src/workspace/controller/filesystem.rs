@@ -323,7 +323,7 @@ pub trait FsActions: WorkspaceHost {
     ///
     /// Example: window regains focus -> `check_files(active, Stat)` stats the open file.
     fn check_files(&mut self, ctx: &Self::Context, ws: WorkspaceId, mode: FileCheckMode) {
-        self.check_chart_files(mode);
+        self.push_effect(Effect::CheckChartFiles(mode));
         self.check_panel_files(mode);
         let Some(index) = self.workspace.slot_index(ws) else {
             return;
@@ -445,7 +445,7 @@ pub trait FsActions: WorkspaceHost {
     /// Example: editor saved `gsdv-spec/ps/a/task.md` -> workflow tree reloads; charts and
     /// panels reading that file rebuild.
     fn refresh_after_own_write(&mut self, ctx: &Self::Context, ws: WorkspaceId, path: &Path) {
-        self.check_chart_files(FileCheckMode::Stat);
+        self.push_effect(Effect::CheckChartFiles(FileCheckMode::Stat));
         self.check_panel_files(FileCheckMode::Stat);
         let Some(index) = self.workspace.slot_index(ws) else {
             return;

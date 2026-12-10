@@ -10,7 +10,6 @@ pub trait WorkspaceHost:
         id: uiloop::OverlayId,
         command: crate::panel::host::PanelUiCommand,
     );
-    fn apply_theme(&self, ctx: &Self::Context, mode: ThemeMode);
     fn apply_local_image_loaded(
         &mut self,
         ctx: &Self::Context,
@@ -35,12 +34,10 @@ pub trait WorkspaceHost:
         ctx: &Self::Context,
         input: RemoteAgentImage,
     ) -> RemoteApiResult;
-    fn next_live_panel_tick_delay(&self) -> Option<Duration>;
     fn open_helix_drawer_for_active_workspace(&mut self);
     fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
     fn remembered_workspace_route(&self, index: usize) -> AppRoute;
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize);
-    fn schedule_timed_update(&self, ctx: &Self::Context, duration: Duration);
     fn spawn_document_load_task(
         &self,
         ws: WorkspaceId,
@@ -48,12 +45,7 @@ pub trait WorkspaceHost:
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
     );
-    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId);
     fn sync_live_panel_overlay(&mut self);
-    /// Stat the files charts read (`file=`, fetch data) and rebuild the changed blocks.
-    ///
-    /// Example: `data.csv` rewritten, window regains focus -> its chart rebuilds.
-    fn check_chart_files(&self, mode: FileCheckMode);
 }
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.

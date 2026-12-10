@@ -329,9 +329,6 @@ impl WorkspaceHost for WorkspaceApp {
             self.handle_panel_event(crate::workspace::panel::host::PanelAppEvent::Ui(command));
         }
     }
-    fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
-        theme::set_mode(ctx, mode);
-    }
     fn apply_local_image_loaded(
         &mut self,
         _ctx: &FrontendWake,
@@ -368,9 +365,6 @@ impl WorkspaceHost for WorkspaceApp {
     ) -> RemoteApiResult {
         self.handle_remote_agent_image(ctx, input)
     }
-    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
-        self.next_live_panel_tick_delay()
-    }
     fn open_helix_drawer_for_active_workspace(&mut self) {
         self.open_helix_drawer_for_active_workspace()
     }
@@ -383,9 +377,6 @@ impl WorkspaceHost for WorkspaceApp {
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)
     }
-    fn schedule_timed_update(&self, _ctx: &FrontendWake, _duration: Duration) {
-        // TuiLoop::batch_end registers pending deadlines with uiloop.
-    }
     fn spawn_document_load_task(
         &self,
         ws: WorkspaceId,
@@ -395,13 +386,7 @@ impl WorkspaceHost for WorkspaceApp {
     ) {
         self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
-    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
-        self.stop_agent_slot(index, slot)
-    }
     fn sync_live_panel_overlay(&mut self) {
         self.sync_live_panel_overlay()
-    }
-    fn check_chart_files(&self, mode: FileCheckMode) {
-        self.chart_deps.check(mode)
     }
 }

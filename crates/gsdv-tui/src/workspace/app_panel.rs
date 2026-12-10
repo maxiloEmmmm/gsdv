@@ -25,15 +25,4 @@ impl WorkspaceApp {
     }
 }
 
-impl WorkspaceApp {
-    /// 运行中且可见的面板每秒刷新一次时长。
-    pub(super) fn next_live_panel_tick_delay(&self) -> Option<Duration> {
-        let workspace = self.current_workspace()?;
-        self.common
-            .panels
-            .has_running_visible(&workspace.path)
-            .then_some(Duration::from_secs(1))
-    }
-}
-
 pub(super) use shared::panel_actions::*;

@@ -232,7 +232,7 @@ pub trait SpotlightActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Apply the theme of the selected layout, including on history traversal. Example: Back -> light workspace.
-    fn sync_spotlight_theme(&mut self, ctx: &Self::Context) {
+    fn sync_spotlight_theme(&mut self, _ctx: &Self::Context) {
         let mode = if self.router.current().spotlight {
             let current = self.workspace.theme_mode;
             self.spotlight_return_theme.get_or_insert(current);
@@ -243,7 +243,7 @@ pub trait SpotlightActions: WorkspaceHost {
             return;
         };
         self.workspace.theme_mode = mode;
-        self.apply_theme(ctx, mode);
+        self.push_effect(Effect::Theme(mode));
     }
     /// Collects spotlight Agents and orders stopped/error entries before active entries.
     ///

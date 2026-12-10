@@ -495,10 +495,19 @@ struct PomodoroMeow {
     created_at: Instant,
 }
 
+/// 休息时两次飘出提示文本的间隔。
+const POMODORO_MEOW_INTERVAL: Duration = Duration::from_millis(1450);
+
 /// 哈基米动画状态；番茄钟计时由 core `PomodoroState` 持有，这里只跟随它的阶段切换。
 struct PomodoroAnim {
     /// 最近看到的 (阶段, 阶段开始时间)；与 core 不同说明阶段切换过。
     seen: (PomodoroPhase, Instant),
+    /// 上次推进动画的时间，用于按真实帧间隔移动。
+    last_animation_at: Instant,
+    /// 冷静期问号动画的起始时间。
+    rest_quiet_animation_started_at: Instant,
+    /// 下一次飘出提示文本的时间。
+    next_meow_at: Instant,
     /// 哈基米在窗口里的左上角位置。
     cat_pos: egui::Pos2,
     /// 哈基米弹跳移动时使用的速度。
@@ -511,23 +520,47 @@ impl PomodoroAnim {
     ///
     /// 示例：Working 阶段启动 -> 猫在 (520, 240)，没有浮字。
     fn new(clock: &PomodoroState) -> Self {
+        let at = clock.phase_started_at;
         Self {
-            seen: (clock.phase, clock.phase_started_at),
+            seen: (clock.phase, at),
+            last_animation_at: at,
+            rest_quiet_animation_started_at: at,
+            next_meow_at: at + POMODORO_MEOW_INTERVAL,
             cat_pos: egui::pos2(520.0, 240.0),
             cat_velocity: Vec2::new(118.0, 86.0),
             meows: Vec::new(),
         }
     }
 
-    /// 跟上 core 的阶段切换：进入工作、等待安静或退场动画时清空浮字。
+    /// 跟上 core 的阶段切换：按新阶段重置动画时钟，进入工作、等待安静或退场动画时清空浮字。
     ///
-    /// 适用场景：推进动画或绘制浮字之前。示例：Resting -> WaitingForRestQuiet -> meows 清空。
+    /// 适用场景：每个事件之后与推进、绘制动画之前。
+    /// 示例：Resting -> WaitingForRestQuiet -> 问号动画从切换时刻重新开始，meows 清空。
     fn sync(&mut self, clock: &PomodoroState) {
         let current = (clock.phase, clock.phase_started_at);
         if self.seen == current {
             return;
         }
-        self.seen = current;
+        let (previous, _) = std::mem::replace(&mut self.seen, current);
+        let at = clock.phase_started_at;
+        match (previous, clock.phase) {
+            // Another input while waiting keeps the question-mark animation running.
+            (PomodoroPhase::WaitingForRestQuiet, PomodoroPhase::WaitingForRestQuiet) => {}
+            // Input during rest restarts only the question-mark animation; the cat keeps moving.
+            (PomodoroPhase::Resting, PomodoroPhase::WaitingForRestQuiet) => {
+                self.rest_quiet_animation_started_at = at;
+            }
+            (_, PomodoroPhase::Resting) => {
+                self.last_animation_at = at;
+                self.rest_quiet_animation_started_at = at;
+                // The first meow appears as soon as the rest starts.
+                self.next_meow_at = at;
+            }
+            _ => {
+                self.last_animation_at = at;
+                self.rest_quiet_animation_started_at = at;
+            }
+        }
         if matches!(
             clock.phase,
             PomodoroPhase::Working
@@ -1091,7 +1124,7 @@ impl GsdvGuiApp {
     }
 
     /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
-    fn schedule_timed_update(&self, ctx: &egui::Context, duration: Duration) {
+    pub(super) fn schedule_timed_update(&self, ctx: &egui::Context, duration: Duration) {
         crate::workspace::perf_log::count("app.schedule_timed_update");
         // 触发条件：store debounce、poll、动画等业务 deadline 尚未到期。
         // 不能直接走 request_repaint：否则会按 FPS 空转等待长 deadline。
@@ -1204,9 +1237,6 @@ impl WorkspaceHost for GsdvGuiApp {
             self.handle_panel_event(crate::workspace::panel::host::PanelAppEvent::Ui(command));
         }
     }
-    fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
-        theme::set_mode(ctx, mode);
-    }
     fn apply_local_image_loaded(
         &mut self,
         ctx: &FrontendWake,
@@ -1243,9 +1273,6 @@ impl WorkspaceHost for GsdvGuiApp {
     ) -> RemoteApiResult {
         self.handle_remote_agent_image(ctx, input)
     }
-    fn next_live_panel_tick_delay(&self) -> Option<Duration> {
-        self.next_live_panel_tick_delay()
-    }
     fn open_helix_drawer_for_active_workspace(&mut self) {
         self.open_helix_drawer_for_active_workspace()
     }
@@ -1258,9 +1285,6 @@ impl WorkspaceHost for GsdvGuiApp {
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)
     }
-    fn schedule_timed_update(&self, ctx: &FrontendWake, duration: Duration) {
-        self.schedule_timed_update(ctx, duration)
-    }
     fn spawn_document_load_task(
         &self,
         ws: WorkspaceId,
@@ -1270,13 +1294,7 @@ impl WorkspaceHost for GsdvGuiApp {
     ) {
         self.spawn_document_load_task(ws, path, absolute, markdown_outline_collapsed)
     }
-    fn stop_agent_slot(&mut self, index: usize, slot: AgentSlotId) {
-        self.stop_agent_slot(index, slot)
-    }
     fn sync_live_panel_overlay(&mut self) {
         self.sync_live_panel_overlay()
-    }
-    fn check_chart_files(&self, mode: FileCheckMode) {
-        self.chart_deps.check(mode)
     }
 }

@@ -10,7 +10,7 @@ impl GsdvGuiApp {
     /// Apply every pending core effect to the desktop state, oldest first.
     ///
     /// Example: `NmkModels("/r")` while `/r` is active -> NMK model dialog opens.
-    pub(super) fn apply_effects(&mut self, _ctx: &egui::Context) {
+    pub(super) fn apply_effects(&mut self, ctx: &egui::Context) {
         for effect in self.common.take_effects() {
             match effect {
                 Effect::NmkNotice {
@@ -37,6 +37,9 @@ impl GsdvGuiApp {
                         .unwrap_or_default();
                     self.push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
                 }
+                Effect::Theme(mode) => theme::set_mode(ctx, mode),
+                Effect::WakeAfter(delay) => self.schedule_timed_update(ctx, delay),
+                Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::NmkModels(path) => {
                     if let Some(ws) = self.current_workspace().filter(|ws| ws.path == path) {
                         self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {

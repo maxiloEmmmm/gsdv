@@ -710,7 +710,7 @@ fn pomodoro_warning_cat_uses_rest_bounce_motion() {
     let start = Instant::now();
     app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
     app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
-    app.common.pomodoro.last_animation_at = start;
+    app.pomodoro_anim.last_animation_at = start;
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(50));
 
@@ -986,12 +986,14 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
     });
     let start = Instant::now();
     app.common.pomodoro.start_resting(start);
+    app.pomodoro_anim.sync(&app.common.pomodoro);
     app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
     app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
-    app.common.pomodoro.last_animation_at = start;
+    app.pomodoro_anim.last_animation_at = start;
     app.common
         .pomodoro
         .wait_for_rest_quiet(start + Duration::from_millis(10));
+    app.pomodoro_anim.sync(&app.common.pomodoro);
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(60));
 
@@ -1003,16 +1005,20 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
 #[test]
 fn pomodoro_quiet_wait_input_keeps_question_animation_clock() {
     let mut state = PomodoroState::new(Instant::now());
+    let mut anim = PomodoroAnim::new(&state);
     let start = Instant::now();
     state.start_resting(start);
+    anim.sync(&state);
     state.wait_for_rest_quiet(start + Duration::from_millis(10));
-    let animation_started_at = state.rest_quiet_animation_started_at;
+    anim.sync(&state);
+    let animation_started_at = anim.rest_quiet_animation_started_at;
 
     state.wait_for_rest_quiet(start + Duration::from_millis(600));
+    anim.sync(&state);
 
     assert_eq!(state.phase, PomodoroPhase::WaitingForRestQuiet);
     assert_eq!(state.phase_started_at, start + Duration::from_millis(600));
-    assert_eq!(state.rest_quiet_animation_started_at, animation_started_at);
+    assert_eq!(anim.rest_quiet_animation_started_at, animation_started_at);
 }
 
 /// 验证等待安静阶段直接显示 5 个旋转问号。

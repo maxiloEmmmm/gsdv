@@ -61,9 +61,9 @@ def find(file)
 end
 
 # Header button word. OCR may append a stray glyph ("Reseti"), so `Reset` matches by prefix;
-# `Rest` and `Work` must match exactly. Example: button(f, 'Rest') -> [1380, 52].
+# `Rest` and `Work` match exactly once trailing non-letters ("Work|") are dropped. Example: button(f, 'Rest') -> [1380, 52].
 def button(file, word)
-  find(file) { |t| word == 'Reset' ? t.start_with?(word) : t == word }
+  find(file) { |t| word == 'Reset' ? t.start_with?(word) : t.sub(/[^A-Za-z]+\z/, '') == word }
 end
 
 @binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })

@@ -26,6 +26,13 @@ pub enum Effect {
     },
     /// Open the NMK model settings of this workspace.
     NmkModels(PathBuf),
+    /// Restyle the frontend for this theme, e.g. spotlight forces Dark.
+    Theme(ThemeMode),
+    /// Wake the frontend after this delay for a business deadline (GUI only; the TUI loop
+    /// registers its own deadlines).
+    WakeAfter(Duration),
+    /// Stat the files charts read (`file=`, fetch data) and rebuild the changed blocks.
+    CheckChartFiles(FileCheckMode),
 }
 
 impl WorkspaceController {
