@@ -128,7 +128,7 @@ pub async fn prune_markdown_diff_history(dir: &Path) -> Result<(), String> {
 /// 运行平台相关 hook server。
 pub async fn run_external_hook_server(
     tx: AppEventSender,
-    repaint_ctx: FrontendWake,
+    repaint_ctx: FrontendPort,
 ) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
@@ -480,8 +480,8 @@ pub async fn pump_panel_frames<R: tokio::io::AsyncRead + Unpin>(
 /// Shared tasks operations for a workspace event loop.
 pub trait TasksActions: WorkspaceHost {
     /// 启动 app 级 hook server，接收 Helix 等外部 hook 数据。
-    fn spawn_external_hook_server(&self, context: Self::Context) {
-        let repaint_ctx = self.wake(&context);
+    fn spawn_external_hook_server(&self, _context: Self::Context) {
+        let repaint_ctx = self.port.clone();
         let tx = self.events.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
@@ -520,7 +520,7 @@ pub trait TasksActions: WorkspaceHost {
     /// Dispatches outline refreshes whose workspace roots emitted filesystem events.
     fn spawn_outline_refresh_tasks(
         &mut self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         dirty_workspaces: BTreeSet<usize>,
     ) {
         for index in dirty_workspaces {
@@ -539,7 +539,7 @@ pub trait TasksActions: WorkspaceHost {
             let selected_file = workspace.selected_file.clone();
             let outline = workspace.outline.clone();
             let tx = self.events.clone();
-            let repaint_ctx = self.wake(ctx);
+            let repaint_ctx = self.port.clone();
 
             crate::task::spawn_on(&self.workspace.background_runtime, async move {
                 let result = crate::task::spawn_blocking(move || {
@@ -577,13 +577,13 @@ pub trait TasksActions: WorkspaceHost {
     /// 后台规范化并加载待添加的 workspace。
     fn spawn_workspace_add_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         path: PathBuf,
         agent_kind: AgentKind,
         existing_paths: Vec<(WorkspaceId, PathBuf)>,
     ) {
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || {
@@ -617,7 +617,7 @@ pub trait TasksActions: WorkspaceHost {
     /// 例：`/repo/a -> /repo/b` 会生成新 root 的目录派生状态。
     fn spawn_workspace_directory_change_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         ws: WorkspaceId,
         old_path: PathBuf,
         new_path: PathBuf,
@@ -625,7 +625,7 @@ pub trait TasksActions: WorkspaceHost {
         existing_paths: Vec<(WorkspaceId, PathBuf)>,
     ) {
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || {
@@ -677,14 +677,14 @@ pub trait TasksActions: WorkspaceHost {
     /// Dispatches memo persistence away from the egui update path.
     fn spawn_memo_save_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         index: usize,
         workspace_path: PathBuf,
         memo: String,
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let error = async {
@@ -716,7 +716,7 @@ pub trait TasksActions: WorkspaceHost {
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
-        let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = tokio::fs::write(&absolute, text.as_bytes())
@@ -736,20 +736,18 @@ pub trait TasksActions: WorkspaceHost {
                 result,
                 diff_history_error,
             });
-            if let Some(ctx) = repaint_ctx {
-                ctx.request_repaint();
-            }
+            repaint_ctx.request_repaint();
         });
     }
     /// 将关闭 workspace 的 sidecar 删除派发到后台。
     fn spawn_workspace_close_sidecar_delete_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         ws: WorkspaceId,
         workspace_path: PathBuf,
     ) {
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || {
@@ -788,8 +786,8 @@ pub trait TasksActions: WorkspaceHost {
         }
         let agent_launch = self.workspace.agent_launch.clone();
         let network_settings = self.workspace.network_settings.clone();
-        let spawn_ctx = self.wake(ctx);
-        let repaint_ctx = self.wake(ctx);
+        let spawn_ctx = self.port.clone();
+        let repaint_ctx = self.port.clone();
 
         let theme_mode = self.workspace.theme_mode;
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
@@ -884,8 +882,8 @@ pub trait TasksActions: WorkspaceHost {
             return;
         }
         let network_settings = self.workspace.network_settings.clone();
-        let spawn_ctx = self.wake(ctx);
-        let repaint_ctx = self.wake(ctx);
+        let spawn_ctx = self.port.clone();
+        let repaint_ctx = self.port.clone();
 
         let theme_mode = self.workspace.theme_mode;
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
@@ -911,9 +909,9 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// 创建 terminal runtime 向唯一 AppEvent 队列投递事件的出口。
-    fn terminal_runtime_event_sink(&self, ctx: &Self::Context) -> TerminalRuntimeEventSink {
+    fn terminal_runtime_event_sink(&self, _ctx: &Self::Context) -> TerminalRuntimeEventSink {
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         Arc::new(move |event| {
             crate::perf_log::count(terminal_runtime_sink_event_label(event.kind));
@@ -924,7 +922,7 @@ pub trait TasksActions: WorkspaceHost {
     /// 后台构建终端文件点击需要的 Helix 启动参数。
     fn spawn_terminal_file_helix_spec_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         workspace_index: usize,
         workspace_dir: PathBuf,
         file: PathBuf,
@@ -940,7 +938,7 @@ pub trait TasksActions: WorkspaceHost {
             return;
         };
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let spec = crate::task::spawn_blocking(move || HelixLaunchSpec {
@@ -963,7 +961,7 @@ pub trait TasksActions: WorkspaceHost {
     /// 后台分类终端路径点击，避免 render 路径读取文件 metadata。
     fn spawn_terminal_output_path_classify_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         workspace_index: usize,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
@@ -977,7 +975,7 @@ pub trait TasksActions: WorkspaceHost {
             return;
         };
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let click =
@@ -999,7 +997,7 @@ pub trait TasksActions: WorkspaceHost {
     /// 适用场景：TUI 点击 `src/main.rs:12`。示例：Agent 根目录 -> 绝对文件目标。
     fn spawn_tui_terminal_output_path_classify_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         workspace_index: usize,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
@@ -1014,7 +1012,7 @@ pub trait TasksActions: WorkspaceHost {
             return;
         };
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let click = crate::task::spawn_blocking(move || {
@@ -1033,14 +1031,14 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// Dispatches `hx` availability detection away from event handling.
-    fn spawn_helix_binary_check_task(&mut self, ctx: &Self::Context, request: HelixOpenRequest) {
+    fn spawn_helix_binary_check_task(&mut self, _ctx: &Self::Context, request: HelixOpenRequest) {
         self.pending_helix_open_request = Some(request);
         if self.helix_binary_check_in_flight {
             return;
         }
         self.helix_binary_check_in_flight = true;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let available = crate::task::spawn_blocking(|| {
@@ -1056,9 +1054,9 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// Dispatches file-manager reveal command away from event handling.
-    fn spawn_reveal_path_task(&self, ctx: &Self::Context, absolute: PathBuf) {
+    fn spawn_reveal_path_task(&self, _ctx: &Self::Context, absolute: PathBuf) {
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || reveal_path_command(&absolute))

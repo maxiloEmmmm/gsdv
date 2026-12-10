@@ -188,7 +188,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         };
         if changed {
             self.sync_spotlight_slot_stop_order(workspace_index, slot);
-            self.mark_workspace_store_dirty();
+            self.workspace.mark_workspace_store_dirty();
             self.request_app_repaint();
         }
     }
@@ -349,7 +349,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         let Some(slot_id) = self.focused_agent_slot(self.active_workspace()) else {
             return false;
         };
-        self.wake(ctx).copy_text(text.to_string());
+        self.port.copy_text(text.to_string());
         self.ensure_agent_terminal_host(ctx, self.active_workspace(), &slot_id);
         let Some(host) = self
             .workspace
@@ -420,7 +420,7 @@ pub trait TerminalUiActions: WorkspaceHost {
         else {
             return;
         };
-        self.wake(ctx).copy_text(target);
+        self.port.copy_text(target);
         self.spawn_terminal_file_helix_spec_task(
             ctx,
             self.active_workspace(),

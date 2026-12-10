@@ -31,7 +31,7 @@ impl GsdvGuiApp {
         let reveal = ((progress - warning_progress) / (1.0 - warning_progress)).clamp(0.0, 1.0);
         let now = Instant::now();
         let elapsed = now.duration_since(self.common.pomodoro.phase_started_at);
-        let pos = self.common.pomodoro.cat_pos;
+        let pos = self.pomodoro_anim.cat_pos;
 
         egui::Area::new(egui::Id::unique("pomodoro-work-peek-overlay"))
             .interactable(false)
@@ -45,6 +45,7 @@ impl GsdvGuiApp {
 
     /// 绘制休息相关阶段的哈基米。
     pub(super) fn pomodoro_cat_overlay(&mut self, ctx: &egui::Context) {
+        self.pomodoro_anim.sync(&self.common.pomodoro);
         let now = Instant::now();
         let screen = ctx.content_rect();
         let phase = self.common.pomodoro.phase;
@@ -61,7 +62,7 @@ impl GsdvGuiApp {
         let Some(texture) = self.hajimi_texture(ctx) else {
             return;
         };
-        let area_pos = self.common.pomodoro.cat_pos;
+        let area_pos = self.pomodoro_anim.cat_pos;
 
         egui::Area::new(egui::Id::unique("pomodoro-foreground-overlay"))
             .interactable(false)
@@ -85,6 +86,7 @@ impl GsdvGuiApp {
         if self.layer_id(LayerKind::Pomodoro).is_none() {
             return;
         }
+        self.pomodoro_anim.sync(&self.common.pomodoro);
         let now = Instant::now();
         if matches!(
             self.common.pomodoro.phase,
@@ -105,7 +107,7 @@ impl GsdvGuiApp {
         screen: Rect,
         now: Instant,
     ) {
-        let center = self.common.pomodoro.cat_pos + Vec2::new(126.0, 116.0);
+        let center = self.pomodoro_anim.cat_pos + Vec2::new(126.0, 116.0);
         let rect = screen;
         if rect.is_negative() || rect.width() < 4.0 || rect.height() < 4.0 {
             return;
@@ -142,26 +144,25 @@ impl GsdvGuiApp {
             .as_secs_f32()
             .min(0.08);
         self.common.pomodoro.last_animation_at = now;
-        self.common.pomodoro.cat_pos += self.common.pomodoro.cat_velocity * dt;
+        self.pomodoro_anim.cat_pos += self.pomodoro_anim.cat_velocity * dt;
         let min_x = screen.left() + 12.0;
         let min_y = screen.top() + 44.0;
         let max_x = (screen.right() - POMODORO_CAT_SIZE.x - 12.0).max(min_x);
         let max_y = (screen.bottom() - POMODORO_CAT_SIZE.y - BOTTOM_BAR_HEIGHT - 12.0).max(min_y);
 
-        if self.common.pomodoro.cat_pos.x <= min_x || self.common.pomodoro.cat_pos.x >= max_x {
-            self.common.pomodoro.cat_velocity.x = -self.common.pomodoro.cat_velocity.x;
+        if self.pomodoro_anim.cat_pos.x <= min_x || self.pomodoro_anim.cat_pos.x >= max_x {
+            self.pomodoro_anim.cat_velocity.x = -self.pomodoro_anim.cat_velocity.x;
         }
-        if self.common.pomodoro.cat_pos.y <= min_y || self.common.pomodoro.cat_pos.y >= max_y {
-            self.common.pomodoro.cat_velocity.y = -self.common.pomodoro.cat_velocity.y;
+        if self.pomodoro_anim.cat_pos.y <= min_y || self.pomodoro_anim.cat_pos.y >= max_y {
+            self.pomodoro_anim.cat_velocity.y = -self.pomodoro_anim.cat_velocity.y;
         }
-        self.common.pomodoro.cat_pos.x = self.common.pomodoro.cat_pos.x.clamp(min_x, max_x);
-        self.common.pomodoro.cat_pos.y = self.common.pomodoro.cat_pos.y.clamp(min_y, max_y);
+        self.pomodoro_anim.cat_pos.x = self.pomodoro_anim.cat_pos.x.clamp(min_x, max_x);
+        self.pomodoro_anim.cat_pos.y = self.pomodoro_anim.cat_pos.y.clamp(min_y, max_y);
     }
 
     /// Adds and expires floating meow text for the resting cat.
     pub(super) fn update_pomodoro_meows(&mut self, now: Instant) {
-        self.common
-            .pomodoro
+        self.pomodoro_anim
             .meows
             .retain(|meow| now.duration_since(meow.created_at) < Duration::from_millis(1400));
         if self.common.pomodoro.phase != PomodoroPhase::Resting
@@ -169,8 +170,8 @@ impl GsdvGuiApp {
         {
             return;
         }
-        self.common.pomodoro.meows.push(PomodoroMeow {
-            origin: self.common.pomodoro.cat_pos + Vec2::new(78.0, 24.0),
+        self.pomodoro_anim.meows.push(PomodoroMeow {
+            origin: self.pomodoro_anim.cat_pos + Vec2::new(78.0, 24.0),
             created_at: now,
         });
         self.common.pomodoro.next_meow_at = now + POMODORO_MEOW_INTERVAL;
@@ -178,7 +179,7 @@ impl GsdvGuiApp {
 
     /// Paints floating meow texts above every panel.
     pub(super) fn pomodoro_meow_overlay(&self, ctx: &egui::Context, now: Instant) {
-        if self.common.pomodoro.meows.is_empty() {
+        if self.pomodoro_anim.meows.is_empty() {
             return;
         }
         egui::Area::new(egui::Id::unique("pomodoro-meow-overlay"))
@@ -198,7 +199,7 @@ impl GsdvGuiApp {
                     "{time}",
                     format_minutes_seconds(rest_remaining),
                 );
-                for meow in &self.common.pomodoro.meows {
+                for meow in &self.pomodoro_anim.meows {
                     let age = now.duration_since(meow.created_at).as_secs_f32();
                     let pos = meow.origin + Vec2::new(age * 12.0, -age * 32.0);
                     let alpha = ((1.0 - age / 1.4).clamp(0.0, 1.0) * 255.0) as u8;

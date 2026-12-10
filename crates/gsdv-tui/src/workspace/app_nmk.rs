@@ -3,7 +3,7 @@ use super::*;
 impl WorkspaceApp {
     /// Expose the workspace mode in the terminal Agents page, e.g. auxiliary Terminal remains independent.
     pub(super) fn tui_nmk_active(&self) -> bool {
-        self.common.router.current().page == Some(tui_runtime::TuiMainView::Agents)
+        self.common.router.current().page == Some(Page::Agents)
             && !self.common.router.current().spotlight
             && self
                 .current_workspace()

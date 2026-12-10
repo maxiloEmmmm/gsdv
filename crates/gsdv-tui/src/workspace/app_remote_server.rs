@@ -28,11 +28,4 @@ impl WorkspaceApp {
     }
 }
 
-impl WorkspaceApp {
-    /// Select the clipboard owner for browser attachments.
-    pub(super) fn remote_clipboard(&self, ctx: &FrontendWake) -> RemoteClipboard {
-        RemoteClipboard::System(ctx.clipboard.clone())
-    }
-}
-
 pub(super) use shared::remote_server::*;

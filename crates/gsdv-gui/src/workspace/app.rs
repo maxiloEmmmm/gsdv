@@ -1,20 +1,17 @@
-use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
-type PomodoroState = NativePomodoro;
 use gsdv_core::workspace::controller as shared;
+use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
     ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
     MarkdownOutlinePanelResult, NavigationActions, NotificationsActions, OverlayActions,
-    PanelActions, PomodoroActions, PomodoroClock, PomodoroPhase, RemoteServerActions,
+    PanelActions, PomodoroActions, PomodoroPhase, PomodoroState, RemoteServerActions,
     SpotlightActions, StoreActions, TasksActions, TerminalUiActions, Toast, WorkflowActions,
     WorkspaceHost, WorkspaceId, WorkspacesActions,
 };
+use shared::{AppLayer, AppRoute, ScopedLayer};
 type AppEventSender = uiloop::Sender<AppEvent>;
-type AppLayer = shared::AppLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
-type ScopedLayer = shared::ScopedLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
-type AppRoute = shared::AppRoute<<GsdvGuiApp as WorkspaceHost>::Page>;
 use shared::LayerKind;
 /// GUI render state of one workspace's open Markdown, stored in `GsdvGuiApp::docs` by `WorkspaceId`.
 ///
@@ -376,7 +373,15 @@ mod macos_about {
 }
 
 struct GsdvGuiApp {
-    common: shared::WorkspaceState<Self>,
+    /// Shared workspace controller: routes, overlays, image pixels, pomodoro clock.
+    common: shared::WorkspaceController,
+
+    /// attach（或首个 logic pass）时记住的 egui Context：GUI 自己的后台任务用它唤醒、加载字体。
+    egui_ctx: Option<egui::Context>,
+    /// 本地图片的 egui 纹理；像素与 LRU 在 `common.local_images`。
+    local_image_textures: local_image::LocalImageTextures,
+    /// 哈基米动画状态（位置、速度、浮字）；计时在 `common.pomodoro`。
+    pomodoro_anim: PomodoroAnim,
 
     /// 每个 workspace 打开文档的 GUI 渲染状态（编辑器、预览、度量）；关闭或换目录时移除。
     docs: BTreeMap<WorkspaceId, DesktopDocument>,
@@ -487,8 +492,10 @@ struct PomodoroMeow {
     created_at: Instant,
 }
 
-struct NativePomodoro {
-    clock: shared::PomodoroState,
+/// 哈基米动画状态；番茄钟计时由 core `PomodoroState` 持有，这里只跟随它的阶段切换。
+struct PomodoroAnim {
+    /// 最近看到的 (阶段, 阶段开始时间)；与 core 不同说明阶段切换过。
+    seen: (PomodoroPhase, Instant),
     /// 哈基米在窗口里的左上角位置。
     cat_pos: egui::Pos2,
     /// 哈基米弹跳移动时使用的速度。
@@ -496,78 +503,68 @@ struct NativePomodoro {
     /// 休息模式里飘出的提示文本。
     meows: Vec<PomodoroMeow>,
 }
-impl std::ops::Deref for NativePomodoro {
-    type Target = shared::PomodoroState;
-    fn deref(&self) -> &Self::Target {
-        &self.clock
-    }
-}
-impl std::ops::DerefMut for NativePomodoro {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.clock
-    }
-}
-impl NativePomodoro {
-    /// 为新的 app 会话创建非持久番茄钟状态。
-    fn new(now: Instant) -> Self {
+impl PomodoroAnim {
+    /// 为新的 app 会话创建动画状态，从 core 当前阶段开始跟随。
+    ///
+    /// 示例：Working 阶段启动 -> 猫在 (520, 240)，没有浮字。
+    fn new(clock: &PomodoroState) -> Self {
         Self {
-            clock: shared::PomodoroState {
-                phase: PomodoroPhase::Working,
-                phase_started_at: now,
-                last_animation_at: now,
-                rest_quiet_animation_started_at: now,
-                next_meow_at: now + POMODORO_MEOW_INTERVAL,
-            },
+            seen: (clock.phase, clock.phase_started_at),
             cat_pos: egui::pos2(520.0, 240.0),
             cat_velocity: Vec2::new(118.0, 86.0),
             meows: Vec::new(),
         }
     }
-}
-impl shared::PomodoroClock for NativePomodoro {
-    /// 休息结束或菜单手动触发后进入工作阶段。
-    fn start_working(&mut self, now: Instant) {
-        self.phase = PomodoroPhase::Working;
-        self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
-        self.meows.clear();
-    }
 
-    /// 休息期间检测到输入后进入等待安静阶段。
-    fn wait_for_rest_quiet(&mut self, now: Instant) {
-        let previous_phase = self.phase;
-        let already_resting = matches!(
-            previous_phase,
-            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
-        );
-        self.phase = PomodoroPhase::WaitingForRestQuiet;
-        self.phase_started_at = now;
-        if !already_resting {
-            self.last_animation_at = now;
-            self.rest_quiet_animation_started_at = now;
-        } else if previous_phase == PomodoroPhase::Resting {
-            self.rest_quiet_animation_started_at = now;
+    /// 跟上 core 的阶段切换：进入工作、等待安静或退场动画时清空浮字。
+    ///
+    /// 适用场景：推进动画或绘制浮字之前。示例：Resting -> WaitingForRestQuiet -> meows 清空。
+    fn sync(&mut self, clock: &PomodoroState) {
+        let current = (clock.phase, clock.phase_started_at);
+        if self.seen == current {
+            return;
         }
-        self.meows.clear();
-    }
-
-    /// 开始回到工作前的短退场动画。
-    fn start_returning_to_work(&mut self, now: Instant) {
-        self.phase = PomodoroPhase::ReturningToWork;
-        self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
-        self.meows.clear();
+        self.seen = current;
+        if matches!(
+            clock.phase,
+            PomodoroPhase::Working
+                | PomodoroPhase::WaitingForRestQuiet
+                | PomodoroPhase::ReturningToWork
+        ) {
+            self.meows.clear();
+        }
     }
 }
 
 impl GsdvGuiApp {
+    /// 记住 egui Context 并把唤醒、剪贴板操作交给 core。
+    ///
+    /// 适用场景：attach 或首个 logic pass。示例：后台解码完成 -> `port.request_repaint()` 唤醒 egui。
+    fn bind_egui_context(&mut self, ctx: &egui::Context) {
+        self.egui_ctx = Some(ctx.clone());
+        let window = ctx.clone();
+        let clipboard = ctx.clone();
+        let images = ctx.clone();
+        let repaint = self.repaint_controller.clone();
+        self.common.port = shared::FrontendPort {
+            repaint: Arc::new(move || repaint.request_repaint(&window)),
+            copy: Arc::new(move |text| clipboard.copy_text(text)),
+            copy_image: Some(Arc::new(move |image: &image::RgbaImage| {
+                images.copy_image(egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ));
+            })),
+            // GUI attachments always go through the window clipboard.
+            clipboard: RemoteClipboard::Window,
+        };
+    }
+
     /// 把 GUI 或 TUI 前端接入同一套后台服务生命周期。
     ///
     /// 适用场景：前端 Context 创建后。示例：TUI 启动 -> Web listener 可用。
     fn attach_frontend_runtime(&mut self, ctx: &egui::Context) {
-        self.common.app_repaint_ctx = Some(ctx.clone());
+        self.bind_egui_context(ctx);
         let terminal_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
         self.common.workspace.terminal_wake =
@@ -579,7 +576,7 @@ impl GsdvGuiApp {
             .set_wake(move || repaint.request_repaint(&chart_ctx));
         self.spawn_external_hook_server(ctx.clone());
         for index in 0..self.common.workspace.slots.len() {
-            self.restore_nmk_mode(index);
+            self.common.workspace.restore_nmk_mode(index);
         }
         self.restart_remote_server(ctx, false);
     }
@@ -616,7 +613,17 @@ impl GsdvGuiApp {
         }));
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
+        let common = shared::WorkspaceController::new(
+            value,
+            agent_launch,
+            theme::current_mode(),
+            background_runtime.clone(),
+            workspace_events,
+        );
         let mut app = Self {
+            egui_ctx: None,
+            local_image_textures: local_image::LocalImageTextures::default(),
+            pomodoro_anim: PomodoroAnim::new(&common.pomodoro),
             docs: BTreeMap::new(),
             live_panel_view: crate::workspace::live_panel::LivePanelView::default(),
 
@@ -677,14 +684,7 @@ impl GsdvGuiApp {
             hajimi_texture: None,
             lens_renderer: None,
             suppress_default_agent_input: false,
-            common: shared::WorkspaceState::new(
-                value,
-                agent_launch,
-                theme::current_mode(),
-                background_runtime,
-                workspace_events,
-                NativePomodoro::new(Instant::now()),
-            ),
+            common,
         };
         app.initialize_spotlight_stopped_order();
         app
@@ -923,8 +923,14 @@ impl eframe::App for GsdvGuiApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::workspace::perf_log::count("app.logic");
         let logic_started_at = Instant::now();
-        self.common.app_repaint_ctx = Some(ctx.clone());
+        if self.egui_ctx.is_none() {
+            self.bind_egui_context(ctx);
+        }
+        // The renderer's texture limit arrives with frame input; at creation it is egui's 2048 default.
+        self.common.local_images.max_side = Some(ctx.input(|i| i.max_texture_side));
         self.process_logic_events(ctx);
+        // Pixels released by the core cache (e.g. a Live Panel screenshot) take their texture along.
+        self.local_image_textures.prune(&self.common.local_images);
         self.frame_stats.add_logic(logic_started_at.elapsed());
     }
 
@@ -1146,7 +1152,7 @@ mod event_loop_test;
 type FrontendWake = egui::Context;
 
 impl std::ops::Deref for GsdvGuiApp {
-    type Target = shared::WorkspaceState<Self>;
+    type Target = shared::WorkspaceController;
     fn deref(&self) -> &Self::Target {
         &self.common
     }
@@ -1179,11 +1185,6 @@ impl GsdvGuiApp {
 }
 impl WorkspaceHost for GsdvGuiApp {
     type Context = FrontendWake;
-    type Page = ();
-    type Overlay = std::convert::Infallible;
-    type Images = local_image::LocalImageStore;
-    type Texture = egui::TextureHandle;
-    type Pomodoro = NativePomodoro;
     fn handle_live_panel_command(
         &mut self,
         id: uiloop::OverlayId,
@@ -1196,15 +1197,6 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
         theme::set_mode(ctx, mode);
-    }
-    fn wake(&self, ctx: &FrontendWake) -> shared::FrontendWake {
-        let window = ctx.clone();
-        let clipboard = ctx.clone();
-        let repaint = self.repaint_controller.clone();
-        shared::FrontendWake {
-            repaint: Arc::new(move || repaint.request_repaint(&window)),
-            copy: Arc::new(move |text| clipboard.copy_text(text)),
-        }
     }
     fn apply_local_image_loaded(
         &mut self,
@@ -1256,10 +1248,6 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn remembered_workspace_route(&self, index: usize) -> AppRoute {
         self.remembered_workspace_route(index)
-    }
-    fn remote_clipboard(&self, _ctx: &FrontendWake) -> RemoteClipboard {
-        // GUI attachments always go through the window clipboard.
-        RemoteClipboard::Window
     }
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)

@@ -6,14 +6,11 @@ use shared::{
     AgentActions, CommandActions, DialogsActions, DispatchActions, DocumentActions,
     ExtraToolsActions, FileCheckMode, FsActions, LifecycleActions, LocalImageActions,
     NavigationActions, NotificationsActions, OverlayActions, PanelActions, PomodoroActions,
-    PomodoroClock, PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions,
-    TasksActions, TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId,
-    WorkspacesActions,
+    PomodoroPhase, RemoteServerActions, SpotlightActions, StoreActions, TasksActions,
+    TerminalUiActions, WorkflowActions, WorkspaceHost, WorkspaceId, WorkspacesActions,
 };
+use shared::{AppLayer, AppRoute, Page, ScopedLayer};
 type AppEventSender = uiloop::Sender<AppEvent>;
-type AppLayer = shared::AppLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
-type ScopedLayer = shared::ScopedLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
-type AppRoute = shared::AppRoute<<WorkspaceApp as WorkspaceHost>::Page>;
 use shared::DocumentState;
 use shared::LayerKind;
 
@@ -109,7 +106,7 @@ mod tui_runtime;
 pub use tui_runtime::run_tui;
 
 struct WorkspaceApp {
-    common: shared::WorkspaceState<Self>,
+    common: shared::WorkspaceController,
 
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
@@ -124,75 +121,20 @@ struct WorkspaceApp {
     event_loop: Option<uiloop::Runtime<AppEvent>>,
 }
 
-struct NativePomodoro {
-    clock: shared::PomodoroState,
-}
-impl std::ops::Deref for NativePomodoro {
-    type Target = shared::PomodoroState;
-    fn deref(&self) -> &Self::Target {
-        &self.clock
-    }
-}
-impl std::ops::DerefMut for NativePomodoro {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.clock
-    }
-}
-impl NativePomodoro {
-    /// 为新的 app 会话创建非持久番茄钟状态。
-    fn new(now: Instant) -> Self {
-        Self {
-            clock: shared::PomodoroState {
-                phase: PomodoroPhase::Working,
-                phase_started_at: now,
-                last_animation_at: now,
-                rest_quiet_animation_started_at: now,
-                next_meow_at: now + POMODORO_MEOW_INTERVAL,
-            },
-        }
-    }
-}
-impl shared::PomodoroClock for NativePomodoro {
-    /// 休息结束或菜单手动触发后进入工作阶段。
-    fn start_working(&mut self, now: Instant) {
-        self.phase = PomodoroPhase::Working;
-        self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
-    }
-
-    /// 休息期间检测到输入后进入等待安静阶段。
-    fn wait_for_rest_quiet(&mut self, now: Instant) {
-        let previous_phase = self.phase;
-        let already_resting = matches!(
-            previous_phase,
-            PomodoroPhase::WaitingForRestQuiet | PomodoroPhase::Resting
-        );
-        self.phase = PomodoroPhase::WaitingForRestQuiet;
-        self.phase_started_at = now;
-        if !already_resting {
-            self.last_animation_at = now;
-            self.rest_quiet_animation_started_at = now;
-        } else if previous_phase == PomodoroPhase::Resting {
-            self.rest_quiet_animation_started_at = now;
-        }
-    }
-
-    /// 开始回到工作前的短退场动画。
-    fn start_returning_to_work(&mut self, now: Instant) {
-        self.phase = PomodoroPhase::ReturningToWork;
-        self.phase_started_at = now;
-        self.last_animation_at = now;
-        self.rest_quiet_animation_started_at = now;
-    }
-}
-
 impl WorkspaceApp {
     /// 把 GUI 或 TUI 前端接入同一套后台服务生命周期。
     ///
     /// 适用场景：前端 Context 创建后。示例：TUI 启动 -> Web listener 可用。
     fn attach_frontend_runtime(&mut self, ctx: &FrontendWake) {
-        self.common.app_repaint_ctx = Some(ctx.clone());
+        let window = ctx.clone();
+        let clipboard = ctx.clone();
+        let repaint = self.repaint_controller.clone();
+        self.common.port = shared::FrontendPort {
+            repaint: Arc::new(move || repaint.request_repaint(&window)),
+            copy: Arc::new(move |text| clipboard.copy_text(text)),
+            copy_image: None,
+            clipboard: RemoteClipboard::System(ctx.clipboard.clone()),
+        };
         let terminal_ctx = ctx.clone();
         let repaint = self.repaint_controller.clone();
         self.common.workspace.terminal_wake =
@@ -204,7 +146,7 @@ impl WorkspaceApp {
             .set_wake(move || repaint.request_repaint(&chart_ctx));
         self.spawn_external_hook_server(ctx.clone());
         for index in 0..self.common.workspace.slots.len() {
-            self.restore_nmk_mode(index);
+            self.common.workspace.restore_nmk_mode(index);
         }
         self.restart_remote_server(ctx, false);
     }
@@ -244,13 +186,12 @@ impl WorkspaceApp {
             app_event_tx: app_event_tx.clone(),
             event_loop: Some(event_loop),
 
-            common: shared::WorkspaceState::new(
+            common: shared::WorkspaceController::new(
                 value,
                 agent_launch,
                 theme::current_mode(),
                 background_runtime,
                 workspace_events,
-                NativePomodoro::new(Instant::now()),
             ),
         };
         app.initialize_spotlight_stopped_order();
@@ -346,7 +287,7 @@ impl FrontendWake {
 }
 
 impl std::ops::Deref for WorkspaceApp {
-    type Target = shared::WorkspaceState<Self>;
+    type Target = shared::WorkspaceController;
     fn deref(&self) -> &Self::Target {
         &self.common
     }
@@ -371,11 +312,6 @@ impl WorkspaceApp {
 }
 impl WorkspaceHost for WorkspaceApp {
     type Context = FrontendWake;
-    type Page = Option<tui_runtime::TuiMainView>;
-    type Overlay = Box<tui_runtime::TuiOverlay>;
-    type Images = local_image::LocalImageStore;
-    type Texture = ();
-    type Pomodoro = NativePomodoro;
     fn handle_live_panel_command(
         &mut self,
         id: uiloop::OverlayId,
@@ -392,15 +328,6 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn apply_theme(&self, ctx: &FrontendWake, mode: theme::ThemeMode) {
         theme::set_mode(ctx, mode);
-    }
-    fn wake(&self, ctx: &FrontendWake) -> shared::FrontendWake {
-        let window = ctx.clone();
-        let clipboard = ctx.clone();
-        let repaint = self.repaint_controller.clone();
-        shared::FrontendWake {
-            repaint: Arc::new(move || repaint.request_repaint(&window)),
-            copy: Arc::new(move |text| clipboard.copy_text(text)),
-        }
     }
     fn apply_local_image_loaded(
         &mut self,
@@ -452,9 +379,6 @@ impl WorkspaceHost for WorkspaceApp {
     }
     fn remembered_workspace_route(&self, index: usize) -> AppRoute {
         self.remembered_workspace_route(index)
-    }
-    fn remote_clipboard(&self, ctx: &FrontendWake) -> RemoteClipboard {
-        self.remote_clipboard(ctx)
     }
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize) {
         self.reset_workspace_runtime_for_directory_change(index)

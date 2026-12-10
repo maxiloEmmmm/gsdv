@@ -94,20 +94,24 @@ impl GsdvGuiApp {
         let font = terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
         let accept_input =
             self.center_surface_accepts_keyboard_input() && !egui::Popup::is_any_open(ui.ctx());
-        let mut output = self.nmk_host_mut(path, id).and_then(|host| {
-            host.ui(
-                ui,
-                theme,
-                font,
-                accept_input,
-                accept_input,
-                TerminalInputShortcutScope::AgentSurface,
-                InputRoute::Output,
-            )
-        });
+        let mut output = self
+            .common
+            .workspace
+            .nmk_host_mut(path, id)
+            .and_then(|host| {
+                host.ui(
+                    ui,
+                    theme,
+                    font,
+                    accept_input,
+                    accept_input,
+                    TerminalInputShortcutScope::AgentSurface,
+                    InputRoute::Output,
+                )
+            });
         let kind = {
             let workspace = &self.common.workspace.slots[self.active_workspace()].data;
-            self.nmk_agent_kind(workspace, id)
+            self.common.workspace.nmk_agent_kind(workspace, id)
         };
         // Keys reach the PTY only through the NMK input event, which observes `done` and
         // the user's turn first.
@@ -123,6 +127,8 @@ impl GsdvGuiApp {
         } else {
             let rect = ui.available_rect_before_wrap();
             let status = self
+                .common
+                .workspace
                 .nmk_terminal_status(path, id)
                 .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."));
             ui.centered_and_justified(|ui| {
@@ -234,9 +240,9 @@ impl GsdvGuiApp {
         let workspace = &self.common.workspace.slots[index].data;
         let state = &workspace.nmk;
         let config = state.agent_config(id);
-        let kind = self.nmk_agent_kind(workspace, id);
+        let kind = self.common.workspace.nmk_agent_kind(workspace, id);
         let language = self.common.app_language;
-        let (_, effort) = self.nmk_model_effort(workspace, id, kind);
+        let (_, effort) = self.common.workspace.nmk_model_effort(workspace, id, kind);
         let mut action = None;
         let name = state
             .managers
@@ -246,7 +252,7 @@ impl GsdvGuiApp {
         agent_slot_context_menu(
             ui,
             AgentSlotId::Subagent(id.to_owned()),
-            !self.nmk_host_running(index, id),
+            !self.common.workspace.nmk_host_running(index, id),
             kind,
             config.model_override(kind),
             config.provider_override(kind),

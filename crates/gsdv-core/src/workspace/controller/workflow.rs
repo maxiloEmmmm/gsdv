@@ -353,7 +353,7 @@ pub trait WorkflowActions: WorkspaceHost {
         let revision = state.revision;
         let tx = self.events.clone();
 
-        let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let repaint_ctx = self.port.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let task_workspace = workspace_path.clone();
             let task_sidecar = sidecar_path.clone();
@@ -372,9 +372,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 revision,
                 result,
             });
-            if let Some(ctx) = repaint_ctx.as_ref() {
-                ctx.request_repaint();
-            }
+            repaint_ctx.request_repaint();
         });
     }
     /// 消费一次 sidecar 写入结果，并在期间又变脏时启动下一代。
@@ -679,13 +677,13 @@ pub trait WorkflowActions: WorkspaceHost {
     /// `AppEvent::WorkflowTreeLoaded`。
     fn spawn_workflow_tree_load_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         index: usize,
         request: crate::workflow_load::LoadRequest,
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let workspace_path = request.workspace.clone();
@@ -841,7 +839,7 @@ pub trait WorkflowActions: WorkspaceHost {
         let ws = self.workspace.slots[index].id;
         let workspace_path = self.workspace.slots[index].data.path.clone();
         let tx = self.events.clone();
-        let repaint = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let repaint = self.port.clone();
         let message = spec_checkout_message(&checkout, path);
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::spec_source::commit_checkout(&repo, &checkout, &branch, &message)
@@ -852,9 +850,7 @@ pub trait WorkflowActions: WorkspaceHost {
                 workspace_path,
                 result,
             });
-            if let Some(ctx) = repaint {
-                ctx.request_repaint();
-            }
+            repaint.request_repaint();
         });
     }
     /// 应用编辑器提交规格检出的结果：失败要可见，成功则重载树。
@@ -1154,7 +1150,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 后台保存 workflow step 片段；文档在规格检出里时随后提交到规格分支（`commit`）。
     fn spawn_workflow_step_save_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         index: usize,
         workspace_path: PathBuf,
         selected: Option<WorkflowSelectionTarget>,
@@ -1163,7 +1159,7 @@ pub trait WorkflowActions: WorkspaceHost {
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         let target = selected.unwrap_or_else(|| WorkflowSelectionTarget::Task {
             task_path: request.task_path.clone(),
@@ -1269,7 +1265,7 @@ pub trait WorkflowActions: WorkspaceHost {
     /// 后台执行 workflow tree 文件修改；目标在规格检出里时在检出上改，再提交到规格分支（`commit`）。
     fn spawn_workflow_mutation_task(
         &self,
-        ctx: &Self::Context,
+        _ctx: &Self::Context,
         index: usize,
         workspace_path: PathBuf,
         request: WorkflowMutationRequest,
@@ -1277,7 +1273,7 @@ pub trait WorkflowActions: WorkspaceHost {
     ) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             // 检出里的路径是绝对路径：改成相对 `<dir>/spec` 再交给只认相对路径的 mutation。

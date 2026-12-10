@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::local_image::{LocalImageStore, LocalImageTextures};
 use crate::workspace::panel::protocol::parse_event;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -644,7 +645,7 @@ fn render_frame(
     ctx: &egui::Context,
     view: &mut LivePanelView,
     panels: &WorkspacePanels,
-    images: &LocalImageStore,
+    images: LocalImages<'_>,
 ) -> PanelRenderOutput {
     let mut out = PanelRenderOutput::default();
     let panel = panels.visible().unwrap();
@@ -686,10 +687,15 @@ fn every_block_type_renders_headless() {
     }
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    let images = LocalImageStore::default();
+    let store = LocalImageStore::default();
+    let textures = LocalImageTextures::default();
+    let images = LocalImages {
+        store: &store,
+        textures: &textures,
+    };
     // 两帧：第二帧命中缓存（log 排版不重建）。
-    render_frame(&ctx, &mut view, &panels, &images);
-    let out = render_frame(&ctx, &mut view, &panels, &images);
+    render_frame(&ctx, &mut view, &panels, images);
+    let out = render_frame(&ctx, &mut view, &panels, images);
     assert!(out.commands.is_empty());
     assert_eq!(view.logs.len(), 1);
     assert!(view.chart_ready(&format!("{SCOPE}\u{1f}p\u{1f}tput")));
@@ -704,8 +710,13 @@ fn tab_strip_lists_every_panel_and_selection_is_a_command() {
     let ctx = egui::Context::default();
     theme::configure(&ctx);
     let mut view = LivePanelView::default();
-    let images = LocalImageStore::default();
-    let out = render_frame(&ctx, &mut view, &panels, &images);
+    let store = LocalImageStore::default();
+    let textures = LocalImageTextures::default();
+    let images = LocalImages {
+        store: &store,
+        textures: &textures,
+    };
+    let out = render_frame(&ctx, &mut view, &panels, images);
     assert!(out.commands.is_empty(), "rendering alone sends no commands");
 }
 
@@ -902,10 +913,15 @@ fn log_galley_is_laid_out_once_and_reused_across_frames() {
     view.sync(1, SCOPE, panels.visible(), &mut requests);
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    let images = LocalImageStore::default();
-    render_frame(&ctx, &mut view, &panels, &images);
+    let store = LocalImageStore::default();
+    let textures = LocalImageTextures::default();
+    let images = LocalImages {
+        store: &store,
+        textures: &textures,
+    };
+    render_frame(&ctx, &mut view, &panels, images);
     let first = view.logs.values().next().unwrap().3.clone();
-    render_frame(&ctx, &mut view, &panels, &images);
+    render_frame(&ctx, &mut view, &panels, images);
     let second = view.logs.values().next().unwrap().3.clone();
     assert!(
         Arc::ptr_eq(&first, &second),
@@ -929,7 +945,12 @@ fn large_table_renders_only_visible_rows() {
     view.sync(1, SCOPE, panels.visible(), &mut requests);
     let ctx = egui::Context::default();
     theme::configure(&ctx);
-    let images = LocalImageStore::default();
+    let store = LocalImageStore::default();
+    let textures = LocalImageTextures::default();
+    let images = LocalImages {
+        store: &store,
+        textures: &textures,
+    };
     let mut texts = String::new();
     for _ in 0..2 {
         let panel = panels.visible().unwrap();
@@ -938,7 +959,7 @@ fn large_table_renders_only_visible_rows() {
             let render_ctx = PanelRenderCtx {
                 scope: SCOPE,
                 kind: PlacementKind::Right,
-                images: &images,
+                images,
                 now: Instant::now(),
                 mode: theme::ThemeMode::Light,
             };

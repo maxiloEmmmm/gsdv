@@ -179,13 +179,13 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .find(|card| &card.key == key)
     }
     /// 启动目录扫描后台任务。
-    fn spawn_extra_tools_scan_task(&mut self, ctx: &Self::Context) {
+    fn spawn_extra_tools_scan_task(&mut self, _ctx: &Self::Context) {
         if self.extra_tools.scan_in_flight {
             return;
         }
         self.extra_tools.scan_in_flight = true;
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         let network_settings = self.workspace.network_settings.clone();
         let workspace_path = self
@@ -221,7 +221,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         }
     }
     /// 启动单个 value 刷新任务。
-    fn spawn_extra_tool_value_task(&mut self, ctx: &Self::Context, key: ExtraToolKey) {
+    fn spawn_extra_tool_value_task(&mut self, _ctx: &Self::Context, key: ExtraToolKey) {
         let Some(card) = self.extra_tool_card_mut(&key) else {
             return;
         };
@@ -232,7 +232,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         card.next_value_refresh_at = None;
         let script = ExtraToolScriptRef::from_card(card);
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         let network_settings = self.workspace.network_settings.clone();
         let workspace_path = self
@@ -250,7 +250,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 启动单个 action 后台任务。
-    fn start_extra_tool_action(&mut self, ctx: &Self::Context, key: ExtraToolKey, action: String) {
+    fn start_extra_tool_action(&mut self, _ctx: &Self::Context, key: ExtraToolKey, action: String) {
         let workspace_path = self
             .current_workspace()
             .map(|workspace| workspace.path.clone());
@@ -276,7 +276,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         };
         let script = ExtraToolScriptRef::from_card(card);
         let tx = self.events.clone();
-        let repaint_ctx = self.wake(ctx);
+        let repaint_ctx = self.port.clone();
 
         let network_settings = self.workspace.network_settings.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {

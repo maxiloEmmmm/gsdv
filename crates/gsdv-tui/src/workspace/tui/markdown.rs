@@ -487,7 +487,7 @@ fn draw_markdown_preview(
                 width: rect.width,
                 height: image_height,
             },
-            &image.decoded,
+            image,
         );
         y = y.saturating_add(used).saturating_add(1);
         remaining = rect.y.saturating_add(rect.height).saturating_sub(y);

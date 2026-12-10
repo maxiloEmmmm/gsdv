@@ -1172,7 +1172,7 @@ fn draw_block(
                 Some(image) if vy >= ctx.scroll => {
                     let y = ctx.top + (vy - ctx.scroll) as u16;
                     let rows = (visible_end - visible_start) as u16;
-                    draw_decoded_image(ctx.frame, TuiRect::new(x, y, width, rows), &image.decoded);
+                    draw_decoded_image(ctx.frame, TuiRect::new(x, y, width, rows), image);
                 }
                 Some(_) => {}
                 None => {
@@ -1888,7 +1888,7 @@ impl TuiState {
             return;
         };
         let place = placement(panel, self.live_panel_area(), self.size);
-        if place.kind != PlacementKind::Modal && app.tui_page() != TuiMainView::Agents {
+        if place.kind != PlacementKind::Modal && app.tui_page() != Page::Agents {
             self.panel_view.drawn = None;
             self.panel_view.hits.clear();
             return;

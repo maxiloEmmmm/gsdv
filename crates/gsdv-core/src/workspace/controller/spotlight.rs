@@ -75,7 +75,7 @@ pub trait SpotlightActions: WorkspaceHost {
         };
         self.spotlight_agents.insert(agent_id, level.clamp(1, 3));
         self.sync_spotlight_slot_stop_order(workspace_index, &slot);
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
         self.reconcile_spotlight_leader();
         self.request_app_repaint();
     }
@@ -89,7 +89,7 @@ pub trait SpotlightActions: WorkspaceHost {
         if self.spotlight_agents.remove(&agent_id).is_none() {
             return;
         }
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
         self.normalize_spotlight_selection();
         self.reconcile_spotlight_leader();
         self.request_app_repaint();
@@ -103,7 +103,7 @@ pub trait SpotlightActions: WorkspaceHost {
         }
         self.spotlight_rank_mode = enabled;
         self.spotlight_leader_agent_id = None;
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
         self.reconcile_spotlight_leader();
         self.request_app_repaint();
     }

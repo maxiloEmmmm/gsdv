@@ -1,8 +1,12 @@
 use super::*;
+/// Payload of a frontend-only layer, owned by the stack and typed by its frontend.
+///
+/// Example: the TUI pushes `Box::new(TuiOverlay(form))` and reads it back with `downcast_mut`.
+pub type NativeLayer = Box<dyn std::any::Any>;
 /// Payload for one open instance. Example: App(Help) above a Terminal drawer.
-pub enum AppLayer<O> {
+pub enum AppLayer {
     /// Terminal-only menu, entry form or confirmation.
-    Native(O),
+    Native(NativeLayer),
     /// Application modal and its editable state.
     App(AppDialog),
     /// Child confirmation of the workflow modal.
@@ -56,7 +60,7 @@ pub enum LayerKind {
     Toast,
 }
 
-impl<O> AppLayer<O> {
+impl AppLayer {
     /// Select the view for this instance, e.g. App(Help) -> App.
     pub fn kind(&self) -> LayerKind {
         match self {
@@ -76,11 +80,11 @@ impl<O> AppLayer<O> {
     }
 }
 /// One window-global or workspace-local instance, e.g. a confirmation in workspace A.
-pub struct ScopedLayer<O> {
+pub struct ScopedLayer {
     /// Workspace root for local instances, or None for the whole window / empty window.
     pub owner: Option<PathBuf>,
     /// Instance data, including modal drafts.
-    pub layer: AppLayer<O>,
+    pub layer: AppLayer,
 }
 /// 全局浮层栈持有的一条短提示，例如保存成功后显示四秒。
 pub struct Toast {

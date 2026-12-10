@@ -13,12 +13,12 @@ impl WorkspaceApp {
     }
 
     /// 提供字符前端当前页面，例如 TUI 启动后的第一个目的地为 Agents。
-    pub(super) fn tui_page(&self) -> tui_runtime::TuiMainView {
+    pub(super) fn tui_page(&self) -> Page {
         self.common.router.current().page.unwrap_or_default()
     }
 
     /// 从输入事件切换终端页面。例如 Directory -> Helix 形成两个可访问的位置。
-    pub(super) fn set_tui_page(&mut self, page: tui_runtime::TuiMainView) {
+    pub(super) fn set_tui_page(&mut self, page: Page) {
         let current = *self.common.router.current();
         let next = AppRoute {
             page: Some(page),

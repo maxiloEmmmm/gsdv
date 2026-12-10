@@ -15,7 +15,7 @@ pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// 单张图片允许的最大边长。
 pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 
-/// 缓存的已解码图片数上限（超出按最近使用淘汰，释放纹理）。
+/// 缓存的已解码图片数上限（超出按最近使用淘汰，前端随之释放纹理）。
 pub const MAX_CACHED_IMAGES: usize = 64;
 
 /// 文件版本戳：修改时间 + 长度。同路径被覆盖（例如重写的 screenshot.png）时变化。
@@ -37,23 +37,35 @@ pub struct DecodedLocalImage {
 }
 
 /// 单个路径的加载状态。
-enum LocalImageEntry<T> {
+enum LocalImageEntry {
     /// 后台任务正在读取或解码。
     Loading,
     /// 图片已经可绘制。
-    Ready(ReadyLocalImage<T>),
+    Ready(DecodedLocalImage),
     /// 最近一次加载失败的原因。
     Failed(String),
 }
 
-/// 进程级本地图片缓存。
-pub struct LocalImageStore<T> {
+/// 进程级本地图片缓存：只存像素与 LRU，渲染资源（GUI 纹理）由前端按路径自持。
+#[derive(Default)]
+pub struct LocalImageStore {
     /// 绝对路径到加载状态（附最近使用时刻，用于 LRU 淘汰）。
-    entries: BTreeMap<PathBuf, (LocalImageEntry<T>, Cell<u64>)>,
+    entries: BTreeMap<PathBuf, (LocalImageEntry, Cell<u64>)>,
     /// 加载完成后需要加入画廊的路径。
     gallery_waiters: BTreeSet<PathBuf>,
     /// 单调递增的使用计数。
     clock: Cell<u64>,
+    /// 渲染器能显示的最大边长；GUI 在 attach 时写入纹理上限，TUI 为 `None`（不限）。
+    pub max_side: Option<usize>,
+}
+
+/// [`LocalImageStore::finish`] 的结果。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LocalImageFinished {
+    /// 画廊是否在等这张图。
+    pub gallery: bool,
+    /// 因超过 [`MAX_CACHED_IMAGES`] 被淘汰的路径；前端据此释放渲染资源。
+    pub evicted: Vec<PathBuf>,
 }
 
 /// [`LocalImageStore::begin_refresh`] 的结果。
@@ -187,7 +199,8 @@ pub fn decode_if_changed(
     }
     Some(decode(path))
 }
-impl<T> LocalImageStore<T> {
+impl LocalImageStore {
+    /// 刷新一条记录的最近使用时刻。示例：读取 Ready 图片 -> 排到 LRU 末尾。
     fn touch(&self, used: &Cell<u64>) {
         let now = self.clock.get().wrapping_add(1);
         self.clock.set(now);
@@ -230,9 +243,7 @@ impl<T> LocalImageStore<T> {
     pub fn begin_refresh(&mut self, path: &Path) -> ImageRefresh {
         match self.entries.get(path) {
             Some((LocalImageEntry::Loading, _)) => ImageRefresh::Pending,
-            Some((LocalImageEntry::Ready(ready), _)) => {
-                ImageRefresh::Revalidate(ready.decoded.stamp)
-            }
+            Some((LocalImageEntry::Ready(ready), _)) => ImageRefresh::Revalidate(ready.stamp),
             Some((LocalImageEntry::Failed(_), _)) | None => {
                 self.begin_request(path, false);
                 ImageRefresh::Load
@@ -245,14 +256,17 @@ impl<T> LocalImageStore<T> {
         self.gallery_waiters.clear();
     }
 
-    /// 释放一张图片（纹理随条目一起 drop）。
+    /// 释放一张图片的像素；前端在下一次清理时释放对应纹理。示例：面板删除截图 -> true。
     pub fn release(&mut self, path: &Path) -> bool {
         self.gallery_waiters.remove(path);
         self.entries.remove(path).is_some()
     }
 
-    /// 超过上限时淘汰最久未用的非加载中条目（`keep` 是刚加入的路径）。
-    fn evict_over_cap(&mut self, keep: &Path) {
+    /// 超过上限时淘汰最久未用的非加载中条目（`keep` 是刚加入的路径），返回被淘汰的路径。
+    ///
+    /// 示例：65 条、`keep = /new.png` -> `[/img-1.png]`。
+    fn evict_over_cap(&mut self, keep: &Path) -> Vec<PathBuf> {
+        let mut evicted = Vec::new();
         while self.entries.len() > MAX_CACHED_IMAGES {
             let victim = self
                 .entries
@@ -266,13 +280,15 @@ impl<T> LocalImageStore<T> {
                 break;
             };
             self.entries.remove(&victim);
+            evicted.push(victim);
         }
+        evicted
     }
 
-    /// 返回 TUI 使用的已解码像素。
+    /// 返回已解码像素并刷新 LRU。
     ///
-    /// 适用场景：ANSI 半块字符绘制。示例：Ready -> RGBA。
-    pub fn ready(&self, path: &Path) -> Option<&ReadyLocalImage<T>> {
+    /// 适用场景：TUI 半块字符绘制、GUI 查纹理前确认仍在缓存。示例：Ready -> RGBA。
+    pub fn ready(&self, path: &Path) -> Option<&DecodedLocalImage> {
         match self.entries.get(path)? {
             (LocalImageEntry::Ready(ready), used) => {
                 self.touch(used);
@@ -293,35 +309,46 @@ impl<T> LocalImageStore<T> {
     }
 }
 
-/// Decoded pixels and the frontend resource that displays them (a GUI texture or unit).
-pub struct ReadyLocalImage<T> {
-    /// Pixels retained for the gallery and remote consumers.
-    pub decoded: DecodedLocalImage,
-    /// Renderer resource, released when the cache evicts the image.
-    pub texture: T,
-}
-impl<T> Default for LocalImageStore<T> {
-    fn default() -> Self {
-        Self {
-            entries: Default::default(),
-            gallery_waiters: Default::default(),
-            clock: Default::default(),
-        }
+impl LocalImageStore {
+    /// 判断路径当前是否持有可绘制像素，不刷新 LRU。
+    ///
+    /// 适用场景：前端清理已失效的纹理。示例：release 之后 -> false。
+    pub fn is_ready(&self, path: &Path) -> bool {
+        matches!(self.entries.get(path), Some((LocalImageEntry::Ready(_), _)))
     }
-}
-impl<T> LocalImageStore<T> {
-    /// Complete one outstanding decode and evict older entries. Returns whether the gallery awaits this path.
-    pub fn finish(&mut self, path: PathBuf, result: Result<ReadyLocalImage<T>, String>) -> bool {
+
+    /// 完成一次后台解码并淘汰旧条目。
+    ///
+    /// 超过 `max_side` 的图片记为失败（后端纹理放不下时不能在 drain 里 panic）。
+    /// 示例：`max_side = 4096`、5000x10 -> Failed("Image 5000x10 exceeds ...")；
+    /// 第 65 张 -> `evicted` 带上最久未用的一张。
+    pub fn finish(
+        &mut self,
+        path: PathBuf,
+        result: Result<DecodedLocalImage, String>,
+    ) -> LocalImageFinished {
         let gallery = self.gallery_waiters.remove(&path);
         let entry = match result {
-            Ok(image) => LocalImageEntry::Ready(image),
+            Ok(decoded)
+                if self
+                    .max_side
+                    .is_some_and(|max| decoded.width.max(decoded.height) > max) =>
+            {
+                LocalImageEntry::Failed(format!(
+                    "Image {}x{} exceeds this renderer's texture limit: {}",
+                    decoded.width,
+                    decoded.height,
+                    path.display()
+                ))
+            }
+            Ok(decoded) => LocalImageEntry::Ready(decoded),
             Err(e) => LocalImageEntry::Failed(e),
         };
         let used = Cell::new(0);
         self.touch(&used);
         self.entries.insert(path.clone(), (entry, used));
-        self.evict_over_cap(&path);
-        gallery
+        let evicted = self.evict_over_cap(&path);
+        LocalImageFinished { gallery, evicted }
     }
 }
 /// 顶层图片画廊的纯内存状态。

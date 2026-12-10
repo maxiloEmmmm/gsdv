@@ -91,7 +91,7 @@ impl GsdvGuiApp {
             return;
         }
         workspace.outline_panel_collapsed = collapsed;
-        self.mark_workspace_store_dirty();
+        self.common.workspace.mark_workspace_store_dirty();
         self.request_app_repaint();
     }
 

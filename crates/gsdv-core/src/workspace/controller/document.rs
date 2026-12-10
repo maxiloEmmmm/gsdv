@@ -32,7 +32,7 @@ pub trait DocumentActions: WorkspaceHost {
             self.set_workspace_mode(index, mode);
         }
         self.record_recent_markdown_access(index, path.clone());
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
         // 打开或重新打开文件是检查时机：外部改过的同一文件也会重读。
         self.queue_active_file_check();
         if self.active_document().is_some_and(|document| {
@@ -106,14 +106,14 @@ pub trait DocumentActions: WorkspaceHost {
                 .recent_markdowns
                 .insert(0, data::RecentMarkdownEntry { path, edited_at_ms });
             workspace.recent_markdowns.truncate(RECENT_MARKDOWN_LIMIT);
-            self.mark_workspace_store_dirty();
+            self.workspace.mark_workspace_store_dirty();
             return;
         };
         let mut entry = workspace.recent_markdowns.remove(position);
         entry.edited_at_ms = edited_at_ms;
         workspace.recent_markdowns.insert(0, entry);
         workspace.recent_markdowns.truncate(RECENT_MARKDOWN_LIMIT);
-        self.mark_workspace_store_dirty();
+        self.workspace.mark_workspace_store_dirty();
     }
     /// 重命名后同步最近访问 Markdown 记录。
     fn rename_recent_markdown_path(&mut self, index: usize, old_path: &Path, new_path: &Path) {
@@ -133,7 +133,7 @@ pub trait DocumentActions: WorkspaceHost {
             }
         }
         if changed {
-            self.mark_workspace_store_dirty();
+            self.workspace.mark_workspace_store_dirty();
         }
     }
     fn workspace_relative_or_absolute(&self, absolute: &Path) -> PathBuf {

@@ -11,12 +11,8 @@ impl WorkspaceApp {
         path: PathBuf,
         result: Result<local_image::DecodedLocalImage, String>,
     ) {
-        let gallery = self
-            .common
-            .local_images
-            .finish_request(path.clone(), result);
-
-        if gallery && self.common.local_images.ready(&path).is_some() {
+        let finished = self.common.local_images.finish(path.clone(), result);
+        if finished.gallery && self.common.local_images.ready(&path).is_some() {
             self.show_gallery_image(path);
         }
         self.request_app_repaint();

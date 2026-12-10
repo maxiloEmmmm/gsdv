@@ -103,7 +103,7 @@ pub trait CommandActions: WorkspaceHost {
             .enumerate()
             .any(|(index, ws)| {
                 ws.path == Path::new(&status.workspace)
-                    && self.nmk_node_exists(index, &status.agent_id)
+                    && self.workspace.nmk_node_exists(index, &status.agent_id)
             })
         {
             return;
@@ -181,7 +181,7 @@ pub trait CommandActions: WorkspaceHost {
             }
         }
         if session_changed {
-            self.mark_workspace_store_dirty();
+            self.workspace.mark_workspace_store_dirty();
             for (index, sidecar_path) in workflow_sidecars {
                 self.request_workflow_agent_sidecar_save(index, sidecar_path);
             }
@@ -406,7 +406,7 @@ pub trait CommandActions: WorkspaceHost {
                 }));
             }
             AgentTabAction::CopySessionId(session_id) => {
-                self.wake(ctx).copy_text(session_id);
+                self.port.copy_text(session_id);
                 self.push_toast(
                     i18n::text(self.app_language, "Session ID copied"),
                     ToastLevel::Success,

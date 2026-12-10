@@ -104,7 +104,7 @@ impl GsdvGuiApp {
                 AppDialog::NmkWorkspaceModels { path, mut models, mut defaults, mut column_text } => {
                     let language = self.common.app_language;
                     if let Some(ws) = self.current_workspace() {
-                        let provider = self.nmk_workspace_provider(ws, AgentKind::Codex);
+                        let provider = self.common.workspace.nmk_workspace_provider(ws, AgentKind::Codex);
                         nmk_model_table(ui, language, &mut models, defaults.agent.unwrap_or(ws.agent_kind), &mut column_text);
                         nmk_global_defaults(ui, language, &mut defaults, ws.agent_kind, provider.as_deref());
                     }

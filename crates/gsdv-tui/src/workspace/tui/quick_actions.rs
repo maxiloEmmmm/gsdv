@@ -55,7 +55,7 @@ impl QuickActions {
         let tr = |key| i18n::text(app.common.app_language, key);
         let mut palette = Self::from_menu(tr("Quick actions").into(), items);
         let covered = app.tui_input_layer().is_some();
-        let agents = app.tui_page() == TuiMainView::Agents;
+        let agents = app.tui_page() == Page::Agents;
         if covered {
             palette.add(tr("Back"), icons::BACK, None);
         } else {
@@ -102,25 +102,25 @@ impl QuickActions {
         if !covered {
             for (page, label, icon, action) in [
                 (
-                    TuiMainView::Directory,
+                    Page::Directory,
                     "Dir",
                     icons::DIRECTORY,
                     HitAction::OpenDirectory,
                 ),
                 (
-                    TuiMainView::Workflow,
+                    Page::Workflow,
                     "Workflow",
                     icons::WORKFLOW,
                     HitAction::OpenWorkflow,
                 ),
                 (
-                    TuiMainView::Terminal,
+                    Page::Terminal,
                     "Terminal",
                     icons::TERMINAL,
                     HitAction::OpenWorkspaceTerminal,
                 ),
                 (
-                    TuiMainView::Helix,
+                    Page::Helix,
                     "Helix",
                     icons::HELIX,
                     HitAction::OpenWorkspaceHelix,

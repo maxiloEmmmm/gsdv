@@ -52,7 +52,7 @@ impl GsdvGuiApp {
 
     fn spawn_live_panel_request(&self, request: LivePanelRequest) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
@@ -189,7 +189,10 @@ impl GsdvGuiApp {
                     self.request_local_image(path, false);
                 }
                 self.live_panel_view
-                    .decorate_markdown_images(&self.common.local_images);
+                    .decorate_markdown_images(local_image::LocalImages {
+                        store: &self.common.local_images,
+                        textures: &self.local_image_textures,
+                    });
             }
         }
     }
@@ -204,7 +207,7 @@ impl GsdvGuiApp {
     ) {
         let path = crate::workspace::chart_image::resolve(base.as_deref(), &src);
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.common.app_repaint_ctx.clone();
+        let repaint_ctx = self.egui_ctx.clone();
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match path {
@@ -368,7 +371,10 @@ impl GsdvGuiApp {
         let render_ctx = PanelRenderCtx {
             scope: &scope,
             kind: placement.kind,
-            images: &self.common.local_images,
+            images: local_image::LocalImages {
+                store: &self.common.local_images,
+                textures: &self.local_image_textures,
+            },
             now: Instant::now(),
             mode: theme::current_mode(),
         };
@@ -479,7 +485,10 @@ impl GsdvGuiApp {
         let render_ctx = PanelRenderCtx {
             scope: &scope,
             kind: PlacementKind::Modal,
-            images: &self.common.local_images,
+            images: local_image::LocalImages {
+                store: &self.common.local_images,
+                textures: &self.local_image_textures,
+            },
             now: Instant::now(),
             mode: theme::current_mode(),
         };

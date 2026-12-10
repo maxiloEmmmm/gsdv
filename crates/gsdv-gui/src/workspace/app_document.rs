@@ -163,7 +163,7 @@ impl GsdvGuiApp {
             return;
         }
         workspace.attached_outline_dirs.push(path);
-        self.mark_workspace_store_dirty();
+        self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
         self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
     }
@@ -190,7 +190,7 @@ impl GsdvGuiApp {
         {
             workspace.selected_file = None;
         }
-        self.mark_workspace_store_dirty();
+        self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
         self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
     }

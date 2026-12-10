@@ -658,7 +658,10 @@ fn preview_debug_capture_waits_until_markdown_charts_settle() {
             result: Ok(Some("preview".to_string())),
         },
     );
-    assert_eq!(app.slots[0].data.center_mode, CenterMode::Preview);
+    assert_eq!(
+        app.common.workspace.slots[0].data.center_mode,
+        CenterMode::Preview
+    );
     assert!(
         app.pending_debug_capture.is_some(),
         "capture waits for charts"
@@ -705,14 +708,14 @@ fn pomodoro_warning_cat_uses_rest_bounce_motion() {
         rail_collapsed: false,
     });
     let start = Instant::now();
-    app.common.pomodoro.cat_pos = egui::pos2(200.0, 160.0);
-    app.common.pomodoro.cat_velocity = Vec2::new(100.0, 50.0);
+    app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
+    app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
     app.common.pomodoro.last_animation_at = start;
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(50));
 
-    assert!(app.common.pomodoro.cat_pos.x > 200.0);
-    assert!(app.common.pomodoro.cat_pos.y > 160.0);
+    assert!(app.pomodoro_anim.cat_pos.x > 200.0);
+    assert!(app.pomodoro_anim.cat_pos.y > 160.0);
 }
 
 /// 验证哈基米预警阈值按剩余百分比换算。
@@ -983,8 +986,8 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
     });
     let start = Instant::now();
     app.common.pomodoro.start_resting(start);
-    app.common.pomodoro.cat_pos = egui::pos2(200.0, 160.0);
-    app.common.pomodoro.cat_velocity = Vec2::new(100.0, 50.0);
+    app.pomodoro_anim.cat_pos = egui::pos2(200.0, 160.0);
+    app.pomodoro_anim.cat_velocity = Vec2::new(100.0, 50.0);
     app.common.pomodoro.last_animation_at = start;
     app.common
         .pomodoro
@@ -992,8 +995,8 @@ fn pomodoro_quiet_wait_keeps_cat_moving() {
 
     app.animate_pomodoro_cat(screen, start + Duration::from_millis(60));
 
-    assert!(app.common.pomodoro.cat_pos.x > 200.0);
-    assert!(app.common.pomodoro.cat_pos.y > 160.0);
+    assert!(app.pomodoro_anim.cat_pos.x > 200.0);
+    assert!(app.pomodoro_anim.cat_pos.y > 160.0);
 }
 
 /// 验证冷静期输入只重置倒计时，不重置问号动画。
@@ -1035,7 +1038,6 @@ fn pomodoro_ready_input_starts_return_animation_before_working() {
     state.start_returning_to_work(now + Duration::from_millis(10));
 
     assert_eq!(state.phase, PomodoroPhase::ReturningToWork);
-    assert!(state.meows.is_empty());
 }
 
 /// 验证退场动画前段最多爬到 5 个问号。
@@ -1335,7 +1337,10 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
         app.common.workspace.slots[0].outline_tab,
         OutlinePanelTab::Workflow
     );
-    assert_eq!(app.slots[0].data.center_mode, CenterMode::Editor);
+    assert_eq!(
+        app.common.workspace.slots[0].data.center_mode,
+        CenterMode::Editor
+    );
     assert_eq!(
         app.common.workspace.slots[0].workflow.selected,
         Some(WorkflowSelectionTarget::Step {
@@ -1351,7 +1356,10 @@ fn outline_workflow_shortcut_toggles_tab_and_center_surface() {
         app.common.workspace.slots[0].outline_tab,
         OutlinePanelTab::Outline
     );
-    assert_eq!(app.slots[0].data.center_mode, CenterMode::Agent);
+    assert_eq!(
+        app.common.workspace.slots[0].data.center_mode,
+        CenterMode::Agent
+    );
 
     app.dispatch_ui_command(&ctx, UiCommand::ToggleOutlineWorkflowTab);
     assert_eq!(
@@ -1674,15 +1682,22 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
 
     app.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-main".to_string(),
-        workspace: app.slots[0].data.path.display().to_string(),
+        workspace: app.common.workspace.slots[0]
+            .data
+            .path
+            .display()
+            .to_string(),
         status: "busy".to_string(),
         session_id: "session-main".to_string(),
         prompt: None,
     });
 
-    assert_eq!(app.slots[0].data.activity, WorkspaceActivity::Busy);
     assert_eq!(
-        app.slots[0].data.session_id.as_deref(),
+        app.common.workspace.slots[0].data.activity,
+        WorkspaceActivity::Busy
+    );
+    assert_eq!(
+        app.common.workspace.slots[0].data.session_id.as_deref(),
         Some("session-main")
     );
 }
@@ -1720,13 +1735,17 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
 
     app.apply_agent_status_hook_data(AgentStatusHookData {
         agent_id: "agent-sub".to_string(),
-        workspace: app.slots[0].data.path.display().to_string(),
+        workspace: app.common.workspace.slots[0]
+            .data
+            .path
+            .display()
+            .to_string(),
         status: "idle".to_string(),
         session_id: "session-sub".to_string(),
         prompt: None,
     });
 
-    let subagent = &app.slots[0].data.subagents[0];
+    let subagent = &app.common.workspace.slots[0].data.subagents[0];
     assert_eq!(subagent.activity, WorkspaceActivity::Idle);
     assert_eq!(subagent.session_id.as_deref(), Some("session-sub"));
 }
@@ -1764,12 +1783,15 @@ fn close_active_workspace_selects_left_neighbor() {
         rail_collapsed: false,
     });
 
-    let middle = app.slots[1].id;
+    let middle = app.common.workspace.slots[1].id;
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
 
-    assert_eq!(app.slots.len(), 2);
+    assert_eq!(app.common.workspace.slots.len(), 2);
     assert_eq!(app.active_workspace(), 0);
-    assert_eq!(app.slots[app.active_workspace()].data.name, "left");
+    assert_eq!(
+        app.common.workspace.slots[app.active_workspace()].data.name,
+        "left"
+    );
 }
 
 /// 验证关闭左侧非 active workspace 后 active 索引左移。
@@ -1790,12 +1812,12 @@ fn close_left_workspace_shifts_active_index() {
         rail_collapsed: false,
     });
 
-    let left = app.slots[0].id;
+    let left = app.common.workspace.slots[0].id;
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
 
-    assert_eq!(app.slots.len(), 1);
+    assert_eq!(app.common.workspace.slots.len(), 1);
     assert_eq!(app.active_workspace(), 0);
-    assert_eq!(app.slots[0].data.name, "right");
+    assert_eq!(app.common.workspace.slots[0].data.name, "right");
     assert!(app.active_app_dialog().is_none());
 }
 
@@ -1834,16 +1856,22 @@ fn close_workspace_keeps_id_keyed_state() {
         sidecar_path: PathBuf::from("gsdv-spec/agents.json"),
         label: "Repo r001".to_string(),
     };
-    let (left, middle, right) = (app.slots[0].id, app.slots[1].id, app.slots[2].id);
-    app.slots[0].file_check.pending = Some(FileCheckMode::Stat);
-    app.slots[2].file_check.pending = Some(FileCheckMode::Force);
-    app.slots[1].file_check.workflow_reload = true;
+    let (left, middle, right) = (
+        app.common.workspace.slots[0].id,
+        app.common.workspace.slots[1].id,
+        app.common.workspace.slots[2].id,
+    );
+    app.common.workspace.slots[0].file_check.pending = Some(FileCheckMode::Stat);
+    app.common.workspace.slots[2].file_check.pending = Some(FileCheckMode::Force);
+    app.common.workspace.slots[1].file_check.workflow_reload = true;
     app.common.pending_workflow_agent_binding = Some((right, binding));
 
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), middle, Ok(()));
 
     // right keeps its own pending check after moving to rail position 1; middle's is gone with its slot.
     let pending: Vec<_> = app
+        .common
+        .workspace
         .slots
         .iter()
         .map(|slot| {
@@ -1872,8 +1900,11 @@ fn close_workspace_keeps_id_keyed_state() {
     // Closing the binding's own workspace drops it instead of pointing at a neighbour.
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), right, Ok(()));
     assert!(app.common.pending_workflow_agent_binding.is_none());
-    assert_eq!(app.slots.len(), 1);
-    assert_eq!(app.slots[0].file_check.pending, Some(FileCheckMode::Stat));
+    assert_eq!(app.common.workspace.slots.len(), 1);
+    assert_eq!(
+        app.common.workspace.slots[0].file_check.pending,
+        Some(FileCheckMode::Stat)
+    );
 }
 
 /// 验证终端文件 Helix workdir 优先使用文件最近的 git 根目录。
@@ -2947,7 +2978,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             source_hash: markdown_text_hash(&text),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&text),
@@ -2968,7 +2999,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.slots[0].data.path.clone(),
+            workspace: app.common.workspace.slots[0].data.path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -2994,13 +3025,13 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     };
     let first = job(&mut app);
     let owner = markdown_chart::ChartSceneOwner::Markdown {
-        workspace: app.slots[0].data.path.clone(),
+        workspace: app.common.workspace.slots[0].data.path.clone(),
         id,
     };
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(first.clone())),
         },
@@ -3038,7 +3069,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::BuildScene(Box::new(second.clone())),
         },
@@ -3050,7 +3081,7 @@ fn markdown_chart_scene_builds_in_background_and_is_accepted() {
         &ctx,
         AppEvent::ChartSceneReady {
             owner: markdown_chart::ChartSceneOwner::Markdown {
-                workspace: app.slots[0].data.path.clone(),
+                workspace: app.common.workspace.slots[0].data.path.clone(),
                 id: id ^ 1,
             },
             generation,
@@ -3105,7 +3136,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             source_hash: markdown_text_hash(&text),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&text),
@@ -3130,7 +3161,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartCommand {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             id,
             command: markdown_chart::MarkdownChartCommand::Prepare {
                 background: background.clone(),
@@ -3154,7 +3185,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.slots[0].data.path.clone(),
+            workspace: app.common.workspace.slots[0].data.path.clone(),
             id,
             background: background.clone(),
             result: markdown_chart::PreparedChart::build(spec, &background),
@@ -3186,7 +3217,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownChartPrepared {
-            workspace: app.slots[0].data.path.clone(),
+            workspace: app.common.workspace.slots[0].data.path.clone(),
             id: id ^ 1,
             background: background.clone(),
             result: Err("stale".to_string()),
@@ -3207,7 +3238,7 @@ fn markdown_chart_events_sync_prepare_and_merge_results() {
     app.handle_app_event(
         &ctx,
         AppEvent::MarkdownParsed {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             source_hash: markdown_text_hash(&edited),
             outline_entries: Vec::new(),
             preview_blocks: markdown_preview::parse(&edited),
@@ -3307,7 +3338,7 @@ fn closing_workspace_drops_its_panels_and_reroutes_async_results_by_path() {
     );
     assert_eq!(app.common.panel_files.len(), 1);
 
-    let left = app.slots[0].id;
+    let left = app.common.workspace.slots[0].id;
     app.apply_workspace_close_sidecar_result(&egui::Context::default(), left, Ok(()));
     assert!(
         app.common
@@ -3336,11 +3367,11 @@ fn outline_refresh_result_marks_render_dirty() {
         rail_collapsed: false,
     });
     app.common.render_dirty = false;
-    let workspace_path = app.slots[0].data.path.clone();
+    let workspace_path = app.common.workspace.slots[0].data.path.clone();
     app.handle_app_event(
         &ctx,
         AppEvent::Workspace(WorkspaceEvent::WorkspaceOutlineRefreshed {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             workspace_path,
             outline: Vec::new(),
             selected_file: None,

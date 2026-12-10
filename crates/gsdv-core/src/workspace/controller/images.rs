@@ -16,7 +16,7 @@ pub trait LocalImageActions: WorkspaceHost {
             return;
         }
         let tx = self.events.clone();
-        let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let repaint_ctx = self.port.clone();
 
         let event_path = path.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
@@ -28,9 +28,7 @@ pub trait LocalImageActions: WorkspaceHost {
                 path: event_path,
                 result,
             });
-            if let Some(ctx) = repaint_ctx {
-                ctx.request_repaint();
-            }
+            repaint_ctx.request_repaint();
         });
     }
     /// 显式刷新一张图片：未缓存时加载；已缓存时后台对比 mtime + 长度，变了才重新解码。
@@ -43,7 +41,7 @@ pub trait LocalImageActions: WorkspaceHost {
             local_image::ImageRefresh::Revalidate(stamp) => Some(stamp),
         };
         let tx = self.events.clone();
-        let repaint_ctx = self.app_repaint_ctx.as_ref().map(|ctx| self.wake(ctx));
+        let repaint_ctx = self.port.clone();
 
         let event_path = path.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
@@ -62,9 +60,7 @@ pub trait LocalImageActions: WorkspaceHost {
                 path: event_path,
                 result,
             });
-            if let Some(ctx) = repaint_ctx {
-                ctx.request_repaint();
-            }
+            repaint_ctx.request_repaint();
         });
     }
     /// Share the gallery state with native and terminal renderers. Example: closed -> None.

@@ -20,10 +20,10 @@ impl GsdvGuiApp {
             return RemoteApiResult::Err(remote_not_found());
         };
         self.ensure_agent_terminal_host(ctx, workspace_index, &slot_id);
-        ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ));
+        // Clipboard first, then the paste key below, so the agent reads the new image.
+        if let Some(copy_image) = &self.common.port.copy_image {
+            copy_image(&image);
+        }
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
                 return RemoteApiResult::Err(remote_agent_starting());

@@ -441,7 +441,7 @@ pub trait DispatchActions: WorkspaceHost {
                         removed_recent_markdowns = workspace.recent_markdowns.len() != before;
                     }
                     if removed_recent_markdowns {
-                        self.mark_workspace_store_dirty();
+                        self.workspace.mark_workspace_store_dirty();
                     }
                     self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
                     self.push_toast(
@@ -589,7 +589,7 @@ pub trait DispatchActions: WorkspaceHost {
                     return;
                 };
                 if self.workflow_request_identity_matches(index, &workspace_path) {
-                    self.install_nmk_requirements(
+                    self.workspace.install_nmk_requirements(
                         &workspace_path,
                         requirements,
                         crate::workspace::nmk::SpecFacts {

@@ -2,21 +2,15 @@
 use super::*;
 /// Frontend operations which need a native window, overlay, or document renderer.
 pub trait WorkspaceHost:
-    std::ops::DerefMut<Target = WorkspaceState<Self>> + Sized + 'static
+    std::ops::DerefMut<Target = WorkspaceController> + Sized + 'static
 {
     type Context: Clone + Send + Sync + 'static;
-    type Page: Copy + Eq + Default;
-    type Overlay;
-    type Texture;
-    type Images: Default + std::ops::DerefMut<Target = local_image::LocalImageStore<Self::Texture>>;
-    type Pomodoro: PomodoroClock;
     fn handle_live_panel_command(
         &mut self,
         id: uiloop::OverlayId,
         command: crate::panel::host::PanelUiCommand,
     );
     fn apply_theme(&self, ctx: &Self::Context, mode: ThemeMode);
-    fn wake(&self, ctx: &Self::Context) -> FrontendWake;
     fn apply_local_image_loaded(
         &mut self,
         ctx: &Self::Context,
@@ -45,8 +39,7 @@ pub trait WorkspaceHost:
     fn next_live_panel_tick_delay(&self) -> Option<Duration>;
     fn open_helix_drawer_for_active_workspace(&mut self);
     fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
-    fn remembered_workspace_route(&self, index: usize) -> AppRoute<Self::Page>;
-    fn remote_clipboard(&self, ctx: &Self::Context) -> RemoteClipboard;
+    fn remembered_workspace_route(&self, index: usize) -> AppRoute;
     fn reset_workspace_runtime_for_directory_change(&mut self, index: usize);
     fn schedule_timed_update(&self, ctx: &Self::Context, duration: Duration);
     fn spawn_document_load_task(
@@ -63,18 +56,19 @@ pub trait WorkspaceHost:
     /// Example: `data.csv` rewritten, window regains focus -> its chart rebuilds.
     fn check_chart_files(&self, mode: FileCheckMode);
 }
-/// Workspace data shared by both native event loops.
-pub struct WorkspaceState<H: WorkspaceHost> {
+/// Workspace state shared by both native event loops; the single owner of routes,
+/// overlay order and payloads, image pixels and the pomodoro clock.
+pub struct WorkspaceController {
     /// Send shared commands to the host's single queue.
     pub events: AppEventSender,
     /// Shared workspace records and live agent processes.
     pub workspace: WorkspaceRuntime,
     /// 当前完整页面与前进、后退历史。
-    pub router: uiloop::Router<AppRoute<H::Page>>,
+    pub router: uiloop::Router<AppRoute>,
     /// Active overlay instances in opening order.
-    pub overlays: uiloop::OverlayStack<ScopedLayer<H::Overlay>>,
-    /// GUI/TUI 共用的本地图片解码与纹理缓存。
-    pub local_images: H::Images,
+    pub overlays: uiloop::OverlayStack<ScopedLayer>,
+    /// GUI/TUI 共用的本地图片像素与 LRU；纹理由 GUI 按路径自持。
+    pub local_images: local_image::LocalImageStore,
     /// Live Panel：每个 workspace 的面板与生产者连接（运行时状态，不持久化）。
     pub panels: crate::panel::host::PanelHost,
     /// Modal fallback for each requested split layout at the current window size.
@@ -109,7 +103,7 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// Local Claude profile titles loaded before rendering. Example: `work.json` -> `work`.
     pub claude_provider_names: Vec<String>,
     /// Route seen by the last route-change file check; a different route queues a check.
-    pub file_check_route: Option<AppRoute<H::Page>>,
+    pub file_check_route: Option<AppRoute>,
     /// runtime settings 需要从事件阶段派发持久化。
     pub pending_runtime_settings_save: bool,
     /// 语言设置需要从事件阶段持久化。
@@ -133,8 +127,8 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     pub render_dirty: bool,
     /// app 当前是否正在构建完整 UI frame。
     pub rendering_frame: bool,
-    /// 后台任务完成后用于唤醒 app 的最近 egui context。
-    pub app_repaint_ctx: Option<H::Context>,
+    /// 前端在 attach 时填入的唤醒与剪贴板操作；未 attach 时全部为空操作。
+    pub port: FrontendPort,
     /// 当前是否正在检查 `hx --version`。
     pub helix_binary_check_in_flight: bool,
     /// 等待 Helix binary 可用性结果的打开请求。
@@ -152,21 +146,9 @@ pub struct WorkspaceState<H: WorkspaceHost> {
     /// 当前 remote server listener 后台任务。
     pub remote_server_task: Option<tokio::task::JoinHandle<()>>,
     /// Global in-memory pomodoro state for the current app session.
-    pub pomodoro: H::Pomodoro,
+    pub pomodoro: PomodoroState,
 }
-impl<H: WorkspaceHost> std::ops::Deref for WorkspaceState<H> {
-    type Target = WorkspaceRuntime;
-    fn deref(&self) -> &WorkspaceRuntime {
-        &self.workspace
-    }
-}
-impl<H: WorkspaceHost> std::ops::DerefMut for WorkspaceState<H> {
-    fn deref_mut(&mut self) -> &mut WorkspaceRuntime {
-        &mut self.workspace
-    }
-}
-
-impl<H: WorkspaceHost> WorkspaceState<H> {
+impl WorkspaceController {
     /// Restore saved workspaces and attach their runtime to the frontend queue.
     pub fn new(
         value: InitialGuiData,
@@ -174,7 +156,6 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
         mode: ThemeMode,
         background_runtime: Arc<tokio::runtime::Runtime>,
         workspace_events: AppEventSender,
-        pomodoro: H::Pomodoro,
     ) -> Self {
         let workspace = WorkspaceRuntime::new(
             value.workspaces,
@@ -229,7 +210,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             workspace_store_retry_at: None,
             render_dirty: true,
             rendering_frame: false,
-            app_repaint_ctx: None,
+            port: FrontendPort::detached(),
             helix_binary_check_in_flight: false,
             pending_helix_open_request: None,
             helix_binary_available: false,
@@ -241,7 +222,7 @@ impl<H: WorkspaceHost> WorkspaceState<H> {
             network_settings_dialog_baseline: None,
             remote_server_generation: 0,
             remote_server_task: None,
-            pomodoro: pomodoro,
+            pomodoro: PomodoroState::new(Instant::now()),
         }
     }
 }

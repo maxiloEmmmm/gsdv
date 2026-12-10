@@ -89,7 +89,13 @@ fn refresh_revalidates_ready_images_and_loads_missing_ones() {
         store.begin_refresh(Path::new("/a.png")),
         ImageRefresh::Pending
     );
-    store.finish_request(&ctx, PathBuf::from("/a.png"), Ok(decoded("/a.png")));
+    let mut textures = LocalImageTextures::default();
+    textures.finish(
+        &ctx,
+        &mut store,
+        PathBuf::from("/a.png"),
+        Ok(decoded("/a.png")),
+    );
     assert_eq!(
         store.begin_refresh(Path::new("/a.png")),
         ImageRefresh::Revalidate((None, 4))
@@ -100,13 +106,23 @@ fn refresh_revalidates_ready_images_and_loads_missing_ones() {
 fn cache_evicts_least_recently_used_over_cap_and_release_drops_entry() {
     let ctx = egui::Context::default();
     let mut store = LocalImageStore::default();
+    let mut textures = LocalImageTextures::default();
     for index in 0..MAX_CACHED_IMAGES {
         let path = format!("/img-{index}.png");
-        store.finish_request(&ctx, PathBuf::from(&path), Ok(decoded(&path)));
+        textures.finish(&ctx, &mut store, PathBuf::from(&path), Ok(decoded(&path)));
     }
     // 访问最旧的一张，它不应被淘汰。
-    assert!(store.image_ref(Path::new("/img-0.png")).is_some());
-    store.finish_request(&ctx, PathBuf::from("/new.png"), Ok(decoded("/new.png")));
+    let view = LocalImages {
+        store: &store,
+        textures: &textures,
+    };
+    assert!(view.image_ref(Path::new("/img-0.png")).is_some());
+    textures.finish(
+        &ctx,
+        &mut store,
+        PathBuf::from("/new.png"),
+        Ok(decoded("/new.png")),
+    );
     assert_eq!(store.len(), MAX_CACHED_IMAGES);
     assert!(store.contains(Path::new("/img-0.png")));
     assert!(!store.contains(Path::new("/img-1.png")));

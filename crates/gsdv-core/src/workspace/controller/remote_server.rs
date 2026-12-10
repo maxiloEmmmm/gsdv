@@ -2,7 +2,7 @@ use super::*;
 /// Shared remote server operations for a workspace event loop.
 pub trait RemoteServerActions: WorkspaceHost {
     /// Restarts the embedded remote server listener from current runtime settings.
-    fn restart_remote_server(&mut self, ctx: &Self::Context, announce_stopped: bool) {
+    fn restart_remote_server(&mut self, _ctx: &Self::Context, announce_stopped: bool) {
         self.remote_server_generation = self.remote_server_generation.wrapping_add(1);
         let generation = self.remote_server_generation;
         let settings = self.runtime_settings.remote_server_settings();
@@ -24,7 +24,7 @@ pub trait RemoteServerActions: WorkspaceHost {
             Arc::clone(&self.workspace.background_runtime),
             RemoteSender(Arc::new({
                 let tx = self.events.clone();
-                let wake = self.wake(ctx);
+                let wake = self.port.clone();
                 move |event| {
                     let event = match event {
                         RemoteEvent::ServerStarted {
@@ -47,7 +47,7 @@ pub trait RemoteServerActions: WorkspaceHost {
                     Ok(())
                 }
             })),
-            self.remote_clipboard(ctx),
+            self.port.clipboard.clone(),
             generation,
             settings,
         ));

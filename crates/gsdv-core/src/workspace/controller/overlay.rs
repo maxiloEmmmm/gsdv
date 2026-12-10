@@ -2,10 +2,7 @@ use super::*;
 /// Shared overlay operations for a workspace event loop.
 pub trait OverlayActions: WorkspaceHost {
     /// Find the presented instance of a kind, e.g. Quick in the active workspace.
-    fn visible_layer(
-        &self,
-        kind: LayerKind,
-    ) -> Option<(uiloop::OverlayId, &ScopedLayer<Self::Overlay>)> {
+    fn visible_layer(&self, kind: LayerKind) -> Option<(uiloop::OverlayId, &ScopedLayer)> {
         let workspace = self.current_workspace().map(|ws| &ws.path);
         self.overlays.top_matching(|entry| {
             entry.layer.kind() == kind
@@ -13,7 +10,7 @@ pub trait OverlayActions: WorkspaceHost {
         })
     }
     /// Read the active instance payload, e.g. a Help dialog.
-    fn layer(&self, kind: LayerKind) -> Option<&AppLayer<Self::Overlay>> {
+    fn layer(&self, kind: LayerKind) -> Option<&AppLayer> {
         self.visible_layer(kind).map(|(_, entry)| &entry.layer)
     }
     /// Address a close event to the exact instance visible at click time.
@@ -21,11 +18,11 @@ pub trait OverlayActions: WorkspaceHost {
         self.visible_layer(kind).map(|(id, _)| id)
     }
     /// Insert a window-wide instance, e.g. a timed toast.
-    fn push_global_layer(&mut self, layer: AppLayer<Self::Overlay>) -> uiloop::OverlayId {
+    fn push_global_layer(&mut self, layer: AppLayer) -> uiloop::OverlayId {
         self.overlays.push(ScopedLayer { owner: None, layer })
     }
     /// Replace a singleton in its scope, e.g. open a new Help instance or close the drawer.
-    fn set_layer(&mut self, kind: LayerKind, layer: Option<AppLayer<Self::Overlay>>) {
+    fn set_layer(&mut self, kind: LayerKind, layer: Option<AppLayer>) {
         if let Some(id) = self.layer_id(kind) {
             self.overlays.remove(id);
         }

@@ -104,7 +104,7 @@ fn root_router_restores_painted_workspace_pages() {
     // Removing the left workspace shifts B into slot zero. Both directions must still paint B.
     app.queue_app_event(AppEvent::Workspace(
         WorkspaceEvent::WorkspaceCloseSidecarsDeleted {
-            ws: app.slots[0].id,
+            ws: app.common.workspace.slots[0].id,
             result: Ok(()),
         },
     ));
@@ -149,7 +149,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         RuntimeEvent::Mode(left_path.clone(), gsdv_core::nmk_model::WorkspaceMode::Nmk),
     )));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.slots[0].data.nmk.mode.is_nmk() {
+    while !app.common.workspace.slots[0].data.nmk.mode.is_nmk() {
         app.process_logic_events(&ctx);
         assert!(Instant::now() < deadline, "NMK entry did not complete");
         std::thread::yield_now();

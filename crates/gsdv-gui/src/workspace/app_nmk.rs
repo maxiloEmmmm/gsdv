@@ -63,7 +63,7 @@ impl GsdvGuiApp {
             },
             |id| {
                 crate::nmk_canvas::NodeActivity::of(
-                    self.nmk_node_busy(&path, id),
+                    self.common.workspace.nmk_node_busy(&path, id),
                     self.common.workspace.nmk_provider_retry(&path, id),
                 )
             },
@@ -246,7 +246,7 @@ impl GsdvGuiApp {
                     self.set_active_app_dialog(Some(AppDialog::NmkWorkspaceModels {
                         path,
                         models: ws.nmk.models.clone(),
-                        defaults: self.nmk_defaults.clone(),
+                        defaults: self.common.workspace.nmk_defaults.clone(),
                         column_text: String::new(),
                     }));
                 }

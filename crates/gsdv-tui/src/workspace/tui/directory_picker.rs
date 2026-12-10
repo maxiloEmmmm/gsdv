@@ -621,9 +621,7 @@ impl TuiState {
                                 key: key.clone(),
                             },
                         ));
-                        if app.active_workspace() == index
-                            && app.tui_page() == TuiMainView::Directory
-                        {
+                        if app.active_workspace() == index && app.tui_page() == Page::Directory {
                             let browser = &mut self.directory_browser;
                             browser.selected_dirs.truncate(depth);
                             browser.selected_dirs.push(key);
