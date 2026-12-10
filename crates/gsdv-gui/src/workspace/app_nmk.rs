@@ -42,6 +42,8 @@ impl GsdvGuiApp {
             .and_then(|step| step.markdown_target());
         let mut node_action = None;
         let mut pause_action = None;
+        let mut open_overview = false;
+        let language = self.common.app_language;
         if let Some(action) = crate::nmk_canvas::show(
             ui,
             crate::nmk_canvas::DesktopView {
@@ -61,6 +63,13 @@ impl GsdvGuiApp {
             },
             |id| self.nmk_node_busy(&path, id),
             |ui, id| {
+                // The workspace node opens the NMK overview Live Panel.
+                if id == crate::workspace::nmk_model::WORKSPACE_N
+                    && egui_antd::menu_action(ui, i18n::text(language, "NMK overview")).clicked()
+                {
+                    ui.close();
+                    open_overview = true;
+                }
                 if let Some(action) = self.nmk_node_agent_menu(ui, id) {
                     node_action = Some((id.to_owned(), action));
                 }
@@ -111,7 +120,18 @@ impl GsdvGuiApp {
         if let Some(id) = selected.as_deref() {
             self.nmk_terminal_surface(ui, &path, id);
         } else if view.preview_step.as_deref() == Some(crate::workspace::nmk_model::WORKSPACE_N) {
-            // The workspace node has no document: its aggregate takes the work pane.
+            // The workspace node has no document: its aggregate takes the work pane, under the
+            // button that opens the NMK overview Live Panel.
+            if ui
+                .add(
+                    egui_antd::Button::new(i18n::text(language, "NMK overview"))
+                        .size(egui_antd::Size::Small)
+                        .color(egui_antd::ButtonColor::Primary),
+                )
+                .clicked()
+            {
+                open_overview = true;
+            }
             let graph = view
                 .canvas
                 .columns(&workspace.nmk, &view.requirements, &view.facts);
@@ -162,6 +182,16 @@ impl GsdvGuiApp {
         if let Some((id, action)) = node_action {
             self.nmk_terminal_action(ui.ctx(), &path, &id, action);
         }
+        if open_overview {
+            use gsdv_core::workspace::controller::OverviewEvent;
+            self.queue_app_event(AppEvent::Workspace(WorkspaceEvent::NmkOverview(
+                OverviewEvent::Open {
+                    workspace: path.clone(),
+                    panel: gsdv_core::nmk_overview::DEFAULT_PANEL.to_owned(),
+                    reply: None,
+                },
+            )));
+        }
     }
 }
 
@@ -174,10 +204,6 @@ fn nmk_entry_error_layer(message: String) -> AppLayer {
 }
 
 impl GsdvGuiApp {
-    /// Whether the active route allows NMK managers to resume.
-    pub(super) fn nmk_view_visible(&self) -> bool {
-        true
-    }
     /// Apply a shared request in the workspace event drain, for example a Git version failure.
     pub(super) fn apply_nmk_presentation(&mut self, ctx: &FrontendWake, event: Presentation) {
         match event {
@@ -185,6 +211,14 @@ impl GsdvGuiApp {
             Presentation::Toast(message, level) => self.push_toast(message, level),
             Presentation::Steps(outcome) => {
                 self.push_toast(outcome.message(self.common.app_language), outcome.level())
+            }
+            Presentation::EngineUnavailable(path, problem) => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let message = problem.message(self.common.app_language);
+                self.push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
             }
             Presentation::EntryError(path, problem) => {
                 let message = problem.message(self.common.app_language);
@@ -250,7 +284,7 @@ impl GsdvGuiApp {
                     .slots
                     .get(i)
                     .map(|slot| &slot.data)
-                    .is_some_and(|w| w.path == path && w.nmk.enabled)
+                    .is_some_and(|w| w.path == path && w.nmk.mode.is_nmk())
                 {
                     self.enter_nmk_workspace();
                     if let Some(id) = selected {

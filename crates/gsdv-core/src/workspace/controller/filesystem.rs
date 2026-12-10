@@ -263,9 +263,15 @@ pub fn home_outline_key_dir(key: &Path) -> Option<PathBuf> {
 /// Example: TUI Workflow view loaded the tree while the GUI tab stayed on Outline -> `true`.
 pub fn workflow_shown<D: Default>(slot: &WorkspaceSlot<D>) -> bool {
     // TUI 的 Workflow 视图不复用 GUI 左栏 tab，但会持有同一棵 tree。
+    // 运行中的 NMK 引擎（不论视图）也依赖最新的规格树。
     slot.outline_tab == OutlinePanelTab::Workflow
         || slot.workflow.tree.is_some()
-        || slot.data.nmk.enabled
+        || slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+        || slot
+            .nmk
+            .as_ref()
+            .map(crate::workspace::nmk::WorkspaceNodes::engine)
+            == Some(crate::workspace::nmk_entry::EngineStage::Ready)
 }
 
 /// Capture what one workspace currently shows: outline dirs, workflow spec dirs, open file.
@@ -383,6 +389,11 @@ pub trait FsActions: WorkspaceHost {
                 // The refresh icon is also the user's "rescan": repositories cloned or removed
                 // since the last scan join the tree (multi-repo 2.1).
                 slot.workflow.repos = None;
+                if slot.workflow.loading {
+                    // The running load would put its (unscanned) repositories back: rescan
+                    // right after it instead.
+                    slot.workflow.reload_after_load = Some(true);
+                }
                 FileChanges {
                     outline: true,
                     workflow: stamps.workflow.is_some(),

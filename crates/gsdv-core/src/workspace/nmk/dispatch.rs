@@ -36,6 +36,11 @@ impl<D: Default> WorkspaceRuntime<D> {
         reply: tokio::sync::oneshot::Sender<Reply>,
         progress: crate::nmk_socket::Progress,
     ) {
+        // A plain agent's first submit waits for the NMK engine's git check, then comes back.
+        let Some((request, reply, progress)) = self.spec_agent_engage(request, reply, progress)
+        else {
+            return;
+        };
         // The K portrait is built in the background; its reply follows from NmkProfiled.
         if let Command::Show {
             change_id: Some(change),

@@ -140,6 +140,8 @@ pub trait PanelActions: WorkspaceHost {
         for (workspace, item) in work {
             self.dispatch_panel_work(workspace, item);
         }
+        // 用户切回 / 重新显示 NMK 全局视图：积压的变化现在算。
+        self.wake_overviews();
     }
     /// 当前 workspace 的面板。
     fn active_workspace_panels(&self) -> Option<&WorkspacePanels> {
@@ -187,6 +189,24 @@ pub trait PanelActions: WorkspaceHost {
                 self.local_images.release(&path);
                 crate::task::spawn_on(&self.workspace.background_runtime, async move {
                     let _ = tokio::fs::remove_file(&path).await;
+                });
+            }
+            PanelWork::MeasureMarkdown { panel, rev, text } => {
+                // 整篇解析不在 drain 里做：后台测完再以事件写回。
+                let tx = self.events.clone();
+                crate::task::spawn_on(&self.workspace.background_runtime, async move {
+                    let natural = tokio::task::spawn_blocking(move || {
+                        crate::panel::measure::markdown_natural(&text)
+                    })
+                    .await;
+                    if let Ok(natural) = natural {
+                        let _ = tx.send(AppEvent::Panel(PanelAppEvent::MarkdownMeasured {
+                            workspace,
+                            panel,
+                            rev,
+                            natural,
+                        }));
+                    }
                 });
             }
             PanelWork::MaterializeImage { data, path } => {

@@ -2,6 +2,8 @@
 
 在工作区中用 `F8` 或工作区右键菜单切换到 N:M:K。展开需求树，点对应的 N 打开它的原生 Agent 终端。需求以各仓库规格分支上的 `gsdv-spec` 文档为准。
 
+Agents 与 N:M:K 只是两种视图。每个工作区的 NMK 运行时（台账、车道、在跑的 N / M / K）由运行时单独持有，切换视图不停止、不暂停任何东西。NMK 第一次被需要时才检查 git（打开 N:M:K 视图、普通 agent 第一次 `gsdv spec submit`、恢复有在途工作的台账）：通过后从规格检出加载需求树、接续在途工作；失败时打开视图的弹窗、submit 的回复（「NMK 无法启动：…」）与界面提示写明原因，Agents 视图照常。M 按需启动：有需要它处理的事件（提交、K 的结果、问题等进入它的信箱）或台账里有它的在途工作时才拉起，按现有规则续接会话；没有工作时不挂空闲 M。N 仍由用户打开，K 随派工启动。普通 agent 只有在用户明确要求把工作交给 NMK 时才用 `gsdv-nmk-handoff` skill（`spec graph` 找位置、用户回复 ok 后 `spec add-step` / `spec submit`）。
+
 ## 多仓库
 
 设计见 [nmk-multirepo-design.md](nmk-multirepo-design.md)。工作区（左侧栏打开的顶层目录）不必是 git 仓库；gsdv 从它递归发现仓库（有 `.git` 的目录，不再往下扫，跳过隐藏目录、符号链接和产物目录），只把有 `gsdv-spec` 的仓库放进需求树。单仓库工作区是特例，旧台账一次性转换后照常工作。
@@ -185,6 +187,16 @@ NMK 的检出、合并、提交和推进主干只搬运用户的字节，结果�
 - N 的 cwd：仓库 / project / task / step 的 N 在所在仓库根，工作区 N 在工作区根。N 的启动注入同时带当前版本的 gsdv-wf。用户在 gsdv 的轮次（启动连接、digest）进行中输入并排队的消息，开始时算用户开启的轮次。
 - NMK 的 Codex 会话以 `-c features.hooks=false` 启动：它的忙闲来自终端标题，会话由 `nmk connect` 绑定，全局 gsdv hook 在这里本来就立即返回。不关掉的话，每次模型请求前后 Codex 都要起一次 `$SHELL -c` 加 gsdv 进程，高负载下就是 `hook timed out after 5s` 的来源。代价是这些会话也不跑用户自己装的 Codex hook。
 - Claude 节点的 `--nmk` hook（会话绑定、轮次忙闲）是单向信号：gsdv 收到入队后立即应答，不等 UI drain 处理。
+
+## 全局视图
+
+`gsdv nmk overview [--panel ID] [--markdown]`（任何 gsdv 终端，含 N / M / K；只读，不需要 NMK 身份）、TUI 右键快捷操作里的「NMK overview」、GUI 工作区节点的右键菜单和它的汇总页按钮，都打开当前工作区的 NMK 全局视图面板（默认 id `nmk-overview`）：
+
+- **需求与引用**（G6）：仓库是 combo，project（方块）、task（圆角块）、step（圆）是节点，层级边浅灰（双击 project / task 折叠到该层级）；引用边连协同项与部分，前置边为琥珀虚线；颜色表示状态（未开始 / 进行中 / 待验 / 阻塞 / 完成），只有阻塞或「有在途变更但前置未完成」的 step 呼吸。project / task 不做嵌套 combo：字符格里嵌套框比布局大，相邻仓库框会压住（termdiagram 自检失败）。
+- **车道**（G2）：每条车道（仓库, 目标分支）的在途 / 待验 / 合入中堆叠条，轴标签带已合入数。**K 忙闲**（G2）：近 2 小时 events.jsonl 的 `busy` → `idle` / `stop` / `start` 区间。
+- **阻塞清单**（阻塞项 + 前置未完成的在途变更）与**在途变更表**；顶部四个统计（在途、待验、阻塞 / 未就绪、K 忙 / 总数）。
+
+数据由 `nmk_overview`（core，纯函数）从台账、需求投影、引用图和 events.jsonl 尾部算出。更新是事件驱动的：drain 看到台账写入（`ledger_rev`）或 journal 新行（`nmk_journal::revision`）、或需求重载时标脏；面板可见（工作区在前台、它是前台且未收起的面板）时，合并 500 ms 后拷快照、后台读 journal 计算，再对变了的块原地 `set`（图按节点 / 边 id 过渡，图表按 key 过渡）。不可见时不计算，重新可见后补算一次；用户关掉面板即停止更新。`--markdown` 返回同样内容（```g6 / ```chart 块可用 `chart-check --strict` 校验）。
 
 ## 命令（新旧对照）
 

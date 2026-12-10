@@ -3,6 +3,7 @@
 //! 只做内存合并（AppEvent drain 里调用），与渲染后端无关：TUI 与 GUI 读同一份状态。
 //! 需要慢工作（读文件、解码图片）时返回 [`PanelWork`]，由 app 派发到后台，结果再以事件回来。
 
+use super::measure::{self, BlockMeasure};
 use super::protocol::{
     AppendData, Block, BlockData, BlockKind, InsertAnchor, PanelEvent, PanelLayout, PanelOp,
     RunState, StepItem, display_text, split_block_object, table_row,
@@ -77,6 +78,12 @@ pub enum PanelWork {
     LoadImage { path: PathBuf },
     /// data URL 写入临时文件后解码。
     MaterializeImage { data: String, path: PathBuf },
+    /// 后台整篇解析 md 测固有宽度，结果送回 `apply_markdown_measure`（`rev` 是块当时的版本）。
+    MeasureMarkdown {
+        panel: String,
+        rev: u64,
+        text: String,
+    },
 }
 
 /// 块的有界缓冲。
@@ -113,8 +120,10 @@ pub struct PanelBlock {
     pub image_path: Option<PathBuf>,
     /// 内容版本：任何变化递增，渲染缓存按它失效。
     pub rev: u64,
-    /// 声明宽度（spec px）；`None` 时随父级自适应。
+    /// 声明宽度（spec px）；`None` 时取父级宽度，但不窄于 `measure` 的固有宽度。
     pub width: Option<u32>,
+    /// 内容的固有宽度：内容变化时测量，排版只读。
+    pub measure: BlockMeasure,
 }
 
 /// 一个面板。
@@ -402,11 +411,19 @@ impl WorkspacePanels {
         );
     }
 
-    /// 后台读到 md 文件内容。
-    pub fn apply_file_text(&mut self, id: &str, path: &Path, text: String) -> bool {
+    /// 后台读到 md 文件内容。返回是否有变化与需要派发的后台测量。
+    ///
+    /// 示例：绑定 `plan.md` 的块读到新内容 -> `(true, [MeasureMarkdown { .. }])`。
+    pub fn apply_file_text(
+        &mut self,
+        id: &str,
+        path: &Path,
+        text: String,
+    ) -> (bool, Vec<PanelWork>) {
         let max = self.limits.max_md_bytes;
+        let mut work = Vec::new();
         let Some(panel) = self.panel_mut(id) else {
-            return false;
+            return (false, work);
         };
         let text = truncate_bytes(text, max);
         let mut changed = false;
@@ -416,14 +433,40 @@ impl WorkspacePanels {
                 && md.file.as_deref() == Some(path)
                 && block.file_text.as_deref() != Some(text.as_str())
             {
+                // 宽度保持上一次的，等后台测量。
                 block.file_text = Some(text.clone());
                 rev += 1;
                 block.rev = rev;
+                queue_markdown_measure(&panel.id, block, &mut work);
                 changed = true;
             }
         });
         if changed {
             panel.next_rev = rev;
+            panel.touch();
+        }
+        (changed, work)
+    }
+
+    /// 后台测好的 md 固有宽度：块还是测量时的版本才写回（之后又变过的块有新的测量在路上）。
+    ///
+    /// 示例：块 rev 7 测得 632px、块仍是 rev 7 -> 写回并返回 `true`；块已是 rev 9 -> `false`。
+    pub fn apply_markdown_measure(&mut self, id: &str, rev: u64, natural: u32) -> bool {
+        let Some(panel) = self.panel_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        visit_blocks_mut(&mut panel.blocks, &mut |block| {
+            if block.rev == rev
+                && matches!(block.kind, BlockKind::Md(_))
+                && block.measure.natural != natural
+            {
+                block.measure.natural = natural;
+                changed = true;
+            }
+        });
+        if changed {
+            // 只改排版：面板版本变化让前端重排，块版本不变（渲染缓存不失效）。
             panel.touch();
         }
         changed
@@ -610,7 +653,9 @@ fn apply_op(
             fields,
             replace,
         } => apply_set(panel, &block_id, fields, replace, &limits, base_dir, work),
-        PanelOp::Append { id: block_id, data } => apply_append(panel, &block_id, data, &limits),
+        PanelOp::Append { id: block_id, data } => {
+            apply_append(panel, &block_id, data, &limits, work)
+        }
         PanelOp::Insert { anchor, block } => {
             let mut old = HashMap::new();
             let mut seen = HashSet::new();
@@ -797,6 +842,11 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         .as_ref()
         .and_then(|id| ctx.old.remove(id))
         .filter(|previous| previous.kind.type_name() == kind.type_name());
+    // 同 id 的 md 块在新测量回来之前沿用上一次的宽度。
+    let previous_measure = previous
+        .as_ref()
+        .filter(|previous| matches!(previous.kind, BlockKind::Md(_)))
+        .map(|previous| previous.measure.clone());
     let mut children_out = Vec::with_capacity(children.len());
     for child in children {
         if let Some(child) = build_block(panel, child, ctx) {
@@ -812,6 +862,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         image_path: None,
         rev: panel.touch(),
         width,
+        measure: BlockMeasure::default(),
     };
     resolve_paths(&mut block.kind, ctx.base_dir);
     block.buffer = empty_buffer(&block.kind);
@@ -832,6 +883,8 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
     }
     replace_data(&mut block, data, limits);
     enforce_capacity(&mut block, limits);
+    block.measure = previous_measure.unwrap_or_else(|| measure::measure(&block));
+    queue_markdown_measure(&panel.id, &block, ctx.work);
     queue_block_work(panel, &mut block, ctx.work);
     Some(block)
 }
@@ -917,6 +970,19 @@ fn resolve_paths(kind: &mut BlockKind, base_dir: Option<&Path>) {
             }
         }
         _ => {}
+    }
+}
+
+/// md 块内容变了：派发后台测量（块的 `rev` 必须已是最终值）。
+///
+/// 示例：`text: "# Plan"`、rev 5 -> `MeasureMarkdown { panel, rev: 5, text: "# Plan" }`。
+fn queue_markdown_measure(panel: &str, block: &PanelBlock, work: &mut Vec<PanelWork>) {
+    if let Some(text) = measure::markdown_job(block) {
+        work.push(PanelWork::MeasureMarkdown {
+            panel: panel.to_string(),
+            rev: block.rev,
+            text,
+        });
     }
 }
 
@@ -1119,7 +1185,12 @@ fn apply_set(
     }
     replace_data(block, data, limits);
     enforce_capacity(block, limits);
+    // md 改内容时沿用上一次的宽度，等后台测量；换类型 / replace 时从下限开始。
+    if type_changed || replace || !matches!(block.kind, BlockKind::Md(_)) {
+        block.measure = measure::measure(block);
+    }
     block.rev = rev;
+    queue_markdown_measure(&panel.id, block, work);
     let mut block_work = Vec::new();
     if file_changed || image_changed || type_changed {
         let snapshot = panel_shell(panel);
@@ -1170,44 +1241,54 @@ fn patch_steps(items: &mut [StepItem], patch: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &PanelLimits) {
+fn apply_append(
+    panel: &mut Panel,
+    block_id: &str,
+    data: AppendData,
+    limits: &PanelLimits,
+    work: &mut Vec<PanelWork>,
+) {
     let rev = panel.next_rev + 1;
     let Some(block) = find_block_mut(&mut panel.blocks, block_id) else {
         panel.invalid(format!("append: unknown block id `{block_id}`"));
         return;
     };
-    let ok = match (&mut block.kind, &mut block.buffer) {
+    // 追加的条数：增量加宽固有宽度（log / table 只测新行）。
+    let appended = match (&mut block.kind, &mut block.buffer) {
         (BlockKind::Log(_), BlockBuffer::Log(buffer)) if !data.lines.is_empty() => {
+            let count = data.lines.len();
             buffer.extend(
                 data.lines
                     .into_iter()
                     .map(|line| truncate_chars(line, limits.max_line_chars)),
             );
-            true
+            count
         }
         (BlockKind::Chart(_), BlockBuffer::Chart(buffer)) if !data.rows.is_empty() => {
             let rows = std::sync::Arc::make_mut(&mut buffer.rows);
             let before = rows.len();
             rows.extend(data.rows.into_iter().filter(Value::is_object));
             buffer.total += (rows.len() - before) as u64;
-            true
+            rows.len() - before
         }
         (BlockKind::Table(table), BlockBuffer::Table(buffer)) if !data.rows.is_empty() => {
             buffer.extend(data.rows.iter().map(|row| table_row(row, &table.columns)));
-            true
+            data.rows.len()
         }
         (BlockKind::Steps(steps), _) if !data.items.is_empty() => {
+            let count = data.items.len();
             steps.items.extend(data.items);
-            true
+            count
         }
         (BlockKind::Md(md), _) if !data.lines.is_empty() => {
+            let count = data.lines.len();
             for line in data.lines {
                 if !md.text.is_empty() && !md.text.ends_with('\n') {
                     md.text.push('\n');
                 }
                 md.text.push_str(&line);
             }
-            true
+            count
         }
         (kind, _) => {
             let type_name = kind.type_name();
@@ -1217,11 +1298,11 @@ fn apply_append(panel: &mut Panel, block_id: &str, data: AppendData, limits: &Pa
             return;
         }
     };
-    if ok {
-        enforce_capacity(block, limits);
-        block.rev = rev;
-        panel.touch();
-    }
+    enforce_capacity(block, limits);
+    measure::widen_after_append(block, appended);
+    block.rev = rev;
+    queue_markdown_measure(&panel.id, block, work);
+    panel.touch();
 }
 
 fn insert_block(

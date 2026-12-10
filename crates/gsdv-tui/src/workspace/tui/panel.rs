@@ -28,7 +28,7 @@ const AUTO_RIGHT_MIN_WIDTH: u16 = 110;
 const BLOCK_GAP: u16 = 1;
 /// row 子块之间的空列。
 const COLUMN_GAP: u16 = 2;
-/// 画布度量：8 spec px = 1 列（与 ```chart 的 `width` 换算相同）。
+/// 画布度量：8 spec px = 1 列（与 ```chart 的 `width` 换算相同）；块最少 1 列。
 const CANVAS: CanvasMetrics = CanvasMetrics {
     units_per_px: 1.0 / crate::workspace::panel::canvas::PX_PER_COLUMN as f32,
     gap: COLUMN_GAP as f32,
@@ -813,17 +813,18 @@ fn measure(
     }
 }
 
-/// 块实际占用的列数：声明了 `width` 时按 8px 一列换算，否则取父级给的宽度。
+/// 块实际占用的列数：声明了 `width` 时按 8px 一列换算，否则取父级给的宽度（不窄于块的最小宽度）。
 ///
-/// 适用场景：测量与绘制每个块。示例：`width: 640` -> 80 列。
+/// 适用场景：测量与绘制每个块。示例：`width: 640` -> 80 列；父级 30 列、表格最小 50 列 -> 50。
 fn block_columns(block: &PanelBlock, available: u16) -> u16 {
     CANVAS
         .block_width(block, f32::from(available))
         .min(f32::from(u16::MAX)) as u16
 }
 
-/// row 子块的 (x 偏移, 宽度)：声明宽度原样，其余按 weights 分剩余列，子块之间留 2 列；
-/// 取整剩下的列给最后一个未声明宽度的子块。声明宽度之和超过 row 时向右延伸。
+/// row 子块的 (x 偏移, 宽度)：按 core 的规则（声明宽度原样，其余不窄于最小宽度、按 weights
+/// 分多出的列），子块之间留 2 列；取整剩下的列给最后一个未声明宽度的子块。
+/// 宽度之和超过 row 时向右延伸。
 ///
 /// 适用场景：测量与绘制 row。示例：60 列、两个未声明子块 -> `[(0, 29), (31, 29)]`。
 fn child_widths(block: &PanelBlock, width: u16) -> Vec<(u16, u16)> {
@@ -943,22 +944,16 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
                     style(palette.muted, false),
                 )])];
             }
+            // 列宽来自 model 缓存的内容宽度；块被声明得比内容窄时才按比例压缩。
             let mut widths = (0..columns)
                 .map(|index| {
-                    let header = table
+                    block
+                        .measure
                         .columns
                         .get(index)
-                        .map_or(0, |c| termframe::text::display_width(c));
-                    rows.iter()
-                        .filter_map(|row| row.get(index))
-                        .map(|cell| termframe::text::display_width(cell))
-                        .max()
-                        .unwrap_or(0)
-                        .max(header)
-                        .max(1)
+                        .map_or(1, |width| usize::from(*width))
                 })
                 .collect::<Vec<_>>();
-            // 超宽时按比例压缩。
             let total = widths.iter().sum::<usize>() + 2 * (columns - 1);
             if total > usize::from(width) {
                 let budget = usize::from(width)
@@ -1364,7 +1359,7 @@ pub(super) fn draw_panel(
         ));
     }
     let header_row = PanelRow::Styled(status_segments);
-    // 正文：双向延伸的画布。纵向按行滚动；顶层块声明的宽度超出视口时画布向右延伸，横向滚动查看。
+    // 正文：双向延伸的画布。纵向按行滚动；块的最小宽度（或声明宽度）超出视口时画布向右延伸，横向滚动查看。
     let body_top = body.y;
     let view_rows = usize::from(body.height);
     let scroll = view.scroll.get(&panel.id).copied().unwrap_or(0);

@@ -657,15 +657,16 @@ pub trait WorkflowActions: WorkspaceHost {
         state.loading = true;
         state.load_error = None;
         let repos = state.repos.clone().filter(|_| !scan_sub_workflows);
-        // NMK 开启的工作区从规格检出加载；未开启的读仓库目录（非 NMK 用户不产生检出）。
-        let nmk = slot
-            .data
+        // NMK 引擎运行中（不论视图）从规格检出加载；从未用过 NMK 的读仓库目录（不产生检出）。
+        let engaged = slot
             .nmk
-            .enabled
-            .then(|| crate::workflow_load::NmkLoad {
-                dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
-                legacy: slot.data.nmk.legacy_defaults(),
-            });
+            .as_ref()
+            .map(crate::workspace::nmk::WorkspaceNodes::engine)
+            == Some(crate::workspace::nmk_entry::EngineStage::Ready);
+        let nmk = engaged.then(|| crate::workflow_load::NmkLoad {
+            dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
+            legacy: slot.data.nmk.legacy_defaults(),
+        });
         let request = crate::workflow_load::LoadRequest {
             workspace: slot.data.path.clone(),
             repos,

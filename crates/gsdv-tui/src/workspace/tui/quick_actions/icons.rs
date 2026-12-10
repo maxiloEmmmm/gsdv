@@ -21,6 +21,7 @@ pub(in crate::workspace::app::tui_runtime) const TIMER: Icon = [" ┬ ", "(◷)"
 pub(in crate::workspace::app::tui_runtime) const STAR: Icon = [" ★ ", "─┴─"];
 pub(in crate::workspace::app::tui_runtime) const RESTART: Icon = [" ↻ ", " ─ "];
 pub(in crate::workspace::app::tui_runtime) const REFRESH: Icon = ["╭─↓", "╰─╯"];
+pub(in crate::workspace::app::tui_runtime) const OVERVIEW: Icon = ["●─●", "▁▃▅"];
 pub(in crate::workspace::app::tui_runtime) const PROVIDER: Icon = [" ○ ", "●─●"];
 pub(in crate::workspace::app::tui_runtime) const EFFORT: Icon = ["  ▄", "▂▄▆"];
 pub(in crate::workspace::app::tui_runtime) const FAST: Icon = ["»» ", " »»"];

@@ -7,6 +7,7 @@ pub mod canvas;
 pub mod cli;
 pub mod client;
 pub mod host;
+pub mod measure;
 pub mod model;
 pub mod protocol;
 pub mod sync;

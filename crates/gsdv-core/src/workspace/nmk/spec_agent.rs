@@ -19,9 +19,13 @@ pub const TOKEN_ENV: &str = "GSDV_SPEC_TOKEN";
 pub const NEEDS_OK: &str =
     "先请用户在本对话里回复 ok（只对用户开启的这一轮有效），再执行 spec 写命令";
 
-/// Rejection of a plain agent's submit while N:M:K is off for the workspace: M dispatches it.
-pub const NEEDS_NMK: &str =
-    "N:M:K 未开启：submit 的变更要由 M 派工，先按 F8 切到 N:M:K 再提交（add-step 不受影响）";
+/// Retryable refusal of a plain agent's spec write before the workspace's specs were loaded
+/// once (a workspace that never showed its workflow); the load starts with the refusal.
+pub const SPECS_LOADING: &str = "规格树还在加载（not in the workflow yet），稍后重试";
+
+/// Prefix of a plain agent's submit refused because the NMK engine cannot run (git missing,
+/// too old or not answering); the git problem follows. The view plays no part.
+pub const NMK_UNAVAILABLE: &str = "NMK 无法启动";
 
 /// Whether a prompt is the ok word, e.g. "Ok\n" -> true.
 fn is_ok(text: &str) -> bool {
@@ -269,6 +273,42 @@ impl<D: Default> WorkspaceRuntime<D> {
             .ok_or_else(|| format!("{text} is not in the workflow"))
     }
 
+    /// Hold an authorized plain-agent submit until the workspace's NMK engine is engaged (its
+    /// git check runs on this first need, in either view); the request is replayed then.
+    /// Returns the request when it can be handled now: any other command, a refusal (no
+    /// capability, no ok) or a Ready engine. Example: first submit in the Agents view -> None.
+    pub(super) fn spec_agent_engage(
+        &mut self,
+        request: crate::nmk_socket::Request,
+        reply: tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+        progress: crate::nmk_socket::Progress,
+    ) -> Option<(
+        crate::nmk_socket::Request,
+        tokio::sync::oneshot::Sender<crate::nmk_socket::Reply>,
+        crate::nmk_socket::Progress,
+    )> {
+        use crate::workspace::nmk_entry::{EngineStage, EngineWaiter};
+        if !matches!(
+            request.command,
+            crate::nmk_socket::Command::AgentSubmit { .. }
+        ) {
+            return Some((request, reply, progress));
+        }
+        let Ok(index) =
+            self.spec_agent_authorize(&request.workspace, &request.agent_id, &request.token)
+        else {
+            return Some((request, reply, progress));
+        };
+        if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine) == Some(EngineStage::Ready) {
+            return Some((request, reply, progress));
+        }
+        self.nmk_engage(
+            index,
+            EngineWaiter::Request(Box::new(request), reply, progress),
+        );
+        None
+    }
+
     /// Run a plain agent's `gsdv spec add-step` / `submit` once its capability and the user's
     /// `ok` in this turn check out. add-step writes like the task's N would; submit reads the
     /// step's committed cases first, then opens the change with the step's N as its source.
@@ -282,6 +322,15 @@ impl<D: Default> WorkspaceRuntime<D> {
         if *self.workspace_store_paused.borrow() {
             return Err(crate::nmk_native_delivery::STORAGE_PAUSED.into());
         }
+        // References resolve against the latest load; a workspace that never loaded its specs
+        // (Agents view, Workflow never shown) loads them now and the caller retries.
+        if !self
+            .nmk_view(&req.workspace)
+            .is_some_and(|view| view.facts.loaded)
+        {
+            (self.present)(Presentation::Refresh(req.workspace.clone()));
+            return Err(SPECS_LOADING.into());
+        }
         match req.command {
             Command::AgentAddStep { task, title, body } => self
                 .nmk_spec_job(
@@ -292,9 +341,7 @@ impl<D: Default> WorkspaceRuntime<D> {
                 )
                 .map(super::result::Handled::Spec),
             Command::AgentSubmit { step, text } => {
-                if !self.slots[index].data.nmk.enabled {
-                    return Err(NEEDS_NMK.into());
-                }
+                // Reached only with the engine Ready (spec_agent_engage), whatever the view.
                 if self.slots[index].data.nmk.environment_pause.is_some() {
                     return Err("NMK is paused".into());
                 }

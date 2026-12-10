@@ -76,6 +76,8 @@ pub mod remote_server;
 pub use remote_server::*;
 pub mod panel_actions;
 pub use panel_actions::*;
+pub mod overview;
+pub use overview::*;
 pub mod workspaces;
 pub use workspaces::*;
 pub mod terminal_ui;

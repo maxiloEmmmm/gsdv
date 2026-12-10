@@ -37,6 +37,13 @@ pub enum PanelAppEvent {
         stamp: crate::workspace::controller::FsStamp,
         text: String,
     },
+    /// 后台测好的 md 块固有宽度（`rev` 是测量时块的版本）。
+    MarkdownMeasured {
+        workspace: PathBuf,
+        panel: String,
+        rev: u64,
+        natural: u32,
+    },
     /// 用户操作（作用于 active workspace）。
     Ui(PanelUiCommand),
     /// 前端按当前窗口重算的面板视口（变化时投递；回执里告诉 agent）。
@@ -270,8 +277,22 @@ impl PanelHost {
                 text,
                 ..
             } => {
+                if let Some(panels) = self.workspaces.get_mut(&workspace) {
+                    let (changed, items) = panels.apply_file_text(&panel, &path, text);
+                    work.extend(items.into_iter().map(|item| (workspace.clone(), item)));
+                    if changed {
+                        self.bump();
+                    }
+                }
+            }
+            PanelAppEvent::MarkdownMeasured {
+                workspace,
+                panel,
+                rev,
+                natural,
+            } => {
                 if let Some(panels) = self.workspaces.get_mut(&workspace)
-                    && panels.apply_file_text(&panel, &path, text)
+                    && panels.apply_markdown_measure(&panel, rev, natural)
                 {
                     self.bump();
                 }
@@ -318,6 +339,37 @@ impl PanelHost {
         }
         self.retain_unreferenced_releases(&mut work);
         work
+    }
+
+    /// app 自己产生的面板事件（如 NMK 全局视图）：直接应用到 workspace 的面板 `panel`，不经连接；
+    /// 面板没有流式生产者，标为静态。返回需要后台执行的工作与被拒事件的原因。
+    ///
+    /// 适用场景：drain 内投递后台算好的内容。示例：首个 `layout` -> 面板出现并成为前台。
+    pub fn apply_owned(
+        &mut self,
+        workspace: &Path,
+        panel: &str,
+        events: Vec<PanelEvent>,
+        now: Instant,
+    ) -> (Vec<(PathBuf, PanelWork)>, Vec<String>) {
+        let panels = self.workspaces.entry(workspace.to_path_buf()).or_default();
+        let mut work = Vec::new();
+        let mut errors = Vec::new();
+        for event in events {
+            let (items, result) = panels.apply_checked(event, panel, None, now, false);
+            work.extend(
+                items
+                    .into_iter()
+                    .map(|item| (workspace.to_path_buf(), item)),
+            );
+            if let Err(error) = result {
+                errors.push(error.message);
+            }
+        }
+        panels.mark_static(panel);
+        self.bump();
+        self.retain_unreferenced_releases(&mut work);
+        (work, errors)
     }
 
     /// workspace 关闭：丢弃它的全部面板与连接（之后这些连接的事件被忽略）。

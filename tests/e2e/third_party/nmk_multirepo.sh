@@ -6,10 +6,13 @@
 # 论证（每段打印 PASS）：
 # 1. 非 git 顶层发现多个仓库，每个仓库有规格检出；没写声明也没有 origin 的仓库（orbit-worker）的
 #    工作被「无法确定默认分支」挡住（普通 agent submit、工作区 N add-task）。
+# A. Agents 视图与 NMK 解耦（先跑的独立 gsdv，NMK_MR_ONLY=agent 只跑这段、=main 跳过）：从未需要 NMK 时
+#    没有 M、没有规格检出；没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、视图仍是
+#    Agents；换回可用 git 后同一轮 submit 成功，M 按需拉起并派工；进出 N:M:K 视图不停止在跑的 K。
+# 0. 台账为空：N:M:K 视图加载完规格检出、git 检查结束后 M 不启动。
 # 6. 普通 agent（主 Agent 终端，桩 provider 当 Claude）：没有 ok 时 `gsdv spec add-step|submit` 被拒；
-#    用户在该终端（经典视图，N:M:K 关）输入 ok 回车、UserPromptSubmit hook 带上原文后，add-step 新 step
-#    进该仓库规格分支，submit 报「N:M:K 未开启」；同一轮按 F8 开启 N:M:K 后 submit 生成以 step N 为来源的
-#    变更并唤醒 M；轮次结束（Stop）后再调被拒。
+#    用户在该终端（经典视图）输入 ok 回车、UserPromptSubmit hook 带上原文后，add-step 新 step 进该仓库
+#    规格分支，submit 在经典视图里生成以 step N 为来源的变更并按需拉起 M；轮次结束（Stop）后再调被拒。
 # 4. 同意图同名分支：fav-delete 在 orbit-api / orbit-config / orbit-web 的变更分支都叫
 #    `nmk/main-fav-delete`；orbit-api 第二个同意图变更得到 `-<stepid>`；orbit-cli 预先存在的用户同名
 #    分支让它的变更得到 `-<stepid>`，用户分支不动；车道写进台账与 K 的派工。
@@ -233,7 +236,7 @@ def spec_ok(scope, *args)
   until_true("spec #{args.join(' ')}: #{last}") do
     ok, out, err = spec(scope, *args)
     last = err
-    fail("spec #{args.join(' ')}: #{err}") if !ok && !err.match?(/not in the workflow|不存在|not found|没有对应/)
+    fail("spec #{args.join(' ')}: #{err}") if !ok && !err.match?(/not in the workflow|不存在|not found|没有对应|没有节点/)
     JSON.parse(out) if ok
   end
 end
@@ -308,6 +311,113 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multirepo-#{Process.pid}"
 begin
+  # A. Agents 视图与 NMK 解耦（独立 gsdv，存储为 Agents 视图、台账为空）：从未进入 N:M:K 视图时 NMK
+  #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
+  #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
+  #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
+  unless ENV['NMK_MR_ONLY'] == 'main'
+    aroot = File.join(@tmp, 'a')
+    aws = File.join(aroot, 'aws')
+    @log = File.join(aroot, 'providers')
+    @store = File.join(aroot, 'store', 'store.json')
+    @home = File.join(aroot, 'home')
+    @binary = File.join(aroot, 'gsdv')
+    abin = File.join(aroot, 'bin')
+    FileUtils.mkdir_p([aws, @log, File.dirname(@store), @home, abin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(abin, name)) }
+    # git 包装：标记文件存在时 `git version` 报 2.20.1（过旧），其余命令交给真实 git。
+    real_git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }
+                  .find { |path| File.file?(path) && File.executable?(path) } || abort('git missing')
+    old_flag = File.join(aroot, 'old-git')
+    File.write(File.join(abin, 'git'), <<~SH)
+      #!/bin/sh
+      if [ "$1" = version ] && [ -e #{Shellwords.escape(old_flag)} ]; then echo 'git version 2.20.1'; exit 0; fi
+      exec #{Shellwords.escape(real_git)} "$@"
+    SH
+    File.chmod(0o755, File.join(abin, 'git'))
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    abort 'copy orbit-api failed' unless system('cp', '-cRp', File.join(orbit, 'orbit-api'), aws)
+    aapi = File.join(aws, 'orbit-api')
+    FileUtils.rm_rf(File.join(aapi, '.git', 'worktrees'))
+    git(aapi, 'worktree', 'prune')
+    git(aapi, 'for-each-ref', '--format=%(refname)', 'refs/heads/nmk', 'refs/tags/nmk').lines.each { |ref| git(aapi, 'update-ref', '-d', ref.strip) }
+    # 副本里目录分支上未提交的内容先提交在那个分支上，再回到 main。
+    git(aapi, 'add', '-A')
+    git(aapi, 'commit', '-q', '--allow-empty', '-m', 'fixture snapshot')
+    git(aapi, 'switch', '-q', 'main')
+    root_md = Dir.glob(File.join(aapi, 'gsdv-spec', '*.root.md')).first
+    text = File.read(root_md).gsub(/^目标分支[:：].*\n\n?/, '')
+    File.write(root_md, text.sub("\n", "\n\n目标分支：main\n"))
+    git(aapi, 'add', '-A')
+    git(aapi, 'commit', '-q', '--allow-empty', '-m', 'declare the default branch')
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+    env = ['env', '-i', "HOME=#{@home}", "PATH=#{abin}:#{ENV.fetch('PATH')}", "TMPDIR=#{aroot}",
+           "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+           'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
+           'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_CONNECT_TIMEOUT_SECS=3']
+    command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=claude'])
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', aws, '-s', 'nmk', "exec #{command}")
+    plain_file = File.join(@log, 'plain.json')
+    plain = until_true('plain agent did not start in the Agents view') { JSON.parse(File.read(plain_file)) if File.size?(plain_file) }
+    # 从未需要 NMK：没有 M、没有规格检出。
+    sleep 2
+    fail('M started although NMK was never needed') if File.exist?(prefix('m1') + '.json')
+    fail('spec checkouts exist although NMK was never needed') if Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).any?
+    needs_ok = '先请用户在本对话里回复 ok'
+    ok, _, err = spec(plain, 'submit', 'orbit-api#mbliyd', 'no ok yet')
+    fail("submit without ok in the Agents view: #{ok} #{err}") if ok || !err.include?(needs_ok)
+    # 用户在 Agents 视图里回复 ok（桩 provider 当 Claude，UserPromptSubmit 带原文）。
+    prompts = File.join(@log, 'plain.prompts')
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', 'ok')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    until_true('plain agent did not get ok') { File.file?(prompts) && File.readlines(prompts).size == 1 }
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+    end
+    until_true('ok not confirmed') { journal.find { |row| row['ev'] == 'spec_ok' && row['confirmed'] } }
+    # git 过旧：submit 返回明确错误，界面提示，视图仍是 Agents，M 不启动。
+    File.write(old_flag, '')
+    ok, _, err = spec(plain, 'submit', 'orbit-api#mbliyd', 'with old git')
+    fail("submit with old git: #{ok} #{err}") if ok || !err.include?('NMK 无法启动') || !err.include?('2.20.1')
+    until_true('no notice for the old git') { screen.include?('NMK requires Git 2.40') }
+    tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+    until_true('old git notice not dismissed') { !screen.include?('NMK requires Git 2.40') }
+    fail('the view left Agents after the failed check') if registry['enabled'] || screen.include?('[ ▤ ]')
+    fail('M started despite the failed git check') if File.exist?(prefix('m1') + '.json')
+    fail("plain agent restarted: #{File.readlines(prompts).size}") unless File.readlines(prompts).size == 1 && screen.include?('Workspace terminal')
+    puts 'PASS Agents view: NMK starts nothing until needed; submit without ok is refused; with old git submit says 「NMK 无法启动」 (2.20.1), a notice shows and the Agents view stays'
+    # 换回可用 git：同一轮（ok 仍有效）submit 成功，M 按需拉起并收到提交，视图仍是 Agents。
+    File.delete(old_flag)
+    reply = spec_ok(plain, 'submit', 'orbit-api#mbliyd', 'Implement mbliyd')
+    change = reply.fetch('change_id')
+    fail("submit reply #{reply}") unless reply['manager'] == 'm1' && reply['source_n'].to_s.end_with?('-mbliyd')
+    am1 = identity('m1')
+    received('m1', "submit #{change} development plan 0 from a plain agent")
+    fail('the view left Agents after submit') if registry['enabled']
+    k = identity(cli(am1, 'dispatch', change, 'Implement mbliyd', '--plan', '0', '--new').fetch('worker_id'))
+    kid = k.fetch('GSDV_AGENT_ID')
+    received(kid, change)
+    File.write(File.join(@log, 'plain.stop'), '')
+    puts "PASS Agents view: after ok a plain agent's submit opens #{change}, M is started on demand and dispatches #{kid}"
+    # 进入再离开 N:M:K 视图：K 的进程不变，回到 Agents 后照常收到消息。
+    pids = File.readlines(prefix(kid) + '.pids').map(&:to_i)
+    tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+    until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') && registry['enabled'] }
+    tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+    until_true('Agents view not back') { !screen.include?('[ ▤ ]') && !registry['enabled'] }
+    cli(am1, 'tell', kid, 'still running after the view switch', '--change', change)
+    received(kid, 'still running after the view switch')
+    fail("#{kid} restarted across the view switch") unless File.readlines(prefix(kid) + '.pids').map(&:to_i) == pids
+    fail("#{kid} process gone") unless (Process.kill(0, pids.last) rescue false)
+    puts "PASS view switch: entering and leaving N:M:K keeps #{kid} running; it still gets M's message in the Agents view"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'agent'
+  end
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'mrws')
   @log = File.join(root, 'providers')
@@ -365,7 +475,7 @@ begin
     File.write(File.join(dir, 'Makefile'), makefile)
     File.write(File.join(dir, 'suite.rb'), suite)
     git(dir, 'add', '-A')
-    git(dir, 'commit', '-q', '-m', 'nmk suite fixture')
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'nmk suite fixture')
   end
   repos.each do |dir|
     # 副本可能带着上一次手动推进留下的 NMK 痕迹（链接 worktree 的登记、nmk/* 分支与归档 tag）：只清副本里的
@@ -374,6 +484,18 @@ begin
     git(dir, 'worktree', 'prune')
     git(dir, 'for-each-ref', '--format=%(refname)', 'refs/heads/nmk', 'refs/tags/nmk').lines.each do |ref|
       git(dir, 'update-ref', '-d', ref.strip)
+    end
+    # 夹具从 main 开始（orbit 目录可能停在别的分支，未提交的内容先提交在原分支上）；orbit 会继续推进，
+    # 本脚本提交的 step 一律从未勾选开始。
+    unless git(dir, 'status', '--porcelain').empty?
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture snapshot')
+    end
+    git(dir, 'switch', '-q', 'main') unless git(dir, 'branch', '--show-current').strip == 'main'
+    Dir.glob(File.join(dir, 'gsdv-spec', '**', '*.md')).each do |file|
+      text = File.read(file)
+      fresh = text.gsub(/^## \[x\](mbliyd|n51xrw|6r6z1y|mcbbp6|7bajhf) /) { "## [ ]#{$1} " }
+      File.write(file, fresh) unless fresh == text
     end
     # 没有 origin 的仓库靠 root.md 的 `目标分支：` 引导；orbit-worker 故意不写（副本里已有的声明先去掉）。
     root_md = Dir.glob(File.join(dir, 'gsdv-spec', '*.root.md')).first
@@ -409,7 +531,6 @@ begin
   @nmk_dir = until_true('journal folder missing') do
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
-  m1 = identity('m1')
 
   # 1. 非 git 顶层；有声明的 6 个仓库各有一份规格检出（只含 gsdv-spec），orbit-worker 没有。
   fail('workspace root became a repository') if File.exist?(File.join(@workspace, '.git'))
@@ -418,6 +539,11 @@ begin
   end
   fail('orbit-worker got a spec checkout without a default branch') if Dir.glob(File.join(@nmk_dir, 'spec', 'orbit-worker-*')).any?
   until_true('ledger not converted to lanes') { registry['multi_repo'] }
+  # 台账没有任何变更：进入 N:M:K 视图、git 检查与规格检出都完成后，M 不启动（按需）。
+  until_true('git check still running') { !screen.include?('Checking git') }
+  sleep 2
+  fail('M started in a workspace without work') if File.exist?(prefix('m1') + '.json')
+  puts 'PASS empty ledger: the N:M:K view loads every spec checkout and starts no M'
 
   # 6. 普通 agent：主 Agent 终端（F8 切到经典视图）。
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
@@ -465,18 +591,9 @@ begin
   audit_step = spec_ok(plain, 'add-step', 'orbit-api#cmyr/daux', '--title', '删除审计日志', '--file', body).fetch('node')
   daux = git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md')
   fail("audit step not before the References tail:\n#{daux}") unless daux.index("## [ ]#{audit_step}") < daux.index('## References')
-  # 经典视图里 N:M:K 关着：add-step 照常写规格分支，submit 要等 N:M:K 开启。
-  ok, _, err = spec(plain, 'submit', 'orbit-api#mbliyd', 'while NMK is off')
-  fail("submit with N:M:K off: #{ok} #{err}") if ok || !err.include?('N:M:K 未开启')
-  fail('N:M:K still enabled in the classic view') if registry['enabled']
-  # 同一轮里切回 N:M:K（F8），等从规格检出重新加载（只有 N:M:K 的加载会记 orbit-worker 的默认分支提示）。
+  # 经典视图里照常 submit（NMK 运行时与视图无关）：变更来源是该 step 的 N；M 按需拉起。
+  fail('N:M:K still shown in the classic view') if registry['enabled']
   log_file = File.join(File.dirname(@store), 'gsdv.log')
-  nmk_loads = -> { File.read(log_file).scan('orbit-worker：无法确定默认分支').size }
-  loads = nmk_loads.()
-  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
-  until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') }
-  until_true('N:M:K did not reload from the spec checkouts') { registry['enabled'] && nmk_loads.() > loads }
-  # submit：变更来源是该 step 的 N；M 被唤醒。
   submits = {
     'mbliyd' => 'orbit-api#mbliyd', 'n51xrw' => 'orbit-config#n51xrw', '6r6z1y' => 'orbit-web#6r6z1y',
     'mcbbp6' => 'orbit-cli#mcbbp6', audit_step => "orbit-api##{audit_step}", sort_step => "orbit-web##{sort_step}",
@@ -492,7 +609,9 @@ begin
   end
   ok, _, err = spec(plain, 'submit', 'orbit-worker#ogbyv0', 'Implement ogbyv0')
   fail("orbit-worker submit without a default branch: #{ok} #{err}") if ok || !err.include?('无法确定默认分支')
+  m1 = identity('m1')
   changes.each_value { |change| received('m1', "submit #{change} development plan 0 from a plain agent") }
+  fail('submits left the classic view') if registry['enabled']
   end_turn.()
   ok, _, err = spec(plain, 'add-step', 'orbit-web#qkia/m8io', '--title', '再加一个', '--file', body)
   fail("add-step after the turn: #{ok} #{err}") if ok || !err.include?(needs_ok)
@@ -500,7 +619,10 @@ begin
   fail("submit after the turn: #{ok} #{err}") if ok || !err.include?(needs_ok)
   rows = journal.select { |row| row['ev'] == 'spec_ok' }
   fail("spec_ok rows #{rows}") unless rows.map { |row| row['confirmed'] } == [false, true]
-  puts "PASS plain agent: refused without ok (and after a non-ok prompt); ok + UserPromptSubmit lets add-step land on the repository's spec branch with N:M:K off (submit then asks for N:M:K) and, after F8 in the same turn, submit open #{changes.size} changes from the step Ns waking M; refused after Stop"
+  puts "PASS plain agent: refused without ok (and after a non-ok prompt); ok + UserPromptSubmit lets add-step land on the repository's spec branch and submit open #{changes.size} changes from the step Ns in the classic view, starting M on demand; refused after Stop"
+  # 回到 N:M:K 视图继续。
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  until_true('NMK canvas not shown') { screen.include?('[ ▤ ]') && registry['enabled'] }
   puts 'PASS no default branch: orbit-worker (no declaration, no origin) has no spec checkout and its submit is refused with 无法确定默认分支'
   # O-01 界面：工作区汇总有默认分支一列，orbit-worker 标「No default branch」并给出补法；日志只记新出现的提示。
   click('Workspace mrws')
@@ -524,10 +646,14 @@ begin
   dispatch.(sort_step, '--new')
   branch_of = ->(step) { registry.dig('changes', changes[step], 'branches').values.first }
   tree_of = ->(step) { registry.dig('worktrees', workers[step].fetch('GSDV_AGENT_ID'), 'path') }
+  # 看板 task 被某个带意图的协同项列为部分时（orbit 夹具会继续演进），它的 step 继承那个意图；否则是 nmk/<change>。
+  listed, = Open3.capture2({'HOME' => @home}, 'git', '-C', api, 'grep', '-l', 'orbit-web#qkia/m8io', 'main', '--', 'gsdv-spec')
+  board_intent = listed.lines.filter_map { |line| git(api, 'show', line.strip)[/^意图[:：]\s*(\S+)/, 1] }.first
+  sort_branch = board_intent ? "nmk/main-#{board_intent}" : "nmk/#{changes[sort_step]}"
   expected = {
     'mbliyd' => [api, 'nmk/main-fav-delete'], 'n51xrw' => [config, 'nmk/main-fav-delete'],
     '6r6z1y' => [web, 'nmk/main-fav-delete'],
-    audit_step => [api, "nmk/main-fav-delete-#{audit_step}"], sort_step => [web, "nmk/#{changes[sort_step]}"]
+    audit_step => [api, "nmk/main-fav-delete-#{audit_step}"], sort_step => [web, sort_branch]
   }
   check_branch = lambda do |step, repo, name|
     until_true("#{step} has no worktree") { tree_of.(step) && File.directory?(tree_of.(step)) }

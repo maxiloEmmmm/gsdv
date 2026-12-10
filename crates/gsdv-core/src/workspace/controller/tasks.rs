@@ -199,6 +199,34 @@ pub async fn run_external_hook_server(
                         )
                         .await;
                     }
+                    Ok(event) if event.key == crate::nmk_overview::request::KEY => {
+                        crate::nmk_overview::request::serve(
+                            stream,
+                            &event.data,
+                            |request, reply| {
+                                let event = if request.markdown {
+                                    OverviewEvent::Markdown {
+                                        workspace: request.workspace,
+                                        reply,
+                                    }
+                                } else {
+                                    OverviewEvent::Open {
+                                        workspace: request.workspace,
+                                        panel: request.panel.unwrap_or_else(|| {
+                                            crate::nmk_overview::DEFAULT_PANEL.to_owned()
+                                        }),
+                                        reply: Some(reply),
+                                    }
+                                };
+                                if tx.send(AppEvent::NmkOverview(event)).is_err() {
+                                    return false;
+                                }
+                                repaint_ctx.request_repaint();
+                                true
+                            },
+                        )
+                        .await;
+                    }
                     Ok(event) if event.key == crate::panel::client::PANEL_KEY => {
                         // 面板长连接：之后连续读取帧，按批投递。
                         serve_panel_stream(stream, &event.data, tx).await;
@@ -750,7 +778,9 @@ pub trait TasksActions: WorkspaceHost {
         else {
             return;
         };
-        if key.kind == TerminalSurfaceKind::Agent && slot.data.nmk.enabled {
+        if key.kind == TerminalSurfaceKind::Agent
+            && slot.data.nmk.mode == crate::nmk_model::WorkspaceMode::Nmk
+        {
             return;
         }
         if !slot.terminal_spawns.insert(key.clone()) {

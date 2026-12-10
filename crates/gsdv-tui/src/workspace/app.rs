@@ -453,9 +453,6 @@ impl WorkspaceHost for WorkspaceApp {
     fn next_live_panel_tick_delay(&self) -> Option<Duration> {
         self.next_live_panel_tick_delay()
     }
-    fn nmk_view_visible(&self) -> bool {
-        self.nmk_view_visible()
-    }
     fn open_helix_drawer_for_active_workspace(&mut self) {
         self.open_helix_drawer_for_active_workspace()
     }

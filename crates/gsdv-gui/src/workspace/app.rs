@@ -991,7 +991,7 @@ impl GsdvGuiApp {
 
                 if self
                     .current_workspace()
-                    .is_some_and(|workspace| !workspace.nmk.enabled)
+                    .is_some_and(|workspace| !workspace.nmk.mode.is_nmk())
                 {
                     let outline_collapsed = self
                         .current_workspace()
@@ -1225,9 +1225,6 @@ impl WorkspaceHost for GsdvGuiApp {
     }
     fn next_live_panel_tick_delay(&self) -> Option<Duration> {
         self.next_live_panel_tick_delay()
-    }
-    fn nmk_view_visible(&self) -> bool {
-        self.nmk_view_visible()
     }
     fn open_helix_drawer_for_active_workspace(&mut self) {
         self.open_helix_drawer_for_active_workspace()
