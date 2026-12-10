@@ -3,7 +3,7 @@ name = "diagram"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "前端无关的图模型（flowchart / sequence）与布局：flowchart 经 graphlayout 分层，序列图按列 / 事件排，输出 vizshape 几何 IR；可选的终端排版（term）与 egui 布局（egui）。"
+description = "前端无关的图模型（flowchart / sequence）与布局：flowchart 经 graphlayout 分层，序列图按列 / 事件排，输出 vizshape 几何 IR；可选的终端排版（term）；egui 布局在 eguidiagram::layout。"
 keywords = ["diagram", "flowchart", "sequence", "layout"]
 categories = ["visualization"]
 
@@ -11,16 +11,12 @@ categories = ["visualization"]
 default = []
 # 终端：按宽度收紧间距、折行的排版（`diagram::term::TermDiagram`），字符格由 termdiagram 画。
 term = ["dep:termdiagram"]
-# egui：用 egui 字形测量布局并把边裁到形状轮廓（`diagram::egui::layout`）。
-egui = ["dep:eguidiagram", "dep:egui"]
 
 [dependencies]
 graphlayout = { path = "../graphlayout" }
 vizshape = { path = "../vizshape" }
 unicode-width = "0.2"
 termdiagram = { path = "../termdiagram", optional = true }
-eguidiagram = { path = "../eguidiagram", optional = true }
-egui = { version = "0.38", default-features = false, optional = true }
 
 [dev-dependencies]
 # 单元测试用字符格文字度量；性能关卡用 mermaid 源码构造输入。

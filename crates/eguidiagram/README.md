@@ -4,7 +4,7 @@ vizshape 几何 IR 的 egui 后端：真实形状轮廓（菱形、圆柱、六�
 mermaid 默认配色，不认识 mermaid 或图模型。依赖 `vizshape` 与 `egui`。
 
 ```rust
-let geom = diagram::egui::layout(&mermaid::parse(src)?, Some(ui.ctx()), &eguidiagram::Style::mermaid())?;
+let geom = eguidiagram::layout::layout(&mermaid::parse(src)?, Some(ui.ctx()), &eguidiagram::Style::mermaid())?;
 let tf = eguidiagram::Transform { origin: ui.min_rect().min, scale: 1.0 };
 eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
 ```

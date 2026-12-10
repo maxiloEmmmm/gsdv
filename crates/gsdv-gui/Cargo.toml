@@ -14,7 +14,7 @@ egui-kit = { path = "../egui-kit", features = ["markdown-editor"] }
 termchart = { path = "../termchart" }
 vizshape = { path = "../vizshape" }
 vizcomp = { path = "../vizcomp" }
-diagram = { path = "../diagram", features = ["egui"] }
+diagram = { path = "../diagram" }
 mermaid = { path = "../mermaid" }
 g6 = { path = "../g6" }
 eguidiagram = { path = "../eguidiagram", features = ["gpu"] }

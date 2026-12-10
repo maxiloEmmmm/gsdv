@@ -1074,8 +1074,6 @@ dependencies = [
 name = "diagram"
 version = "0.1.0"
 dependencies = [
- "egui",
- "eguidiagram",
  "graphlayout",
  "mermaid",
  "termdiagram",

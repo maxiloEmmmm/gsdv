@@ -1,4 +1,4 @@
-//! 需要先解析 + 布局的 egui 后端测试（mermaid 源码 → `diagram::egui::layout` → 绘制 / 轮廓 / 离屏）。
+//! 需要先解析 + 布局的 egui 后端测试（mermaid 源码 → `eguidiagram::layout::layout` → 绘制 / 轮廓 / 离屏）。
 
 use diagram::LayoutOptions;
 use diagram::geom::{Curve, Geometry, Prim, Rect, ShapeKind, Symbol};
@@ -13,7 +13,7 @@ fn layout_src(
     ctx: Option<&egui::Context>,
     style: &Style,
 ) -> Result<Geometry, diagram::diag::Error> {
-    diagram::egui::layout(&mermaid::parse(src)?, ctx, style)
+    eguidiagram::layout::layout(&mermaid::parse(src)?, ctx, style)
 }
 
 /// 解析 + 任意度量的布局（测试用）。示例：`(src, &PixelMetrics::new(14.0))` -> 像素单位的几何。

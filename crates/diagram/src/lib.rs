@@ -27,8 +27,6 @@ pub mod motion;
 pub mod network;
 pub mod sequence;
 pub use vizshape::style;
-#[cfg(feature = "egui")]
-pub mod egui;
 #[cfg(feature = "term")]
 pub mod term;
 pub mod text;

@@ -8,7 +8,7 @@
 //!   [--tests ~/.cache/gsdv-work/g6/tests] [--out ~/.cache/gsdv-work/g6-p3/compare] [--filter grid,dagre] [--all-shots]
 //! ```
 //!
-//! 每个快照：G6 前端解析 → `diagram::egui::layout` → 离屏 PNG；参考 SVG 用 resvg 光栅化，并从 SVG 里抽结构
+//! 每个快照：G6 前端解析 → `eguidiagram::layout::layout` → 离屏 PNG；参考 SVG 用 resvg 光栅化，并从 SVG 里抽结构
 //! （`class="key"` 的形状：填充的是节点 / combo（填充不透明度 < 0.05 的是 combo，G6 默认 0.04），不填充的路径是边；
 //! `class="text"` / `"icon"` 的文字，宽度按字号估算）。打两种分：
 //! - 容差分（结构）：`eguidiagram::compare::structure_score`——按外接框与文字中心对齐后，节点 / combo 框的 IoU、
@@ -667,7 +667,7 @@ fn main() {
             let parsed = g6::parse(&src)?;
             let n = parsed.warnings.len();
             let msgs: Vec<String> = parsed.warnings.iter().map(|w| w.message.clone()).collect();
-            diagram::egui::layout(&parsed, Some(&off.ctx), &style).map(|g| (g, n, msgs))
+            eguidiagram::layout::layout(&parsed, Some(&off.ctx), &style).map(|g| (g, n, msgs))
         }));
         let (geom, nw, msgs) = match result {
             Ok(Ok(v)) => v,
