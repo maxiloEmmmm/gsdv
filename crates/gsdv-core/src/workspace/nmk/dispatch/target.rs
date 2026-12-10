@@ -3,7 +3,7 @@
 use super::*;
 use crate::data::WorkflowAgentTargetKind;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// The N of the named node. Example: "zettos-task#a1b2/c3d4" -> "n-…-a1b2-c3d4";
     /// "zettos-build" -> its repo N; "lpsjl1" -> the N of that step when it is unique.
     pub(in crate::workspace::nmk) fn nmk_node_target(

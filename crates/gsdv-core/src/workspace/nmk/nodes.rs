@@ -254,7 +254,7 @@ impl WorkspaceNodes {
         self.profiling.iter().any(|(manager, _)| manager == id)
     }
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Pick up the runtime of an engaged workspace whatever its view: managers with work and
     /// workers with open assignments start; idempotent. Example: a ledger with no open change
     /// -> no M is started.

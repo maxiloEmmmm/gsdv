@@ -5,7 +5,7 @@ use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkHandoff, WORKSPACE_N};
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Record and deliver one handoff, e.g. n-ws `handoff zettos-task#a1b2/c3d4 '背景…'` ->
     /// {"node":"n-…-c3d4","delivered":"now"}; the same note twice -> {"duplicate":true}.
     pub(in crate::workspace::nmk) fn nmk_handoff(

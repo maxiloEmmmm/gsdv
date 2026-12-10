@@ -85,7 +85,7 @@ pub struct SpecAgent {
 /// ok check.
 pub type SpecAgents = BTreeMap<(PathBuf, String), SpecAgent>;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Feed what the user typed into an Agent terminal slot (main or subagent) to that plain
     /// agent's `ok` check; both the byte route and the TUI's Enter key come through here.
     /// Example: (0, Main, b"\r") -> Enter of workspace 0's main agent.

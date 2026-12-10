@@ -48,7 +48,7 @@ impl WorkspaceApp {
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
             let result = match tokio::fs::read_to_string(&absolute).await {
-                Ok(text) => gsdv_core::task::spawn_blocking(move || LoadedDocument {
+                Ok(text) => gsdv_core::task::spawn_blocking(move || shared::LoadedText {
                     outline_entries: markdown_outline_entries(&text),
 
                     text,

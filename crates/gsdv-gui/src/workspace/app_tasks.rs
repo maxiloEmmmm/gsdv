@@ -192,9 +192,11 @@ impl GsdvGuiApp {
                         dark,
                     );
                     LoadedDocument {
-                        outline_entries: markdown_outline_entries(&text),
+                        text: shared::LoadedText {
+                            outline_entries: markdown_outline_entries(&text),
+                            text,
+                        },
                         preview_blocks,
-                        text,
                     }
                 })
                 .await

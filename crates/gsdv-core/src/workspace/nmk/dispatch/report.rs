@@ -11,7 +11,7 @@ use serde_json::json;
 const NEW_STEP_NOTE: &str =
     "与用户确认后在本节点下建 step（`spec add-step`），由新 step 的 N 提交。";
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Record and deliver a report, e.g. m1 `report c86 lpsjl1 'EPERM …'` -> d20 for the N of
     /// step lpsjl1, online now or in its first digest once opened. A target that is not a step
     /// (`仓库名`, `仓库名#pppp/tttt`, a repo / project / task N) gets the same `report` decision,

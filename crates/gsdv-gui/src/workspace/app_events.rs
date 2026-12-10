@@ -405,11 +405,12 @@ impl GsdvGuiApp {
                 let document = &mut self.common.workspace.slots[index].document;
                 if markdown_text_hash(&document.text) == source_hash {
                     document.markdown_outline_entries = outline_entries;
-                    document.native.markdown_preview_blocks = preview_blocks;
-                    document.native.markdown_preview_metrics = None;
-                    document.markdown_preview_metrics_width = 0.0;
-                    document.markdown_preview_heading_offsets.clear();
-                    document.markdown_preview_max_scroll_y = 0.0;
+                    let view = self.docs.entry(ws).or_default();
+                    view.markdown_preview_blocks = preview_blocks;
+                    view.markdown_preview_metrics = None;
+                    view.markdown_preview_metrics_width = 0.0;
+                    view.markdown_preview_heading_offsets.clear();
+                    view.markdown_preview_max_scroll_y = 0.0;
                 }
                 self.sync_document_charts(index);
                 self.request_document_local_images(index);
@@ -482,54 +483,50 @@ impl GsdvGuiApp {
                 let Some(index) = self.common.workspace.slot_index(ws) else {
                     return;
                 };
+                let (result, preview_blocks) = match result {
+                    Ok(loaded) => (Ok(loaded.text), loaded.preview_blocks),
+                    Err(error) => (Err(error), Vec::new()),
+                };
+                // 文本归 core，编辑器与预览归 GUI；两者是 App 上不相交的字段。
                 let document = &mut self.common.workspace.slots[index].document;
-                if document.loading_path.as_ref().map_or_else(
-                    // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
-                    || document.path.as_ref() == Some(&path) && !document.is_dirty(),
-                    |loading| loading == &path,
+                let view = self.docs.entry(ws).or_default();
+                let applied = match document.finish_load(
+                    path,
+                    absolute,
+                    markdown_outline_collapsed,
+                    result,
                 ) {
-                    document.markdown_outline_collapsed = markdown_outline_collapsed;
-                    let same_document = document.path.as_ref() == Some(&path);
-                    document.path = Some(path.clone());
-                    document.absolute_path = Some(absolute.clone());
-                    document.loading_path = None;
-                    match result {
-                        Ok(loaded) => {
-                            if same_document {
-                                document
-                                    .native
-                                    .editor
-                                    .replace_document(&mut document.text, loaded.text.clone());
-                            } else {
-                                // 不同文件的选区与撤销基线各自独立。
-                                document.native.editor = Default::default();
-                                // 新文档的图不从上一篇的同序号图过渡。
-                                document.native.markdown_charts.forget_diagrams();
-                                document.text = loaded.text.clone();
-                            }
-                            document.saved_text = loaded.text;
-                            document.markdown_outline_entries = loaded.outline_entries;
-                            document.native.markdown_preview_blocks = loaded.preview_blocks;
-                            document.native.markdown_preview_metrics = None;
-                            document.markdown_preview_metrics_width = 0.0;
-                            document.load_error = None;
-                        }
-                        Err(error) => {
-                            document.native.editor = Default::default();
-                            document.text.clear();
-                            document.saved_text.clear();
-                            document.markdown_outline_entries.clear();
-                            document.native.markdown_preview_blocks.clear();
-                            document.native.markdown_preview_metrics = None;
-                            document.markdown_preview_metrics_width = 0.0;
-                            document.load_error =
-                                Some(format!("Failed to read {}: {error}", absolute.display()));
-                        }
+                    shared::DocumentLoad::Stale => false,
+                    shared::DocumentLoad::Loaded {
+                        text,
+                        same_document: true,
+                    } => {
+                        view.editor.replace_document(&mut document.text, text);
+                        true
                     }
-                    document.markdown_preview_heading_offsets.clear();
-                    document.markdown_preview_max_scroll_y = 0.0;
-                    document.markdown_editor_max_scroll_y = 0.0;
-                    document.invalidate_dirty();
+                    shared::DocumentLoad::Loaded {
+                        text,
+                        same_document: false,
+                    } => {
+                        // 不同文件的选区与撤销基线各自独立。
+                        view.editor = Default::default();
+                        // 新文档的图不从上一篇的同序号图过渡。
+                        view.markdown_charts.forget_diagrams();
+                        document.text = text;
+                        true
+                    }
+                    shared::DocumentLoad::Failed => {
+                        view.editor = Default::default();
+                        true
+                    }
+                };
+                if applied {
+                    view.markdown_preview_blocks = preview_blocks;
+                    view.markdown_preview_metrics = None;
+                    view.markdown_preview_metrics_width = 0.0;
+                    view.markdown_preview_heading_offsets.clear();
+                    view.markdown_preview_max_scroll_y = 0.0;
+                    view.markdown_editor_max_scroll_y = 0.0;
                 }
                 self.sync_document_charts(index);
                 self.request_document_local_images(index);

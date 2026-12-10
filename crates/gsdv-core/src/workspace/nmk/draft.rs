@@ -32,7 +32,7 @@ struct Candidate {
     /// Draft IDs present on Enter.
     ids: Vec<u64>,
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Queue a validated N decision and replace its previous version for the same target.
     pub(super) fn nmk_draft(&mut self, index: usize, actor: &str, action: Action) -> Reply {
         let state = &mut self.slots[index].data.nmk;

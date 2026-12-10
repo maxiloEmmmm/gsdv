@@ -102,7 +102,7 @@ fn worker_work(state: &NmkState, worker: &str) -> Option<(String, Phase)> {
             (id.clone(), phase)
         })
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// 变更的车道：切出时记下的，否则按它的 step 现在解析。Example: c88 -> svc/a · release/3.2。
     fn nmk_change_lane(
         &self,

@@ -28,7 +28,7 @@ const SHOW_LIMIT: u32 = 3;
 
 /// Rejection of a development dispatch that names no K (D9).
 const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Apply a command and answer its caller at once; delivery is asynchronous by design.
     /// Example: dispatch -> {"queued":true} even while the target K is busy.
     pub(super) fn reply_to_nmk_request(

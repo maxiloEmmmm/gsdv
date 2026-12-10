@@ -14,7 +14,7 @@ fn park_after() -> Duration {
             .unwrap_or(20 * 60),
     )
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Start the probe and the sleep guard once the agent socket is up.
     pub(super) fn start_nmk_guards(&mut self) {
         let tx = self.app_event_tx.clone();

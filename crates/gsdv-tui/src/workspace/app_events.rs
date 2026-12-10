@@ -94,35 +94,10 @@ impl WorkspaceApp {
                     .iter_mut()
                     .find(|slot| slot.id == ws)
                     .map(|slot| &mut slot.document)
-                    && document.loading_path.as_ref().map_or_else(
-                        // 文件监视器在后台读盘期间，用户可能刚输入了新的修改。
-                        || document.path.as_ref() == Some(&path) && !document.is_dirty(),
-                        |loading| loading == &path,
-                    )
+                    && let shared::DocumentLoad::Loaded { text, .. } =
+                        document.finish_load(path, absolute, markdown_outline_collapsed, result)
                 {
-                    document.markdown_outline_collapsed = markdown_outline_collapsed;
-                    document.path = Some(path.clone());
-                    document.absolute_path = Some(absolute.clone());
-                    document.loading_path = None;
-                    match result {
-                        Ok(loaded) => {
-                            document.text = loaded.text.clone();
-                            document.saved_text = loaded.text;
-                            document.markdown_outline_entries = loaded.outline_entries;
-                            document.load_error = None;
-                        }
-                        Err(error) => {
-                            document.text.clear();
-                            document.saved_text.clear();
-                            document.markdown_outline_entries.clear();
-                            document.load_error =
-                                Some(format!("Failed to read {}: {error}", absolute.display()));
-                        }
-                    }
-                    document.markdown_preview_heading_offsets.clear();
-                    document.markdown_preview_max_scroll_y = 0.0;
-                    document.markdown_editor_max_scroll_y = 0.0;
-                    document.invalidate_dirty();
+                    document.text = text;
                 }
             }
 

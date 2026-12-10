@@ -360,7 +360,7 @@ impl LandOutcome {
         }
     }
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Queue an accepted change for its target branch when its round has merged branches;
     /// false when there is nothing to squash (no branch changed anything). Example: c4 accepted -> queued.
     pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) -> bool {

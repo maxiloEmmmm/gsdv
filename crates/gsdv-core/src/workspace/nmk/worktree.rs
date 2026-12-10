@@ -48,7 +48,7 @@ pub enum TreeFailed {
 
 /// Outcome of preparing a worktree.
 pub(super) type WorktreeReady = Result<Prepared, TreeFailed>;
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Make sure `worker`'s tree is on the branch of its active change before it runs.
     /// Returns true when the K must wait: its tree is being prepared, or the cap is reached
     /// and it queues for a slot. A tree already on that change and plan is kept as is; a tree

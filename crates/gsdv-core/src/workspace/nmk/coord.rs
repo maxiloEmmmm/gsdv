@@ -510,7 +510,7 @@ pub fn apply_recursive_completion(
     }
 }
 
-impl<D: Default> super::WorkspaceRuntime<D> {
+impl super::WorkspaceRuntime {
     /// Direct parts of N `n` in this workspace (see [`Index::parts`]), e.g. for `show` and
     /// `notify`. Example: a coordination task N -> its two part rows.
     pub(super) fn nmk_parts(&self, index: usize, n: &str) -> Vec<PartRow> {

@@ -31,15 +31,12 @@ impl GsdvGuiApp {
     ///
     /// 只遍历已解析的 blocks；构建由预览绘制按需请求（Editor 模式与 TUI 不构建）。
     pub(super) fn sync_document_charts(&mut self, index: usize) {
-        if let Some(slot) = self.common.workspace.slots.get_mut(index)
-            && slot
-                .document
-                .native
-                .markdown_charts
-                .sync(&slot.document.native.markdown_preview_blocks)
+        if let Some(slot) = self.common.workspace.slots.get(index)
+            && let Some(view) = self.docs.get_mut(&slot.id)
+            && view.markdown_charts.sync(&view.markdown_preview_blocks)
         {
-            invalidate_preview_metrics(&mut slot.document);
-            let charts = &slot.document.native.markdown_charts;
+            invalidate_preview_metrics(view);
+            let charts = &view.markdown_charts;
             self.chart_deps.retain(
                 &chart_deps::ChartDepOwner::Markdown {
                     workspace: slot.data.path.clone(),
@@ -55,23 +52,15 @@ impl GsdvGuiApp {
     /// 为什么每次都登记：`file=` 块的内容为空，文件改了块标识也不变，`sync` 看不出变化；版本戳只在
     /// 后台解析读文件时记下，重新解析后换成新戳，轮询才不会反复触发。
     fn watch_document_diagrams(&self, index: usize) {
-        let (Some(document), Some(workspace)) = (
-            self.common
-                .workspace
-                .slots
-                .get(index)
-                .map(|slot| &slot.document),
-            self.common
-                .workspace
-                .slots
-                .get(index)
-                .map(|slot| &slot.data),
-        ) else {
+        let Some(slot) = self.common.workspace.slots.get(index) else {
+            return;
+        };
+        let (Some(view), workspace) = (self.docs.get(&slot.id), &slot.data) else {
             return;
         };
         let mut diagrams = Vec::new();
         crate::workspace::markdown_diagram::collect_diagram_blocks(
-            &document.native.markdown_preview_blocks,
+            &view.markdown_preview_blocks,
             &mut diagrams,
         );
         for block in diagrams {
@@ -97,21 +86,21 @@ impl GsdvGuiApp {
             }
             return;
         };
-        let Some(document) = self
+        let Some(view) = self
             .common
             .workspace
             .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
+            .get(index)
+            .and_then(|slot| self.docs.get_mut(&slot.id))
         else {
             return;
         };
         let mut reparse = false;
         for id in ids {
-            if document.native.markdown_charts.is_diagram(id) {
+            if view.markdown_charts.is_diagram(id) {
                 // mermaid 的 `file=` 在后台解析 Markdown 时读：重新解析整篇（只排队，update 里派发）。
                 reparse = true;
-            } else if !document.native.markdown_charts.files_changed(id) {
+            } else if !view.markdown_charts.files_changed(id) {
                 self.chart_deps.forget(&owner, id);
             }
         }
@@ -128,19 +117,17 @@ impl GsdvGuiApp {
         id: u64,
         command: markdown_chart::MarkdownChartCommand,
     ) {
-        let Some(slot) = self.common.workspace.slots.get_mut(index) else {
+        let Some(slot) = self.common.workspace.slots.get(index) else {
             return;
         };
         let workspace = slot.data.path.clone();
-        let document = &mut slot.document;
+        let document = &slot.document;
+        let Some(view) = self.docs.get_mut(&slot.id) else {
+            return;
+        };
         if let markdown_chart::MarkdownChartCommand::Prepare { background } = command {
-            if let Some(source) = document
-                .native
-                .markdown_charts
-                .begin_prepare(id, &background)
-            {
-                let info = document
-                    .native
+            if let Some(source) = view.markdown_charts.begin_prepare(id, &background) {
+                let info = view
                     .markdown_charts
                     .info(id)
                     .unwrap_or_else(|| Arc::from("chart"));
@@ -169,7 +156,7 @@ impl GsdvGuiApp {
             return;
         }
         if let markdown_chart::MarkdownChartCommand::BuildScene(job) = command {
-            if document.native.markdown_charts.begin_scene(id, &job) {
+            if view.markdown_charts.begin_scene(id, &job) {
                 self.spawn_chart_scene_build(
                     markdown_chart::ChartSceneOwner::Markdown { workspace, id },
                     *job,
@@ -178,12 +165,7 @@ impl GsdvGuiApp {
             return;
         }
         if let markdown_chart::MarkdownChartCommand::DiagramRelayout(mut job) = command {
-            if document
-                .native
-                .markdown_charts
-                .begin_relayout(id, &mut job)
-                .is_some()
-            {
+            if view.markdown_charts.begin_relayout(id, &mut job).is_some() {
                 self.spawn_diagram_relayout(
                     markdown_chart::ChartSceneOwner::Markdown { workspace, id },
                     id,
@@ -193,15 +175,15 @@ impl GsdvGuiApp {
             return;
         }
         if let markdown_chart::MarkdownChartCommand::LoadImages(srcs) = command {
-            let fresh = document.native.markdown_charts.request_images(id, srcs);
+            let fresh = view.markdown_charts.request_images(id, srcs);
             let base = document.absolute_path.clone();
             for src in fresh {
                 self.spawn_markdown_chart_image(workspace.clone(), base.as_deref(), src);
             }
             return;
         }
-        if document.native.markdown_charts.apply_command(id, command) {
-            invalidate_preview_metrics(document);
+        if view.markdown_charts.apply_command(id, command) {
+            invalidate_preview_metrics(view);
         }
     }
 
@@ -213,21 +195,17 @@ impl GsdvGuiApp {
         background: Arc<str>,
         result: Result<markdown_chart::PreparedChart, String>,
     ) -> bool {
-        let Some(document) = self
+        let Some(view) = self
             .common
             .workspace
             .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
+            .get(index)
+            .and_then(|slot| self.docs.get_mut(&slot.id))
         else {
             return false;
         };
-        if document
-            .native
-            .markdown_charts
-            .apply_prepared(id, &background, result)
-        {
-            invalidate_preview_metrics(document);
+        if view.markdown_charts.apply_prepared(id, &background, result) {
+            invalidate_preview_metrics(view);
             return true;
         }
         false
@@ -410,21 +388,15 @@ impl GsdvGuiApp {
         use markdown_chart::ChartSceneOwner;
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, .. } => {
-                let Some(document) = self.workspace_document_index(&workspace).and_then(|index| {
-                    self.common
-                        .workspace
-                        .slots
-                        .get_mut(index)
-                        .map(|slot| &mut slot.document)
+                let Some(view) = self.workspace_document_index(&workspace).and_then(|index| {
+                    let ws = self.common.workspace.slots[index].id;
+                    self.docs.get_mut(&ws)
                 }) else {
                     return;
                 };
-                let accepted = document
-                    .native
-                    .markdown_charts
-                    .accept_relayout(id, job, result);
+                let accepted = view.markdown_charts.accept_relayout(id, job, result);
                 if accepted {
-                    invalidate_preview_metrics(document);
+                    invalidate_preview_metrics(view);
                 }
                 accepted
             }
@@ -448,25 +420,19 @@ impl GsdvGuiApp {
         use markdown_chart::ChartSceneOwner;
         let accepted = match owner {
             ChartSceneOwner::Markdown { workspace, id } => {
-                let Some(document) = self.workspace_document_index(&workspace).and_then(|index| {
-                    self.common
-                        .workspace
-                        .slots
-                        .get_mut(index)
-                        .map(|slot| &mut slot.document)
+                let Some(view) = self.workspace_document_index(&workspace).and_then(|index| {
+                    let ws = self.common.workspace.slots[index].id;
+                    self.docs.get_mut(&ws)
                 }) else {
                     return;
                 };
                 match scene {
                     Some(scene) => {
                         log_chart_scene(&scene);
-                        document.native.markdown_charts.accept_scene(id, *scene)
+                        view.markdown_charts.accept_scene(id, *scene)
                     }
                     None => {
-                        document
-                            .native
-                            .markdown_charts
-                            .abandon_scene(id, generation);
+                        view.markdown_charts.abandon_scene(id, generation);
                         true
                     }
                 }
@@ -490,14 +456,14 @@ impl GsdvGuiApp {
         src: &str,
         result: Result<termchart::image::LoadedImage, String>,
     ) {
-        if let Some(document) = self
+        if let Some(view) = self
             .common
             .workspace
             .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.document)
+            .get(index)
+            .and_then(|slot| self.docs.get_mut(&slot.id))
         {
-            document.native.markdown_charts.finish_image(src, result);
+            view.markdown_charts.finish_image(src, result);
         }
     }
 
@@ -595,9 +561,11 @@ impl GsdvGuiApp {
 }
 
 /// chart 块高度可能变化：下一帧重新测量预览。
-fn invalidate_preview_metrics(document: &mut DocumentState) {
-    document.native.markdown_preview_metrics = None;
-    document.markdown_preview_metrics_width = 0.0;
+///
+/// Example: a chart grew from 200 to 320 px -> metrics cleared, re-measured next frame.
+fn invalidate_preview_metrics(view: &mut DesktopDocument) {
+    view.markdown_preview_metrics = None;
+    view.markdown_preview_metrics_width = 0.0;
 }
 
 /// 场景构建耗时诊断（`GSDV_CHART_TIMINGS=1` 时打到 stderr，测"打开文档到看见图"用）。

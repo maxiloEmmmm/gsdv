@@ -23,18 +23,44 @@ impl GsdvGuiApp {
         }
     }
 
+    /// GUI render state of the active workspace's document, created on first use.
+    ///
+    /// Example: first preview frame of workspace 3 -> a fresh `DesktopDocument` in `docs`.
+    pub(super) fn active_view_mut(&mut self) -> Option<&mut DesktopDocument> {
+        let ws = self.common.workspace.slots.get(self.active_workspace())?.id;
+        Some(self.docs.entry(ws).or_default())
+    }
+
+    /// Read-only render state of the active document; `None` before its first use.
+    ///
+    /// Example: no frame drawn yet for workspace 3 -> `None` (callers fall back to defaults).
+    pub(super) fn active_view(&self) -> Option<&DesktopDocument> {
+        let ws = self.common.workspace.slots.get(self.active_workspace())?.id;
+        self.docs.get(&ws)
+    }
+
+    /// Core document and GUI render state of one workspace, borrowed together.
+    ///
+    /// Example: the editor writes `document.text` through `view.editor` -> both from index 0.
+    pub(super) fn document_and_view_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<(&mut DocumentState, &mut DesktopDocument)> {
+        let slot = self.common.workspace.slots.get_mut(index)?;
+        Some((&mut slot.document, self.docs.entry(slot.id).or_default()))
+    }
+
     pub(super) fn discard_and_open_file(&mut self, target: PathBuf) {
-        if let Some(document) = self.active_document_mut() {
-            document
-                .native
-                .editor
+        let index = self.active_workspace();
+        if let Some((document, view)) = self.document_and_view_mut(index) {
+            view.editor
                 .replace_document(&mut document.text, document.saved_text.clone());
             document.invalidate_dirty();
-            document.native.markdown_preview_metrics = None;
-            document.markdown_preview_metrics_width = 0.0;
-            document.markdown_preview_heading_offsets.clear();
-            document.markdown_preview_max_scroll_y = 0.0;
-            document.markdown_editor_max_scroll_y = 0.0;
+            view.markdown_preview_metrics = None;
+            view.markdown_preview_metrics_width = 0.0;
+            view.markdown_preview_heading_offsets.clear();
+            view.markdown_preview_max_scroll_y = 0.0;
+            view.markdown_editor_max_scroll_y = 0.0;
             document.loading_path = None;
             document.save_error = None;
         }

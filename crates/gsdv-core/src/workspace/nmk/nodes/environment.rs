@@ -14,7 +14,7 @@ pub(super) const PAUSED: &str = "NMK is paused pending workspace environment con
 /// Longest an agent that paused the workspace itself (`halt`) keeps running to finish its
 /// turn, for providers whose turn end is never reported. Example: Codex Ready -> stops sooner.
 const HALT_GRACE: Duration = Duration::from_secs(60);
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Revoke this workspace's live generations. Example: an ENOSPC report from K2 stops all K.
     /// `initiator` is an agent whose own command paused the workspace (`halt`): it keeps
     /// running until its turn ends, so the command result reaches its transcript.

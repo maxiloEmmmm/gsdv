@@ -8,7 +8,7 @@ use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::nmk_descendants;
 use serde_json::json;
 
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Queue "[文档变更 from N] TEXT" for every running descendant N and running direct-part N,
     /// e.g. task N -> its running step Ns and the N of a part in another repo; returns
     /// {"notified": [...]}. A step's N has nothing below it.

@@ -14,7 +14,7 @@ type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
 type ScopedLayer = shared::ScopedLayer<<WorkspaceApp as WorkspaceHost>::Overlay>;
 type AppRoute = shared::AppRoute<<WorkspaceApp as WorkspaceHost>::Page>;
-type DocumentState = shared::DocumentState<<WorkspaceApp as WorkspaceHost>::Document>;
+use shared::DocumentState;
 use shared::LayerKind;
 
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
@@ -295,19 +295,11 @@ enum AppEvent {
         path: PathBuf,
         absolute: PathBuf,
         markdown_outline_collapsed: bool,
-        result: Result<LoadedDocument, String>,
+        result: Result<shared::LoadedText, String>,
     },
 
     /// TUI 输入解析后的业务动作。
     TuiAction(tui_runtime::TuiAppAction),
-}
-
-#[derive(Debug)]
-struct LoadedDocument {
-    /// File text read from disk.
-    text: String,
-    /// Heading outline parsed off the UI thread.
-    outline_entries: Vec<MarkdownOutlineEntry>,
 }
 
 /// One coalesced wake for a terminal batch, e.g. ten PTY damage signals -> one wake.
@@ -381,7 +373,6 @@ impl WorkspaceHost for WorkspaceApp {
     type Context = FrontendWake;
     type Page = Option<tui_runtime::TuiMainView>;
     type Overlay = Box<tui_runtime::TuiOverlay>;
-    type Document = ();
     type Images = local_image::LocalImageStore;
     type Texture = ();
     type Pomodoro = NativePomodoro;

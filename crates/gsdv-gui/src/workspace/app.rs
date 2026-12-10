@@ -15,15 +15,33 @@ type AppEventSender = uiloop::Sender<AppEvent>;
 type AppLayer = shared::AppLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
 type ScopedLayer = shared::ScopedLayer<<GsdvGuiApp as WorkspaceHost>::Overlay>;
 type AppRoute = shared::AppRoute<<GsdvGuiApp as WorkspaceHost>::Page>;
-type DocumentState = shared::DocumentState<<GsdvGuiApp as WorkspaceHost>::Document>;
 use shared::LayerKind;
+/// GUI render state of one workspace's open Markdown, stored in `GsdvGuiApp::docs` by `WorkspaceId`.
+///
+/// Core `DocumentState` owns the text; this owns everything derived from it for egui.
+/// Example: preview of `docs/a.md` -> `markdown_preview_blocks` + cached heading offsets.
 #[derive(Default)]
 struct DesktopDocument {
+    /// Selection, undo baseline and scroll of the Markdown editor.
     editor: egui_kit::components::markdown_editor::MarkdownEditorState,
+    /// Parsed preview blocks of the current text.
     markdown_preview_blocks: Vec<markdown_preview::MarkdownBlock>,
+    /// Laid-out block positions for the current width; `None` until the next preview pass.
     markdown_preview_metrics: Option<markdown_preview::MarkdownRenderMetrics>,
+    /// Live chart and diagram blocks of the preview.
     markdown_charts: markdown_chart::MarkdownCharts,
+    /// Shared scroll offset of the editor and preview.
+    markdown_scroll_y: f32,
+    /// Width used to compute the cached preview block positions.
+    markdown_preview_metrics_width: f32,
+    /// Preview y offset of each outline heading, for outline jumps.
+    markdown_preview_heading_offsets: Vec<f32>,
+    /// Largest preview scroll offset at the current layout.
+    markdown_preview_max_scroll_y: f32,
+    /// Largest editor scroll offset at the current layout.
+    markdown_editor_max_scroll_y: f32,
 }
+type DocumentState = shared::DocumentState;
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
     self, AppLanguage, CenterMode, FontSettings, InitialGuiData, NetworkSettings, OutlineNode,
@@ -360,6 +378,9 @@ mod macos_about {
 struct GsdvGuiApp {
     common: shared::WorkspaceState<Self>,
 
+    /// 每个 workspace 打开文档的 GUI 渲染状态（编辑器、预览、度量）；关闭或换目录时移除。
+    docs: BTreeMap<WorkspaceId, DesktopDocument>,
+
     /// GUI 面板派生状态（图表、md 解析、log 排版缓存）。
     live_panel_view: crate::workspace::live_panel::LivePanelView,
 
@@ -596,6 +617,7 @@ impl GsdvGuiApp {
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
         let mut app = Self {
+            docs: BTreeMap::new(),
             live_panel_view: crate::workspace::live_panel::LivePanelView::default(),
 
             outline_tree_rects: BTreeMap::new(),
@@ -847,12 +869,13 @@ struct InputRuntimeRequest {
     pomodoro_phase: PomodoroPhase,
 }
 
+/// GUI document load result: core's text and outline plus the preview parsed in the same task.
+///
+/// Example: reading `# A` -> `{ text: { "# A", [A] }, preview_blocks: [Heading A] }`.
 #[derive(Debug)]
 struct LoadedDocument {
-    /// File text read from disk.
-    text: String,
-    /// Heading outline parsed off the UI thread.
-    outline_entries: Vec<MarkdownOutlineEntry>,
+    /// Text and outline handed to `DocumentState::finish_load`.
+    text: shared::LoadedText,
     /// Markdown preview blocks parsed off the UI thread.
     preview_blocks: Vec<markdown_preview::MarkdownBlock>,
 }
@@ -1158,7 +1181,6 @@ impl WorkspaceHost for GsdvGuiApp {
     type Context = FrontendWake;
     type Page = ();
     type Overlay = std::convert::Infallible;
-    type Document = DesktopDocument;
     type Images = local_image::LocalImageStore;
     type Texture = egui::TextureHandle;
     type Pomodoro = NativePomodoro;

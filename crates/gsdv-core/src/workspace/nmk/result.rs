@@ -126,7 +126,7 @@ impl ResultOutcome {
         }
     }
 }
-impl<D: Default> WorkspaceRuntime<D> {
+impl WorkspaceRuntime {
     /// Check a K's `result` against the ledger; Ok(None) for a repeat of the recorded result.
     /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check.
     pub(super) fn nmk_result(

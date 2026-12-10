@@ -48,9 +48,7 @@ pub struct FileCheckState {
 }
 
 /// Everything owned by one open workspace, in rail order inside the runtime.
-///
-/// `D` is the frontend's document buffer, e.g. the GUI editor and preview cache.
-pub struct WorkspaceSlot<D: Default> {
+pub struct WorkspaceSlot {
     /// Stable handle used by events, routes and background results.
     pub id: WorkspaceId,
     /// Persisted workspace record.
@@ -71,8 +69,8 @@ pub struct WorkspaceSlot<D: Default> {
     pub busy_watchdogs: BTreeMap<AgentSlotId, AgentBusyWatchdogState>,
     /// Deadline of the Agent restart scheduled by a theme change.
     pub theme_restart_at: Option<Instant>,
-    /// Open Markdown document and the frontend's buffers.
-    pub document: DocumentState<D>,
+    /// Open Markdown document (text, paths, outline); frontends key their own buffers by `id`.
+    pub document: DocumentState,
     /// Current tab of the left panel.
     pub outline_tab: OutlinePanelTab,
     /// Workflow tree and fragment editor state.
@@ -87,7 +85,7 @@ pub struct WorkspaceSlot<D: Default> {
     pub file_check: FileCheckState,
 }
 
-impl<D: Default> WorkspaceSlot<D> {
+impl WorkspaceSlot {
     /// Open a slot for a loaded record. Example: restored `/repo` -> slot with a main Agent watchdog.
     pub fn new(data: WorkspaceViewData) -> Self {
         Self {
