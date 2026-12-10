@@ -264,7 +264,7 @@ fn read_acks_parses_hello_results_and_done() {
 }
 
 /// 假 gsdv：按帧读到客户端的 bye 后按 `reply` 回写，`hold` 返回前连接不关。
-/// 例：`fake_server("", || sleep(800ms))` -> 不回执的旧版 gsdv。
+/// 例：`fake_server("", move || { held.recv(); })` -> 不回执、放行前不断开的旧版 gsdv。
 #[cfg(unix)]
 fn fake_server(
     reply: &'static str,
@@ -311,19 +311,23 @@ fn fake_server(
 #[cfg(unix)]
 #[test]
 fn old_gsdv_that_never_acks_times_out_quietly() {
-    let (path, server) = fake_server("", || std::thread::sleep(Duration::from_millis(800)));
-    let started = std::time::Instant::now();
+    // 旧版 gsdv：从不回执；连接一直开着，客户端返回后测试才显式放行。
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (path, server) = fake_server("", move || {
+        let _ = held.recv();
+    });
+    // 不依赖墙钟：hello 的时限为零（一开始就已过期），结论只取决于「没有回执 hello」。
     let outcome = client::send_oneshot_with(
         path.to_str().unwrap(),
         "p",
         &[json!({"op": "layout"})],
-        Duration::from_millis(300),
-        Duration::from_millis(600),
+        Duration::ZERO,
+        Duration::ZERO,
     )
     .unwrap();
     assert_eq!(outcome, AckOutcome::Unsupported);
-    assert!(started.elapsed() < Duration::from_millis(700));
     assert_eq!(report(&outcome, &[]).0, 0);
+    release.send(()).unwrap();
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
