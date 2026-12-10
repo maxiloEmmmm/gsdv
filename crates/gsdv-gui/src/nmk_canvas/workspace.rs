@@ -5,12 +5,12 @@ use gsdv_core::i18n::text as tr;
 
 /// Draw the workspace row: `◆ 工作区 <name>` previews the aggregate, `>_` opens the workspace
 /// N. Example: "◆ 工作区 orbit  >_".
-pub(super) fn row(
+pub(super) fn row<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
     graph: &Graph,
     index: usize,
-    busy: &impl Fn(&str) -> bool,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
     node_menu: &mut impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
     let node = &graph.nodes[index];
@@ -40,14 +40,20 @@ pub(super) fn row(
         if ant::tooltip(open.clone(), tr(view.language, "Open Agent terminal")).clicked() {
             action = Some(NmkCanvasAction::Select(node.id.clone()));
         }
-        if busy(&node.id) {
+        let state = activity(&node.id);
+        if state != NodeActivity::Idle {
             paint_activity(
                 ui,
                 pos2(title.rect.left() + 3.0, title.rect.center().y),
-                true,
+                state,
                 &theme,
             );
         }
+        // A provider retry of the workspace N is named on hover, like the M tab.
+        let title = match state.retry() {
+            Some(status) => ant::tooltip(title, status),
+            None => title,
+        };
         if node.questions > 0 {
             ant::typography(ui, ant::TextKind::Warning, tr(view.language, "Decision"));
         }

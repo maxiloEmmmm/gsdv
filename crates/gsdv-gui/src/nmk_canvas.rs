@@ -39,11 +39,44 @@ pub struct DesktopView<'a> {
     pub language: AppLanguage,
 }
 
+/// How a node's turns are going, painted as its activity dot (and status text where there is
+/// room). Example: k4's turn ended with a 429 -> `ProviderRetry("provider 繁忙，30 秒后重试（第 1 次）：…")`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeActivity<'a> {
+    /// No turn is running.
+    Idle,
+    /// A turn is running: the dot pulses in the primary color.
+    Busy,
+    /// A provider failure ended its last turn and gsdv re-delivers after a backoff; the text is
+    /// the node status the TUI shows in the terminal header (O-21).
+    ProviderRetry(&'a str),
+}
+
+impl<'a> NodeActivity<'a> {
+    /// Combine the runtime's busy flag and provider-retry status; the retry wins, as in M's K
+    /// profile. Example: `(true, Some("provider 繁忙…"))` -> `ProviderRetry`, `(true, None)` -> `Busy`.
+    pub fn of(busy: bool, retry: Option<&'a str>) -> Self {
+        match retry {
+            Some(status) => Self::ProviderRetry(status),
+            None if busy => Self::Busy,
+            None => Self::Idle,
+        }
+    }
+
+    /// The provider-retry status, if any. Example: `ProviderRetry("…429…")` -> `Some("…429…")`.
+    fn retry(self) -> Option<&'a str> {
+        match self {
+            Self::ProviderRetry(status) => Some(status),
+            Self::Idle | Self::Busy => None,
+        }
+    }
+}
+
 /// Draw the compact Workflow tree and the active manager group, returning at most one command.
-pub fn show(
+pub fn show<'s>(
     ui: &mut Ui,
     view: DesktopView<'_>,
-    busy: impl Fn(&str) -> bool,
+    activity: impl Fn(&str) -> NodeActivity<'s>,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
     let graph = view
@@ -63,7 +96,7 @@ pub fn show(
                 |ui| {
                     ui.set_height(upper);
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    action = navigation::show(ui, &view, graph, &busy, &mut node_menu);
+                    action = navigation::show(ui, &view, graph, &activity, &mut node_menu);
                 },
             );
             ui.separator();
@@ -114,7 +147,7 @@ pub fn show(
                     });
                 ui.separator();
             }
-            if let Some(next) = manager_group(ui, &view, graph, &busy, &mut node_menu) {
+            if let Some(next) = manager_group(ui, &view, graph, &activity, &mut node_menu) {
                 action = Some(next);
             }
         });
@@ -122,16 +155,16 @@ pub fn show(
 }
 
 /// Draw the manager and worker group below any pending replies, e.g. M1 -> K1.
-fn manager_group(
+fn manager_group<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
     graph: &Graph,
-    busy: &impl Fn(&str) -> bool,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
     mut node_menu: impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
     let mut action = None;
     ui.spacing_mut().item_spacing.y = 4.0;
-    if let Some(next) = manager_bar(ui, &view, graph, &busy, &mut node_menu) {
+    if let Some(next) = manager_bar(ui, view, graph, activity, &mut node_menu) {
         action = Some(next);
     }
     if let Some(pause) = &view.state.environment_pause {
@@ -184,7 +217,7 @@ fn manager_group(
                                 node,
                                 vec2(width, HEIGHT),
                                 view.selected == Some(&node.id),
-                                busy(&node.id),
+                                activity(&node.id),
                             );
                             if target.clicked() {
                                 action = Some(NmkCanvasAction::Select(node.id.clone()));
@@ -199,11 +232,11 @@ fn manager_group(
 }
 
 /// Draw a virtualized Workflow row with the same Ant Tree item as the normal Workflow sidebar.
-fn tree_row(
+fn tree_row<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
     node: &Node,
-    busy: &impl Fn(&str) -> bool,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
     title_active: bool,
     node_menu: &mut impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
@@ -390,14 +423,21 @@ fn tree_row(
     if open_agent {
         return Some(NmkCanvasAction::Select(node.id.clone()));
     }
-    if !document_row && busy(&node.id) {
-        paint_activity(
-            ui,
-            response.rect.left_center() + vec2(5.0, 0.0),
-            true,
-            &theme,
-        );
-    }
+    // Document rows animate their title instead of a busy dot; a provider retry is marked on
+    // every row (its N may be a Task or Step) and named on hover.
+    let state = activity(&node.id);
+    let dot = response.rect.left_center() + vec2(5.0, 0.0);
+    let response = match state {
+        NodeActivity::Busy if !document_row => {
+            paint_activity(ui, dot, state, &theme);
+            response
+        }
+        NodeActivity::ProviderRetry(status) => {
+            paint_activity(ui, dot, state, &theme);
+            ant::tooltip(response, status)
+        }
+        NodeActivity::Busy | NodeActivity::Idle => response,
+    };
     let mut action = None;
     ant::context_menu(ui, &response, |ui| {
         let commands = view
@@ -429,11 +469,11 @@ fn tree_row(
 }
 
 /// Show compact manager tabs plus the visible settings and overflow entries.
-fn manager_bar(
+fn manager_bar<'s>(
     ui: &mut Ui,
     view: &DesktopView<'_>,
     graph: &Graph,
-    busy: &impl Fn(&str) -> bool,
+    activity: &impl Fn(&str) -> NodeActivity<'s>,
     node_menu: &mut impl FnMut(&mut Ui, &str),
 ) -> Option<NmkCanvasAction> {
     let theme = ant::Theme::current(ui);
@@ -484,11 +524,17 @@ fn manager_bar(
                                         }),
                                 );
                                 let dot = pos2(tab.rect.left() + 3.0, tab.rect.center().y);
+                                let state = activity(&node.id);
                                 if confirmation {
                                     ui.painter().circle_filled(dot, 2.5, theme.warning.normal);
                                 } else {
-                                    paint_activity(ui, dot, busy(&node.id), &theme);
+                                    paint_activity(ui, dot, state, &theme);
                                 }
+                                // The tab is too narrow for the retry text: hovering names it.
+                                let tab = match state.retry() {
+                                    Some(status) => ant::tooltip(tab, status),
+                                    None => tab,
+                                };
                                 if tab.clicked() {
                                     action =
                                         Some(NmkCanvasAction::ActivateManager(node.id.clone()));
@@ -530,8 +576,16 @@ fn manager_bar(
     action
 }
 
-/// Render a worker card with optional dispatch text. Example: idle K2 shows its title once.
-fn worker_card(ui: &mut Ui, node: &Node, size: Vec2, selected: bool, busy: bool) -> Response {
+/// Render a worker card with optional dispatch text; a provider retry takes the second line in
+/// the warning color. Example: idle K2 shows its title once; k4 after a 429 -> "K4" over
+/// "provider 繁忙，30 秒后重试（第 1 次）：…".
+fn worker_card(
+    ui: &mut Ui,
+    node: &Node,
+    size: Vec2,
+    selected: bool,
+    activity: NodeActivity<'_>,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let theme = ant::Theme::current(ui);
     let fill = if selected {
@@ -553,7 +607,12 @@ fn worker_card(ui: &mut Ui, node: &Node, size: Vec2, selected: bool, busy: bool)
     let painter = ui
         .painter()
         .with_clip_rect(text_bounds.intersect(ui.clip_rect()));
-    let title_y = if node.description.is_empty() {
+    // Second line: the provider retry (warning) wins over the dispatch text (muted).
+    let detail = match activity.retry() {
+        Some(status) => Some((status, theme.warning.normal)),
+        None => (!node.description.is_empty()).then_some((node.description.as_str(), theme.muted)),
+    };
+    let title_y = if detail.is_none() {
         rect.height() / 2.0
     } else {
         15.0
@@ -565,47 +624,43 @@ fn worker_card(ui: &mut Ui, node: &Node, size: Vec2, selected: bool, busy: bool)
         metrics.font(ant::Size::Middle),
         theme.text,
     );
-    if !node.description.is_empty() {
+    if let Some((text, color)) = detail {
         painter.text(
             rect.min + vec2(8.0, 35.0),
             Align2::LEFT_CENTER,
-            &node.description,
+            text,
             metrics.font(ant::Size::Small),
-            theme.muted,
+            color,
         );
     }
     paint_activity(
         ui,
         pos2(rect.right() - 10.0, rect.top() + title_y),
-        busy,
+        activity,
         &theme,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &node.label));
-    let tooltip = if node.description.is_empty() {
-        &node.label
-    } else {
-        &node.description
-    };
-    ant::tooltip(response, tooltip)
+    // The card clips its second line; the tooltip carries the whole text.
+    match (activity.retry(), node.description.is_empty()) {
+        (Some(status), false) => ant::tooltip(response, &format!("{}\n{status}", node.description)),
+        (Some(status), true) => ant::tooltip(response, status),
+        (None, true) => ant::tooltip(response, &node.label),
+        (None, false) => ant::tooltip(response, &node.description),
+    }
 }
 
-/// Draw a muted or animated activity dot. Example: a running turn pulses in the primary color.
-fn paint_activity(ui: &Ui, center: egui::Pos2, busy: bool, theme: &ant::Theme) {
-    let radius = if busy {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(75));
-        let now = ui.input(|input| input.time);
-        3.0 + (now * 7.0).sin() as f32 * 0.7
-    } else {
-        2.5
+/// Draw a node's activity dot: a running turn pulses in the primary color, a provider retry is
+/// a steady warning dot, an idle node a muted one. Example: `Busy` -> pulsing blue dot.
+fn paint_activity(ui: &Ui, center: egui::Pos2, activity: NodeActivity<'_>, theme: &ant::Theme) {
+    let (radius, color) = match activity {
+        NodeActivity::Busy => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(75));
+            let now = ui.input(|input| input.time);
+            (3.0 + (now * 7.0).sin() as f32 * 0.7, theme.primary.normal)
+        }
+        NodeActivity::ProviderRetry(_) => (3.0, theme.warning.normal),
+        NodeActivity::Idle => (2.5, theme.muted),
     };
-    ui.painter().circle_filled(
-        center,
-        radius,
-        if busy {
-            theme.primary.normal
-        } else {
-            theme.muted
-        },
-    );
+    ui.painter().circle_filled(center, radius, color);
 }

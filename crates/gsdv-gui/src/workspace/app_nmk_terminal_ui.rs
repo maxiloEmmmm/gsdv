@@ -7,6 +7,7 @@ impl GsdvGuiApp {
     /// Render only the selected node's PTY. Example: reopening k1 uses its own process and selection buffer.
     pub(super) fn nmk_terminal_surface(&mut self, ui: &mut Ui, path: &Path, id: &str) {
         let language = self.common.app_language;
+        self.nmk_provider_retry_banner(ui, path, id);
         let mut discard = None;
         if let Some(rows) = self
             .common
@@ -182,6 +183,42 @@ impl GsdvGuiApp {
                 helix_dir,
             );
         }
+    }
+
+    /// Head the node's terminal with its provider failure while gsdv re-delivers after a backoff,
+    /// the GUI counterpart of the TUI terminal title (O-21). Nothing is drawn after a fine turn.
+    /// Example: k4 after a 429 -> warning banner "K4 · provider 繁忙，30 秒后重试（第 1 次）：…429…".
+    fn nmk_provider_retry_banner(&self, ui: &mut Ui, path: &Path, id: &str) {
+        let workspace = &self.common.workspace;
+        let Some(status) = workspace.nmk_provider_retry(path, id) else {
+            return;
+        };
+        let name = workspace
+            .slots
+            .iter()
+            .find(|slot| slot.data.path == path)
+            .zip(workspace.nmk_view(path))
+            .and_then(|(slot, view)| {
+                view.canvas
+                    .columns(&slot.data.nmk, &view.requirements, &view.facts)
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .map(|node| node.label.as_str())
+            })
+            .unwrap_or(id);
+        egui_antd::alert_with(
+            ui,
+            &format!("{name} · {status}"),
+            None,
+            egui_antd::AlertOptions {
+                status: egui_antd::Status::Warning,
+                show_icon: true,
+                banner: true,
+                ..Default::default()
+            },
+            |_| (),
+        );
     }
 
     /// Send user input to a node through the NMK input event. Example: `done\r` for an N.

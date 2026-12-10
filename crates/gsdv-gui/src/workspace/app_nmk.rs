@@ -61,7 +61,12 @@ impl GsdvGuiApp {
                     .unwrap_or(crate::workspace::nmk_model::FIRST_MANAGER),
                 language: self.common.app_language,
             },
-            |id| self.nmk_node_busy(&path, id),
+            |id| {
+                crate::nmk_canvas::NodeActivity::of(
+                    self.nmk_node_busy(&path, id),
+                    self.common.workspace.nmk_provider_retry(&path, id),
+                )
+            },
             |ui, id| {
                 // The workspace node opens the NMK overview Live Panel.
                 if id == crate::workspace::nmk_model::WORKSPACE_N
