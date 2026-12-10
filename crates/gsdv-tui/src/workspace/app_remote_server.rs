@@ -6,26 +6,4 @@
 use super::*;
 pub(super) use gsdv_core::workspace::remote::*;
 
-impl WorkspaceApp {
-    /// 处理 remote agent 图片输入。
-    pub(super) fn handle_remote_agent_image(
-        &mut self,
-        ctx: &FrontendWake,
-        input: RemoteAgentImage,
-    ) -> RemoteApiResult {
-        let RemoteAgentImage::Paste(target, paste) = input else {
-            return RemoteApiResult::Err(remote_bad_request(
-                "image",
-                "expected terminal clipboard",
-            ));
-        };
-        let bytes = if paste {
-            REMOTE_AGENT_IMAGE_PASTE_BYTES
-        } else {
-            &[]
-        };
-        self.handle_remote_agent_bytes(ctx, target, bytes, paste)
-    }
-}
-
 pub(super) use shared::remote_server::*;

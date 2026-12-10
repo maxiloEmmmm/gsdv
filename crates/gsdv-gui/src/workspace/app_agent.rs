@@ -92,7 +92,7 @@ impl GsdvGuiApp {
             .map(|slot| &slot.agent_slot)
             .cloned()
             .unwrap_or(AgentSlotId::Main);
-        self.restart_agent_slot(ctx, index, slot, resume);
+        self.restart_agent_slot(index, slot, resume);
     }
 }
 

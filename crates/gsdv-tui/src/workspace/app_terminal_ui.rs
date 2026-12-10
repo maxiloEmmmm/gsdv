@@ -23,10 +23,10 @@ impl WorkspaceApp {
                     self.set_tui_page(Page::Directory);
                     return Some(path);
                 }
-                self.open_terminal_file_line_in_helix(ctx, click, file, target, helix_work_dir);
+                self.open_terminal_file_line_in_helix(click, file, target, helix_work_dir);
                 self.set_tui_page(Page::Helix);
             }
-            TerminalOutputClick::RevealPath(path) => self.spawn_reveal_path_task(ctx, path),
+            TerminalOutputClick::RevealPath(path) => self.spawn_reveal_path_task(path),
             TerminalOutputClick::Url(url) => self.open_terminal_url_in_browser(&url),
             TerminalOutputClick::PathCandidate(_) => {}
         }

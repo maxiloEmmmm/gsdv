@@ -109,7 +109,7 @@ impl GsdvGuiApp {
             .iter()
             .map(|slot| (slot.id, slot.data.path.clone()))
             .collect();
-        self.spawn_workspace_add_task(ctx, path, self.common.default_agent_kind, existing_paths);
+        self.spawn_workspace_add_task(path, self.common.default_agent_kind, existing_paths);
     }
 
     /// 打开目录选择器并派发本地 workspace 目录切换任务。
@@ -149,7 +149,6 @@ impl GsdvGuiApp {
             .map(|slot| (slot.id, slot.data.path.clone()))
             .collect();
         self.spawn_workspace_directory_change_task(
-            ctx,
             self.common.workspace.slots[index].id,
             old_path,
             new_path,

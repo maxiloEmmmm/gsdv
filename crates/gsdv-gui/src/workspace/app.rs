@@ -613,11 +613,11 @@ impl GsdvGuiApp {
         let repaint = self.repaint_controller.clone();
         self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.spawn_external_hook_server(ctx.clone());
+        self.spawn_external_hook_server();
         for index in 0..self.common.workspace.slots.len() {
             self.common.workspace.restore_nmk_mode(index);
         }
-        self.restart_remote_server(ctx, false);
+        self.restart_remote_server(false);
     }
 
     fn new_with_font_settings(
@@ -987,7 +987,7 @@ impl eframe::App for GsdvGuiApp {
         log_egui_repaint_causes(&ctx);
         self.enqueue_consumed_frame_shortcuts(&ctx);
         self.process_update_events(&ctx);
-        self.process_workspace_store_writer(&ctx);
+        self.process_workspace_store_writer();
         self.sync_live_panel_view();
         self.paint_update_frame(ui);
         // Rendering may call ctl methods directly; their effects run before the frame closes.
@@ -1193,8 +1193,6 @@ mod app_test;
 #[path = "event_loop_test.rs"]
 mod event_loop_test;
 
-type FrontendWake = egui::Context;
-
 impl std::ops::Deref for GsdvGuiApp {
     type Target = shared::WorkspaceController;
     fn deref(&self) -> &Self::Target {
@@ -1227,16 +1225,4 @@ impl GsdvGuiApp {
         let _ = self.app_event_tx.send(event);
     }
 }
-impl WorkspaceHost for GsdvGuiApp {
-    type Context = FrontendWake;
-    fn handle_remote_agent_image(
-        &mut self,
-        ctx: &FrontendWake,
-        input: RemoteAgentImage,
-    ) -> RemoteApiResult {
-        self.handle_remote_agent_image(ctx, input)
-    }
-    fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
-        self.process_pending_settings_side_effects(ctx)
-    }
-}
+impl WorkspaceHost for GsdvGuiApp {}

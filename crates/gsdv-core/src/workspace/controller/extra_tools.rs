@@ -40,16 +40,15 @@ pub trait ExtraToolsActions: WorkspaceHost {
         next
     }
     /// 派发外置工具扫描和 value 刷新任务。
-    fn process_extra_tools(&mut self, ctx: &Self::Context) {
+    fn process_extra_tools(&mut self) {
         if self.extra_tools_scan_due() {
-            self.spawn_extra_tools_scan_task(ctx);
+            self.spawn_extra_tools_scan_task();
         }
-        self.spawn_due_extra_tool_value_tasks(ctx);
+        self.spawn_due_extra_tool_value_tasks();
     }
     /// 合并外置工具扫描结果。
     fn apply_extra_tools_scan_result(
         &mut self,
-        _ctx: &Self::Context,
         workspace_path: Option<PathBuf>,
         result: Result<ExtraToolsScanResult, String>,
     ) {
@@ -77,12 +76,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 合并单个 value 刷新结果。
-    fn apply_extra_tool_value_result(
-        &mut self,
-        _ctx: &Self::Context,
-        key: ExtraToolKey,
-        result: Result<String, String>,
-    ) {
+    fn apply_extra_tool_value_result(&mut self, key: ExtraToolKey, result: Result<String, String>) {
         let mut notification = None;
         if let Some(card) = self.extra_tool_card_mut(&key) {
             card.value_in_flight = false;
@@ -116,7 +110,6 @@ pub trait ExtraToolsActions: WorkspaceHost {
     /// 合并 action 执行结果并触发一次 value 刷新。
     fn apply_extra_tool_action_result(
         &mut self,
-        ctx: &Self::Context,
         key: ExtraToolKey,
         action: String,
         result: ExtraToolActionResult,
@@ -135,7 +128,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         let label = label.unwrap_or_else(|| key.path.display().to_string());
         self.push_extra_tool_action_notifications(&label, &action, &result);
         if let Some(refresh_key) = refresh_key {
-            self.spawn_extra_tool_value_task(ctx, refresh_key);
+            self.spawn_extra_tool_value_task(refresh_key);
         }
         self.request_app_repaint();
     }
@@ -179,7 +172,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .find(|card| &card.key == key)
     }
     /// 启动目录扫描后台任务。
-    fn spawn_extra_tools_scan_task(&mut self, _ctx: &Self::Context) {
+    fn spawn_extra_tools_scan_task(&mut self) {
         if self.extra_tools.scan_in_flight {
             return;
         }
@@ -203,7 +196,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 启动所有到期 value 刷新任务。
-    fn spawn_due_extra_tool_value_tasks(&mut self, ctx: &Self::Context) {
+    fn spawn_due_extra_tool_value_tasks(&mut self) {
         let now = Instant::now();
         let keys = self
             .extra_tool_cards()
@@ -217,11 +210,11 @@ pub trait ExtraToolsActions: WorkspaceHost {
             .map(|card| card.key.clone())
             .collect::<Vec<_>>();
         for key in keys {
-            self.spawn_extra_tool_value_task(ctx, key);
+            self.spawn_extra_tool_value_task(key);
         }
     }
     /// 启动单个 value 刷新任务。
-    fn spawn_extra_tool_value_task(&mut self, _ctx: &Self::Context, key: ExtraToolKey) {
+    fn spawn_extra_tool_value_task(&mut self, key: ExtraToolKey) {
         let Some(card) = self.extra_tool_card_mut(&key) else {
             return;
         };
@@ -250,7 +243,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 启动单个 action 后台任务。
-    fn start_extra_tool_action(&mut self, _ctx: &Self::Context, key: ExtraToolKey, action: String) {
+    fn start_extra_tool_action(&mut self, key: ExtraToolKey, action: String) {
         let workspace_path = self
             .current_workspace()
             .map(|workspace| workspace.path.clone());
@@ -299,7 +292,7 @@ pub trait ExtraToolsActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// 请求中断当前 action。
-    fn interrupt_extra_tool_action(&mut self, _ctx: &Self::Context, key: ExtraToolKey) {
+    fn interrupt_extra_tool_action(&mut self, key: ExtraToolKey) {
         let mut label = None;
         if let Some(card) = self.extra_tool_card_mut(&key) {
             label = Some(card.label.clone());

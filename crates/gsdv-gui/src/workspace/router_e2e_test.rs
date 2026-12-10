@@ -161,7 +161,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
     assert!(request.nmk_mode);
     assert!(request.terminal_input_target.is_none());
     assert!(process_input_runtime_request(request).is_empty());
-    app.spawn_terminal_host_for_workspace(&ctx, 0, TerminalSurfaceKind::Agent);
+    app.spawn_terminal_host_for_workspace(0, TerminalSurfaceKind::Agent);
     assert!(
         app.common
             .workspace

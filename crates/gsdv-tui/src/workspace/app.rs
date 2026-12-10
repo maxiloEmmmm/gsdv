@@ -151,11 +151,11 @@ impl WorkspaceApp {
         let repaint = self.repaint_controller.clone();
         self.chart_deps
             .set_wake(move || repaint.request_repaint(&chart_ctx));
-        self.spawn_external_hook_server(ctx.clone());
+        self.spawn_external_hook_server();
         for index in 0..self.common.workspace.slots.len() {
             self.common.workspace.restore_nmk_mode(index);
         }
-        self.restart_remote_server(ctx, false);
+        self.restart_remote_server(false);
     }
 
     /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
@@ -318,16 +318,4 @@ impl WorkspaceApp {
         let _ = self.app_event_tx.send(event);
     }
 }
-impl WorkspaceHost for WorkspaceApp {
-    type Context = FrontendWake;
-    fn handle_remote_agent_image(
-        &mut self,
-        ctx: &FrontendWake,
-        input: RemoteAgentImage,
-    ) -> RemoteApiResult {
-        self.handle_remote_agent_image(ctx, input)
-    }
-    fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
-        self.process_pending_settings_side_effects(ctx)
-    }
-}
+impl WorkspaceHost for WorkspaceApp {}

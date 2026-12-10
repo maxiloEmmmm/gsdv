@@ -8,43 +8,20 @@ use crate::workspace::hook;
 use std::fs;
 
 impl GsdvGuiApp {
-    /// 派发设置 UI 控件请求的持久化任务。
-    pub(super) fn process_pending_settings_side_effects(&mut self, ctx: &egui::Context) {
-        if self.common.pending_runtime_settings_save {
-            self.common.pending_runtime_settings_save = false;
-            // 设置编辑已入队；禁用时在同一 drain 内复位时钟并移除旧的休息浮层。
-            if !self.common.runtime_settings.pomodoro_enabled {
-                self.common.pomodoro.start_working(Instant::now());
-            }
-            self.sync_pomodoro_overlay();
-            self.spawn_runtime_settings_save(self.common.runtime_settings.clone());
+    /// Apply and persist edited font settings (desktop only), after the shared settings pass.
+    ///
+    /// Example: Settings changes the editor font -> fonts rebuilt off-thread, settings saved.
+    pub(super) fn process_pending_font_settings(&mut self, ctx: &egui::Context) {
+        if !self.pending_font_settings_save {
+            return;
         }
-        if self.common.pending_language_settings_save {
-            self.common.pending_language_settings_save = false;
-            self.spawn_app_language_save(self.common.app_language);
-        }
-        if self.pending_font_settings_save {
-            self.pending_font_settings_save = false;
-            self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
-            let settings = self.font_settings.clone();
-            gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
-                let _ =
-                    gsdv_core::task::spawn_blocking(move || data::save_font_settings(&settings))
-                        .await;
-            });
-        }
-        if self.common.pending_network_settings_save {
-            self.common.pending_network_settings_save = false;
-            self.spawn_network_settings_save(self.common.workspace.network_settings.clone());
-        }
-        if self.common.pending_remote_server_restart {
-            self.common.pending_remote_server_restart = false;
-            self.restart_remote_server(ctx, true);
-        }
-        if self.common.pending_default_agent_kind_save {
-            self.common.pending_default_agent_kind_save = false;
-            self.spawn_default_agent_kind_save(self.common.default_agent_kind);
-        }
+        self.pending_font_settings_save = false;
+        self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
+        let settings = self.font_settings.clone();
+        gsdv_core::task::spawn_on(&self.common.workspace.background_runtime, async move {
+            let _ =
+                gsdv_core::task::spawn_blocking(move || data::save_font_settings(&settings)).await;
+        });
     }
 
     /// 为 UI 输入中编辑过的文档重建 Markdown 派生数据。

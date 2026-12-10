@@ -480,7 +480,7 @@ pub async fn pump_panel_frames<R: tokio::io::AsyncRead + Unpin>(
 /// Shared tasks operations for a workspace event loop.
 pub trait TasksActions: WorkspaceHost {
     /// 启动 app 级 hook server，接收 Helix 等外部 hook 数据。
-    fn spawn_external_hook_server(&self, _context: Self::Context) {
+    fn spawn_external_hook_server(&self) {
         let repaint_ctx = self.port.clone();
         let tx = self.events.clone();
 
@@ -494,11 +494,7 @@ pub trait TasksActions: WorkspaceHost {
     ///
     /// 按打开的文档而不是 `selected_file` 判断：TUI Workflow 视图会改选中项，Dir 预览仍显示原文件。
     /// 例：`README.md` 在外部改写、编辑器干净 -> 后台重读；有未保存修改 -> 保留本地内容。
-    fn reload_clean_selected_documents(
-        &mut self,
-        _ctx: &Self::Context,
-        dirty_workspaces: &BTreeSet<usize>,
-    ) {
+    fn reload_clean_selected_documents(&mut self, dirty_workspaces: &BTreeSet<usize>) {
         for index in dirty_workspaces {
             let Some(slot) = self.workspace.slots.get(*index) else {
                 continue;
@@ -524,11 +520,7 @@ pub trait TasksActions: WorkspaceHost {
         self.request_app_repaint();
     }
     /// Dispatches outline refreshes whose workspace roots emitted filesystem events.
-    fn spawn_outline_refresh_tasks(
-        &mut self,
-        _ctx: &Self::Context,
-        dirty_workspaces: BTreeSet<usize>,
-    ) {
+    fn spawn_outline_refresh_tasks(&mut self, dirty_workspaces: BTreeSet<usize>) {
         for index in dirty_workspaces {
             let Some(slot) = self.workspace.slots.get_mut(index) else {
                 continue;
@@ -570,20 +562,19 @@ pub trait TasksActions: WorkspaceHost {
         }
     }
     /// 保存 memo 编辑器请求的 memo 修改。
-    fn process_pending_memo_saves(&mut self, ctx: &Self::Context) {
+    fn process_pending_memo_saves(&mut self) {
         for index in 0..self.workspace.slots.len() {
             let slot = &mut self.workspace.slots[index];
             if !std::mem::take(&mut slot.memo_save_pending) {
                 continue;
             }
             let (path, memo) = (slot.data.path.clone(), slot.data.memo.clone());
-            self.spawn_memo_save_task(ctx, index, path, memo);
+            self.spawn_memo_save_task(index, path, memo);
         }
     }
     /// 后台规范化并加载待添加的 workspace。
     fn spawn_workspace_add_task(
         &self,
-        _ctx: &Self::Context,
         path: PathBuf,
         agent_kind: AgentKind,
         existing_paths: Vec<(WorkspaceId, PathBuf)>,
@@ -623,7 +614,6 @@ pub trait TasksActions: WorkspaceHost {
     /// 例：`/repo/a -> /repo/b` 会生成新 root 的目录派生状态。
     fn spawn_workspace_directory_change_task(
         &self,
-        _ctx: &Self::Context,
         ws: WorkspaceId,
         old_path: PathBuf,
         new_path: PathBuf,
@@ -681,13 +671,7 @@ pub trait TasksActions: WorkspaceHost {
         )
     }
     /// Dispatches memo persistence away from the egui update path.
-    fn spawn_memo_save_task(
-        &self,
-        _ctx: &Self::Context,
-        index: usize,
-        workspace_path: PathBuf,
-        memo: String,
-    ) {
+    fn spawn_memo_save_task(&self, index: usize, workspace_path: PathBuf, memo: String) {
         let ws = self.workspace.slots[index].id;
         let tx = self.events.clone();
         let repaint_ctx = self.port.clone();
@@ -746,12 +730,7 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// 将关闭 workspace 的 sidecar 删除派发到后台。
-    fn spawn_workspace_close_sidecar_delete_task(
-        &self,
-        _ctx: &Self::Context,
-        ws: WorkspaceId,
-        workspace_path: PathBuf,
-    ) {
+    fn spawn_workspace_close_sidecar_delete_task(&self, ws: WorkspaceId, workspace_path: PathBuf) {
         let tx = self.events.clone();
         let repaint_ctx = self.port.clone();
 
@@ -768,7 +747,6 @@ pub trait TasksActions: WorkspaceHost {
     /// Dispatches terminal host creation away from render paths.
     fn spawn_terminal_host_task(
         &mut self,
-        ctx: &Self::Context,
         key: TerminalSpawnKey,
         workspace: TerminalWorkspaceMetadata,
     ) {
@@ -797,7 +775,7 @@ pub trait TasksActions: WorkspaceHost {
 
         let theme_mode = self.workspace.theme_mode;
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
-        let terminal_event_sink = self.terminal_runtime_event_sink(ctx);
+        let terminal_event_sink = self.terminal_runtime_event_sink();
         let tx = self.events.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || {
@@ -871,7 +849,6 @@ pub trait TasksActions: WorkspaceHost {
     /// Dispatches Helix terminal creation away from render paths.
     fn spawn_helix_host_task(
         &mut self,
-        ctx: &Self::Context,
         key: TerminalSpawnKey,
         workspace: TerminalWorkspaceMetadata,
         spec: HelixLaunchSpec,
@@ -893,7 +870,7 @@ pub trait TasksActions: WorkspaceHost {
 
         let theme_mode = self.workspace.theme_mode;
         let terminal_runtime_handle = self.workspace.background_runtime.handle().clone();
-        let terminal_event_sink = self.terminal_runtime_event_sink(ctx);
+        let terminal_event_sink = self.terminal_runtime_event_sink();
         let tx = self.events.clone();
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let result = crate::task::spawn_blocking(move || {
@@ -915,7 +892,7 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// 创建 terminal runtime 向唯一 AppEvent 队列投递事件的出口。
-    fn terminal_runtime_event_sink(&self, _ctx: &Self::Context) -> TerminalRuntimeEventSink {
+    fn terminal_runtime_event_sink(&self) -> TerminalRuntimeEventSink {
         let tx = self.events.clone();
         let repaint_ctx = self.port.clone();
 
@@ -928,7 +905,6 @@ pub trait TasksActions: WorkspaceHost {
     /// 后台构建终端文件点击需要的 Helix 启动参数。
     fn spawn_terminal_file_helix_spec_task(
         &self,
-        _ctx: &Self::Context,
         workspace_index: usize,
         workspace_dir: PathBuf,
         file: PathBuf,
@@ -967,7 +943,6 @@ pub trait TasksActions: WorkspaceHost {
     /// 后台分类终端路径点击，避免 render 路径读取文件 metadata。
     fn spawn_terminal_output_path_classify_task(
         &self,
-        _ctx: &Self::Context,
         workspace_index: usize,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
@@ -1003,7 +978,6 @@ pub trait TasksActions: WorkspaceHost {
     /// 适用场景：TUI 点击 `src/main.rs:12`。示例：Agent 根目录 -> 绝对文件目标。
     fn spawn_tui_terminal_output_path_classify_task(
         &self,
-        _ctx: &Self::Context,
         workspace_index: usize,
         click: TerminalFileLineClick,
         helix_work_dir: Option<PathBuf>,
@@ -1037,7 +1011,7 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// Dispatches `hx` availability detection away from event handling.
-    fn spawn_helix_binary_check_task(&mut self, _ctx: &Self::Context, request: HelixOpenRequest) {
+    fn spawn_helix_binary_check_task(&mut self, request: HelixOpenRequest) {
         self.pending_helix_open_request = Some(request);
         if self.helix_binary_check_in_flight {
             return;
@@ -1060,7 +1034,7 @@ pub trait TasksActions: WorkspaceHost {
         });
     }
     /// Dispatches file-manager reveal command away from event handling.
-    fn spawn_reveal_path_task(&self, _ctx: &Self::Context, absolute: PathBuf) {
+    fn spawn_reveal_path_task(&self, absolute: PathBuf) {
         let tx = self.events.clone();
         let repaint_ctx = self.port.clone();
 

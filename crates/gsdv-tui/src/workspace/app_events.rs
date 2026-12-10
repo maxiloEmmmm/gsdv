@@ -62,7 +62,7 @@ impl WorkspaceApp {
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
     pub(super) fn handle_app_event(&mut self, ctx: &FrontendWake, event: AppEvent) {
         if let AppEvent::Workspace(event) = event {
-            self.handle_workspace_event(ctx, event);
+            self.handle_workspace_event(event);
             return;
         }
         match event {

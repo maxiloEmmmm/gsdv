@@ -2066,7 +2066,7 @@ impl GsdvGuiApp {
                     self.set_active_app_dialog(next);
                 }
                 if restart_network {
-                    self.restart_open_terminal_hosts_for_network_settings(ctx);
+                    self.restart_open_terminal_hosts_for_network_settings();
                 }
                 if let Some(command) = command {
                     self.apply_dialog_command(ctx, command);
@@ -2117,13 +2117,13 @@ impl GsdvGuiApp {
                 self.discard_and_open_file(target);
             }
             DialogCommand::SaveWorkflowThenSelect(target, open_mode) => {
-                self.save_active_workflow_step_with_mode(ctx, Some(target), open_mode);
+                self.save_active_workflow_step_with_mode(Some(target), open_mode);
             }
             DialogCommand::DiscardWorkflowThenSelect(target, open_mode) => {
-                self.open_workflow_target_now_with_mode(ctx, target, open_mode);
+                self.open_workflow_target_now_with_mode(target, open_mode);
             }
             DialogCommand::MutateWorkflow(request) => {
-                self.request_workflow_mutation(ctx, request);
+                self.request_workflow_mutation(request);
             }
             DialogCommand::CreateMarkdown(dir, name) => {
                 self.create_markdown_file(dir, name);
@@ -2138,19 +2138,19 @@ impl GsdvGuiApp {
                 self.delete_outline_path(path, is_dir);
             }
             DialogCommand::CloseWorkspace(index) => {
-                self.close_workspace(ctx, index);
+                self.close_workspace(index);
             }
             DialogCommand::CloseAgentColumn(index, column_id) => {
-                self.remove_agent_column(ctx, index, &column_id);
+                self.remove_agent_column(index, &column_id);
             }
             DialogCommand::CloseAgent(index, id) => {
-                self.remove_subagent(ctx, index, &id);
+                self.remove_subagent(index, &id);
             }
             DialogCommand::RenameAgent(index, id, name) => {
                 self.rename_subagent(index, &id, name);
             }
             DialogCommand::CloseAgentRow(index, row_index) => {
-                self.remove_agent_row(ctx, index, row_index);
+                self.remove_agent_row(index, row_index);
             }
             DialogCommand::AddAgent(
                 index,
@@ -2175,7 +2175,6 @@ impl GsdvGuiApp {
                     .map(|(_, binding)| binding);
                 if let Some(binding) = workflow_binding {
                     self.add_workflow_agent(
-                        ctx,
                         index,
                         binding,
                         name,
@@ -2190,7 +2189,6 @@ impl GsdvGuiApp {
                     );
                 } else {
                     self.add_subagent(
-                        ctx,
                         index,
                         column_id,
                         name,
@@ -2206,19 +2204,19 @@ impl GsdvGuiApp {
                 }
             }
             DialogCommand::RestartAgent(index, slot, resume) => {
-                self.restart_agent_slot(ctx, index, slot, resume);
+                self.restart_agent_slot(index, slot, resume);
             }
             DialogCommand::SwitchAgent(index, slot, next_kind) => {
-                self.switch_agent_slot_kind(ctx, index, slot, next_kind);
+                self.switch_agent_slot_kind(index, slot, next_kind);
             }
             DialogCommand::SetAgentModel(index, slot, model) => {
-                self.set_agent_slot_model(ctx, index, slot, model);
+                self.set_agent_slot_model(index, slot, model);
             }
             DialogCommand::SetAgentModelProvider(index, slot, model_provider) => {
-                self.set_agent_slot_model_provider(ctx, index, slot, model_provider);
+                self.set_agent_slot_model_provider(index, slot, model_provider);
             }
             DialogCommand::SetAgentWorkDir(index, slot, work_dir) => {
-                self.set_agent_slot_work_dir(ctx, index, slot, work_dir);
+                self.set_agent_slot_work_dir(index, slot, work_dir);
             }
             DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir) => {
                 self.set_agent_slot_helix_work_dir(index, slot, work_dir);

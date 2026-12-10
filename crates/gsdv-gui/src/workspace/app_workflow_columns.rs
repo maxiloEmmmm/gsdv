@@ -245,10 +245,10 @@ impl GsdvGuiApp {
             if let Some(binding) =
                 crate::workspace::workflow::workflow_agent_binding(&tree, &target)
             {
-                self.destroy_workflow_agent(ui.ctx(), self.active_workspace(), &binding.target);
+                self.destroy_workflow_agent(self.active_workspace(), &binding.target);
             }
         } else if let Some(target) = open_agent_target {
-            self.request_workflow_agent(ui.ctx(), target);
+            self.request_workflow_agent(target);
         } else if let Some(dialog) = context_dialog {
             self.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {

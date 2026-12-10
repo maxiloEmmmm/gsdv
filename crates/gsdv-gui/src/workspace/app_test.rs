@@ -762,7 +762,7 @@ fn pomodoro_work_timeout_starts_rest_directly() {
         - pomodoro_work_duration(&app.common.runtime_settings)
         - Duration::from_secs(1);
 
-    app.process_pomodoro_state(&egui::Context::default());
+    app.process_pomodoro_state();
 
     assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
 }
@@ -784,7 +784,7 @@ fn pomodoro_quiet_wait_starts_rest_after_ten_silent_seconds() {
         .pomodoro
         .wait_for_rest_quiet(Instant::now() - POMODORO_REST_QUIET_DURATION);
 
-    app.process_pomodoro_state(&egui::Context::default());
+    app.process_pomodoro_state();
 
     assert_eq!(app.common.pomodoro.phase, PomodoroPhase::Resting);
     assert!(app.common.pomodoro.phase_started_at.elapsed() < Duration::from_secs(1));
@@ -2028,14 +2028,14 @@ fn file_check_reloads_clean_selected_markdown_document() {
         }
     };
 
-    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    app.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
         !app.common.workspace.slots[0].file_check.running
     });
     assert_eq!(app.common.workspace.slots[0].document.text, "old text\n");
 
     fs::write(root.join("note.md"), "newer text\n").unwrap();
-    app.check_files(&ctx, ws, FileCheckMode::Stat);
+    app.check_files(ws, FileCheckMode::Stat);
     drain_until(&mut app, &|app| {
         app.common.workspace.slots[0].document.text == "newer text\n"
     });

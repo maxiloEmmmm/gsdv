@@ -32,7 +32,7 @@ impl GsdvGuiApp {
                     Some(AppDialog::WorkflowQuickModal)
                 ) || self.workflow_task_surface_visible()
                 {
-                    self.save_active_workflow_step(ctx, None);
+                    self.save_active_workflow_step(None);
                 } else {
                     self.save_active_document();
                 }
@@ -192,7 +192,7 @@ impl GsdvGuiApp {
                 WorkspaceEvent::SyncTerminalEventRepaintFlags,
             ));
         } else if self.current_workspace().is_some() {
-            self.open_workspace_helix_drawer(ctx);
+            self.open_workspace_helix_drawer();
         }
     }
 
@@ -219,7 +219,7 @@ impl GsdvGuiApp {
             file: target.file,
             line: target.line,
         };
-        self.open_terminal_file_helix_drawer(ctx, spec);
+        self.open_terminal_file_helix_drawer(spec);
     }
 }
 

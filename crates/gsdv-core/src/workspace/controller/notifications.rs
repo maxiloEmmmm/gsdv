@@ -52,7 +52,7 @@ pub trait NotificationsActions: WorkspaceHost {
     /// Apply a shared NMK request in the event drain; frontend-only surfaces become effects.
     ///
     /// Example: `EntryError("/r", TooOld)` for an open workspace -> `Effect::NmkNotice{kind: EntryError}`.
-    fn apply_nmk_presentation(&mut self, ctx: &Self::Context, event: Presentation) {
+    fn apply_nmk_presentation(&mut self, event: Presentation) {
         match event {
             Presentation::Repaint => self.mark_render_dirty(),
             Presentation::Toast(message, level) => self.push_toast(message, level),
@@ -81,18 +81,18 @@ pub trait NotificationsActions: WorkspaceHost {
             Presentation::Models(path) => self.push_effect(Effect::NmkModels(path)),
             Presentation::Refresh(path) => {
                 if let Some(i) = self.workspace.slot_index_by_path(&path) {
-                    self.request_workflow_tree_refresh(ctx, i);
+                    self.request_workflow_tree_refresh(i);
                 }
             }
             Presentation::Rescan(path) => {
                 if let Some(i) = self.workspace.slot_index_by_path(&path) {
-                    self.request_workflow_tree_refresh_with_scan(ctx, i, true);
+                    self.request_workflow_tree_refresh_with_scan(i, true);
                 }
             }
             Presentation::CheckFiles(path) => {
                 if let Some(i) = self.workspace.slot_index_by_path(&path) {
                     let ws = self.workspace.slots[i].id;
-                    self.check_files(ctx, ws, FileCheckMode::Stat);
+                    self.check_files(ws, FileCheckMode::Stat);
                 }
             }
             Presentation::Resume(path, selected) => {

@@ -1,16 +1,12 @@
 //! Native integration points and the state consumed by workspace actions.
 use super::*;
-/// Frontend operations which need a native window, overlay, or document renderer.
+/// A frontend app that owns one `WorkspaceController`; core actions run on it through `DerefMut`.
+///
+/// It carries no callbacks: frontend work leaves core as `Effect`s or through `FrontendPort`.
+/// Example: `impl WorkspaceHost for GsdvGuiApp {}`.
 pub trait WorkspaceHost:
     std::ops::DerefMut<Target = WorkspaceController> + Sized + 'static
 {
-    type Context: Clone + Send + Sync + 'static;
-    fn handle_remote_agent_image(
-        &mut self,
-        ctx: &Self::Context,
-        input: RemoteAgentImage,
-    ) -> RemoteApiResult;
-    fn process_pending_settings_side_effects(&mut self, ctx: &Self::Context);
 }
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.

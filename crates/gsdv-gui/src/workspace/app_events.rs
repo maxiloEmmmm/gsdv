@@ -386,16 +386,18 @@ impl GsdvGuiApp {
                         target,
                         WorkflowTargetOpenMode::NmkStep,
                     ),
-                    None => self.handle_workspace_event(
-                        ctx,
-                        WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
-                            path,
-                            gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
-                        )),
-                    ),
+                    None => self.handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
+                        path,
+                        gsdv_core::nmk_canvas::NmkCanvasAction::PreviewStep(Some(id)),
+                    ))),
                 }
             }
-            AppEvent::Workspace(event) => self.handle_workspace_event(ctx, event),
+            AppEvent::Workspace(WorkspaceEvent::ProcessPendingSettingsSideEffects) => {
+                self.handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);
+                // The font branch is desktop state: it runs in the same event, after the shared pass.
+                self.process_pending_font_settings(ctx);
+            }
+            AppEvent::Workspace(event) => self.handle_workspace_event(event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
             AppEvent::MarkdownParsed {
                 ws,

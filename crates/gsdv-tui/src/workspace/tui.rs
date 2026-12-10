@@ -589,14 +589,14 @@ impl WorkspaceApp {
                 }
                 self.set_agent_focus(workspace_index, row_index, column_index);
                 self.set_active_agent_slot(workspace_index, slot.clone());
-                self.ensure_agent_terminal_host(ctx, workspace_index, &slot);
+                self.ensure_agent_terminal_host(workspace_index, &slot);
             }
             TuiAppAction::SelectSpotlightAgent {
                 workspace_index,
                 slot,
             } => {
                 self.prepare_spotlight_workspace(workspace_index, slot.clone());
-                self.ensure_agent_terminal_host(ctx, workspace_index, &slot);
+                self.ensure_agent_terminal_host(workspace_index, &slot);
             }
             TuiAppAction::ToggleWorkspaceFocus(index) => self.toggle_workspace_focus(index),
             TuiAppAction::AddWorkspace(path) => {
@@ -607,7 +607,7 @@ impl WorkspaceApp {
                     .iter()
                     .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
-                self.spawn_workspace_add_task(ctx, path, self.common.default_agent_kind, existing);
+                self.spawn_workspace_add_task(path, self.common.default_agent_kind, existing);
             }
             TuiAppAction::CreateDirectoryEntry { path, owner, kind } => {
                 directory_picker::spawn_create(self, path, owner, kind);
@@ -622,7 +622,7 @@ impl WorkspaceApp {
                 {
                     set_outline_directory_expanded(&mut workspace.outline, &key);
                 }
-                self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([index]));
+                self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
             }
             TuiAppAction::OpenMarkdown { index, path } => {
                 self.switch_workspace(index);
@@ -642,7 +642,6 @@ impl WorkspaceApp {
                         };
                         let helix_work_dir = self.agent_slot_helix_work_dir(index, &slot);
                         self.spawn_tui_terminal_output_path_classify_task(
-                            ctx,
                             index,
                             click,
                             helix_work_dir,
@@ -679,9 +678,7 @@ impl WorkspaceApp {
                         .or_else(|| ws.nmk.worktrees.get(&id).map(|tree| tree.cwd.clone()));
                     metadata.helix_work_dir =
                         ws.nmk.worktrees.get(&id).map(|tree| tree.cwd.clone());
-                    self.spawn_tui_terminal_output_path_classify_task(
-                        ctx, index, file, dir, metadata,
-                    );
+                    self.spawn_tui_terminal_output_path_classify_task(index, file, dir, metadata);
                 } else {
                     self.queue_app_event(AppEvent::Workspace(
                         WorkspaceEvent::TerminalOutputPathClassified {
@@ -695,7 +692,7 @@ impl WorkspaceApp {
             }
             TuiAppAction::OpenWorkspaceHelix { index } => {
                 self.switch_workspace(index);
-                self.open_workspace_helix_drawer(ctx);
+                self.open_workspace_helix_drawer();
             }
             TuiAppAction::SaveMarkdown { index, path, text } => {
                 self.switch_workspace(index);
@@ -725,7 +722,7 @@ impl WorkspaceApp {
             }
             TuiAppAction::OpenWorkflowTarget { index, target } => {
                 self.switch_workspace(index);
-                self.open_workflow_target_now(ctx, target);
+                self.open_workflow_target_now(target);
             }
             TuiAppAction::SaveWorkflowMarkdown {
                 index,
@@ -733,7 +730,7 @@ impl WorkspaceApp {
                 text,
             } => {
                 self.switch_workspace(index);
-                self.open_workflow_target_now(ctx, target.clone());
+                self.open_workflow_target_now(target.clone());
                 if let Some(state) = self
                     .common
                     .workspace
@@ -756,15 +753,15 @@ impl WorkspaceApp {
                         | WorkflowSelectionTarget::Project { .. } => return,
                     }
                 }
-                self.save_active_workflow_step(ctx, None);
+                self.save_active_workflow_step(None);
             }
             TuiAppAction::WorkflowMutation { index, request } => {
                 self.switch_workspace(index);
-                self.request_workflow_mutation(ctx, request);
+                self.request_workflow_mutation(request);
             }
             TuiAppAction::OpenWorkflowAgent { index, target } => {
                 self.switch_workspace(index);
-                self.request_workflow_agent(ctx, target);
+                self.request_workflow_agent(target);
             }
             TuiAppAction::AddWorkflowAgent {
                 index,
@@ -775,7 +772,7 @@ impl WorkspaceApp {
                 self.add_tui_workflow_agent(ctx, index, binding, value);
             }
             TuiAppAction::DestroyWorkflowAgent { index, target } => {
-                self.destroy_workflow_agent(ctx, index, &target);
+                self.destroy_workflow_agent(index, &target);
             }
             TuiAppAction::ChangeWorkspaceDirectory { index, path } => {
                 let Some(workspace) = self
@@ -797,37 +794,37 @@ impl WorkspaceApp {
                     .map(|slot| (slot.id, slot.data.path.clone()))
                     .collect();
                 let ws = self.common.workspace.slots[index].id;
-                self.spawn_workspace_directory_change_task(ctx, ws, old_path, path, kind, existing);
+                self.spawn_workspace_directory_change_task(ws, old_path, path, kind, existing);
             }
-            TuiAppAction::CloseWorkspace(index) => self.close_workspace(ctx, index),
-            TuiAppAction::StartAgent { index, slot } => self.start_agent_slot(ctx, index, slot),
+            TuiAppAction::CloseWorkspace(index) => self.close_workspace(index),
+            TuiAppAction::StartAgent { index, slot } => self.start_agent_slot(index, slot),
             TuiAppAction::StopAgent { index, slot } => self.stop_agent_slot(index, slot),
             TuiAppAction::RestartAgent {
                 index,
                 slot,
                 resume,
-            } => self.restart_agent_slot(ctx, index, slot, resume),
+            } => self.restart_agent_slot(index, slot, resume),
             TuiAppAction::SetSpotlight { index, slot, level } => match level {
                 Some(level) => self.set_agent_spotlight_level(index, slot, level),
                 None => self.remove_agent_spotlight(index, slot),
             },
             TuiAppAction::SwitchAgentKind { index, slot, kind } => {
-                self.switch_agent_slot_kind(ctx, index, slot, kind)
+                self.switch_agent_slot_kind(index, slot, kind)
             }
             TuiAppAction::SetAgentModel { index, slot, value } => {
-                self.set_agent_slot_model(ctx, index, slot, value)
+                self.set_agent_slot_model(index, slot, value)
             }
             TuiAppAction::SetAgentModelProvider { index, slot, value } => {
-                self.set_agent_slot_model_provider(ctx, index, slot, value)
+                self.set_agent_slot_model_provider(index, slot, value)
             }
             TuiAppAction::SetAgentEffort { index, slot, value } => {
-                self.set_agent_slot_effort(ctx, index, slot, value)
+                self.set_agent_slot_effort(index, slot, value)
             }
             TuiAppAction::SetAgentFastMode { index, slot, value } => {
-                self.set_agent_slot_fast_mode(ctx, index, slot, value)
+                self.set_agent_slot_fast_mode(index, slot, value)
             }
             TuiAppAction::SetAgentWorkDir { index, slot, value } => {
-                self.set_agent_slot_work_dir(ctx, index, slot, value)
+                self.set_agent_slot_work_dir(index, slot, value)
             }
             TuiAppAction::SetAgentHelixWorkDir { index, slot, value } => {
                 self.set_agent_slot_helix_work_dir(index, slot, value)
@@ -835,7 +832,7 @@ impl WorkspaceApp {
             TuiAppAction::RenameSubagent { index, id, name } => {
                 self.rename_subagent(index, &id, name)
             }
-            TuiAppAction::RemoveSubagent { index, id } => self.remove_subagent(ctx, index, &id),
+            TuiAppAction::RemoveSubagent { index, id } => self.remove_subagent(index, &id),
             TuiAppAction::AddAgent {
                 index,
                 column_id,
@@ -859,11 +856,9 @@ impl WorkspaceApp {
                     self.add_tui_agent(ctx, index, column_id, value);
                 }
             }
-            TuiAppAction::RemoveRow { index, row_index } => {
-                self.remove_agent_row(ctx, index, row_index)
-            }
+            TuiAppAction::RemoveRow { index, row_index } => self.remove_agent_row(index, row_index),
             TuiAppAction::RemoveColumn { index, column_id } => {
-                self.remove_agent_column(ctx, index, &column_id)
+                self.remove_agent_column(index, &column_id)
             }
             TuiAppAction::SetRowCollapsed {
                 index,
@@ -892,22 +887,22 @@ impl WorkspaceApp {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_left(ctx, index, &column_id, &id),
+            } => self.move_subagent_left(index, &column_id, &id),
             TuiAppAction::MoveSubagentRight {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_right(ctx, index, &column_id, &id),
+            } => self.move_subagent_right(index, &column_id, &id),
             TuiAppAction::MoveSubagentToHead {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_to_head(ctx, index, &column_id, &id),
+            } => self.move_subagent_to_head(index, &column_id, &id),
             TuiAppAction::MoveSubagentToTail {
                 index,
                 column_id,
                 id,
-            } => self.move_subagent_to_tail(ctx, index, &column_id, &id),
+            } => self.move_subagent_to_tail(index, &column_id, &id),
             TuiAppAction::MoveSubagentToAdjacentColumn {
                 index,
                 row_index,
@@ -915,7 +910,6 @@ impl WorkspaceApp {
                 id,
                 direction,
             } => self.move_subagent_to_adjacent_column(
-                ctx,
                 index,
                 row_index,
                 column_index,
@@ -928,19 +922,12 @@ impl WorkspaceApp {
                 column_index,
                 id,
                 direction,
-            } => self.move_subagent_to_adjacent_row(
-                ctx,
-                index,
-                row_index,
-                column_index,
-                &id,
-                direction,
-            ),
+            } => self.move_subagent_to_adjacent_row(index, row_index, column_index, &id, direction),
             TuiAppAction::MoveSubagentToWorkspace {
                 index,
                 id,
                 target_index,
-            } => self.move_subagent_to_workspace(ctx, index, &id, target_index),
+            } => self.move_subagent_to_workspace(index, &id, target_index),
             TuiAppAction::ResizeColumns {
                 index,
                 row_index,
@@ -985,7 +972,7 @@ impl WorkspaceApp {
                         .workspace
                         .spec_agent_slot_input(index, &slot, b"\r");
                 }
-                self.ensure_agent_terminal_host(ctx, index, &slot);
+                self.ensure_agent_terminal_host(index, &slot);
                 if let Some(host) = self
                     .common
                     .workspace
@@ -1110,7 +1097,7 @@ impl WorkspaceApp {
                 self.common.workspace.network_settings = settings;
                 self.common.pending_network_settings_save = true;
                 // 代理只在创建子进程时进入环境；重启已打开 host 才能立即生效。
-                self.restart_open_terminal_hosts_for_network_settings(ctx);
+                self.restart_open_terminal_hosts_for_network_settings();
                 self.request_app_repaint();
             }
         }
@@ -1201,7 +1188,6 @@ impl WorkspaceApp {
         let effort =
             optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
         self.add_subagent(
-            ctx,
             index,
             column_id,
             value.name.trim().to_string(),
@@ -1245,7 +1231,6 @@ impl WorkspaceApp {
         let effort =
             optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
         self.add_workflow_agent(
-            ctx,
             index,
             binding,
             value.name.trim().to_string(),
@@ -1476,7 +1461,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.sync_image_gallery_layer(app);
         // 切换工作区 / 视图是检查时机：路由变了就检查新路由的可见文件。
         app.queue_route_file_check();
-        app.process_workspace_store_writer(ctx);
+        app.process_workspace_store_writer();
         tui.sync_layout_and_terminals(app, ctx);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
@@ -2391,7 +2376,7 @@ impl TuiState {
                         state.tree.is_none() && !state.loading && state.load_error.is_none()
                     });
                 if should_load {
-                    app.request_workflow_tree_refresh(ctx, index);
+                    app.request_workflow_tree_refresh(index);
                 }
                 let state = app
                     .common
@@ -2506,7 +2491,7 @@ impl TuiState {
     /// 适用场景：普通 Agent 网格与 Workflow 工作台共用。例：切换目标 -> 创建对应缓存。
     fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
         for pane in &self.visible_panes {
-            app.ensure_agent_terminal_host(ctx, pane.target.workspace_index, &pane.target.slot);
+            app.ensure_agent_terminal_host(pane.target.workspace_index, &pane.target.slot);
             let body = pane_body_rect(pane);
             let terminal_lines = body.height.max(1);
             let terminal_cols = body.width.max(1);
@@ -2973,7 +2958,7 @@ impl TuiState {
     /// 适用场景：进入 Terminal、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
     fn sync_workspace_terminal(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
         let index = app.active_workspace();
-        app.spawn_terminal_host_for_workspace(ctx, index, TerminalSurfaceKind::Workspace);
+        app.spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
         let Some(host) = app

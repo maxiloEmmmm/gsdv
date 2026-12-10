@@ -6,35 +6,6 @@
 use super::*;
 
 impl WorkspaceApp {
-    /// 派发设置 UI 控件请求的持久化任务。
-    pub(super) fn process_pending_settings_side_effects(&mut self, ctx: &FrontendWake) {
-        if self.common.pending_runtime_settings_save {
-            self.common.pending_runtime_settings_save = false;
-            // 设置编辑已入队；禁用时在同一 drain 内复位时钟并移除旧的休息浮层。
-            if !self.common.runtime_settings.pomodoro_enabled {
-                self.common.pomodoro.start_working(Instant::now());
-            }
-            self.sync_pomodoro_overlay();
-            self.spawn_runtime_settings_save(self.common.runtime_settings.clone());
-        }
-        if self.common.pending_language_settings_save {
-            self.common.pending_language_settings_save = false;
-            self.spawn_app_language_save(self.common.app_language);
-        }
-        if self.common.pending_network_settings_save {
-            self.common.pending_network_settings_save = false;
-            self.spawn_network_settings_save(self.common.workspace.network_settings.clone());
-        }
-        if self.common.pending_remote_server_restart {
-            self.common.pending_remote_server_restart = false;
-            self.restart_remote_server(ctx, true);
-        }
-        if self.common.pending_default_agent_kind_save {
-            self.common.pending_default_agent_kind_save = false;
-            self.spawn_default_agent_kind_save(self.common.default_agent_kind);
-        }
-    }
-
     /// Dispatches Markdown file loading and parsing away from update.
     pub(super) fn spawn_document_load_task(
         &self,

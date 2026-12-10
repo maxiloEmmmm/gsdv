@@ -202,7 +202,7 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Enters the global Agent browser and temporarily forces its dark theme.
     ///
     /// Example: workspace rail spotlight button -> dark global Agent list.
-    fn enter_spotlight_mode(&mut self, ctx: &Self::Context) {
+    fn enter_spotlight_mode(&mut self) {
         if self.router.current().spotlight {
             return;
         }
@@ -211,7 +211,7 @@ pub trait SpotlightActions: WorkspaceHost {
         self.clear_layer_kind(LayerKind::Helix);
         self.close_notifications_without_restore();
         self.close_extra_tools();
-        self.sync_spotlight_theme(ctx);
+        self.sync_spotlight_theme();
         self.spotlight_leader_agent_id = None;
         if self.spotlight_rank_mode {
             self.reconcile_spotlight_leader();
@@ -223,16 +223,16 @@ pub trait SpotlightActions: WorkspaceHost {
     /// Exits spotlight mode and keeps the selected Agent as the active workspace target.
     ///
     /// Example: selected reader Agent -> exit -> reader workspace Agent tab.
-    fn exit_spotlight_mode(&mut self, ctx: &Self::Context) {
+    fn exit_spotlight_mode(&mut self) {
         if !self.router.current().spotlight {
             return;
         }
         self.set_spotlight_route(false);
-        self.sync_spotlight_theme(ctx);
+        self.sync_spotlight_theme();
         self.request_app_repaint();
     }
     /// Apply the theme of the selected layout, including on history traversal. Example: Back -> light workspace.
-    fn sync_spotlight_theme(&mut self, _ctx: &Self::Context) {
+    fn sync_spotlight_theme(&mut self) {
         let mode = if self.router.current().spotlight {
             let current = self.workspace.theme_mode;
             self.spotlight_return_theme.get_or_insert(current);

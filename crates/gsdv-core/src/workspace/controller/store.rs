@@ -6,7 +6,7 @@ pub trait StoreActions: WorkspaceHost {
     /// 触发条件：UI state owner 标记 workspace store dirty。
     /// 不能作为 AppEvent：持久化是业务副作用，不是 render state。
     /// 防止回归：高频 UI 变更在事件 drain 里同步写盘。
-    fn process_workspace_store_writer(&mut self, _ctx: &Self::Context) {
+    fn process_workspace_store_writer(&mut self) {
         let Some(delay) = self.next_workspace_store_save_delay() else {
             return;
         };
@@ -129,6 +129,36 @@ pub trait StoreActions: WorkspaceHost {
             .map_err(std::io::Error::other)?
     }
     /// Dispatches runtime settings persistence away from update.
+    /// Dispatch the persistence the settings controls requested, in the event drain.
+    ///
+    /// Example: pomodoro disabled in Settings -> clock reset, overlay removed, settings saved.
+    fn process_pending_settings_side_effects(&mut self) {
+        if self.pending_runtime_settings_save {
+            self.pending_runtime_settings_save = false;
+            // 设置编辑已入队；禁用时在同一 drain 内复位时钟并移除旧的休息浮层。
+            if !self.runtime_settings.pomodoro_enabled {
+                self.pomodoro.start_working(Instant::now());
+            }
+            self.sync_pomodoro_overlay();
+            self.spawn_runtime_settings_save(self.runtime_settings.clone());
+        }
+        if self.pending_language_settings_save {
+            self.pending_language_settings_save = false;
+            self.spawn_app_language_save(self.app_language);
+        }
+        if self.pending_network_settings_save {
+            self.pending_network_settings_save = false;
+            self.spawn_network_settings_save(self.workspace.network_settings.clone());
+        }
+        if self.pending_remote_server_restart {
+            self.pending_remote_server_restart = false;
+            self.restart_remote_server(true);
+        }
+        if self.pending_default_agent_kind_save {
+            self.pending_default_agent_kind_save = false;
+            self.spawn_default_agent_kind_save(self.default_agent_kind);
+        }
+    }
     fn spawn_runtime_settings_save(&self, settings: RuntimeSettings) {
         crate::task::spawn_on(&self.workspace.background_runtime, async move {
             let _ =

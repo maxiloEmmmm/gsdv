@@ -165,7 +165,7 @@ impl GsdvGuiApp {
         workspace.attached_outline_dirs.push(path);
         self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
+        self.spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
     }
 
     /// 从当前 workspace outline 移除附加目录记录，不删除目录本身。
@@ -192,7 +192,7 @@ impl GsdvGuiApp {
         }
         self.common.workspace.mark_workspace_store_dirty();
         self.persist_workspaces();
-        self.spawn_outline_refresh_tasks(ctx, BTreeSet::from([self.active_workspace()]));
+        self.spawn_outline_refresh_tasks(BTreeSet::from([self.active_workspace()]));
     }
 
     /// 刷新图标 / 右键刷新：不比较版本戳，强制重读当前 workspace 的大纲、workflow 与文档。
@@ -407,7 +407,7 @@ impl GsdvGuiApp {
 
     pub(super) fn reveal_path(&mut self, ctx: &egui::Context, path: PathBuf) {
         let absolute = self.resolve_outline_target(&path);
-        self.spawn_reveal_path_task(ctx, absolute);
+        self.spawn_reveal_path_task(absolute);
     }
 
     pub(super) fn resolve_outline_target(&self, path: &Path) -> PathBuf {
