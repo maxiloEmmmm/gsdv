@@ -633,7 +633,7 @@ func render(profiles)
 | G11 | **a** ok 只在用户开启的这一轮有效 | 授权范围最小 |
 | G12 | **a** 从不联网，只用本地分支 | push / pull 归用户，单一控制者 |
 | G13 | **a** 固定 `nmk/<line>-<意图>` | 不引入模板语言 |
-| G14 | **a** 工作区 N 只能新建 | 已有节点只有它自己的 N 一个控制者 |
+| G14 | **b**（第二轮改定）工作区 N 还可以修改它新建、尚未交接、且它和它下面都还没有任何变更的节点；台账 `ws_created` 记「由 n-ws 新建」，`handoff` 或第一次提交后归属转给对应 N，之后拒绝 | 单一所有者不变：同一时刻只有一个控制者；协同 task 先建、step 后建时工作区 N 能回头补 References 与前置（O-13） |
 
 ## 9. 实施顺序
 
@@ -663,3 +663,19 @@ func render(profiles)
 | D-2 | Agents / N:M:K 只是视图（`NmkState.mode: WorkspaceMode`，存储仍用旧字段名 `enabled`）。NMK 引擎阶段 `EngineStage { Off, Checking, Ready }` 由运行时单独持有（`WorkspaceNodes.entry`），视图只读。引擎第一次被需要时做 git 检查：打开视图（`EngineWaiter::OpenView`）、普通 agent submit（`Request`，检查后重放）、恢复有在途工作的台账（`Restore`）。失败回到 `Off`，下次需要再查；视图弹窗、submit 回复 `NMK 无法启动：…` 与界面提示（`EngineUnavailable` toast）。规格检出、磁盘护栏、车道、`resume_nmk_workspace` 都看引擎阶段，不看视图 | `workspace/nmk_entry.rs`、`nmk/nodes.rs`（`nmk_engage`、`finish_nmk_entry`、`restore_nmk_mode`、`set_nmk_mode`）、`nmk/spec_agent.rs`（`spec_agent_engage`）、`migrate.rs`（`nmk_git_ready`） |
 | D-3 | M 按需启动：`resume_nmk_workspace` 只拉起 `manager_has_open_work`（自己的变更未验收且不在等 N 验收，或有未答的 K 问题）或信箱有待投事件的 M；其余由 `nmk_notify` 在事件到达时拉起（git 检查中到达的，检查完成后由 resume 拉起）。N 由用户打开，K 随派工启动 | `nmk_scheduler::manager_has_open_work` / `ledger_in_flight` |
 
+
+## 12. orbit 体验第二轮修订（2026-12-10）
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-21 / O-26 | provider 429 / 并发上限后消息丢失、K 静默停摆 | 「已投递」以 `codex queue` 成功为准；轮次以错误结束（rollout `task_complete.error`）时没有任何处理 | 交给 Codex 的一批消息留在信箱的「待确认」里，直到消费它的那一轮结束：rollout 无错误即确认；有错误则这批消息（加一句中断说明）回到信箱最前，按退避（30 s 起翻倍，最长 10 min）由一次性定时重投；M / K 的非 digest 轮次失败也补一句继续。节点状态显示原因与下次重试。轮次结束读 rollout 一次（`codex_turns`），读期间暂不投新批次 |
+| O-15 | `gsdv spec graph` 读仓库目录 | CLI 直接加载工作树 | CLI 在 gsdv 自管目录建自己的规格检出（`spec-cli/<key>`，与 gsdv 进程的检出分开，文件锁串行），分支取 gsdv 检出的声明 > 目录声明 > origin/HEAD，再以分支自己 root.md 的声明为准；JSON 带 `sources` |
+| O-12 / O-19 | gsdv 往仓库写 `gsdv-spec/.gitignore`；视图切换后需求树读目录、交接被当作「节点已删除」 | 惰性迁移与 spec init 写忽略规则；未启用引擎时读目录 | 不再写 `.gitignore`（sidecar 的排除由 gsdv 在自己检出的 `ls-files` 里带上）；需求树不论视图与引擎一律从规格检出加载；只有从规格分支加载的仓库才会判定交接目标已删除。dfc16a9 已让视图切换不停引擎（10:16:32 那次的触发条件），本轮去掉剩余的「引擎未启用读目录」路径 |
+| O-14 | step 需要改上层文档时没有执行者 | 单一所有权下没有请求通道 | `nmk request NODE TEXT`：决定 `kind: request`，目标 N 的待确认项，答复回到请求方（离线补投） |
+| O-16 / O-25 | 前置合入后 Suite 阻塞、`depend` 阻塞要用户点 | 自动重做只覆盖 Land；`depend` 不记目标；`[前置完成]` 只列未派工 | `depend` 在阻塞项上记 `waits_for`，该变更合入时自动重做一次；部分的前置完成时，其变更上的 Suite 阻塞也重做一次；`[前置完成]` 列出部分下每个未完成变更的状态 |
+| O-13 | 工作区 N 一次成型 | G14=a | G14=b，见第 8 节 |
+| O-18 / O-20 | 普通 agent 直接改规格、调到旧 `gsdv` | 隔离运行不装全局 skill；skill 写裸 `gsdv` | skill 命令统一 `"${GSDV_BIN:-gsdv}"`；gsdv-nmk-handoff 明确只经 spec 命令写；`gsdv spec --help` 由二进制给出同样规则，NEEDS_OK 指向它；普通 agent 直接写 `gsdv-spec/` 时弹出提示。结论：不在普通 agent 启动时注入 skill 正文（D-1：普通 agent 平时不知道 NMK，且每个会话都付上下文成本），改由当前二进制按需给出规则 |
+| O-22 / O-24 | ok 在重连中失效；插话的提交被拒 | 普通 agent 的状态 hook 把失败的模型请求（PostModelRequest failed）当作空闲，清掉 ok；Codex 插话不产生新轮次 | 普通 agent 只认轮次边界；busy 时的 Enter 记为排队候选，下一轮开始时转正；判不出时读 provider 记录一次（`turn_check`） |
+| O-27 | 有待确认项时 M / K 不可达 | TUI / GUI 的左下区二选一 | 待确认项只占所需行数（最多一半），其余照常显示 M 标签与 K 卡片 |
+| O-28 | 提交信息取正文首行；done 后重复 accept；References 标题行 | — | 提交信息取节点标题；已验收轮次的 accept 回复「已验收」而不是报错；task 片段可在 old / new 同时带 `## References` 标题行 |
+| O-17 | M 在保存设置前以 CLI 默认 provider 启动 | F8 立即启动 M | dfc16a9 起 M 按需启动，F8 不再拉起 M；N / M / K 的 provider 继承链（节点 > 角色 > NMK 共享 > 工作区）不变，代码不写死 provider 名 |
