@@ -11,6 +11,10 @@
 # O-47 / O-39（第四轮）：只允许一个 worktree 时 k3 排队，它的 K 卡片显示「等 worktree：前面 0 个」；阻塞清单
 #    一个变更一行（c5 的「未就绪」与 k3 的 worktree 排队合成一行）；关系图不声明宽度（`autoFit`），窄栏的面板
 #    不再横向延伸（没有「↔ a-b/W」）。
+# 第五轮（O-48）：约 70 列的面板（终端 196 列）里各块都带 autoFit：面板不横向溢出（没有「↔ a-b/W」，两张表在块内
+#    收窄列），车道图的车道轴标签完整（已合入数移到 tooltip）、数值轴完整；关系图放得下时照常展开（宽面板）。
+#    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
+#    project / task / step；面板同样不横向溢出。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -144,6 +148,33 @@ def column(line, text)
     code.between?(0x1100, 0x115F) || code.between?(0x2E80, 0xA4CF) || code.between?(0xAC00, 0xD7A3) ||
       code.between?(0xF900, 0xFAFF) || code.between?(0xFE30, 0xFE4F) || code.between?(0xFF00, 0xFF60) ? 2 : 1
   end
+end
+
+# 面板横向滚动指示（「↔ 1-69/149」）：有说明画布比面板宽。示例：overflow(screen) -> nil。
+def overflow(text) = text[/↔ \d+-\d+\/\d+/]
+
+# 一行从第 `at` 显示列起的部分（宽字符 2 列）。示例：from_column('中ab', 2) -> 'ab'。
+def from_column(line, at)
+  width = 0
+  line.each_char.with_index do |char, index|
+    return line[index..] if width >= at
+    width += column(char + "\u0001", "\u0001")
+  end
+  ''
+end
+
+# 面板里关系图那一段：「需求与引用」说明之后、「阻塞清单」之前的行，只取面板的列（不含左侧 NMK 视图与表格）。
+# 示例：graph_lines(screen) -> ["   ┬┄┬", …]。
+def graph_lines(text)
+  lines = text.lines
+  title = lines.find { |line| line.include?('NMK 全局视图') }
+  return [] unless title
+  left = column(title, '● NMK 全局视图')
+  panel = lines.map { |line| from_column(line, left) }
+  top = panel.index { |line| line.include?('再双击展开') }
+  return [] unless top
+  bottom = panel.index { |line| line.include?('阻塞清单') } || panel.size
+  panel[(top + 1)...bottom]
 end
 
 # 左键点第一处可见文本。示例：click('NMK overview')。
@@ -382,6 +413,42 @@ begin
   fail("expected one overview panel, saw #{tabs}:\n#{updated}") unless tabs == 1
   puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
 
+  # O-48：约 70 列的面板：不横向溢出，车道轴标签完整，关系图放得下时展开。
+  tmux('resize-window', '-t', 'ov', '-x', '196', '-y', '64')
+  mid = until_true('70-column overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 260 } }
+  row = mid.lines.index { |line| line.include?('NMK 全局视图') }
+  x = column(mid.lines[row], 'NMK 全局视图') + 2
+  lane_labels = ['api · main ┤', 'api · release/1.0 ┤', 'cli · main ┤', 'common · main ┤', 'deploy · main ┤', 'web · main ┤']
+  lanes70 = until_true('70-column panel lacks complete lane labels', 30) do
+    t = screen
+    next t if lane_labels.all? { |label| t.include?(label) } && t.include?('变更数')
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<64;#{x};#{row + 4}M" * 10)
+    sleep 0.3
+    nil
+  end
+  File.write(File.join(@shots, '04-tui-70-lanes.txt'), lanes70)
+  fail("the 70-column panel scrolls sideways (#{overflow(lanes70)}):\n#{lanes70}") if overflow(lanes70)
+  fail("lane labels are cut:\n#{lanes70}") if lanes70.match?(/·[^┤\n]*…\s*┤/)
+  graph70 = until_true('70-column panel lacks the expanded graph', 30) do
+    t = screen
+    next t if graph_lines(t).join.include?('命令行标签')
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 3)
+    sleep 0.3
+    nil
+  end
+  File.write(File.join(@shots, '04b-tui-70-graph.txt'), graph70)
+  tables70 = until_true('70-column panel lacks both tables', 30) do
+    t = screen
+    # 表格在块内收窄：编号列完整，长的需求路径截成省略号。
+    next t if t.include?('在途变更') && t.match?(/│ c3\s+apps\/orbit-w/) && t.match?(/│ c6\s+infra\/orbit/)
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
+    sleep 0.3
+    nil
+  end
+  File.write(File.join(@shots, '04c-tui-70-tables.txt'), tables70)
+  [graph70, tables70].each { |t| fail("the 70-column panel scrolls sideways (#{overflow(t)}):\n#{t}") if overflow(t) }
+  puts "PASS O-48 70-column panel: no sideways scroll, complete lane axis (#{lane_labels.size} lanes, 变更数), the graph that fits stays expanded, tables fit (#{@shots}/04-tui-70-lanes.txt, 04b, 04c)"
+
   # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与
   # release/1.0、各仓库都分得开；
   # 各块从上到下排，向下滚能看到两张表。
@@ -399,12 +466,14 @@ begin
   File.write(File.join(@shots, '03-tui-narrow-lanes.txt'), lanes)
   bottom = until_true('narrow panel lacks both tables', 30) do
     t = screen
-    next t if t.include?('在途变更') && t.match?(/c3\s+apps\/orbit-web/) && t.match?(/c6\s+infra\/orbit-deploy/)
+    # 约 45 列：表格在块内收窄（长列截成省略号），编号列保持完整。
+    next t if t.include?('在途变更') && t.match?(/│ c3\s+\S/) && t.match?(/│ c6\s+\S/)
     tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
     sleep 0.3
     nil
   end
   File.write(File.join(@shots, '03b-tui-narrow-tables.txt'), bottom)
+  [narrow, lanes, bottom].each { |t| fail("the narrow panel scrolls sideways (#{overflow(t)}):\n#{t}") if overflow(t) }
   # O-39：关系图块不再声明 760px：画布就是面板的可见宽度，放不下时在图里平移（图自己的提示
   # 「▸ 1–<可见宽>/<图宽>」），而不是靠面板横向滚动露出一截。表格的最小宽度仍可能让面板横向滚动。
   graph_hint = [narrow, lanes, bottom].join("\n")[/[◂ ][▸ ] 1–(\d+)\/(\d+)/]
@@ -415,7 +484,48 @@ begin
     fail("the graph viewport #{seen} is not the panel width #{visible}: #{graph_hint}") if visible && seen != visible
     puts "PASS O-39 graph: autoFit picks the narrowest layout (#{total} columns) and pans inside the #{seen}-column panel"
   end
-  puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling (#{@shots}/03-tui-narrow-lanes.txt)"
+  puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling, no sideways scroll (#{@shots}/03-tui-narrow-lanes.txt)"
+
+  # O-48：约 45 列放不下展开的关系图：默认仓库级概览（仓库 combo 折叠成节点），双击 orbit-web 展开它。
+  overview = until_true('narrow panel lacks the repository overview', 30) do
+    t = screen
+    g = graph_lines(t).join
+    next t if %w[orbit-api orbit-web orbit-cli orbit-deploy].all? { |name| g.include?(name) }
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<64;#{x};#{row + 4}M" * 3)
+    sleep 0.3
+    nil
+  end
+  File.write(File.join(@shots, '05-tui-narrow-overview.txt'), overview)
+  shown = graph_lines(overview).join
+  %w[命令行标签 网页标签 任务标签接口 board].each do |inner|
+    fail("the narrow overview is not folded to repositories (#{inner} shows):\n#{overview}") if shown.include?(inner)
+  end
+  # 双击 orbit-web 的折叠节点（标签上面一行、离标签中心最近的节点格）。
+  lines = overview.lines
+  left = column(lines.find { |l| l.include?('NMK 全局视图') }, '● NMK 全局视图')
+  heading = lines.index { |l| from_column(l, left).include?('再双击展开') }
+  label_row = lines.each_index.find { |i| i > heading && from_column(lines[i], left).include?('orbit-web') && !from_column(lines[i], left).include?('apps/') }
+  fail("no orbit-web node in the overview:\n#{overview}") unless label_row
+  center = left + column(from_column(lines[label_row], left), 'orbit-web') + 'orbit-web'.length / 2
+  above = lines[label_row - 1]
+  # 节点格（折叠标记的数字或下边框），按显示列算离标签中心最近的。
+  cells = []
+  width = 0
+  above.each_char do |char|
+    cells << width if width >= left && (char == '┴' || char.match?(/\d/))
+    width += column(char + "\u0001", "\u0001")
+  end
+  fail("no folded node above orbit-web:\n#{overview}") if cells.empty?
+  node_x = cells.min_by { |at| (at - center).abs } + 1
+  press = "\e[<0;#{node_x};#{label_row}M\e[<0;#{node_x};#{label_row}m"
+  tmux('send-keys', '-l', '-t', 'ov:0.0', press + press)
+  expanded = until_true('double-clicking orbit-web did not expand it', 30) do
+    t = screen
+    t if graph_lines(t).join.include?('网页标签')
+  end
+  File.write(File.join(@shots, '05b-tui-narrow-expanded.txt'), expanded)
+  fail("expanding orbit-web also expanded orbit-cli:\n#{expanded}") if graph_lines(expanded).join.include?('命令行标签')
+  puts "PASS O-48 narrow graph: the 45-column panel opens on the repository overview (repos folded), a double-click on orbit-web shows its step (#{@shots}/05-tui-narrow-overview.txt, 05b)"
   tmux('kill-server')
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL) unless @keep
