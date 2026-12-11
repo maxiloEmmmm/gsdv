@@ -1,0 +1,393 @@
+//! Shared helpers for the GUI E2E tests: an isolated sandbox (HOME, store, PATH stubs, TMPDIR)
+//! and the whole `GsdvGuiApp` running headless in an egui_kittest `Harness`.
+//!
+//! Each `*_kittest.rs` file holds one `#[test]`: the sandbox points the process environment at
+//! its own directories before the app starts any thread, so tests never share a store.
+
+#![allow(dead_code)]
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
+use egui_kittest::Harness;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Window size of a fresh desktop session (logical points), as `gsdv_gui::run` opens it.
+pub const WINDOW: egui::Vec2 = egui::vec2(1560.0, 980.0);
+
+/// One test's private directories; removed on drop.
+pub struct Sandbox {
+    /// Root of the sandbox, e.g. `/tmp/gk-esc-4242`.
+    pub root: PathBuf,
+    /// `HOME` of the app and of every child process.
+    pub home: PathBuf,
+    /// Directory put first on `PATH` for stub agents (`codex`, `claude`, `git`).
+    pub bin: PathBuf,
+    /// `GSDV_STORE_PATH`.
+    pub store: PathBuf,
+}
+
+impl Sandbox {
+    /// Create the sandbox and point the process environment at it. A short `/tmp` root keeps the
+    /// hook socket path under the Unix socket length limit.
+    ///
+    /// Example: `Sandbox::new("esc")` -> `/tmp/gk-esc-<pid>/{home,bin}`, `GSDV_STORE_PATH` set.
+    pub fn new(tag: &str) -> Self {
+        let root = PathBuf::from(format!("/tmp/gk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&home).expect("sandbox home");
+        std::fs::create_dir_all(&bin).expect("sandbox bin");
+        let store = root.join("store").join("store.json");
+        std::fs::create_dir_all(store.parent().unwrap()).expect("sandbox store dir");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // SAFETY: called first thing in the file's only test, before the app or any helper
+        // thread exists, so no other thread reads the environment concurrently.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("GSDV_STORE_PATH", &store);
+            std::env::set_var("TMPDIR", &root);
+            std::env::set_var("PATH", path);
+            std::env::set_var("LANG", "en_US.UTF-8");
+            std::env::set_var("TERM", "xterm-256color");
+            std::env::remove_var("GSDV_PANEL_SCOPE");
+            std::env::remove_var("GSDV_HOOK_ENDPOINT");
+            // Without it the hook socket lives under TMPDIR on Linux too (see `hook_endpoint`).
+            std::env::remove_var("XDG_RUNTIME_DIR");
+        }
+        Self {
+            root,
+            home,
+            bin,
+            store,
+        }
+    }
+
+    /// Create a directory under the sandbox. Example: `dir("ws")` -> `/tmp/gk-…/ws`.
+    pub fn dir(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        std::fs::create_dir_all(&dir).expect("sandbox dir");
+        dir
+    }
+
+    /// Write an executable stub on `PATH`. Example: `stub("codex", "#!/bin/sh\nexec cat\n")`.
+    pub fn stub(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.bin.join(name);
+        std::fs::write(&path, script).expect("stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// Write the store the app loads at start. Example: `{"workspaces": [{"path": ws}]}`.
+    pub fn write_store(&self, store: &Value) {
+        std::fs::write(&self.store, store.to_string()).expect("store");
+    }
+
+    /// Read the store back (after the app's writer flushed). Example: `["theme_mode"] == "dark"`.
+    pub fn read_store(&self) -> Value {
+        std::fs::read_to_string(&self.store)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    /// The app's hook socket (`$TMPDIR/gsdv-<uid>/<pid>.sock`), as agents receive it in
+    /// `GSDV_HOOK_ENDPOINT`. Example: `/tmp/gk-panel-42/gsdv-501/42.sock`.
+    pub fn hook_endpoint(&self) -> PathBuf {
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        self.root
+            .join(format!("gsdv-{uid}"))
+            .join(format!("{}.sock", std::process::id()))
+    }
+
+    /// Start the whole desktop app from the store, at the default window size.
+    ///
+    /// Example: `sandbox.launch()` -> harness whose first frame painted the workspace rail.
+    pub fn launch(&self) -> Harness<'static, Gui> {
+        let mut harness = builder().build_eframe(|cc| Gui(gsdv_gui::new_app(cc, 0)));
+        harness.step();
+        harness
+    }
+
+    /// Like [`Sandbox::launch`], but rendering through wgpu so a test can read pixels.
+    ///
+    /// Example: `sandbox.launch_wgpu().render()` -> the frame as an RGBA image.
+    pub fn launch_wgpu(&self) -> Harness<'static, Gui> {
+        let mut harness = builder()
+            .wgpu()
+            .build_eframe(|cc| Gui(gsdv_gui::new_app(cc, 0)));
+        harness.step();
+        harness
+    }
+}
+
+/// Harness settings shared by every launch: the default window size; kittest's accessibility
+/// lint is off because the app has unnamed switches (a product gap, not this test's subject).
+///
+/// Example: `builder().build_eframe(..)` -> a 1560 x 980 window.
+fn builder() -> egui_kittest::HarnessBuilder<Gui> {
+    Harness::builder()
+        .with_size(WINDOW)
+        .with_accessibility_check(false)
+}
+
+impl Drop for Sandbox {
+    /// Remove everything the test created. Example: `/tmp/gk-esc-4242` is gone after the test.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The desktop app as the harness state (`gsdv_gui::new_app` returns it boxed).
+pub struct Gui(pub Box<dyn eframe::App>);
+
+impl eframe::App for Gui {
+    /// Forward the event drain. Example: queued AppEvents are applied before `ui`.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.0.logic(ctx, frame);
+    }
+
+    /// Forward the render. Example: the rail, outline and center view are painted.
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.0.ui(ui, frame);
+    }
+
+    /// Forward the exit flush. Example: the store writer persists pending changes.
+    fn on_exit(&mut self) {
+        self.0.on_exit();
+    }
+}
+
+/// Stop the app like a window close: flush the store, then drop it (terminals end their children).
+///
+/// Example: `close(harness)` -> no stub agent of this test keeps running.
+pub fn close(mut harness: Harness<'static, Gui>) {
+    eframe::App::on_exit(harness.state_mut());
+    drop(harness);
+}
+
+/// Text rows painted in the last frame and visible inside their clip rect, with screen rects.
+///
+/// Example: a Help dialog -> `[("Help", rect), ("Esc closes it", rect), …]`.
+pub fn texts(harness: &Harness<'_, Gui>) -> Vec<(String, Rect)> {
+    let screen = Rect::from_min_size(Pos2::ZERO, WINDOW);
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        let clip = clipped.clip_rect.intersect(screen);
+        collect_texts(&clipped.shape, clip, &mut out);
+    }
+    out
+}
+
+/// Walk nested shapes and keep text whose bounds meet the clip rect.
+///
+/// Example: `Shape::Vec([Text("a")])` clipped to the window -> `[("a", rect)]`.
+fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts(shape, clip, out);
+            }
+        }
+        Shape::Text(text) => {
+            let mut push = |line: String, rect: Rect| {
+                let visible = rect.intersect(clip);
+                if visible.width() > 0.5 && visible.height() > 0.5 && !line.trim().is_empty() {
+                    out.push((line, rect));
+                }
+            };
+            // One entry per laid-out row (clicks land on a line), plus the whole galley when it
+            // wraps (needles that span rows).
+            let offset = text.pos.to_vec2();
+            for placed in &text.galley.rows {
+                push(placed.row.text(), placed.rect().translate(offset));
+            }
+            if text.galley.rows.len() > 1 {
+                push(text.galley.text().to_string(), text.visual_bounding_rect());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// All visible text of the last frame, one painted run per line (for assertions and failures).
+///
+/// Example: `screen(&h).contains("Esc closes it")`.
+pub fn screen(harness: &Harness<'_, Gui>) -> String {
+    texts(harness)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Rect of the first visible painted text containing `needle`.
+///
+/// Example: `find(&h, "Lemon")` -> `Some(rect)` while the block is on screen.
+pub fn find(harness: &Harness<'_, Gui>, needle: &str) -> Option<Rect> {
+    texts(harness)
+        .into_iter()
+        .find(|(text, _)| text.contains(needle))
+        .map(|(_, rect)| rect)
+}
+
+/// Step frames (real time passes between them, so PTYs and background tasks progress) until
+/// `done` holds; panic with the visible text after `seconds`.
+///
+/// Example: `wait_for(&mut h, "stub ready", 20, |h| find(h, "READY").is_some())`.
+pub fn wait_for<T>(
+    harness: &mut Harness<'static, Gui>,
+    what: &str,
+    seconds: u64,
+    mut done: impl FnMut(&mut Harness<'static, Gui>) -> Option<T>,
+) -> T {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        harness.step();
+        if let Some(value) = done(harness) {
+            return value;
+        }
+        if Instant::now() >= deadline {
+            let visible: Vec<String> = texts(harness)
+                .into_iter()
+                .map(|(text, rect)| {
+                    format!("{text:?} @ {:.0},{:.0}", rect.center().x, rect.center().y)
+                })
+                .collect();
+            panic!(
+                "timed out waiting for {what}; visible text:\n{}",
+                visible.join("\n")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Step a few frames with a short pause, letting queued app events settle.
+///
+/// Example: after a key press -> the dialog has closed and the next frame painted.
+pub fn settle(harness: &mut Harness<'static, Gui>, frames: usize) {
+    for _ in 0..frames {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Primary click at a window point (move, press, release; one frame each).
+///
+/// Example: `click(&mut h, rect.center())` on a painted card.
+pub fn click(harness: &mut Harness<'static, Gui>, at: Pos2) {
+    click_with(harness, at, PointerButton::Primary);
+}
+
+/// Click with any button. Example: `PointerButton::Secondary` opens a context menu.
+pub fn click_with(harness: &mut Harness<'static, Gui>, at: Pos2, button: PointerButton) {
+    harness.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        harness.event(Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.step();
+}
+
+/// Press and release one key without modifiers. Example: `key(&mut h, Key::Escape)`.
+pub fn key(harness: &mut Harness<'static, Gui>, key: Key) {
+    harness.key_press(key);
+    harness.step();
+}
+
+/// Type text as the input method commits it. Example: `type_text(&mut h, "done")`.
+pub fn type_text(harness: &mut Harness<'static, Gui>, text: &str) {
+    harness.event(Event::Text(text.to_string()));
+    harness.step();
+}
+
+/// Scroll at a point (points; negative x moves the content left). Example: `wheel(h, p, -800, 0)`.
+pub fn wheel(harness: &mut Harness<'static, Gui>, at: Pos2, dx: f32, dy: f32) {
+    harness.event(Event::PointerMoved(at));
+    harness.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(dx, dy),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
+}
+
+/// Run a git command in `dir`, failing the test on error. Example: `git(ws, &["init", "-q"])`.
+pub fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?} failed in {}", dir.display());
+}
+
+/// Commit everything in a fresh repository on `main`. Example: `commit_repo(ws)` -> one commit.
+pub fn commit_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Kit Fixture"]);
+    git(dir, &["config", "user.email", "kit@example.invalid"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", "fixture"]);
+}
+
+/// Rect of the first visible painted row whose text equals `needle` (after trimming), inside the
+/// horizontal band `x` (window points). Example: `find_exact(&h, "other.md", 0.0..520.0)`.
+pub fn find_exact(
+    harness: &Harness<'_, Gui>,
+    needle: &str,
+    x: std::ops::Range<f32>,
+) -> Option<Rect> {
+    texts(harness)
+        .into_iter()
+        .find(|(text, rect)| text.trim() == needle && x.contains(&rect.center().x))
+        .map(|(_, rect)| rect)
+}
+
+/// Press a key with modifiers (one frame). Example: `chord(&mut h, Modifiers::ALT, Key::E)`.
+pub fn chord(harness: &mut Harness<'static, Gui>, modifiers: Modifiers, key: Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.step();
+}
+
+/// The window loses focus and gets it back, as when the user returns from another app.
+///
+/// Example: an editor changed a file meanwhile -> gsdv stats the visible files once.
+pub fn refocus_window(harness: &mut Harness<'static, Gui>) {
+    harness.event(Event::WindowFocused(false));
+    harness.event(Event::WindowFocused(true));
+    harness.step();
+}
+
+/// Offline `codex` / `claude` for NMK workspaces: the repo's provider fixture
+/// (`tests/e2e/fixtures/nmk_provider.rb`) with `GSDV_BIN` pointed at `true`, so a node launch never
+/// runs this test binary as `gsdv nmk connect`; the nodes idle unconnected.
+///
+/// Example: `codex --version` -> `1.0.0`; `codex app-server` answers queue requests.
+pub fn offline_nmk_agents(sandbox: &Sandbox) {
+    let peers = sandbox.dir("peers");
+    let provider =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/fixtures/nmk_provider.rb");
+    let script = format!(
+        "#!/bin/sh\nGSDV_BIN=/usr/bin/true NMK_FIXTURE_DIR='{}' exec ruby '{}' \"$@\"\n",
+        peers.display(),
+        provider.display()
+    );
+    sandbox.stub("codex", &script);
+    sandbox.stub("claude", &script);
+}

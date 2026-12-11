@@ -542,7 +542,6 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 
 按键 / 鼠标（TUI）：点击取焦点；←→↑↓ / `hjkl` 平移（横 8 列、纵 2 行）、PgUp / PgDn 翻页、Home / End、
 有焦点时滚轮纵向 / Shift + 滚轮横向（图滚到头时交还预览）、拖动；`m` 小地图；Esc 释放。
-调试截图请求新增 `wheel:x,y,dx,dy` 与 `key:ArrowDown`（`app_helpers::debug_input_batches`）。
 
 ## 18. 第七轮：Agent 视图里面板图的键盘焦点、消息标签不被生命线穿过（2026-12-01）
 

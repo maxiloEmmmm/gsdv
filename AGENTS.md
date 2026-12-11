@@ -104,6 +104,12 @@ Add focused tests near the code they cover. Use names that describe behavior, fo
 
 Use egui-friendly state/unit tests for UI logic.
 
+End-to-end checks by frontend:
+
+- GUI: egui_kittest tests in `crates/gsdv-gui/tests/*_kittest.rs` run the whole app headless (`gsdv_gui::new_app` in a `Harness`). `tests/common/mod.rs` gives each test an isolated sandbox (HOME, `GSDV_STORE_PATH`, TMPDIR, stub agents on PATH) and finds controls by AccessKit label or by painted text; render through wgpu only when pixels are the subject. One `#[test]` per file, because the sandbox sets process environment variables. Run with `cargo test -p gsdv-gui --test <name>`.
+- TUI: tmux E2E scripts `tests/e2e/third_party/tui_*.sh`.
+- GUI checks that need a real window and OS mechanism (system clipboard, input method, display scale) live in `tests/e2e/system/`; they are not part of regular runs. Test the UI side of such features with kittest and keep only the OS step there.
+
 ## Workflow Notes
 
 When changing shortcuts, routing, dialogs, terminal input, or scrolling, add a regression test when practical.

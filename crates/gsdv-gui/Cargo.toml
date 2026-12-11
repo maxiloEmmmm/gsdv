@@ -44,5 +44,7 @@ eframe = { version = "0.38", default-features = false, features = [
 egui_extras = "0.38"
 
 [dev-dependencies]
+# GUI E2E: tests/*_kittest.rs drive the whole GsdvGuiApp headless (features as in egui-antd).
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "x11"] }
 naga = { version = "30", features = ["wgsl-in"] }
 libc = "0.2"

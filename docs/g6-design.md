@@ -553,9 +553,7 @@ gsdv-chart 的 description 写清三种块各自适合什么（数据图 / 流�
   没有源码与装饰；悬停（强调色）、单击选中（浅蓝底）、Esc 清空；缩进树单击两次折叠（`+2`）/ 展开，Shift+Tab + `c`
   折叠根（`+6`）再展开；错误框 `line 3:29`；宽图浏览（`◂ 224–323/323`）；`file=` 与热重载；chart-check 报
   `line 9, column 3: unknown option` 与 `line 10, column 15: plugin fisheye`；Live Panel md 块里的图点选。
-- GUI（macOS 原生窗口、真实 GPU 帧、Vision OCR）：`tests/e2e/third_party/gui_g6.sh` → `gui/`：预览里服务图（标题、图例、
-  hull、选中描边、悬停邻居）、compact-box 树双击根折叠（后台重排）后 Tab + C 展开、mermaid 流程图（GPU）、g6 错误框；
-  Live Panel 里的图与点选。
+- GUI：原外部窗口脚本 `gui_g6.sh` 已删除，GUI 界面验证改为 `crates/gsdv-gui/tests/*_kittest.rs`（egui_kittest）。
 - 回归：`tui_mermaid.sh` 照常通过。
 
 ### 11.7 有意偏离与已知限制
@@ -663,13 +661,11 @@ Collapse / Expand），宿主换几何前也可以 `set_cause`。
 | 后台 | GUI：tween + 编译在 eguidiagram 后台；TUI：派发构建时把当前画面带给后台，排好新图后按同一块宽度挑档、建好过渡，经 `TuiDiagramBuilt` 送回，UI 线程只 `set_tween`；起点过期时只在两边都 ≤ 2000 个图元时在 UI 线程补建（约 2 ms），否则直接换 |
 | 可见性 | 块上一帧真的画出来才算可见（滚出视口、Live Panel 收起、切走 workspace / 文件 / 中心模式都不可见）；GUI 窗口失焦时 `Options.visible = false`。不可见时不推进、不唤醒，没有动画零额外帧 |
 | 唤醒 | GUI 经图表已有的 `request_repaint_after`（`ChartRenderContext::wake_at`），CPU mermaid 按 `motion::looping` 约帧；TUI 汇总进 `ChartBlocks::next_frame` → uiloop `wake_at`。只是唤醒，状态变化仍走 AppEvent |
-| 调试 | GUI 截图调试命令 `focus:on|off|real`（写 egui `RawInput.focused`）：E2E 在机器被占用、窗口拿不到焦点时也能驱动动画 |
 
-E2E：`tests/e2e/third_party/gui_diagram_anim.sh`（证据 `~/.cache/gsdv-work/anim/e2e-gui/`）与 `tui_diagram_anim.sh`
-（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流动 / 呼吸 / 涟漪在不同时刻像素或字符不同（同屏静止图差 0）；改写 md 块、
-更新 Live Panel、折叠都截到与两端都不同的中途帧；不可见时 GUI 帧数降到截图轮询的底数（24 → 8 帧 / s，失焦两张截图
-逐像素相同），TUI 输出字节从 6166 B/s 降到 0。`gui_g6.sh`（加了一行 `focus:on`）、`tui_g6.sh`（折叠有动画后改成等
-折叠结束）、`tui_mermaid.sh`、`tui_markdown_charts.sh`、`tui_live_panel.sh` 照常通过。
+E2E：`tui_diagram_anim.sh`（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流动 / 呼吸 / 涟漪在不同时刻字符不同（同屏静止图差 0）；
+改写 md 块、更新 Live Panel、折叠都截到与两端都不同的中途帧；不可见时 TUI 输出字节从 6166 B/s 降到 0。`tui_g6.sh`（折叠有动画后
+改成等折叠结束）、`tui_mermaid.sh`、`tui_markdown_charts.sh`、`tui_live_panel.sh` 照常通过。GUI 侧的界面验证在
+`crates/gsdv-gui/tests/*_kittest.rs`。
 
 ### 12.6 性能（release）
 

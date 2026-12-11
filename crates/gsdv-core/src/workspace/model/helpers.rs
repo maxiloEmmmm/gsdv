@@ -29,11 +29,6 @@ pub fn agent_busy_auto_go_delay(settings: &RuntimeSettings) -> Duration {
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
-/// Returns how long remains before a periodic task is due.
-pub fn duration_until_due(last: Instant, interval: Duration) -> Duration {
-    interval.saturating_sub(last.elapsed())
-}
-
 /// Returns the earliest available duration while allowing absent timers.
 pub fn min_optional_duration(left: Option<Duration>, right: Option<Duration>) -> Option<Duration> {
     match (left, right) {

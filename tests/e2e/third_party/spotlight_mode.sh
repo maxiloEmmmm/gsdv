@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs an isolated desktop app under Xvfb and verifies spotlight plus Codex hooks.
+# Runs an isolated desktop app under Xvfb and verifies spotlight state from Codex hooks through the
+# remote API and the store (what the window draws is covered by crates/gsdv-gui/tests kittest).
 # Example: bash tests/e2e/third_party/spotlight_mode.sh target/debug/gsdv 20179
 set -euo pipefail
 
@@ -7,26 +8,20 @@ repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
 binary="$(realpath "$binary")"
 remote_port="${2:-20179}"
-visual_copy="${3-}"
 tmp_dir="$(mktemp -d)"
 test_home="$tmp_dir/home"
 workspace="$tmp_dir/workspace"
 store="$tmp_dir/store.json"
 app_log="$tmp_dir/gsdv.log"
 marker="$tmp_dir/socket-marker"
-context_menu_request="$tmp_dir/context-menu.request"
-switch_agent_request="$tmp_dir/switch-agent.request"
 app_pid=""
 test_status=0
 
 # Prints isolated diagnostics only when the offscreen check fails.
 on_error() {
   test_status=$?
-  find "$tmp_dir" -path '*/gsdv-screenshots/*.png' -type f -exec cp {} /tmp/gsdv-offscreen-failed.png \; 2>/dev/null || true
   printf 'offscreen app log:\n' >&2
   tail -n 80 "$app_log" >&2 || true
-  printf 'offscreen screenshot files:\n' >&2
-  find "$tmp_dir" -path '*/gsdv-screenshots/*' -type f -print >&2 || true
   exit "$test_status"
 }
 
@@ -41,7 +36,7 @@ cleanup() {
 trap cleanup EXIT
 trap on_error ERR
 
-mkdir -p "$test_home/bin" "$workspace" "$workspace/target/gsdv-screenshots"
+mkdir -p "$test_home/bin" "$workspace"
 touch "$marker"
 
 cat >"$test_home/bin/codex" <<'SH'
@@ -118,9 +113,6 @@ JSON
   export E2E_STORE="$store"
   export E2E_PATH="$test_home/bin:$PATH"
   export E2E_BINARY="$binary"
-  export E2E_CONTEXT_MENU_REQUEST="$context_menu_request"
-  export E2E_SWITCH_AGENT_REQUEST="$switch_agent_request"
-  export E2E_SCREENSHOT_REQUEST="$workspace/target/gsdv-screenshots/capture.request"
   exec env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
     WINIT_UNIX_BACKEND=x11 \
     XDG_SESSION_TYPE=x11 \
@@ -129,31 +121,14 @@ JSON
         HOME="$E2E_HOME" \
         XDG_CONFIG_HOME="$E2E_CONFIG_HOME" \
         GSDV_STORE_PATH="$E2E_STORE" \
-        GSDV_SCREENSHOT_REQUEST_POLL=1 \
         PATH="$E2E_PATH" \
         "$E2E_BINARY" &
       child=$!
       trap '\''kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true'\'' EXIT
       trap '\''exit 130'\'' INT
       trap '\''exit 143'\'' TERM
+      # Pointer motion keeps the Xvfb window loop awake between hook events.
       while kill -0 "$child" 2>/dev/null; do
-        if [ -f "$E2E_SWITCH_AGENT_REQUEST" ]; then
-          xdotool mousemove 100 110 click 1 2>/dev/null || true
-          sleep 0.2
-          printf '\''spotlight\n'\'' >"$E2E_SCREENSHOT_REQUEST"
-          rm -f "$E2E_SWITCH_AGENT_REQUEST"
-          sleep 1
-          continue
-        fi
-        if [ -f "$E2E_CONTEXT_MENU_REQUEST" ]; then
-          xdotool mousemove 100 68 click 3 2>/dev/null || true
-          sleep 0.2
-          xdotool mousemove 180 128 2>/dev/null || true
-          printf '\''spotlight\n'\'' >"$E2E_SCREENSHOT_REQUEST"
-          rm -f "$E2E_CONTEXT_MENU_REQUEST"
-          sleep 1
-          continue
-        fi
         xdotool mousemove 10 10 2>/dev/null || true
         xdotool mousemove 11 10 2>/dev/null || true
         sleep 0.2
@@ -219,25 +194,6 @@ wait_activity error
 send_hook '{"hook_event_name":"Stop","session_id":"fixture-session"}'
 wait_activity idle
 
-printf 'spotlight\n' >"$workspace/target/gsdv-screenshots/capture.request"
-latest="$workspace/target/gsdv-screenshots/latest.txt"
-for _ in $(seq 1 120); do
-  [ -s "$latest" ] && break
-  sleep 0.05
-done
-previous_screenshot="$(cat "$latest")"
-[ -s "$previous_screenshot" ]
-touch "$switch_agent_request"
-for _ in $(seq 1 120); do
-  screenshot="$(cat "$latest")"
-  [ "$screenshot" != "$previous_screenshot" ] && break
-  sleep 0.05
-done
-[ "$screenshot" != "$previous_screenshot" ]
-[ -s "$screenshot" ]
-selected_pixels="$(magick "$screenshot" -crop 220x36+0+92 txt:- | rg -c '#172C4A')"
-[ "$selected_pixels" -gt 2000 ]
-
 curl --fail --silent \
   -H 'content-type: application/json' \
   -d '{"enabled":true}' \
@@ -263,31 +219,4 @@ jq -e \
 jq -e '.hooks.PreModelRequest and .hooks.PostModelRequest' \
   "$test_home/.codex/hooks.json" >/dev/null
 
-printf 'spotlight\n' >"$workspace/target/gsdv-screenshots/capture.request"
-for _ in $(seq 1 120); do
-  next_screenshot="$(cat "$latest")"
-  [ "$next_screenshot" != "$screenshot" ] && break
-  sleep 0.05
-done
-screenshot="$next_screenshot"
-[ -s "$screenshot" ]
-identify -format '%w %h' "$screenshot" | awk '{exit !($1 >= 640 && $2 >= 480)}'
-magick "$screenshot" -crop 244x720+0+0 txt:- | rg '#F5B800|#F5B84B' >/dev/null
-if [ -n "$visual_copy" ]; then
-  cp "$screenshot" "${visual_copy%.png}-base.png"
-fi
-
-previous_screenshot="$screenshot"
-touch "$context_menu_request"
-for _ in $(seq 1 120); do
-  screenshot="$(cat "$latest")"
-  [ "$screenshot" != "$previous_screenshot" ] && break
-  sleep 0.05
-done
-[ "$screenshot" != "$previous_screenshot" ]
-[ -s "$screenshot" ]
-if [ -n "$visual_copy" ]; then
-  cp "$screenshot" "$visual_copy"
-fi
-
-printf 'PASS: offscreen spotlight selection, levels, rank persistence, context menu, and hooks\n'
+printf 'PASS: offscreen spotlight levels from hooks, rank persistence, and Codex hooks\n'

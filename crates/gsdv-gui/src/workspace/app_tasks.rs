@@ -306,13 +306,10 @@ impl GsdvGuiApp {
         let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event_path = path.clone();
-            let result = gsdv_core::task::spawn_blocking(move || {
-                save_color_image_png(&path, &image)?;
-                fs::write(screenshot_latest_path(), path.to_string_lossy().as_ref())
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
+            let result =
+                gsdv_core::task::spawn_blocking(move || save_color_image_png(&path, &image))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()));
             let _ = tx.send(AppEvent::ScreenshotSaved {
                 path: event_path,
                 result,
@@ -320,27 +317,6 @@ impl GsdvGuiApp {
             if let Some(ctx) = repaint_ctx {
                 repaint_controller.request_repaint(&ctx);
             }
-        });
-    }
-
-    /// Dispatches optional screenshot request file IO away from update.
-    pub(super) fn spawn_screenshot_request_load_task(&mut self, ctx: &egui::Context) {
-        self.screenshot_request_read_in_flight = true;
-        let tx = self.app_event_tx.clone();
-        let repaint_ctx = ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
-        gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
-            let request_path = screenshot_request_path();
-            let result = match tokio::fs::read_to_string(&request_path).await {
-                Ok(command) => match tokio::fs::remove_file(&request_path).await {
-                    Ok(()) => Ok(Some(command)),
-                    Err(error) => Err(error.to_string()),
-                },
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error.to_string()),
-            };
-            let _ = tx.send(AppEvent::ScreenshotRequestLoaded { result });
-            repaint_controller.request_repaint(&repaint_ctx);
         });
     }
 }
