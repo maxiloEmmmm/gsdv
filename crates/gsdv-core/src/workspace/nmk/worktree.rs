@@ -54,7 +54,9 @@ impl WorkspaceRuntime {
     /// and it queues for a slot. A tree already on that change and plan is kept as is; a tree
     /// whose change moved to a newer plan (a return, an amend) or went back to its K merges
     /// the trunk in place, so files added to the trunk since show up (I-31); any other tree
-    /// switches branch, its unfinished work committed as wip on its own branch first.
+    /// switches branch, its unfinished work committed as wip on its own branch first. A K
+    /// without a tree queues behind anyone already waiting; otherwise at the cap it takes the
+    /// slot of a free or held idle K (O-47) or queues.
     /// Example: 4th K with GSDV_NMK_MAX_WORKTREES=3 and no idle K -> queued, true.
     pub(super) fn nmk_prepare_worktree(&mut self, index: usize, worker: &str) -> bool {
         let slot = &mut self.slots[index];
@@ -71,6 +73,7 @@ impl WorkspaceRuntime {
             return false;
         };
         let plan = state.changes[&change].plan_round();
+        let waiting = !view.worktree_queue.is_empty();
         if let Some(tree) = state.worktrees.get(worker) {
             // Never move a tree under a running turn; the K's idle edge retries.
             if view.live.get(worker).is_some_and(|live| live.busy) {
@@ -79,9 +82,15 @@ impl WorkspaceRuntime {
             if tree.change.as_deref() == Some(change.as_str()) && tree.plan == Some(plan) {
                 return false;
             }
-        } else if self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
-            match self.nmk_worktree_victim(index, worker) {
-                Some(victim) => self.nmk_remove_worktree(index, &victim),
+        } else if waiting || self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
+            // While anyone waits the queue is the one way to a slot: first come, first served.
+            let victim = if waiting {
+                None
+            } else {
+                self.nmk_worktree_victim(index, worker)
+            };
+            match victim {
+                Some(victim) => self.nmk_take_slot(index, &victim, worker),
                 None => {
                     let view = self.slots[index].nmk.get_or_insert_default();
                     view.worktree_queue.push_back(worker.to_owned());
@@ -96,6 +105,10 @@ impl WorkspaceRuntime {
                         json!({"agent": worker, "position": position,
                             "cap": nmk_worktree::max_worktrees()}),
                     );
+                    if waiting {
+                        // A slot may have freed since the queue last moved; serve its front.
+                        self.nmk_drain_worktree_queue(index);
+                    }
                     return true;
                 }
             }
@@ -249,11 +262,16 @@ impl WorkspaceRuntime {
         workspace.nmk.worktrees.len() + pending
     }
 
-    /// An installed tree whose K has nothing left to lose: no open (or queued) work, no
-    /// uncommitted result, no result that M or N is still ruling on (a return reuses the tree
-    /// in place), and, when running, idle for at least `GSDV_NMK_EVICT_IDLE_SECS`. A K that is
-    /// not running goes first, then the one idle longest.
-    /// Example: k2 accepted and idle 5 min, k3 awaiting review -> k2.
+    /// An installed tree another K may take. Its K is either free (no open or queued work, no
+    /// result that M or N is still ruling on: a return reuses the tree in place) or held (every
+    /// open assignment waits on a hold, O-47: its work is kept as wip on its branch and the tree
+    /// is rebuilt once it is released). A held K also must not be about to start a turn: no
+    /// mail waiting, no batch in flight or under its turn check, no digest handed over since it
+    /// went idle (the next tick looks again). A running K must have idled for at least
+    /// `GSDV_NMK_EVICT_IDLE_SECS`. Free Ks go first, then Ks that are not running, then the one
+    /// idle longest.
+    /// Example: k2 accepted and idle 5 min, k3 awaiting review -> k2; only k1 and k5 held
+    /// (`depend`), k1 idle longer -> k1.
     fn nmk_worktree_victim(&self, index: usize, worker: &str) -> Option<String> {
         let state = &self.slots[index].data.nmk;
         let view = self.nmk_view(&self.slots[index].data.path);
@@ -262,29 +280,54 @@ impl WorkspaceRuntime {
             .worktrees
             .keys()
             .filter(|id| {
-                *id != worker
-                    && nmk_scheduler::worker_free(state, id)
-                    && !nmk_scheduler::awaiting_verdict(state, id)
-                    && view.is_none_or(|view| !view.worktree_pending.contains(*id))
+                *id != worker && view.is_none_or(|view| !view.worktree_pending.contains(*id))
             })
             .filter_map(|id| {
-                // None = not running: nothing to interrupt. Otherwise how long it has idled.
+                let free = nmk_scheduler::worker_free(state, id)
+                    && !nmk_scheduler::awaiting_verdict(state, id);
+                if !free && !nmk_scheduler::worker_held(state, id) {
+                    return None;
+                }
+                // Not running: nothing to interrupt (Duration::MAX). Otherwise its idle time.
                 let idle = match view.and_then(|view| view.live.get(id)) {
-                    None => None,
+                    None => Duration::MAX,
                     Some(live) if live.busy => return None,
-                    Some(_) => {
+                    Some(live) => {
                         let since = view.and_then(|view| view.idle_since.get(id))?;
+                        let mailbox = view.and_then(|view| view.mailboxes.get(id));
+                        let turn_ahead = mailbox.is_some_and(|mailbox| {
+                            mailbox.has_pending() || mailbox.in_flight || mailbox.checking
+                        }) || live.delivered_at.is_some_and(|at| at >= *since);
+                        if !free && turn_ahead {
+                            return None;
+                        }
                         let idle = since.elapsed();
                         if idle < min_idle {
                             return None;
                         }
-                        Some(idle)
+                        idle
                     }
                 };
-                Some((idle, id))
+                Some(((free, idle), id))
             })
-            .max_by_key(|(idle, _)| idle.map_or(Duration::MAX, |idle| idle))
+            .max_by_key(|(key, _)| *key)
             .map(|(_, id)| id.clone())
+    }
+
+    /// Free `victim`'s slot for `worker`: a held K yields its tree (O-47, journaled as
+    /// `worktree_yield`; it is neither parked nor emptied), a free K is evicted as before.
+    /// Example: k1 waiting for c20, k4 needs a slot -> {"agent":"k1","change":"c21","for":"k4"}.
+    fn nmk_take_slot(&mut self, index: usize, victim: &str, worker: &str) {
+        let state = &self.slots[index].data.nmk;
+        if let Some(holds) = nmk_scheduler::worker_holds(state, victim) {
+            nmk_journal::record(
+                &self.slots[index].data.path,
+                NmkEvent::WorktreeYield,
+                json!({"agent": victim, "change": state.active_assignment(victim),
+                    "waits": nmk_scheduler::hold_subject(&holds), "for": worker}),
+            );
+        }
+        self.nmk_remove_worktree(index, victim);
     }
 
     /// Create or switch `worker`'s tree onto its change's branch in the background, in the
@@ -389,14 +432,17 @@ impl WorkspaceRuntime {
                 return;
             };
             let state = &self.slots[index].data.nmk;
+            // A K held while it queued leaves the queue: its release queues it again (O-47),
+            // so it never takes a slot only to give it up.
             let wanted = state.workers.get(&worker).is_some_and(|k| !k.parked)
                 && !state.unhealthy.contains_key(&worker)
-                && state.active_assignment(&worker).is_some();
+                && state.active_assignment(&worker).is_some()
+                && !nmk_scheduler::worker_held(state, &worker);
             if wanted && self.nmk_worktree_slots_used(index) >= nmk_worktree::max_worktrees() {
                 let Some(victim) = self.nmk_worktree_victim(index, &worker) else {
                     return;
                 };
-                self.nmk_remove_worktree(index, &victim);
+                self.nmk_take_slot(index, &victim, &worker);
             }
             let view = self.slots[index].nmk.get_or_insert_default();
             view.worktree_queue.pop_front();
@@ -550,7 +596,14 @@ impl WorkspaceRuntime {
         let worker = worker.to_owned();
         crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(repo) = repo {
-                let _ = nmk_worktree::remove(&repo, &dir, &worker).await;
+                // G4=b: a wip commit that failed keeps the folder (its next switch reuses it).
+                if let Err(error) = nmk_worktree::remove(&repo, &dir, &worker).await {
+                    nmk_journal::record(
+                        &path,
+                        NmkEvent::WorktreeFailed,
+                        json!({"agent": worker, "error": format!("{error:#}"), "kept": true}),
+                    );
+                }
             } else {
                 // A K without a tree still owns its TMPDIR.
                 let _ = tokio::fs::remove_dir_all(nmk_worktree::tmp_dir(&dir, &worker)).await;

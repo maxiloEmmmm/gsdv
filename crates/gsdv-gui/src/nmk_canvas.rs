@@ -54,8 +54,8 @@ pub enum NodeActivity<'a> {
     /// A K idles after a turn without any protocol command while it holds an undelivered
     /// assignment (O-29); the text is the shared status 「空闲 · 未交付」.
     Undelivered(&'a str),
-    /// A K waits for a free worktree (O-47); the text names its place, e.g.
-    /// 「等 worktree：前面 1 个」.
+    /// A K waits for a free worktree, or gave its tree up while held (O-47); the text names its
+    /// place or what it waits for, e.g. 「等 worktree：前面 1 个」, 「已让出 worktree · 等 c20」.
     WorktreeWait(&'a str),
 }
 
@@ -295,7 +295,18 @@ fn tree_row<'s>(
     let branch_unknown = node
         .branch_unknown
         .then(|| gsdv_core::i18n::text(view.language, "No default branch"));
-    let parts = [handoff, branch_unknown, recheck, coord.as_deref(), pending];
+    // The step waits for its N to use the user's submit permission (O-46).
+    let granted = node
+        .granted
+        .then(|| gsdv_core::i18n::text(view.language, "Submit granted"));
+    let parts = [
+        handoff,
+        branch_unknown,
+        granted,
+        recheck,
+        coord.as_deref(),
+        pending,
+    ];
     let trailing = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let trailing = if trailing.is_empty() {
         fallback_label.map(str::to_owned)

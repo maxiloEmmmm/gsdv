@@ -296,13 +296,14 @@ impl WorkspaceRuntime {
         if picked.is_empty() && held.is_empty() {
             return;
         }
-        let mut results = Vec::new();
-        for (change, id) in held {
-            results.push(match self.nmk_continue(index, &change, id) {
+        let mut results: Vec<String> = self
+            .nmk_continue_all(index, held)
+            .into_iter()
+            .map(|(change, result)| match result {
                 Ok(label) => format!("已继续 {label}"),
                 Err(error) => format!("跳过 {change}（{error}）"),
-            });
-        }
+            })
+            .collect();
         for action in picked {
             let label = action.label();
             let result = action

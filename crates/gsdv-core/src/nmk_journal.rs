@@ -43,8 +43,12 @@ pub enum NmkEvent {
     WorktreeQueued,
     /// A K worktree and TMPDIR were deleted.
     WorktreeRemoved,
-    /// Preparing a K worktree failed.
+    /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
+    /// the wip commit failed.
     WorktreeFailed,
+    /// A held, idle K gave its worktree to a K that needed a slot (O-47), e.g.
+    /// {"agent":"k1","change":"c21","waits":"c20","for":"k4"}.
+    WorktreeYield,
     /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
     Merge,
     /// The trial worktree was rebuilt.
@@ -119,6 +123,14 @@ pub enum NmkEvent {
     Undelivered,
     /// A resumed session was started under other role rules and got the current ones (O-31).
     RulesUpdated,
+    /// The user started a step: its N got a one-time development submit permission (O-46),
+    /// e.g. {"step":"n-…-3231bf","by":"n-…-ner8"}.
+    SubmitGrant,
+    /// A step's development submit used its permission up, e.g. {"step", "change":"c24", "by"}.
+    SubmitGrantUsed,
+    /// A permission went without a submit: the user stopped that N, or the step was ticked or
+    /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
+    SubmitGrantRevoked,
 }
 
 impl NmkEvent {
@@ -144,6 +156,7 @@ impl NmkEvent {
             Self::WorktreeQueued => "worktree_queued",
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
+            Self::WorktreeYield => "worktree_yield",
             Self::Merge => "merge",
             Self::Integration => "integration",
             Self::Bounce => "bounce",
@@ -178,6 +191,9 @@ impl NmkEvent {
             Self::Handoff => "handoff",
             Self::Undelivered => "undelivered",
             Self::RulesUpdated => "rules_updated",
+            Self::SubmitGrant => "submit_grant",
+            Self::SubmitGrantUsed => "submit_grant_used",
+            Self::SubmitGrantRevoked => "submit_grant_revoked",
         }
     }
 }

@@ -371,6 +371,17 @@ fn draw_row(
             }
         })
         .flatten();
+    // 「已授权 · 待提交」: the step waits for its N to use the user's submit permission (O-46).
+    let granted = node
+        .granted
+        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Submit granted")))
+        .and_then(|full| {
+            if reserve(&full) {
+                Some(full)
+            } else {
+                reserve(" ⇡").then(|| " ⇡".to_owned())
+            }
+        });
     let blocked = if node.blocked.is_empty() {
         None
     } else {
@@ -429,6 +440,10 @@ fn draw_row(
     let mut next = after(action_area, width);
     if let Some(recheck) = recheck {
         let width = print(frame, next, &recheck, CYAN, bg, true);
+        next = after(next, width);
+    }
+    if let Some(granted) = granted {
+        let width = print(frame, next, &granted, CYAN, bg, false);
         next = after(next, width);
     }
     if let Some(blocked) = blocked {

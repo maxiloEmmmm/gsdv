@@ -200,29 +200,15 @@ impl WorkspaceRuntime {
     }
 
     /// Park Ks idle past the limit, e.g. k3 idle 20 min with no work -> parked and tree removed.
+    /// The idle clock is the node lifecycle's (launch, turn end; G5=a): a K idle for 30 min
+    /// that just lost its work parks on this tick.
     fn nmk_park_idle(&mut self, index: usize) {
         let limit = park_after();
-        let slot = &mut self.slots[index];
-        let Some(view) = slot.nmk.as_mut() else {
+        let slot = &self.slots[index];
+        let Some(view) = slot.nmk.as_ref() else {
             return;
         };
         let state = &slot.data.nmk;
-        // Start the idle clock for any running K without work; providers that never report
-        // a busy turn (or a K that just delivered) are covered the same way.
-        let workers: Vec<String> = view
-            .live
-            .keys()
-            .filter(|id| state.workers.contains_key(*id))
-            .cloned()
-            .collect();
-        for id in workers {
-            let free = nmk_scheduler::worker_free(state, &id) && !view.live[&id].busy;
-            if !free {
-                view.idle_since.remove(&id);
-            } else {
-                view.idle_since.entry(id).or_insert_with(Instant::now);
-            }
-        }
         let idle: Vec<String> = view
             .idle_since
             .iter()
@@ -248,7 +234,6 @@ impl WorkspaceRuntime {
             k.parked = true;
         }
         if let Some(view) = self.nmk_view_mut(&path) {
-            view.idle_since.remove(worker);
             view.mailboxes.remove(worker);
             if view.selected.as_deref() == Some(worker) {
                 view.selected = None;

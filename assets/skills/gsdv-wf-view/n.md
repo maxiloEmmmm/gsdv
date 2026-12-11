@@ -31,7 +31,9 @@
 
 ## 对话范围
 
-用户在 task 对话说“开始全部”“开始调度”“提交所有未完成 step”时，直接执行 `"${GSDV_BIN:-gsdv}" nmk start-steps`。按返回的 queued、active 和 failed 汇报哪些 step 已排队、哪些已在进行，以及各项失败的原因。
+用户在 task 对话说“开始全部”“开始调度”“提交所有未完成 step”时，直接执行 `"${GSDV_BIN:-gsdv}" nmk start-steps`。按返回的 queued、active 和 failed 汇报哪些 step 已排队、哪些已在进行，以及各项失败的原因。每个被开始的 step 都得到一次提交授权，它的 N 之后任意一轮都可以 `submit development`，用掉即止；用户停掉那个 N 时授权作废。
+
+协同 task（有 `## References` 部分）的用户要求“全部开始”、连同各部分一起开始时，用 `"${GSDV_BIN:-gsdv}" nmk start-steps --parts`：另外开始 step 部分和 task 部分的未完成直接 step，各部分的 step N 自己提交，你只传话。把返回的 `parts.failed`（无法解析的引用、启动失败）和 `parts.skipped`（project 部分，由那一层的 N 自己开始）告诉用户。
 
 你代表一个节点。对话在同一个 step 上反复往返、范围越谈越大，通常说明这个 step 里有不止一个可以独立验收的部分：向用户指出，并提议在同一 task 下拆成并列 step，各自由自己的 N 继续。对话转到不属于你这个节点的事情上时，告诉用户对应的是哪个节点。需要验收交付或回答某个 step 的问题时，引导用户打开对应的 step N。
 
@@ -99,7 +101,7 @@ gsdv 只投给下面正在运行的 N 和你的直接部分正在运行的 N（`
 - 每次改完引用看一次 `"${GSDV_BIN:-gsdv}" spec graph`（JSON；`--format g6` 可放进 ```` ```g6 ```` 块或 Live Panel）。查两件事，gsdv 只出图、不判断：
   - **成环**：两条前置互相等待，表现为两个阻塞项都解不开。
   - **竞争**：某个部分的引用入度 > 1。和用户商量：拆成各归一方的部分，或上提到一个共同的协同项统一引用。
-- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分。
+- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分；用户要连同部分一起开始时用 `start-steps --parts`。
 - `"$GSDV_BIN" nmk overview` 在用户身边打开整个工作区的 NMK 全局视图面板（需求与引用图、车道、K 活动、阻塞清单、在途变更），NMK 状态变化时原地更新；`--markdown` 输出同样的内容。和用户一起看全局进度或阻塞时可以用它。
 
 ## 工作区 N

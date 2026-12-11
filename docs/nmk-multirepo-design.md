@@ -143,7 +143,7 @@ PartRow {
 
 - 每个 task / project 的 N 只看自己的直接部分：子协同项显示汇总后的数字，不展开孙层。
 - `show` 对有部分的 N 增加 `parts` 字段。`notify` 的对象从「后代里在跑的 N」扩大为「后代 ∪ 直接部分里在跑的 N」：协同文档的契约变了，直接部分需要知道；要不要再往下传，由它们自己判断。
-- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分（self first）。
+- `start-steps` 只启动本 task 自己的 step，不碰它引用的部分（self first）；`start-steps --parts` 另外转发给直接部分（第 15 节 O-44）。
 
 ### 2.8 gsdv-wf 树形态
 
@@ -712,3 +712,24 @@ func render(profiles)
 | O-47（显示） | worktree 排队不可见 | 排队状态只写进终端状态文字（位置还会过期） | K 卡片（TUI、GUI）与全局视图显示「等 worktree：前面 N 个」，N 从排队队列实时算；全局视图的阻塞清单列出排队 K 的变更。配额策略（`nmk_worktree_victim`、计数口径）待定，未改 |
 | O-45（话术） | 同一契约空白并行走 request、ask→escalate、ask；notify 后下游 N 自行改规格、起草 amend | M 看不到在途的 request；notify 话术没约束 | `show CHANGE` 带 `node_decisions`：该变更的 N 手上在途的决策（含它发出的 `request`）。m.md：escalate / 回复 ask 前先看它，同一件事已在途就引用。n.md：notify 不是用户授权，改自己的 step 或起草 amend 前先讲给用户、确认后再改 |
 | O-39（复查） | 阻塞清单 3 项显示 5 行；需求图在窄栏只露 1/4 | 同一变更的多条关注各占一行；图块声明 760px 宽，面板横向延伸，块内又放不下，回落到最宽的排版再平移——两套视口管同一张图 | 阻塞清单一个变更一行（动作、原因去重后用「；」连接，开始时间取最早），「阻塞 / 未就绪」数字等于清单行数。图块不再声明宽度：按 G6 语义画布宽度就是容器（面板）宽度，规格带 `autoFit: "view"`；TUI 宿主不能缩放，`autoFit` 时取放得下的第一档，都放不下取最窄的一档再在图内平移；GUI 初始视图本就按宽度适应（有可读下限） |
+
+## 15. 第四轮架构改动（2026-12-11，用户确认 G1–G12）
+
+原则不变：只用现有事件、台账与一次性定时，不加监视、轮询。先清掉三处多控制者：
+
+| 状态 | 原来的控制者 | 现在 |
+|---|---|---|
+| 「用户已授权提交开发」 | `LiveNode.development_requested` 被 `nmk_flush`（每批覆盖）、忙闲边、投递失败、`nmk_submit` 四处写，另有信箱里的 `request_development` 副本与 `cancel_development_request`。orbit 01:43:36 的开发指令被 01:43:41 的 notify 批次覆盖成 false | 台账 `submit_grants`，只有 `grant_submit` / `take_submit_grant` / `revoke_submit_grant` 三个方法写；旧标志与信箱副本删除 |
+| `idle_since` | 忙闲边与停放 tick（每次把「非 free」的 K 删掉），held 的 K 永远选不上 | 只由节点生命周期写：启动时记、停止时删、忙闲边更新。停放与腾出只读后按条件过滤（G5=a：停放时钟从「上一轮结束」起算） |
+| worktree 槽位先后 | `nmk_prepare_worktree` 与 `nmk_drain_worktree_queue` 各自挑 victim，新来的 K 能越过队首 | 配额满且队列非空时 `prepare` 只入队尾（再排一次队），取槽只走队列 |
+
+| # | 问题 | 修订 |
+|---|---|---|
+| O-47 | 3 个 K `depend` 后空闲占满 cap=3，第 4 个 K 排队 11 分钟；c20 等 c24、c24 等槽、槽被等 c20 的 K 占着，成环 | `worker_held`（所有活动派工都被 hold）是「被 hold」的唯一判定，`resume_blocker` 也用它。`nmk_worktree_victim` 的候选：free 的 K（原条件）或 held 的 K；held 的另要信箱没有待投项、没有在途批次或轮次核对、空闲以来没交过 digest；空闲条件不变（没在跑直接可选，在跑须空闲 ≥ `EVICT_IDLE` 120 s，G2=a）；排序 free 在前、没在跑在前、空闲最久在前。按需让出（G1=a）：只在有 K 要槽且配额满时。让出只复用 `nmk_remove_worktree`（停进程、删台账树、后台 `wip (gsdv)` 提交到 change 分支再删树），不停放、不清信箱，journal `worktree_yield`。`wip` 失败时不删目录、返回错误并记 `worktree_failed`（G4=b，台账已释放槽位，可能临时超额 1 个，下次 switch 就地复用这个目录）。让出期间的 tell / 邮件留在信箱（G3=a），tell 回复带 `deferred`。放行（合入自动 continue、用户 Continue / done）的消息说明「树已收回、wip 在分支上、重建后合入目标分支」，`nmk_resume_workers` → `prepare` 入队或腾槽，从分支重建。排队时又被 hold 的 K 出队。K 卡片与全局视图显示「已让出 worktree · 等 cN」（`waits_for` 有值时写它，否则写 hold 原因首行） |
+| O-46 | start-steps 后紧跟一批 notify，step N 的提交被拒「这一轮不是由用户开启」 | `nmk_request_step(step, by)` 记 `submit_grants[step] = {by, at}`（task N 的 start-steps 由 task N 授予，树上右键由 `user` 授予），journal `submit_grant`；没在跑就启动（启动 backlog 第一条是授权），在跑就投一条按授权去重的消息。启动失败授权保留。step N 之后任意一轮 `submit development` 都放行（不读 rollout），提交成功即消费（`submit_grant_used`，用户亲手打字的那一轮、普通 agent 替它提交也消费：一次授权对应一个开发变更）。作废：用户显式 Stop 该 step N（G7=a），step 被勾选或从 spec 分支上删除（投影安装时，`submit_grant_revoked`）。内部停止（重启、切 provider、让出 worktree）不作废；不设期限（G8=a）。树上 step 行显示「已授权 · 待提交」（G9=a）。N 的 digest 尾句在授权未用时提示提交。spec_ok 与提交授权不合并：主体、范围、寿命都不同 |
+| O-44 | 协同 task 说「全部开始」只启动本 task 的 step，各部分要用户切仓库逐个右键 | `start-steps --parts`（G10=a 显式选项）：本 task 的 step 照旧；直接部分里未完成且已解析的：step 部分本身、task 部分的未完成直接 step（G11=b），各记授权（by = task N）并启动或投递，由各自的 step N 自己提交。回复多一个 `parts: {queued, active, failed, skipped}`：无法解析进 failed，project 部分与未投影的进 skipped，已提交或已有授权进 active，启动失败进 failed（授权保留）。右键菜单不变（G12=a） |
+
+- `start-steps` 默认仍只启动本 task 自己的 step（2.7）；`--parts` 是协同 task 的显式选项。
+- 偏差：伪代码里 `nmk_start_task_steps` 固定由 task N 授予；树上右键「开始调度」改为由 `user` 授予（journal 与 N 收到的消息写真实来源）。
+- 偏差：伪代码里 held 的候选条件是「没有 unconfirmed / checking」；实现为「没有在途批次或轮次核对，且空闲以来没交过 digest（`delivered_at` ≤ `idle_since`）」。同一意图，两种 provider 都适用；`unconfirmed` 在投递确认晚于轮次结束时会一直留着，K 就永远让不出去。
+- 伪代码没写到的一处：一批放行（用户 `done` 一次继续多个阻塞项、一个变更合入时自动放行多个 `depend`）原来每放行一个就 `nmk_resume_workers` 一次，先放行的 K 会把同批还没放行（仍是 held）的 K 的树腾走，后者再去腾下一个，连环让出。改为整批 unhold 之后统一 resume 一次（`nmk_continue_all`、`nmk_auto_continue`），同批放行的 K 不互相腾树。

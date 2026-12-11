@@ -156,7 +156,7 @@ impl WorkspaceRuntime {
                     | Command::Return { .. }
                     | Command::Amend { .. }
                     | Command::Notify { .. }
-                    | Command::StartSteps
+                    | Command::StartSteps { .. }
             )
         {
             return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
@@ -230,11 +230,11 @@ impl WorkspaceRuntime {
                 }
                 self.nmk_submit(index, actor, kind, &text)
             }
-            Command::StartSteps => {
+            Command::StartSteps { parts } => {
                 if !self.nmk_user_turn(index, actor) {
                     return Err("开始全部需要用户在 Task 对话中发起".into());
                 }
-                self.nmk_start_task_steps(index, actor)
+                self.nmk_start_task_steps(index, actor, actor, parts)
                     .map(|result| json!(result))
             }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
@@ -634,11 +634,9 @@ impl WorkspaceRuntime {
         if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
             return Err("开发变更由 step 的 N 提交".into());
         }
+        // The user started this step earlier (O-46): any turn may use that permission.
         let delegated = kind == NmkTaskKind::Development
-            && self
-                .nmk_view(&self.slots[index].data.path)
-                .and_then(|view| view.live.get(actor))
-                .is_some_and(|live| live.development_requested);
+            && self.slots[index].data.nmk.submit_grant(actor).is_some();
         if !delegated && !self.nmk_user_turn(index, actor) {
             return Err(
                 "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
@@ -660,13 +658,8 @@ impl WorkspaceRuntime {
         let state = &mut self.slots[index].data.nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();
-        if kind == NmkTaskKind::Development
-            && let Some(live) = self.slots[index]
-                .nmk
-                .as_mut()
-                .and_then(|view| view.live.get_mut(actor))
-        {
-            live.development_requested = false;
+        if kind == NmkTaskKind::Development {
+            self.nmk_use_submit_grant(index, actor, &change_id);
         }
         self.mark_nmk_topology_dirty(index);
         if kind != NmkTaskKind::Development {
@@ -1056,6 +1049,19 @@ impl WorkspaceRuntime {
                     .ok_or("Unknown change")
             })
             .transpose()?;
+        // A held K that gave up its worktree stays down: the note waits in its mailbox (G3=a).
+        let deferred = (!state.worktrees.contains_key(to))
+            .then(|| nmk_scheduler::worker_holds(state, to))
+            .flatten()
+            .map(|holds| {
+                format!(
+                    "{to} gave up its worktree while held ({}); it reads this once released",
+                    holds
+                        .first()
+                        .map(|block| block.reason.lines().next().unwrap_or_default())
+                        .unwrap_or_default()
+                )
+            });
         let seq = state.log_note(actor, to, change_id, text);
         self.mark_workspace_store_dirty();
         let about = change_id
@@ -1067,7 +1073,11 @@ impl WorkspaceRuntime {
             Some(actor),
             MailEntry::new(scope, format!("note from {actor}{about}\n{text}")),
         );
-        Ok(json!({"to":to,"logged":seq}))
+        let mut reply = json!({"to":to,"logged":seq});
+        if let Some(deferred) = deferred {
+            reply["deferred"] = json!(deferred);
+        }
+        Ok(reply)
     }
 
     /// Apply the deterministic result route, e.g. 2 of 2 results -> one entry to M.

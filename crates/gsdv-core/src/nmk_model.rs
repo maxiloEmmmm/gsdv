@@ -787,6 +787,20 @@ pub struct NmkHandoff {
     pub created: bool,
 }
 
+/// A one-time permission for a step's N to submit development, recorded when the user starts
+/// the step (`start-steps` in its task N, or the tree menu) and used up by the first development
+/// submit of that step (O-46). Example: {by: "n-orbit-api-cmyr-ner8", at: 1765400613000}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkSubmitGrant {
+    /// Who granted it: the task N whose `start-steps` asked for it, or [`GRANT_BY_USER`].
+    pub by: String,
+    /// Unix milliseconds when it was recorded.
+    pub at: u64,
+}
+
+/// Grantor of a submit permission the user gave from the tree menu (O-46).
+pub const GRANT_BY_USER: &str = "user";
+
 /// An execution question from K to its manager, retained across provider restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NmkManagerQuestion {
@@ -1054,6 +1068,10 @@ pub struct NmkState {
     /// each goes away once delivered (2.12).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub handoffs: BTreeMap<String, Vec<NmkHandoff>>,
+    /// Development submit permissions per step N, e.g. n-…-3231bf -> {by: n-…-ner8} (O-46);
+    /// written only by `grant_submit`, `take_submit_grant` and `revoke_submit_grant`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    submit_grants: BTreeMap<String, NmkSubmitGrant>,
     /// Graph IDs of nodes the workspace N created and still owns (G14=b), e.g.
     /// "orbit-api#cmyr/qtqw": it may still edit them until it hands them off or a change is
     /// submitted on them or below them; then they belong to their own N.
@@ -1153,6 +1171,7 @@ impl Default for NmkState {
             environment_pause: None,
             resume_note: None,
             handoffs: Default::default(),
+            submit_grants: Default::default(),
             ws_created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
@@ -1839,6 +1858,43 @@ impl NmkState {
             || spec_id
                 .strip_prefix(owner)
                 .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('#'))
+    }
+
+    /// The development submit permission of a step N, if any (O-46).
+    /// Example: after `start-steps` of its task -> Some({by: "n-…-ner8", …}).
+    pub fn submit_grant(&self, step: &str) -> Option<&NmkSubmitGrant> {
+        self.submit_grants.get(step)
+    }
+
+    /// Steps holding a submit permission, e.g. ["n-…-3231bf"].
+    pub fn granted_steps(&self) -> impl Iterator<Item = &str> {
+        self.submit_grants.keys().map(String::as_str)
+    }
+
+    /// Record a one-time development submit permission for `step`; an existing one is kept
+    /// as it is (its time too). Example: ("n-…-3231bf", "n-…-ner8", t) -> true, again -> false.
+    pub fn grant_submit(&mut self, step: &str, by: &str, at: u64) -> bool {
+        if self.submit_grants.contains_key(step) {
+            return false;
+        }
+        let grant = NmkSubmitGrant {
+            by: by.to_owned(),
+            at,
+        };
+        self.submit_grants.insert(step.to_owned(), grant);
+        true
+    }
+
+    /// Use up `step`'s permission after its development submit went through.
+    /// Example: c24 submitted by n-…-3231bf -> Some({by: "n-…-ner8", …}), then None.
+    pub fn take_submit_grant(&mut self, step: &str) -> Option<NmkSubmitGrant> {
+        self.submit_grants.remove(step)
+    }
+
+    /// Withdraw `step`'s permission without a submit: the user stopped that N, or the step was
+    /// ticked or removed. Example: Stop on n-…-3231bf -> Some(grant).
+    pub fn revoke_submit_grant(&mut self, step: &str) -> Option<NmkSubmitGrant> {
+        self.submit_grants.remove(step)
     }
 
     /// The workspace N still owns this node (G14=b): it created it, has not handed it off and

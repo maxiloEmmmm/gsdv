@@ -93,12 +93,15 @@ pub fn delta(
 }
 
 /// Merge a batch into one turn, e.g. three K results -> "[NMK digest for m1 · 3 events]".
+/// `granted`: the N's step holds an unused development submit permission (O-46); its tail then
+/// asks for the submit, whichever batch this is.
 pub fn digest(
     agent: &str,
     role: NmkRole,
     entries: &[MailEntry],
     ledger: &[String],
     notes: &[String],
+    granted: bool,
 ) -> String {
     let mut text = format!("[NMK digest for {agent} · {} events]\n", entries.len());
     for (number, entry) in entries.iter().enumerate() {
@@ -119,8 +122,8 @@ pub fn digest(
     text.push_str(match role {
         NmkRole::M => MANAGER_TAIL,
         NmkRole::K => WORKER_TAIL,
-        NmkRole::N if entries.iter().any(|entry| entry.request_development) => {
-            "The user requested development for this Step. Read its specification and run `\"${GSDV_BIN:-gsdv}\" nmk submit development TEXT` with the scope of the work. Present any separate questions or reviews to the user."
+        NmkRole::N if granted => {
+            "The user requested development for this Step; gsdv keeps a one-time submit permission for it until you use it. Read its specification and run `\"${GSDV_BIN:-gsdv}\" nmk submit development TEXT` with the scope of the work. Present any separate questions or reviews to the user."
         }
         NmkRole::N => REQUIREMENT_TAIL,
     });
@@ -344,9 +347,13 @@ pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntr
 }
 
 /// Everything a requirement still owes the user, as the events it would have received
-/// online: pending reviews and unanswered questions, oldest first.
+/// online: its development submit permission first (O-46), then pending reviews and
+/// unanswered questions, oldest first.
 /// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
 pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
+    let grant = state
+        .submit_grant(requirement)
+        .map(|grant| MailEntry::development_request(requirement, grant));
     let mut decisions: Vec<(&String, &NmkDecision)> = state
         .decisions
         .iter()
@@ -355,9 +362,13 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
         })
         .collect();
     decisions.sort_by_key(|(id, _)| serial(id));
-    let mut entries: Vec<MailEntry> = decisions
+    let mut entries: Vec<MailEntry> = grant
         .into_iter()
-        .filter_map(|(id, decision)| decision_entry(id, decision))
+        .chain(
+            decisions
+                .into_iter()
+                .filter_map(|(id, decision)| decision_entry(id, decision)),
+        )
         .collect();
     // Answers to this N's own document change requests (delivered once, by content hash).
     entries.extend(

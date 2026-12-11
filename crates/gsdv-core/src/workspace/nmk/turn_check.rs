@@ -59,8 +59,9 @@ impl WorkspaceRuntime {
             .nmk_view(&self.slots[index].data.path)?
             .live
             .get(actor)?;
-        let delegated =
-            kind == crate::nmk_model::NmkTaskKind::Development && live.development_requested;
+        // A step with a submit permission (O-46) needs no look at the provider's record.
+        let delegated = kind == crate::nmk_model::NmkTaskKind::Development
+            && self.slots[index].data.nmk.submit_grant(actor).is_some();
         if delegated || self.nmk_user_turn(index, actor) || live.kind != AgentKind::Codex {
             return None;
         }

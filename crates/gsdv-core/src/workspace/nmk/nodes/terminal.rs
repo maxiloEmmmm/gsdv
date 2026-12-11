@@ -32,6 +32,12 @@ pub fn worktree_wait_status(ahead: usize) -> String {
     format!("等 worktree：前面 {ahead} 个")
 }
 
+/// Status of a held K that gave its worktree up while it waits for `waits` (O-47); both
+/// frontends and the overview show it. Example: "c20" -> "已让出 worktree · 等 c20".
+pub fn worktree_yielded_status(waits: &str) -> String {
+    format!("已让出 worktree · 等 {waits}")
+}
+
 impl WorkspaceRuntime {
     /// The assignment an idle K left undelivered after a quiet turn (O-29), while it is still
     /// that K's active assignment and does not wait on the ledger (O-42: a later `block` or
@@ -59,6 +65,33 @@ impl WorkspaceRuntime {
             .worktree_queue
             .iter()
             .position(|queued| queued == id)
+    }
+
+    /// Where a K stands with its worktree, for its card and the overview (O-47): its place in
+    /// the queue for a slot, or that it gave its tree up while held; None otherwise.
+    /// Example: k3 second in the queue -> "等 worktree：前面 1 个"; k1 held by `depend c20`
+    /// without a tree -> "已让出 worktree · 等 c20".
+    pub fn nmk_worktree_status(&self, path: &Path, id: &str) -> Option<String> {
+        if let Some(ahead) = self.nmk_worktree_wait(path, id) {
+            return Some(worktree_wait_status(ahead));
+        }
+        let view = self.nmk_view(path)?;
+        let state = &self
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .find(|w| w.path == path)?
+            .nmk;
+        if !state.workers.contains_key(id)
+            || state.worktrees.contains_key(id)
+            || view.worktree_pending.contains(id)
+        {
+            return None;
+        }
+        let holds = crate::nmk_scheduler::worker_holds(state, id)?;
+        Some(worktree_yielded_status(crate::nmk_scheduler::hold_subject(
+            &holds,
+        )))
     }
 
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
@@ -198,9 +231,9 @@ impl WorkspaceRuntime {
         if let Some(slot) = self.slots.get_mut(index)
             && let Some(view) = slot.nmk.as_mut()
         {
-            if let Some(mailbox) = view.mailboxes.get_mut(id) {
-                mailbox.cancel_development_request();
-            }
+            // A step's submit permission is the ledger's (O-46): an internal stop (restart,
+            // provider switch, worktree release) keeps it; only the user's Stop revokes it.
+            view.idle_since.remove(id);
             if view.live.remove(id).is_some() {
                 let path = &slot.data.path;
                 crate::nmk_journal::record(path, NmkEvent::Stop, serde_json::json!({"agent": id}));
@@ -242,6 +275,7 @@ impl WorkspaceRuntime {
             }
             Err(error) => {
                 view.live.remove(id);
+                view.idle_since.remove(id);
                 view.statuses.insert(id.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, id, &error);
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);

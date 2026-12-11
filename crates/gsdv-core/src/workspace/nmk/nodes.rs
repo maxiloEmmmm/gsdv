@@ -52,7 +52,8 @@ pub struct WorkspaceNodes {
     /// Managers whose next digest carries their recovery summary: that digest has no ledger
     /// delta (the summary lists the open changes), whatever moved since it was written.
     pub(super) summary_pending: BTreeSet<String>,
-    /// When each running K became idle without work, for automatic parking.
+    /// When each running node last became idle (launch or turn end), for parking and for giving
+    /// up worktrees; written only by the node lifecycle (launch, stop, turn edges).
     pub(super) idle_since: BTreeMap<String, Instant>,
     /// Workers whose worktree is being prepared; they start once it is ready.
     pub(super) worktree_pending: BTreeSet<String>,
@@ -149,8 +150,6 @@ pub struct LiveNode {
     /// The one-shot connect check found no registered session: the provider is likely held by
     /// an interactive dialog; cleared when the session registers.
     pub(super) stalled: bool,
-    /// The current delivery authorizes one development submission for this Step.
-    pub(super) development_requested: bool,
     /// A protocol command (a `gsdv nmk` write over the socket, not `show`) arrived during the
     /// current turn, e.g. k2 ran `result c7`; reset when a turn starts (O-29).
     pub(super) protocol_called: bool,
@@ -581,6 +580,7 @@ impl WorkspaceRuntime {
         {
             self.nmk_move_changes_to_steps(index);
             self.nmk_drop_stale_handoffs(index);
+            self.nmk_drop_stale_grants(index);
             if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
                 == Some(EngineStage::Ready)
             {
@@ -610,28 +610,7 @@ impl WorkspaceRuntime {
     /// was removed): their N will never open. Other repositories keep their handoffs.
     /// Example: n-ws handed off task c3d4, the user deleted it -> the handoff goes.
     fn nmk_drop_stale_handoffs(&mut self, index: usize) {
-        let facts = self.nmk_facts(index);
-        let requirements = self.nmk_requirements(index);
-        let ids: BTreeSet<&str> = requirements.iter().map(|node| node.id.as_str()).collect();
-        // Only a repository read from its spec branch can say a node is gone; one read from its
-        // directory (no spec branch yet) may simply sit on another branch (O-19).
-        let repos: Vec<String> = requirements
-            .iter()
-            .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Repo)
-            .filter(|node| facts.spec_branches.contains_key(&node.repo))
-            .map(|node| format!("{}-", node.id))
-            .collect();
-        let stale: Vec<String> = self.slots[index]
-            .data
-            .nmk
-            .handoffs
-            .keys()
-            .filter(|target| {
-                !ids.contains(target.as_str())
-                    && repos.iter().any(|repo| target.starts_with(repo.as_str()))
-            })
-            .cloned()
-            .collect();
+        let stale = self.nmk_gone_nodes(index, self.slots[index].data.nmk.handoffs.keys());
         if stale.is_empty() {
             return;
         }
@@ -644,6 +623,62 @@ impl WorkspaceRuntime {
             );
         }
         self.mark_workspace_store_dirty();
+    }
+
+    /// The N IDs among `ids` whose node left a repository loaded from its spec branch. Only
+    /// such a repository can say a node is gone; one read from its directory (no spec branch
+    /// yet) may simply sit on another branch (O-19).
+    /// Example: n-api-…-k3f9aa after its step was deleted on the spec branch -> [it].
+    fn nmk_gone_nodes<'a>(
+        &self,
+        index: usize,
+        ids: impl IntoIterator<Item = &'a String>,
+    ) -> Vec<String> {
+        let facts = self.nmk_facts(index);
+        let requirements = self.nmk_requirements(index);
+        let known: BTreeSet<&str> = requirements.iter().map(|node| node.id.as_str()).collect();
+        let repos: Vec<String> = requirements
+            .iter()
+            .filter(|node| node.kind == crate::data::WorkflowAgentTargetKind::Repo)
+            .filter(|node| facts.spec_branches.contains_key(&node.repo))
+            .map(|node| format!("{}-", node.id))
+            .collect();
+        ids.into_iter()
+            .filter(|id| {
+                !known.contains(id.as_str())
+                    && repos.iter().any(|repo| id.starts_with(repo.as_str()))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Revoke the submit permissions of steps that were ticked or removed (O-46), on the
+    /// workflow projection that shows it. Example: n-…-3231bf ticked -> its grant goes.
+    fn nmk_drop_stale_grants(&mut self, index: usize) {
+        let granted: Vec<String> = self.slots[index]
+            .data
+            .nmk
+            .granted_steps()
+            .map(str::to_owned)
+            .collect();
+        if granted.is_empty() {
+            return;
+        }
+        let completed: Vec<String> = granted
+            .iter()
+            .filter(|step| {
+                self.nmk_requirements(index)
+                    .iter()
+                    .any(|row| &row.id == *step && row.completed)
+            })
+            .cloned()
+            .collect();
+        for step in completed {
+            self.nmk_revoke_submit_grant(index, &step, "step completed");
+        }
+        for step in self.nmk_gone_nodes(index, &granted) {
+            self.nmk_revoke_submit_grant(index, &step, "step removed");
+        }
     }
 
     /// Tell M about parts whose prerequisites completed since `old`, with every open change
@@ -814,10 +849,10 @@ impl WorkspaceRuntime {
                 self.start_nmk_node(index, &id)
             }
             NmkCanvasAction::SubmitStep(id) => self
-                .nmk_request_step(index, &id, false)
+                .nmk_request_step(index, &id, false, crate::nmk_model::GRANT_BY_USER)
                 .map(|queued| (self.present)(Presentation::Steps(StepsOutcome::Requested(queued)))),
             NmkCanvasAction::StartSteps(id) => self
-                .nmk_start_task_steps(index, &id)
+                .nmk_start_task_steps(index, &id, crate::nmk_model::GRANT_BY_USER, false)
                 .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Started(result)))),
             NmkCanvasAction::StopDoneSteps(id) => self
                 .nmk_stop_done_steps(index, &id)
@@ -1317,7 +1352,6 @@ impl WorkspaceRuntime {
                 queued_enter_wall: None,
                 turn_started_wall: None,
                 stalled: false,
-                development_requested: false,
                 protocol_called: false,
                 turn_connected: false,
                 user_typed: false,
@@ -1326,6 +1360,9 @@ impl WorkspaceRuntime {
                 launch,
             },
         );
+        // A new process counts as idle until its first turn (some providers never report one);
+        // only the node lifecycle writes this clock: launch, stop and turn edges (G5=a).
+        view.idle_since.insert(id.clone(), Instant::now());
         let mailbox = view.mailboxes.entry(id.clone()).or_default();
         // A fresh process never saw the in-flight batch of the previous one, and the turn-end
         // verdict and provider backoff of the old process no longer apply (its recovery

@@ -21,6 +21,7 @@
 - Suite 按 `"${GSDV_BIN:-gsdv}" nmk --help` 末尾的契约实现：变更所在仓库根 Makefile 的 `nmk-catalog` 列出 Suite 及其 case 全名 `<step>/<case>`；`nmk-run` 先校验 `NMK_SUITE` 等输入（非法时退出 2），跑完把每个 case 的最终结论打印成一个 JSON，日志走 stderr，证据写进 `NMK_OUTPUT_DIR`。多轮测量、benchmark 基线由项目自己判定。证据由 gsdv 保存到仓库外；项目代码和 Suite 定义照常进 Git。
 - 分支与目标分支冲突时，按消息解决标记并提交。仅与其他待验变更重叠时，gsdv 等待对方的裁定。
 - 当前变更必须等另一个变更（修复、前置部分）合入时，用 `depend FIX --change CHANGE --plan P`，然后结束本轮。它生成一条阻塞项；FIX 合入目标分支时 gsdv 自动放行一次，你会收到继续的通知（用户也可以提前点 [继续]）。
+- `depend` 之后结束本轮即可。等待期间别的 K 要 worktree 时，gsdv 可能收回你的 worktree：未提交的改动以 `wip (gsdv)` 提交在你的分支上，进程停下；放行后 gsdv 从分支重建 worktree、合入目标分支，你在重建的树里接着做。`result` 前清掉 wip 里不该交付的杂文件。
 - 新 plan 到来时，gsdv 把最新目标分支合入本分支，保留你的工作；文档改了目标分支时，从这个 plan 起合入新的目标分支。
 
 ## 提问：ask-n 还是 ask

@@ -248,7 +248,8 @@ impl WorkspaceRuntime {
         } else {
             (Vec::new(), Vec::new())
         };
-        let text = nmk_digest::digest(agent, role, &entries, &ledger, &notes);
+        let granted = role == NmkRole::N && state.submit_grant(agent).is_some();
+        let text = nmk_digest::digest(agent, role, &entries, &ledger, &notes, granted);
         let live = view.live.get_mut(agent).unwrap();
         let receipt = match live.delivery.send(text) {
             Ok(receipt) => receipt,
@@ -258,7 +259,6 @@ impl WorkspaceRuntime {
                 return;
             }
         };
-        live.development_requested = entries.iter().any(|entry| entry.request_development);
         live.delivered_at = Some(Instant::now());
         live.show_calls = 0;
         live.turns_without_input = 0;
@@ -359,9 +359,6 @@ impl WorkspaceRuntime {
                 }
             }
             Err(error) => {
-                if let Some(live) = view.live.get_mut(agent) {
-                    live.development_requested = false;
-                }
                 mailbox.failures += 1;
                 let failures = mailbox.failures;
                 mailbox.requeue(entries);
@@ -472,7 +469,6 @@ impl WorkspaceRuntime {
                 trip = Some(live.turns_without_input);
             }
         } else if !busy && was {
-            live.development_requested = false;
             live.show_calls = 0;
             view.idle_since.insert(id.to_owned(), Instant::now());
         }

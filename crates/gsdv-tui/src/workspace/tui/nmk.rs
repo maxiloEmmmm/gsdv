@@ -709,7 +709,7 @@ fn node_activity(app: &WorkspaceApp, id: &str, busy_frame: usize) -> nmk_graph::
             stopped: ws.nmk.agent_config(id).stopped,
             not_ready: app.ctl.workspace.nmk_node_stalled(&ws.path, id),
             undelivered: app.ctl.workspace.nmk_undelivered(&ws.path, id).is_some(),
-            worktree_wait: app.ctl.workspace.nmk_worktree_wait(&ws.path, id),
+            worktree: app.ctl.workspace.nmk_worktree_status(&ws.path, id),
         },
         busy_frame,
     )

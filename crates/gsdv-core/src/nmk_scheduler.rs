@@ -2,6 +2,7 @@
 //!
 //! Every function reads the ledger only. The app applies the outcome and
 //! copies it into M's next digest instead of waking M.
+use super::nmk_block::{BlockedAction, Blocks, NmkBlock};
 use super::nmk_model::{NmkChange, NmkReviewStatus, NmkState};
 
 /// Numeric order of a ledger ID, e.g. "c12" -> 12 so c12 sorts after c9.
@@ -90,23 +91,61 @@ pub fn resume_blocker(state: &NmkState, worker: &str) -> Option<String> {
     if state.agent_config(worker).stopped {
         return Some("stopped by the user".into());
     }
-    let blockers: Vec<Option<&str>> = state
+    if !state
         .changes
         .values()
-        .filter(|change| change.worker_has_open_assignment(worker))
-        .map(|change| state.blocking_change(change, worker))
-        .collect();
-    if blockers.is_empty() {
+        .any(|change| change.worker_has_open_assignment(worker))
+    {
         return Some("no open assignment".into());
     }
-    if blockers.iter().all(Option::is_some) {
-        let waiting: Vec<&str> = blockers.into_iter().flatten().collect();
+    // The same test decides whether the K may give up its worktree (O-47): a held K is never
+    // resumed, so it does not take a slot back while it waits.
+    if let Some(holds) = worker_holds(state, worker) {
+        let waiting: Vec<&str> = holds.iter().map(|block| block.reason.as_str()).collect();
         return Some(format!(
             "held until the user continues: {}",
             waiting.join("; ")
         ));
     }
     None
+}
+
+/// The holds on every open assignment of `worker`, or None when it is not held: it has no
+/// open assignment, or one of them may go on. The only test for "this K waits" (O-47).
+/// Example: k1 whose only open change c21 has `depend c20` -> Some([k1 waits for the fix c20]).
+pub fn worker_holds<'a>(state: &'a NmkState, worker: &str) -> Option<Vec<&'a NmkBlock>> {
+    let action = BlockedAction::Work {
+        agent: worker.to_owned(),
+    };
+    let mut holds = Vec::new();
+    for change in state
+        .changes
+        .values()
+        .filter(|change| change.worker_has_open_assignment(worker))
+    {
+        holds.push(change.blocks.held(&action)?);
+    }
+    (!holds.is_empty()).then_some(holds)
+}
+
+/// Whether every open assignment of `worker` is held (see [`worker_holds`]).
+/// Example: k1 after `depend c20` on its only change -> true; k4 working on c20 -> false.
+pub fn worker_held(state: &NmkState, worker: &str) -> bool {
+    worker_holds(state, worker).is_some()
+}
+
+/// What a held K waits for, for its card: the change its hold names, else the first line of
+/// the hold's reason. Example: [k1 waits for the fix c20 (waits_for c20)] -> "c20".
+pub fn hold_subject<'a>(holds: &[&'a NmkBlock]) -> &'a str {
+    holds
+        .iter()
+        .find_map(|block| block.waits_for.as_deref())
+        .or_else(|| {
+            holds
+                .first()
+                .map(|block| block.reason.lines().next().unwrap_or_default())
+        })
+        .unwrap_or_default()
 }
 
 /// Pick a K for `change_id`: last deliverer on the same leaf, else an idle K, else new.

@@ -444,7 +444,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless ENV['NMK_MR_ONLY'] == 'main'
+  unless %w[main parts].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -552,6 +552,113 @@ begin
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'agent'
+  end
+
+  # O-44（orbit 01:20:39 ner8「开始全部，四个都提交开发」）：协同 task 的 N 在用户开启的一轮里跑
+  # `start-steps --parts`（独立 gsdv，自建 alpha / beta / gamma 三个仓库，NMK_MR_ONLY=parts 只跑这段）。
+  # 本 task 自己的 step 照旧；step 部分本身、task 部分的未完成直接 step 各记授权（来源 = task N）并拉起
+  # 不在线的 N，由它们各自提交；project 部分进 skipped，解析不了的进 failed，已勾选的不动；再跑一次时
+  # 已提交、已有授权的都在 active，不重复投递。
+  unless %w[main agent].include?(ENV['NMK_MR_ONLY'])
+    proot = File.join(@tmp, 'p')
+    pws = File.join(proot, 'pws')
+    @log = File.join(proot, 'providers')
+    @store = File.join(proot, 'store', 'store.json')
+    @home = File.join(proot, 'home')
+    @binary = File.join(proot, 'gsdv')
+    pbin = File.join(proot, 'bin')
+    FileUtils.mkdir_p([pws, @log, File.dirname(@store), @home, pbin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(pbin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    # 一个 step（带一个验证 case：development 提交要求 step 有已提交的 case）。
+    pstep = ->(box, id, title) { "## [#{box}]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
+    # 一个仓库：root.md（目标分支 main）、一个 project、若干 task 文件，提交在 main 上。
+    prepo = lambda do |name, root_id, project, tasks|
+      dir = File.join(pws, name)
+      folder = File.join(dir, 'gsdv-spec', 'ps', project)
+      FileUtils.mkdir_p(folder)
+      File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{name}\n\n目标分支：main\n")
+      File.write(File.join(folder, 'root.md'), "# #{project.split('.', 2).last}\n\n项目说明。\n")
+      tasks.each { |file, text| File.write(File.join(folder, file), text) }
+      git(dir, 'init', '-q', '-b', 'main')
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture')
+    end
+    coord = "# coord\n\n协同任务。\n\n#{pstep.(' ', 'own0a1', '自己的部分')}## References\n" \
+            "[1] beta#bs0001 — beta 的一个 step\n" \
+            "[2] beta#pb01/tb01 — beta 的一个 task\n" \
+            "[3] gamma#pg01 — gamma 的 project\n" \
+            "[4] gamma#zz9999 — 不存在的 step\n" \
+            "[5] gamma#gs0002 — 已勾选的 step\n" \
+            "[6] gamma#gs0001 — gamma 的一个 step\n"
+    prepo.('alpha', 'a1r1', 'pa01.core', {'tq01.task-coord.md' => coord})
+    prepo.('beta', 'b1r1', 'pb01.lib', {'tb00.task-one.md' => "# one\n\n#{pstep.(' ', 'bs0001', 'Beta 单步')}",
+                                        'tb01.task-two.md' => "# two\n\n#{pstep.(' ', 'bs0002', 'Beta 二')}#{pstep.('x', 'bs0003', 'Beta 三')}"})
+    prepo.('gamma', 'g1r1', 'pg01.app', {'tg01.task-app.md' => "# app\n\n#{pstep.(' ', 'gs0001', 'Gamma 一')}#{pstep.('x', 'gs0002', 'Gamma 二')}"})
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+    penv = ['env', '-i', "HOME=#{@home}", "PATH=#{pbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{proot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', pws, '-s', 'nmk',
+         "exec #{Shellwords.join([*penv, @binary, 'tui', '--fps', '30', '--agent=codex'])}")
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
+    end
+    # 用户在协同 task 的 N 里说「全部开始」：这一轮里 N 跑 `start-steps --parts`（fixture 的 line-run）。
+    File.write(File.join(@log, 'line-run-tq01'), ['start-steps', '--parts'].to_json)
+    pick_repo('alpha')
+    row_menu('coord', 'Start agent')
+    task = agent_ending('tq01')
+    task_n = task.fetch('GSDV_AGENT_ID')
+    rejected(task, '用户', 'start-steps', '--parts')
+    say_start = lambda do |words|
+      File.delete(prefix(task_n) + '.ran') rescue nil
+      open_terminal('coord')
+      tmux('send-keys', '-l', '-t', 'nmk:0.0', words)
+      tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+      ran = until_true('start-steps --parts did not run in the user turn') do
+        JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
+      end
+      fail("start-steps --parts: #{ran}") unless ran['status'].zero?
+      JSON.parse(ran['out'])
+    end
+    first = say_start.('全部开始')
+    ends = ->(ids, *suffixes) { ids.size == suffixes.size && suffixes.all? { |s| ids.any? { |id| id.end_with?("-#{s}") } } }
+    parts = first.fetch('parts')
+    fail("own steps #{first}") unless ends.(first.fetch('queued'), 'own0a1') && first.fetch('active').empty?
+    fail("parts queued #{parts}") unless ends.(parts.fetch('queued'), 'bs0001', 'bs0002', 'gs0001') && parts.fetch('active').empty?
+    fail("project part not skipped #{parts}") unless parts.fetch('skipped').size == 1 && parts['skipped'].first.include?('pg01')
+    fail("unresolved part not failed #{parts}") unless parts.fetch('failed').size == 1 && parts['failed'].keys.first.include?('zz9999')
+    # 各部分不在线的 step N 被拉起，第一条 digest 就是授权（来源 = task N）；已勾选的 step 不动。
+    part_ns = %w[bs0001 bs0002 gs0001].to_h { |s| [s, agent_ending(s)] }
+    part_ns.each_value { |env| received(env.fetch('GSDV_AGENT_ID'), "用户指令：提交开发（来源 #{task_n}") }
+    grants = registry['submit_grants'] || {}
+    fail("grants #{grants.keys}") unless ends.(grants.keys, 'own0a1', 'bs0001', 'bs0002', 'gs0001') &&
+                                         grants.values.all? { |grant| grant['by'] == task_n }
+    %w[bs0003 gs0002].each do |s|
+      fail("ticked step #{s} was started") if Dir.glob(File.join(@log, '*.json')).any? { |f| File.read(f).include?("-#{s}\"") }
+    end
+    # 各自提交：一轮不是用户开启的也放行（授权），用掉即止。
+    submitted = part_ns.to_h { |s, env| [s, cli(env, 'submit', 'development', "#{s} 的工作").fetch('change_id')] }
+    until_true("grants not used #{registry['submit_grants']}") { ends.((registry['submit_grants'] || {}).keys, 'own0a1') }
+    # 再说一次：已提交的部分与已有授权的本 task step 都在 active，不重复投递。
+    second = say_start.('再全部开始一次')
+    fail("second own #{second}") unless second.fetch('queued').empty? && ends.(second.fetch('active'), 'own0a1')
+    fail("second parts #{second['parts']}") unless second.dig('parts', 'queued').empty? &&
+                                                   ends.(second.dig('parts', 'active'), 'bs0001', 'bs0002', 'gs0001')
+    part_ns.each_value do |env|
+      id = env.fetch('GSDV_AGENT_ID')
+      fail("#{id} asked twice") unless count(id, '用户指令：提交开发') == 1
+    end
+    fail("changes #{submitted}") unless submitted.all? { |s, c| registry.dig('changes', c, 'source_n').to_s.end_with?("-#{s}") }
+    puts "PASS O-44: start-steps --parts starts the task's own step and forwards to step parts and a task part's open steps (each submits for itself: #{submitted.values.join(', ')}); project part skipped, unresolved failed, ticked untouched; a repeat is all active"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'mrws')
