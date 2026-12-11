@@ -156,7 +156,7 @@ impl WorkspaceRuntime {
                     | Command::Return { .. }
                     | Command::Amend { .. }
                     | Command::Notify { .. }
-                    | Command::StartSteps
+                    | Command::StartSteps { .. }
             )
         {
             return Err(crate::nmk_model::WORKSPACE_N_NO_NODE.into());
@@ -230,11 +230,11 @@ impl WorkspaceRuntime {
                 }
                 self.nmk_submit(index, actor, kind, &text)
             }
-            Command::StartSteps => {
+            Command::StartSteps { parts } => {
                 if !self.nmk_user_turn(index, actor) {
                     return Err("开始全部需要用户在 Task 对话中发起".into());
                 }
-                self.nmk_start_task_steps(index, actor, actor)
+                self.nmk_start_task_steps(index, actor, actor, parts)
                     .map(|result| json!(result))
             }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),

@@ -852,7 +852,7 @@ impl WorkspaceRuntime {
                 .nmk_request_step(index, &id, false, crate::nmk_model::GRANT_BY_USER)
                 .map(|queued| (self.present)(Presentation::Steps(StepsOutcome::Requested(queued)))),
             NmkCanvasAction::StartSteps(id) => self
-                .nmk_start_task_steps(index, &id, crate::nmk_model::GRANT_BY_USER)
+                .nmk_start_task_steps(index, &id, crate::nmk_model::GRANT_BY_USER, false)
                 .map(|result| (self.present)(Presentation::Steps(StepsOutcome::Started(result)))),
             NmkCanvasAction::StopDoneSteps(id) => self
                 .nmk_stop_done_steps(index, &id)

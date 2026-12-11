@@ -45,6 +45,24 @@ pub struct StepStarts {
     pub active: Vec<String>,
     /// Per-Step launch errors; other Steps still proceed.
     pub failed: BTreeMap<String, String>,
+    /// `start-steps --parts` only: what happened to the References parts (O-44).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<PartStarts>,
+}
+
+/// What `start-steps --parts` did with the References parts of a coordination task (O-44),
+/// e.g. two step Ns granted and started, one project part skipped.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct PartStarts {
+    /// Step Ns that got a new submit permission (started, or told while running).
+    pub queued: Vec<String>,
+    /// Step Ns that already develop the step or hold an unused permission.
+    pub active: Vec<String>,
+    /// Failures by step N or by the reference as written, e.g. an unresolved entry or a start
+    /// error ("已记授权；打开该 step N 即可提交：…").
+    pub failed: BTreeMap<String, String>,
+    /// Parts left to their own N: projects, and nodes not in this workspace's projection.
+    pub skipped: Vec<String>,
 }
 
 /// Result of stopping a Task's completed Steps, e.g. two stopped and one error.

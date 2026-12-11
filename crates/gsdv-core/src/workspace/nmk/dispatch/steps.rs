@@ -126,24 +126,89 @@ impl WorkspaceRuntime {
     }
 
     /// Start each unfinished Step independently, each with a submit permission granted `by` the
-    /// task N or [`crate::nmk_model::GRANT_BY_USER`], e.g. a retry skips granted and existing development.
+    /// task N or [`crate::nmk_model::GRANT_BY_USER`], e.g. a retry skips granted and existing
+    /// development. `parts` (`start-steps --parts`, O-44) also starts the unfinished Steps of the
+    /// task's References parts, each Step N submitting for itself.
     pub(in crate::workspace::nmk) fn nmk_start_task_steps(
         &mut self,
         index: usize,
         task: &str,
         by: &str,
+        parts: bool,
     ) -> Result<StepStarts, String> {
         let mut result = StepStarts::default();
-        for id in self.nmk_task_steps(index, task, false)? {
-            match self.nmk_request_step(index, &id, true, by) {
-                Ok(true) => result.queued.push(id),
-                Ok(false) => result.active.push(id),
+        let own = self.nmk_task_steps(index, task, false)?;
+        for id in &own {
+            match self.nmk_request_step(index, id, true, by) {
+                Ok(true) => result.queued.push(id.clone()),
+                Ok(false) => result.active.push(id.clone()),
                 Err(error) => {
-                    result.failed.insert(id, error);
+                    result.failed.insert(id.clone(), error);
                 }
             }
         }
+        if parts {
+            result.parts = Some(self.nmk_start_part_steps(index, task, by, &own));
+        }
         Ok(result)
+    }
+
+    /// Request development of the unfinished direct parts of `task` (O-44): a step part itself,
+    /// the unfinished direct steps of a task part (G11=b); a project part or a node outside this
+    /// workspace's projection is left to its own N, an unresolved entry fails with its reason.
+    /// Steps of the task itself (`own`) and steps reached twice are requested once.
+    /// Example: [1] beta#bs0001, [2] beta#pb01/tb01, [3] gamma#pg01 -> queued [bs0001, bs0002]
+    /// (by their N IDs), skipped ["gamma#pg01"].
+    fn nmk_start_part_steps(
+        &mut self,
+        index: usize,
+        task: &str,
+        by: &str,
+        own: &[String],
+    ) -> crate::nmk_canvas::PartStarts {
+        use super::coord::Resolved;
+        let mut starts = crate::nmk_canvas::PartStarts::default();
+        let mut targets: Vec<String> = Vec::new();
+        for row in self.nmk_parts(index, task) {
+            if let Resolved::Unresolved(why) = &row.resolved {
+                starts.failed.insert(row.target.clone(), why.clone());
+                continue;
+            }
+            if row.done {
+                continue;
+            }
+            let kind = row.n.as_deref().and_then(|n| {
+                self.nmk_requirements(index)
+                    .iter()
+                    .find(|node| node.id == n)
+                    .map(|node| node.kind)
+            });
+            let steps = match (kind, row.n) {
+                (Some(WorkflowAgentTargetKind::Step), Some(n)) => vec![n],
+                (Some(WorkflowAgentTargetKind::Task), Some(n)) => {
+                    self.nmk_task_steps(index, &n, false).unwrap_or_default()
+                }
+                _ => {
+                    starts.skipped.push(row.target);
+                    continue;
+                }
+            };
+            for step in steps {
+                if !own.contains(&step) && !targets.contains(&step) {
+                    targets.push(step);
+                }
+            }
+        }
+        for step in targets {
+            match self.nmk_request_step(index, &step, true, by) {
+                Ok(true) => starts.queued.push(step),
+                Ok(false) => starts.active.push(step),
+                Err(error) => {
+                    starts.failed.insert(step, error);
+                }
+            }
+        }
+        starts
     }
 
     /// Stop the live Ns of checked Steps; one failure does not keep the others running.

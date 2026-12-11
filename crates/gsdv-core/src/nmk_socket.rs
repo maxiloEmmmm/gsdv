@@ -83,7 +83,12 @@ pub enum Command {
         text: String,
     },
     /// Task N: start development for its unfinished Steps after a user request.
-    StartSteps,
+    StartSteps {
+        /// `--parts`: also the unfinished Steps of its References parts (O-44), each Step N
+        /// submitting for itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        parts: bool,
+    },
     /// Repo, project or task N: tell the running Ns below it that its documents changed.
     Notify {
         /// What changed in which document.
@@ -346,7 +351,9 @@ N (requirement):
   gsdv nmk ask-n CHANGE QUESTION               mark your own spoken question as awaiting reply
   gsdv nmk withdraw DECISION REASON            clear your obsolete local question
   gsdv nmk submit development|smoke|research TEXT   development: step N only
-  gsdv nmk start-steps                         task N: start all unfinished Steps
+  gsdv nmk start-steps [--parts]               task N: start all unfinished Steps; --parts also the
+                                               unfinished Steps of its References parts (each Step N
+                                               submits for itself)
   gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
   gsdv nmk amend CHANGE TEXT
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
@@ -555,7 +562,8 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["discard", target] => Command::Discard {
             target: text(target),
         },
-        ["start-steps"] => Command::StartSteps,
+        ["start-steps"] => Command::StartSteps { parts: false },
+        ["start-steps", "--parts"] => Command::StartSteps { parts: true },
         ["notify", body] => Command::Notify { text: text(body) },
         ["spec", "edit", node, rest @ ..] => {
             let options = flags(rest, &["--old-file", "--new-file"])?;
