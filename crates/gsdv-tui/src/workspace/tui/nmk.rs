@@ -132,20 +132,38 @@ impl NativePane {
         let provider = (*kind == AgentKind::Codex)
             .then(|| app.ctl.workspace.nmk_node_codex_provider(ws, id))
             .flatten();
-        // A provider failure being retried (O-21) or why the node is not ready (O-30) is named
-        // in the header of its terminal.
-        let title = match app.ctl.workspace.nmk_node_attention(workspace, id) {
-            Some(status) => format!("{} · {status}", name.unwrap_or(id)),
-            None => name.unwrap_or(id).to_owned(),
-        };
+        // A node the user stopped stays stopped until started from its menu (O-52).
+        let stopped = ws.nmk.agent_config(id).stopped
+            && !app
+                .ctl
+                .workspace
+                .nmk_host_running(app.ctl.active_workspace(), id);
         self.close = draw_terminal_header(
             frame,
             header,
-            &title,
+            name.unwrap_or(id),
             *kind,
             provider.as_deref(),
             node_activity(app, id, busy_frame),
         );
+        if stopped {
+            self.terminal = Default::default();
+            let hint = i18n::text(
+                app.ctl.app_language,
+                "Agent is stopped. Right-click → Start agent",
+            );
+            pane_note(frame, rect, hint);
+            return None;
+        }
+        // A provider failure being retried (O-21) or why the node is not ready (O-30) is shown
+        // in full above its terminal; the header keeps the name, CLI and provider (O-55).
+        let mut rect = rect;
+        if let Some(status) = app.ctl.workspace.nmk_node_attention(workspace, id) {
+            let rows = attention_banner(frame, rect, status);
+            rect.y += rows;
+            rect.height -= rows;
+            self.rect = rect;
+        }
         let Some(host) = app.ctl.workspace.nmk_host_mut(workspace, id) else {
             self.terminal = Default::default();
             let status = app
@@ -153,7 +171,7 @@ impl NativePane {
                 .workspace
                 .nmk_terminal_status(workspace, id)
                 .unwrap_or_else(|| i18n::text(app.ctl.app_language, "Starting Agent terminal..."));
-            set_base_text(frame, rect.y, rect.x, status, rect.width);
+            pane_note(frame, rect, status);
             return None;
         };
         self.terminal.draw(frame, rect, host, notify)
@@ -303,6 +321,7 @@ impl NmkTui {
             app.ctl.app_language,
             busy_frame,
             &view.active_workflow_titles(&ws.nmk),
+            &|id| app.ctl.workspace.nmk_node_stalled(&ws.path, id),
             |id| node_activity(app, id, busy_frame),
         );
         if tabs.is_empty() {
@@ -734,6 +753,43 @@ fn pane_body(area: TuiRect) -> TuiRect {
         area.width,
         area.height.saturating_sub(2),
     )
+}
+
+/// Paint a one-line note in a terminal area that has no PTY. It is an overlay: the graph's
+/// background fill is one too and hides base text (O-52: the stopped N looked blank).
+/// Example: a stopped N -> "Agent is stopped. Right-click → Start agent" on the first row.
+fn pane_note(frame: &mut [RenderLine], area: TuiRect, text: &str) {
+    let text = termframe::text::clip_text_to(text, usize::from(area.width));
+    styled_overlay_text(
+        frame,
+        area.y,
+        area.x,
+        text,
+        (151, 166, 184),
+        (11, 16, 22),
+        false,
+    );
+}
+
+/// Paint a node's warning status in full, wrapped in gold above its terminal (at most four
+/// rows and half the area), and return the rows it took. The header has no room for it (O-55).
+/// Example: "agent 未就绪：启动失败：Error loading …（exit code 1，…）" at 60 columns -> 2.
+fn attention_banner(frame: &mut [RenderLine], area: TuiRect, status: &str) -> u16 {
+    let limit = usize::from((area.height / 2).min(4));
+    let lines = termframe::markdown::wrap_display_text(status, area.width);
+    let rows = lines.len().min(limit);
+    for (row, line) in lines.iter().take(rows).enumerate() {
+        styled_overlay_text(
+            frame,
+            area.y + row as u16,
+            area.x,
+            line,
+            (232, 179, 57),
+            (11, 16, 22),
+            false,
+        );
+    }
+    rows as u16
 }
 
 /// Paint the agent identity and native close control. Example: Playback · codex · example-provider.

@@ -117,6 +117,7 @@ impl Columns {
     }
 
     /// Paint the selected path and return the right work pane. Example: narrow windows retain the deepest columns.
+    /// `not_ready` marks a row whose N never connected or failed to start (O-55).
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -128,6 +129,7 @@ impl Columns {
         follow_cursor: bool,
         busy_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
+        not_ready: &dyn Fn(&str) -> bool,
         hits: &mut Vec<(TuiRect, Hit)>,
     ) -> TuiRect {
         self.painted.clear();
@@ -167,6 +169,10 @@ impl Columns {
             };
             hits.push((TuiRect::new(top.x, top.y, width, 1), Hit::Preview(index)));
             top = after(top, width);
+            if not_ready(&nodes[index].id) {
+                let mark = gsdv_core::i18n::text(language, "Not ready");
+                marks.push((format!(" {mark}"), GOLD));
+            }
             marks.extend(title_badges(&nodes[index], language));
             if level == 1 || self.rows(None).len() > 1 {
                 let w = print(frame, top, "▾", MUTED, ACTIVE, false);
@@ -237,6 +243,7 @@ impl Columns {
                     language,
                     busy_frame,
                     active_titles.contains(node.id.as_str()),
+                    not_ready(&node.id),
                 );
                 hits.push((rect, Hit::Preview(index)));
                 if let Some(button) = open {
@@ -323,7 +330,8 @@ fn row_badges(node: &Node, chosen: bool) -> [(bool, &'static str, (u8, u8, u8));
     ]
 }
 
-/// Paint the row and return its Agent hit target, e.g. `Review >_`.
+/// Paint the row and return its Agent hit target, e.g. `Review >_`; a row whose N is not ready
+/// reads `routes >_ 未就绪` in gold, or `routes >_ ⚠` when narrow (O-55).
 fn draw_row(
     frame: &mut [RenderLine],
     rect: TuiRect,
@@ -333,6 +341,7 @@ fn draw_row(
     language: AppLanguage,
     busy_frame: usize,
     title_active: bool,
+    not_ready: bool,
 ) -> Option<TuiRect> {
     let bg = if focused {
         ACTIVE
@@ -349,6 +358,8 @@ fn draw_row(
     // Leave room for the action and at least the first wide title character before assigning badges.
     let mut title_area = content;
     title_area.width = title_area.width.saturating_sub(action_width + 1);
+    // Columns left for the title once a label is placed, before any badge is reserved.
+    let spare = usize::from(title_area.width).saturating_sub(display_width(row_label(node)));
     let mut suffix_budget = title_area
         .width
         .saturating_sub(display_width(row_label(node)).min(4) as u16);
@@ -361,6 +372,17 @@ fn draw_row(
         title_area.width -= width as u16;
         true
     };
+    // First claim on the row: the N cannot work until the user looks at it. The word only when
+    // the whole title still fits, else ⚠: a title cut to 「删除」 could be any of its siblings.
+    let unready = not_ready
+        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Not ready")))
+        .and_then(|full| {
+            if display_width(&full) <= spare && reserve(&full) {
+                Some(full)
+            } else {
+                reserve(" ⚠").then(|| " ⚠".to_owned())
+            }
+        });
     let recheck = (node.is_step && node.rechecking)
         .then(|| {
             let text = format!(" {}", gsdv_core::i18n::text(language, "Merge recheck"));
@@ -438,6 +460,10 @@ fn draw_row(
     let width = print(frame, action_area, action, CYAN, bg, node.is_step);
     let button = (width > 0).then(|| TuiRect::new(action_area.x, action_area.y, width, 1));
     let mut next = after(action_area, width);
+    if let Some(unready) = unready {
+        let width = print(frame, next, &unready, GOLD, bg, true);
+        next = after(next, width);
+    }
     if let Some(recheck) = recheck {
         let width = print(frame, next, &recheck, CYAN, bg, true);
         next = after(next, width);

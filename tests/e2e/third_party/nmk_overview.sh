@@ -15,6 +15,7 @@
 #    收窄列），车道图的车道轴标签完整（已合入数移到 tooltip）、数值轴完整；关系图放得下时照常展开（宽面板）。
 #    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
 #    project / task / step；面板同样不横向溢出。
+# 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -161,6 +162,16 @@ def from_column(line, at)
     width += column(char + "\u0001", "\u0001")
   end
   ''
+end
+
+# 一行在显示列 [from, to) 之间的部分（宽字符 2 列）。示例：between_columns('ab中c', 1, 4) -> 'b中'。
+def between_columns(line, from, to)
+  width = 0
+  line.each_char.select do |char|
+    inside = width >= from && width < to
+    width += column(char + "\u0001", "\u0001")
+    inside
+  end.join
 end
 
 # 面板里关系图那一段：「需求与引用」说明之后、「阻塞清单」之前的行，只取面板的列（不含左侧 NMK 视图与表格）。
@@ -526,6 +537,39 @@ begin
   File.write(File.join(@shots, '05b-tui-narrow-expanded.txt'), expanded)
   fail("expanding orbit-web also expanded orbit-cli:\n#{expanded}") if graph_lines(expanded).join.include?('命令行标签')
   puts "PASS O-48 narrow graph: the 45-column panel opens on the repository overview (repos folded), a double-click on orbit-web shows its step (#{@shots}/05-tui-narrow-overview.txt, 05b)"
+  tmux('kill-server')
+
+  # O-55（第六轮 22:08）：全部合入后车道里只剩已合入数，各段都是 0：数值轴从 0 起（0…1），不是 -1 0 1。
+  # 另起一个 gsdv（自己的 store），台账只有已合入的 c1。
+  @store = File.join(root, 'store-landed', 'store.json')
+  FileUtils.mkdir_p(File.dirname(@store), mode: 0o700)
+  landed = {enabled: true, git_native: true, multi_repo: true, managers: {m1: 'M1'},
+            changes: {c1: change(release_n, '1.0 线 404', reviews: accepted,
+                                 base: {repo: 'orbit-api', branch: 'release/1.0'}, landed_at: now - 3_600_000)}}
+  File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
+                      runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: landed}]}.to_json)
+  env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{@store}" : arg }
+  tmux('new-session', '-d', '-x', '240', '-y', '64', '-c', @workspace, '-s', 'ov', "exec #{Shellwords.join([*env, @binary, 'tui', '--fps', '30'])}")
+  until_true('NMK view did not load (landed ledger)') { screen.include?('Workspace ws') }
+  until_true('quick actions lack NMK overview (landed ledger)') do
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<2;120;40M\e[<2;120;40m")
+    sleep 0.5
+    screen.include?('NMK overview') || (tmux('send-keys', '-t', 'ov:0.0', 'Escape') && false)
+  end
+  click('NMK overview')
+  empty = until_true('the landed overview lacks its lane axis', 60) { t = screen; t if t.include?('车道') && t.include?('变更数') }
+  File.write(File.join(@shots, '06-tui-landed-lanes.txt'), empty)
+  lines = empty.lines
+  title_row = lines.index { |l| l.include?('车道：') }
+  axis_row = lines.index { |l| l.include?('变更数') }
+  fail("no lane chart title above its axis:\n#{empty}") unless title_row && axis_row && title_row < axis_row
+  # 车道图占的列：从它的标题起，到同一行 K 时间线标题之前（并排时）；K 时间线的横轴是负的分钟数。
+  from = column(lines[title_row], '车道：')
+  to = lines[title_row].include?('K 忙闲') ? column(lines[title_row], 'K 忙闲') : 10_000
+  ticks = between_columns(lines[axis_row - 1], from, to)
+  fail("the empty lane axis is not 0-based (#{ticks.strip.inspect}):\n#{empty}") if ticks.include?('-1') || !ticks.match?(/(^|[\s┼┬─])0([\s┼┬─]|$)/)
+  puts "PASS O-55 empty lanes: with every change landed the lane axis reads #{ticks.strip.squeeze(' ').inspect} (0-based, no -1) (#{@shots}/06-tui-landed-lanes.txt)"
   tmux('kill-server')
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL) unless @keep

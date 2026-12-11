@@ -801,6 +801,53 @@ pub struct NmkSubmitGrant {
 /// Grantor of a submit permission the user gave from the tree menu (O-46).
 pub const GRANT_BY_USER: &str = "user";
 
+/// Why a submit permission was withdrawn without a submit (O-46 G7, O-51).
+/// Example: the user's Stop of the step N -> `StoppedByUser`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NmkGrantRevoke {
+    /// The user stopped the step's N.
+    StoppedByUser,
+    /// The step was ticked in its document.
+    StepCompleted,
+    /// The step was deleted from the spec branch.
+    StepRemoved,
+}
+
+impl NmkGrantRevoke {
+    /// Journal wording, e.g. `StoppedByUser` -> "stopped by the user".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StoppedByUser => "stopped by the user",
+            Self::StepCompleted => "step completed",
+            Self::StepRemoved => "step removed",
+        }
+    }
+
+    /// Wording for the step's N, e.g. `StoppedByUser` -> "用户停止了本 step 的 N".
+    pub fn reason_zh(self) -> &'static str {
+        match self {
+            Self::StoppedByUser => "用户停止了本 step 的 N",
+            Self::StepCompleted => "本 step 已勾选完成",
+            Self::StepRemoved => "本 step 已从规格里删除",
+        }
+    }
+}
+
+/// A submit permission withdrawn before it was used (O-51): kept so the step's N is told once
+/// and a later submit outside a user turn is refused with the reason, until a new permission
+/// or a development submit of that step.
+/// Example: {grant: {by: "user", at: …}, at: …, why: StoppedByUser}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkSubmitRevocation {
+    /// The permission that was withdrawn.
+    pub grant: NmkSubmitGrant,
+    /// Unix milliseconds when it was withdrawn.
+    pub at: u64,
+    /// Why it was withdrawn.
+    pub why: NmkGrantRevoke,
+}
+
 /// An execution question from K to its manager, retained across provider restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NmkManagerQuestion {
@@ -1072,6 +1119,10 @@ pub struct NmkState {
     /// written only by `grant_submit`, `take_submit_grant` and `revoke_submit_grant`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     submit_grants: BTreeMap<String, NmkSubmitGrant>,
+    /// Submit permissions withdrawn before use, per step N (O-51), e.g. n-…-ogbyv0 ->
+    /// {why: stopped_by_user}; written only by the same three methods as `submit_grants`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    submit_revocations: BTreeMap<String, NmkSubmitRevocation>,
     /// Graph IDs of nodes the workspace N created and still owns (G14=b), e.g.
     /// "orbit-api#cmyr/qtqw": it may still edit them until it hands them off or a change is
     /// submitted on them or below them; then they belong to their own N.
@@ -1172,6 +1223,7 @@ impl Default for NmkState {
             resume_note: None,
             handoffs: Default::default(),
             submit_grants: Default::default(),
+            submit_revocations: Default::default(),
             ws_created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
@@ -1871,8 +1923,15 @@ impl NmkState {
         self.submit_grants.keys().map(String::as_str)
     }
 
+    /// The permission of `step` withdrawn before use and not replaced since (O-51).
+    /// Example: after the user stopped n-…-ogbyv0 -> Some({why: StoppedByUser, …}).
+    pub fn submit_revocation(&self, step: &str) -> Option<&NmkSubmitRevocation> {
+        self.submit_revocations.get(step)
+    }
+
     /// Record a one-time development submit permission for `step`; an existing one is kept
-    /// as it is (its time too). Example: ("n-…-3231bf", "n-…-ner8", t) -> true, again -> false.
+    /// as it is (its time too). A new permission replaces an earlier withdrawal (O-51).
+    /// Example: ("n-…-3231bf", "n-…-ner8", t) -> true, again -> false.
     pub fn grant_submit(&mut self, step: &str, by: &str, at: u64) -> bool {
         if self.submit_grants.contains_key(step) {
             return false;
@@ -1881,20 +1940,35 @@ impl NmkState {
             by: by.to_owned(),
             at,
         };
+        self.submit_revocations.remove(step);
         self.submit_grants.insert(step.to_owned(), grant);
         true
     }
 
-    /// Use up `step`'s permission after its development submit went through.
-    /// Example: c24 submitted by n-…-3231bf -> Some({by: "n-…-ner8", …}), then None.
+    /// Use up `step`'s permission after its development submit went through; that submit also
+    /// settles an earlier withdrawal (O-51). Example: c24 submitted by n-…-3231bf ->
+    /// Some({by: "n-…-ner8", …}), then None.
     pub fn take_submit_grant(&mut self, step: &str) -> Option<NmkSubmitGrant> {
+        self.submit_revocations.remove(step);
         self.submit_grants.remove(step)
     }
 
-    /// Withdraw `step`'s permission without a submit: the user stopped that N, or the step was
-    /// ticked or removed. Example: Stop on n-…-3231bf -> Some(grant).
-    pub fn revoke_submit_grant(&mut self, step: &str) -> Option<NmkSubmitGrant> {
-        self.submit_grants.remove(step)
+    /// Withdraw `step`'s permission without a submit and remember why (O-51): the user stopped
+    /// that N, or the step was ticked; a removed step has no N left to tell, nothing is kept.
+    /// Example: Stop on n-…-3231bf at t -> Some({why: StoppedByUser, at: t, …}).
+    pub fn revoke_submit_grant(
+        &mut self,
+        step: &str,
+        why: NmkGrantRevoke,
+        at: u64,
+    ) -> Option<NmkSubmitRevocation> {
+        let grant = self.submit_grants.remove(step)?;
+        let revocation = NmkSubmitRevocation { grant, at, why };
+        if why != NmkGrantRevoke::StepRemoved {
+            self.submit_revocations
+                .insert(step.to_owned(), revocation.clone());
+        }
+        Some(revocation)
     }
 
     /// The workspace N still owns this node (G14=b): it created it, has not handed it off and

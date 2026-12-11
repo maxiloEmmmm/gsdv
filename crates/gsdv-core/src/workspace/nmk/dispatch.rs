@@ -28,6 +28,25 @@ const SHOW_LIMIT: u32 = 3;
 
 /// Rejection of a development dispatch that names no K (D9).
 const DEVELOPMENT_NEEDS_TARGET: &str = "development dispatch needs --to K or --new: pick the K from the K portrait in the submit digest (`gsdv nmk show --workers CHANGE` rebuilds it)";
+
+/// Check that `ask-n` has the form of the caller's role (O-55): an N registers its own question
+/// without `--plan`, a K asks its source N with `--plan`; a wrong form is refused in that
+/// role's terms. Example: (n-…-ogbyv0, Some(0)) -> Err("N 登记…不带 --plan…"); (k2, Some(1)) -> Ok.
+fn ask_n_form(actor: &str, plan: Option<u64>) -> Result<(), String> {
+    use crate::nmk_model::NmkRole;
+    match (NmkRole::of(actor), plan) {
+        (Some(NmkRole::N), None) | (Some(NmkRole::K), Some(_)) => Ok(()),
+        (Some(NmkRole::N), Some(_)) => Err(
+            "N 登记本会话的待确认问题不带 --plan：`gsdv nmk ask-n CHANGE QUESTION`（--plan 是 K 向来源 N 提问用的）".into(),
+        ),
+        (Some(NmkRole::K), None) => Err(
+            "K 向来源 N 提问要带当前派工的计划：`gsdv nmk ask-n CHANGE QUESTION --plan PLAN`"
+                .into(),
+        ),
+        _ => Err("ask-n 只给 N（登记待确认）和 K（向来源 N 提问）用；M 用 escalate 或 answer".into()),
+    }
+}
+
 impl WorkspaceRuntime {
     /// Apply a command and answer its caller at once; delivery is asynchronous by design.
     /// Example: dispatch -> {"queued":true} even while the target K is busy.
@@ -557,6 +576,7 @@ impl WorkspaceRuntime {
                 question,
                 plan,
             } => {
+                ask_n_form(actor, plan)?;
                 let state = &mut self.slots[index].data.nmk;
                 let (id, created) = match plan {
                     Some(plan) => state.ask_source(actor, &change_id, &question, plan)?,
@@ -637,15 +657,29 @@ impl WorkspaceRuntime {
             return Err("开发变更由 step 的 N 提交".into());
         }
         // The user started this step earlier (O-46): any turn may use that permission.
-        let delegated = kind == NmkTaskKind::Development
-            && self.slots[index].data.nmk.submit_grant(actor).is_some();
-        if !delegated && !self.nmk_user_turn(index, actor) {
-            return Err(
-                "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
-                    .into(),
-            );
+        let state = &self.slots[index].data.nmk;
+        let delegated = kind == NmkTaskKind::Development && state.submit_grant(actor).is_some();
+        if delegated || self.nmk_user_turn(index, actor) {
+            return Ok(source);
         }
-        Ok(source)
+        // A permission that was withdrawn (O-51) is named with its reason: the N must settle
+        // the open points with the user, not ask for the same sentence again.
+        if let Some(revoked) = state
+            .submit_revocation(actor)
+            .filter(|_| kind == NmkTaskKind::Development)
+        {
+            return Err(format!(
+                "提交授权已作废：{} 的授权（{}）于 {} 作废，原因：{}。先和用户确认交接与待办里的事项（例如还没定的规格）以及要不要现在提交；由用户在本对话里决定",
+                revoked.grant.by,
+                crate::file_sink::local_stamp(revoked.grant.at),
+                crate::file_sink::local_stamp(revoked.at),
+                revoked.why.reason_zh()
+            ));
+        }
+        Err(
+            "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
+                .into(),
+        )
     }
 
     /// Open a change for the source N after validation, e.g. development wakes M.

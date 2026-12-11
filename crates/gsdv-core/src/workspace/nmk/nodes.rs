@@ -674,10 +674,18 @@ impl WorkspaceRuntime {
             .cloned()
             .collect();
         for step in completed {
-            self.nmk_revoke_submit_grant(index, &step, "step completed");
+            self.nmk_revoke_submit_grant(
+                index,
+                &step,
+                crate::nmk_model::NmkGrantRevoke::StepCompleted,
+            );
         }
         for step in self.nmk_gone_nodes(index, &granted) {
-            self.nmk_revoke_submit_grant(index, &step, "step removed");
+            self.nmk_revoke_submit_grant(
+                index,
+                &step,
+                crate::nmk_model::NmkGrantRevoke::StepRemoved,
+            );
         }
     }
 

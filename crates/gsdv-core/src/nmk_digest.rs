@@ -429,13 +429,18 @@ pub fn request_answer_entry(id: &str, decision: &NmkDecision) -> Option<MailEntr
 }
 
 /// Everything a requirement still owes the user, as the events it would have received
-/// online: its development submit permission first (O-46), then pending reviews and
-/// unanswered questions, oldest first.
+/// online: its development submit permission first (O-46), or the note that it was withdrawn
+/// (O-51), then pending reviews and unanswered questions, oldest first.
 /// Example: N offline while c80 went to review -> [delivery c80 round 1 …].
 pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry> {
     let grant = state
         .submit_grant(requirement)
-        .map(|grant| MailEntry::development_request(requirement, grant));
+        .map(|grant| MailEntry::development_request(requirement, grant))
+        .or_else(|| {
+            state
+                .submit_revocation(requirement)
+                .map(|revoked| MailEntry::submit_revoked(requirement, revoked))
+        });
     let mut decisions: Vec<(&String, &NmkDecision)> = state
         .decisions
         .iter()

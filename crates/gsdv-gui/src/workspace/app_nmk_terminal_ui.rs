@@ -123,19 +123,43 @@ impl GsdvGuiApp {
             output.response.clone()
         } else {
             let rect = ui.available_rect_before_wrap();
-            let status = self
-                .ctl
-                .workspace
-                .nmk_terminal_status(path, id)
-                .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."));
-            ui.centered_and_justified(|ui| {
-                egui_antd::typography(ui, egui_antd::TextKind::Secondary, status)
-            });
-            ui.interact(
+            // Registered before the content, so a [Start agent] button drawn over it gets the
+            // click while a right click anywhere still opens the menu.
+            let response = ui.interact(
                 rect,
                 ui.make_persistent_id(("nmk-terminal-status", id)),
                 egui::Sense::click(),
-            )
+            );
+            let index = self.ctl.active_workspace();
+            let stopped = self.ctl.workspace.slots[index]
+                .data
+                .nmk
+                .agent_config(id)
+                .stopped
+                && !self.ctl.workspace.nmk_host_running(index, id);
+            if stopped {
+                // A node the user stopped says so and offers its start (O-52), as the
+                // workspace Agent tab does.
+                if super::app_terminal_ui::agent_stopped_panel(ui, language) {
+                    self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::Nmk(
+                        RuntimeEvent::AgentAction(
+                            path.to_owned(),
+                            id.to_owned(),
+                            NmkAgentAction::Start,
+                        ),
+                    )));
+                }
+            } else {
+                let status = self
+                    .ctl
+                    .workspace
+                    .nmk_terminal_status(path, id)
+                    .unwrap_or_else(|| i18n::text(language, "Starting Agent terminal..."));
+                ui.centered_and_justified(|ui| {
+                    egui_antd::typography(ui, egui_antd::TextKind::Secondary, status)
+                });
+            }
+            response
         };
         let workspace = &self.ctl.workspace.slots[self.ctl.active_workspace()].data;
         let config = workspace.nmk.agent_config(id);

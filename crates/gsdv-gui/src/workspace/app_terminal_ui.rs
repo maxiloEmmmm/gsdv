@@ -35,8 +35,8 @@ fn terminal_pending_panel(ui: &mut Ui, message: &str) {
 
 /// 绘制手动停止后的 Agent 占位区，并返回用户是否请求重新开启。
 ///
-/// 适用场景：tab 保留但 PTY 已停止。示例：点击“开启 Agent” -> true。
-fn agent_stopped_panel(ui: &mut Ui, language: AppLanguage) -> bool {
+/// 适用场景：tab 保留但 PTY 已停止，或用户停掉的 NMK 节点被打开（O-52）。示例：点击“开启 Agent” -> true。
+pub(super) fn agent_stopped_panel(ui: &mut Ui, language: AppLanguage) -> bool {
     let mut start_requested = false;
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {

@@ -44,7 +44,8 @@ pub fn lanes(facts: &Facts) -> Chart {
                 "domain": LANE_STAGES.iter().map(|(stage, _)| *stage).collect::<Vec<_>>(),
                 "range": LANE_STAGES.iter().map(|(_, color)| *color).collect::<Vec<_>>(),
             },
-            "y": {"nice": true},
+            // 变更数从 0 起（G2 的 `zero`）：全部合入后各段都是 0，轴为 0…1，不对称扩成 -1…1（O-55）。
+            "y": {"nice": true, "zero": true},
         },
         "axis": {"x": {"title": false}, "y": {"title": "变更数", "labelFormatter": ",.0f", "tickFilter": "d % 1 === 0"}},
         "legend": {"color": {"position": "top"}},

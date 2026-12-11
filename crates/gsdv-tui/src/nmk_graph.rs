@@ -256,7 +256,8 @@ impl NmkGraph {
 
     /// Paint the shared projection and record cell targets. Example: a collapsed project shows its hidden review count.
     /// `preview` is the node shown in the work pane: a Markdown node, or the workspace node,
-    /// whose aggregate is drawn here instead of a document.
+    /// whose aggregate is drawn here instead of a document. `not_ready` tells which document
+    /// N never connected or failed to start (O-30), marked on its row (O-55).
     pub fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -273,6 +274,7 @@ impl NmkGraph {
         language: AppLanguage,
         busy_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
+        not_ready: &dyn Fn(&str) -> bool,
         activity: impl Fn(&str) -> Activity,
     ) -> TuiRect {
         let graph = cache.columns(state, requirements, facts);
@@ -344,6 +346,7 @@ impl NmkGraph {
             self.follow_cursor,
             busy_frame,
             active_titles,
+            not_ready,
             &mut self.hits,
         );
         if managers.height >= MIN_MANAGER_ROWS {

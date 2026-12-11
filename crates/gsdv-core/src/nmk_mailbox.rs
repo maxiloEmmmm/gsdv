@@ -110,6 +110,25 @@ impl MailEntry {
         }
     }
 
+    /// Tell a step's N that its development submit permission was withdrawn (O-51), so an
+    /// earlier 「任意一轮都有效」 no longer holds; one entry per withdrawal, delivered once
+    /// (online, or first thing when its session is resumed).
+    /// Example: user Stop at 18:24:20 -> "[提交授权已作废] 你之前收到的提交授权…".
+    pub fn submit_revoked(step: &str, revocation: &crate::nmk_model::NmkSubmitRevocation) -> Self {
+        let text = format!(
+            "[提交授权已作废] 你之前收到的提交授权（来源 {}，{}）已于 {} 作废：{}。之前「任意一轮 submit development 都有效」的指令不再成立。提交开发前先和用户确认：交接与待办里的事项（例如还没定的规格）讲给用户，由用户在本对话里决定是否、何时提交。",
+            revocation.grant.by,
+            crate::file_sink::local_stamp(revocation.grant.at),
+            crate::file_sink::local_stamp(revocation.at),
+            revocation.why.reason_zh()
+        );
+        let key = format!("submit-revoked\u{1f}{step}\u{1f}{}", revocation.at);
+        Self {
+            hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
+            ..Self::new(None, text)
+        }
+    }
+
     /// Build a recovery summary that is exempt from dedupe, e.g. one per gsdv restart.
     pub fn recovery(text: String) -> Self {
         Self {

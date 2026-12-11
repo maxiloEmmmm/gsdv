@@ -21,7 +21,7 @@
 
 - 为每个 development 变更挑一个 K：`dispatch --to K` 或 `--new`（见下节）。派工文本写范围、接口、写入边界和取舍，不复述 step 正文（K 会读文档）。一个 step 需要多人并行时，说明它该拆：`escalate` 请 N 和用户拆成并列 step，各自提交。
 - K 之间的接口裁决：`tell K TEXT --change C` 发给受影响的 K。K 之间可以直接 `tell`，抄送会出现在你的 digest 里，不会唤醒你。
-- 回答 `question qN`：`answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
+- 回答 `question qN`：先在这一轮 `show CHANGE` 看 `node_decisions`（K 问题正文里自带的决策号不能代替它，可能已答复、撤回或并不存在），再 `answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
 - `escalate` 或回复 K 的 `ask` 之前，先 `show CHANGE`：`node_decisions` 列出这个变更的 N 手上在途的决策，包括它发给别的 N、还没答复的 `request`。同一件事已经在途时不要再开一条：`answer` K 时引用那条（「d12 已在问项目 N，等它的答复」），需要补充时 `tell` 相关的 K 或等答复回来再定。
 - 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
