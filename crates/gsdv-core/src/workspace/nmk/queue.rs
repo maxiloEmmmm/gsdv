@@ -81,9 +81,12 @@ impl WorkspaceRuntime {
             .get(worker)
             .unwrap_or(&change.text)
             .clone();
+        // `last_assignment` reads this header back from an old session's record (O-49).
         let header = format!(
-            "assignment {change_id} plan {round} from {manager}; source_n={}; kind={}",
-            change.source_n, change.kind
+            "{}{change_id} plan {round} from {manager}; source_n={}; kind={}",
+            crate::nmk_digest::ASSIGNMENT_HEADER,
+            change.source_n,
+            change.kind
         );
         let conflict = change
             .deliveries

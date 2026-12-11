@@ -146,7 +146,12 @@ impl WorkspaceTerminalHost {
         let continue_note = (kind == TerminalSurfaceKind::Agent
             && workspace.agent_kind == AgentKind::Codex
             && agent_session_id.is_none())
-        .then(|| crate::terminal_launch::continue_note(&workspace.continue_sessions))
+        .then(|| {
+            crate::terminal_launch::continue_note(
+                &workspace.continue_sessions,
+                workspace.continue_change.as_deref(),
+            )
+        })
         .flatten();
         if node.is_none()
             && let Some(note) = &continue_note

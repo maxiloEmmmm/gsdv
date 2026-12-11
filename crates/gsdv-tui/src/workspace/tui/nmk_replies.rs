@@ -96,11 +96,13 @@ pub(super) struct DraftHits {
 
 /// Show pending items above the N terminal and reserve the painted rows. A collapsed item
 /// shows its first line with `▸`; clicking it shows the whole text wrapped (`▾`), so the user
-/// reads everything before typing `done`. Example: a return with three feedback lines.
+/// reads everything before typing `done`; an amend a delivery overtook starts with
+/// 「已过时（起草于 plan N）」 (O-48). Example: a return with three feedback lines.
 pub(super) fn draw_drafts(
     language: AppLanguage,
     frame: &mut [RenderLine],
     area: TuiRect,
+    state: &gsdv_core::nmk_model::NmkState,
     drafts: &[gsdv_core::nmk_draft::Draft],
     expanded: &std::collections::BTreeSet<u64>,
     hits: &mut DraftHits,
@@ -113,7 +115,7 @@ pub(super) fn draw_drafts(
     let text_width = area.width.saturating_sub(5).max(1);
     let mut rows = Vec::new();
     for draft in drafts {
-        let label = draft.action.label();
+        let label = draft.shown_label(state);
         let open = expanded.contains(&draft.id);
         let lines: Vec<String> = if open {
             label

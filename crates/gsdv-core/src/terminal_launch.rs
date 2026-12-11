@@ -46,6 +46,10 @@ pub struct TerminalWorkspaceMetadata {
     /// new session where the newest one's rollout is, so it reads it and carries on (no
     /// re-delivery). Empty for a resumed session.
     pub continue_sessions: Vec<String>,
+    /// A K only: the change of its current assignment. The note is given only when the old
+    /// thread's last assignment was this same change (O-49), e.g. Some("c23"); None for N, M
+    /// and plain agents, which always get it.
+    pub continue_change: Option<String>,
     /// Last known Agent activity shown by terminal chrome.
     pub activity: WorkspaceActivity,
 }
@@ -68,6 +72,7 @@ impl TerminalWorkspaceMetadata {
             agent_id: workspace.agent_id.clone(),
             session_id: workspace.session_id.clone(),
             continue_sessions: Vec::new(),
+            continue_change: None,
             activity: workspace.activity,
         }
     }
@@ -95,9 +100,12 @@ impl TerminalWorkspaceMetadata {
 /// What a new Codex session is told about the session it replaces after a provider switch:
 /// the old thread ID and its rollout; of several old threads (one per earlier provider) the one
 /// whose rollout changed last. Blocking (walks the sessions tree): call it only on a blocking
-/// thread. Example: ["01a25fb5-…"] -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …");
-/// [] -> None.
-pub fn continue_note(old_sessions: &[String]) -> Option<String> {
+/// thread. A K (`change` set) gets it only when that record's last assignment is the same
+/// change (O-49): its recovery summary carries the current work, and an unrelated old record
+/// would only invite redoing landed work.
+/// Example: ["01a25fb5-…"], None -> Some("[gsdv] 这是新会话：… rollout-…-01a25fb5-….jsonl …");
+/// [] -> None; a K on c23 whose old record ends with c3's assignment -> None.
+pub fn continue_note(old_sessions: &[String], change: Option<&str>) -> Option<String> {
     let found = old_sessions.iter().map(|id| {
         let rollout = crate::session_stream::codex_rollout_blocking(id);
         let modified = rollout
@@ -108,6 +116,13 @@ pub fn continue_note(old_sessions: &[String]) -> Option<String> {
     });
     // The newest record wins; a thread without a rollout on disk only when none has one.
     let (old_session, rollout, _) = found.max_by_key(|(_, _, modified)| *modified)?;
+    if let Some(change) = change {
+        // Without a readable record there is nothing that says it was the same work.
+        let record = std::fs::read_to_string(rollout.as_ref()?).ok()?;
+        if crate::nmk_digest::last_assignment(&record) != Some(change) {
+            return None;
+        }
+    }
     let rollout = rollout.map_or_else(
         || format!("~/.codex/sessions/<年>/<月>/<日>/rollout-*-{old_session}.jsonl（用 find 找）"),
         |path| path.display().to_string(),

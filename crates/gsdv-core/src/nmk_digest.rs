@@ -15,6 +15,46 @@ const WORKER_TAIL: &str = "Act on the current plan only; anything older was alre
 const REQUIREMENT_TAIL: &str =
     "Take these up with the user in this conversation; each item says how its outcome is recorded.";
 
+/// Starts the message that hands a K its assignment, e.g. "assignment c4 plan 1 from m1 …".
+pub const ASSIGNMENT_HEADER: &str = "assignment ";
+/// Line before the assignment in a K's recovery summary, followed by "\n- c4 plan 1 …".
+pub const RECOVERY_ASSIGNMENT: &str = "Continue this assignment from your saved progress:";
+
+/// The change of the last assignment a K's session record shows, from gsdv's assignment
+/// message or recovery summary; the record may be a JSONL rollout (newlines escaped).
+/// Example: "…assignment c3 plan 0 from m1…assignment c7 plan 1 from m1…" -> Some("c7");
+/// no assignment -> None.
+pub fn last_assignment(record: &str) -> Option<&str> {
+    let header = record
+        .rmatch_indices(ASSIGNMENT_HEADER)
+        .find_map(|(at, word)| assignment_id(&record[at + word.len()..]).map(|id| (at, id)));
+    let recovery = record
+        .rmatch_indices(RECOVERY_ASSIGNMENT)
+        .find_map(|(at, word)| {
+            let rest = &record[at + word.len()..];
+            let rest = rest
+                .strip_prefix("\\n")
+                .or_else(|| rest.strip_prefix('\n'))?;
+            assignment_id(rest.strip_prefix("- ")?).map(|id| (at, id))
+        });
+    [header, recovery]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, id)| id)
+}
+
+/// The change ID that starts "cN plan …". Example: "c23 plan 0 from m1" -> Some("c23");
+/// "from your saved progress" -> None.
+fn assignment_id(rest: &str) -> Option<&str> {
+    let digits = rest
+        .strip_prefix('c')?
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    (digits > 0 && rest[1 + digits..].starts_with(" plan ")).then(|| &rest[..1 + digits])
+}
+
 /// One-line state of a change for M, with its lane once cut (2.13), e.g.
 /// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree".
 pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
@@ -226,7 +266,8 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
     if let Some(line) = resume_line(state, worker) {
         let _ = writeln!(text, "{line}");
     }
-    text.push_str("Continue this assignment from your saved progress:\n");
+    // `last_assignment` reads this line back from an old session's record (O-49).
+    let _ = writeln!(text, "{RECOVERY_ASSIGNMENT}");
     let plan = change.plan_round();
     let instructions = change.instructions.get(worker).unwrap_or(&change.text);
     let _ = writeln!(text, "- {id} plan {plan} ({}): {instructions}", change.kind);
@@ -258,7 +299,8 @@ pub fn worker_recovery(state: &NmkState, worker: &str) -> Option<String> {
 }
 
 /// The event N receives for a delivery, the same text online and in the catch-up digest so
-/// it is delivered once. Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
+/// it is delivered once (the hash leaves out the stale-draft note, which changes as the user
+/// sends or discards drafts). Example: c4 round 1 from m1 -> "delivery c4 round 1 from m1 …".
 pub fn review_entry(
     state: &NmkState,
     change_id: &str,
@@ -266,13 +308,53 @@ pub fn review_entry(
     from: &str,
     summary: &str,
 ) -> MailEntry {
-    MailEntry::new(
-        None,
-        format!(
-            "delivery {change_id} round {round} from {from}\n{summary}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
-            integration_note(state, change_id)
-        ),
-    )
+    let text = format!(
+        "delivery {change_id} round {round} from {from}\n{summary}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
+        integration_note(state, change_id)
+    );
+    let hash = MailEntry::new(None, text.clone()).hash;
+    MailEntry {
+        hash,
+        ..MailEntry::new(
+            None,
+            format!("{text}{}", stale_draft_note(state, change_id)),
+        )
+    }
+}
+
+/// Names the source N's amend drafts on this change that a delivery overtook (O-48): the user
+/// decides about them before the verdict, and the delivery is judged by its own plan.
+/// Example: `amend c20` drafted at plan 2, round 3 arrives -> "\n本变更还挂着你在 plan 2 时起草的
+/// amend（摘要：首页按…），…"; no stale draft -> "".
+fn stale_draft_note(state: &NmkState, change_id: &str) -> String {
+    let Some(change) = state.changes.get(change_id) else {
+        return String::new();
+    };
+    let mut note = String::new();
+    for draft in state.drafts.get(&change.source_n).into_iter().flatten() {
+        let crate::nmk_draft::Action::Amend {
+            change: id, text, ..
+        } = &draft.action
+        else {
+            continue;
+        };
+        let Some(plan) = draft.action.stale_plan(state).filter(|_| id == change_id) else {
+            continue;
+        };
+        let summary: String = text
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(60)
+            .collect();
+        let _ = write!(
+            note,
+            "\n本变更还挂着你在 plan {plan} 时起草的 amend（摘要：{summary}…），先和用户决定发出还是丢弃（`gsdv nmk discard {change_id}`）；直接 done 会把它一起发出（amend 开启新 plan，这一轮交付随之失效）。这次交付按 plan {} 做：对照 `gsdv nmk show {change_id}` 里该 plan 的要求（submit 文本、已发出的 amend 与退回意见），不要拿文档现状里还没发出的改动评判它。",
+            change.plan_round()
+        );
+    }
+    note
 }
 
 /// Where the user tries a delivery that is in the trial worktree, e.g.

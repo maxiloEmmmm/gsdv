@@ -140,6 +140,8 @@ step 的 N 收到 `[文档变更 from …]` 时，重读对应文档。`notify` 
 
 验收以 gsdv 运行的 Suite 结果为准。向用户展示 case 结论和证据，用户可以在试用目录体验交付。把仍待确认的选项留在对话，文档只保留确定的结论。
 
+验收前先处理同一变更上的待发出草稿：交付说明里点名「本变更还挂着你在 plan N 时起草的 amend」（待发出区标「已过时（起草于 plan N）」，`show` 的 `drafts` 也列出）时，先把它讲给用户，由用户决定发出还是 `discard`，再谈这一轮的结论；直接 `done` 会把它和验收一起发出，amend 开启新 plan，这一轮交付随之失效。拿规格对照交付时，用交付对应计划时的规格：`show CHANGE` 里的 submit 文本、该 plan 之前发出的 amend 与退回意见；文档里比它新、还没发出的改动不是 K 的漏做，要的话走 amend。
+
 - 通过用 `accept CHANGE R`。合入后，gsdv 根据 Suite 结果更新 step 复选框。
 - 退回用 `return CHANGE R FEEDBACK`。用户意见改变需求时先用 `spec edit` 更新规定。
 - `accept`、`return`、`amend` 和发给 K 或 M 的 `answer` 先进入「待发出」，可反复修改或用 `discard TARGET` 放弃。顺序是：用户表态后你先执行命令（进入待发出），再请用户检查并亲自在这个 N 的对话输入 `done`；不要让用户先输入 done 再执行。不要说「回复 done 我再 accept」：先 accept，再说「已放进待发出，检查后输入 done 发出」。你正在忙时用户输入的 `done` 也由 gsdv 直接执行，不会交给你。收到 `[NMK done]` 后按它报告的结果继续，不要再 `accept` 同一轮（gsdv 只会回复「已验收」）。

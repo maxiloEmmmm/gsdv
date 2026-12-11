@@ -1,6 +1,8 @@
 #!/bin/sh
-# O-38：普通 agent（工作区主 Agent，Codex 桩）在界面上改 provider：右键 Agent -> Set model provider...，
-# 输入新 provider 后以新会话启动（不再 resume 旧会话），首条消息告诉它旧 session id 与 rollout 路径。
+# O-38：普通 agent（工作区主 Agent，Codex 桩）在界面上改 provider：右键 Agent -> Set model provider，
+# 选新 provider 后以新会话启动（不再 resume 旧会话），首条消息告诉它旧 session id 与 rollout 路径。
+# O-50：子菜单列出 None、内置 openai 与 ~/.codex/config.toml 的 model_providers（当前项带 ●），另有 Other...
+# 自由输入；自由输入的表单底部只提示 Enter / Esc（没有可选项就不提 ↑↓）。
 # 私有 tmux server、隔离 HOME / GSDV_STORE_PATH，不启动真实 Codex；结束时清理（PV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/tui_agent_provider_switch.sh [gsdv 二进制]
 set -eu
@@ -73,6 +75,8 @@ begin
   rollout = File.join(home, '.codex', 'sessions', '2026', '12', '10', "rollout-2026-12-10T19-27-10-#{old}.jsonl")
   FileUtils.mkdir_p(File.dirname(rollout))
   File.write(rollout, {type: 'session_meta', payload: {id: old, model_provider: 'frank'}}.to_json + "\n")
+  File.write(File.join(home, '.codex', 'config.toml'),
+             "[model_providers.frank]\nname = \"frank\"\n[model_providers.next]\nname = \"next\"\n")
   File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                      workspaces: [{path: workspace, agent_kind: 'codex', agent_model_provider: 'frank',
                                    session_id: old}]}.to_json)
@@ -84,17 +88,37 @@ begin
   first = until_true('the Agent did not start') { launches.first }
   fail("first launch did not resume the frank thread: #{first}") unless first.include?('resume') && first.include?(old) &&
                                                                         first.include?('model_provider="frank"')
-  frame = until_true('agent pane') { text = screen; text if text.include?('Workspace terminal') }
-  row = frame.lines.index { |line| line.include?('Workspace terminal') }
-  mouse(2, column(frame.lines[row], 'Workspace terminal') + 3, row + 1)
-  menu = until_true('agent menu lacks Set model provider...') { text = screen; text if text.include?('Set model provider...') }
-  row = menu.lines.index { |line| line.include?('Set model provider...') }
-  mouse(0, column(menu.lines[row], 'Set model provider...') + 4, row + 1)
-  until_true('provider form') { screen.include?('Value') && screen.include?('frank') }
-  # 输入框里是当前的 frank：先删掉再输入新值。
-  tmux('send-keys', '-t', 'pv:0.0', *(['BSpace'] * 8))
-  tmux('send-keys', '-l', '-t', 'pv:0.0', 'next')
-  tmux('send-keys', '-t', 'pv:0.0', 'Enter')
+  # 右键 Agent -> Set model provider 子菜单；返回子菜单画面。
+  open_providers = lambda do
+    frame = until_true('agent pane') { text = screen; text if text.include?('Workspace terminal') }
+    row = frame.lines.index { |line| line.include?('Workspace terminal') }
+    mouse(2, column(frame.lines[row], 'Workspace terminal') + 3, row + 1)
+    menu = until_true('agent menu lacks Set model provider') { text = screen; text if text.include?('Set model provider') }
+    row = menu.lines.index { |line| line.include?('Set model provider') }
+    # The palette may drop a click that lands while it is still opening: click again until the submenu shows.
+    opened = 5.times.lazy.filter_map do
+      mouse(0, column(menu.lines[row], 'Set model provider') + 4, row + 1)
+      Timeout.timeout(2) { loop { text = screen; break text if text.include?('Other...') && text.include?('openai'); sleep 0.1 } } rescue nil
+    end.first
+    opened || fail('provider submenu did not open')
+  end
+  # 点子菜单里的一项（文字中间）。示例：pick_item(frame, '● frank')。
+  pick_item = lambda do |frame, item|
+    row = frame.lines.index { |line| line.include?(item) } || fail("submenu lacks #{item}: #{frame}")
+    mouse(0, column(frame.lines[row], item) + item.length / 2 + 1, row + 1)
+  end
+  submenu = open_providers.call
+  %w[None openai next].each { |item| fail("submenu lacks #{item}: #{submenu}") unless submenu.include?(item) }
+  fail("current provider not marked: #{submenu}") unless submenu.include?('● frank')
+  # Other...：自由输入，表单里是当前的 frank；底部只提示 Enter / Esc。Esc 取消，不重启。
+  pick_item.(submenu, 'Other...')
+  form = until_true('provider form') { text = screen; text if text.include?('Value') && text.include?('frank') }
+  fail("free-text provider form hints ↑↓: #{form}") if form.include?('↑↓') || !form.include?('Enter: Submit  Esc: Cancel')
+  tmux('send-keys', '-t', 'pv:0.0', 'Escape')
+  until_true('provider form did not close') { !screen.include?('Enter: Submit  Esc: Cancel') }
+  fail('cancelling the form restarted the Agent') if launches.size > 1
+  # 从列表里选 next。
+  pick_item.(open_providers.call, 'next')
   second = until_true('the Agent did not restart on the new provider') { launches[1] }
   fail("restart resumed the old thread: #{second}") if second.include?('resume')
   fail("restart lacks the new provider: #{second}") unless second.include?('model_provider="next"')
@@ -105,6 +129,7 @@ begin
     workspace_row if workspace_row['agent_model_provider'] == 'next'
   end
   fail("the old session id is still stored: #{saved['session_id']}") if saved['session_id'] == old
+  puts "PASS O-50: the Codex provider submenu lists None, openai and the config.toml providers (● frank); Other... is a free-text form whose footer says Enter: Submit  Esc: Cancel (no ↑↓)"
   puts "PASS O-38: the plain Codex Agent's provider changed from its menu (frank -> next) starts a new session whose first prompt names the old thread #{old[0, 8]}… and its rollout"
 ensure
   unless @keep

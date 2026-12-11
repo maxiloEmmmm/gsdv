@@ -72,6 +72,11 @@
 #    路径和「没处理完的消息照样处理」；它注册后再启动是 resume，不再提示。
 # O-42 K `depend` 之后一轮没有任何命令：不报「未交付」（M 收不到，卡片不显示）。
 # O-41 done 之后回复面板里的 N 终端保留（没有「Typing is paused」），键入照常进这个 N。
+# 第五轮（orbit 体验）：
+# O-48 交付前起草的 amend 在交付送达后仍在：交付说明点名它（plan、discard / done 的后果），待发出区与 show
+#    标「已过时（起草于 plan 0）」；丢弃后验收。
+# O-49 K 换 provider：旧记录最后的派工是当前变更才提示；是别的变更（c999）时不提旧会话。
+# O-50 provider 表单底部只提示 Enter / Esc；焦点在 N 终端时 Ctrl+Q 退出 gsdv，N 收不到 0x11。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -1100,9 +1105,39 @@ begin
   fail("release lane #{registry.dig('changes', changes['7bajhf'], 'base')}") unless registry.dig('changes', changes['7bajhf'], 'base') == {'repo' => 'orbit-api', 'branch' => 'release/1.0'}
   fail("K cwd #{workers['7bajhf']['cwd']} is not the new worktree") unless File.realpath(workers['7bajhf']['cwd']) == File.realpath(rtree)
   received(config_k, "on branch #{rbranch} (made from release/1.0 of the repository #{api})")
-  deliver(workers['7bajhf'], changes['7bajhf'], "#{changes['7bajhf']}.txt")
+  # O-48（orbit 17:34 c28245 / 17:46 2a5436：上一轮起草、从没发出的 amend 挂到下一次交付）：step N 在交付前
+  # 起草 amend，交付送达后草稿还在（用户内容），交付说明点名它，待发出区与 show 标「已过时（起草于 plan 0）」。
+  release_change = changes['7bajhf']
+  release_n = sources['7bajhf']
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
+  pick_repo('orbit-api')
+  browse('tasks')
+  node_menu('1.0 线', 'Start agent')
+  release_scope = identity(release_n)
+  drafted = cli(release_scope, 'amend', release_change, "发版线补一条回滚记录\n第二行细节")
+  fail("amend did not draft: #{drafted}") unless drafted['pending']
+  deliver(workers['7bajhf'], release_change, "#{release_change}.txt")
+  delivery = received(release_n, "delivery #{release_change} round 1")
+  fail("delivery does not name the stale amend: #{delivery}") unless delivery.include?('本变更还挂着你在 plan 0 时起草的 amend（摘要：发版线补一条回滚记录') &&
+    delivery.include?("gsdv nmk discard #{release_change}") && delivery.include?('直接 done 会把它一起发出')
+  draft = registry.dig('drafts', release_n).to_a.find { |row| row.dig('action', 'Amend', 'change') == release_change }
+  fail("the stale amend was dropped: #{registry['drafts']}") unless draft && draft.dig('action', 'Amend', 'plan') == 0
+  shown = cli(release_scope, 'show')
+  fail("show lacks the stale draft: #{shown['drafts']}") unless shown['drafts'].to_a.any? { |label| label.start_with?('已过时（起草于 plan 0）修订') }
+  # 回复区：这个 N 的待发出区里，草稿标「已过时（起草于 plan 0）」。
+  tab = 'tasks / 1.0 线'
+  frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| line.start_with?(tab) } }
+  row = frame.lines.index { |line| line.start_with?(tab) }
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
+  until_true('the pending list does not mark the amend stale') { screen.include?('已过时（起草于 plan 0）修订') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  # 用户决定丢弃，再验收这一轮（直接 done 会先发 amend、作废这次交付）。
+  cli(release_scope, 'discard', release_change)
+  accepted = cli(release_scope, 'accept', release_change, '1')
+  fail("accept did not draft: #{accepted}") unless accepted['pending']
   api_main = head(api, 'main')
-  accept_change('orbit-api', 'tasks', '1.0 线', sources['7bajhf'], changes['7bajhf'])
+  confirm_done(tab, release_n)
+  puts "PASS O-48: an amend drafted before #{release_change}'s delivery survives it, the delivery names it (plan 0, discard / done), show and the pending list mark it 已过时（起草于 plan 0）; discarded, the round is accepted"
   until_true('release change did not land') { registry.dig('changes', changes['7bajhf'], 'landed_at') }
   until_true('release check-off not on main') { git(api, 'show', 'main:gsdv-spec/ps/cmyr.api/zmcw.task-tasks.md').include?('## [x]7bajhf') }
   fail('release/1.0 lacks the change') unless git(api, 'show', "release/1.0:#{changes['7bajhf']}.txt") == "#{changes['7bajhf']} work\n"
@@ -1467,20 +1502,33 @@ begin
   puts 'PASS O-34/O-32: report takes the relative path (infra/orbit-deploy, infra/orbit-deploy#x59z/zkbe); the task N is told to add the step, the repository N to pass it to a task; the digest separates 文档同步 from 开发'
 
   # 切 provider（Codex）：K 换 provider -> 新会话；启动参数里告诉它旧 session id 与 rollout 路径。
+  # O-49：K 只在旧会话最后的派工就是当前派工时收到提示（像真 Codex 那样把派工记进旧 rollout）。
   old_thread = JSON.parse(File.readlines(prefix(akid) + '.sessions').last)['thread']
   starts = File.readlines(prefix(akid) + '.sessions').size
   rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{old_thread}.jsonl")
   fail("fixture rollout missing: #{rollout}") unless File.file?(rollout)
+  File.open(rollout, 'a') do |file|
+    file.puts({type: 'event_msg', payload: {type: 'user_message',
+      message: "[NMK digest for #{akid}]\nassignment #{audit_change} plan 0 from m1; source_n=x; kind=development"}}.to_json)
+  end
   label = registry.dig('workers', akid, 'label').to_s
   label = akid.upcase if label.empty?
-  frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
-  row = frame.lines.index { |line| line.include?(label) }
-  x = column(frame.lines[row], label) + 2
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  click('Set model provider...')
-  until_true('provider form') { screen.include?('Set model provider') }
-  tmux('send-keys', '-l', '-t', 'nmk:0.0', 'next')
-  tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  # K 卡片右键 -> Set model provider -> Other...（自由输入），表单底部只提示它真能用的键（O-50）。
+  switch_provider = lambda do |name, erase|
+    frame = until_true("K card #{label}") { text = screen; text if text.include?(label) }
+    row = frame.lines.index { |line| line.include?(label) }
+    x = column(frame.lines[row], label) + 2
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
+    click('Set model provider')
+    until_true('provider submenu lacks openai and Other...') { text = screen; text.include?('openai') && text.include?('Other...') }
+    click('Other...')
+    form = until_true('provider form') { text = screen; text if text.include?('Value') }
+    fail("provider form hint names keys it does not use: #{form}") if form.include?('↑↓') || !form.include?('Enter: Submit  Esc: Cancel')
+    tmux('send-keys', '-t', 'nmk:0.0', *(['BSpace'] * erase)) if erase.positive?
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', name)
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+  end
+  switch_provider.('next', 0)
   fresh = until_true("#{akid} did not start a new session on the other provider", 30) do
     lines = File.readlines(prefix(akid) + '.sessions')
     JSON.parse(lines.last) if lines.size > starts
@@ -1507,6 +1555,26 @@ begin
   retold = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
   fail("#{akid} was told its old thread again after registering") if retold.include?(old_thread)
   puts "PASS provider switch: #{akid} starts a new session on 'next' and its launch tells it the old thread #{old_thread[0, 8]}… and its rollout; once registered a restart resumes it without the note"
+  # O-49（orbit 17:22:44 k2：旧会话做的是早已合入的 c3，当前派工 c23）：最新的旧记录最后的派工是别的变更
+  # -> 新会话不提旧会话（N 和普通 agent 照旧提示，见 O-40 段与 tui_agent_provider_switch.sh）。
+  next_rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{fresh['thread']}.jsonl")
+  File.open(next_rollout, 'a') do |file|
+    file.puts({type: 'event_msg', payload: {type: 'user_message',
+      message: "[NMK recovery for #{akid}]\nContinue this assignment from your saved progress:\n- c999 plan 0 (development): 早已合入的旧活"}}.to_json)
+  end
+  starts = File.readlines(prefix(akid) + '.sessions').size
+  switch_provider.('third', 'next'.length)
+  other = until_true("#{akid} did not start a new session on 'third'", 30) do
+    lines = File.readlines(prefix(akid) + '.sessions')
+    JSON.parse(lines.last) if lines.size > starts
+  end
+  fail("#{akid} resumed instead of a new session: #{other}") if other['resumed']
+  argv = JSON.parse(identity(akid).fetch('argv'))
+  fail("#{akid} launch lacks 'third': #{argv}") unless argv.include?('model_provider="third"')
+  told = argv.find { |arg| arg.start_with?('developer_instructions=') }.to_s
+  fail("#{akid} was told an old record of another assignment: #{told[-400..]}") if told.include?('这是新会话') || told.include?(fresh['thread'])
+  until_true('the third session did not register') { registry.dig('sessions', akid, 'codex') == other['thread'] }
+  puts "PASS O-49: a K whose newest old record last worked on c999 (now #{audit_change}) starts on 'third' without the continue note; the same change (#{audit_change}) above got it; the provider form hint names only Enter / Esc"
 
   # O-42：K 用 depend 等别的变更之后，一轮没有任何命令不算「未交付」（第三轮的 c7 那种仍报，见 O-29 段）。
   waited = cli(identity(akid), 'depend', cli_change, '--change', audit_change, '--plan', '0')
@@ -1552,6 +1620,27 @@ begin
   err = rejected(nws, '重名', 'spec', 'add-step', 'orbit-api#cmyr/daux', '--title', '重名', '--file', body)
   fail("collision error lacks the paths: #{err}") unless err.include?('old/orbit-api') && err.include?('orbit-api')
   puts 'PASS duplicate repository name: spec graph lists both paths and leaves references unresolved; after Refresh the summary shows it and spec add-step reports it with the paths'
+
+  # O-50（orbit 18:37:30：焦点在 N 终端时 Ctrl+Q 按 3 次无效）：Ctrl+Q 在终端之前由 TUI 处理，gsdv 退出，
+  # N 收不到 0x11。放在最后：它结束整个 gsdv。
+  # orbit-web（上一段让 orbit-api 重名，不用它）。
+  pick_repo('orbit-web')
+  browse('board')
+  open_terminal('收藏排序')
+  until_true('the N terminal did not take the keyboard') { screen.include?('[F7 Back]') }
+  input = prefix(sources[sort_step]) + '.stdin'
+  prior = File.size?(input).to_i
+  gsdv_pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
+  tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
+  until_true('Ctrl+Q in the N terminal did not quit gsdv', 30) do
+    Process.kill(0, gsdv_pid)
+    false
+  rescue Errno::ESRCH
+    true
+  end
+  typed = File.size?(input).to_i > prior ? File.binread(input).byteslice(prior..) : ''
+  fail("the N terminal received Ctrl+Q: #{typed.inspect}") if typed.include?("\x11")
+  puts 'PASS O-50: Ctrl+Q with an N terminal holding the keyboard quits gsdv (the N never gets 0x11)'
 ensure
   unless @keep
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)

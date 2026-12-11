@@ -296,19 +296,21 @@ impl WorkspaceRuntime {
                     .map(Handled::Spec);
             }
             Command::Amend { change_id, text } => {
-                let plan = self.slots[index]
+                let change = self.slots[index]
                     .data
                     .nmk
                     .changes
                     .get(&change_id)
-                    .ok_or("Unknown change")?
-                    .plan_round();
+                    .ok_or("Unknown change")?;
+                // What the draft was written against, so a later delivery marks it stale (O-48).
+                let (plan, deliveries) = (change.plan_round(), change.reviews.len() as u64);
                 self.nmk_draft(
                     index,
                     actor,
                     Action::Amend {
                         change: change_id,
                         plan,
+                        deliveries,
                         text,
                     },
                 )

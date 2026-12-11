@@ -214,8 +214,16 @@ impl WorkspaceRuntime {
             )
             .map(|id| self.nmk_node_json(index, id))
             .collect();
+        // Its pending items as the user sees them, stale amends marked (O-48).
+        let drafts: Vec<String> = state
+            .drafts
+            .get(requirement)
+            .into_iter()
+            .flatten()
+            .map(|draft| draft.shown_label(state))
+            .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
-            "pending_decisions":decisions,"nodes":nodes});
+            "pending_decisions":decisions,"drafts":drafts,"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {
