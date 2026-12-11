@@ -859,6 +859,41 @@ fn child_widths(block: &PanelBlock, width: u16) -> Vec<(u16, u16)> {
         .collect()
 }
 
+/// 表格列宽压缩到 `budget` 列（水位线）：窄列（编号、状态）保持原宽，只截最宽的几列到同一上限，
+/// 取整余下的列给靠前的被截列。每列至少 1 列。
+///
+/// 适用场景：table 块比内容窄时。示例：`[4, 40, 6, 30]`、预算 40 -> `[4, 15, 6, 15]`；预算够时原样。
+fn fit_columns(widths: &[usize], budget: usize) -> Vec<usize> {
+    if widths.iter().sum::<usize>() <= budget {
+        return widths.to_vec();
+    }
+    let mut sorted = widths.to_vec();
+    sorted.sort_unstable();
+    // 从窄到宽放进预算：放不下的列（及更宽的）平分剩下的预算。
+    let mut remaining = budget;
+    let mut cap = 1;
+    for (index, width) in sorted.iter().enumerate() {
+        let left = sorted.len() - index;
+        if width * left > remaining {
+            cap = (remaining / left).max(1);
+            break;
+        }
+        remaining -= width;
+    }
+    let mut spare = budget.saturating_sub(widths.iter().map(|width| (*width).min(cap)).sum());
+    widths
+        .iter()
+        .map(|width| {
+            if *width <= cap {
+                return *width;
+            }
+            let extra = usize::from(spare > 0);
+            spare -= extra;
+            cap + extra
+        })
+        .collect()
+}
+
 /// 叶子块的行内容。
 fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<PanelRow> {
     let palette = tui_markdown_palette();
@@ -947,7 +982,7 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
                     style(palette.muted, false),
                 )])];
             }
-            // 列宽来自 model 缓存的内容宽度；块被声明得比内容窄时才按比例压缩。
+            // 列宽来自 model 缓存的内容宽度；块比内容窄（声明宽度或 `autoFit`）时从最宽的列截起。
             let mut widths = (0..columns)
                 .map(|index| {
                     block
@@ -962,10 +997,7 @@ fn leaf_rows(block: &PanelBlock, width: u16, height: u16, now: Instant) -> Vec<P
                 let budget = usize::from(width)
                     .saturating_sub(2 * (columns - 1))
                     .max(columns);
-                let sum = widths.iter().sum::<usize>().max(1);
-                for value in &mut widths {
-                    *value = (*value * budget / sum).max(1);
-                }
+                widths = fit_columns(&widths, budget);
             }
             let render = |cells: &[String], cell_style: termframe::Style| {
                 let mut segments = Vec::new();

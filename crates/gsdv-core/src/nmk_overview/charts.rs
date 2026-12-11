@@ -14,20 +14,21 @@ const COLOR_BUSY: &str = "#2563eb";
 /// 一毫秒对应的分钟数。
 const MS_PER_MIN: f64 = 60_000.0;
 
-/// 车道图：x 为车道（仓库名去掉各车道共有的前缀、带分支与已合入数），y 为变更数，按阶段堆叠。
-/// 窄栏里轴标签只剩十来格（O-39）：去掉共有前缀后 `api · main` 与 `api · release/1.0`、
-/// `cli · main` 都分得开。
+/// 车道图：x 为车道（仓库名去掉各车道共有的前缀、带分支），y 为变更数，按阶段堆叠；已合入数在 tooltip
+/// 标题里。窄栏里轴标签只剩十几格（终端分类轴标签最多约绘图宽度的 1/4）：轴标签只放车道名，去掉共有前缀后
+/// `api · main` 与 `api · release/1.0`、`cli · main` 都分得开，约 70 列的面板里不被截断。
 ///
 /// 例：`orbit-web · main` 与 `orbit-api · main`，web 有 1 个合入中、已合入 2 ->
-/// `[{lane: "web · main（已合入 2）", stage: "合入中", n: 1}, …]`。
+/// `[{lane: "web · main", tip: "web · main · 已合入 2", stage: "合入中", n: 1}, …]`。
 pub fn lanes(facts: &Facts) -> Chart {
     let prefix = shared_prefix(facts.lanes.iter().map(|row| row.lane.as_str()));
     let mut data = Vec::new();
     for row in &facts.lanes {
-        let shown = row.lane.strip_prefix(prefix).unwrap_or(&row.lane);
-        let lane = format!("{shown}（已合入 {}）", row.landed);
+        let lane = row.lane.strip_prefix(prefix).unwrap_or(&row.lane);
+        let tip = format!("{lane} · 已合入 {}", row.landed);
         for ((stage, _), n) in LANE_STAGES.iter().zip([row.open, row.review, row.landing]) {
-            data.push(json!({"lane": lane, "stage": stage, "n": n, "key": format!("{}:{stage}", row.lane)}));
+            data.push(json!({"lane": lane, "tip": tip, "stage": stage, "n": n,
+                             "key": format!("{}:{stage}", row.lane)}));
         }
     }
     let height = 64 + 40 * facts.lanes.len().max(1);
@@ -47,6 +48,7 @@ pub fn lanes(facts: &Facts) -> Chart {
         },
         "axis": {"x": {"title": false}, "y": {"title": "变更数", "labelFormatter": ",.0f", "tickFilter": "d % 1 === 0"}},
         "legend": {"color": {"position": "top"}},
+        "tooltip": {"title": "tip"},
         "animate": {"update": {"duration": 600}},
     });
     Chart { spec, data }

@@ -1,7 +1,10 @@
 //! 把 [`Overview`] 排成 Live Panel 事件（首次 `layout`，之后只对变了的块 `set`）或 Markdown。
 //!
 //! 版面（gsdv-panel 规则）：统计一行；车道、K 活动、关系图、阻塞清单、在途变更从上到下各占一行。
-//! 面板常在右侧窄栏（约 70 列，O-39）：并排的块会被挤出可视区，所以每块都随面板宽度。关系图
+//! 面板常在右侧窄栏（约 70 列，O-39）：并排的块会被挤出可视区，所以每块都随面板宽度，并且都带
+//! `autoFit`（G2 的同名语义）：块宽就是面板宽度——两张表（需求路径、原因列让固有宽度到 140 多列）
+//! 在块内按比例收窄列，统计行在块内分宽，不再把画布向右撑出横向滚动（否则滚去看表时车道 / K 忙闲图的
+//! 轴被截在视口外）。关系图
 //! 也不声明宽度：按 G6 语义画布宽度就是容器宽度，图自带 `autoFit`（开始时适应画布），放不下的部分
 //! 在图里平移浏览——面板不再为它横向延伸（否则面板横向滚动与图内平移两套视口管同一张图）。
 use super::{Chart, Overview, Table};
@@ -17,7 +20,7 @@ const ATTENTION_ID: &str = "ov-attention";
 /// 在途变更表块 id。
 const CHANGES_ID: &str = "ov-changes";
 /// 关系图上方的说明。
-const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 step 需要关注（红：阻塞；琥珀：前置未完成）。双击仓库 / project / task 框折叠，再双击展开。";
+const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 step 需要关注（红：阻塞；琥珀：前置未完成）。窄面板里先折叠到仓库，双击仓库框展开；双击仓库 / project / task 框折叠，再双击展开。";
 
 impl Overview {
     /// 打开（或整体替换）面板的 `layout` 事件。
@@ -32,21 +35,26 @@ impl Overview {
                        "value": stat.value, "tone": stat.tone})
             })
             .collect::<Vec<_>>();
+        let mut blocks = vec![
+            json!({"id": "ov-stats", "type": "row", "children": stats}),
+            // 数字在上：车道与 K 活动各占一行，窄栏里不用横向滚动就能看到。
+            chart_block(LANES_ID, &self.lanes),
+            chart_block(ACTIVITY_ID, &self.activity),
+            json!({"id": GRAPH_ID, "type": "md", "text": self.graph_text()}),
+            json!({"id": "ov-attention-title", "type": "md", "text": "#### 阻塞清单"}),
+            table_block(ATTENTION_ID, &self.attention),
+            json!({"id": "ov-changes-title", "type": "md", "text": "#### 在途变更"}),
+            table_block(CHANGES_ID, &self.changes),
+        ];
+        // 每块都按面板宽度排（`set` 不带 `autoFit` 时保留）。
+        for block in &mut blocks {
+            block["autoFit"] = json!(true);
+        }
         json!({
             "op": "layout",
             "title": self.title,
             "layout": "right",
-            "blocks": [
-                {"id": "ov-stats", "type": "row", "children": stats},
-                // 数字在上：车道与 K 活动各占一行，窄栏里不用横向滚动就能看到。
-                chart_block(LANES_ID, &self.lanes),
-                chart_block(ACTIVITY_ID, &self.activity),
-                {"id": GRAPH_ID, "type": "md", "text": self.graph_text()},
-                {"id": "ov-attention-title", "type": "md", "text": "#### 阻塞清单"},
-                table_block(ATTENTION_ID, &self.attention),
-                {"id": "ov-changes-title", "type": "md", "text": "#### 在途变更"},
-                table_block(CHANGES_ID, &self.changes),
-            ],
+            "blocks": blocks,
         })
     }
 
