@@ -54,6 +54,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Blocked parts" => "阻塞",
         "Handoff" => "交接",
         "Submit granted" => "已授权 · 待提交",
+        "Not ready" => "未就绪",
         "Repository" => "仓库",
         "In flight" => "在途",
         "No spec" => "无 spec",
@@ -633,6 +634,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Collapse spotlight sidebar" => "收起专注侧栏",
         "Expand spotlight sidebar" => "展开专注侧栏",
         "Agent is stopped." => "Agent 已停止。",
+        "Agent is stopped. Right-click → Start agent" => "Agent 已停止。右键 → 开启 Agent",
         "Restart agent" => "重启 Agent",
         "Switch agent" => "切换 Agent",
         "Set model" => "设置模型",
@@ -787,6 +789,7 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Blocked parts" => "ブロック",
         "Handoff" => "引き継ぎ",
         "Submit granted" => "承認済み · 提出待ち",
+        "Not ready" => "未準備",
         "Repository" => "リポジトリ",
         "In flight" => "進行中",
         "No spec" => "spec なし",
@@ -1400,6 +1403,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Collapse spotlight sidebar" => "フォーカスサイドバーを折りたたむ",
         "Expand spotlight sidebar" => "フォーカスサイドバーを展開",
         "Agent is stopped." => "Agent は停止しています。",
+        "Agent is stopped. Right-click → Start agent" => {
+            "Agent は停止しています。右クリック → Agent を起動"
+        }
         "Restart agent" => "Agent を再起動",
         "Switch agent" => "Agent を切り替え",
         "Set model" => "モデルを設定",
