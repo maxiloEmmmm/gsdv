@@ -1,10 +1,12 @@
 //! GUI E2E: a multi-repo NMK workspace restored from the store opens its canvas with the workspace
 //! node above the Repo scope, coordination and handoff marks, one M, the pending list, and the
-//! workspace aggregate. Agents are offline stubs (no real Codex / Claude, no `gsdv nmk connect`).
+//! workspace aggregate, and the start offer of a stopped N (O-52). Agents are offline stubs (no
+//! real Codex / Claude, no `gsdv nmk connect`).
 
 mod common;
 
 use common::*;
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use std::path::Path;
 
@@ -13,7 +15,8 @@ use std::path::Path;
 /// Example: store with m1 + m2, a held c1 for m2, a handoff to the Fav task -> canvas shows
 /// `Workspace orbitws` above `coord`, `Coordination` and `Handoff` on fav, only `M1`, a
 /// `Continue` in the pending list; clicking the workspace row lists `svc-b` / `svc-c` with
-/// `0/2` / `1/2` steps, `No spec`, `Default branch`, `No default branch`, `Coordination nodes`.
+/// `0/2` / `1/2` steps, `No spec`, `Default branch`, `No default branch`, `Coordination nodes`;
+/// opening the stopped fav N shows `Agent is stopped.` and `Start agent`, which starts it (O-52).
 #[test]
 fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     let sandbox = Sandbox::new("nmkws");
@@ -47,7 +50,9 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         },
         "workers": {"k1": {"manager": "m1", "label": "Probe"}},
         "worktrees": {"k1": {"path": k1_tree, "cwd": k1_tree, "change": "c2", "plan": 0}},
-        "handoffs": {task_n: [{"from": "n-ws", "text": "Backend done in svc-b; agree the UI acceptance next", "at": 1}]}
+        "handoffs": {task_n: [{"from": "n-ws", "text": "Backend done in svc-b; agree the UI acceptance next", "at": 1}]},
+        // The user stopped the fav task's N in an earlier run (O-52).
+        "agent_configs": {task_n: {"stopped": true}}
     });
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
@@ -130,6 +135,35 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
             "No default branch",
         ];
         all.iter().all(|needle| text.contains(needle)).then_some(())
+    });
+
+    // 4. O-52: the fav task's N was stopped by the user; opening it shows that and a
+    // [Start agent] button (not a blank terminal), which starts it.
+    let fav = wait_for(&mut gui, "fav task row again", 30, |h| {
+        find_exact(h, "fav", 0.0..340.0)
+    });
+    let open = gui
+        .query_all_by_label("Open Agent")
+        .map(|node| node.rect())
+        .min_by(|a, b| {
+            let gap = |r: &egui::Rect| (r.center().y - fav.center().y).abs();
+            gap(a).total_cmp(&gap(b))
+        })
+        .expect("Open Agent button on the fav row");
+    click(&mut gui, open.center());
+    let start = wait_for(&mut gui, "stopped N panel with Start agent", 30, |h| {
+        find(h, "Agent is stopped.")?;
+        find_exact(h, "Start agent", 0.0..1600.0)
+    });
+    assert_eq!(
+        sandbox.read_store()["workspaces"][0]["nmk"]["agent_configs"][task_n]["stopped"],
+        true,
+        "opening the stopped N must not start it"
+    );
+    click(&mut gui, start.center());
+    wait_for(&mut gui, "Start agent cleared the stop", 30, |_| {
+        let nmk = sandbox.read_store()["workspaces"][0]["nmk"].clone();
+        (nmk["agent_configs"][task_n]["stopped"] != true).then_some(())
     });
     close(gui);
 }

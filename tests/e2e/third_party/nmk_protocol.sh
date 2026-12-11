@@ -27,7 +27,9 @@
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
-# NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission.
+# NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
+# its withdrawal told to the resumed N (O-51), a stopped N's terminal hint (O-52) and the N form
+# of `ask-n` (O-55).
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
 # blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
@@ -511,6 +513,8 @@ def round7(tmp, binary)
     change = cli(mn, 'submit', 'development', 'Mouse scrolling').fetch('change_id')
     received('m1', "submit #{change} development")
     rejected(mn, '不是由用户开启', 'submit', 'development', 'Duplicate')
+    # O-55: an N that copies K's `ask-n … --plan` form is told the N form, not "only a worker".
+    rejected(mn, '不带 --plan', 'ask-n', change, 'Which wheel step?', '--plan', '0')
     node_menu('navigation', 'Start agent')
     tn = identity(task_n)
     rejected(tn, '用户', 'start-steps')
@@ -551,10 +555,38 @@ def round7(tmp, binary)
     until_true('Stop kept the permission') { !grants.call.key?(swipe) }
     revoked = journal.find { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe }
     abort "submit_grant_revoked #{revoked}" unless revoked && revoked['why'] == 'stopped by the user'
+    # O-51 (orbit 18:24:20 Stop, 21:40:02 submit on the resumed session): the ledger keeps the
+    # withdrawal and the stopped N hears about it first thing when it starts again.
+    revocation = registry.dig('submit_revocations', swipe)
+    abort "submit_revocations #{registry['submit_revocations']}" unless revocation && revocation['why'] == 'stopped_by_user' &&
+      revocation.dig('grant', 'by') == task_n
+    # O-52: opening the stopped N says so and names its start entry instead of a blank terminal.
+    screen = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    row = screen.lines.index { |line| line.include?('Swipe >_') }
+    x = screen.lines[row].index('Swipe >_') + 'Swipe '.length + 1
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+    shown('Agent is stopped. Right-click → Start agent')
+    abort 'the stopped N was started by opening it' if registry.dig('agent_configs', swipe, 'stopped') != true
+    puts 'PASS O-52: the terminal of a stopped N reads "Agent is stopped. Right-click → Start agent"'
+    # Close the pane first: node_menu clicks the first visible "Start agent", which would be the hint.
+    tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+    until_true('the stopped pane did not close') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('Right-click → Start agent') }
+    node_menu('Swipe', 'Start agent')
+    received(swipe, '[提交授权已作废]')
+    received(swipe, '用户停止了本 step 的 N')
+    # The old 「任意一轮有效」 no longer holds: the refusal names the withdrawal and its reason,
+    # not "ask the user to say it again".
+    rejected(identity(swipe), '提交授权已作废', 'submit', 'development', 'Swipe gestures')
+    _, refusal, = Open3.capture3(identity(swipe).slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
+                                 @binary, 'nmk', 'submit', 'development', 'Swipe gestures')
+    abort "the refusal still suggests saying it again: #{refusal}" if refusal.include?('再发一条') || !refusal.include?('用户停止了本 step 的 N')
+    abort "the withdrawal note came twice: #{digests(swipe)}" unless count(swipe, '[提交授权已作废]') == 1
+    puts 'PASS O-51: a withdrawn permission reaches the resumed N once ([提交授权已作废] + reason); its submit is refused with the withdrawal, not "say it again"'
     # The Quick actions grid truncates long captions to its column width.
     node_menu('navigation', 'Schedule all unfinished')
     until_true('Task menu resumed Swipe and sent again') { count(swipe, request) == 2 }
     abort "menu permission source #{grants.call}" unless grants.call.dig(swipe, 'by') == 'user'
+    abort "a new permission kept the withdrawal #{registry['submit_revocations']}" if registry.dig('submit_revocations', swipe)
     abort 'duplicate start of Mouse' unless count(mouse, request) == 1
     abort 'Touch was asked again after its submit' unless count(touch, request) == 1
     node_menu('Shipped', 'Start agent')

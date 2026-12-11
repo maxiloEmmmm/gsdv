@@ -1382,9 +1382,16 @@ begin
     journal.drop(rows).find { |row| row['ev'] == 'not_ready' && row['agent'] == sources['mbliyd'] }
   end
   fail("not_ready row #{not_ready}") unless not_ready['output'].to_s.include?('account/read failed') && not_ready['exited']
-  # 打开它的终端（再启动一次，仍失败）：终端标题写明未就绪与它最后打印的那一行。
+  # O-55（第六轮 22:05:17 routes 行仍是 ✓）：树上该行带「Not ready」（窄时 ⚠），不打开也看得到；
+  # 标签给标记让位，截成「删除」。
+  until_true('the tree row lacks the not-ready mark') { screen.match?(/ 删除[^ ]* >_ (Not ready|⚠)/) }
+  # 打开它的终端（再启动一次，仍失败）：原因完整显示在终端上方（标题栏放不下，O-55：曾被 [F7 Back] 截掉后半句）。
   open_terminal('删除收藏接口')
-  until_true('the terminal header lacks the failed start') { screen.include?('agent 未就绪：启动失败：account/read failed') }
+  failed = until_true('the terminal lacks the full failed start') do
+    t = screen
+    t if t.include?('agent 未就绪：启动失败：account/read failed') && t.include?('再次打开会重新启动')
+  end
+  File.write(File.join(@tmp, 'o55-not-ready.txt'), failed)
   File.delete(fail_start)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   open_terminal('删除收藏接口')
