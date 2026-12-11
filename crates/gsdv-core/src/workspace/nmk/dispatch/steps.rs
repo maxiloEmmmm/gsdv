@@ -3,7 +3,7 @@ use super::*;
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_canvas::{StepStarts, StepStops};
 use crate::nmk_journal::{self, NmkEvent};
-use crate::nmk_model::{NmkAgentAction, NmkSubmitGrant};
+use crate::nmk_model::{NmkAgentAction, NmkGrantRevoke, NmkSubmitGrant};
 use serde_json::json;
 
 impl WorkspaceRuntime {
@@ -107,22 +107,33 @@ impl WorkspaceRuntime {
     }
 
     /// Withdraw `step`'s submit permission without a submit (O-46, G7): the user stopped its N,
-    /// or the step was ticked or removed. Example: Stop on n-…-3231bf -> revoked, journaled.
+    /// or the step was ticked or removed. Its N hears about it (O-51): a running N now, a
+    /// stopped one first thing when its session is resumed (the ledger keeps the withdrawal).
+    /// Example: Stop on n-…-3231bf -> revoked, journaled, "[提交授权已作废] …" on its next start.
     pub(in crate::workspace::nmk) fn nmk_revoke_submit_grant(
         &mut self,
         index: usize,
         step: &str,
-        why: &str,
+        why: NmkGrantRevoke,
     ) {
-        let Some(grant) = self.slots[index].data.nmk.revoke_submit_grant(step) else {
+        let at = crate::file_sink::now_ms();
+        let Some(revoked) = self.slots[index]
+            .data
+            .nmk
+            .revoke_submit_grant(step, why, at)
+        else {
             return;
         };
         nmk_journal::record(
             &self.slots[index].data.path,
             NmkEvent::SubmitGrantRevoked,
-            json!({"step": step, "by": grant.by, "why": why}),
+            json!({"step": step, "by": revoked.grant.by, "why": why.as_str()}),
         );
         self.mark_nmk_topology_dirty(index);
+        // nmk_notify leaves a stopped N to its startup backlog, which carries the note.
+        if why != NmkGrantRevoke::StepRemoved {
+            self.nmk_notify(index, step, None, MailEntry::submit_revoked(step, &revoked));
+        }
     }
 
     /// Start each unfinished Step independently, each with a submit permission granted `by` the
