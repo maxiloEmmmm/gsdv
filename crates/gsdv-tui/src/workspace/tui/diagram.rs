@@ -6,7 +6,10 @@
 //!   紧凑 → 标签折行，`diagram::term::TermDiagram`），完成后投递 `AppEvent::TuiDiagramBuilt`，drain 里只换入
 //!   结果、登记读过的文件（`chart_deps`，改动后重建）。UI 线程从不解析、布局或读文件。
 //! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版；都放不下时用正常间距的第一档（与
-//!   `TermDiagram::render` 相同）。块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
+//!   `TermDiagram::render` 相同）。带 G6 `autoFit` 的图在用户还没折叠 / 展开过时另排一份概览（顶层 combo
+//!   全折叠，[`Overview`]），排在展开各档之后：展开的图每档都放不下块宽时显示概览（终端不能缩放，概览是
+//!   `autoFit: 'view'` 的对应），宽的块照常显示展开的图；在概览上双击 combo 从概览的折叠状态展开它。
+//!   块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
 //!   视口大时下面多一行浏览提示。
 //! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：拖动平移不需要焦点；
 //!   键盘模式只经右上角的 `keys` 徽标（`keys_badge.rs`，与 chart 块共用）进入（指针在可交互的图上或已进入时
@@ -55,14 +58,65 @@ use vizshape::tween::{Cause, Tween};
 /// 更大的图直接换成新几何，不在 UI 线程建过渡。
 pub(super) const SYNC_TWEEN_PRIMS: usize = 2_000;
 
-/// 后台排好的图：全部几档终端排版，g6 图另带交互配置（`behaviors` / `plugins`），重写时另带建好的过渡。
+/// 后台排好的图：全部几档终端排版，g6 图另带交互配置（`behaviors` / `plugins`）与 `autoFit` 的概览，
+/// 重写时另带建好的过渡。档位 `0..ATTEMPT_COUNT` 是 `diagram` 的各档，之后是概览的各档（[`BuiltDiagram::layer`]）。
 pub(in crate::workspace) struct BuiltDiagram {
     /// 终端排版。
     pub diagram: TermDiagram,
     /// g6 的交互配置（mermaid 为 `None`）。
     pub interaction: Option<g6::Interaction>,
+    /// `autoFit` g6 图的概览（没有用户折叠覆盖、图有顶层 combo 时才有）。
+    pub overview: Option<Overview>,
     /// 从派发时的画面到新图的过渡（请求带了起点时）。
     pub morph: Option<Morphed>,
+}
+
+/// `autoFit` g6 图的概览：顶层 combo（多仓库图的仓库框）全部折叠的排版。终端不能缩放，展开的图每一档都
+/// 放不下块宽时显示它（G6 `autoFit: 'view'` 的对应：先看整张图的最上层，双击展开）。
+pub(in crate::workspace) struct Overview {
+    /// 概览的全部几档排版。
+    pub diagram: TermDiagram,
+    /// 概览的折叠覆盖（顶层 combo 都是 `true`）：在概览上折叠 / 展开时从它开始改。
+    pub overrides: g6::Overrides,
+}
+
+impl BuiltDiagram {
+    /// 全局档位所在的排版与档内序号：`0..ATTEMPT_COUNT` 是展开的图，之后是概览（没有概览时夹回展开的图）。
+    ///
+    /// 示例：`ATTEMPT_COUNT = 5`、有概览 -> `layer(6)` 是概览的第 1 档；`layer(2)` 是展开的第 2 档。
+    fn layer(&mut self, attempt: usize) -> (&mut TermDiagram, usize) {
+        let n = ::diagram::term::ATTEMPT_COUNT;
+        match self.overview.as_mut() {
+            Some(overview) if attempt >= n => (&mut overview.diagram, attempt - n),
+            _ => (&mut self.diagram, attempt.min(n - 1)),
+        }
+    }
+
+    /// 全局档位所在排版的 g6 模型（mermaid 为 `None`）。
+    ///
+    /// 示例：有概览、`net(ATTEMPT_COUNT)` -> 顶层 combo 都画成节点的模型；`net(0)` -> 展开的模型。
+    fn net(&self, attempt: usize) -> Option<&::diagram::network::Network> {
+        let diagram = match self.overview.as_ref() {
+            Some(overview) if attempt >= ::diagram::term::ATTEMPT_COUNT => &overview.diagram,
+            _ => &self.diagram,
+        };
+        match &diagram.parsed().diagram {
+            ::diagram::Diagram::Network(net) => Some(net),
+            _ => None,
+        }
+    }
+
+    /// 全局档位上显示的图的折叠覆盖（概览各档是概览的覆盖，展开各档是 `base`）。
+    ///
+    /// 示例：在概览档、`base` 为空 -> 顶层 combo 都是 `true` 的覆盖；展开档 -> `base` 原样。
+    fn overrides_at(&self, attempt: usize, base: &g6::Overrides) -> g6::Overrides {
+        match self.overview.as_ref() {
+            Some(overview) if attempt >= ::diagram::term::ATTEMPT_COUNT => {
+                overview.overrides.clone()
+            }
+            _ => base.clone(),
+        }
+    }
 }
 
 /// 后台构建结果：排好的图或错误框正文。
@@ -142,30 +196,76 @@ pub(in crate::workspace) fn build_lang(
     overrides: &g6::Overrides,
 ) -> DiagramBuild {
     let text = |error: ::diagram::diag::Error| DiagramError::from_termdiagram(&error).text();
+    // TUI 只有深色配色：没写 `theme` 的 g6 图按 G6 暗色主题解析（浅色主题的黑字在深色终端里看不见）。
+    let dark = g6::Overrides {
+        default_dark: true,
+        ..overrides.clone()
+    };
     let (parsed, interaction) = match lang {
         DiagramLang::Mermaid => (mermaid::parse(source), None),
-        DiagramLang::G6 => {
-            // TUI 只有深色配色：没写 `theme` 的 g6 图按 G6 暗色主题解析（浅色主题的黑字在深色终端里看不见）。
-            let overrides = g6::Overrides {
-                default_dark: true,
-                ..overrides.clone()
-            };
-            (
-                g6::parse_state(source, &g6::Limits::default(), &overrides),
-                Some(g6::interaction(source)),
-            )
-        }
+        DiagramLang::G6 => (
+            g6::parse_state(source, &g6::Limits::default(), &dark),
+            Some(g6::interaction(source)),
+        ),
     };
     let mut diagram = parsed.map(TermDiagram::new).map_err(text)?;
     diagram.geometry(0).map_err(text)?;
     for attempt in 1..::diagram::term::ATTEMPT_COUNT {
         let _ = diagram.geometry(attempt);
     }
+    // 用户还没折叠 / 展开过（覆盖为空）时才排概览；之后折叠状态归用户的覆盖。
+    let overview = if overrides.collapsed.is_empty() {
+        build_overview(source, &diagram, &dark)
+    } else {
+        None
+    };
     Ok(Box::new(BuiltDiagram {
         diagram,
         interaction,
+        overview,
         morph: None,
     }))
+}
+
+/// 后台：`autoFit` g6 图的概览（[`Overview`]）——顶层 combo 全部折叠后重新解析、排好全部几档。
+/// 不是 g6 图、没有 `autoFit`、没有顶层 combo、或概览排不出时为 `None`。
+///
+/// 示例：两个仓库 combo 的 autoFit 图 -> 覆盖 `{repo:a: true, repo:b: true}` 的概览；没有 combo 的图 -> `None`。
+fn build_overview(source: &str, expanded: &TermDiagram, dark: &g6::Overrides) -> Option<Overview> {
+    let ::diagram::Diagram::Network(net) = &expanded.parsed().diagram else {
+        return None;
+    };
+    if !net.canvas.auto_fit {
+        return None;
+    }
+    let collapsed: HashMap<String, bool> = net
+        .combos
+        .iter()
+        .filter(|combo| combo.parent.is_none())
+        .map(|combo| (combo.id.clone(), true))
+        .collect();
+    if collapsed.is_empty() {
+        return None;
+    }
+    let overrides = g6::Overrides {
+        collapsed,
+        ..g6::Overrides::default()
+    };
+    let parsed = g6::parse_state(
+        source,
+        &g6::Limits::default(),
+        &g6::Overrides {
+            collapsed: overrides.collapsed.clone(),
+            ..dark.clone()
+        },
+    )
+    .ok()?;
+    let mut diagram = TermDiagram::new(parsed);
+    diagram.geometry(0).ok()?;
+    for attempt in 1..::diagram::term::ATTEMPT_COUNT {
+        let _ = diagram.geometry(attempt);
+    }
+    Some(Overview { diagram, overrides })
 }
 
 /// 后台：先解析 `file=`（同步 IO），再 [`build_lang`]；请求带了过渡起点时接着建过渡（[`build_morph`]）。
@@ -187,7 +287,7 @@ pub(in crate::workspace) fn build_diagram_resolved(
         };
     let result = result.map(|mut built| {
         if let Some(from) = request.morph {
-            built.morph = build_morph(&mut built.diagram, from);
+            built.morph = build_morph(&mut built, from);
         }
         built
     });
@@ -197,9 +297,10 @@ pub(in crate::workspace) fn build_diagram_resolved(
 /// 后台：按起点的块宽度挑新图的档（与绘制同规则），从起点画面建到这一档的过渡。
 ///
 /// 示例：mermaid 加了一个节点、宽 100 -> `Some(Morphed { attempt: 0, tween: Some(..), .. })`；新图排不出 -> `None`。
-fn build_morph(diagram: &mut TermDiagram, from: MorphFrom) -> Option<Morphed> {
-    let (attempt, _, _) = pick(&sizes_of(diagram), from.width)?;
-    let geometry = diagram.geometry(attempt).ok()?.clone();
+fn build_morph(built: &mut BuiltDiagram, from: MorphFrom) -> Option<Morphed> {
+    let (attempt, _, _) = pick(&sizes_of(built), from.width)?;
+    let (diagram, local) = built.layer(attempt);
+    let geometry = diagram.geometry(local).ok()?.clone();
     let cause = cause_of(&from.change, &from.from, &geometry);
     let tween = vizshape::tween::tween(&from.from, &geometry, cause, tanim::TERM_TWEEN);
     Some(Morphed {
@@ -226,20 +327,23 @@ fn cause_of(change: &Change, from: &Geometry, to: &Geometry) -> Cause {
 /// 一张图各档排版的尺寸与挑档规则。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Sizes {
-    /// 各档的字符格尺寸（列，行），失败的档为 `None`。
+    /// 各档的字符格尺寸（列，行），失败的档为 `None`；有概览时概览各档接在展开各档之后。
     attempts: Vec<Option<(u16, u16)>>,
     /// G6 `autoFit`：开始时适应画布。终端不能缩放：都放不下时取最窄的一档（最接近适应），而不是第一档。
     auto_fit: bool,
 }
 
-/// 各档排版的字符格尺寸与 `autoFit`。
+/// 各档排版的字符格尺寸与 `autoFit`（有概览时概览各档接在后面）。
 ///
 /// 示例：五档都成功的 g6 图（带 `"autoFit": "view"`）->
-/// `Sizes { attempts: [Some((60, 12)), Some((48, 12)), ..], auto_fit: true }`。
-fn sizes_of(diagram: &mut TermDiagram) -> Sizes {
-    let attempts = (0..::diagram::term::ATTEMPT_COUNT)
+/// `Sizes { attempts: [Some((60, 12)), Some((48, 12)), ..], auto_fit: true }`；带概览 -> 十档，后五档更窄。
+fn sizes_of(built: &mut BuiltDiagram) -> Sizes {
+    let n = ::diagram::term::ATTEMPT_COUNT;
+    let count = if built.overview.is_some() { 2 * n } else { n };
+    let attempts = (0..count)
         .map(|i| {
-            diagram.geometry(i).ok().map(|g| {
+            let (diagram, local) = built.layer(i);
+            diagram.geometry(local).ok().map(|g| {
                 let (w, h) = termdiagram::render::grid_size(g);
                 (
                     u16::try_from(w).unwrap_or(u16::MAX),
@@ -248,16 +352,14 @@ fn sizes_of(diagram: &mut TermDiagram) -> Sizes {
             })
         })
         .collect();
-    let auto_fit = matches!(
-        &diagram.parsed().diagram,
-        ::diagram::Diagram::Network(net) if net.canvas.auto_fit
-    );
+    let auto_fit = built.net(0).is_some_and(|net| net.canvas.auto_fit);
     Sizes { attempts, auto_fit }
 }
 
 /// 几何首次显示时要不要播 enter（`motion.initial_enter`）。示例：g6 图 -> `true`；mermaid 图 -> `false`。
-fn initial_enter(diagram: &mut TermDiagram) -> bool {
-    diagram
+fn initial_enter(built: &mut BuiltDiagram) -> bool {
+    built
+        .diagram
         .geometry(0)
         .ok()
         .and_then(|g| g.motion.as_ref())
@@ -452,7 +554,7 @@ impl Raster {
     /// 示例：20 个图元的 mermaid 图、`Change::Data` -> `true`（开始过渡）；5000 节点的图 -> `false`。
     fn retarget_sync(
         &mut self,
-        diagram: &mut TermDiagram,
+        built: &mut BuiltDiagram,
         sizes: &Sizes,
         width: u16,
         change: &Change,
@@ -461,7 +563,8 @@ impl Raster {
         let Some((attempt, _, _)) = pick(sizes, width) else {
             return false;
         };
-        let Ok(geom) = diagram.geometry(attempt) else {
+        let (diagram, local) = built.layer(attempt);
+        let Ok(geom) = diagram.geometry(local) else {
             return false;
         };
         if geom.prims.len() > SYNC_TWEEN_PRIMS
@@ -536,7 +639,8 @@ impl DiagramEntry {
 }
 
 /// 挑排版：第一档放得下的；都放不下时取第一档（正常间距，交给浏览，与 `TermDiagram::render` 同规则），
-/// 带 G6 `autoFit` 的图取最窄的一档（终端不能缩放，最窄的最接近适应画布），再交给浏览。
+/// 带 G6 `autoFit` 的图取最窄的一档（终端不能缩放，最窄的最接近适应画布），再交给浏览。概览各档排在展开
+/// 各档之后：展开的图有一档放得下就用它，都放不下才轮到概览（概览更窄）。
 ///
 /// 示例：档宽 `[120, 90, 70]`、宽 100 -> 第 1 档（放得下）；宽 50 -> 第 0 档（`fits = false`）；
 /// 宽 50 且 `autoFit` -> 第 2 档（`fits = false`）。
@@ -722,17 +826,20 @@ impl DiagramBlocks {
                 return true;
             }
         };
+        built.diagram.set_theme(diagram_theme());
+        if let Some(overview) = built.overview.as_mut() {
+            overview.diagram.set_theme(diagram_theme());
+        }
+        let sizes = sizes_of(&mut built);
         if let Some(interaction) = built.interaction.clone() {
             // 新结果（首次、折叠 / 展开后、文件改了）：交互状态按新图重建，折叠覆盖保留；视图与选中 / 光标
-            // 按元素 id 接到新图上。
+            // 按元素 id 接到新图上（旧图取正在显示的档，新图取按同一块宽度会挑的档：展开的图或概览）。
             let old = entry.graph.take();
+            let shown = entry.raster.as_ref().map_or(0, |raster| raster.attempt);
+            let next = pick(&sizes, entry.width).map_or(0, |(attempt, _, _)| attempt);
             let carry = match (&entry.body, old.as_ref().and_then(|g| g.browse.as_ref())) {
                 (Body::Ready { diagram, .. }, Some(gb)) => {
-                    let net = |d: &BuiltDiagram| match &d.diagram.parsed().diagram {
-                        ::diagram::Diagram::Network(n) => Some(n.clone()),
-                        _ => None,
-                    };
-                    match (net(diagram), net(&built)) {
+                    match (diagram.net(shown).cloned(), built.net(next).cloned()) {
                         (Some(from), Some(to)) => {
                             let map = |e| g6::migrate(&from, &to, e);
                             let state = vizcomp::graph::State {
@@ -764,8 +871,6 @@ impl DiagramBlocks {
             graph.carry = carry;
             entry.graph = Some(graph);
         }
-        built.diagram.set_theme(diagram_theme());
-        let sizes = sizes_of(&mut built.diagram);
         let first = entry.raster.is_none();
         let morphed = match (entry.raster.as_mut(), built.morph.take()) {
             (Some(raster), Some(m)) if m.seq == entry.seq => {
@@ -773,7 +878,7 @@ impl DiagramBlocks {
                 true
             }
             (Some(raster), Some(m)) => {
-                raster.retarget_sync(&mut built.diagram, &sizes, entry.width, &m.change, now)
+                raster.retarget_sync(&mut built, &sizes, entry.width, &m.change, now)
             }
             _ => false,
         };
@@ -786,7 +891,7 @@ impl DiagramBlocks {
             }
         } else {
             entry.raster = None;
-            entry.enter_pending = first && initial_enter(&mut built.diagram);
+            entry.enter_pending = first && initial_enter(&mut built);
         }
         entry.body = Body::Ready {
             diagram: built,
@@ -972,7 +1077,8 @@ impl DiagramBlocks {
                 let (attempt, (w, h), fits) = pick(sizes, width)?;
                 entry.width = width;
                 if entry.raster.as_ref().is_none_or(|r| r.attempt != attempt) {
-                    let geom = diagram.diagram.geometry(attempt).ok()?.clone();
+                    let (layer, local) = diagram.layer(attempt);
+                    let geom = layer.geometry(local).ok()?.clone();
                     entry.raster = Some(Raster::new(attempt, geom));
                     // 换了档位（宽度变了、新结果）：坐标系变了，重新初始化视图；派发中的过渡起点作废。
                     entry.seq += 1;
@@ -994,12 +1100,9 @@ impl DiagramBlocks {
                 if let Some(graph) = entry.graph.as_mut() {
                     // g6：总是可交互（放得下时视口就是整张图）。
                     // 树图可折叠；折叠着的节点可展开（命中索引按它们判断双击 / `c` 的含义）。
-                    let (trees, folded) = match &diagram.diagram.parsed().diagram {
-                        ::diagram::Diagram::Network(net) => {
-                            (g6::collapsible_trees(net), net.folded.clone())
-                        }
-                        _ => (false, Vec::new()),
-                    };
+                    let (trees, folded) = diagram.net(attempt).map_or((false, Vec::new()), |net| {
+                        (g6::collapsible_trees(net), net.folded.clone())
+                    });
                     let viewport = if browsing { (vw, vh) } else { (w.min(vw), h) };
                     let pad = (vw - viewport.0.min(vw)) / 2;
                     let grid = raster.animator.grid();
@@ -1251,9 +1354,13 @@ fn handle_graph(entry: &mut DiagramEntry, input: DiagramInput) -> bool {
         let Body::Ready { diagram, .. } = &entry.body else {
             continue;
         };
-        if let ::diagram::Diagram::Network(net) = &diagram.diagram.parsed().diagram
-            && g6::toggle_collapse(net, e, &mut graph.overrides)
+        // 在显示的那份图上折叠 / 展开：概览上从概览的折叠状态（顶层 combo 全折叠）开始改，之后不再排概览。
+        let shown = raster.attempt;
+        let mut overrides = diagram.overrides_at(shown, &graph.overrides);
+        if let Some(net) = diagram.net(shown)
+            && g6::toggle_collapse(net, e, &mut overrides)
         {
+            graph.overrides = overrides;
             // 带覆盖重排（后台）；结果到达前照常显示旧图，到达后按折叠 / 展开过渡。
             entry.change = fold_change(net, e, &graph.overrides).or(Some(Change::Data));
             entry.requested = false;
