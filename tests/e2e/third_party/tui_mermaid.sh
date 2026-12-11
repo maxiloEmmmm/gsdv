@@ -4,12 +4,14 @@
 # participant reads cleanly: no lifeline next to or through it), a diagram inside a row/col
 # layout, the inline error box (line:col + hint), horizontal scrolling of a diagram wider than the
 # preview, and live reload after the Markdown file changes on disk. Browsing (termdiagram::view):
-# click focus, arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
+# a plain click keeps the keyboard where it was, the ` keys ` badge enters keyboard mode, then
+# arrows / Shift+wheel / focused wheel / PageDown / End, frozen sequence header,
 # `m` minimap, Esc; ```mermaid file= (live reload of the .mmd, URL refused, chart-check); and a
 # Live Panel md block with a long sequence diagram browsed through the same focus routing.
 # Example: bash tests/e2e/third_party/tui_mermaid.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/tui_graph_keys.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -290,14 +292,21 @@ open_file 'wide.md'
 wait_for 'charlie'
 sleep 0.3
 snapshot 06-wide
-expect 'click, ←/→'
+expect 'drag · keys ↗'
 if capture | grep -F 'hotel' >/dev/null; then
   printf 'FAIL: wide diagram should be clipped, not squeezed\n' >&2
   capture >&2
   exit 1
 fi
 read -r col row < <(capture | locate 'alpha' 0)
+# A plain click does not take the keyboard; the ` keys ` badge does.
 click "$col" "$row"
+sleep 0.3
+if capture | grep -F ' keys · Esc' >/dev/null; then
+  printf 'FAIL: a click put the diagram in keyboard mode\n' >&2
+  exit 1
+fi
+tui_graph_keys "$socket_name" "$target" "$col" "$row"
 for _ in $(seq 1 30); do
   tmux -L "$socket_name" send-keys -t "$target" Right
 done
@@ -309,7 +318,7 @@ read -r col row < <(capture | locate 'hotel' 0)
 for _ in $(seq 1 30); do wheel "$col" "$row" 68; done
 wait_for 'alpha'
 key Escape
-wait_for 'click, ←/→'
+wait_for 'drag · keys ↗'
 
 # Long sequence diagram: browsed in a viewport, page wheel untouched until focused, header pinned,
 # minimap toggle, End, Esc.
@@ -317,10 +326,10 @@ open_file 'seqlong.md'
 wait_for 'request 1'
 sleep 0.3
 snapshot 08-seqlong
-expect 'click, ←/→ ↑/↓' 'After the long diagram'
+expect 'drag · keys ↗' 'After the long diagram'
 absent 'response 16'
 read -r col row < <(capture | locate 'request 2' 0)
-click "$col" "$row"
+tui_graph_keys "$socket_name" "$target" "$col" "$row"
 wait_for 'PgUp/PgDn'
 range_before="$(capture | grep -oE '[0-9]+–[0-9]+/[0-9]+' | head -n 1)"
 for _ in $(seq 1 4); do wheel "$col" "$row" 65; done
@@ -346,7 +355,7 @@ key End
 wait_for 'response 16'
 expect '▔' 'Client'
 key Escape
-wait_for 'click, ←/→ ↑/↓'
+wait_for 'drag · keys ↗'
 
 # ```mermaid file=: local file rendered, URL refused, live reload after the .mmd changes.
 open_file 'filed.md'
@@ -363,7 +372,7 @@ grep -F 'filed.md:3 (mermaid flowchart)' <<<"$check" >/dev/null || { printf 'FAI
 grep -F 'remote data is not supported' <<<"$check" >/dev/null || { printf 'FAIL: chart-check URL block\n%s\n' "$check" >&2; exit 1; }
 
 # Live Panel explanation: the md block's sequence diagram is browsed inside the panel with the same
-# focus routing (click, PageDown, header pinned, Esc).
+# focus routing (keys badge, PageDown, header pinned, Esc).
 key Escape
 sleep 0.3
 (cd "$workspace" && gsdv_client panel open --id explain --title 'Upload flow' --layout right --md-file explain.md)
@@ -372,13 +381,13 @@ wait_for 'part 1'
 sleep 0.3
 snapshot 13-panel
 read -r col row < <(capture | locate 'part 2' 0)
-click "$col" "$row"
+tui_graph_keys "$socket_name" "$target" "$col" "$row"
 wait_for 'PgUp/PgDn'
 key PageDown
 wait_for '▔'
 expect 'Uploader' 'Proxy'
 snapshot 14-panel-browsed
 key Escape
-wait_for 'click, ←/→ ↑/↓'
+wait_for 'drag · keys ↗'
 
 echo "tui_mermaid: ok"
