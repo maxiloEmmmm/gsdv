@@ -224,9 +224,12 @@ def node_menu(label, item)
   row = screen.lines.index { |line| line.match?(tree) } || screen.lines.index { |line| line.include?(label) }
   x = screen.lines[row].index(label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(item) }
-  row = menu.lines.index { |line| line.include?(item) }
-  x = menu.lines[row].index(item) + item.length / 2 + 1
+  # A stopped agent's terminal already reads "Agent is stopped. Right-click → Start agent"
+  # (O-52); the menu entry is the occurrence that does not follow "→ ".
+  entry = /(?<!→ )#{Regexp.escape(item)}/
+  menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.match?(entry) }
+  row = menu.lines.index { |line| line.match?(entry) }
+  x = menu.lines[row].index(entry) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
@@ -2351,7 +2354,9 @@ k6 work
   # N is in the middle of a long turn (writing a document for the user) when M halts.
   pause_reason = 'by m1 (reason: Simulated disk full)'
   pause_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace paused]') && d.include?(pause_reason) } }
-  resume_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace resumed]') && d.include?(pause_reason) } }
+  # The resume note itself: a digest that holds both the earlier user resume and this pause
+  # must not count, or 14c stops N before the note reaches it.
+  resume_notes = -> { digests(leaf).select { |d| d.include?('[NMK workspace resumed]') && d.include?("#{pause_reason} and resumed") } }
   n_token = n.fetch('GSDV_NMK_TOKEN')
   rows_before_halt = journal.size
   File.write(prefix(leaf) + '.hold-before-ready', '')
