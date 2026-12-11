@@ -1,6 +1,7 @@
 //! GUI E2E: a G2 chart (```chart in a Live Panel md block) never takes the keyboard on a click; the
 //! Agent terminal beside it keeps receiving keys. Only the chart's `keys` badge enters keyboard
-//! mode, where arrows / `+` go to the chart and Esc leaves (none of them reaching the agent).
+//! mode, where arrows move a keyboard cursor that shows the hover tooltip, `+` zooms, and Esc leaves
+//! (none of them reaching the agent).
 
 mod common;
 
@@ -19,6 +20,30 @@ fn exact(harness: &egui_kittest::Harness<'_, Gui>, needle: &str) -> Option<Rect>
         .map(|(_, rect)| rect)
 }
 
+/// Rect of painted text `needle` on the x-axis label row (top at `row_y`).
+///
+/// Example: `on_axis(&h, "Alpha", alpha.min.y)` -> the axis label, not a tooltip title.
+fn on_axis(harness: &egui_kittest::Harness<'_, Gui>, needle: &str, row_y: f32) -> Option<Rect> {
+    texts(harness)
+        .into_iter()
+        .find(|(text, rect)| text.trim() == needle && (rect.min.y - row_y).abs() < 1.0)
+        .map(|(_, rect)| rect)
+}
+
+/// The tooltip title(s) on screen: band names painted off the x-axis label row.
+///
+/// Example: keyboard cursor on Bravo -> `["Bravo"]`; no tooltip -> `[]`.
+fn tip_titles(harness: &egui_kittest::Harness<'_, Gui>, row_y: f32) -> Vec<String> {
+    texts(harness)
+        .into_iter()
+        .filter(|(text, rect)| {
+            ["Alpha", "Bravo", "Charlie"].contains(&text.trim())
+                && (rect.min.y - row_y).abs() >= 1.0
+        })
+        .map(|(text, _)| text.trim().to_string())
+        .collect()
+}
+
 /// Move the pointer without pressing (one frame). Example: `hover(&mut h, p)` -> badge shows.
 fn hover(harness: &mut egui_kittest::Harness<'static, Gui>, at: Pos2) {
     harness.event(Event::PointerMoved(at));
@@ -26,11 +51,12 @@ fn hover(harness: &mut egui_kittest::Harness<'static, Gui>, at: Pos2) {
 }
 
 /// Open a panel with a bar chart beside the stub agent; click the chart and type, then enter
-/// keyboard mode through the badge, zoom with the keyboard, and leave with Esc.
+/// keyboard mode through the badge, move the keyboard cursor (its bar shows the hover tooltip),
+/// zoom with the keyboard, and leave with Esc.
 ///
 /// Example: 2 clicks on the chart + `xq` + Right -> the agent receives `xq^[[C`; badge -> `keys · Esc`;
-/// Right, 3 x `+` -> the x axis zooms and nothing reaches the agent; Esc -> zoom reset, keyboard mode
-/// gone; `ok` -> agent.
+/// Right -> tooltip `Alpha`, Right x 3 -> `Bravo`, `Charlie`, wraps to `Alpha`; 3 x `+` -> the x axis
+/// zooms and nothing reaches the agent; Esc -> tooltip, zoom and keyboard mode gone; `ok` -> agent.
 #[test]
 fn chart_clicks_keep_the_agent_keyboard_and_the_keys_badge_enters_keyboard_mode() {
     let sandbox = Sandbox::new("chartkeys");
@@ -108,15 +134,26 @@ fn chart_clicks_keep_the_agent_keyboard_and_the_keys_badge_enters_keyboard_mode(
     hover(&mut gui, off_chart);
     settle(&mut gui, 5);
     let before = received();
-    // Arrows move the chart's keyboard cursor (not the agent's); `+` zooms the x window, so the
-    // band labels move; text does not reach the agent either.
-    key(&mut gui, Key::ArrowRight);
+    let row_y = alpha.min.y;
+    assert!(
+        tip_titles(&gui, row_y).is_empty(),
+        "tooltip before the keyboard cursor"
+    );
+    // Arrows move the chart's keyboard cursor (not the agent's): the bar under it shows the same
+    // tooltip a hover would, and the cursor wraps from the last bar to the first.
+    for expected in ["Alpha", "Bravo", "Charlie", "Alpha"] {
+        key(&mut gui, Key::ArrowRight);
+        wait_for(&mut gui, &format!("keyboard tooltip {expected}"), 10, |h| {
+            (tip_titles(h, row_y) == [expected]).then_some(())
+        });
+    }
+    // `+` zooms the x window, so the band labels move; text does not reach the agent either.
     for _ in 0..3 {
         key(&mut gui, Key::Plus);
     }
     type_text(&mut gui, "zz");
     wait_for(&mut gui, "keyboard zoom", 10, |h| {
-        (exact(h, "Alpha") != Some(alpha)).then_some(())
+        (on_axis(h, "Alpha", row_y) != Some(alpha)).then_some(())
     });
     assert!(
         exact(&gui, "keys · Esc").is_some(),
@@ -125,9 +162,17 @@ fn chart_clicks_keep_the_agent_keyboard_and_the_keys_badge_enters_keyboard_mode(
 
     // Esc leaves keyboard mode and resets the zoom, without reaching the agent.
     key(&mut gui, Key::Escape);
-    wait_for(&mut gui, "keyboard mode left, zoom reset", 10, |h| {
-        (exact(h, "keys · Esc").is_none() && exact(h, "Alpha") == Some(alpha)).then_some(())
-    });
+    wait_for(
+        &mut gui,
+        "keyboard mode left, zoom and tooltip reset",
+        10,
+        |h| {
+            (exact(h, "keys · Esc").is_none()
+                && on_axis(h, "Alpha", row_y) == Some(alpha)
+                && tip_titles(h, row_y).is_empty())
+            .then_some(())
+        },
+    );
     settle(&mut gui, 5);
     assert_eq!(
         received(),
