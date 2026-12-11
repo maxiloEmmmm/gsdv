@@ -63,8 +63,10 @@ def node_menu(label, item)
   row = frame.lines.index { |line| line.include?(label) }
   x = column(frame.lines[row], label) + 2
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) }
-  row = menu.lines.index { |line| line.include?(item) }
+  # A stopped agent's terminal reads "Right-click → Start agent" (O-52); skip that hint line.
+  entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
+  row = menu.lines.index(&entry)
   x = column(menu.lines[row], item) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
