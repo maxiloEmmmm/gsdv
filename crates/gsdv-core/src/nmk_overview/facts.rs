@@ -244,8 +244,8 @@ impl Facts {
                     since: None,
                 });
             }
-            // K 在等空闲 worktree，或被 hold 时让出了 worktree（O-47）：它的派工现在没有树。
-            if let (Some(status), Some(change)) = (&worker.worktree, worker.active.as_deref()) {
+            // K 在等空闲 worktree、被 hold 时让出了 worktree（O-47），或 hold 在等某个变更 / 决策（O-53）。
+            if let (Some(status), Some(change)) = (&worker.waiting, worker.active.as_deref()) {
                 attention.push(AttentionRow {
                     change: change.to_owned(),
                     path: path_of(change),

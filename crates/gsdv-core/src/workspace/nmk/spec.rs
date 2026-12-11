@@ -50,6 +50,9 @@ pub struct Job {
     facts: SpecFacts,
     /// Requested document operation.
     edit: nmk_spec::Edit,
+    /// Changes of the edited node (or below it) in development on a plan's spec snapshot,
+    /// told to N with the commit: the edit does not reach their K, an amend does (O-54).
+    in_development: Option<String>,
     /// Frontend requests: reload the tree after a commit, rescan on an unknown repository.
     present: Arc<dyn Fn(Presentation) + Send + Sync>,
 }
@@ -265,6 +268,9 @@ async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
                 });
                 if let Some(spec_id) = created_spec_id(&job, &node) {
                     reply["spec_id"] = json!(spec_id);
+                }
+                if let Some(note) = &job.in_development {
+                    reply["note"] = json!(note);
                 }
                 return Ok(reply);
             }
@@ -523,7 +529,13 @@ impl WorkspaceRuntime {
             .filter(|node| node.kind == crate::spec_graph::NodeKind::Step && node.repo == rel)
             .filter_map(|node| node.id.rsplit('/').next().map(str::to_owned))
             .collect();
+        // Only a Replace changes text a K may be working from (O-54).
+        let in_development = match (&edit, node.as_ref()) {
+            (Edit::Replace { .. }, Some(node)) => self.nmk_spec_edit_note(index, node),
+            _ => None,
+        };
         Ok(Job {
+            in_development,
             workspace: workspace.path.clone(),
             repo: self.nmk_repo_path(index, &rel),
             repo_name: repo.name.clone(),

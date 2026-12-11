@@ -5,9 +5,9 @@
 //! Sources: a landing refused by uncommitted edits or another checked-out branch, a Suite
 //! run without valid evidence, M's `block`, a K that never connected after its launch. None
 //! of them is released by itself, except the last once that K's session registers, and a hold
-//! that names the change it waits for (`depend`, or M's `block` whose reason names one change)
-//! once that change lands.
-use serde::{Deserialize, Serialize};
+//! that names what it waits for (`depend`, or M's `block` whose reason names one change or one
+//! decision): once that change lands, or that decision is answered or withdrawn (O-53).
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,10 +41,56 @@ pub struct NmkBlock {
     pub reason: String,
     /// Unix milliseconds when it was first produced.
     pub since: u64,
-    /// The change this hold waits for (`depend FIX`, O-25): when it lands gsdv continues the
-    /// hold once by itself, e.g. Some("c7"); None for holds only the user releases.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waits_for: Option<String>,
+    /// What this hold waits for (`depend`, O-25 / O-53): when that change lands, or that
+    /// decision is answered or withdrawn, gsdv continues the hold once by itself, e.g.
+    /// Some(Change("c7")), Some(Decision("d24")); None for holds only the user releases.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "wait_target"
+    )]
+    pub waits_for: Option<WaitTarget>,
+}
+
+/// What a hold waits for: a change to land or a decision to be settled (O-53). The ledger
+/// writes `{"change":"c7"}` / `{"decision":"d24"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitTarget {
+    /// A change; the hold is continued when it lands, e.g. Change("c7").
+    Change(String),
+    /// A decision of an N; the hold is continued with its answer once the user sent it, or
+    /// with the reason once it is withdrawn, e.g. Decision("d24").
+    Decision(String),
+}
+
+impl WaitTarget {
+    /// The ledger ID it names, for cards and messages. Example: Decision("d24") -> "d24".
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Change(id) | Self::Decision(id) => id,
+        }
+    }
+}
+
+/// Read `waits_for`: the tagged form, or a plain change ID from ledgers before O-53.
+/// Example: `"c7"` -> Some(Change("c7")); `{"decision":"d24"}` -> Some(Decision("d24")).
+fn wait_target<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<WaitTarget>, D::Error> {
+    /// Both shapes `waits_for` was written in.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        /// Before O-53 a hold could only wait for a change, e.g. "c7".
+        Change(String),
+        /// The tagged form.
+        Target(WaitTarget),
+    }
+    Ok(
+        Option::<Stored>::deserialize(reader)?.map(|stored| match stored {
+            Stored::Change(id) => WaitTarget::Change(id),
+            Stored::Target(target) => target,
+        }),
+    )
 }
 
 /// Keep at most one item per action, e.g. a second refusal of c84's landing updates the first.
@@ -89,20 +135,25 @@ impl Blocks for Vec<NmkBlock> {
     }
 }
 
-/// The one change a free-text hold names as what it waits for, e.g. "等 c13 合入：deploy 配套"
-/// on c11 -> Some("c13"). Words are split on anything but ASCII letters and digits, so "c13，"
-/// and "(c13)" count; the held change itself and changes `waitable` rejects (unknown or already
-/// landed) are skipped. Two or more candidates name no single change -> None (the user
-/// releases it, as before).
-pub fn named_change(reason: &str, held: &str, waitable: impl Fn(&str) -> bool) -> Option<String> {
-    let mut named: Vec<&str> = reason
+/// The one change or decision a free-text hold names as what it waits for, e.g. "等 c13 合入：
+/// deploy 配套" on c11 -> Some(Change("c13")), "等 d24 的时区结论" -> Some(Decision("d24")).
+/// Words are split on anything but ASCII letters and digits, so "c13，" and "(d24)" count; the
+/// held change itself and IDs `waitable` rejects (unknown, already landed or settled) are
+/// skipped. Two or more candidates name no single one -> None (the user releases it).
+pub fn named_wait(
+    reason: &str,
+    held: &str,
+    waitable: impl Fn(&str) -> Option<WaitTarget>,
+) -> Option<WaitTarget> {
+    let mut named: Vec<WaitTarget> = reason
         .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| *word != held && waitable(word))
+        .filter(|word| *word != held)
+        .filter_map(waitable)
         .collect();
-    named.sort_unstable();
+    named.sort_unstable_by(|a, b| a.id().cmp(b.id()));
     named.dedup();
-    match named.as_slice() {
-        [one] => Some((*one).to_owned()),
+    match named.len() {
+        1 => named.pop(),
         _ => None,
     }
 }

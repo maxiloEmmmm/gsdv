@@ -39,10 +39,22 @@ impl WorkspaceRuntime {
                     )
                 })
                 .collect();
+            // The spec this plan works from (O-54): a K's own plan, else the current one.
+            let worker = state.workers.contains_key(actor);
+            let plan = if worker {
+                record.dispatch_rounds.get(actor).copied().unwrap_or(0)
+            } else {
+                record.plan_round()
+            };
+            let spec = self.nmk_plan_spec_json(index, record, plan);
+            let node = if worker {
+                self.nmk_worker_node_json(index, record.target(), &spec)
+            } else {
+                self.nmk_node_json(index, record.target())
+            };
             return Ok(
                 json!({"change_id":id,"plan":record.plan_round(),"change":record,
-                "node":self.nmk_node_json(index, record.target()),
-                "node_decisions":decisions}),
+                "node":node,"spec":spec,"node_decisions":decisions}),
             );
         }
         let common = json!({"agent_id":actor,
@@ -70,6 +82,19 @@ impl WorkspaceRuntime {
             .find(|n| n.id == id)
             .map(|n| json!({"id":n.id,"kind":n.kind,"path":n.path,"document":n.document,"has_children":n.has_children}))
             .unwrap_or(Value::Null)
+    }
+
+    /// A K's view of the node behind a change: without the latest `document` when the plan has a
+    /// spec snapshot, so the K reads the step only from `spec` (O-54).
+    /// Example: c31 plan 0 with a snapshot -> {id, kind, path, has_children} (no document).
+    fn nmk_worker_node_json(&self, index: usize, id: &str, spec: &Value) -> Value {
+        let mut node = self.nmk_node_json(index, id);
+        if !spec.is_null()
+            && let Some(fields) = node.as_object_mut()
+        {
+            fields.remove("document");
+        }
+        node
     }
 
     /// M: open changes with plans, its K roster and queues, pending questions and integration.
@@ -155,9 +180,14 @@ impl WorkspaceRuntime {
                             .map(|(did, d)| json!({"id":did,"question":d.question,"answer":d.answer})),
                     )
                     .collect();
+                // The spec of the plan this K was dispatched on (O-54).
+                let dispatched = c.dispatch_rounds.get(worker).copied().unwrap_or(0);
+                let spec = self.nmk_plan_spec_json(index, c, dispatched);
                 (id, json!({"plan":plan,"current":c.worker_has_open_assignment(worker),
                     "active":active == Some(id.as_str()),
-                    "kind":c.kind,"source_n":c.source_n,"node":self.nmk_node_json(index, c.target()),
+                    "kind":c.kind,"source_n":c.source_n,
+                    "node":self.nmk_worker_node_json(index, c.target(), &spec),"spec":spec,
+                    "amendments":c.amendments,
                     "instructions":c.instructions.get(worker).unwrap_or(&c.text),
                     "progress":c.progress.get(worker),"result":c.results.get(worker),
                     "merge":c.merges.get(worker),"answers":answers,

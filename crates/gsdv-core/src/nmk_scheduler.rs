@@ -134,12 +134,13 @@ pub fn worker_held(state: &NmkState, worker: &str) -> bool {
     worker_holds(state, worker).is_some()
 }
 
-/// What a held K waits for, for its card: the change its hold names, else the first line of
-/// the hold's reason. Example: [k1 waits for the fix c20 (waits_for c20)] -> "c20".
+/// What a held K waits for, for its card: the change or decision its hold names, else the
+/// first line of the hold's reason. Example: [k1 waits for the fix c20 (waits_for c20)] ->
+/// "c20"; [k2 waits for decision d24] -> "d24".
 pub fn hold_subject<'a>(holds: &[&'a NmkBlock]) -> &'a str {
     holds
         .iter()
-        .find_map(|block| block.waits_for.as_deref())
+        .find_map(|block| block.waits_for.as_ref().map(|target| target.id()))
         .or_else(|| {
             holds
                 .first()

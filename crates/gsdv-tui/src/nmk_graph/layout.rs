@@ -206,8 +206,8 @@ fn draw_workers(
         let y = body.y + 1 + (slot / columns) as u16 * 3;
         let node = &graph.nodes[index];
         let (marker, color, status) = activity(&node.id);
-        // The worktree wait (O-47) or the undelivered status (O-29) takes the second line over
-        // the dispatch text.
+        // The wait status (O-47, O-53) or the undelivered status (O-29) takes the second line
+        // over the dispatch text.
         let detail = status
             .as_deref()
             .map_or((node.description.as_str(), MUTED), |status| (status, GOLD));

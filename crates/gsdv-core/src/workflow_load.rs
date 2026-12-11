@@ -64,6 +64,8 @@ pub struct Loaded {
     pub origin_heads: BTreeMap<PathBuf, String>,
     /// 各仓库解析好的规格分支（只在 NMK 开启时计算；拿不到的不放）。
     pub spec_branches: BTreeMap<PathBuf, String>,
+    /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照取它，O-54；读目录的不放）。
+    pub spec_heads: BTreeMap<PathBuf, String>,
     /// 树里每个仓库的规格来源（相对路径为键）。
     pub sources: BTreeMap<PathBuf, SpecSource>,
     /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、子仓库加载失败。
@@ -121,6 +123,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let mut plan = Vec::new();
     let mut sources = BTreeMap::new();
     let mut spec_branches = BTreeMap::new();
+    let mut spec_heads = BTreeMap::new();
     let mut notices = Vec::new();
     if top_spec {
         // 非 git 顶层的旧规格：照旧显示在树里，但不进 NMK（投影与图都跳过不属于仓库的树）。
@@ -179,7 +182,15 @@ pub async fn load(request: LoadRequest) -> Loaded {
             }
         };
         spec_branches.insert(repo.rel.clone(), branch.clone());
-        let fallback = match spec_source::sync(&repo.path, &checkout, &branch).await {
+        let synced = spec_source::sync(&repo.path, &checkout, &branch).await;
+        // The commit the tree is read from: the branch head, or the old commit a blocked sync
+        // left the checkout on.
+        let head = match &synced {
+            Ok(Synced::Ready(head)) => Some(head.clone()),
+            Ok(Synced::Blocked(_)) => checkout.current().await,
+            _ => None,
+        };
+        let fallback = match synced {
             Ok(Synced::Ready(_)) => None,
             Ok(Synced::Blocked(paths)) => {
                 notices.push(format!(
@@ -210,6 +221,9 @@ pub async fn load(request: LoadRequest) -> Loaded {
                     root: checkout.root.clone(),
                     migrate: false,
                 });
+                if let Some(head) = head {
+                    spec_heads.insert(repo.rel.clone(), head);
+                }
                 sources.insert(repo.rel.clone(), SpecSource::Checkout { checkout, branch });
             }
             Some(reason) if facts.dir_spec => {
@@ -240,6 +254,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         scanned,
         origin_heads,
         spec_branches,
+        spec_heads,
         sources,
         notices,
         tree,

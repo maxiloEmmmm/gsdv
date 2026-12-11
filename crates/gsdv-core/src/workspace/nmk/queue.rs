@@ -149,10 +149,12 @@ impl WorkspaceRuntime {
             })
             .map(|tree| format!("\nYour private worktree: {}, on branch {branch} (made from {trunk} of the repository {repo}). It holds only this change. Commit your work there yourself (git add, git commit). On `result` gsdv checks the branch (all committed, only your own commits, no ignored files added) and puts it in the trial worktree for the user to try; {trunk} gets it as one commit once the user accepts. Never edit gsdv-spec/: requirement documents change only through N (ask M when one must change).", tree.display()))
             .unwrap_or_default();
+        // The plan's spec snapshot (O-54): the K reads the step from it, not the latest checkout.
+        let spec = self.nmk_plan_spec_line(index, change_id, round);
         let entry = MailEntry::new(
             Some((change_id, round)),
             format!(
-                "{header}\n{instructions}{conflict}{worktree}{queued}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round}`."
+                "{header}\n{instructions}{spec}{conflict}{worktree}{queued}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round}`."
             ),
         );
         self.nmk_notify(index, worker, Some(manager), entry);

@@ -350,7 +350,7 @@ fn stale_draft_note(state: &NmkState, change_id: &str) -> String {
             .collect();
         let _ = write!(
             note,
-            "\n本变更还挂着你在 plan {plan} 时起草的 amend（摘要：{summary}…），先和用户决定发出还是丢弃（`gsdv nmk discard {change_id}`）；直接 done 会把它一起发出（amend 开启新 plan，这一轮交付随之失效）。这次交付按 plan {} 做：对照 `gsdv nmk show {change_id}` 里该 plan 的要求（submit 文本、已发出的 amend 与退回意见），不要拿文档现状里还没发出的改动评判它。",
+            "\n本变更还挂着你在 plan {plan} 时起草的 amend（摘要：{summary}…），先和用户决定发出还是丢弃（`gsdv nmk discard {change_id}`）；直接 done 会把它一起发出（amend 开启新 plan，这一轮交付随之失效）。这次交付按 plan {} 做：对照 `gsdv nmk show {change_id}` 里该 plan 的要求（submit 文本、已发出的 amend、退回意见与该 plan 的规格快照 spec，K 也只按这个快照开发），不要拿文档现状里还没发出的改动评判它。",
             change.plan_round()
         );
     }
