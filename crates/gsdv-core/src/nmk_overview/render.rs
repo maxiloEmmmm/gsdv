@@ -19,13 +19,15 @@ const ACTIVITY_ID: &str = "ov-activity";
 const ATTENTION_ID: &str = "ov-attention";
 /// 在途变更表块 id。
 const CHANGES_ID: &str = "ov-changes";
+/// 待打开的交接表块 id。
+const HANDOFFS_ID: &str = "ov-handoffs";
 /// 关系图上方的说明。
 const GRAPH_HEADING: &str = "#### 需求与引用\n颜色是状态，呼吸的 step 需要关注（红：阻塞；琥珀：前置未完成）。窄面板里先折叠到仓库，双击仓库框展开；双击仓库 / project / task 框折叠，再双击展开。";
 
 impl Overview {
     /// 打开（或整体替换）面板的 `layout` 事件。
     ///
-    /// 例：首次打开 -> `{"op": "layout", "title": "NMK 全局视图 · orbit", "blocks": [统计行, 车道, K 活动, 关系图, 阻塞清单, 在途变更]}`。
+    /// 例：首次打开 -> `{"op": "layout", "title": "NMK 全局视图 · orbit", "blocks": [统计行, 车道, K 活动, 关系图, 阻塞清单, 在途变更, 待打开的交接]}`。
     pub fn layout_event(&self) -> Value {
         let stats = self
             .stats
@@ -45,6 +47,8 @@ impl Overview {
             table_block(ATTENTION_ID, &self.attention),
             json!({"id": "ov-changes-title", "type": "md", "text": "#### 在途变更"}),
             table_block(CHANGES_ID, &self.changes),
+            json!({"id": "ov-handoffs-title", "type": "md", "text": "#### 待打开的交接"}),
+            table_block(HANDOFFS_ID, &self.handoffs),
         ];
         // 每块都按面板宽度排（`set` 不带 `autoFit` 时保留）。
         for block in &mut blocks {
@@ -90,6 +94,7 @@ impl Overview {
         for (id, table, old) in [
             (ATTENTION_ID, &self.attention, &previous.attention),
             (CHANGES_ID, &self.changes, &previous.changes),
+            (HANDOFFS_ID, &self.handoffs, &previous.handoffs),
         ] {
             if table != old {
                 out.push(json!({"op": "set", "id": id, "rows": table.rows}));
@@ -114,7 +119,11 @@ impl Overview {
             spec["data"] = Value::Array(chart.data.clone());
             out.push_str(&format!("```chart\n{}\n```\n\n", pretty(&spec)));
         }
-        for (title, table) in [("阻塞清单", &self.attention), ("在途变更", &self.changes)] {
+        for (title, table) in [
+            ("阻塞清单", &self.attention),
+            ("在途变更", &self.changes),
+            ("待打开的交接", &self.handoffs),
+        ] {
             out.push_str(&format!("#### {title}\n\n{}\n", markdown_table(table)));
         }
         out

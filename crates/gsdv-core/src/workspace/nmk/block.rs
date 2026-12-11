@@ -22,6 +22,22 @@ impl WorkspaceRuntime {
         action: BlockedAction,
         reason: &str,
     ) -> bool {
+        self.nmk_hold_waiting(index, change_id, action, reason, None)
+    }
+
+    /// [`Self::nmk_hold`] for a hold that names what it waits for (`depend`, M's `block … 等
+    /// dX`): the one writer of `waits_for` (a refresh without a target keeps the old one). The
+    /// N is told where the hold is settled (O-61): a decision where it is answered, a change
+    /// when it lands, not the generic [Continue] / done.
+    /// Example: k3 `depend d28` on c34 -> api N hears "等 d28：去 orbit-api / api / task-due 的 N 答复…".
+    pub(super) fn nmk_hold_waiting(
+        &mut self,
+        index: usize,
+        change_id: &str,
+        action: BlockedAction,
+        reason: &str,
+        waits: Option<WaitTarget>,
+    ) -> bool {
         let path = self.slots[index].data.path.clone();
         let Some(change) = self.slots[index].data.nmk.changes.get_mut(change_id) else {
             return false;
@@ -29,6 +45,11 @@ impl WorkspaceRuntime {
         let fresh = change
             .blocks
             .hold(action.clone(), reason, crate::file_sink::now_ms());
+        if let Some(target) = &waits
+            && let Some(block) = change.blocks.iter_mut().find(|b| b.action == action)
+        {
+            block.waits_for = Some(target.clone());
+        }
         let source = change.source_n.clone();
         let (label, id) = change
             .blocks
@@ -47,19 +68,67 @@ impl WorkspaceRuntime {
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
         if fresh {
+            let how = self.nmk_hold_settles(index, &source, &action, waits.as_ref());
             self.nmk_notify(
                 index,
                 &source,
                 None,
-                MailEntry::new(
-                    None,
-                    format!(
-                        "{label}\nIt is in your pending list. Tell the user; once they dealt with it they click [Continue] there or type done here, and gsdv tries it once more."
-                    ),
-                ),
+                MailEntry::new(None, format!("{label}\n{how}")),
             );
         }
         fresh
+    }
+
+    /// How the N of a held change tells the user to settle it (O-61). A hold on a decision is
+    /// answered where the decision lives (here, or the N it was requested from) and goes on by
+    /// itself; one on a change goes on when it lands; [Continue] / done would let the K go on
+    /// without it. Anything else is the user's to deal with, then [Continue] / done.
+    /// Example: d28 requested from the bftc task N -> "等 d28：去 orbit-api / api / task-due
+    /// （orbit-api#cmyr/bftc）的 N 答复 …".
+    fn nmk_hold_settles(
+        &self,
+        index: usize,
+        source: &str,
+        action: &BlockedAction,
+        waits: Option<&WaitTarget>,
+    ) -> String {
+        let who = match action {
+            BlockedAction::Work { agent } | BlockedAction::Ready { agent } => agent.as_str(),
+            BlockedAction::Land | BlockedAction::Suite => "it",
+        };
+        let skip = format!(
+            "Do not ask the user to click [Continue] here or type done for it: that lets {who} go on without it."
+        );
+        match waits {
+            Some(WaitTarget::Decision(id)) => {
+                let owner = self.slots[index]
+                    .data
+                    .nmk
+                    .decisions
+                    .get(id)
+                    .map(|decision| decision.source_n.as_str());
+                let place = match owner {
+                    Some(owner) if owner == source => {
+                        format!("就在你这里答复（你的待确认项 {id}）")
+                    }
+                    Some(owner) => match self.nmk_requirement(index, owner) {
+                        Some(node) if !node.spec_id.is_empty() => {
+                            format!("去 {}（{}）的 N 答复", node.path, node.spec_id)
+                        }
+                        Some(node) => format!("去 {} 的 N 答复", node.path),
+                        None => format!("去 {owner} 答复"),
+                    },
+                    None => "去提出它的 N 那里答复".to_owned(),
+                };
+                format!(
+                    "等 {id}：{place}。用户在那里答复、输入 done 发出后，gsdv 自动放行 {who} 并把答复带给它；{id} 被撤回时同样放行。Tell the user exactly this. {skip}"
+                )
+            }
+            Some(WaitTarget::Change(id)) => format!(
+                "等 {id} 合入：{id} 合入目标分支时 gsdv 自动放行 {who}。Tell the user. {skip}"
+            ),
+            None => "It is in your pending list. Tell the user; once they dealt with it they click [Continue] there or type done here, and gsdv tries it once more.".to_owned(),
+        }
     }
 
     /// Drop the item of an action that went through; true when there was one.

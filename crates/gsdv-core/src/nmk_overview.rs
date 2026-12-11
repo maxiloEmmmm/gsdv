@@ -58,6 +58,19 @@ pub struct Block {
     pub reason: String,
     /// 首次产生的时间（Unix 毫秒）。
     pub since: u64,
+    /// 在等的变更或决策号（`depend` / M 的 `block … 等 X`），例：`Some("d28")`。
+    pub waits: Option<String>,
+}
+
+/// 还没送达的一条交接（工作区 N 交给某节点的 N，2.12）：它的 N 还没打开过（O-56）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handoff {
+    /// 接收的 N，例：`n-…-cmyr-6zrr`。
+    pub node: String,
+    /// 交接说明首行。
+    pub text: String,
+    /// 交接时间（Unix 毫秒）。
+    pub at: u64,
 }
 
 /// 一个 K 的摘要。
@@ -85,6 +98,8 @@ pub struct Ledger {
     pub changes: Vec<Change>,
     /// 全部 K，按 ID 排序。
     pub workers: Vec<Worker>,
+    /// 还没送达的交接，按时间排序。
+    pub handoffs: Vec<Handoff>,
 }
 
 /// drain 拷出的计算输入：台账摘要、需求投影与引用图（Arc，拷贝便宜）。
@@ -148,6 +163,8 @@ pub struct Overview {
     pub attention: Table,
     /// 在途变更表。
     pub changes: Table,
+    /// 还没送达的交接（等用户打开那个节点）。
+    pub handoffs: Table,
 }
 
 impl Ledger {
@@ -185,16 +202,35 @@ impl Ledger {
                 waiting: None,
             })
             .collect();
-        Self { changes, workers }
+        let mut handoffs: Vec<Handoff> = state
+            .handoffs
+            .iter()
+            .flat_map(|(node, notes)| {
+                notes.iter().map(move |note| Handoff {
+                    node: node.clone(),
+                    text: note.text.lines().next().unwrap_or_default().to_owned(),
+                    at: note.at,
+                })
+            })
+            .collect();
+        handoffs.sort_by_key(|handoff| handoff.at);
+        Self {
+            changes,
+            workers,
+            handoffs,
+        }
     }
 }
 
-/// 一个阻塞项的摘要。例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a"}`。
+/// 一个阻塞项的摘要；在等变更 / 决策的以「等 X」开头（O-60）。
+/// 例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a", waits: None}`；
+/// `depend d28` -> `reason: "等 d28 答复", waits: Some("d28")`。
 fn block(item: &NmkBlock) -> Block {
     Block {
         action: item.action.clone(),
-        reason: item.reason.lines().next().unwrap_or_default().to_owned(),
+        reason: item.reason_line(),
         since: item.since,
+        waits: item.waits_for.as_ref().map(|target| target.id().to_owned()),
     }
 }
 
@@ -216,5 +252,6 @@ pub fn build(snapshot: &Snapshot, activity: &[Activity], now_ms: u64) -> Overvie
         activity: charts::activity(&snapshot.ledger.workers, activity, now_ms),
         attention: tables::attention(&facts, now_ms),
         changes: tables::changes(&facts),
+        handoffs: tables::handoffs(snapshot, now_ms),
     }
 }

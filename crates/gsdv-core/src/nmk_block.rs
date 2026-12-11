@@ -158,6 +158,15 @@ pub fn named_wait(
     }
 }
 
+/// The reason a `depend` hold records: what it waits for first, so a narrow list cut short
+/// still names it (O-60). Example: Decision("d28") -> "等 d28 答复"; Change("c32") -> "等 c32 合入".
+pub fn wait_reason(target: &WaitTarget) -> String {
+    match target {
+        WaitTarget::Change(id) => format!("等 {id} 合入"),
+        WaitTarget::Decision(id) => format!("等 {id} 答复"),
+    }
+}
+
 impl NmkBlock {
     /// One-line label for pending lists, e.g. "c84 合入被挡：uncommitted edits touch src/a.rs".
     pub fn label(&self, change: &str) -> String {
@@ -167,7 +176,20 @@ impl NmkBlock {
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
             BlockedAction::Ready { agent } => format!("{change} {agent} 未就绪"),
         };
-        let reason = self.reason.lines().next().unwrap_or_default();
-        format!("{what}：{reason}")
+        format!("{what}：{}", self.reason_line())
+    }
+
+    /// First line of the reason, led by 「等 X」 when the hold waits for a change or decision
+    /// and its words do not already start with it (M's free text), so a list cut short keeps
+    /// the ID (O-60). Example: waits_for d28 with "c34 needs the due format" -> "等 d28：c34
+    /// needs the due format"; "等 d28 答复" stays as it is.
+    pub fn reason_line(&self) -> String {
+        let line = self.reason.lines().next().unwrap_or_default();
+        match &self.waits_for {
+            Some(target) if !line.starts_with(&format!("等 {}", target.id())) => {
+                format!("等 {}：{line}", target.id())
+            }
+            _ => line.to_owned(),
+        }
     }
 }

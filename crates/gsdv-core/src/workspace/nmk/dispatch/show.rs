@@ -21,24 +21,9 @@ impl WorkspaceRuntime {
                 return Err("This change is not yours".into());
             }
             // Open decisions of the change's N, addressed to it or requested by it, so M sees
-            // what that N already has in flight before it escalates the same thing (O-45).
-            let source = record.source_n.as_str();
-            let decisions: BTreeMap<_, _> = state
-                .decisions
-                .iter()
-                .filter(|(_, d)| state.decision_pending(d))
-                .filter(|(_, d)| {
-                    d.source_n == source
-                        || (d.kind == NmkDecisionKind::Request && d.manager == source)
-                })
-                .map(|(did, d)| {
-                    (
-                        did,
-                        json!({"kind":d.kind,"from":d.asked_by(),"to":d.source_n,
-                        "change_id":d.change_id,"question":d.question}),
-                    )
-                })
-                .collect();
+            // what that N already has in flight before it escalates the same thing (O-45), and
+            // those of the nodes above it (O-57), so a K depends on the decision already asked.
+            let decisions = self.nmk_decisions_around(index, &record.source_n);
             // The spec this plan works from (O-54): a K's own plan, else the current one.
             let worker = state.workers.contains_key(actor);
             let plan = if worker {
@@ -252,14 +237,88 @@ impl WorkspaceRuntime {
             .flatten()
             .map(|draft| draft.shown_label(state))
             .collect();
+        // What is already asked elsewhere about this node (O-57): its own requests and the open
+        // decisions of the nodes above it; the ones addressed to it are `pending_decisions`.
+        let in_flight: BTreeMap<_, _> = self
+            .nmk_decisions_around(index, requirement)
+            .into_iter()
+            .filter(|(id, _)| !decisions.contains_key(id))
+            .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
-            "pending_decisions":decisions,"drafts":drafts,"nodes":nodes});
+            "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {
             view["parts"] = json!(parts);
         }
         view
+    }
+
+    /// Open decisions around N `n` (O-45, O-57): addressed to it or requested by it (`scope`
+    /// "own"), and those addressed to or requested by a node above it (`scope` "upper"): its
+    /// parents up to the repository, and every coordination node whose References reach it or
+    /// one of them, transitively. Example: the api step ea1429 under task bftc, while the
+    /// common step 3538f0 waits for its request d28 to bftc -> {"d28": {scope: "upper", to: bftc…}}.
+    fn nmk_decisions_around(&self, index: usize, n: &str) -> BTreeMap<String, Value> {
+        let state = &self.slots[index].data.nmk;
+        let upper = self.nmk_upper_nodes(index, n);
+        let touches = |d: &crate::nmk_model::NmkDecision, node: &str| {
+            d.source_n == node || (d.kind == NmkDecisionKind::Request && d.manager == node)
+        };
+        state
+            .decisions
+            .iter()
+            .filter(|(_, d)| state.decision_pending(d))
+            .filter_map(|(id, d)| {
+                let scope = if touches(d, n) {
+                    "own"
+                } else if upper.iter().any(|node| touches(d, node)) {
+                    "upper"
+                } else {
+                    return None;
+                };
+                Some((
+                    id.clone(),
+                    json!({"kind":d.kind,"from":d.asked_by(),"to":d.source_n,
+                        "change_id":d.change_id,"question":d.question,"scope":scope}),
+                ))
+            })
+            .collect()
+    }
+
+    /// The Ns above `n`: tree parents, and the coordination nodes that list it (or one of
+    /// those) in their References, walked up to the top; `n` itself is not included.
+    /// Example: step ea1429 of task bftc (bftc lists it and 3538f0) -> {bftc, cmyr, orbit-api}.
+    fn nmk_upper_nodes(&self, index: usize, n: &str) -> std::collections::BTreeSet<String> {
+        let requirements = self.nmk_requirements(index);
+        let facts = self.nmk_facts(index);
+        let graph = &facts.graph;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![n.to_owned()];
+        while let Some(id) = stack.pop() {
+            let Some(node) = requirements.iter().find(|node| node.id == id) else {
+                continue;
+            };
+            let referrers = graph
+                .find(&node.spec_id)
+                .filter(|_| !node.spec_id.is_empty())
+                .map(|at| graph.referrers(at))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|&at| {
+                    let spec_id = &graph.nodes[at].id;
+                    requirements
+                        .iter()
+                        .find(|req| &req.spec_id == spec_id)
+                        .map(|req| req.id.clone())
+                });
+            for above in node.parent.clone().into_iter().chain(referrers) {
+                if above != n && seen.insert(above.clone()) {
+                    stack.push(above);
+                }
+            }
+        }
+        seen
     }
 
     /// Workspace N: the repositories with their progress, coordination nodes, unresolved

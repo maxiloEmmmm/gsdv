@@ -93,8 +93,9 @@ pub enum RuntimeEvent {
     TerminalError(PathBuf, String, u128, String),
     /// The one-shot connect check of a launched generation is due: (workspace, node, generation).
     ConnectCheck(PathBuf, String, u128),
-    /// The workspace N created a node (graph ID), e.g. `orbit-deploy#a1b2/c3d4`.
-    SpecCreated(PathBuf, String),
+    /// A spec command created a node, e.g. `orbit-deploy#a1b2/c3d4`; its reply waits until a
+    /// workflow load shows the node (O-56).
+    SpecCreated(Box<spec::SpecCreated>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// How an agent's turn ended, read from its Codex rollout (generation-tagged), e.g. a
@@ -359,13 +360,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::ConnectCheck(path, id, generation) => {
                 self.nmk_connect_check(&path, &id, generation)
             }
-            RuntimeEvent::SpecCreated(path, spec_id) => {
-                // The ledger records what the workspace N created (G14=b), across restarts.
-                if let Some(index) = self.slot_index_by_path(&path) {
-                    self.slots[index].data.nmk.ws_created.insert(spec_id);
-                    self.mark_workspace_store_dirty();
-                }
-            }
+            RuntimeEvent::SpecCreated(created) => self.nmk_spec_created(*created),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)

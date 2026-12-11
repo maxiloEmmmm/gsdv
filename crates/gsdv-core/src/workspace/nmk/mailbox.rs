@@ -206,10 +206,15 @@ impl WorkspaceRuntime {
         {
             return;
         }
+        // A submit permission withdrawn before its N saw it (O-62: started, stopped before the
+        // first digest, started again): only the withdrawal note goes out, not the permission.
+        let revoked = state
+            .submit_revocation(agent)
+            .map(|revocation| MailEntry::development_request(agent, &revocation.grant).hash);
         // Old-plan and accepted-change events are dropped here without waking anyone.
         let entries = mailbox.take(|entry| match &entry.scope {
             Some((change, plan)) => nmk_scheduler::scope_current(state, change, *plan),
-            None => true,
+            None => Some(entry.hash) != revoked,
         });
         // A question withdrawn before the recipient saw it is dropped with its withdrawal.
         let (entries, cancelled) = cancel_withdrawn(entries);
