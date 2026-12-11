@@ -358,6 +358,8 @@ fn draw_row(
     // Leave room for the action and at least the first wide title character before assigning badges.
     let mut title_area = content;
     title_area.width = title_area.width.saturating_sub(action_width + 1);
+    // Columns left for the title once a label is placed, before any badge is reserved.
+    let spare = usize::from(title_area.width).saturating_sub(display_width(row_label(node)));
     let mut suffix_budget = title_area
         .width
         .saturating_sub(display_width(row_label(node)).min(4) as u16);
@@ -370,11 +372,12 @@ fn draw_row(
         title_area.width -= width as u16;
         true
     };
-    // First claim on the row: the N cannot work until the user looks at it.
+    // First claim on the row: the N cannot work until the user looks at it. The word only when
+    // the whole title still fits, else ⚠: a title cut to 「删除」 could be any of its siblings.
     let unready = not_ready
         .then(|| format!(" {}", gsdv_core::i18n::text(language, "Not ready")))
         .and_then(|full| {
-            if reserve(&full) {
+            if display_width(&full) <= spare && reserve(&full) {
                 Some(full)
             } else {
                 reserve(" ⚠").then(|| " ⚠".to_owned())

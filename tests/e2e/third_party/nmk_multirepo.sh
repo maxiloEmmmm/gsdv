@@ -1382,9 +1382,9 @@ begin
     journal.drop(rows).find { |row| row['ev'] == 'not_ready' && row['agent'] == sources['mbliyd'] }
   end
   fail("not_ready row #{not_ready}") unless not_ready['output'].to_s.include?('account/read failed') && not_ready['exited']
-  # O-55（第六轮 22:05:17 routes 行仍是 ✓）：树上该行带「Not ready」（窄时 ⚠），不打开也看得到；
-  # 标签给标记让位，截成「删除」。
-  until_true('the tree row lacks the not-ready mark') { screen.match?(/ 删除[^ ]* >_ (Not ready|⚠)/) }
+  # O-55（第六轮 22:05:17 routes 行仍是 ✓）：树上该行带「Not ready」，不打开也看得到；放不下整个标题
+  # 加这个词时用 ⚠，标题不为它让位（截成「删除」就分不清是哪个 step；窄栏本来就截的照旧）。
+  until_true('the tree row lacks the not-ready mark') { screen.match?(/删除收藏接[^ ]* >_ (Not ready|⚠)/) }
   # 打开它的终端（再启动一次，仍失败）：原因完整显示在终端上方（标题栏放不下，O-55：曾被 [F7 Back] 截掉后半句）。
   open_terminal('删除收藏接口')
   failed = until_true('the terminal lacks the full failed start') do
@@ -1397,7 +1397,7 @@ begin
   open_terminal('删除收藏接口')
   received(sources['mbliyd'], "answer #{decision} to your request from #{daux_n}")
   tmux('send-keys', '-t', 'nmk:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
-  puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; the terminal header names it); opening it again starts it'
+  puts 'PASS O-30: a Codex N that exits before connecting is not ready (journal not_ready with its last line; its tree row is marked, the full reason shows above its terminal, O-55); opening it again starts it'
   # O-36 / step 标题：step N 用 `仓库名#stepid` 指自己；片段以标题行开头时改标题文字（ID 与勾选框不变）。
   requester = identity(sources['mbliyd'])
   daux_doc = 'gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md'
