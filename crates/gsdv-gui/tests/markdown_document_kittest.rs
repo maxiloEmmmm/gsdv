@@ -1,0 +1,131 @@
+//! GUI E2E: each workspace keeps its own Markdown document, the outline switches the previewed
+//! file, and a reload of the open file keeps the editor cursor.
+
+mod common;
+
+use common::*;
+use egui::{Key, Modifiers, Rect, pos2};
+use egui_kittest::Harness;
+use serde_json::json;
+
+/// Window x band of the rail and the outline (the center view starts right of it).
+const SIDEBAR: std::ops::Range<f32> = 0.0..340.0;
+/// Window x band of the center view.
+const CENTER: std::ops::Range<f32> = 340.0..1560.0;
+
+/// Two workspaces in the Markdown view: outline clicks swap the previewed file and back; switching
+/// workspaces shows each one's document; in the editor, a file changed on disk reloads when the
+/// window regains focus and typed text still lands where the cursor was.
+///
+/// Example: cursor at the end of `mark 5555`, file rewritten to `# Other 4444`, type `99` ->
+/// the editor shows `# Other 4444` and `mark 555599`.
+#[test]
+fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
+    let sandbox = Sandbox::new("doc");
+    let alpha = sandbox.dir("alpha-ws");
+    let beta = sandbox.dir("beta-ws");
+    std::fs::write(alpha.join("README.md"), "# Alpha 1111\n").unwrap();
+    let other = alpha.join("other.md");
+    std::fs::write(&other, "# Other 3333\n\nmark 5555\n").unwrap();
+    std::fs::write(beta.join("README.md"), "# Beta 2222\n").unwrap();
+    sandbox.stub("codex", "#!/bin/sh\nexec cat >/dev/null\n");
+    sandbox.stub("claude", "#!/bin/sh\nexec cat >/dev/null\n");
+    let workspace = |path: &std::path::Path, id: &str| {
+        json!({"path": path, "agent_kind": "codex", "agent_id": id,
+               "selected_file": "README.md"})
+    };
+    sandbox.write_store(&json!({
+        "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
+        "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
+        "workspaces": [workspace(&alpha, "doc-alpha"), workspace(&beta, "doc-beta")]
+    }));
+
+    let mut gui = sandbox.launch();
+    // The header's Md button leaves the Agent view for the Markdown view.
+    let md = wait_for(&mut gui, "Md button", 30, |h| find_exact(h, "Md", CENTER));
+    click(&mut gui, md.center());
+    wait_for(&mut gui, "alpha README in the center", 30, |h| {
+        center_shows(h, &["Alpha 1111"], &[])
+    });
+
+    // 1. The outline swaps the previewed file and back.
+    let row = wait_for(&mut gui, "other.md in the outline", 20, |h| {
+        find_exact(h, "other.md", SIDEBAR)
+    });
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "other.md previewed", 20, |h| {
+        center_shows(h, &["Other 3333"], &["Alpha 1111"])
+    });
+    let row = find_exact(&gui, "README.md", SIDEBAR).expect("README.md in the outline");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "README.md previewed", 20, |h| {
+        center_shows(h, &["Alpha 1111"], &["Other 3333"])
+    });
+
+    // 2. Each workspace keeps its own view and document: beta still shows its Agent view until
+    // its own Md button is pressed; alpha comes back in the Markdown view.
+    let beta_row = rail_row(&gui, "beta-ws").expect("beta-ws in the rail");
+    click(&mut gui, beta_row.center());
+    let md = wait_for(&mut gui, "beta's Agent view", 20, |h| {
+        let agent_view = center_shows(h, &[], &["Alpha 1111", "Beta 2222"]);
+        agent_view.and(find_exact(h, "Md", CENTER))
+    });
+    click(&mut gui, md.center());
+    wait_for(&mut gui, "beta document", 20, |h| {
+        center_shows(h, &["Beta 2222"], &["Alpha 1111"])
+    });
+    let alpha_row = rail_row(&gui, "alpha-ws").expect("alpha-ws in the rail");
+    click(&mut gui, alpha_row.center());
+    wait_for(&mut gui, "alpha document again", 20, |h| {
+        center_shows(h, &["Alpha 1111"], &["Beta 2222"])
+    });
+
+    // 3. Editor: a reload of the open file keeps the cursor.
+    let row = find_exact(&gui, "other.md", SIDEBAR).expect("other.md in the outline");
+    click(&mut gui, row.center());
+    wait_for(&mut gui, "other.md shown", 20, |h| {
+        center_shows(h, &["Other 3333"], &[])
+    });
+    // The editor shows the source (`# Other 3333`); Alt+E toggles from the preview.
+    if find_exact(&gui, "# Other 3333", CENTER).is_none() {
+        chord(&mut gui, Modifiers::ALT, Key::E);
+    }
+    wait_for(&mut gui, "other.md in the editor", 20, |h| {
+        find_exact(h, "# Other 3333", CENTER)
+    });
+    let line = find_exact(&gui, "mark 5555", CENTER).expect("mark 5555 in the editor");
+    // Right of the row's last glyph: the cursor lands at the end of `mark 5555`.
+    click(&mut gui, pos2(line.right() + 200.0, line.center().y));
+    settle(&mut gui, 3);
+    std::fs::write(&other, "# Other 4444\n\nmark 5555\n").unwrap();
+    refocus_window(&mut gui);
+    wait_for(&mut gui, "reloaded file", 20, |h| {
+        center_shows(h, &["Other 4444"], &["Other 3333"])
+    });
+    type_text(&mut gui, "99");
+    wait_for(&mut gui, "typed text at the old cursor", 20, |h| {
+        center_shows(h, &["Other 4444", "mark 555599"], &[])
+    });
+    close(gui);
+}
+
+/// `Some(())` when the center view shows every `present` text and none of `absent`.
+///
+/// Example: preview of README -> `center_shows(h, &["Alpha 1111"], &["Other 3333"])`.
+fn center_shows(h: &Harness<'static, Gui>, present: &[&str], absent: &[&str]) -> Option<()> {
+    let center: Vec<String> = texts(h)
+        .into_iter()
+        .filter(|(_, rect)| CENTER.contains(&rect.center().x))
+        .map(|(text, _)| text)
+        .collect();
+    let has = |needle: &str| center.iter().any(|text| text.contains(needle));
+    (present.iter().all(|n| has(n)) && !absent.iter().any(|n| has(n))).then_some(())
+}
+
+/// The rail row naming a workspace folder. Example: `rail_row(h, "beta-ws")` -> its rect.
+fn rail_row(h: &Harness<'static, Gui>, name: &str) -> Option<Rect> {
+    texts(h)
+        .into_iter()
+        .find(|(text, rect)| text.contains(name) && SIDEBAR.contains(&rect.center().x))
+        .map(|(_, rect)| rect)
+}

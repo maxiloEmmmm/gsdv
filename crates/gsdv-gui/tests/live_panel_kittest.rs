@@ -1,0 +1,91 @@
+//! GUI E2E: a Live Panel sent over the hook socket (`gsdv panel` protocol) docks beside the Agent
+//! chat, scrolls its wide canvas sideways under the wheel, and hides / shows from the keyboard
+//! without the Agent terminal receiving those keys.
+
+mod common;
+
+use common::*;
+use egui::Key;
+use serde_json::json;
+use std::sync::mpsc;
+
+/// Open a panel whose row of two fixed-width blocks is wider than the dock, scroll it with a
+/// horizontal wheel, then hide it with F3 and show it again.
+///
+/// Example: `Lemon` visible, `Walnut` off-screen -> wheel left -> `Walnut` visible, `Lemon` gone;
+/// F3 -> no panel text; F3 -> panel back; the stub agent's PTY saw none of it.
+#[test]
+fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
+    let sandbox = Sandbox::new("panel");
+    let workspace = sandbox.dir("panelws");
+    let keylog = sandbox.root.join("agent-keys.bin");
+    let stub = format!(
+        "#!/bin/sh\nstty raw -echo\nprintf 'PANEL AGENT READY\\r\\n'\nexec cat > '{}'\n",
+        keylog.display()
+    );
+    sandbox.stub("codex", &stub);
+    sandbox.stub("claude", &stub);
+    sandbox.write_store(&json!({
+        "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
+        "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
+        "workspaces": [{"path": workspace, "agent_kind": "codex", "agent_id": "panel-gui"}]
+    }));
+
+    let mut gui = sandbox.launch();
+    wait_for(&mut gui, "stub agent ready", 30, |h| {
+        find(h, "PANEL AGENT READY")
+    });
+    let endpoint = sandbox.hook_endpoint();
+    wait_for(&mut gui, "hook socket", 20, |_| {
+        endpoint.exists().then_some(())
+    });
+
+    // `gsdv panel send --id wide`: the client blocks on acks, so it runs beside the frames.
+    let layout = json!({"op": "layout", "title": "Wide canvas", "layout": "right", "blocks": [
+        {"id": "lead", "type": "md", "text": "Leadline fits the viewport"},
+        {"type": "row", "children": [
+            {"id": "west", "type": "md", "width": 560, "text": "Lemon field on the left"},
+            {"id": "east", "type": "md", "width": 400, "text": "Walnut field on the right"}]}]});
+    let (tx, rx) = mpsc::channel();
+    let socket = endpoint.display().to_string();
+    let sender = std::thread::spawn(move || {
+        let outcome = gsdv_core::panel::client::send_oneshot(&socket, "wide", &[layout]);
+        let _ = tx.send(outcome.map(|_| ()).map_err(|error| error.to_string()));
+    });
+    let left = wait_for(&mut gui, "docked panel", 30, |h| {
+        find(h, "Leadline").and(find(h, "Lemon field"))
+    });
+    sender.join().expect("panel client");
+    rx.recv().expect("panel outcome").expect("panel send");
+    assert!(
+        find(&gui, "Walnut").is_none(),
+        "east block visible before scrolling"
+    );
+
+    // A horizontal wheel over the panel moves the canvas left: the east block comes into view.
+    wheel(&mut gui, left.center(), -1200.0, 0.0);
+    wait_for(&mut gui, "east block after the wheel", 20, |h| {
+        (find(h, "Walnut field").is_some() && find(h, "Lemon field").is_none()).then_some(())
+    });
+
+    // F3 hides the panel and shows it again; the Agent keeps the chat.
+    key(&mut gui, Key::F3);
+    wait_for(&mut gui, "panel hidden", 20, |h| {
+        (find(h, "Walnut").is_none() && find(h, "Leadline").is_none()).then_some(())
+    });
+    assert!(
+        find(&gui, "PANEL AGENT READY").is_some(),
+        "the Agent chat left the screen"
+    );
+    key(&mut gui, Key::F3);
+    wait_for(&mut gui, "panel shown again", 20, |h| {
+        find(h, "Walnut").or(find(h, "Lemon"))
+    });
+    settle(&mut gui, 5);
+    let received = std::fs::read(&keylog).unwrap_or_default();
+    assert!(
+        received.is_empty(),
+        "panel keys reached the Agent PTY: {received:?}"
+    );
+    close(gui);
+}
