@@ -747,10 +747,23 @@ func render(profiles)
 
 ## 17. orbit 体验第六轮修订（2026-12-11）
 
-原则不变：只用现有事件与台账，不加监视、轮询。O-53（K 等别人在途的决策）、O-54（K 按 plan 快照还是最新文档）待用户拍板，未改。
+原则不变：只用现有事件与台账，不加监视、轮询。O-53（K 等别人在途的决策）、O-54（K 按 plan 快照还是最新文档）经用户拍板后见第 18 节。
 
 | # | 问题 | 根因 | 修订 |
 |---|---|---|---|
 | O-51 | 第五轮 18:24:20 用户 Stop 作废了 ogbyv0 的提交授权；第六轮 21:40:02 该 N 恢复会话后仍按旧的「任意一轮有效」直接 submit，被拒文案「这一轮不是由用户开启」让 N 请用户「再发一次提交开发」 | 作废只改台账，会话里旧指令一直有效；拒绝不分「从未授权」与「授权已作废」 | 台账另记 `submit_revocations`（步骤 → 被作废的授权、时间、原因），与 `submit_grants` 由同三个方法写：作废时记下（step 被删除时没有 N 可告诉，不记），新授权或该 step 的开发提交清掉它。作废时给该 N 投一条「[提交授权已作废] …（原因）；提交开发前先和用户确认」：在跑就投递，停着就进它的启动 backlog（按内容哈希只送达一次），用户 Stop 时先停再作废，消息等恢复会话时送达。非用户开启的轮次提交开发被拒时，有作废记录则写明授权来源、作废时间与原因，要求先和用户确认交接与待办；从未授权维持原文案。n.md 同步 |
 | O-52 | 打开已停止的 N 只看到空白终端 | 终端区只区分「有 PTY」与「启动中」；TUI 没有 PTY 时的状态字写在底图层，被画布的背景填充（覆盖层）盖住，连「启动中」也看不见 | 停止且没在跑的节点：TUI 终端区显示「Agent 已停止。右键 → 开启 Agent」（与右键菜单的启动入口一致），没有 PTY 时的状态字改为覆盖层；GUI 显示「Agent 已停止。」与 [开启 Agent] 按钮（与工作区 Agent 页一致）。打开不会自动启动 |
 | O-55 | 启动失败的原因被 [F7 Back] 截掉、树上没有标记；N 带 `--plan` 调 `ask-n` 得到给 K 的拒绝；全部合入后车道图 x 轴 -1…1；M 回答 ask 前没 `show` | 原因只放在一行标题里；`ask-n` 的拒绝不看角色；全零数值域按对称扩展；m.md 只在 escalate 的条目里提了 show | TUI 终端标题只留名字、CLI 与 provider，完整原因以金色多行显示在终端上方（GUI 本就是横幅）；树行（及 Repo / Project 标题栏）未就绪时带金色「未就绪」，整个标题加这个词放不下时用 `⚠`，标题不为它让位（GUI 树行本就有警示点与悬停原因）。`ask-n` 按调用者角色给文案（N 不带 `--plan`、K 必须带）。车道图数值轴 `zero: true`（G2 语义，从 0 起）。m.md：回答 ask 前先在这一轮 `show` 看 `node_decisions`，K 问题里自带的决策号不能代替 |
+
+## 18. 第六轮架构改动（2026-12-11，用户确认 O-53 / O-54 都取 A）
+
+原则不变：只用现有事件与台账，不加监视、轮询。
+
+| # | 问题 | 修订 |
+|---|---|---|
+| O-53 | 第六轮 21:41 ogbyv0 N `request d24`，21:45 k2 / 21:46 k3 只写 progress「等 d24」后空闲；21:55:57 d24 答复只回到 ogbyv0，k2 / k3 停约 12 分钟，靠碰巧的 amend / tell 才继续；M 答 k2「等 d24」后又报「空闲 · 未交付」 | 「等决策」进台账：阻塞项的 `waits_for` 从变更号改为枚举 `WaitTarget { Change, Decision }`（台账写 `{"change":"c7"}` / `{"decision":"d24"}`，旧台账的纯字符串读作 Change）。种类由台账判定（`NmkState::wait_target`：未合入的变更、用户还能答复的决策），不看前缀。K `depend dX` 与 M 的 `block … 等 dX`（原因里恰好写了一个未合入变更号或待答复决策号，`named_wait`）登记它；dX 已答复时 `depend` 被拒，拒绝原因带答复（`wait_refusal`）。决策只有两个结束写者：`answer`（用户 `done` 发出，`answer_nmk_decision`）与 `withdraw`；两者在同一处理步骤里调用 `nmk_release_decision_waiters`：找出所有等 dX 的 hold，走与变更合入相同的 `nmk_auto_continue`（逐个 redo，整批放行后统一 resume），放行通知里带「dX 已答复（N）：答复正文」或「dX 已撤回：原因」，`nmk_redo` 照旧抄送 M。等决策的 hold 是 Work hold，`worker_waits` 本就视为在等，不报「空闲 · 未交付」。K 卡片（TUI / GUI）与全局视图显示「等 dX」（`nmk_wait_status`：排队、让出 worktree 之外，持有 worktree 的被 hold K 显示 hold 写明在等的变更 / 决策，变更同样显示「等 cN」）。k.md：需要别人在途的决策时 `depend dX`，不要只写 progress；m.md：答 ask「等 dX」时让 K depend 或自己 block |
+| O-54 | 21:50 N 先 `spec edit` 加 `daily_window_end`、amend 草稿未发；k3 按「最新版文档」把它做进 c31 plan 0 的交付，交付说明却写「按 plan 0 对照」 | K 的规格来源是 plan 的快照。加载任务记下每个读自规格检出的仓库这次加载所在的提交（`SpecFacts::spec_heads`，同步被挡时取检出所在的旧提交）；每个 plan 第一次派工时 `nmk_assign` 把它记进该变更的 `plan_specs[plan] = {commit, repo, document}`（单一写者 `NmkState::record_plan_spec`，同一 plan 再派工不覆盖；amend / 退回开启的新 plan 第一次派工时记新提交）。K 读规格的唯一入口：派工正文与恢复摘要的「Spec of plan P」一行、`show` / `show CHANGE` 的 `spec`（`read`：`git -C 仓库 show 提交:文档`，`files`：同一提交的文件列表）；有快照时 K 的 `node` 不再给最新的 `document`。N 对有变更正在开发的节点（或其上层）`spec edit` 时，回复带 `note`「cN 正由 kX 按 plan P 的规格快照开发，这次改动不会到 K；要 K 按它做…发 amend」。O-48 的交付说明「按 plan N 对照」不变，补上「该 plan 的规格快照 spec」。没有规格检出（读仓库目录）的仓库没有快照，K 照旧读 `node.document` |
+
+- 偏差：快照取「派工时 gsdv 已加载的规格提交」而不是派工时现读分支头：派工在 drain 里处理，不能做 git IO；M 写派工文本时看到的也是这次加载的树。N 刚提交、重新加载还没完成的一小段时间里派工，快照是上一次加载的提交（N 的这次改动按快照语义要走 amend）。
+- 决策只按「答复 / 撤回」放行；K 自己的 ask-n 问题因 plan 结束而失效没有事件，不放行（`depend` 只接受用户还能答复的决策）。
+

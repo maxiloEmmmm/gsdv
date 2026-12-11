@@ -54,27 +54,28 @@ pub enum NodeActivity<'a> {
     /// A K idles after a turn without any protocol command while it holds an undelivered
     /// assignment (O-29); the text is the shared status 「空闲 · 未交付」.
     Undelivered(&'a str),
-    /// A K waits for a free worktree, or gave its tree up while held (O-47); the text names its
-    /// place or what it waits for, e.g. 「等 worktree：前面 1 个」, 「已让出 worktree · 等 c20」.
-    WorktreeWait(&'a str),
+    /// A K waits for a free worktree, gave its tree up while held (O-47), or is held by a hold
+    /// naming a change or decision (O-53); the text names its place or what it waits for, e.g.
+    /// 「等 worktree：前面 1 个」, 「已让出 worktree · 等 c20」, 「等 d24」.
+    Waiting(&'a str),
 }
 
 impl<'a> NodeActivity<'a> {
     /// Combine the runtime's busy flag, attention status (provider retry, not ready), the
-    /// worktree wait and the undelivered mark; the attention wins, as in M's K profile.
+    /// wait status and the undelivered mark; the attention wins, as in M's K profile.
     /// Example: `(true, Some("provider 繁忙…"), None, false)` -> `Attention`,
-    /// `(false, None, Some("等 worktree：前面 0 个"), false)` -> `WorktreeWait`,
+    /// `(false, None, Some("等 worktree：前面 0 个"), false)` -> `Waiting`,
     /// `(false, None, None, true)` -> `Undelivered("空闲 · 未交付")`.
     pub fn of(
         busy: bool,
         retry: Option<&'a str>,
-        worktree_wait: Option<&'a str>,
+        waiting: Option<&'a str>,
         undelivered: bool,
     ) -> Self {
-        match (retry, worktree_wait) {
+        match (retry, waiting) {
             (Some(status), _) => Self::Attention(status),
             (None, _) if busy => Self::Busy,
-            (None, Some(status)) => Self::WorktreeWait(status),
+            (None, Some(status)) => Self::Waiting(status),
             (None, None) if undelivered => {
                 Self::Undelivered(gsdv_core::workspace::nmk::UNDELIVERED)
             }
@@ -86,7 +87,7 @@ impl<'a> NodeActivity<'a> {
     /// `Some("…429…")`, `Undelivered("空闲 · 未交付")` -> `Some("空闲 · 未交付")`.
     fn retry(self) -> Option<&'a str> {
         match self {
-            Self::Attention(status) | Self::Undelivered(status) | Self::WorktreeWait(status) => {
+            Self::Attention(status) | Self::Undelivered(status) | Self::Waiting(status) => {
                 Some(status)
             }
             Self::Idle | Self::Busy => None,
@@ -467,7 +468,7 @@ fn tree_row<'s>(
         }
         NodeActivity::Attention(status)
         | NodeActivity::Undelivered(status)
-        | NodeActivity::WorktreeWait(status) => {
+        | NodeActivity::Waiting(status) => {
             paint_activity(ui, dot, state, &theme);
             ant::tooltip(response, status)
         }
@@ -611,10 +612,11 @@ fn manager_bar<'s>(
     action
 }
 
-/// Render a worker card with optional dispatch text; a provider retry, the worktree wait or the
+/// Render a worker card with optional dispatch text; a provider retry, the wait status or the
 /// undelivered mark takes the second line in the warning color. Example: idle K2 shows its title
 /// once; k4 after a 429 -> "K4" over "provider 繁忙，30 秒后重试（第 1 次）：…"; k2 after a quiet
-/// turn -> "空闲 · 未交付"; k3 queued for a worktree -> "等 worktree：前面 0 个".
+/// turn -> "空闲 · 未交付"; k3 queued for a worktree -> "等 worktree：前面 0 个"; k5 after
+/// `depend d24` -> "等 d24".
 fn worker_card(
     ui: &mut Ui,
     node: &Node,
@@ -695,9 +697,9 @@ fn paint_activity(ui: &Ui, center: egui::Pos2, activity: NodeActivity<'_>, theme
             let now = ui.input(|input| input.time);
             (3.0 + (now * 7.0).sin() as f32 * 0.7, theme.primary.normal)
         }
-        NodeActivity::Attention(_)
-        | NodeActivity::Undelivered(_)
-        | NodeActivity::WorktreeWait(_) => (3.0, theme.warning.normal),
+        NodeActivity::Attention(_) | NodeActivity::Undelivered(_) | NodeActivity::Waiting(_) => {
+            (3.0, theme.warning.normal)
+        }
         NodeActivity::Idle => (2.5, theme.muted),
     };
     ui.painter().circle_filled(center, radius, color);

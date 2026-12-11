@@ -379,6 +379,12 @@ pub struct NmkChange {
     /// Unix milliseconds when this accepted change reached the trunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_at: Option<u64>,
+    /// The spec each plan works from, recorded by the plan's first dispatch (O-54), e.g.
+    /// {0: spec 3f2a, 1: spec 9c1d after the amend}. A K reads the step from it (plus the
+    /// amendments sent up to that plan), never from the latest spec checkout; later N edits
+    /// reach it only as an amend (a new plan). The only writer is [`NmkState::record_plan_spec`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plan_specs: BTreeMap<u64, NmkSpecSnapshot>,
     /// Lane the change's branch was cut from (G8): repository and target branch, set when its
     /// first worktree is prepared; a changed target applies from the next plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -391,6 +397,21 @@ pub struct NmkChange {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub legacy_landing: bool,
+}
+
+/// Where a plan's spec is (O-54): the commit of the step's repository's spec branch that
+/// gsdv had loaded when the plan was first dispatched, and the step's document in it.
+/// Example: {commit: "3f2a…", repo: "svc/a", document: "gsdv-spec/ps/a1b2.p/c3d4.t.md"}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkSpecSnapshot {
+    /// Spec branch commit, e.g. "3f2a9c…".
+    pub commit: String,
+    /// The step's repository relative to the workspace ("" for the workspace's own), e.g. "svc/a".
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// The document holding the step, relative to its repository, as git sees it in `commit`,
+    /// e.g. "gsdv-spec/ps/a1b2.p/c3d4.t.md".
+    pub document: PathBuf,
 }
 
 /// A worker's delivery: its branch head at `result`, e.g. c4/k2 plan 1 at nmk/c4 3f2a.
@@ -2027,6 +2048,7 @@ impl NmkState {
                 branches: Default::default(),
                 tick_pending: false,
                 landed_at: None,
+                plan_specs: BTreeMap::new(),
                 base: None,
                 legacy_landing: false,
             },
@@ -2073,6 +2095,21 @@ impl NmkState {
         }
         Ok(true)
     }
+    /// Record the spec a plan works from at its first dispatch (O-54); later dispatches of the
+    /// same plan (another K, a redispatch) keep it. True when recorded now.
+    /// Example: c31 plan 0 at spec 3f2a, then N edits the step -> a redispatch of plan 0 keeps
+    /// 3f2a; plan 1 after the amend records the new commit.
+    pub fn record_plan_spec(&mut self, change_id: &str, plan: u64, spec: NmkSpecSnapshot) -> bool {
+        let Some(change) = self.changes.get_mut(change_id) else {
+            return false;
+        };
+        if change.plan_specs.contains_key(&plan) {
+            return false;
+        }
+        change.plan_specs.insert(plan, spec);
+        true
+    }
+
     /// Assign an owned worker to a change belonging to the same manager, e.g. m1/c1/k2.
     pub fn dispatch(
         &mut self,
@@ -2773,6 +2810,40 @@ impl NmkState {
         }
         self.decisions.get_mut(decision_id).unwrap().answer = Some(text.to_owned());
         Ok(())
+    }
+
+    /// What a hold may wait for under this ID (O-53): a change not landed yet, or a decision the
+    /// user can still answer; None for anything settled or unknown. The ledger decides the kind,
+    /// not the spelling. Example: "c7" open -> Some(Change("c7")); "d24" pending ->
+    /// Some(Decision("d24")); "d24" answered -> None.
+    pub fn wait_target(&self, id: &str) -> Option<crate::nmk_block::WaitTarget> {
+        use crate::nmk_block::WaitTarget;
+        if let Some(change) = self.changes.get(id) {
+            return change
+                .landed_at
+                .is_none()
+                .then(|| WaitTarget::Change(id.to_owned()));
+        }
+        self.decisions
+            .get(id)
+            .filter(|decision| self.decision_pending(decision))
+            .map(|_| WaitTarget::Decision(id.to_owned()))
+    }
+
+    /// Why `id` is nothing to wait for (the refusal of `depend`), e.g. "d24 is already answered:
+    /// Asia/Shanghai" — the K continues with that answer instead.
+    pub fn wait_refusal(&self, id: &str) -> String {
+        if self.changes.contains_key(id) {
+            return format!("{id} has already landed");
+        }
+        match self.decisions.get(id) {
+            Some(decision) => match (&decision.answer, &decision.withdrawal_reason) {
+                (Some(answer), _) => format!("{id} is already answered: {answer}"),
+                (None, Some(reason)) => format!("{id} was withdrawn: {reason}"),
+                (None, None) => format!("{id} no longer needs an answer (its plan is over)"),
+            },
+            None => "Unknown change or decision".to_owned(),
+        }
     }
 
     /// Close an obsolete question and retain its explanation, e.g. m1 withdraws d1 after resolving it with K.

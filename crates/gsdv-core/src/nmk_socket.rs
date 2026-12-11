@@ -293,9 +293,10 @@ pub enum Command {
         /// Current plan.
         plan: u64,
     },
-    /// K: declare that its current work needs a change from another step.
+    /// K: declare that its current work needs a change from another step, or an answer to a
+    /// pending decision (O-53).
     Depend {
-        /// Prerequisite change.
+        /// Prerequisite change or decision, e.g. "c7", "d24"; the ledger tells which.
         fix: String,
         /// Current assignment.
         change_id: String,
@@ -382,11 +383,14 @@ M (manager):
                                                step ID, N ID, 仓库名, 仓库名#id or the repository's relative
                                                path (infra/orbit-deploy[#id]); its N decides with the user
   gsdv nmk await CHANGE
-  gsdv nmk block CHANGE REASON [--worker K]    hold work; released by the user, or when the change REASON names lands
+  gsdv nmk block CHANGE REASON [--worker K]    hold work; released by the user, or when the one change REASON
+                                               names lands / the one decision it names is answered or withdrawn
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
   gsdv nmk depend FIX --change CHANGE --plan PLAN
+                                               FIX: a change (released when it lands) or a pending
+                                               decision dX (released with its answer, or on withdrawal)
   gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
   gsdv nmk discard TARGET
   gsdv nmk result CHANGE TEXT --plan PLAN

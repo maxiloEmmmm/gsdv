@@ -72,10 +72,10 @@ pub struct Worker {
     pub undelivered: Option<String>,
     /// 当前派工（队列里最早的未交付变更），例：`Some("c23")`。
     pub active: Option<String>,
-    /// worktree 状态（O-47）：在等空闲 worktree 时的排队位置，或被 hold 时让出了 worktree，
-    /// 例：`Some("等 worktree：前面 1 个")`、`Some("已让出 worktree · 等 c20")`。
-    /// 运行时状态：由拷出快照的一方补上。
-    pub worktree: Option<String>,
+    /// 在等什么：等空闲 worktree 时的排队位置、被 hold 时让出了 worktree（O-47），或 hold 写明在等的
+    /// 变更 / 决策（O-53），例：`Some("等 worktree：前面 1 个")`、`Some("已让出 worktree · 等 c20")`、
+    /// `Some("等 d24")`。运行时状态：由拷出快照的一方补上。
+    pub waiting: Option<String>,
 }
 
 /// 台账摘要：变更与 K。
@@ -182,7 +182,7 @@ impl Ledger {
                 label: worker.label.clone(),
                 undelivered: None,
                 active: state.active_assignment(id).map(str::to_owned),
-                worktree: None,
+                waiting: None,
             })
             .collect();
         Self { changes, workers }

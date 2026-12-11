@@ -67,6 +67,8 @@ pub enum AppEvent {
         origin_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 各仓库解析好的规格分支（加载任务单一负责；拿不到的不放）。
         spec_branches: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+        /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照，O-54）。
+        spec_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 树里每个仓库的规格来源（仓库目录或规格检出）。
         sources:
             std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,

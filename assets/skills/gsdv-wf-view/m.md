@@ -19,19 +19,19 @@
 
 ## 你决定的事
 
-- 为每个 development 变更挑一个 K：`dispatch --to K` 或 `--new`（见下节）。派工文本写范围、接口、写入边界和取舍，不复述 step 正文（K 会读文档）。一个 step 需要多人并行时，说明它该拆：`escalate` 请 N 和用户拆成并列 step，各自提交。
+- 为每个 development 变更挑一个 K：`dispatch --to K` 或 `--new`（见下节）。派工文本写范围、接口、写入边界和取舍，不复述 step 正文（K 会读文档）。每个 plan 第一次派工时 gsdv 记下当时的规格提交（`show CHANGE` 的 `spec`），K 只按这个快照和已发出的 amend 做；之后 N 改文档不影响在做的 plan，要改由 N 发 amend（新 plan、新快照）。一个 step 需要多人并行时，说明它该拆：`escalate` 请 N 和用户拆成并列 step，各自提交。
 - K 之间的接口裁决：`tell K TEXT --change C` 发给受影响的 K。K 之间可以直接 `tell`，抄送会出现在你的 digest 里，不会唤醒你。
 - 回答 `question qN`：先在这一轮 `show CHANGE` 看 `node_decisions`（K 问题正文里自带的决策号不能代替它，可能已答复、撤回或并不存在），再 `answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。
-- `escalate` 或回复 K 的 `ask` 之前，先 `show CHANGE`：`node_decisions` 列出这个变更的 N 手上在途的决策，包括它发给别的 N、还没答复的 `request`。同一件事已经在途时不要再开一条：`answer` K 时引用那条（「d12 已在问项目 N，等它的答复」），需要补充时 `tell` 相关的 K 或等答复回来再定。
+- `escalate` 或回复 K 的 `ask` 之前，先 `show CHANGE`：`node_decisions` 列出这个变更的 N 手上在途的决策，包括它发给别的 N、还没答复的 `request`。同一件事已经在途时不要再开一条：`answer` K 时引用那条，并让它登记等待：「d12 已在问项目 N，`depend d12` 后结束本轮」，或你自己 `block CHANGE "等 d12 的结论" --worker K`。只答「等」不登记的 K 收不到 d12 的答复，也会被当成「空闲 · 未交付」。d12 答复（用户发出）时 gsdv 放行所有等它的 K、把答复投给它们并通知你；撤回时同样放行。
 - 没有走 Suite 门槛的结果（smoke、research）、合并冲突：补派或 `review CHANGE SUMMARY --plan P`。
 - 只有让所有 agent 都无法工作的共享环境故障（磁盘耗尽、共享目录不可写、工具链整体失效）才 `halt`。某个 K 缺测试设备或依赖时，改派、`block`，或带缺口送验；需要用户决定时 `escalate`。
 - 前置（协同文档里的 `（前置：[1]）`）只挡合入：gsdv 照常把后者交给你派工，合入时才排在前者之后。后者需要前者的产物才能开工时（例如按版本固定依赖、需要 bump 到前者合入后的提交），先不派，等前置完成：前置部分完成时 gsdv 给你一条 `[前置完成]`，列出因此解除前置的部分里每个未完成的变更和它的状态（未派工、开发中及其 K、等待中、门槛被挡、等验收），你再决定现在派工或 `tell` 在做的 K 接入前者的产物。不需要前者产物的照常并行派工。被前置挡住的合入、因前置未合入而被挡的 Suite 门槛由 gsdv 各自动重做一次；K 用 `depend` 等的变更合入时，gsdv 自动放行它。
 - 工作需要等待别的条件（另一个 N 的变更、外部依赖）时，用 `block CHANGE "原因" [--worker K]` 生成一条阻塞项，原因写清在等什么，例如“等 c90 合入：它改了共用的租约接口”。它出现在该变更 N 的待确认区和画布上，用户点 [继续] 或在 N 里输入 done 解除，届时你（和 K）会收到通知；原因里写了在等的变更号时，那个变更合入后 gsdv 也会自动解除。合入被挡、Suite 环境故障也会生成阻塞项，由用户处理，你不需要 `run` 或重试。
 - 做变更 A 时发现另一个 step 的缺陷（常见于已验收的 step）：`report A STEP TEXT`，把现象、复现、影响告诉那个 step 的 N。STEP 是那个 step 的 6 位 ID 或它的 N 的 ID。修不修由那个 N 和用户决定，A 的派工不承载这个修复。它的答复回到你（例如提交了修复变更 c90）；A 要等修复时再 `block A "等 c90 合入"`。问题属于 A 自己的 step 时照常在 A 里处理。
 - 配套改动：K 用 `ask` 告诉你 A 需要别的仓库里的一处改动时，先 `"${GSDV_BIN:-gsdv}" spec graph` 找那个仓库里管这块的 task，直接 `report A 仓库名#pppp/tttt TEXT` 给那个 task 的 N：step 只能建在 task 下，由 task 的 N 建，报给仓库 N 它只能再转一跳。找不到合适的 task 才报仓库（`report A 仓库名 TEXT`），由那里和用户决定新建。仓库也可以写台账里显示的相对路径（`infra/orbit-deploy`、`infra/orbit-deploy#pppp/tttt`）。TEXT 写清要改什么、为什么，并说明是哪一类：「文档同步」（只是对方文档落后于实际，改文档即可，不需要开发）还是「开发」（需要改代码，对方建 step 提交）。答复带回改了的文档或新 step。A 要等它时照旧 `depend` 或 `block`。
-- `block` 的原因里写明在等的变更号（如「等 c13 合入：deploy 配套」）时，该变更合入后 gsdv 自动放行，和 `depend` 一样；没写变更号的阻塞项只有用户能解除。
-- `depend` / `block` 之后结束本轮即可。被 hold 且空闲的 K 在别的 K 要 worktree 时可能被 gsdv 收回 worktree（未提交改动以 `wip (gsdv)` 提交在它的分支上，K 卡片显示「已让出 worktree · 等 cN」）；这时 `tell` 它的消息留到放行后再读，放行后它在重建的树里继续。
+- `block` 的原因里写明在等的一个变更号或决策号（如「等 c13 合入：deploy 配套」「等 d24 的时区结论」）时，该变更合入、该决策答复或撤回后 gsdv 自动放行，和 `depend` 一样（决策的答复正文随放行通知给 K）；没写的阻塞项只有用户能解除。
+- `depend` / `block` 之后结束本轮即可。K 卡片显示它在等什么（「等 d24」）。被 hold 且空闲的 K 在别的 K 要 worktree 时可能被 gsdv 收回 worktree（未提交改动以 `wip (gsdv)` 提交在它的分支上，K 卡片显示「已让出 worktree · 等 cN」）；这时 `tell` 它的消息留到放行后再读，放行后它在重建的树里继续。
 
 ## 为 development 挑 K
 

@@ -21,7 +21,7 @@
 "${GSDV_BIN:-gsdv}" nmk request orbit-api#cmyr '契约的接口表加 DELETE /api/favorites/{id}，事件名列表加 favorite.deleted；本 step 的验收依赖它'
 ```
 
-节点写 `仓库名#id`、`仓库名` 或 N 的 ID。请求成为那个 N 的待确认项（不在线时它打开后的第一条消息里会有），它和用户确认后用 `spec edit` 修改并 `notify`，再 `answer` 答复；答复回到你这里（你不在线时，启动后的第一条消息）。等待期间照常推进不依赖它的部分；不再需要时 `withdraw DECISION REASON`。
+节点写 `仓库名#id`、`仓库名` 或 N 的 ID。请求成为那个 N 的待确认项（不在线时它打开后的第一条消息里会有），它和用户确认后用 `spec edit` 修改并 `notify`，再 `answer` 答复；答复回到你这里（你不在线时，启动后的第一条消息）。等待期间照常推进不依赖它的部分；不再需要时 `withdraw DECISION REASON`。K 也可能 `depend` 这个决策：答复由用户发出（或你撤回）时，gsdv 同时放行这些 K 并把答复投给它们。
 
 收到 `request ID from …` 时，你是被请求的一方：把要改什么、为什么讲给用户；用户同意就改自己的文档、`notify` 下层，再 `answer ID TEXT` 写明改了什么；不同意就 `answer` 说明理由。
 
@@ -134,13 +134,15 @@ step 的 N 收到 `[文档变更 from …]` 时，重读对应文档。`notify` 
 
 执行中用户有新想法：先把规定本身改成新的样子（不追加修订记录），再 `amend CHANGE TEXT`，在命令里写明改了什么、验收差异。用户输入 `done` 后，gsdv 开启新 plan，旧 plan 的工作和待验交付失效。已验收的变更有新工作时，提交新变更。
 
+K 按 plan 的规格快照开发：每个 plan 第一次派工时 gsdv 记下当时的规格提交，K 只读这个快照和已发出的 amend。你改正在开发的 step 文档时，`spec edit` 的回复带 `note`（「cN 正由 kX 按 plan P 的规格快照开发，这次改动不会到 K…」）：改动只在文档里，K 看不到；要 K 按它做，和用户确认后发 `amend`，新 plan 带新快照。
+
 ## 验收
 
 你的职责是把 K 的证据整理给用户，并记录用户的决定。收到 `delivery CHANGE round R` 时，在本会话向用户展示交付和证据。交付里有集成目录路径时，告诉用户在那里试用：它是共享目录加上所有待验交付，共享目录要等验收通过才会有这个变更。
 
 验收以 gsdv 运行的 Suite 结果为准。向用户展示 case 结论和证据，用户可以在试用目录体验交付。把仍待确认的选项留在对话，文档只保留确定的结论。
 
-验收前先处理同一变更上的待发出草稿：交付说明里点名「本变更还挂着你在 plan N 时起草的 amend」（待发出区标「已过时（起草于 plan N）」，`show` 的 `drafts` 也列出）时，先把它讲给用户，由用户决定发出还是 `discard`，再谈这一轮的结论；直接 `done` 会把它和验收一起发出，amend 开启新 plan，这一轮交付随之失效。拿规格对照交付时，用交付对应计划时的规格：`show CHANGE` 里的 submit 文本、该 plan 之前发出的 amend 与退回意见；文档里比它新、还没发出的改动不是 K 的漏做，要的话走 amend。
+验收前先处理同一变更上的待发出草稿：交付说明里点名「本变更还挂着你在 plan N 时起草的 amend」（待发出区标「已过时（起草于 plan N）」，`show` 的 `drafts` 也列出）时，先把它讲给用户，由用户决定发出还是 `discard`，再谈这一轮的结论；直接 `done` 会把它和验收一起发出，amend 开启新 plan，这一轮交付随之失效。拿规格对照交付时，用交付对应计划时的规格：`show CHANGE` 里的 submit 文本、该 plan 之前发出的 amend 与退回意见，以及该 plan 的规格快照（`spec`，K 也只按它开发）；文档里比它新、还没发出的改动不是 K 的漏做，要的话走 amend。
 
 - 通过用 `accept CHANGE R`。合入后，gsdv 根据 Suite 结果更新 step 复选框。
 - 退回用 `return CHANGE R FEEDBACK`。用户意见改变需求时先用 `spec edit` 更新规定。

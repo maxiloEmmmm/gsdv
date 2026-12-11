@@ -1,10 +1,11 @@
 //! Generic block items in the runtime: produce or refresh one, drop it when its action
 //! succeeds, and redo the held action once when the user continues (a click on [Continue]
 //! or `done` in the change's N). gsdv continues one by itself only on an event the block is
-//! structurally tied to: the change a `depend` names landed, a prerequisite of the change's
-//! part completed (Land and Suite holds, G4=b / O-16). M's free-text `block` stays manual.
+//! structurally tied to: the change a `depend` names landed, the decision it names was answered
+//! or withdrawn (O-53), a prerequisite of the change's part completed (Land and Suite holds,
+//! G4=b / O-16). M's free-text `block` stays manual unless it names one change or decision.
 use super::*;
-use crate::nmk_block::{BlockedAction, Blocks};
+use crate::nmk_block::{BlockedAction, Blocks, WaitTarget};
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::NmkRole;
@@ -259,10 +260,10 @@ impl WorkspaceRuntime {
         self.nmk_resume_workers(index);
     }
 
-    /// A change landed: continue once every hold that waits for it (`depend FIX`, O-25).
-    /// Example: c7 landed on common main -> k3's "k3 waits for the fix c7" on c8 is released.
-    pub(super) fn nmk_release_dependents(&mut self, index: usize, landed: &str) {
-        let held: Vec<(String, u64)> = self.slots[index]
+    /// Every hold that waits for `target`, as (change, block ID).
+    /// Example: Decision("d24") with k2 on c29 and k3 on c31 -> [("c29", 7313), ("c31", 9120)].
+    fn nmk_waiting_on(&self, index: usize, target: &WaitTarget) -> Vec<(String, u64)> {
+        self.slots[index]
             .data
             .nmk
             .changes
@@ -271,11 +272,40 @@ impl WorkspaceRuntime {
                 change
                     .blocks
                     .iter()
-                    .filter(|block| block.waits_for.as_deref() == Some(landed))
+                    .filter(|block| block.waits_for.as_ref() == Some(target))
                     .map(move |block| (id.clone(), block.id))
             })
-            .collect();
+            .collect()
+    }
+
+    /// A change landed: continue once every hold that waits for it (`depend FIX`, O-25).
+    /// Example: c7 landed on common main -> k3's "k3 waits for the fix c7" on c8 is released.
+    pub(super) fn nmk_release_dependents(&mut self, index: usize, landed: &str) {
+        let held = self.nmk_waiting_on(index, &WaitTarget::Change(landed.to_owned()));
         self.nmk_auto_continue(index, held, &format!("{landed} landed"));
+    }
+
+    /// A decision was settled (answered by the user's `done`, or withdrawn): continue once every
+    /// hold that waits for it (`depend dX`, M's `block … 等 dX`, O-53), in the same step. Each
+    /// held K reads the answer (or the withdrawal) in its release note, its M is told, and the
+    /// released Ks resume together. A decision still pending releases nothing.
+    /// Example: d24 answered "Asia/Shanghai" -> k2 on c29 and k3 on c31 hear "gsdv released the
+    /// hold on c29 (k2 waits for decision d24): d24 已答复（n-…-wj47）：Asia/Shanghai. Continue …".
+    pub(super) fn nmk_release_decision_waiters(&mut self, index: usize, decision_id: &str) {
+        let Some(decision) = self.slots[index].data.nmk.decisions.get(decision_id) else {
+            return;
+        };
+        let why = match (&decision.answer, &decision.withdrawal_reason) {
+            (Some(answer), _) => format!("{decision_id} 已答复（{}）：{answer}", decision.source_n),
+            (None, Some(reason)) => format!(
+                "{decision_id} 已撤回：{reason}；不会再有答复，按现有文档继续，仍缺结论时 ask M"
+            ),
+            (None, None) => return,
+        };
+        let held = self.nmk_waiting_on(index, &WaitTarget::Decision(decision_id.to_owned()));
+        if !held.is_empty() {
+            self.nmk_auto_continue(index, held, &why);
+        }
     }
 
     /// Continue the item the user clicked, e.g. [Continue] on "c84 合入被挡".

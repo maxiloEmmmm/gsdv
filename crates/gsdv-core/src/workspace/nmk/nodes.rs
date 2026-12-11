@@ -1214,7 +1214,17 @@ impl WorkspaceRuntime {
         let resumed = metadata.session_id.is_some();
         let recovery = match role {
             NmkRole::M => Some(crate::nmk_digest::manager_recovery(&ws.nmk, id)),
-            NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id),
+            // The active plan's spec snapshot comes with it (O-54).
+            NmkRole::K => crate::nmk_digest::worker_recovery(&ws.nmk, id).map(|text| {
+                let spec = ws
+                    .nmk
+                    .active_assignment(id)
+                    .map_or_else(String::new, |change| {
+                        let plan = ws.nmk.changes[change].plan_round();
+                        self.nmk_plan_spec_line(index, change, plan)
+                    });
+                format!("{text}{}", spec.trim_start())
+            }),
             NmkRole::N => None,
         };
         let role_rules_now = role_prompt.clone();

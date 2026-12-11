@@ -576,6 +576,7 @@ impl WorkspaceController {
                 graph,
                 origin_heads,
                 spec_branches,
+                spec_heads,
                 sources,
                 notices,
                 ws,
@@ -596,6 +597,7 @@ impl WorkspaceController {
                             origin_heads,
                             loaded: true,
                             spec_branches,
+                            spec_heads,
                         },
                     );
                 }

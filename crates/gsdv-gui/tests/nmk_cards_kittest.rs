@@ -1,5 +1,6 @@
 //! GUI E2E (component): the NMK canvas paints each K card's warning line — provider retry
-//! (O-21), undelivered (O-29) and worktree wait (O-47) — from the ledger and the node activity.
+//! (O-21), undelivered (O-29), worktree wait (O-47) and a hold waiting for a decision (O-53) —
+//! from the ledger and the node activity.
 
 use egui_kittest::Harness;
 use gsdv_core::data::AppLanguage;
@@ -12,12 +13,15 @@ use serde_json::json;
 const RETRY: &str = "provider 繁忙，600 秒后重试（第 1 次）：429 Too Many Requests";
 /// Status of a K queued for the only worktree.
 const WAIT: &str = "等 worktree：前面 0 个";
+/// Status of a K held by `depend d24` that keeps its worktree (see `hold_wait_status`).
+const DECISION: &str = "等 d24";
 
-/// Draw the manager group of m1 with three K: k1 failed a turn with 429, k2 idles on an
-/// undelivered assignment, k3 waits for a worktree; a busy flag never hides a provider retry.
+/// Draw the manager group of m1 with four K: k1 failed a turn with 429, k2 idles on an
+/// undelivered assignment, k3 waits for a worktree, k4 waits for decision d24; a busy flag
+/// never hides a provider retry.
 ///
 /// Example: cards read `K1 Probe` / `provider 繁忙…`, `K2 Quiet` / `空闲 · 未交付`,
-/// `K3 Queue` / `等 worktree：前面 0 个`.
+/// `K3 Queue` / `等 worktree：前面 0 个`, `K4 Decide` / `等 d24`.
 #[test]
 fn k_cards_show_provider_retry_undelivered_and_worktree_wait() {
     let state: NmkState = serde_json::from_value(json!({
@@ -26,7 +30,8 @@ fn k_cards_show_provider_retry_undelivered_and_worktree_wait() {
         "workers": {
             "k1": {"manager": "m1", "label": "Probe"},
             "k2": {"manager": "m1", "label": "Quiet"},
-            "k3": {"manager": "m1", "label": "Queue"}
+            "k3": {"manager": "m1", "label": "Queue"},
+            "k4": {"manager": "m1", "label": "Decide"}
         }
     }))
     .expect("ledger");
@@ -55,6 +60,8 @@ fn k_cards_show_provider_retry_undelivered_and_worktree_wait() {
                 "k1" => NodeActivity::of(true, Some(RETRY), None, false),
                 "k2" => NodeActivity::of(false, None, None, true),
                 "k3" => NodeActivity::of(false, None, Some(WAIT), false),
+                // Waiting for a decision wins over the undelivered mark.
+                "k4" => NodeActivity::of(false, None, Some(DECISION), true),
                 _ => NodeActivity::Idle,
             };
             let _ = nmk_canvas::show(ui, view, activity, |_, _| {});
@@ -66,6 +73,7 @@ fn k_cards_show_provider_retry_undelivered_and_worktree_wait() {
         ("K1 Probe", "provider 繁忙"),
         ("K2 Quiet", "空闲 · 未交付"),
         ("K3 Queue", WAIT),
+        ("K4 Decide", DECISION),
     ] {
         let card = rows
             .iter()

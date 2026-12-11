@@ -18,6 +18,7 @@ mod lane;
 mod mailbox;
 mod migrate;
 mod nodes;
+mod plan_spec;
 mod probe;
 mod profile;
 mod queue;
@@ -45,6 +46,9 @@ pub struct SpecFacts {
     pub loaded: bool,
     /// 各仓库解析好的规格分支（加载任务单一负责：root.md 声明 > legacy > origin/HEAD）。
     pub spec_branches: Arc<BTreeMap<PathBuf, String>>,
+    /// 读自规格检出的仓库：检出这次加载时所在的提交（加载任务单一负责）；派工时记成该 plan 的规格
+    /// 快照（O-54）。例：`{"svc/a": "3f2a…"}`。
+    pub spec_heads: Arc<BTreeMap<PathBuf, String>>,
 }
 
 /// Inputs addressed to the shared NMK runtime by either frontend or its background jobs.

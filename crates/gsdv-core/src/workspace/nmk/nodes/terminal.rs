@@ -38,6 +38,12 @@ pub fn worktree_yielded_status(waits: &str) -> String {
     format!("已让出 worktree · 等 {waits}")
 }
 
+/// Status of a held K that keeps its worktree while its hold waits for a change or a decision
+/// (O-53); both frontends and the overview show it. Example: "d24" -> "等 d24".
+pub fn hold_wait_status(waits: &str) -> String {
+    format!("等 {waits}")
+}
+
 impl WorkspaceRuntime {
     /// The assignment an idle K left undelivered after a quiet turn (O-29), while it is still
     /// that K's active assignment and does not wait on the ledger (O-42: a later `block` or
@@ -67,11 +73,12 @@ impl WorkspaceRuntime {
             .position(|queued| queued == id)
     }
 
-    /// Where a K stands with its worktree, for its card and the overview (O-47): its place in
-    /// the queue for a slot, or that it gave its tree up while held; None otherwise.
-    /// Example: k3 second in the queue -> "等 worktree：前面 1 个"; k1 held by `depend c20`
-    /// without a tree -> "已让出 worktree · 等 c20".
-    pub fn nmk_worktree_status(&self, path: &Path, id: &str) -> Option<String> {
+    /// What a K waits for, for its card and the overview: its place in the queue for a worktree
+    /// slot, that it gave its tree up while held (O-47), or what its hold names while it keeps
+    /// its tree (O-53); None otherwise. Example: k3 second in the queue -> "等 worktree：前面 1 个";
+    /// k1 held by `depend c20` without a tree -> "已让出 worktree · 等 c20"; k2 after `depend d24`
+    /// with its tree -> "等 d24".
+    pub fn nmk_wait_status(&self, path: &Path, id: &str) -> Option<String> {
         if let Some(ahead) = self.nmk_worktree_wait(path, id) {
             return Some(worktree_wait_status(ahead));
         }
@@ -82,16 +89,21 @@ impl WorkspaceRuntime {
             .map(|slot| &slot.data)
             .find(|w| w.path == path)?
             .nmk;
-        if !state.workers.contains_key(id)
-            || state.worktrees.contains_key(id)
-            || view.worktree_pending.contains(id)
-        {
+        if !state.workers.contains_key(id) || view.worktree_pending.contains(id) {
             return None;
         }
         let holds = crate::nmk_scheduler::worker_holds(state, id)?;
-        Some(worktree_yielded_status(crate::nmk_scheduler::hold_subject(
-            &holds,
-        )))
+        if !state.worktrees.contains_key(id) {
+            return Some(worktree_yielded_status(crate::nmk_scheduler::hold_subject(
+                &holds,
+            )));
+        }
+        // Still on its tree: only a hold that names what it waits for says more than the
+        // block item in the change's pending list.
+        holds
+            .iter()
+            .find_map(|block| block.waits_for.as_ref())
+            .map(|target| hold_wait_status(target.id()))
     }
 
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.
