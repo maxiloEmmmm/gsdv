@@ -29,7 +29,11 @@
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
 # Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
 # Ks `depend` on a pending decision and go on with its answer once the user sends it (or its
-# withdrawal); each plan works from the spec commit recorded at its first dispatch.
+# withdrawal); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
+# the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
+# answered (O-61), the step N and its K see the decisions already open above them (O-57).
+# Step-starts also covers O-62 (a permission withdrawn before its N saw it is not delivered with
+# the withdrawal); the main gsdv covers `notify --to` (O-56).
 # NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
 # its withdrawal told to the resumed N (O-51), a stopped N's terminal hint (O-52) and the N form
 # of `ask-n` (O-55).
@@ -595,6 +599,29 @@ def round7(tmp, binary)
     abort "a new permission kept the withdrawal #{registry['submit_revocations']}" if registry.dig('submit_revocations', swipe)
     abort 'duplicate start of Mouse' unless count(mouse, request) == 1
     abort 'Touch was asked again after its submit' unless count(touch, request) == 1
+    # O-62 (orbit 00:50:20–00:52:20, 3df242): Start scheduling starts the N with its permission in
+    # the first digest; the user stops it before that digest went out (here: still in its
+    # connect turn), then starts it again. That digest carries the withdrawal only, not the
+    # withdrawn permission ahead of it.
+    node_menu('Swipe', 'Stop agent')
+    until_true('Swipe not stopped again') { registry.dig('agent_configs', swipe, 'stopped') && !grants.call.key?(swipe) }
+    sessions = File.readlines(prefix(swipe) + '.sessions').size
+    connect = File.join(@log, 'connect-turn-gggggg')
+    File.write(connect, '30')
+    node_menu('Swipe', 'Start scheduling')
+    until_true('Swipe did not start in a connect turn') { File.readlines(prefix(swipe) + '.sessions').size > sessions }
+    until_true('Start scheduling did not grant') { grants.call.key?(swipe) }
+    revoked_rows = -> { journal.count { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe } }
+    before = revoked_rows.call
+    node_menu('Swipe', 'Stop agent')
+    until_true('the undelivered permission was not withdrawn') { revoked_rows.call > before }
+    File.delete(connect)
+    abort "the permission went out before the Stop: #{digests(swipe).last}" unless count(swipe, request) == 2
+    node_menu('Swipe', 'Start agent')
+    until_true('the withdrawal did not reach the restarted N') { count(swipe, '[提交授权已作废]') == 2 }
+    sleep 1.5
+    abort "the withdrawn permission came with its withdrawal: #{digests(swipe).last}" unless count(swipe, request) == 2
+    puts 'PASS O-62: a permission withdrawn before its N saw it is dropped; the restarted N gets only [提交授权已作废]'
     node_menu('Shipped', 'Start agent')
     identity(shipped)
     node_menu('navigation', 'Stop completed Step agen')
@@ -945,6 +972,18 @@ def round7(tmp, binary)
   sleep 1
   abort 'the report was delivered twice' unless count(mouse, "report #{report_id}") == 1
   puts 'PASS round 8: the step N gets the report once, submits its own fix and the answer reaches M'
+
+  # O-56 (orbit round 7, 00:48:12: the project N's notify about one step's interface table woke
+  # the unrelated, running tags task N): `--to` names the affected node; it and the Ns on the
+  # way down (the task) hear it, the running keyboard N does not.
+  narrow = 'Project root: the wheel moves three lines per notch'
+  reply = cli(pn, 'notify', narrow, '--to', 'bbbbbb')
+  abort "narrowed notify #{reply}" unless reply['notified'].sort == [mouse, task_n].sort
+  [task_n, mouse].each { |id| received(id, "[文档变更 from #{project_n}] #{narrow}") }
+  sleep 1.5
+  abort 'the keyboard N heard a notify meant for the mouse step' if digests(keyboard).any? { |d| d.include?(narrow) }
+  rejected(pn, 'neither below you', 'notify', narrow, '--to', server_n)
+  puts 'PASS O-56: notify --to reaches the named step and the task above it, not the other running step N'
 
   # Round 9: the K portrait. The keyboard step body names src/keys/; seven new Ks work on the
   # mouse fix, k2 touching keys.txt (the keyboard change's file) and k3 a file under src/keys/.
@@ -1684,7 +1723,16 @@ def round_decisions(tmp, binary)
     until_true("#{k} hold does not wait for #{d1}") do
       registry.dig('changes', works[i], 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => d1} }
     end
+    # O-60: the hold's reason leads with what it waits for (Chinese, as the rest of the label).
+    reason = registry.dig('changes', works[i], 'blocks').to_a.find { |block| block['waits_for'] }['reason']
+    abort "#{k} hold reason #{reason.inspect}" unless reason == "等 #{d1} 答复"
   end
+  # O-61 (orbit 00:24:33: 「…click [Continue] there or type done here」 for k3's wait on d29): the
+  # step N is told where d1 is answered (the task N it was requested from), not to continue it.
+  hold_note = received(leaf, "#{works[0]} k1 的工作被挡：等 #{d1} 答复")
+  abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：去 ") && hold_note.include?('t001') &&
+                                       hold_note.include?('的 N 答复') && !hold_note.include?('tries it once more')
+  puts "PASS O-61: the N of a change whose K waits for #{d1} is told to answer it at the task N, not [Continue] / done"
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
   File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
@@ -1699,6 +1747,11 @@ def round_decisions(tmp, binary)
     out if status.success? && out.include?("等 #{d1}")
   end
   abort "overview marks a waiting K undelivered: #{overview}" if overview.include?('空闲 · 未交付')
+  # O-60 (orbit 00:26: 「k2 waits for decisio…」 in the narrow panel): the reason cell is exactly
+  # 「等 d1 答复」 (the card's 「等 d1」 is not repeated), the open changes table leads with 等 d1.
+  abort "overview reason cell: #{overview}" unless overview.include?("| 等 #{d1} 答复 |") && !overview.include?('waits for')
+  abort "overview open-change flag: #{overview}" unless overview.include?("| 等 #{d1}，阻塞 1 |")
+  puts "PASS O-60: the overview's blocked list and open changes lead with 等 #{d1}"
   # A card's status line is exactly 「等 d1」 (the dispatch text it replaces also names d1).
   card_waits = -> { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
   until_true('the K cards lack 等 d1') { card_waits.call == 2 }
@@ -1720,11 +1773,23 @@ def round_decisions(tmp, binary)
   node_menu('navigati', 'Start agent') # the task column truncates its title
   tn = identity(task)
   received(task, "request #{d1}")
+  # O-57 (orbit 00:22:45: the api step N asked d29/d30 again while d28 to the task above it was
+  # open; k3 then depended on d29): the step N's show lists what is already asked around it, its
+  # own request and the open decisions of the nodes above; a K's show CHANGE lists them too.
+  d3 = cli(tn, 'request', 'n-root-r001-p001', '统计口径要写进项目契约吗？').fetch('decision_id')
+  around = cli(n, 'show').fetch('decisions_in_flight')
+  abort "step N decisions_in_flight #{around}" unless around.dig(d1, 'scope') == 'own' && around.dig(d3, 'scope') == 'upper' &&
+                                                     around.dig(d3, 'to') == 'n-root-r001-p001'
+  seen = cli(identity('k1'), 'show', works[0]).fetch('node_decisions')
+  abort "k1 node_decisions #{seen}" unless seen.dig(d1, 'scope') == 'own' && seen.dig(d3, 'scope') == 'upper'
+  cli(tn, 'withdraw', d3, '口径留在 task 里')
+  puts "PASS O-57: the step N and its K see #{d1} (own request) and #{d3} (the task N's request upward) before asking again"
   drafted = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
   abort "answer did not draft: #{drafted}" unless drafted['pending']
   rows = journal.size
   tab = until_true('task N reply tab') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.find { |line| line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
+    # The reply tab, not the tree row (which reads 「navigation >_ …」 now that a title keeps 10 cells, O-56).
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.find { |line| !line.include?('>_') && line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
   end
   confirm_drafts(tab[/\A\S+(?: \/ [Nn]avigation)?/], task)
   %w[k1 k2].each_with_index do |k, i|

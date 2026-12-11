@@ -2,7 +2,8 @@
 # Drive the multi-repo NMK roles in a private tmux server: the workspace node row above the
 # Repo level and its aggregate, coordination badges, the workspace N (refused submit, handoff
 # with its 「交接」 mark until the target N opens), report to a repository, `show` parts, and the
-# one-time merge into a single M (no scheduler menus left).
+# one-time merge into a single M (no scheduler menus left). O-56: a long task title next to the
+# 交接 mark keeps at least 10 cells in a narrow Task column (the mark falls back to ⇢ first).
 # Example: tui_nmk_workspace.sh target/debug/gsdv [/tmp/screens]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -140,7 +141,8 @@ begin
     [1] svc-b#bbbbbb — 后端删除
     [2] orbitws#dddddd — 前端（前置：[1]）
   MD
-  File.write(File.join(project, 't002.task-ui.md'), "# UI\n\n## [ ]dddddd Delete button\nOpen.\n")
+  # A long task title (O-56 tree width): its step's change is held, so its row carries 已阻塞.
+  File.write(File.join(project, 't002.task-task-due-cards.md'), "# UI\n\n## [ ]dddddd Delete button\nOpen.\n")
   commit(workspace)
   graph, err, ok = Open3.capture3({'GSDV_WORKSPACE_DIR' => workspace, 'HOME' => tmp + '/home'},
                                   @binary, 'spec', 'graph', '--format', 'json')
@@ -244,6 +246,21 @@ begin
   abort 'no handoff journal row' unless journal.any? { |r| r['ev'] == 'handoff' && r['node'] == task_n }
   capture('tui-handoff-mark')
   puts 'PASS the workspace N is refused submit / notify, hands the task over once, and the row shows 交接'
+
+  # O-56 (orbit round 7: the orbit-api task column read 「task-」「versi」 next to Handoff / Blocked):
+  # a long title next to 已阻塞 and 交接 keeps at least 10 cells; the marks fall back to × / ⇢.
+  long_n = 'n-root-r001-p001-t002'
+  ok, reply = invoke('n-ws', 'handoff', long_n, '背景：截止日期卡片')
+  abort "handoff to the long task failed: #{reply}" unless ok
+  long_row = until_true('the long task row with its handoff mark') do
+    screen.lines.find { |l| l.include?('task-') && (l.include?('⇢') || l.include?('交接')) && !l.include?('fav >_') }
+  end
+  capture('tui-long-title-handoff')
+  abort "the long title gave way to the marks: #{long_row.inspect}" unless long_row.include?('task-due-c')
+  ok, reply = invoke('n-ws', 'handoff', '--withdraw', long_n)
+  abort "withdrawing the long task handoff failed: #{reply}" unless ok
+  until_true('the long task handoff stayed') { registry.dig('handoffs', long_n).nil? }
+  puts 'PASS O-56: a long task title keeps 10 cells next to its handoff mark in a narrow column'
 
   # 6. Opening the task N delivers the handoff in its first digest; the mark goes away.
   x, y = at('fav >_', cells('fav '))
