@@ -367,16 +367,8 @@ fn render_browse(
     if next != state {
         charts.push_command(id, MarkdownChartCommand::DiagramView(Box::new(next)));
     }
-    // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（点 `keys` 徽标取得、再点徽标 / Esc / 点别处
-    // 让出）。
-    // 为什么：Agent 终端每帧保持焦点，只有 app 状态知道"图拿着键盘"时它才让出；终端先于面板绘制，
-    // 下一帧（事件合并后）就不再抢回。图不可见时没有这一步，egui 自己丢掉焦点，终端发现后清掉状态。
-    if let Some(owner) = charts.diagram_focus() {
-        let has = response.has_focus();
-        if has != (owner == Some(id)) {
-            charts.push_command(id, MarkdownChartCommand::DiagramFocus(has));
-        }
-    }
+    // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（与 chart 块同一处）。
+    charts.track_focus(id, response.has_focus());
 }
 
 /// 一帧里画图块的公共输入。

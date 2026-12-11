@@ -11,6 +11,7 @@ path = "lib.rs"
 [features]
 markdown-editor = ["dep:egui"]
 virtual-list = ["dep:egui"]
+keys-badge = ["dep:egui"]
 devtools = ["dep:egui", "dep:image", "dep:serde", "dep:serde_json", "dep:tokio"]
 
 [dependencies]

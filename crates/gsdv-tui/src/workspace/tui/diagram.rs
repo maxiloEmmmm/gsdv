@@ -9,9 +9,9 @@
 //!   `TermDiagram::render` 相同）。块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
 //!   视口大时下面多一行浏览提示。
 //! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：拖动平移不需要焦点；
-//!   键盘模式只经右上角的 [`KEYS_BADGE`] 徽标进入（指针在可交互的图上或已进入时显示；再点徽标、Esc、点别处
-//!   退出），之后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 / Shift + 滚轮横向；`m` 开关
-//!   小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常滚动预览，图滚到头时也把滚轮交还预览。
+//!   键盘模式只经右上角的 `keys` 徽标（`keys_badge.rs`，与 chart 块共用）进入（指针在可交互的图上或已进入时
+//!   显示；再点徽标、Esc、点别处退出），之后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 /
+//!   Shift + 滚轮横向；`m` 开关小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常滚动预览，图滚到头时也把滚轮交还预览。
 //!   点 / 拖图本身不改焦点：键盘留给原来的输入目标（终端、编辑区）。
 //! - g6 块总是可交互（`termdiagram::interact`，状态机与命中索引与 GUI 共用 `vizcomp::graph`）：点击选中、
 //!   再点一次（400ms 内同一格）折叠 / 展开、指针悬停高亮邻居，图例项按 legend 的 `trigger` 悬停 / 单击；
@@ -355,18 +355,6 @@ pub(super) enum DiagramInput {
 
 /// 双击判定：两次单击间隔。
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-
-/// 键盘模式徽标的文字：没进入时 / 进入后（画在可交互图块可见区域的第一行右侧）。
-pub(super) const KEYS_BADGE: [&str; 2] = [" keys ", " keys · Esc "];
-
-/// 键盘模式徽标在屏幕上的位置：可交互区域 `(x, y, width)` 第一行的右侧，返回 `(x, y, 宽)`；区域太窄
-/// （放不下徽标再留 4 列）时没有徽标。绘制与点击判定共用。
-///
-/// 示例：区域 `(10, 5, 40)`、没进入 -> `Some((44, 5, 6))`；区域宽 8 -> `None`。
-pub(super) fn keys_badge(x: u16, y: u16, width: u16, focused: bool) -> Option<(u16, u16, u16)> {
-    let w = KEYS_BADGE[usize::from(focused)].chars().count() as u16;
-    (width >= w + 4).then(|| (x + width - w, y, w))
-}
 
 /// g6 块的交互状态。
 struct GraphEntry {

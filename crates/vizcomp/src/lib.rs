@@ -15,6 +15,7 @@
 //! - [`crosshair`]：tooltip 十字线的线段（像素）与列 / 行（字符格）。
 //! - [`pan_zoom`]：图示浏览的视图状态（缩放、平移、适应宽度 / 原尺寸）与状态迁移、冻结表头的偏移。
 //! - [`graph`]：图交互（G6 behaviors：拖动画布 / 元素、单击选中、悬停激活、折叠展开、聚焦、框选 / 套索）的状态机。
+//! - [`keys_badge`]：可交互图右上角键盘模式徽标的文字（进入 / 退出键盘模式的唯一入口；位置与绘制归各后端）。
 //! - [`minimap`]：图比视口大时角上的缩略图与可见区域框（vizshape 图形）、点小地图跳转。
 //! - [`anim_clock`]：示意图动画的时钟（过渡起止、循环相位、下一帧唤醒）。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
@@ -34,6 +35,7 @@ pub mod crosshair;
 pub mod graph;
 pub mod graph_index;
 pub mod interact;
+pub mod keys_badge;
 pub mod legend;
 pub mod minimap;
 pub mod pan_zoom;

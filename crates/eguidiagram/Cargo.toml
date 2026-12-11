@@ -21,6 +21,8 @@ gpu = ["dep:vizgpu", "dep:bytemuck", "egui/bytemuck"]
 diagram = { path = "../diagram" }
 vizshape = { path = "../vizshape" }
 vizcomp = { path = "../vizcomp" }
+# 键盘模式徽标（G2 图表与 G6 / mermaid 图示共用一份 egui 实现）。
+egui-kit = { path = "../egui-kit", features = ["keys-badge"] }
 unicode-width = "0.2"
 egui = { version = "0.38", default-features = false }
 png = { version = "0.18", optional = true }

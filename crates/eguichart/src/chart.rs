@@ -12,6 +12,7 @@ use crate::layout::{LayoutOptions, layout};
 use crate::plan::Plan;
 use crate::text::{Fonts, TextMetrics};
 use egui::{Pos2, Rect, Sense, Shape, Vec2, pos2};
+use egui_kit::helper::keys_badge::{self, KeyMode};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use termchart::data::Table;
@@ -523,11 +524,7 @@ impl Chart {
 
     /// 在 egui 里显示：分配 `size` 的区域、处理输入、绘制。返回动作与下一帧时间。
     pub fn show(&mut self, ui: &mut egui::Ui, size: Vec2, state: &ChartState) -> ChartResponse {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        if response.clicked() {
-            // 单击取得焦点（只在点击这一帧请求，不每帧抢焦点）：之后滚轮缩放、方向键导航。
-            response.request_focus();
-        }
+        let (rect, response, keys) = allocate(ui, size);
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
@@ -542,7 +539,9 @@ impl Chart {
                 .add(shape.clone());
         }
         let actions = match &self.plan {
-            Some(plan) => crate::interact::from_egui(plan, state, &response, rect, ui),
+            Some(plan) => {
+                crate::interact::from_egui(plan, state, &response, rect, ui, keys.escaped)
+            }
             None => Vec::new(),
         };
         if let Some(plan) = &self.plan {
@@ -558,6 +557,7 @@ impl Chart {
                 painter.with_clip_rect(clip).add(shape);
             }
         }
+        paint_keys_badge(&painter, &response, keys);
         let next_frame = self.next_frame(now);
         ChartResponse {
             response,
@@ -1263,10 +1263,7 @@ impl Chart {
         size: Vec2,
         state: &ChartState,
     ) -> ChartResponse {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        if response.clicked() {
-            response.request_focus();
-        }
+        let (rect, response, keys) = allocate(ui, size);
         let now = Instant::now();
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
@@ -1300,11 +1297,11 @@ impl Chart {
         if let Some((ms, _)) = &anim
             && self.paint_gpu_anim(&painter, rect, *ms)
         {
-            return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+            return self.finish_show(ui, ctx, ppp, rect, (response, keys), state, now, build);
         }
         #[cfg(feature = "gpu")]
         if anim.is_none() && self.paint_gpu_scene(&painter, rect) {
-            return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+            return self.finish_show(ui, ctx, ppp, rect, (response, keys), state, now, build);
         }
         let out = match anim {
             Some((ms, ir)) => {
@@ -1326,7 +1323,16 @@ impl Chart {
                 // 按构建时的原点画，再在细分之后整体平移（§2.20）。
                 if let Some(scene) = self.sc.scene.clone() {
                     paint_placed(&painter, rect, &scene.output, scene.origin, ppp);
-                    return self.finish_show(ui, ctx, ppp, rect, response, state, now, build);
+                    return self.finish_show(
+                        ui,
+                        ctx,
+                        ppp,
+                        rect,
+                        (response, keys),
+                        state,
+                        now,
+                        build,
+                    );
                 }
                 None
             }
@@ -1346,7 +1352,7 @@ impl Chart {
             }
             None => {}
         }
-        self.finish_show(ui, ctx, ppp, rect, response, state, now, build)
+        self.finish_show(ui, ctx, ppp, rect, (response, keys), state, now, build)
     }
 
     /// GPU 交互状态（P7）：把高亮 / 选中 / 图例 / 区域高亮 / 缩放窗口同步到当前场景的状态 buffer（动画场景共用）。
@@ -1482,14 +1488,16 @@ impl Chart {
         ctx: egui::Context,
         ppp: f32,
         rect: Rect,
-        response: egui::Response,
+        (response, keys): (egui::Response, KeyMode),
         state: &ChartState,
         now: Instant,
         build: Option<SceneJob>,
     ) -> ChartResponse {
         let painter = ui.painter_at(rect);
         let actions = match &self.plan {
-            Some(plan) => crate::interact::from_egui(plan, state, &response, rect, ui),
+            Some(plan) => {
+                crate::interact::from_egui(plan, state, &response, rect, ui, keys.escaped)
+            }
             None => Vec::new(),
         };
         if let Some(plan) = &self.plan {
@@ -1505,6 +1513,7 @@ impl Chart {
                 painter.with_clip_rect(clip).add(shape);
             }
         }
+        paint_keys_badge(&painter, &response, keys);
         let next_frame = self.next_frame(now);
         ChartResponse {
             response,
@@ -1512,5 +1521,40 @@ impl Chart {
             next_frame,
             build,
         }
+    }
+}
+
+/// 分配图表区域并跑一帧键盘模式（`show` / `show_scene` 共用）：点 / 拖图表只交互（tooltip、图例、刷选），不改
+/// 焦点；键盘模式只经右上角的 `keys` 徽标进入 / 退出（Esc、点别处也退出），与 G6 / mermaid 图示共用 egui-kit
+/// 的实现。键盘模式里方向键 / Esc 锁在图表上，不拿去切换 egui 焦点。
+///
+/// 示例：单击图表 -> `response.clicked()`、焦点不变；按徽标 -> 图表取得焦点，之后方向键移动 tooltip。
+fn allocate(ui: &mut egui::Ui, size: Vec2) -> (Rect, egui::Response, KeyMode) {
+    let before = keys_badge::focus_before(ui);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let keys = keys_badge::update(
+        ui,
+        &response,
+        before == Some(response.id),
+        &vizcomp::keys_badge::LABELS,
+        egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+            tab: false,
+        },
+    );
+    (rect, response, keys)
+}
+
+/// 画键盘模式徽标（显示时；在 tooltip 浮层之上）。示例：有焦点 -> 右上角蓝底 "keys · Esc"。
+fn paint_keys_badge(painter: &egui::Painter, response: &egui::Response, keys: KeyMode) {
+    if let Some(r) = keys.badge {
+        keys_badge::paint(
+            painter,
+            r,
+            response.has_focus(),
+            &vizcomp::keys_badge::LABELS,
+        );
     }
 }

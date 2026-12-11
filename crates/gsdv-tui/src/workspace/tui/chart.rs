@@ -518,7 +518,8 @@ pub(super) enum ChartRoute {
 pub(super) struct ChartPointer {
     /// 指针所在图表。
     pub hovered: Option<(String, u64)>,
-    /// 获得焦点的图表：接收滚轮缩放与方向键。点击图表获得，点击别处或 Esc 释放。
+    /// 处于键盘模式（获得焦点）的图：接收滚轮与按键。只经图右上角的 `keys` 徽标进入（[`Self::press_keys_badge`]），
+    /// 再点徽标、点别处或 Esc 退出；点 / 拖图本身不改它。
     pub focused: Option<(String, u64)>,
     /// 正在拖动（按下时的区域、起点、是否移动过）。
     pub dragging: Option<(ChartRegion, (u16, u16), bool)>,
@@ -527,8 +528,10 @@ pub(super) struct ChartPointer {
 impl ChartPointer {
     /// 路由一个鼠标事件；`hit` 是鼠标下最上层的图表区域。
     ///
-    /// 优先级：拖动中的图表捕获全部拖动；普通滚轮始终滚动预览，只有获得焦点的图表
-    /// （或按住 Ctrl）才把滚轮交给图表，且图表没有反应时仍滚动预览；点击图表获得焦点。
+    /// 优先级：拖动中的图表捕获全部拖动；普通滚轮始终滚动预览，只有键盘模式的图表（或按住 Ctrl）才把滚轮交给
+    /// 图表，且图表没有反应时仍滚动预览；点 / 拖图表只交互（tooltip、图例、刷选），焦点只经 `keys` 徽标切换。
+    ///
+    /// 示例：在图表上按下 -> `Consumed([Input(DragStart)])`，焦点不变；按徽标 -> `Consumed([])` 且进入键盘模式。
     pub(super) fn route(&mut self, event: &MouseEvent, hit: Option<ChartRegion>) -> ChartRoute {
         let input = |region: &ChartRegion, input: ChartInput| ChartCommand::Input {
             key: region.key.clone(),
@@ -587,8 +590,10 @@ impl ChartPointer {
                     self.focused = None;
                     return ChartRoute::PassThrough(Vec::new());
                 };
+                if self.press_keys_badge(event, &region) {
+                    return ChartRoute::Consumed(Vec::new());
+                }
                 let (x, y) = region.local(event.column, event.row);
-                self.focused = Some((region.key.clone(), region.id));
                 let command = input(&region, ChartInput::DragStart(x, y));
                 self.dragging = Some((region, (x, y), false));
                 ChartRoute::Consumed(vec![command])
@@ -626,7 +631,29 @@ impl ChartPointer {
         }
     }
 
-    /// 焦点图表接收的按键；Esc 同时释放焦点。没有焦点或按键无关时返回 `None`。
+    /// 按下落在图（`region`）上时的焦点规则（图表与图块共用；键盘模式只在这里切换）：按在 `keys` 徽标上进入 /
+    /// 退出这幅图的键盘模式并返回 `true`（事件到此为止）；按在图的其他地方时，键盘模式在别的图上就退出，在这幅图上
+    /// 不变，返回 `false`（照常交互）。
+    ///
+    /// 示例：没进入、按徽标 -> `true`，`focused` 变成这幅图；键盘模式在块 7、按块 9 的正文 -> `false`，`focused` 清空。
+    fn press_keys_badge(&mut self, event: &MouseEvent, region: &ChartRegion) -> bool {
+        let target = (region.key.clone(), region.id);
+        let focused = self.focused.as_ref() == Some(&target);
+        let (x, y, w) = (region.x, region.y, region.width);
+        if super::keys_badge::hit(x, y, w, focused, event.column, event.row) {
+            self.focused = if focused { None } else { Some(target) };
+            return true;
+        }
+        if !focused {
+            self.focused = None;
+        }
+        false
+    }
+
+    /// 键盘模式的图表接收的按键：←→ 沿图元移动 tooltip、↑↓ 切换同一位置的系列、Enter 选中、`+` / `-` 缩放；
+    /// Esc 清掉焦点、选中与视口并退出键盘模式。不在键盘模式或按键无关时返回 `None`（交给终端 / 编辑区）。
+    ///
+    /// 示例：键盘模式里 `→` -> `Input(Key(Right))`；`x` -> `None`。
     pub(super) fn route_key(&mut self, key: &KeyEvent) -> Option<ChartCommand> {
         let (workbench, id) = self.focused.clone()?;
         let chart_key = match key.code {
@@ -651,7 +678,7 @@ impl ChartPointer {
     }
 
     /// 图块（mermaid / g6）的鼠标路由（同一套焦点 / 拖动状态，宿主按目标块是图块时调用）：按下开始拖动（g6
-    /// 松开没移动算单击），拖动平移、松开结束；焦点（键盘模式）只经右上角的键盘模式徽标（[`super::diagram::keys_badge`]）
+    /// 松开没移动算单击），拖动平移、松开结束；焦点（键盘模式）只经右上角的键盘模式徽标（[`Self::press_keys_badge`]）
     /// 进入 / 退出，按在图的其他地方不改焦点，按在别的块或块外释放焦点；有焦点时滚轮纵向、Shift + 滚轮（或横向
     /// 滚轮）横向，图没有动时交还预览；其余事件（悬停、离开）按图表规则。
     ///
@@ -674,21 +701,8 @@ impl ChartPointer {
                 let Some(region) = hit else {
                     return self.route(event, None);
                 };
-                let target = (region.key.clone(), region.id);
-                let focused = self.focused.as_ref() == Some(&target);
-                let on_badge =
-                    super::diagram::keys_badge(region.x, region.y, region.width, focused)
-                        .is_some_and(|(x, y, w)| {
-                            event.row == y && (x..x + w).contains(&event.column)
-                        });
-                if on_badge {
-                    // 键盘模式只在这里切换：焦点归路由，图本身不因点击拿走键盘。
-                    self.focused = if focused { None } else { Some(target) };
+                if self.press_keys_badge(event, &region) {
                     return ChartRoute::Consumed(Vec::new());
-                }
-                if !focused {
-                    // 按在另一个块上：之前进入键盘模式的块退出。
-                    self.focused = None;
                 }
                 let (x, y) = region.local(event.column, event.row);
                 let input = command(&region, View::Press(x, y));
@@ -845,9 +859,9 @@ pub(super) struct TuiChartRenderer<'a> {
     pub charts: &'a mut ChartBlocks,
     /// 预览可见行数：图表高度不超过它。
     pub viewport_rows: u16,
-    /// 获得焦点的块。
+    /// 处于键盘模式（获得焦点）的块。
     pub focused: Option<u64>,
-    /// 指针所在的块（图块据此显示键盘模式徽标）。
+    /// 指针所在的块（图表与图块据此显示键盘模式徽标）。
     pub hovered: Option<u64>,
     /// 命中区（按钮与图表区域）。
     pub hit_regions: &'a mut Vec<HitRegion>,
@@ -855,8 +869,8 @@ pub(super) struct TuiChartRenderer<'a> {
     pub now: Instant,
 }
 
-/// 聚焦提示（只在图表获得焦点时画在第一行右侧；块本身没有标题栏）。
-const FOCUS_HINT: &str = " wheel zoom · ←→ · Esc ";
+/// 键盘模式的按键提示（只在图表处于键盘模式时画在 `keys · Esc` 徽标左边；块本身没有标题栏）。
+const FOCUS_HINT: &str = " wheel zoom · ←→↑↓ · Enter ";
 
 impl TuiChartRenderer<'_> {
     fn content_rows(&self, id: u64, source: &str, width: u16) -> u16 {
@@ -945,17 +959,25 @@ impl TuiChartRenderer<'_> {
                         line.push_raw_with_width(area.x, width, text.clone());
                     }
                 }
-                let hint_width = display_width(FOCUS_HINT) as u16;
-                if focused && skip == 0 && area.height > 0 && width > hint_width + 8 {
-                    styled_overlay_text(
-                        lines,
-                        area.y,
-                        area.x + width - hint_width,
-                        FOCUS_HINT,
-                        (255, 255, 255),
-                        (37, 99, 235),
-                        false,
-                    );
+                // 键盘模式徽标（指针在图上或已进入时，可见区域第一行右侧；点它进入 / 退出，见 `route`），
+                // 进入后左边列出按键。
+                let hovered = self.hovered == Some(block.id);
+                if area.height > 0
+                    && let Some((badge_x, _, _)) =
+                        super::keys_badge::draw(lines, (area.x, area.y, width), focused, hovered)
+                {
+                    let hint_width = display_width(FOCUS_HINT) as u16;
+                    if focused && badge_x >= area.x + hint_width + 8 {
+                        styled_overlay_text(
+                            lines,
+                            area.y,
+                            badge_x - hint_width,
+                            FOCUS_HINT,
+                            (255, 255, 255),
+                            (37, 99, 235),
+                            false,
+                        );
+                    }
                 }
                 self.hit_regions.push(HitRegion {
                     rect: TuiRect {
@@ -982,7 +1004,7 @@ impl TuiChartRenderer<'_> {
 }
 
 impl TuiChartRenderer<'_> {
-    /// mermaid 块：先铺背景，再画可见行；图比视口宽时登记可交互区域（点击获得焦点、拖动滚动）。
+    /// 图块：先铺背景，再画可见行；可交互时登记区域（拖动滚动、`keys` 徽标进入键盘模式）。
     fn draw_diagram(
         &mut self,
         lines: &mut [RenderLine],
@@ -1016,26 +1038,9 @@ impl TuiChartRenderer<'_> {
             self.now,
         ) {
             // 键盘模式徽标：指针在图上或已进入时画在可见区域第一行右侧（点它进入 / 退出，见 `route_diagram`）。
-            if (focused || self.hovered == Some(block.id))
-                && rect.height > 0
-                && let Some((x, y, _)) =
-                    super::diagram::keys_badge(rect.x, rect.y, rect.width, focused)
-            {
-                // 没进入时深蓝底浅蓝字（与选中元素的浅蓝底区分开），进入后与焦点提示同色。
-                let (fg, bg) = if focused {
-                    ((255, 255, 255), (37, 99, 235))
-                } else {
-                    ((191, 219, 254), (30, 58, 138))
-                };
-                styled_overlay_text(
-                    lines,
-                    y,
-                    x,
-                    super::diagram::KEYS_BADGE[usize::from(focused)],
-                    fg,
-                    bg,
-                    false,
-                );
+            if rect.height > 0 {
+                let hovered = self.hovered == Some(block.id);
+                super::keys_badge::draw(lines, (rect.x, rect.y, rect.width), focused, hovered);
             }
             self.hit_regions.push(HitRegion {
                 rect,
