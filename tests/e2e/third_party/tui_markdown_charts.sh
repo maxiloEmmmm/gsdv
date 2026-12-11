@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Verifies ```chart blocks in the real TUI Markdown preview: rendering, hover tooltip, legend filter,
-# click-to-focus + wheel zoom, preview scrolling/clipping, enter animation and inline spec errors.
+# clicks that never take the keyboard, keyboard mode through the ` keys ` badge (wheel zoom, arrows
+# move the tooltip, Esc leaves), preview scrolling/clipping, enter animation and inline spec errors;
+# and a Live Panel md chart beside the agent terminal whose clicks leave the keys with the terminal.
 # Example: bash tests/e2e/third_party/tui_markdown_charts.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
+source "$(dirname "$0")/../fixtures/tui_graph_keys.sh"
 
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 binary="${1:-$("$repo_root/tests/e2e/fixtures/gsdv_binary.sh")}"
@@ -71,6 +74,33 @@ click() {
   tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'m'
 }
 
+# Moves the pointer to cell ($1, $2) without pressing.
+hover() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<35;'"$1;$2"'M'
+}
+
+key() {
+  tmux -L "$socket_name" send-keys -t "$target" "$@"
+}
+
+wait_gone() {
+  for _ in $(seq 1 300); do
+    capture | grep -F -- "$1" >/dev/null || return 0
+    sleep 0.02
+  done
+  printf 'FAIL: %s did not disappear\n' "$1" >&2
+  capture >&2
+  exit 1
+}
+
+absent() {
+  if capture | grep -F -- "$1" >/dev/null; then
+    printf 'FAIL: unexpected %s\n' "$1" >&2
+    capture >&2
+    exit 1
+  fi
+}
+
 # Wheel: $1 = 64 (up) or 65 (down).
 wheel() {
   tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$1;$2;$3"'M'
@@ -89,9 +119,13 @@ jq -n \
     workspaces: [{path: $path, agent_kind: "codex", agent_id: "charts-agent"}]
   }' >"$store"
 
+mkdir -p "$tmp_dir/t"
 tmux -L "$socket_name" new-session -d -x 140 -y 48 -s "$session_name" \
-  "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
+  "cd '$workspace' && exec env -u XDG_RUNTIME_DIR HOME='$test_home' TMPDIR='$tmp_dir/t' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 30"
 wait_for '[Ctrl+Q]'
+pane_pid="$(tmux -L "$socket_name" list-panes -t "$target" -F '#{pane_pid}' | head -n 1)"
+endpoint="$tmp_dir/t/gsdv-$(id -u)/$pane_pid.sock"
+gsdv_client() { env HOME="$test_home" GSDV_STORE_PATH="$store" GSDV_HOOK_ENDPOINT="$endpoint" "$binary" "$@"; }
 
 # Open Dir, select the workspace root, then charts.md.
 tui_quick_action "$socket_name" "$target" Dir
@@ -147,27 +181,51 @@ fi
 wheel 64 "$line_col" "$line_row"
 wait_for 'Charts in Markdown'
 
-# Click focuses the line chart; then the wheel zooms its x axis instead of scrolling.
+# Clicks on the line chart only interact (the first locks the tooltip, the second unlocks it) and
+# never take the keyboard: no keyboard mode, and the wheel still scrolls the preview.
 capture | grep -F '22.5' >/dev/null || { printf 'FAIL: line chart x axis missing\n' >&2; capture >&2; exit 1; }
 click "$line_col" "$line_row"
-wait_for 'wheel zoom · ←→ · Esc'
+sleep 0.2
+click "$line_col" "$line_row"
+sleep 0.3
+absent ' keys · Esc'
+wheel 65 "$line_col" "$line_row"
+sleep 0.3
+if capture | grep -F 'Charts in Markdown' >/dev/null; then
+  printf 'FAIL: a click put the chart in keyboard mode (wheel did not scroll the preview)\n' >&2
+  capture >&2
+  exit 1
+fi
+wheel 64 "$line_col" "$line_row"
+wait_for 'Charts in Markdown'
+
+# The ` keys ` badge enters keyboard mode (hint lists the keys). With the pointer off the chart its
+# hover tooltip goes, and → shows the keyboard cursor's tooltip.
+tui_graph_keys "$socket_name" "$target" "$line_col" "$line_row"
+wait_for 'wheel zoom · ←→↑↓ · Enter'
+read -r head_col head_row < <(capture | locate 'Charts in Markdown' 0)
+hover "$head_col" "$head_row"
+wait_gone '╭'
+key Right
+wait_for '╭'
+snapshot 04-keyboard-tooltip
+# The wheel now zooms the x axis instead of scrolling.
 for _ in 1 2 3; do
   wheel 64 "$line_col" "$line_row"
 done
 sleep 0.5
-snapshot 04-zoomed
+snapshot 04b-zoomed
 capture | grep -F 'Charts in Markdown' >/dev/null || { printf 'FAIL: wheel on the focused chart scrolled the preview\n' >&2; capture >&2; exit 1; }
 if capture | grep -F '22.5' >/dev/null; then
   printf 'FAIL: wheel on the focused chart did not zoom\n' >&2
   capture >&2
   exit 1
 fi
-tmux -L "$socket_name" send-keys -t "$target" Escape
-sleep 0.3
-if capture | grep -F 'wheel zoom · ←→ · Esc' >/dev/null; then
-  printf 'FAIL: Esc did not release chart focus\n' >&2
-  exit 1
-fi
+# Esc clears the cursor and the zoom and leaves keyboard mode.
+key Escape
+wait_gone ' keys · Esc'
+wait_for '22.5'
+wait_gone '╭'
 
 # Scroll a few rows: the bar chart is clipped at the top and no stale tooltip remains.
 for _ in $(seq 1 4); do
@@ -196,4 +254,41 @@ late="$(capture)"
 grep -F '✗ invalid JSON' <<<"$late" >/dev/null || { printf 'FAIL: spec error message missing\n' >&2; exit 1; }
 grep -F '{"type": "interval"}' <<<"$late" >/dev/null || { printf 'FAIL: plain json code block missing\n' >&2; exit 1; }
 
-printf 'PASS: TUI Markdown charts render, hover, legend filter, focus+wheel zoom, scroll clipping, animation and spec errors\n'
+# Live Panel beside the agent terminal: clicking the chart keeps the keys with the terminal (the
+# chart keys `+` `-` and → echo there); the badge's keyboard mode takes them (letters still reach
+# the terminal), Esc leaves without reaching it.
+key Escape
+sleep 0.3
+fence='```'
+cat >"$workspace/sales.md" <<EOF
+# Sales
+
+${fence}chart
+{"type": "interval", "height": 12, "data": [{"k": "Kiwi", "v": 37}, {"k": "Lime", "v": 52},
+ {"k": "Mango", "v": 18}], "encode": {"x": "k", "y": "v"}}
+${fence}
+EOF
+(cd "$workspace" && gsdv_client panel open --id sales --title 'Sales' --layout right --md-file sales.md)
+wait_for 'Mango'
+sleep 0.5
+snapshot 08-panel
+read -r kiwi_col kiwi_row < <(capture | locate 'Kiwi' 1)
+click "$kiwi_col" "$((kiwi_row - 2))"
+sleep 0.2
+click "$kiwi_col" "$((kiwi_row - 2))"
+sleep 0.3
+absent ' keys · Esc'
+key -l 'x+-x'
+key Right
+wait_for 'x+-x^[[C'
+snapshot 09-panel-clicked
+tui_graph_keys "$socket_name" "$target" "$kiwi_col" "$((kiwi_row - 2))"
+key -l 'q+-q'
+key Right
+key Escape
+wait_gone ' keys · Esc'
+key -l 'zdonez'
+wait_for 'x+-x^[[Cqqzdonez'
+snapshot 10-panel-done
+
+printf 'PASS: TUI Markdown charts render, hover, legend filter, clicks keep the keyboard, keys badge (wheel zoom, keyboard tooltip, Esc), scroll clipping, animation, spec errors and a Live Panel chart beside the agent\n'
