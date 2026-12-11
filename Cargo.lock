@@ -2189,6 +2189,7 @@ dependencies = [
  "egui-antd",
  "egui-kit",
  "egui_extras",
+ "egui_kittest",
  "eguichart",
  "eguidiagram",
  "g6",

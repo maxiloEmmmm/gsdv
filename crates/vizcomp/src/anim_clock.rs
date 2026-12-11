@@ -32,7 +32,7 @@ const UNPINNED: u32 = u32::MAX;
 static PINNED_PROGRESS: AtomicU32 = AtomicU32::new(UNPINNED);
 
 /// 测试 / 调试：把进程里所有动画（示意图过渡、eguichart 图表动画）的进度钉在 `progress`（0..=1，按各自
-/// 总时长换算）；`None` 恢复真实时间。只给调试通道用（例如 gsdv 截图命令 `anim:pin 0.5`），正常运行从不调用。
+/// 总时长换算）；`None` 恢复真实时间。只给测试 / 调试用（例如截一帧过渡的中途画面），正常运行从不调用。
 /// 循环动效（流动、呼吸）的相位不受影响。
 ///
 /// 示例：`pin_progress(Some(0.5))` -> 总时长 800 ms 的过渡停在 400 ms；`pin_progress(Some(7.0))` -> 钉在 1.0。
