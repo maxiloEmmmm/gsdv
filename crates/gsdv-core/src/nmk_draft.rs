@@ -26,8 +26,12 @@ pub enum Action {
     Amend {
         /// Open change.
         change: String,
-        /// Plan being revised.
+        /// Plan it was drafted against, e.g. 2 for `amend c20` while c20 was at plan 2.
         plan: u64,
+        /// Deliveries (review rounds) the change had when it was drafted; a later delivery
+        /// makes it stale (O-48). Older drafts read 0, so any delivery marks them stale.
+        #[serde(default)]
+        deliveries: u64,
         /// Amendment text.
         text: String,
     },
@@ -38,6 +42,17 @@ pub enum Action {
         /// Answer text.
         text: String,
     },
+}
+
+impl Draft {
+    /// The label shown in the pending list, marked when it is stale (O-48).
+    /// Example: stale `amend c20` from plan 2 -> "已过时（起草于 plan 2）修订 c20：…".
+    pub fn shown_label(&self, state: &crate::nmk_model::NmkState) -> String {
+        match self.action.stale_plan(state) {
+            Some(plan) => format!("已过时（起草于 plan {plan}）{}", self.action.label()),
+            None => self.action.label(),
+        }
+    }
 }
 
 /// What a draft decides about; a newer draft for the same key replaces the older one.
@@ -88,6 +103,24 @@ impl Action {
         }
     }
 
+    /// The plan an amend was drafted at, once a delivery arrived or the plan moved on since
+    /// (O-48); None for a current amend and for other actions.
+    /// Example: `amend c20` drafted at plan 2 before c20's round 3 arrived -> Some(2).
+    pub fn stale_plan(&self, state: &crate::nmk_model::NmkState) -> Option<u64> {
+        let Self::Amend {
+            change,
+            plan,
+            deliveries,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let current = state.changes.get(change)?;
+        (current.plan_round() != *plan || current.reviews.len() as u64 != *deliveries)
+            .then_some(*plan)
+    }
+
     /// Refuse a stale or unauthorized decision before storing or executing it.
     pub fn validate(&self, state: &crate::nmk_model::NmkState, actor: &str) -> Result<(), String> {
         match self {
@@ -110,14 +143,13 @@ impl Action {
                     return Err("Return feedback is required".into());
                 }
             }
-            Self::Amend { change, plan, text } => {
+            // A later plan or delivery only makes it stale (O-48): it is the user's text, so
+            // it stays until the user sends or discards it; `done` applies it to the then
+            // current plan.
+            Self::Amend { change, text, .. } => {
                 let change = state.changes.get(change).ok_or("Unknown change")?;
-                if change.source_n != actor
-                    || change.accepted()
-                    || change.plan_round() != *plan
-                    || text.trim().is_empty()
-                {
-                    return Err("Amend requires your open change and its current plan".into());
+                if change.source_n != actor || change.accepted() || text.trim().is_empty() {
+                    return Err("Amend requires your open change".into());
                 }
             }
             Self::Answer { decision, text } => {

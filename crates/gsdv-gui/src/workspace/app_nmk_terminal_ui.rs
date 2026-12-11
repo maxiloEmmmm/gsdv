@@ -9,15 +9,15 @@ impl GsdvGuiApp {
         let language = self.ctl.app_language;
         self.nmk_provider_retry_banner(ui, path, id);
         let mut discard = None;
-        if let Some(rows) = self
+        if let Some((state, rows)) = self
             .ctl
             .workspace
             .slots
             .iter()
             .map(|slot| &slot.data)
             .find(|workspace| workspace.path == path)
-            .and_then(|workspace| workspace.nmk.drafts.get(id))
-            .filter(|rows| !rows.is_empty())
+            .and_then(|workspace| Some((&workspace.nmk, workspace.nmk.drafts.get(id)?)))
+            .filter(|(_, rows)| !rows.is_empty())
         {
             ui.collapsing(
                 i18n::text_with_arg(
@@ -36,7 +36,8 @@ impl GsdvGuiApp {
                             {
                                 discard = Some(draft.id);
                             }
-                            ui.label(draft.action.label());
+                            // An amend a delivery overtook is marked 「已过时」 (O-48).
+                            ui.label(draft.shown_label(state));
                         });
                     }
                 },

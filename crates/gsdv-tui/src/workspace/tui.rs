@@ -3464,10 +3464,13 @@ impl TuiState {
             TerminalEvent::Paste(text) => self.handle_paste(text, app),
             // The selected CLI owns ordinary keys, including Escape, Tab and kitty release events.
             // Route it before workspace shortcuts so commands typed in the PTY stay in that process.
+            // Ctrl+Q quits the app (O-50), as on the Agents and terminal pages: the embedded CLIs
+            // run in raw mode, where Ctrl+Q (XON) has no flow-control meaning.
             TerminalEvent::Key(key)
                 if app.ctl.top_input_layer().is_none()
                     && self.nmk.terminal_selected(app)
-                    && !(key.code == KeyCode::F(8) && key.modifiers.is_empty()) =>
+                    && !(key.code == KeyCode::F(8) && key.modifiers.is_empty())
+                    && !is_quit_key(&key) =>
             {
                 self.nmk.key(key, app);
                 self.dirty = true;
@@ -3583,7 +3586,7 @@ impl TuiState {
     ///
     /// 适用场景：退出、专注切换、pane 导航。示例：F2 -> spotlight。
     fn handle_global_key(&mut self, key: KeyEvent, app: &mut WorkspaceApp) -> bool {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
+        if is_quit_key(&key) {
             return true;
         }
         if app.tui_page() != Page::Agents {
@@ -6891,7 +6894,7 @@ impl TuiState {
                         termframe::widgets::dialog::DIALOG_STYLE,
                         tr("[Submit]"),
                         tr("[Cancel]"),
-                        tr("Tab: Next  ↑↓: Choose"),
+                        tr(form_hint(&form.fields)),
                     );
                 }
                 TuiLayer::NmkSettings(table) => table.draw(language, frame, self.size),
@@ -7304,22 +7307,48 @@ impl AgentMenuOwner {
     }
 }
 
-/// Claude Agent 的 provider 子菜单：None 加上 ~/.gsdv/claudes 里的 profile 名，当前选中项带 ●。
-/// 示例：profiles ["work"]、当前 "work" -> ["None", "● work"]，选中后排队 SetAgentModelProvider。
-fn claude_provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner) -> MenuItem {
+/// Agent 的 provider 子菜单，当前选中项带 ●：Claude 是 None 加上 ~/.gsdv/claudes 里的 profile 名；
+/// Codex 是 None、内置 openai 与 ~/.codex/config.toml 的 model_providers，末尾「Other...」自由输入
+/// （O-50：与 GUI 的选择 + 输入一致）。
+/// 示例：Claude profiles ["work"]、当前 "work" -> ["None", "● work"]；Codex 配置 ["frank"]、当前
+/// "frank" -> ["None", "openai", "● frank", "Other..."]，选中后排队 SetAgentModelProvider。
+fn provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner, kind: AgentKind) -> MenuItem {
     let selected = match owner {
         AgentMenuOwner::Node(path, id) => app
             .ctl
             .current_workspace()
             .filter(|ws| ws.path == *path)
-            .and_then(|ws| ws.nmk.agent_config(id).claude_provider.clone()),
+            .and_then(|ws| {
+                ws.nmk
+                    .agent_config(id)
+                    .provider_override(kind)
+                    .map(str::to_owned)
+            }),
         AgentMenuOwner::Slot(target) => app
             .ctl
             .agent_metadata_for_slot(target.workspace_index, &target.slot)
             .and_then(|metadata| metadata.agent_model_provider),
     };
-    let providers = std::iter::once("")
-        .chain(app.ctl.claude_provider_names.iter().map(String::as_str))
+    let openai = gsdv_core::data::CODEX_MODEL_PROVIDER_OPENAI;
+    let names: Vec<&str> = match kind {
+        AgentKind::Claude => app
+            .ctl
+            .claude_provider_names
+            .iter()
+            .map(String::as_str)
+            .collect(),
+        AgentKind::Codex => std::iter::once(openai)
+            .chain(
+                app.ctl
+                    .codex_provider_names
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| *name != openai),
+            )
+            .collect(),
+    };
+    let mut providers: Vec<MenuItem> = std::iter::once("")
+        .chain(names)
         .map(|provider| {
             let title = if provider.is_empty() {
                 i18n::text(app.ctl.app_language, "None")
@@ -7346,6 +7375,17 @@ fn claude_provider_menu(app: &WorkspaceApp, owner: &AgentMenuOwner) -> MenuItem 
             )
         })
         .collect();
+    // Codex takes any provider ID, so a name outside the config stays typeable.
+    if kind == AgentKind::Codex {
+        let mut other = agent_text_menu(
+            i18n::text(app.ctl.app_language, "Set model provider..."),
+            owner,
+            AgentTextField::ModelProvider,
+            app,
+        );
+        other.label = i18n::text(app.ctl.app_language, "Other...").to_owned();
+        providers.push(other);
+    }
     menu_submenu(
         i18n::text(app.ctl.app_language, "Set model provider"),
         quick_icons::PROVIDER,
@@ -7417,20 +7457,9 @@ fn agent_controls(
         AgentTextField::Model,
         app,
     ));
-    match (kind, owner) {
-        // Claude 的 provider 是 ~/.gsdv/claudes 里的 profile 名，用子菜单挑选，而不是自由输入。
-        (Some(AgentKind::Claude), _) => {
-            items.push(claude_provider_menu(app, owner));
-        }
-        _ if kind.is_some_and(AgentKind::supports_model_provider) => {
-            items.push(agent_text_menu(
-                tr("Set model provider..."),
-                owner,
-                AgentTextField::ModelProvider,
-                app,
-            ));
-        }
-        _ => {}
+    // Claude 的 provider 只能是 ~/.gsdv/claudes 里的 profile 名；Codex 给出已知 provider，另可自由输入。
+    if let Some(kind) = kind.filter(|kind| kind.supports_model_provider()) {
+        items.push(provider_menu(app, owner, kind));
     }
     if matches!(owner, AgentMenuOwner::Slot(_)) {
         items.push(agent_text_menu(
@@ -7949,6 +7978,30 @@ where
         .trim()
         .parse()
         .map_err(|_| format!("{label} must be a number"))
+}
+
+/// 应用级退出键 Ctrl+Q（状态栏的 `[Ctrl+Q]`），在任何终端之前由 TUI 处理。
+///
+/// 适用场景：键盘路由。示例：Ctrl+Q -> true；q -> false；Ctrl+C -> false。
+fn is_quit_key(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q')
+}
+
+/// 表单底部的按键提示，只列这张表单真能用的键（O-50：单个文本框不提 ↑↓）。
+///
+/// 适用场景：绘制表单。示例：[Text] -> "Enter: Submit  Esc: Cancel"；[Text, Choice] ->
+/// "Tab: Next  ↑↓: Choose"。
+fn form_hint(fields: &[FormField]) -> &'static str {
+    let several = fields.len() > 1;
+    let choice = fields
+        .iter()
+        .any(|field| matches!(field, FormField::Choice { .. }));
+    match (several, choice) {
+        (true, true) => "Tab: Next  ↑↓: Choose",
+        (true, false) => "Tab: Next",
+        (false, true) => "↑↓: Choose",
+        (false, false) => "Enter: Submit  Esc: Cancel",
+    }
 }
 
 /// 读取文本字段，类型不匹配时返回空字符串。

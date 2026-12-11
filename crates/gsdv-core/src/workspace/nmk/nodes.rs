@@ -1180,7 +1180,13 @@ impl WorkspaceRuntime {
         // A Codex node continuing its work (not a user-chosen fresh session) without a thread
         // on this provider is told where its threads on other providers are (O-40).
         if kind == AgentKind::Codex && resume && metadata.session_id.is_none() {
-            metadata.continue_sessions = ws.nmk.other_provider_threads(id, &provider);
+            // A K only continues an old record of its current assignment (O-49); without one
+            // its recovery summary is all it needs.
+            let change = (role == NmkRole::K).then(|| ws.nmk.active_assignment(id));
+            if change != Some(None) {
+                metadata.continue_sessions = ws.nmk.other_provider_threads(id, &provider);
+                metadata.continue_change = change.flatten().map(str::to_owned);
+            }
         }
         let effort = ws.nmk.models.effort(id, kind, &self.nmk_defaults);
         metadata.agent_effort = Some(effort.as_str().to_owned());

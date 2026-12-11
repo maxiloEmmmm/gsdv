@@ -733,3 +733,14 @@ func render(profiles)
 - 偏差：伪代码里 `nmk_start_task_steps` 固定由 task N 授予；树上右键「开始调度」改为由 `user` 授予（journal 与 N 收到的消息写真实来源）。
 - 偏差：伪代码里 held 的候选条件是「没有 unconfirmed / checking」；实现为「没有在途批次或轮次核对，且空闲以来没交过 digest（`delivered_at` ≤ `idle_since`）」。同一意图，两种 provider 都适用；`unconfirmed` 在投递确认晚于轮次结束时会一直留着，K 就永远让不出去。
 - 伪代码没写到的一处：一批放行（用户 `done` 一次继续多个阻塞项、一个变更合入时自动放行多个 `depend`）原来每放行一个就 `nmk_resume_workers` 一次，先放行的 K 会把同批还没放行（仍是 held）的 K 的树腾走，后者再去腾下一个，连环让出。改为整批 unhold 之后统一 resume 一次（`nmk_continue_all`、`nmk_auto_continue`），同批放行的 K 不互相腾树。
+
+## 16. orbit 体验第五轮修订（2026-12-11）
+
+原则不变：只用现有事件与台账，不加监视、轮询。
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-48 | 第四轮起草、从没发出的 `amend c20` / `amend c21` 挂到第五轮的交付上（17:34 c28245、17:46 2a5436）；验收时 N 不提，拿改过的规格评判旧计划的交付，done 会把草稿一起发出 | 草稿只记 plan，同一 plan 上来了新交付它不知道；交付说明不提同一变更上的草稿 | amend 草稿另记起草时的交付数（`deliveries`）；plan 变了或之后有新交付即「已过时」。草稿是用户内容，不自动删（plan 变化也不再删；变更已验收才删），done 照常发出（作用于当时的 plan）。交付说明点名同一变更上的过时 amend（起草于 plan N、摘要、`discard` 与 done 的后果、按交付的 plan 对照规格），待发出区（TUI / GUI）与 N 的 `show`（`drafts`）标「已过时（起草于 plan N）」。交付说明的去重哈希不含这段提示。n.md：验收前先处理同一变更上的待发出草稿；用交付对应计划时的规格对照 |
+| O-49 | k2 新会话（17:22:44）被提示读第三轮旧会话（c3 早已合入），当前派工是 c23 | O-40 的接续提示对 N/M/K 一视同仁 | K 只在最新旧记录的最后派工（gsdv 的 `assignment cN plan` 或恢复摘要里那一行）就是当前派工时收到提示；读不到记录、没有当前派工或是别的变更都不提。N、M、普通 agent 不变 |
+| O-50 | Set model provider 弹框自由输入却提示「↑↓: Choose」；焦点在 N 终端时 Ctrl+Q 被终端吃掉 | 表单提示固定一句；NMK 终端在全局键之前拿走所有键 | TUI 的 Codex provider 改为子菜单：None、内置 openai、`~/.codex/config.toml` 的 model_providers（与 GUI 一致），另有 Other... 自由输入；表单底部只列这张表单能用的键。Ctrl+Q 在 NMK 终端之前由 TUI 处理（Agents 页与工作区终端本就如此）；嵌入的 CLI 都在 raw 模式，Ctrl+Q（XON）没有流控含义。GUI 没有 Ctrl+Q 退出（退出走系统的 Cmd+Q），不改 |
+| — | 跨节点文档同步确认两次、配套变更分支名 `nmk/c23` | — | 符合设计的取舍，不改 |

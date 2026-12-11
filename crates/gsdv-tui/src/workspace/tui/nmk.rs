@@ -368,6 +368,7 @@ impl NmkTui {
                 app.ctl.app_language,
                 frame,
                 reply_body,
+                &ws.nmk,
                 drafts,
                 &self.drafts_expanded,
                 &mut self.drafts,
