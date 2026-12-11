@@ -398,7 +398,7 @@ capture_ansi >"$burst_dir/fold-new.ansi"
 keep "$burst_dir/fold-new.ansi" d-fold-2-new
 grep -F '+2' <(strip <"$burst_dir/fold-new.ansi") >/dev/null || { printf 'FAIL: folded marker missing\n' >&2; exit 1; }
 expect_midway fold 'Module tree' 'End of tree' "$burst_dir/fold-old.ansi" "$burst_dir/fold-new.ansi" d-fold-1-midway
-key Escape
+# The clicks did not take the keyboard (only the ` keys ` badge does), so there is no focus to release.
 
 # (e) Off-screen animation writes nothing: visible flow keeps producing frames; scrolled out of the
 # preview, another file, and a closed Live Panel produce zero bytes.

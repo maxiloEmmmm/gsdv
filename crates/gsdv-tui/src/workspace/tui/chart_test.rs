@@ -70,6 +70,7 @@ fn draw_preview(
         charts: blocks,
         viewport_rows: rect.height,
         focused: None,
+        hovered: None,
         hit_regions: &mut hit_regions,
         now: Instant::now(),
     };
@@ -190,6 +191,7 @@ fn chart_height_comes_from_spec_and_clamps_to_viewport() {
             charts: blocks,
             viewport_rows: rows,
             focused: None,
+            hovered: None,
             hit_regions: hits,
             now: Instant::now(),
         };
@@ -634,6 +636,7 @@ fn file_and_fetch_references_render_with_spec_size_and_inline_errors() {
         charts: &mut blocks,
         viewport_rows: 40,
         focused: None,
+        hovered: None,
         hit_regions: &mut Vec::new(),
         now: Instant::now(),
     };

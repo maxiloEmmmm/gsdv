@@ -2848,16 +2848,17 @@ impl TuiState {
         let mut reacted = false;
         for command in commands {
             match command {
+                // 预览与 Live Panel md 块共用：按 key 找块（面板块的离开、悬停也要送到）。
                 ChartCommand::Input { key, id, input } => {
-                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                        let (acted, changed) = item.charts.handle_input(id, input);
+                    if let Some(charts) = self.fenced_blocks_mut(&key) {
+                        let (acted, changed) = charts.handle_input(id, input);
                         reacted |= acted;
                         self.dirty |= changed;
                     }
                 }
                 ChartCommand::CancelBrush { key, id } => {
-                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                        self.dirty |= item.charts.apply_action(id, termchart::Action::Brush(None));
+                    if let Some(charts) = self.fenced_blocks_mut(&key) {
+                        self.dirty |= charts.apply_action(id, termchart::Action::Brush(None));
                     }
                 }
                 ChartCommand::Diagram { key, id, input } => {
@@ -2904,6 +2905,7 @@ impl TuiState {
     fn route_chart_mouse(&mut self, event: &MouseEvent) -> bool {
         let hit = chart_region_at(&self.hit_regions, event.column, event.row);
         let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
+        let hovered_before = self.markdown_workbenches.chart_pointer.hovered.clone();
         // 拖动中按拖动的块，否则按指针下的块，决定走 mermaid 浏览映射还是图表映射。
         let target = self
             .markdown_workbenches
@@ -2919,7 +2921,9 @@ impl TuiState {
         } else {
             pointer.route(event, hit)
         };
-        if self.markdown_workbenches.chart_pointer.focused != focused_before {
+        // 焦点或悬停的块变了：重画（键盘模式徽标随它们出现 / 变化）。
+        let pointer = &self.markdown_workbenches.chart_pointer;
+        if pointer.focused != focused_before || pointer.hovered != hovered_before {
             self.dirty = true;
         }
         match route {

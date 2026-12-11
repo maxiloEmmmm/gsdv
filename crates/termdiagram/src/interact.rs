@@ -1,6 +1,7 @@
 //! 终端里的图交互（`docs/g6-design.md` §9.7）：在 [`crate::view`] 的浏览（方向键 / 拖动平移、小地图）之上，
 //! 终端里说得通的那部分 G6 behaviors——单击选中、Tab 在节点间移动光标、空格 / 回车选中、`c` 折叠 / 展开、
-//! Esc 清空、鼠标悬停高亮。状态机与命中索引与 GUI 共用（`vizcomp::graph`、`vizcomp::graph_index`）；这里只做
+//! Esc 清空、鼠标悬停高亮；legend 插件的图例项同样可悬停 / 单击（`trigger`），Tab 在节点之后也经过图例项
+//! （光标停在项上等同悬停，空格等同单击）。状态机与命中索引与 GUI 共用（`vizcomp::graph`、`vizcomp::graph_index`）；这里只做
 //! 输入映射（[`GraphBrowse::apply`]）与按状态给字符格上色（[`decorate`]）。
 //!
 //! 拖元素在终端里不开（格子粗、没有平滑位移）；按住拖动总是平移画布。
@@ -23,9 +24,11 @@ pub enum GraphInput {
     View(Input),
     /// 鼠标移动（悬停）。
     Move(u16, u16),
+    /// 指针离开图（清掉悬停；悬停触发的图例恢复）。
+    Leave,
     /// 单击（`shift`：多选修饰键）。
     Click(u16, u16, bool),
-    /// 双击（折叠 / 展开）。
+    /// 双击（折叠 / 展开；在图例项上按单击）。
     DoubleClick(u16, u16),
     /// 图操作键：Tab / Shift+Tab / 空格 / `c` / Esc。
     Key(GraphKey),
@@ -122,11 +125,21 @@ impl GraphBrowse {
             }
             GraphInput::DoubleClick(x, y) => {
                 let at = self.content(x, y);
-                vec![Event::DoubleClick {
-                    hit: self.index.hit(at, 0.6),
-                }]
+                match self.index.hit(at, 0.6) {
+                    // 图例项只认单击（G6 legend 的 `click`）：宿主合成的双击在图例项上仍是一次单击。
+                    hit @ Some(Elem::Legend(_)) => vec![
+                        Event::Press {
+                            at,
+                            hit,
+                            mods: Mods::default(),
+                        },
+                        Event::Release { at, hit },
+                    ],
+                    hit => vec![Event::DoubleClick { hit }],
+                }
             }
             GraphInput::Key(k) => vec![Event::Key(k)],
+            GraphInput::Leave => vec![Event::Leave],
         };
         for e in events {
             for a in graph::handle(&self.state, &self.index, &self.behaviors, e) {
@@ -187,7 +200,8 @@ const SELECTED_BG: Rgb = Rgb(0xDB, 0xEA, 0xFE);
 const ACCENT: Rgb = Rgb(0x25, 0x63, 0xEB);
 
 /// 按交互状态给视口字符格上色：选中的元素（框与标签）加粗、铺浅蓝底；active（悬停与邻居）加粗、字用强调色；
-/// 有激活集合且 `dim_others` 时其余元素弱化；键盘光标所在元素加下划线。边按折线经过的格子上色。
+/// 有激活集合且 `dim_others` 时其余元素弱化；有被点 / 悬停的图例项时其余图例项弱化；键盘光标所在元素（含图例项）
+/// 加下划线。边按折线经过的格子上色。
 /// `offset` 是视口左上角在画布上的格（[`GraphBrowse::offset`]）。
 ///
 /// 示例：选中节点 2 -> 节点 2 的框与标签格 `attrs` 含 `BOLD`、`bg == SELECTED_BG`。
@@ -210,7 +224,11 @@ pub fn decorate(out: &mut Grid, offset: (i64, i64), geom: &Geometry, state: &Sta
         let selected = state.selected.contains(&e);
         let active = state.active.contains(&e);
         let cursor = state.cursor == Some(e);
-        let faded = dim && !active && !selected;
+        // 图例项只看图例状态：有被点 / 悬停的项时其余项弱化（G6 legend 的 0.5 透明度）。
+        let faded = match e {
+            Elem::Legend(k) => graph::legend_dimmed(&state.legend, k),
+            _ => dim && !active && !selected,
+        };
         if !(selected || active || cursor || faded) {
             continue;
         }

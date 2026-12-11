@@ -11,8 +11,10 @@
 //! | `collapse-expand` | 双击（或单击）可折叠的元素：[`Action::ToggleCollapse`] |
 //! | `focus-element` | 单击元素后居中：[`Action::Focus`] |
 //! | `brush-select` / `lasso-select` | 修饰键 + 空白处拖动：框 / 套索，松开时选中中心在区域里的元素 |
+//! | `legend` 插件（`trigger`） | 悬停图例项（`hover`，默认）：该类元素 active；单击（`click`）：切换该类元素选中；其余图例项变淡 |
 //!
-//! 键盘（终端与 GUI 共用）：[`GraphKey`] 在节点间移动光标、选中、折叠、清空。
+//! 键盘（终端与 GUI 共用）：[`GraphKey`] 在节点与图例项间移动光标（光标停在图例项上等同悬停它）、选中（图例项上
+//! 等同单击它）、折叠、清空。
 //!
 //! 示例：`handle(&state, &topo, &behaviors, Event::Release { .. })`（按下与松开在同一节点上、没移动）
 //! -> `[Action::Press(None), Action::Select({Node(3)})]`。
@@ -31,6 +33,8 @@ pub enum Elem {
     Edge(usize),
     /// combo / 子图。
     Combo(usize),
+    /// 图例的一项（G6 `legend` 插件的分类，几何里的 `Role::Legend`）：不是图元素，只能悬停、单击、当键盘光标。
+    Legend(usize),
 }
 
 /// 图的拓扑与几何（画家从图模型建，状态机只读）。
@@ -45,6 +49,15 @@ pub trait Topology {
     fn elements(&self) -> Vec<Elem>;
     /// 元素中心（内容坐标；框选判据、聚焦）。
     fn center(&self, e: Elem) -> Option<Pt>;
+    /// 图例项数（键盘光标在节点之后经过它们）。默认没有图例。示例：三个分类 -> `3`。
+    fn legend_len(&self) -> usize {
+        0
+    }
+    /// 图例第 `item` 项的元素（G6 legend 的 `fieldMap`）。默认没有。示例：分类 `core` -> `[Node(1), Node(2)]`。
+    fn legend(&self, item: usize) -> Vec<Elem> {
+        let _ = item;
+        Vec::new()
+    }
 }
 
 /// 修饰键。
@@ -134,6 +147,23 @@ pub struct BrushSelect {
     pub union: bool,
 }
 
+/// 图例插件的触发方式（G6 `legend` 的 `trigger`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LegendTrigger {
+    /// 悬停图例项：该类元素 active，移开恢复（G6 默认）。
+    #[default]
+    Hover,
+    /// 单击图例项：切换该类元素选中（可以选多项）。
+    Click,
+}
+
+/// 图例项的外观状态（G6 legend `updateElement`）：有被点 / 悬停的项时，其余项变淡。
+///
+/// 示例：`legend_dimmed(&{1}, 0)` -> `true`；`legend_dimmed(&{}, 0)` -> `false`。
+pub fn legend_dimmed(items: &BTreeSet<usize>, item: usize) -> bool {
+    !items.is_empty() && !items.contains(&item)
+}
+
 /// 启用的行为（G6 `behaviors` 数组）。默认什么都不开（G6 没写 behaviors 时也不交互）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Behaviors {
@@ -157,6 +187,8 @@ pub struct Behaviors {
     pub brush_select: Option<BrushSelect>,
     /// `lasso-select`。
     pub lasso_select: Option<BrushSelect>,
+    /// `legend` 插件的交互（`None` = 没有图例或图例不交互）。
+    pub legend: Option<LegendTrigger>,
 }
 
 impl Behaviors {
@@ -293,6 +325,8 @@ pub struct State {
     pub region: Option<Region>,
     /// 键盘光标（终端选中 / 折叠的对象）。
     pub cursor: Option<Elem>,
+    /// 被点（`click`）或悬停（`hover`）的图例项（G6 legend 的 `selectedItems`）：非空时其余图例项变淡。
+    pub legend: BTreeSet<usize>,
 }
 
 /// 画家给状态机的输入（坐标是内容坐标，命中已做好）。
@@ -386,6 +420,8 @@ pub enum Action {
     Focus(Elem),
     /// 键盘光标。
     Cursor(Option<Elem>),
+    /// 被点 / 悬停的图例项换成这些。
+    Legend(BTreeSet<usize>),
 }
 
 /// 拖动阈值（内容单位）：按下后移动超过它才算拖动，否则松开算单击。
@@ -497,6 +533,10 @@ pub fn handle(state: &State, topo: &dyn Topology, b: &Behaviors, ev: Event) -> V
                     dim: false,
                 });
             }
+            // 悬停触发的图例：指针离开图（也就离开了图例项）时恢复。
+            if b.legend == Some(LegendTrigger::Hover) && !state.legend.is_empty() {
+                out.push(Action::Legend(BTreeSet::new()));
+            }
         }
         Event::Key(k) => key(state, topo, b, k, &mut out),
     }
@@ -571,7 +611,11 @@ fn drag_elems(topo: &dyn Topology, b: &Behaviors, e: Elem) -> Option<Vec<Elem>> 
     }
 }
 
-/// 悬停：`hover-activate` 时悬停元素与邻居 active。示例：悬停节点 2、`degree 1` -> `Activate { hover: Some(Node(2)), active: {2 与邻居} }`。
+/// 悬停：`hover-activate` 时悬停元素与邻居 active。图例项：悬停触发时该类元素 active、图例只留这一项
+/// （G6 legend `mouseenter`），移开时恢复（`mouseleave`）；单击触发时悬停图例项不改元素状态。
+///
+/// 示例：悬停节点 2、`degree 1` -> `Activate { hover: Some(Node(2)), active: {2 与邻居} }`；
+/// 悬停图例项 0（成员节点 1、3，`trigger: hover`）-> `[Legend({0}), Activate { active: {Node(1), Node(3)} }]`。
 fn hover(
     state: &State,
     topo: &dyn Topology,
@@ -582,7 +626,19 @@ fn hover(
     if state.hover == hit {
         return;
     }
+    let legend_hover = b.legend == Some(LegendTrigger::Hover);
+    if legend_hover {
+        let items: BTreeSet<usize> = match hit {
+            Some(Elem::Legend(i)) => BTreeSet::from([i]),
+            _ => BTreeSet::new(),
+        };
+        if items != state.legend {
+            out.push(Action::Legend(items));
+        }
+    }
     let (active, dim) = match (b.hover_activate, hit) {
+        (_, Some(Elem::Legend(i))) if legend_hover => (topo.legend(i).into_iter().collect(), false),
+        (_, Some(Elem::Legend(_))) => (BTreeSet::new(), false),
         (Some(h), Some(e)) => (neighborhood(topo, e, h.degree), h.inactive),
         _ => (BTreeSet::new(), false),
     };
@@ -591,6 +647,36 @@ fn hover(
         active,
         dim,
     });
+}
+
+/// 单击图例项（G6 legend `click`，只在 `trigger: click` 时）：切换这一项；选中的项的元素并入选中集合，
+/// 取消时从选中集合里去掉。光标移到这一项。
+///
+/// 示例：点图例项 0（成员节点 1、3）-> `[Legend({0}), Select({Node(1), Node(3)}), Cursor(Some(Legend(0)))]`；
+/// 再点一次 -> `[Legend({}), Select({}), ..]`。
+fn legend_click(
+    state: &State,
+    topo: &dyn Topology,
+    b: &Behaviors,
+    item: usize,
+    out: &mut Vec<Action>,
+) {
+    if b.legend == Some(LegendTrigger::Click) {
+        let mut items = state.legend.clone();
+        let mut sel = state.selected.clone();
+        let members = topo.legend(item);
+        if items.remove(&item) {
+            for m in &members {
+                sel.remove(m);
+            }
+        } else {
+            items.insert(item);
+            sel.extend(members);
+        }
+        out.push(Action::Legend(items));
+        out.push(Action::Select(sel));
+    }
+    out.push(Action::Cursor(Some(Elem::Legend(item))));
 }
 
 /// 单击：选中（多选修饰键时切换）、聚焦、单击触发的折叠；点空白清空选中。
@@ -604,6 +690,10 @@ fn click(
     mods: Mods,
     out: &mut Vec<Action>,
 ) {
+    if let Some(Elem::Legend(i)) = hit {
+        legend_click(state, topo, b, i, out);
+        return;
+    }
     if let Some(cs) = b.click_select {
         match hit {
             Some(e) => {
@@ -642,9 +732,10 @@ fn click(
     }
 }
 
-/// 键盘：光标在节点间移动（按元素序），空格选中 / 取消，`c` 折叠，Esc 清空。
+/// 键盘：光标在节点（按元素序）与之后的图例项间移动，空格选中 / 取消（图例项上是单击它），`c` 折叠，
+/// Esc 清空（含图例）。
 ///
-/// 示例：没有光标时 `Next` -> 光标到第一个节点并悬停高亮。
+/// 示例：没有光标时 `Next` -> 光标到第一个节点并悬停高亮；最后一个节点之后 `Next` -> 第一个图例项。
 fn key(state: &State, topo: &dyn Topology, b: &Behaviors, k: GraphKey, out: &mut Vec<Action>) {
     match k {
         GraphKey::Next | GraphKey::Prev => {
@@ -652,6 +743,7 @@ fn key(state: &State, topo: &dyn Topology, b: &Behaviors, k: GraphKey, out: &mut
                 .elements()
                 .into_iter()
                 .filter(|e| !matches!(e, Elem::Edge(_)))
+                .chain((0..topo.legend_len()).map(Elem::Legend))
                 .collect();
             if nodes.is_empty() {
                 return;
@@ -670,7 +762,7 @@ fn key(state: &State, topo: &dyn Topology, b: &Behaviors, k: GraphKey, out: &mut
             let e = nodes[i];
             out.push(Action::Cursor(Some(e)));
             hover(state, topo, b, Some(e), out);
-            if b.focus_element {
+            if b.focus_element && !matches!(e, Elem::Legend(_)) {
                 out.push(Action::Focus(e));
             }
         }
@@ -690,6 +782,9 @@ fn key(state: &State, topo: &dyn Topology, b: &Behaviors, k: GraphKey, out: &mut
         GraphKey::Clear => {
             if !state.selected.is_empty() {
                 out.push(Action::Select(BTreeSet::new()));
+            }
+            if !state.legend.is_empty() {
+                out.push(Action::Legend(BTreeSet::new()));
             }
             if state.cursor.is_some() {
                 out.push(Action::Cursor(None));
@@ -753,6 +848,11 @@ impl State {
             Action::Cursor(c) => {
                 let changed = self.cursor != *c;
                 self.cursor = *c;
+                changed
+            }
+            Action::Legend(items) => {
+                let changed = self.legend != *items;
+                self.legend = items.clone();
                 changed
             }
             Action::Pan(_) | Action::Focus(_) => false,

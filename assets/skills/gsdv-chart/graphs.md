@@ -87,7 +87,8 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
 
 - Drawn into the picture: `{"type": "title", "title": "…", "subtitle": "…"}`;
   `{"type": "legend", "nodeField": "team"}` (categories of a data field with their colors; without
-  a field it follows the palette's `field`; `position` `bottom` / `top` / `left` / `right`);
+  a field it follows the palette's `field`; `position` `bottom` / `top` / `left` / `right`;
+  hovering an item highlights its category, `"trigger": "click"` toggles it as a selection instead);
   `{"type": "hull", "members": ["a", "b"], "labelText": "core", "fill": "#2563eb"}` (a soft
   outline around a set of nodes).
 - Interactive: `minimap`, `tooltip` (hovered element's label), `grid-line`, `watermark`.
@@ -96,9 +97,11 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
   unfold it. Listing `behaviors` replaces that set: `drag-canvas`, `zoom-canvas`, `scroll-canvas`,
   `drag-element` / `drag-element-force`, `click-select` (`multiple`, `degree`),
   `hover-activate` (`degree`), `collapse-expand`, `focus-element`, `brush-select`, `lasso-select`.
-- In the TUI: click selects, a second click on the same cell folds, the pointer highlights; with
-  the graph focused Tab / Shift+Tab walk the nodes, Space selects, `c` folds, Esc clears and
-  leaves. Elements are not dragged in a terminal.
+- In the TUI: click selects, a second click on the same cell folds, the pointer highlights, legend
+  items react like in the GUI. Clicking a graph never takes the keyboard; the `keys` badge at its
+  top right enters keyboard mode, where Tab / Shift+Tab walk the nodes and legend items, Space
+  selects (or clicks the legend item), `c` folds, Esc clears and leaves. Elements are not dragged
+  in a terminal.
 
 ## Animation
 

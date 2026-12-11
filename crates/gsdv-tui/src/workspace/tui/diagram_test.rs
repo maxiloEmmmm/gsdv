@@ -39,6 +39,7 @@ fn draw_preview(
         charts: blocks,
         viewport_rows: rect.height,
         focused,
+        hovered: None,
         hit_regions: &mut hit_regions,
         now: Instant::now(),
     };
@@ -120,7 +121,7 @@ fn wide_diagrams_scroll_horizontally_with_keys_and_drag() {
     assert!(id.is_empty());
     let (lines, hits) = draw_preview(&mut blocks, &md, TuiRect::new(0, 0, 30, 20), None);
     let text = screen(&lines);
-    assert!(text.contains("click, ←/→"), "{text}");
+    assert!(text.contains("drag · keys ↗"), "{text}");
     assert!(!text.contains("foxtrot"), "clipped, not squeezed");
     let region = hits
         .iter()
@@ -173,6 +174,7 @@ fn diagrams_inside_layout_columns_use_the_column_width() {
             charts: &mut blocks,
             viewport_rows: 30,
             focused: None,
+            hovered: None,
             hit_regions: &mut Vec::new(),
             now: Instant::now(),
         },

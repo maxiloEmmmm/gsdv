@@ -482,8 +482,8 @@ eguidiagram   ← diagram, vizshape, egui, unicode-width
   `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
   拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
   有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转（小地图半透明 0.7、指针在上面时不透明；自动隐藏：指针 32px 内或浏览后
-  1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；单击取得
-  焦点（只在点击那帧请求，不每帧请求）。示例：`examples/browse.rs`（开窗口，feature `demo`）、
+  1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；点右上角
+  `keys` 徽标取得 / 让出焦点（只在按下那帧请求，不每帧请求；点 / 拖图本身不改焦点，键盘留给宿主原来的输入目标）。示例：`examples/browse.rs`（开窗口，feature `demo`）、
   `examples/browse_probe.rs`（离屏脚本：事件序列 → 每步 PNG + `steps.txt`，`--bench` 量帧耗时）。
 - `termdiagram::view`：`Browse::{new, apply, resize}`、`input`、`paint(grid, view, viewport, header_rows, opts)`；
   方向键 / `hjkl` 平移，PageUp / PageDown 翻页，Home / End，滚轮纵向、Shift + 滚轮横向，拖动平移；

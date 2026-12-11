@@ -7,8 +7,8 @@
 //!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_deps`，
 //!   改动后重新解析文档。
 //! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show` 浏览（GPU 场景，
-//!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；单击取得
-//!   焦点，有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
+//!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；点右上角
+//!   `keys` 徽标才取得焦点（点 / 拖图本身不改焦点），有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
 //!   g6 用 `eguidiagram::graph_view::show_graph`：同样的浏览，加上 G6 `behaviors`（没写时：拖画布、缩放、
 //!   单击选中、悬停高亮邻居、双击折叠 / 展开）与 `plugins`（minimap、tooltip、grid-line、watermark；
 //!   title / legend / hull 已画进几何）。状态归 `MarkdownCharts`
@@ -367,7 +367,8 @@ fn render_browse(
     if next != state {
         charts.push_command(id, MarkdownChartCommand::DiagramView(Box::new(next)));
     }
-    // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（单击取得、Esc / 点别处让出）。
+    // 跟踪焦点的宿主（Live Panel）：egui 焦点与 app 记下的不一致时上报（点 `keys` 徽标取得、再点徽标 / Esc / 点别处
+    // 让出）。
     // 为什么：Agent 终端每帧保持焦点，只有 app 状态知道"图拿着键盘"时它才让出；终端先于面板绘制，
     // 下一帧（事件合并后）就不再抢回。图不可见时没有这一步，egui 自己丢掉焦点，终端发现后清掉状态。
     if let Some(owner) = charts.diagram_focus() {
@@ -507,14 +508,11 @@ fn show_g6(
 }
 
 /// 按 G6 `behaviors` / `plugins` 配置控件（没写 `behaviors` 时用浏览默认：拖画布、缩放、单击选中、悬停高亮邻居、
-/// 双击折叠 / 展开）。只改配置，不动交互状态与动画时间线。示例：`behaviors: ["drag-element"]` -> 只开拖元素。
+/// 双击折叠 / 展开；图例的 `trigger` 总是跟着 legend 插件）。只改配置，不动交互状态与动画时间线。
+/// 示例：`behaviors: ["drag-element"]` -> 只开拖元素。
 fn configure(gv: &mut GraphView, model: &diagram::G6Model) {
     let ix = &model.interaction;
-    gv.behaviors = if ix.has_behaviors {
-        ix.behaviors
-    } else {
-        Behaviors::browse()
-    };
+    gv.behaviors = ix.effective();
     gv.trees = g6::collapsible_trees(&model.net);
     gv.plugins = Plugins {
         tooltip: ix.plugins.tooltip,

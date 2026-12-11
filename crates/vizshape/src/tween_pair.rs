@@ -770,6 +770,7 @@ impl<'a> Ctx<'a> {
             flows,
             pulses,
             motion: to.motion.clone(),
+            legend: to.legend.clone(),
         };
         let from = base(self.out_from, w0, h0, flows_from, pulses_from);
         let to_g = base(self.out_to, to.width, to.height, flows_to, pulses_to);

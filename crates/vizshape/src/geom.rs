@@ -421,6 +421,9 @@ pub enum Role {
     Title,
     /// 其他装饰。
     Decoration,
+    /// 图例的一项（G6 `legend` 插件的分类；下标见 [`Geometry::legend`]）：外观同装饰，交互式宿主据此命中、
+    /// 按图例状态改外观。
+    Legend(usize),
 }
 
 /// 图元。
@@ -557,6 +560,9 @@ pub struct Geometry {
     pub pulses: Vec<(usize, crate::motion::Pulse)>,
     /// 过渡配置；`None` 表示这张图不做过渡（新几何直接替换旧几何）。
     pub motion: Option<std::sync::Arc<crate::motion::Motion>>,
+    /// 图例项（`Role::Legend(i)`）对应的元素（`Node` / `Edge` / `Cluster`），按项下标；交互式宿主点 / 悬停
+    /// 图例项时改这些元素的状态（G6 legend 插件的 `fieldMap`）。
+    pub legend: Vec<Vec<Role>>,
 }
 
 /// 元素的稳定 id，按 Role 下标（节点 `Node(i)` → `nodes[i]`……）。前端给数据里的 id（G6 `id`、mermaid 节点 id /

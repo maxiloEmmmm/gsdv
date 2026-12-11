@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! hull：成员节点框（输出单位）→ 像素里的中心与半宽 → 凸包 → 向外扩（圆角 / 尖角）→ Prim::Polygon（+ 标签）
-//! title / legend：内容的外接框 → 标题在上、图例按 side 摆在四周 → Prim::Text / Shape / Path
+//! title / legend：内容的外接框 → 标题在上、图例按 side 摆在四周 → Prim::Text / Shape / Path（图例项带
+//! `Role::Legend(i)`）
 //! ```
 
 use super::layout::{Measured, Units, measure};
@@ -429,7 +430,9 @@ fn legend_block(
         w = tw;
         y = th + if u.cells { 0.0 } else { spacing / 2.0 };
     }
-    for item in &legend.items {
+    for (k, item) in legend.items.iter().enumerate() {
+        // 每一项的标记与文字带 `Role::Legend(k)`：交互式宿主按它命中、改外观。
+        let role = Role::Legend(k);
         let l = NetLabel {
             text: item.label.clone(),
             placement: Placement::Right,
@@ -475,7 +478,7 @@ fn legend_block(
                 color: Some(item.color),
                 background: false,
                 angle: 0.0,
-                role: Role::Decoration,
+                role,
             });
         } else {
             match item.marker {
@@ -488,7 +491,7 @@ fn legend_block(
                     },
                     start: Marker::None,
                     end: Marker::None,
-                    role: Role::Decoration,
+                    role,
                 }),
                 LegendMarker::Shape(symbol) => {
                     let s = marker * 0.75;
@@ -501,7 +504,7 @@ fn legend_block(
                             stroke_width: Some(1.0),
                             ..Paint::default()
                         },
-                        role: Role::Decoration,
+                        role,
                     });
                 }
             }
@@ -514,7 +517,7 @@ fn legend_block(
             color: Some(legend.text),
             background: false,
             angle: 0.0,
-            role: Role::Decoration,
+            role,
         });
         row_h = row_h.max(ih);
         if horizontal {

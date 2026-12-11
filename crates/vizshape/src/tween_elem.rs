@@ -56,7 +56,8 @@ pub(crate) fn kind(role: Role) -> Kind {
         Role::Fragment(_) => Kind::Fragment,
         Role::Group(_) => Kind::Group,
         Role::Title => Kind::Title,
-        Role::Decoration => Kind::Decoration,
+        // 图例项与装饰一样按出现顺序配对（过渡里图例不单独成类）。
+        Role::Decoration | Role::Legend(_) => Kind::Decoration,
     }
 }
 
@@ -98,7 +99,7 @@ pub(crate) fn index(role: Role) -> Option<(Space, usize)> {
         Role::Note(i) => (Space::Note, i),
         Role::Fragment(i) => (Space::Fragment, i),
         Role::Group(i) => (Space::Group, i),
-        Role::Title | Role::Decoration => return None,
+        Role::Title | Role::Decoration | Role::Legend(_) => return None,
     })
 }
 
@@ -118,7 +119,7 @@ pub(crate) fn reindex(role: Role, i: usize) -> Role {
         Role::Activation(_) => Role::Activation(i),
         Role::Fragment(_) => Role::Fragment(i),
         Role::Group(_) => Role::Group(i),
-        Role::Title | Role::Decoration => role,
+        Role::Title | Role::Decoration | Role::Legend(_) => role,
     }
 }
 

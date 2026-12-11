@@ -30,6 +30,14 @@ impl Look {
     };
 }
 
+/// 图例项变淡的外观（G6 legend `itemMarkerOpacity` / `itemLabelOpacity` 0.5）：有被点 / 悬停的图例项时其余项用它。
+pub const LEGEND_DIM: Look = Look {
+    fill_k: 0.5,
+    stroke_k: 0.5,
+    stroke: None,
+    width: None,
+};
+
 /// 状态外观表：`[元素类][状态]`，元素类 = 节点、边、combo、其他；状态 = active、inactive、selected、unselected。
 /// 取自 G6 主题的状态样式（`themes/base.ts`）；光晕画不出来，active 用强调色描边表示。
 ///
@@ -77,20 +85,27 @@ pub fn looks(dark: bool, dim_unselected: bool) -> [[Look; 4]; 4] {
     t
 }
 
-/// 元素类下标（[`looks`] 的第一维）。示例：`Edge(_)` -> `1`。
+/// 元素类下标（[`looks`] 的第一维；图例项归"其他"，它的外观不查表，见 [`look_of`]）。示例：`Edge(_)` -> `1`。
 pub fn class_of(e: Elem) -> usize {
     match e {
         Elem::Node(_) => 0,
         Elem::Edge(_) => 1,
         Elem::Combo(_) => 2,
+        Elem::Legend(_) => 3,
     }
 }
 
 /// 一个元素在交互状态里的外观（逐元素规则，与 GPU 的逐元素模式相同）：选中 > active > inactive（有激活
 /// 且 `dim_others`）> unselected（有选中）；都不是返回 `None`。
 ///
-/// 示例：选中了节点 1 -> `look_of(state, Node(1), ..)` 是 selected 外观，`Node(2)` 是 unselected（恒等）。
+/// 图例项只看图例状态：有被点 / 悬停的项时其余项是 [`LEGEND_DIM`]。
+///
+/// 示例：选中了节点 1 -> `look_of(state, Node(1), ..)` 是 selected 外观，`Node(2)` 是 unselected（恒等）；
+/// 图例状态 `{0}` -> `Legend(1)` 是 `LEGEND_DIM`、`Legend(0)` 是 `None`。
 pub fn look_of(state: &vizcomp::graph::State, e: Elem, table: &[[Look; 4]; 4]) -> Option<Look> {
+    if let Elem::Legend(k) = e {
+        return vizcomp::graph::legend_dimmed(&state.legend, k).then_some(LEGEND_DIM);
+    }
     let row = &table[class_of(e)];
     if state.selected.contains(&e) {
         Some(row[2])

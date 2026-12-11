@@ -820,6 +820,9 @@ fn build(
         let frame = super::plugins::frame_prims(&net.plugins, content, metrics, u);
         geom.prims.extend(frame);
     }
+    if let Some(legend) = &net.plugins.legend {
+        geom.legend = legend.items.iter().map(|it| it.members.clone()).collect();
+    }
     let bounds = bounds(&geom);
     let [pt, pr, pb, pl] = if u.cells {
         [0.0, 1.0, 0.0, 1.0]

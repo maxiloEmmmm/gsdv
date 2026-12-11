@@ -2,7 +2,9 @@
 //! 不看它们；交互式的宿主（eguidiagram / termdiagram 的浏览）用这里的结果决定开哪些行为。
 
 use serde_json::Value;
-use vizcomp::graph::{Behaviors, BrushSelect, ClickSelect, DragElement, HoverActivate, Modifier};
+use vizcomp::graph::{
+    Behaviors, BrushSelect, ClickSelect, DragElement, HoverActivate, LegendTrigger, Modifier,
+};
 use vizshape::style::Rgb;
 
 /// 网格线插件（`grid-line`）。
@@ -23,8 +25,9 @@ pub struct Plugins {
     pub minimap: bool,
     /// `tooltip`：悬停元素时显示 id 与数据字段。
     pub tooltip: bool,
-    /// `legend`：按数据字段分组的图例（静态部分由 [`crate::parse`] 画进几何）。
-    pub legend: bool,
+    /// `legend`：按数据字段分组的图例（静态部分由 [`crate::parse`] 画进几何），值是交互的触发方式
+    /// （`trigger`：`hover` 默认、`click`）。
+    pub legend: Option<LegendTrigger>,
     /// `grid-line`。
     pub grid_line: Option<GridLine>,
     /// `watermark` 的文字。
@@ -42,6 +45,22 @@ pub struct Interaction {
     pub plugins: Plugins,
     /// 不支持的行为 / 插件（"behavior `名字`" / "plugin `名字`"）。
     pub unsupported: Vec<String>,
+}
+
+impl Interaction {
+    /// 宿主实际用的行为：写了 `behaviors` 用它们，没写用 [`Behaviors::browse`]；图例的交互总是跟着 `legend` 插件
+    /// （插件不属于 behaviors，不因没写 behaviors 而丢）。
+    ///
+    /// 示例：`{"plugins": [{"type": "legend", "trigger": "click"}]}` -> `browse()` 加 `legend: Some(Click)`。
+    pub fn effective(&self) -> Behaviors {
+        let mut b = if self.has_behaviors {
+            self.behaviors
+        } else {
+            Behaviors::browse()
+        };
+        b.legend = self.plugins.legend;
+        b
+    }
 }
 
 /// 一项的类型名与选项对象：字符串项 `"drag-canvas"`，或对象项 `{type: "click-select", …}`。
@@ -152,7 +171,14 @@ pub(crate) fn of(top: &serde_json::Map<String, Value>) -> Interaction {
                 "title" | "hull" => {}
                 "minimap" => out.plugins.minimap = true,
                 "tooltip" => out.plugins.tooltip = true,
-                "legend" => out.plugins.legend = true,
+                // `enable: false` 的图例不画（[`crate::plugins`]），也不交互。
+                "legend" if get("enable").and_then(Value::as_bool) != Some(false) => {
+                    out.plugins.legend = Some(match get("trigger").and_then(Value::as_str) {
+                        Some("click") => LegendTrigger::Click,
+                        _ => LegendTrigger::Hover,
+                    });
+                }
+                "legend" => {}
                 "grid-line" => {
                     out.plugins.grid_line = Some(GridLine {
                         size: get("size")
@@ -203,7 +229,7 @@ pub fn toggle_collapse(
             Some(n) => (n.id.clone(), !net.folded.contains(&i)),
             None => return false,
         },
-        Elem::Edge(_) => return false,
+        Elem::Edge(_) | Elem::Legend(_) => return false,
     };
     ov.collapsed.insert(id, next);
     true
@@ -228,9 +254,28 @@ pub fn migrate(
         Elem::Node(i) => &old.nodes.get(i)?.id,
         Elem::Combo(c) => &old.combos.get(c)?.id,
         Elem::Edge(_) => return None,
+        Elem::Legend(k) => return migrate_legend(old, new, k).map(Elem::Legend),
     };
     if let Some(i) = new.nodes.iter().position(|n| &n.id == id) {
         return Some(Elem::Node(i));
     }
     new.combos.iter().position(|c| &c.id == id).map(Elem::Combo)
+}
+
+/// 重新解析后把图例项按（分类名, 元素类）换到新图例的下标（折叠可能让某个分类消失、下标前移）。
+///
+/// 示例：旧图例 `[edge, core]`，折叠后新图例 `[core]` -> `migrate_legend(old, new, 1) == Some(0)`；`0` -> `None`。
+pub fn migrate_legend(
+    old: &diagram::network::Network,
+    new: &diagram::network::Network,
+    item: usize,
+) -> Option<usize> {
+    let kind = |it: &diagram::network::LegendItem| it.members.first().map(std::mem::discriminant);
+    let from = old.plugins.legend.as_ref()?.items.get(item)?;
+    new.plugins
+        .legend
+        .as_ref()?
+        .items
+        .iter()
+        .position(|it| it.label == from.label && kind(it) == kind(from))
 }

@@ -59,7 +59,8 @@ pub struct Network {
 }
 
 /// 静态可画的插件：标题、图例、轮廓。都是前端算好的纯外观数据（文字、颜色、成员下标），布局只负责摆放；
-/// 几何里它们的角色是 `Role::Title`（标题）与 `Role::Decoration`（图例、轮廓）。
+/// 几何里它们的角色是 `Role::Title`（标题）、`Role::Legend(i)`（图例第 i 项的标记与文字）与 `Role::Decoration`
+/// （图例标题、轮廓）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NetPlugins {
     /// 标题（G6 `title` 插件）。
@@ -129,6 +130,9 @@ pub struct LegendItem {
     pub color: Rgb,
     /// 标记。
     pub marker: LegendMarker,
+    /// 这个分类的元素（`Role::Node(i)` / `Role::Edge(i)` / `Role::Cluster(c)`，下标同 [`Network`]），布局原样放到
+    /// `Geometry::legend`，交互式宿主点 / 悬停这一项时改它们的状态。
+    pub members: Vec<vizshape::geom::Role>,
 }
 
 /// 图例插件：按数据字段分组的分类表。
@@ -136,7 +140,7 @@ pub struct LegendItem {
 pub struct NetLegend {
     /// 图例标题（G6 `titleText`，粗体，在分类上面）。
     pub title: Option<NetLabel>,
-    /// 分类（节点、边、combo 依次，各自按 G6 的顺序）。
+    /// 分类（节点、combo、边依次，与 G6 相同；各自按 JS `Object.values` 的顺序）。
     pub items: Vec<LegendItem>,
     /// 位置。
     pub side: LegendSide,

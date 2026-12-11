@@ -2,7 +2,7 @@
 //! 平移（[`ElemState`]）；场景只写变了的部分。状态样式按元素类（节点 / 边 / combo / 其他）各一份
 //! （[`slot_styles`]），取自 G6 主题的状态样式。
 
-use super::compile::{SLOT_COMBO, SLOT_DRAG, SLOT_EDGE, SLOT_OTHER, SLOTS};
+use super::compile::{SLOT_COMBO, SLOT_DRAG, SLOT_EDGE, SLOT_LEGEND, SLOT_OTHER, SLOTS};
 use egui::Color32;
 use vizgpu::instance::pack;
 use vizgpu::state::{self, SlotStyle, StateGlobal, StateStyle};
@@ -102,8 +102,13 @@ fn slot(st: [StateStyle; 4]) -> SlotStyle {
     }
 }
 
+/// 图例槽（[`SLOT_LEGEND`]）里表示"这一项变淡"的元素字节：借用选中位，图例槽的 selected 样式就是
+/// [`crate::interact::LEGEND_DIM`]，其余三种是恒等——图里的选中 / 激活全局标志不影响图例项。
+pub const LEGEND_DIM: u8 = vizgpu::state::E_SELECTED;
+
 /// 交互外观（[`crate::interact::looks`]，CPU 降级路径用同一份）→ GPU 状态样式；`scale` 是场景档位
 /// （线宽覆盖按档位空间写，着色器再随视图缩放）。拖动槽：样式同节点，`zoom = 2`（平移整个元素）。
+/// 图例槽：只有 [`LEGEND_DIM`] 位的项变淡。
 ///
 /// `dim_unselected` 同 [`crate::interact::looks`]。
 ///
@@ -121,5 +126,8 @@ pub fn slot_styles(dark: bool, scale: f32, dim_unselected: bool) -> [SlotStyle; 
     out[SLOT_COMBO as usize] = conv(&table[2]);
     out[SLOT_OTHER as usize] = conv(&table[3]);
     out[SLOT_DRAG as usize] = drag;
+    let id = StateStyle::IDENTITY;
+    let dim = crate::interact::LEGEND_DIM;
+    out[SLOT_LEGEND as usize] = slot([id, id, style(dim.fill_k, dim.stroke_k, None, None), id]);
     out
 }

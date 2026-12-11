@@ -46,8 +46,10 @@ pub const SLOT_COMBO: u32 = 2;
 pub const SLOT_OTHER: u32 = 3;
 /// 拖动槽：被拖的元素临时换进来，槽的 `window` 平移整个元素（vizgpu `ZOOM_MOVE_ALL`）。
 pub const SLOT_DRAG: u32 = 4;
+/// 图例项（`Role::Legend`）的状态槽：只有"图例变淡"一种外观（见 `gpu::state::LEGEND_DIM`）。
+pub const SLOT_LEGEND: u32 = 5;
 /// 槽数。
-pub const SLOTS: usize = 5;
+pub const SLOTS: usize = 6;
 
 /// 实例种类数（[`Kind::index`]：网格顶点、矩形、点、线段、文字底色、字形顶点）。
 pub const KINDS: usize = 6;
@@ -215,7 +217,8 @@ impl Elements {
         })
     }
 
-    /// 元素号的状态槽（节点 / 边 / combo / 其他）。示例：`nodes 2`：`slot(0) == SLOT_NODE`。
+    /// 元素号的状态槽（节点 / 边 / combo / 图例项 / 其他）。示例：`nodes 2`：`slot(0) == SLOT_NODE`；
+    /// 图例项 `Legend(0)` 的元素号 -> `SLOT_LEGEND`。
     pub fn slot(&self, id: u32) -> u32 {
         let (n, e, c) = (self.nodes, self.edges, self.clusters);
         if id < n {
@@ -224,6 +227,8 @@ impl Elements {
             SLOT_EDGE
         } else if id < n + e + c {
             SLOT_COMBO
+        } else if matches!(self.role(id), Some(Role::Legend(_))) {
+            SLOT_LEGEND
         } else {
             SLOT_OTHER
         }
@@ -393,7 +398,8 @@ pub fn layer_key(prim: &Prim) -> u8 {
         Role::Fragment(_) => 9,
         Role::Group(_) => 10,
         Role::Title => 11,
-        Role::Decoration => 12,
+        // 图例项与装饰同层（绘制顺序不变）。
+        Role::Decoration | Role::Legend(_) => 12,
     };
     role * 2 + u8::from(matches!(prim, Prim::Path { .. }))
 }
