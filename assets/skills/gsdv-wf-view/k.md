@@ -9,6 +9,7 @@
 - 不要改 `gsdv-spec/`：需求文档只经 N 的 spec 命令修改，`result` 会拒绝改过它的分支。文档需要改时 `ask` M。
 - 需要别的仓库里的配套改动时（哪怕一行），不要自己去改那个仓库：`ask` M，由 M 报给那个仓库的 N 建 step。要等它时用 `depend`。
 - 需要别人在途的决策时（派工或 M 的答复里提到的、还没答复的 `dX`，例如别的 N 发出的 request），用 `depend dX --change CHANGE --plan P`，然后结束本轮。不要只写 progress「等 dX」再空闲：progress 不唤醒任何人，dX 的答复只回到发起它的人，不会到你。
+- 选哪个 dX：先 `show CHANGE` 看 `node_decisions`（`scope` 为 `own` 是来源 N 自己的，`upper` 是上层 task / project 和引用它的协同项的）。同一件事有几个在途决策时，depend 上层的、最早的那个（协同契约通常在上层定，下层后开的同题问题常会被撤回）；拿不准是不是同一件事、该等哪个时先 `ask` M，不要随手挑离自己最近的。
 - 在分配的 worktree 内按项目约定构建。
 - `$TMPDIR` 是你私有的临时目录：占用计入磁盘护栏，停放时随 worktree 删除。写死 `/tmp` 的文件两者都没有，会一直留在共享磁盘上。
 - 你启动的后台进程（包括 `nohup`、`setsid` 的）在停放、熔断或工作区暂停时由 gsdv 结束。需要跨轮保留的状态写进文件和 `progress`。

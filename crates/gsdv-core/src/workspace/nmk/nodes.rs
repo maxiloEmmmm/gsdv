@@ -104,6 +104,9 @@ pub struct WorkspaceNodes {
     /// Development submits whose K portrait is being built, as (manager, change); the
     /// manager's digest waits for it, e.g. ("m1", "c84").
     pub(super) profiling: BTreeSet<(String, String)>,
+    /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
+    /// so the caller's next command (add-step into a new task, handoff) finds it.
+    pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
 }
 
 /// A process and the capability bound to its lifetime.
@@ -205,6 +208,13 @@ impl WorkspaceNodes {
     /// The NMK engine's stage, e.g. `Ready` once git passed; views read it, the runtime owns it.
     pub fn engine(&self) -> EngineStage {
         self.entry.stage()
+    }
+
+    /// Whether the latest load projects a node with this graph ID, as spec commands resolve
+    /// it (O-56), e.g. "orbit-api#cmyr/bftc" after its add-task -> true; a new repository's
+    /// prefix after `spec init` counts too.
+    pub(super) fn shows_spec(&self, spec_id: &str) -> bool {
+        self.requirements.iter().any(|node| node.spec_id == spec_id)
     }
 
     /// Collect animated titles for both frontends, e.g. a busy Step N lights its Task and Project.
@@ -581,6 +591,8 @@ impl WorkspaceRuntime {
             self.nmk_move_changes_to_steps(index);
             self.nmk_drop_stale_handoffs(index);
             self.nmk_drop_stale_grants(index);
+            // Spec commands that created a node answer once it is loaded (O-56).
+            self.nmk_release_spec_replies(path);
             if self.slots[index].nmk.as_ref().map(WorkspaceNodes::engine)
                 == Some(EngineStage::Ready)
             {

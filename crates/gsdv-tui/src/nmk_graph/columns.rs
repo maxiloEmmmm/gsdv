@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 /// Maximum width of a workflow column, including its divider.
 const MAX_COLUMN_WIDTH: u16 = 26;
 
+/// Cells a row title keeps before marks (交接, 已阻塞, 协同 …) take the rest, e.g. 「task-due」
+/// stays whole next to 「交接」 (O-56). Shorter titles keep their own width.
+const TITLE_MIN_WIDTH: usize = 10;
+
 /// Sibling rows and the width of the longest entry, e.g. a column of short project names.
 #[derive(Default)]
 struct Siblings {
@@ -358,11 +362,32 @@ fn draw_row(
     // Leave room for the action and at least the first wide title character before assigning badges.
     let mut title_area = content;
     title_area.width = title_area.width.saturating_sub(action_width + 1);
+    let title_width = display_width(row_label(node));
     // Columns left for the title once a label is placed, before any badge is reserved.
-    let spare = usize::from(title_area.width).saturating_sub(display_width(row_label(node)));
+    let spare = usize::from(title_area.width).saturating_sub(title_width);
+    // First claim on the row: the N cannot work until the user looks at it. The word only when
+    // the whole title still fits, else ⚠ as long as 4 title cells stay: a title cut to 「删除」
+    // could be any of its siblings.
+    let unready = not_ready
+        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Not ready")))
+        .and_then(|full| {
+            let (mark, keep) = if display_width(&full) <= spare {
+                (full, title_width)
+            } else {
+                (" ⚠".to_owned(), title_width.min(4))
+            };
+            let width = display_width(&mark);
+            (usize::from(title_area.width) >= width + keep).then(|| {
+                title_area.width -= width as u16;
+                mark
+            })
+        });
+    // The other marks leave the title at least TITLE_MIN_WIDTH cells (O-56: 「task-」「versi」
+    // next to 交接 / 已阻塞 could not tell task-due from tasks): each falls back to its short
+    // form, then gives way.
     let mut suffix_budget = title_area
         .width
-        .saturating_sub(display_width(row_label(node)).min(4) as u16);
+        .saturating_sub(title_width.min(TITLE_MIN_WIDTH) as u16);
     let mut reserve = |text: &str| {
         let width = display_width(text);
         if width > usize::from(suffix_budget) {
@@ -372,17 +397,6 @@ fn draw_row(
         title_area.width -= width as u16;
         true
     };
-    // First claim on the row: the N cannot work until the user looks at it. The word only when
-    // the whole title still fits, else ⚠: a title cut to 「删除」 could be any of its siblings.
-    let unready = not_ready
-        .then(|| format!(" {}", gsdv_core::i18n::text(language, "Not ready")))
-        .and_then(|full| {
-            if display_width(&full) <= spare && reserve(&full) {
-                Some(full)
-            } else {
-                reserve(" ⚠").then(|| " ⚠".to_owned())
-            }
-        });
     let recheck = (node.is_step && node.rechecking)
         .then(|| {
             let text = format!(" {}", gsdv_core::i18n::text(language, "Merge recheck"));

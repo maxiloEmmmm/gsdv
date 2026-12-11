@@ -268,7 +268,7 @@ impl WorkspaceRuntime {
                 self.nmk_start_task_steps(index, actor, actor, parts)
                     .map(|result| json!(result))
             }
-            Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
+            Command::Notify { text, to } => self.nmk_notify_descendants(index, actor, &text, &to),
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
                 unreachable!("plain agent commands are handled before node validation")
             }
@@ -481,18 +481,7 @@ impl WorkspaceRuntime {
                 let waits = crate::nmk_block::named_wait(&reason, &change_id, |word| {
                     state.wait_target(word)
                 });
-                self.nmk_hold(index, &change_id, action.clone(), reason.trim());
-                if let Some(fix) = &waits
-                    && let Some(block) = self.slots[index]
-                        .data
-                        .nmk
-                        .changes
-                        .get_mut(&change_id)
-                        .and_then(|change| change.blocks.iter_mut().find(|b| b.action == action))
-                {
-                    block.waits_for = Some(fix.clone());
-                    self.mark_workspace_store_dirty();
-                }
+                self.nmk_hold_waiting(index, &change_id, action, reason.trim(), waits.clone());
                 let next = match &waits {
                     Some(target) => format!(
                         "The change's N shows it as blocked; gsdv releases it once {} (or the user earlier).",
@@ -541,27 +530,15 @@ impl WorkspaceRuntime {
                 let target = state
                     .wait_target(&fix)
                     .ok_or_else(|| state.wait_refusal(&fix))?;
-                let reason = match &target {
-                    WaitTarget::Change(_) => format!("{actor} waits for the fix {fix}"),
-                    WaitTarget::Decision(_) => format!("{actor} waits for decision {fix}"),
-                };
+                // 「等 d28 答复」 / 「等 c32 合入」: what it waits for leads (O-60).
+                let reason = crate::nmk_block::wait_reason(&target);
                 state.check_block_work(&manager, &change_id, Some(actor), &reason)?;
                 // A hold that names what it waits for: gsdv continues it once the fix lands
                 // (O-25) or the decision is settled (O-53); the user can still continue it earlier.
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: actor.to_owned(),
                 };
-                self.nmk_hold(index, &change_id, action.clone(), &reason);
-                if let Some(block) = self.slots[index]
-                    .data
-                    .nmk
-                    .changes
-                    .get_mut(&change_id)
-                    .and_then(|change| change.blocks.iter_mut().find(|b| b.action == action))
-                {
-                    block.waits_for = Some(target.clone());
-                    self.mark_workspace_store_dirty();
-                }
+                self.nmk_hold_waiting(index, &change_id, action, &reason, Some(target.clone()));
                 let next = format!(
                     "End this turn; gsdv continues your work once {} (or the user continues it earlier).",
                     wait_event(&target)

@@ -173,7 +173,9 @@ begin
     end
     # M holds three changes with a reason: generic block items, shown on their own steps.
     %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Wait for c4 to land') }
-    held = ->(text) { %w[c1 c2 c3].all? { |c| text.include?("Blocked #{c}") } }
+    # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
+    marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
+    held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }
     until_true('three blocked steps') { held.(screen) }
     frame = screen
     row = frame.lines.rindex { |line| line.include?('Keyboard') }
@@ -229,7 +231,7 @@ begin
       continue_for.(c)
       until_true("hold on #{c} released") { registry.dig('changes',c,'blocks').to_a.empty? }
     end
-    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| text.include?("Blocked #{c}") } }
+    until_true('released steps clear') { text=screen; text.include?('Gamma') && %w[c1 c2 c3 c4].none? { |c| marked.(text, c) } }
     puts 'PASS local confirmation, silent answer, continued landing and three released holds in the TUI'
     exit
   end

@@ -1,6 +1,6 @@
 //! 阻塞清单与在途变更表。
-use super::Table;
 use super::facts::{Facts, phase_label};
+use super::{Snapshot, Table};
 
 /// 阻塞清单：阻塞项与前置未完成的在途变更。
 ///
@@ -39,7 +39,9 @@ pub fn changes(facts: &Facts) -> Table {
             .changes
             .iter()
             .map(|row| {
-                let mut flags = Vec::new();
+                // 「等 d28」在前：窄栏截断后仍看得到在等谁（O-60）。
+                let mut flags: Vec<String> =
+                    row.waits.iter().map(|id| format!("等 {id}")).collect();
                 if row.blocks > 0 {
                     flags.push(format!("阻塞 {}", row.blocks));
                 }
@@ -55,6 +57,28 @@ pub fn changes(facts: &Facts) -> Table {
                     row.workers.clone(),
                     flags.join("，"),
                 ]
+            })
+            .collect(),
+    }
+}
+
+/// 待打开的交接：工作区 N 交给某节点、那个 N 还没打开过（O-56：树上只有一个「交接」词）。
+///
+/// 例：6zrr 第三轮的交接 -> `["orbit-api / api / version-info", "背景：…", "5 小时前"]`。
+pub fn handoffs(snapshot: &Snapshot, now_ms: u64) -> Table {
+    Table {
+        columns: ["需求", "交接说明", "交接于"].map(str::to_owned).to_vec(),
+        rows: snapshot
+            .ledger
+            .handoffs
+            .iter()
+            .map(|handoff| {
+                let path = snapshot
+                    .requirements
+                    .iter()
+                    .find(|node| node.id == handoff.node)
+                    .map_or_else(|| handoff.node.clone(), |node| node.path.clone());
+                vec![path, handoff.text.clone(), ago(now_ms, handoff.at)]
             })
             .collect(),
     }

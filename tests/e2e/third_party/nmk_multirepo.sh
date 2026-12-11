@@ -991,7 +991,8 @@ begin
   fail("held K lacks the trust override: #{held['argv']}") unless trust_override(held)&.include?(File.realpath(held['cwd']).dump)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
   pick_repo('orbit-cli')
-  until_true('the cli step row does not show the block') { screen.include?("Blocked #{cli_change}") }
+  # 「Blocked c4」, or 「×c4」 when the title keeps its 10 cells (O-56).
+  until_true('the cli step row does not show the block') { screen.match?(/(Blocked |×)#{cli_change}\b/) }
   fail('assignment reached a K that never connected') if digests(hung).any? { |d| d.include?("assignment #{cli_change}") }
   File.delete(File.join(@log, "hang-#{hung}"))
   workers['mcbbp6'] = identity(hung)
@@ -1262,9 +1263,12 @@ begin
   fail('orbit-worker task not on main') unless git(worker_repo, 'ls-tree', '-r', '--name-only', 'main', '--', 'gsdv-spec').include?("#{daily}.task-daily.md")
   puts 'PASS O-03: the workspace N writes 目标分支：main into orbit-worker root.md straight onto main; the repository then takes new tasks; other edits stay refused'
   File.write(body, "# 灰度\n\n分批灰度发布。\n")
-  task = create.('spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body)
+  # O-56（第七轮 00:17:11 add-task bftc，2 秒后 add-step 被拒「没有节点」，13 秒后重试才成功）：创建节点的
+  # spec 命令等到规格树重新加载出新节点才回复，紧跟着的 add-step 一次成功，不重试。
+  task = cli(nws, 'spec', 'add-task', "orbit-deploy##{project}", '--name', 'rollout', '--file', body).fetch('node')
   File.write(body, "按比例放量。\n\n### 需要验证如下\n#### 按比例放量 case\n放量 10% 时只有一成流量到新版。\n")
-  step = create.('spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body)
+  step = cli(nws, 'spec', 'add-step', "orbit-deploy##{project}/#{task}", '--title', '按比例放量', '--file', body).fetch('node')
+  puts 'PASS O-56: add-task answers once the new task is loaded; add-step into it right away succeeds without a retry'
   # O-28：add-step 的提交信息取新 step 的标题，不是 task 名。
   subject = git(deploy, 'log', '-1', '--format=%s').strip
   fail("add-step commit subject #{subject}") unless subject == "spec(#{step}): 按比例放量"

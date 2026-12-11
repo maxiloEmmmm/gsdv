@@ -16,6 +16,8 @@
 #    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
 #    project / task / step；面板同样不横向溢出。
 # 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
+# 第七轮（O-60 / O-56）：等决策 d9 的阻塞项在阻塞清单读「等 d9：…」、在途变更「等 d9，阻塞 1」，70 列面板
+#    截断后 c7 行仍有「等 d9」；没人打开的交接列在「待打开的交接」表里。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
 set -eu
@@ -320,12 +322,20 @@ begin
     # cli 的标签刚提交：前置未完成（未就绪）；派给 k3，k3 在等 worktree（只允许一个，k1 占着）。
     c5: change(cli_n, '命令行标签', workers: ['k3']),
     # deploy 的 status：待派工；之后 M 对它 block（状态变化）。
-    c6: change(deploy_n, 'status 显示版本')
+    c6: change(deploy_n, 'status 显示版本'),
+    # 第七轮（O-60）：common 的第二个变更被 M 挡住，等 api task N 的决策 d9（M 写的原因不以「等 d9」开头）。
+    c7: change(common_n, '标签大小写', blocks: [{id: 4242, action: {work: {agent: 'm1'}}, since: now - 600_000,
+                                               reason: '需要 api task 先定标签格式', waits_for: {decision: 'd9'}}])
   }
+  api_task_n = "n-#{Xxh3.hex('orbit-api')}-01zp-cmyr-qtqw"
+  deploy_task_n = "n-#{Xxh3.hex('infra/orbit-deploy')}-fztu-x59z-zkbe"
   nmk = {enabled: true, git_native: true, multi_repo: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'common 字段'}, k2: {manager: 'm1', label: 'api 标签'},
                    k3: {manager: 'm1', label: 'cli 标签'}},
-         changes: changes, land_queue: ['c3']}
+         changes: changes, land_queue: ['c3'],
+         decisions: {d9: {source_n: api_task_n, manager: common_n, change_id: '', question: '标签格式：大小写？', answer: nil, kind: 'request'}},
+         # O-56：第三轮起没人打开的交接（树上只有「交接」一个词）也列在全局视图里。
+         handoffs: {deploy_task_n => [{from: 'n-ws', text: "先和用户定 status 的版本格式\n细节见 task。", at: now - 7_200_000, created: true}]}}
   File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,
                       runtime_settings: {remote_server_enabled: false}, nmk_defaults: {agent: 'codex'},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
@@ -400,6 +410,17 @@ begin
   # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
   fail('the overview graph lacks autoFit') unless markdown.include?('"autoFit": "view"')
   puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
+  # O-60（第七轮 00:26：窄面板里「k2 waits for decisio…」）：在等决策的阻塞项原因以「等 d9」开头，
+  # 在途变更的「关注」列也以它开头。
+  c7_row = attention.lines.find { |line| line.start_with?('| c7 |') }.to_s
+  fail("c7 block-list row: #{c7_row}") unless c7_row.include?('| 等 d9：需要 api task 先定标签格式 |')
+  open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
+  fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? { |line| line.start_with?('| c7 |') && line.include?('| 等 d9，阻塞 1 |') }
+  puts 'PASS O-60: a hold waiting for d9 reads 「等 d9：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
+  # O-56（第三轮起没人打开的交接）：全局视图列出待打开的交接（需求路径、说明首行、时间）。
+  handoffs = markdown[/#### 待打开的交接\n(.*)\z/m, 1].to_s
+  fail("handoff table: #{handoffs}") unless handoffs.include?('| infra/orbit-deploy / local / local | 先和用户定 status 的版本格式 | 2 小时前 |')
+  puts 'PASS O-56: the overview lists the handoff its N never opened (path, first line, age)'
   # O-47：k3 的 K 卡片显示排队位置。
   until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
   puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'
@@ -458,6 +479,15 @@ begin
   end
   File.write(File.join(@shots, '04c-tui-70-tables.txt'), tables70)
   [graph70, tables70].each { |t| fail("the 70-column panel scrolls sideways (#{overflow(t)}):\n#{t}") if overflow(t) }
+  # O-60：表格在块内收窄后，c7 的原因列仍以「等 d9」开头（窄栏截断时决策号还在）。
+  c7_70 = until_true('70-column tables lack a c7 row that still reads 等 d9', 30) do
+    t = screen
+    next t if t.lines.any? { |l| l.match?(/│ c7\s.*等 d9/) }
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 2)
+    sleep 0.3
+    nil
+  end
+  File.write(File.join(@shots, '04d-tui-70-c7.txt'), c7_70)
   puts "PASS O-48 70-column panel: no sideways scroll, complete lane axis (#{lane_labels.size} lanes, 变更数), the graph that fits stays expanded, tables fit (#{@shots}/04-tui-70-lanes.txt, 04b, 04c)"
 
   # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与

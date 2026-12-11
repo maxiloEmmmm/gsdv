@@ -11,12 +11,15 @@ use serde_json::json;
 impl WorkspaceRuntime {
     /// Queue "[文档变更 from N] TEXT" for every running descendant N and running direct-part N,
     /// e.g. task N -> its running step Ns and the N of a part in another repo; returns
-    /// {"notified": [...]}. A step's N has nothing below it.
+    /// {"notified": [...]}. A step's N has nothing below it. `to` (`--to`, O-56) narrows it to
+    /// the named nodes and the Ns on the way down to them, e.g. project cmyr `--to ea1429` ->
+    /// task bftc and step ea1429, not the unrelated running tags task N.
     pub(in crate::workspace::nmk) fn nmk_notify_descendants(
         &mut self,
         index: usize,
         actor: &str,
         text: &str,
+        to: &[String],
     ) -> Reply {
         let requirements = self.nmk_requirements(index);
         let source = requirements
@@ -46,6 +49,9 @@ impl WorkspaceRuntime {
                 targets.push(n);
             }
         }
+        if !to.is_empty() {
+            targets = self.nmk_notify_chain(index, &targets, to)?;
+        }
         let (notified, idle): (Vec<String>, Vec<String>) = targets
             .into_iter()
             .partition(|id| self.nmk_host_running(index, id));
@@ -63,5 +69,44 @@ impl WorkspaceRuntime {
             json!({"agent": actor, "notified": notified, "not_running": idle, "text": text}),
         );
         Ok(json!({"notified": notified}))
+    }
+
+    /// Narrow `targets` (the Ns notify reaches) to the nodes `to` names and the Ns of `targets`
+    /// above each of them (the chain down from the notifier), in `targets` order. A node that
+    /// notify does not reach is refused with what it does reach.
+    /// Example: targets [bftc, qtqw, ea1429, …], to ["orbit-api#ea1429"] -> [bftc, ea1429].
+    fn nmk_notify_chain(
+        &self,
+        index: usize,
+        targets: &[String],
+        to: &[String],
+    ) -> Result<Vec<String>, String> {
+        let requirements = self.nmk_requirements(index);
+        let mut keep = std::collections::BTreeSet::new();
+        for name in to {
+            let id = self.nmk_node_target(index, name)?;
+            if !targets.contains(&id) {
+                return Err(format!(
+                    "{name} is neither below you nor one of your parts; notify reaches: {}",
+                    targets.join(", ")
+                ));
+            }
+            // The node and its ancestors that notify reaches too (task between project and step).
+            let mut at = Some(id);
+            while let Some(id) = at {
+                at = requirements
+                    .iter()
+                    .find(|node| node.id == id)
+                    .and_then(|node| node.parent.clone());
+                if targets.contains(&id) {
+                    keep.insert(id);
+                }
+            }
+        }
+        Ok(targets
+            .iter()
+            .filter(|id| keep.contains(*id))
+            .cloned()
+            .collect())
     }
 }

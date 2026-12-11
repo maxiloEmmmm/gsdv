@@ -93,6 +93,10 @@ pub enum Command {
     Notify {
         /// What changed in which document.
         text: String,
+        /// `--to NODE[,NODE…]` (O-56): only the Ns of these nodes below or among the parts,
+        /// with the Ns between (the chain down to them); empty = every running N below.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to: Vec<String>,
     },
     /// N: replace an exact fragment in an authorized requirement.
     SpecEdit {
@@ -355,7 +359,8 @@ N (requirement):
   gsdv nmk start-steps [--parts]               task N: start all unfinished Steps; --parts also the
                                                unfinished Steps of its References parts (each Step N
                                                submits for itself)
-  gsdv nmk notify TEXT                         repo/project/task N: tell running Ns below
+  gsdv nmk notify TEXT [--to NODE,...]         repo/project/task N: tell running Ns below; --to
+                                               only those nodes' Ns and the Ns between
   gsdv nmk amend CHANGE TEXT
   gsdv nmk spec edit NODE --old-file FILE --new-file FILE
   gsdv nmk spec add-step TASK --title TITLE --file FILE   TASK: your task, or REPO#pppp/tttt
@@ -568,7 +573,23 @@ fn parse(args: &[&str]) -> Result<Command> {
         },
         ["start-steps"] => Command::StartSteps { parts: false },
         ["start-steps", "--parts"] => Command::StartSteps { parts: true },
-        ["notify", body] => Command::Notify { text: text(body) },
+        ["notify", body, rest @ ..] => {
+            let options = flags(rest, &["--to"])?;
+            Command::Notify {
+                text: text(body),
+                to: options
+                    .get("--to")
+                    .map(|nodes| {
+                        nodes
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|node| !node.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }
+        }
         ["spec", "edit", node, rest @ ..] => {
             let options = flags(rest, &["--old-file", "--new-file"])?;
             Command::SpecEdit {

@@ -57,6 +57,41 @@ pub struct Job {
     present: Arc<dyn Fn(Presentation) + Send + Sync>,
 }
 
+/// Workflow loads a held creating-edit reply waits at most (O-56). The commit happens before
+/// it is held, so of the loads installed after that only one can have started before the
+/// commit (one load runs at a time; the edit's refresh starts or queues the next one): the
+/// second install has read the commit.
+const SPEC_REPLY_LOADS: u8 = 2;
+
+/// A creating spec edit that committed (Init / AddProject / AddTask / AddStep), handed to the
+/// drain so its reply waits for the node to be loaded (O-56).
+pub struct SpecCreated {
+    /// Workspace holding the edited repository.
+    pub(super) workspace: PathBuf,
+    /// Graph ID of the new node, e.g. `orbit-api#cmyr/bftc`.
+    spec_id: String,
+    /// The workspace N made it (G14=b: it may still edit it until the handoff).
+    by_workspace_n: bool,
+    /// The commit's reply to its caller.
+    value: serde_json::Value,
+    /// The caller waiting for that reply.
+    reply: tokio::sync::oneshot::Sender<Reply>,
+}
+
+/// A held reply of a creating spec edit: sent once a workflow load shows the new node, or
+/// after [`SPEC_REPLY_LOADS`] loads with a note. Example: add-task bftc -> held until the
+/// reload that has `orbit-api#cmyr/bftc`, so the next `add-step orbit-api#cmyr/bftc` finds it.
+pub struct SpecReplyWait {
+    /// Graph ID of the new node.
+    spec_id: String,
+    /// The commit's reply to its caller.
+    value: serde_json::Value,
+    /// The caller waiting for that reply.
+    reply: tokio::sync::oneshot::Sender<Reply>,
+    /// Workflow loads installed since it was held.
+    loads: u8,
+}
+
 /// Why the references of new text were refused.
 enum RefsProblem {
     /// Format, numbering, citations, self first …: the lint messages.
@@ -566,15 +601,9 @@ impl WorkspaceRuntime {
         let workspace = job.workspace.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
-            // The workspace N's handoff words a node it created differently from an existing one.
-            if let Ok(done) = &result
-                && let Some(spec_id) = done["spec_id"].as_str()
-                && journal
-                    .as_ref()
-                    .is_some_and(|(_, agent, _)| agent == WORKSPACE_N)
-            {
-                (tx)(RuntimeEvent::SpecCreated(workspace, spec_id.to_owned()));
-            }
+            let by_workspace_n = journal
+                .as_ref()
+                .is_some_and(|(_, agent, _)| agent == WORKSPACE_N);
             if let Some((path, agent, command)) = journal {
                 record(
                     &path,
@@ -593,8 +622,89 @@ impl WorkspaceRuntime {
                     }
                 }
             }
-            let _ = reply.send(result);
+            // A new node: the reply waits in the drain until a load shows it (O-56); the
+            // workspace N's handoff words a node it created differently from an existing one.
+            match result {
+                Ok(value) if value["spec_id"].is_string() => {
+                    let spec_id = value["spec_id"].as_str().unwrap_or_default().to_owned();
+                    (tx)(RuntimeEvent::SpecCreated(Box::new(SpecCreated {
+                        workspace,
+                        spec_id,
+                        by_workspace_n,
+                        value,
+                        reply,
+                    })));
+                }
+                result => {
+                    let _ = reply.send(result);
+                }
+            }
         });
+    }
+
+    /// A creating spec edit committed (O-56): record what the workspace N made (G14=b), then
+    /// answer at once when the latest load already shows the node, else hold the reply until
+    /// a load does ([`Self::nmk_release_spec_replies`]). No polling: loads are what wakes it.
+    /// Example: n-ws add-task bftc at 00:17:11 -> reply sent with the reload that has bftc, so
+    /// its add-step at 00:17:13 resolves `orbit-api#cmyr/bftc`.
+    pub(super) fn nmk_spec_created(&mut self, created: SpecCreated) {
+        let SpecCreated {
+            workspace,
+            spec_id,
+            by_workspace_n,
+            value,
+            reply,
+        } = created;
+        let Some(index) = self.slot_index_by_path(&workspace) else {
+            let _ = reply.send(Ok(value));
+            return;
+        };
+        if by_workspace_n {
+            self.slots[index]
+                .data
+                .nmk
+                .ws_created
+                .insert(spec_id.clone());
+            self.mark_workspace_store_dirty();
+        }
+        let Some(view) = self.nmk_view_entry(&workspace) else {
+            let _ = reply.send(Ok(value));
+            return;
+        };
+        if view.shows_spec(&spec_id) {
+            let _ = reply.send(Ok(value));
+            return;
+        }
+        view.spec_replies.push(SpecReplyWait {
+            spec_id,
+            value,
+            reply,
+            loads: 0,
+        });
+    }
+
+    /// A workflow load was installed: send the held replies whose node it shows, and those
+    /// that waited [`SPEC_REPLY_LOADS`] loads (with a note: the node is still not loaded).
+    /// Example: add-task bftc held, the reload has bftc -> its reply goes out now.
+    pub(super) fn nmk_release_spec_replies(&mut self, path: &Path) {
+        let Some(view) = self.nmk_view_mut(path) else {
+            return;
+        };
+        for mut wait in std::mem::take(&mut view.spec_replies) {
+            wait.loads += 1;
+            let shown = view.shows_spec(&wait.spec_id);
+            if !shown && wait.loads < SPEC_REPLY_LOADS {
+                view.spec_replies.push(wait);
+                continue;
+            }
+            if !shown {
+                wait.value["note"] = json!(format!(
+                    "{} is committed but not in the loaded workflow yet; if the next command says there is no such node, retry it",
+                    wait.spec_id
+                ));
+            }
+            let _ = wait.reply.send(Ok(wait.value));
+        }
     }
 
     /// Check the committed case declarations without blocking the workspace UI.

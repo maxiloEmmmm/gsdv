@@ -103,6 +103,8 @@ pub struct ChangeRow {
     pub workers: String,
     /// 阻塞项数。
     pub blocks: usize,
+    /// 阻塞项在等的变更 / 决策号（去重、按出现顺序），例：`["d28"]`。
+    pub waits: Vec<String>,
     /// 前置未完成。
     pub unready: bool,
 }
@@ -213,6 +215,14 @@ impl Facts {
                 phase,
                 workers: change.workers.join(", "),
                 blocks: change.blocks.len(),
+                waits: change.blocks.iter().fold(Vec::new(), |mut ids, block| {
+                    if let Some(id) = &block.waits
+                        && !ids.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                    ids
+                }),
                 unready: !waits.is_empty(),
             });
             if let Some(at) = at {
@@ -321,8 +331,14 @@ impl Facts {
 /// 时间取最早的（O-39：3 个阻塞项曾显示成 5 行，窄栏里截断后看不出两行的差别）。
 ///
 /// 例：c20 的「k4 的工作 / 等 c24 合入」与「k4 的工作 / k4 空闲 · 未交付…」->
-/// 一行 `c20 · k4 的工作 · 等 c24 合入；k4 空闲 · 未交付…`。
+/// 一行 `c20 · k4 的工作 · 等 c24 合入；k4 空闲 · 未交付…`。K 卡片的「等 d28」已被阻塞项的
+/// 「等 d28 答复」说到，不再重复（O-60）。
 fn one_row_per_change(rows: Vec<AttentionRow>) -> Vec<AttentionRow> {
+    // 已有的一段说到了 text：相同，或以 text 加空格 / 「：」开头（「等 c2」不算说到「等 c20 合入」）。
+    let covers = |part: &str, text: &str| {
+        part.strip_prefix(text)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '：']))
+    };
     let mut out: Vec<AttentionRow> = Vec::new();
     for row in rows {
         let Some(kept) = out.iter_mut().find(|kept| kept.change == row.change) else {
@@ -333,7 +349,7 @@ fn one_row_per_change(rows: Vec<AttentionRow>) -> Vec<AttentionRow> {
             (&mut kept.action, row.action),
             (&mut kept.reason, row.reason),
         ] {
-            if !field.split('；').any(|part| part == text) {
+            if !field.split('；').any(|part| covers(part, &text)) {
                 field.push('；');
                 field.push_str(&text);
             }
