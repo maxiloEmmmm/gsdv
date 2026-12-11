@@ -38,17 +38,15 @@ impl GsdvGuiApp {
         let mut pause_action = None;
         let mut open_overview = false;
         let language = self.ctl.app_language;
-        // Ks waiting for a free worktree (O-47), with their place in the queue.
+        // Ks waiting for a free worktree with their place in the queue, or held Ks that gave
+        // their tree up (O-47).
         let worktree_waits: std::collections::BTreeMap<&str, String> = workspace
             .nmk
             .workers
             .keys()
             .filter_map(|id| {
-                let ahead = self.ctl.workspace.nmk_worktree_wait(&path, id)?;
-                Some((
-                    id.as_str(),
-                    gsdv_core::workspace::nmk::worktree_wait_status(ahead),
-                ))
+                let status = self.ctl.workspace.nmk_worktree_status(&path, id)?;
+                Some((id.as_str(), status))
             })
             .collect();
         if let Some(action) = crate::nmk_canvas::show(

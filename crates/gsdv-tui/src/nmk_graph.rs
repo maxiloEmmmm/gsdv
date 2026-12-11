@@ -45,7 +45,7 @@ pub type Activity = (
 );
 
 /// What the runtime knows about a node, for its marker.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct NodeState {
     /// A turn is running.
     pub busy: bool,
@@ -57,15 +57,17 @@ pub struct NodeState {
     pub not_ready: bool,
     /// An idle K left its assignment undelivered after a quiet turn (O-29).
     pub undelivered: bool,
-    /// The K waits for a free worktree behind this many Ks (O-47).
-    pub worktree_wait: Option<usize>,
+    /// The K's worktree status (O-47): its place in the queue for a slot, or that it gave its
+    /// tree up while held, e.g. "等 worktree：前面 1 个", "已让出 worktree · 等 c20".
+    pub worktree: Option<String>,
 }
 
 /// Choose a frame of the node's activity: a not-ready node is a gold `!`; a K waiting for a free
 /// worktree, or an idle K that left its assignment undelivered after a quiet turn, is gold with
 /// the shared status (the wait wins: that K has not started). Example: a live idle M displays ○;
 /// k2 after a turn without `result` -> ("○", GOLD, Some("空闲 · 未交付")); k3 queued first ->
-/// ("·", GOLD, Some("等 worktree：前面 0 个")).
+/// ("·", GOLD, Some("等 worktree：前面 0 个")); held k1 without a tree -> ("·", GOLD,
+/// Some("已让出 worktree · 等 c20")).
 pub fn activity(node: NodeState, frame: usize) -> Activity {
     let state = if node.busy {
         WorkspaceActivity::Busy
@@ -77,7 +79,7 @@ pub fn activity(node: NodeState, frame: usize) -> Activity {
         WorkspaceActivity::Unknown
     };
     let undelivered = node.undelivered && !node.busy;
-    let waiting = node.worktree_wait.filter(|_| !node.busy);
+    let waiting = node.worktree.filter(|_| !node.busy);
     let color = if node.busy {
         CYAN
     } else if node.stopped || node.not_ready || undelivered || waiting.is_some() {
@@ -86,7 +88,7 @@ pub fn activity(node: NodeState, frame: usize) -> Activity {
         MUTED
     };
     let status = match waiting {
-        Some(ahead) => Some(gsdv_core::workspace::nmk::worktree_wait_status(ahead).into()),
+        Some(status) => Some(status.into()),
         None => undelivered.then_some(gsdv_core::workspace::nmk::UNDELIVERED.into()),
     };
     (status_marker(state, node.stopped, frame), color, status)

@@ -25,6 +25,9 @@
 # (format 1) settings ledger migrates to per-role settings and the K launches with its
 # migrated effort; M's `dispatch --provider` does not override the user's menu choice; spec
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
+# Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
+# give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
+# NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission.
 # NMK_PROTOCOL_ONLY also accepts worktree and landing to stop after the corresponding cases,
 # blocks to run only the round of block items, and main to run only the main gsdv.
 # Example: nmk_protocol.sh target/debug/gsdv
@@ -1412,6 +1415,149 @@ def round_blocks(tmp, binary)
   tmux('kill-session', '-t', 'nmk')
 end
 
+# Round yield (O-47, orbit round 4 01:41:54): a separate gsdv with GSDV_NMK_MAX_WORKTREES=3. Three
+# Ks `depend` on the fix change and idle with uncommitted work, filling every slot; the fix's K
+# still gets a slot: the K held longest yields its tree (its work committed as `wip (gsdv)` on its
+# branch, its process stopped, not parked). A tell to it is deferred and it stays down while held;
+# the overview shows 「已让出 worktree · 等 cN」. When the fix lands the hold is released: the K
+# gets the free K's slot, its tree is rebuilt from its branch with the fix merged in, and it
+# resumes with the release note and the deferred tell. Example: round_yield(tmp, binary).
+def round_yield(tmp, binary)
+  root = File.join(tmp, 'yield')
+  @workspace = File.join(root, 'workspace')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  bin = File.join(root, 'bin')
+  project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
+  FileUtils.mkdir_p([project, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(project + '/root.md', "# Desktop\n")
+  File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
+  File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
+    require 'json'
+    if ARGV.first == 'catalog'
+      puts JSON.generate(suites: [{name: 'keyboard', cases: ['aaaaaa/k3f9']}])
+    else
+      puts JSON.generate(cases: {'aaaaaa/k3f9' => {status: 'passed'}})
+    end
+  SUITE
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'config', 'user.name', 'NMK Fixture')
+  git(@workspace, 'config', 'user.email', 'nmk@example.test')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}}}]}.to_json)
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
+         'GSDV_NMK_PARK_AFTER_SECS=600', 'GSDV_NMK_MAX_WORKTREES=3', 'GSDV_NMK_EVICT_IDLE_SECS=1']
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  shown('[Ctrl+Q]')
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
+  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
+  shown('Keyboard')
+  node_menu('Keyboard', 'Start agent')
+  n = identity(leaf)
+  user_submit_turn('Keyboard', leaf)
+  fix = cli(n, 'submit', 'development', 'Shared fix').fetch('change_id')
+  works = (1..3).map { |i| cli(n, 'submit', 'development', "Feature #{i}").fetch('change_id') }
+  m1 = identity('m1')
+  @nmk_dir = until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  end
+  held = works.map { |change| cli(m1, 'dispatch', change, "Work on #{change}", '--plan', '0', '--new').fetch('worker_id') }
+  abort "dispatch did not create k1..k3: #{held}" unless held == %w[k1 k2 k3]
+  # Each K leaves uncommitted work and runs `depend FIX` in a turn of its own, then idles.
+  held.zip(works).each do |k, change|
+    identity(k)
+    received(k, "Work on #{change}")
+    tree = until_true("#{k} worktree") { registry.dig('worktrees', k, 'path') }
+    File.write(File.join(tree, "#{k}-wip.txt"), "#{k} half done\n")
+    File.write(prefix(k) + '.run', ['depend', fix, '--change', change, '--plan', '0'].to_json)
+    ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
+    abort "#{k} depend: #{ran}" unless ran['status'].zero?
+    sleep 0.3
+  end
+  abort "trees before the fix: #{registry['worktrees'].keys}" unless registry['worktrees'].keys.sort == held
+  sleep 1.5
+  # The fix's K needs a slot: k1, held and idle longest, yields its tree instead of k4 queueing.
+  rows = journal.size
+  abort 'dispatch of the fix' unless cli(m1, 'dispatch', fix, 'Make the shared fix', '--plan', '0', '--new').fetch('worker_id') == 'k4'
+  yielded = until_true('no held K yielded its worktree') { journal.drop(rows).find { |row| row['ev'] == 'worktree_yield' } }
+  abort "yield #{yielded}" unless yielded['agent'] == 'k1' && yielded['change'] == works[0] && yielded['for'] == 'k4'
+  abort 'k4 queued although a held K could yield' if journal.drop(rows).any? { |row| row['ev'] == 'worktree_queued' }
+  k4 = identity('k4')
+  received('k4', 'Make the shared fix')
+  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(@nmk_dir, 'worktrees', 'k4')
+  k1_tree = File.join(@nmk_dir, 'worktrees', 'k1')
+  until_true('k1 tree still on disk') { !File.exist?(k1_tree) }
+  branch = registry.dig('changes', works[0], 'branches', 'k1')
+  until_true("k1's work is not the wip commit on #{branch}") { git(@workspace, 'log', '-1', '--format=%s', branch).strip == 'wip (gsdv)' }
+  abort 'wip lost k1-wip.txt' unless git(@workspace, 'show', "#{branch}:k1-wip.txt") == "k1 half done\n"
+  abort 'k1 was parked' if registry.dig('workers', 'k1', 'parked')
+  abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
+  %w[k2 k3].each { |k| abort "#{k} lost its tree" unless registry.dig('worktrees', k) }
+  puts 'PASS O-47: three held Ks fill the cap; the fix K gets the slot of the one held longest (wip on its branch, not parked)'
+
+  # While held and treeless, k1 stays down: a tell waits in its mailbox, the reply says so.
+  starts = journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' }
+  told = cli(k4, 'tell', 'k1', 'Interface note: the fix renames load()', '--change', works[0])
+  abort "tell was not deferred: #{told}" unless told['deferred'].to_s.include?('gave up its worktree')
+  sleep 1
+  abort 'the tell started the held k1' unless journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' } == starts
+  overview = until_true('the overview lacks the yielded K') do
+    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
+                                    @binary, 'nmk', 'overview', '--markdown')
+    out if status.success? && out.include?("已让出 worktree · 等 #{fix}")
+  end
+  abort 'overview' unless overview
+  puts 'PASS O-47: a tell to the yielded K is deferred (it is not started); the overview shows 已让出 worktree · 等 the fix'
+
+  # The user accepts the fix with `done`, which also continues the three holds of this N (the
+  # release a landing of the fix would do by itself). The released Ks resume together: k2 and k3
+  # keep their trees (no K released in the same batch takes another's), k1 waits for a slot and
+  # gets the fix K's once that K is free, rebuilt from its branch with its wip, then reads the
+  # release note and the deferred tell.
+  k4_tree = k4.fetch('cwd')
+  File.write(File.join(k4_tree, 'fix.txt'), "fix\n")
+  git(k4_tree, 'add', '--', 'fix.txt')
+  git(k4_tree, 'commit', '-qm', 'Shared fix')
+  cli(k4, 'result', fix, 'Fix done', '--plan', '0')
+  received(leaf, "delivery #{fix} round 1", 60)
+  rows = journal.size
+  starts = journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' }
+  verdict(n, 'accept', fix, 1)
+  received('k1', "released the hold on #{works[0]}", 60)
+  note = received('k1', 'You have no worktree now')
+  abort "release note lacks the branch: #{note}" unless note.include?(branch)
+  received('k1', 'Interface note: the fix renames load()')
+  until_true('k1 not restarted') { journal.count { |row| row['ev'] == 'start' && row['agent'] == 'k1' } > starts }
+  abort "k1 resumed in #{identity('k1')['cwd']}" unless identity('k1').fetch('cwd') == k1_tree
+  abort 'k1 tree lost its wip' unless File.read(File.join(k1_tree, 'k1-wip.txt')) == "k1 half done\n"
+  abort "k1 tree is not on #{branch}" unless git(k1_tree, 'branch', '--show-current').strip == branch
+  churn = journal.drop(rows).select { |row| row['ev'] == 'worktree_yield' }
+  abort "a K released in the same batch gave up its tree: #{churn}" unless churn.empty?
+  %w[k2 k3].each do |k|
+    received(k, "released the hold on #{works[held.index(k)]}")
+    abort "#{k} lost its tree" unless registry.dig('worktrees', k)
+  end
+  abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
+  until_true('the fix did not land', 60) { Open3.capture2('git', '-C', @workspace, 'show', 'main:fix.txt').first == "fix\n" }
+  puts 'PASS O-47: done releases the holds; the released Ks resume together (no churn); k1 gets the free slot, rebuilt from its branch with its wip, then the deferred tell'
+  tmux('kill-session', '-t', 'nmk')
+end
+
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
 # Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
@@ -1421,6 +1567,8 @@ begin
   tmp = File.realpath(dir)
   # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
   unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
+    round_yield(tmp, binary) if [nil, 'yield'].include?(ENV['NMK_PROTOCOL_ONLY'])
+    exit if ENV['NMK_PROTOCOL_ONLY'] == 'yield'
     round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
     exit if %w[round7 step-starts].include?(ENV['NMK_PROTOCOL_ONLY'])
     round_blocks(tmp, binary)

@@ -35,13 +35,20 @@ pub fn max_worktrees() -> usize {
 }
 
 /// Delete a worker's worktree and TMPDIR, e.g. after parking k4. Unfinished work
-/// is committed as wip on the change's branch first, so it survives the removal.
+/// is committed as wip on the change's branch first, so it survives the removal; when that
+/// commit fails (index.lock, full disk) the folder stays and Err says why (G4=b), e.g. a
+/// later switch of the same K reuses the folder in place.
 pub async fn remove(repo: &Path, dir: &Path, worker: &str) -> Result<()> {
     let path = dir.join("worktrees").join(worker);
     if path.join(".git").exists()
         && let Err(error) = super::nmk_branch::wip(&path).await
     {
-        log::warn!("NMK could not keep {worker}'s unfinished work: {error:#}");
+        log::warn!(
+            "NMK keeps {worker}'s worktree: its unfinished work could not be committed: {error:#}"
+        );
+        return Err(error.context(format!(
+            "{worker}'s unfinished work could not be committed as wip; the worktree stays"
+        )));
     }
     let _ops = super::nmk_branch::lock_trees().await;
     if path.exists() {

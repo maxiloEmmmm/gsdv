@@ -43,8 +43,12 @@ pub enum NmkEvent {
     WorktreeQueued,
     /// A K worktree and TMPDIR were deleted.
     WorktreeRemoved,
-    /// Preparing a K worktree failed.
+    /// Preparing a K worktree failed, or (with "kept": true) its removal kept the folder because
+    /// the wip commit failed.
     WorktreeFailed,
+    /// A held, idle K gave its worktree to a K that needed a slot (O-47), e.g.
+    /// {"agent":"k1","change":"c21","waits":"c20","for":"k4"}.
+    WorktreeYield,
     /// A K result was checked: queued for the trial worktree, empty, conflict or refused.
     Merge,
     /// The trial worktree was rebuilt.
@@ -152,6 +156,7 @@ impl NmkEvent {
             Self::WorktreeQueued => "worktree_queued",
             Self::WorktreeRemoved => "worktree_removed",
             Self::WorktreeFailed => "worktree_failed",
+            Self::WorktreeYield => "worktree_yield",
             Self::Merge => "merge",
             Self::Integration => "integration",
             Self::Bounce => "bounce",

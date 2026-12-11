@@ -1049,6 +1049,19 @@ impl WorkspaceRuntime {
                     .ok_or("Unknown change")
             })
             .transpose()?;
+        // A held K that gave up its worktree stays down: the note waits in its mailbox (G3=a).
+        let deferred = (!state.worktrees.contains_key(to))
+            .then(|| nmk_scheduler::worker_holds(state, to))
+            .flatten()
+            .map(|holds| {
+                format!(
+                    "{to} gave up its worktree while held ({}); it reads this once released",
+                    holds
+                        .first()
+                        .map(|block| block.reason.lines().next().unwrap_or_default())
+                        .unwrap_or_default()
+                )
+            });
         let seq = state.log_note(actor, to, change_id, text);
         self.mark_workspace_store_dirty();
         let about = change_id
@@ -1060,7 +1073,11 @@ impl WorkspaceRuntime {
             Some(actor),
             MailEntry::new(scope, format!("note from {actor}{about}\n{text}")),
         );
-        Ok(json!({"to":to,"logged":seq}))
+        let mut reply = json!({"to":to,"logged":seq});
+        if let Some(deferred) = deferred {
+            reply["deferred"] = json!(deferred);
+        }
+        Ok(reply)
     }
 
     /// Apply the deterministic result route, e.g. 2 of 2 results -> one entry to M.

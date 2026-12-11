@@ -331,7 +331,7 @@ impl WorkspaceController {
                 .workspace
                 .nmk_undelivered(workspace, &worker.id)
                 .map(str::to_owned);
-            worker.worktree_wait = self.workspace.nmk_worktree_wait(workspace, &worker.id);
+            worker.worktree = self.workspace.nmk_worktree_status(workspace, &worker.id);
         }
         Ok(Snapshot {
             workspace: workspace.to_path_buf(),

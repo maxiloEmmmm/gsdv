@@ -100,7 +100,28 @@ impl WorkspaceRuntime {
         change_id: &str,
         id: u64,
     ) -> Result<String, String> {
-        self.nmk_redo(index, change_id, id, None)
+        let result = self.nmk_redo(index, change_id, id, None);
+        self.nmk_resume_workers(index);
+        result
+    }
+
+    /// The user continues several items at once (`done`): each is redone once, then the
+    /// released Ks resume together, so one released K never takes the worktree of another K
+    /// released by the same batch (O-47). Example: [c21 k1, c22 k5] -> both unheld, then resumed.
+    pub(super) fn nmk_continue_all(
+        &mut self,
+        index: usize,
+        held: Vec<(String, u64)>,
+    ) -> Vec<(String, Result<String, String>)> {
+        let results = held
+            .into_iter()
+            .map(|(change, id)| {
+                let result = self.nmk_redo(index, &change, id, None);
+                (change, result)
+            })
+            .collect();
+        self.nmk_resume_workers(index);
+        results
     }
 
     /// Redo a held action once: `auto` is None for the user's [Continue] / `done` (journal
@@ -181,24 +202,48 @@ impl WorkspaceRuntime {
                         "gsdv released the hold on {change_id} ({reason}): {why}. Continue the work."
                     ),
                 };
+                let rebuild = self.nmk_rebuild_note(index, change_id, agent);
                 self.nmk_notify(
                     index,
                     agent,
                     None,
-                    MailEntry::new(Some((change_id, plan)), text.clone()),
+                    MailEntry::new(Some((change_id, plan)), format!("{text}{rebuild}")),
                 );
                 if NmkRole::of(agent) == Some(NmkRole::K) {
                     if agent != &manager {
                         self.nmk_notify(index, &manager, None, MailEntry::new(None, text));
                     }
-                    // The held K was not resumed; it starts (or takes the change) now.
+                    // The held K was not resumed; it starts (or takes the change) once the
+                    // caller resumes workers, after every hold of its batch is released.
                     self.nmk_advance_queue(index, agent);
-                    self.nmk_resume_workers(index);
                 }
             }
         }
         self.mark_nmk_topology_dirty(index);
         Ok(label)
+    }
+
+    /// What a released K without a worktree is told about its work (O-47): the tree was taken
+    /// back while it waited, its uncommitted work is the `wip (gsdv)` commit on its branch, and
+    /// the tree is rebuilt from that branch with the target branch merged in. Empty for a K that
+    /// still has its tree (or an M). Example: k1 on c21 -> " You have no worktree now: …
+    /// nmk/main-home-stats-2a5436 … merges main into it …".
+    fn nmk_rebuild_note(&self, index: usize, change_id: &str, agent: &str) -> String {
+        let state = &self.slots[index].data.nmk;
+        if NmkRole::of(agent) != Some(NmkRole::K) || state.worktrees.contains_key(agent) {
+            return String::new();
+        }
+        let change = state.changes.get(change_id);
+        let branch = change
+            .and_then(|change| change.branches.get(agent))
+            .map_or_else(|| "your branch".to_owned(), |branch| format!("`{branch}`"));
+        let target = change.and_then(|change| change.base.as_ref()).map_or_else(
+            || "its target branch".to_owned(),
+            |base| format!("`{}`", base.branch),
+        );
+        format!(
+            " You have no worktree now: gsdv takes one back from a K that waits idle when another K needs the slot. Uncommitted work, if any, is the commit `wip (gsdv)` on {branch}; gsdv rebuilds the tree from that branch and merges {target} (with what landed meanwhile) into it before you continue. Conflict markers, if any, come in a separate note."
+        )
     }
 
     /// Continue holds once by gsdv itself, on an event that may have removed their cause:
@@ -210,6 +255,8 @@ impl WorkspaceRuntime {
                 log::warn!("auto continue {change}: {error}");
             }
         }
+        // Released Ks resume together (see `nmk_continue_all`).
+        self.nmk_resume_workers(index);
     }
 
     /// A change landed: continue once every hold that waits for it (`depend FIX`, O-25).

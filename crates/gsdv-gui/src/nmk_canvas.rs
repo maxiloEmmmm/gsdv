@@ -54,8 +54,8 @@ pub enum NodeActivity<'a> {
     /// A K idles after a turn without any protocol command while it holds an undelivered
     /// assignment (O-29); the text is the shared status 「空闲 · 未交付」.
     Undelivered(&'a str),
-    /// A K waits for a free worktree (O-47); the text names its place, e.g.
-    /// 「等 worktree：前面 1 个」.
+    /// A K waits for a free worktree, or gave its tree up while held (O-47); the text names its
+    /// place or what it waits for, e.g. 「等 worktree：前面 1 个」, 「已让出 worktree · 等 c20」.
     WorktreeWait(&'a str),
 }
 

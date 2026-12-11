@@ -52,7 +52,8 @@ pub struct WorkspaceNodes {
     /// Managers whose next digest carries their recovery summary: that digest has no ledger
     /// delta (the summary lists the open changes), whatever moved since it was written.
     pub(super) summary_pending: BTreeSet<String>,
-    /// When each running K became idle without work, for automatic parking.
+    /// When each running node last became idle (launch or turn end), for parking and for giving
+    /// up worktrees; written only by the node lifecycle (launch, stop, turn edges).
     pub(super) idle_since: BTreeMap<String, Instant>,
     /// Workers whose worktree is being prepared; they start once it is ready.
     pub(super) worktree_pending: BTreeSet<String>,
@@ -1359,6 +1360,9 @@ impl WorkspaceRuntime {
                 launch,
             },
         );
+        // A new process counts as idle until its first turn (some providers never report one);
+        // only the node lifecycle writes this clock: launch, stop and turn edges (G5=a).
+        view.idle_since.insert(id.clone(), Instant::now());
         let mailbox = view.mailboxes.entry(id.clone()).or_default();
         // A fresh process never saw the in-flight batch of the previous one, and the turn-end
         // verdict and provider backoff of the old process no longer apply (its recovery

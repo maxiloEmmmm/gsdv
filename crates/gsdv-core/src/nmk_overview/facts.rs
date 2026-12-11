@@ -244,13 +244,13 @@ impl Facts {
                     since: None,
                 });
             }
-            // K 在等空闲 worktree（O-47）：worktree 已用满，它的派工还没开始。
-            if let (Some(ahead), Some(change)) = (worker.worktree_wait, worker.active.as_deref()) {
+            // K 在等空闲 worktree，或被 hold 时让出了 worktree（O-47）：它的派工现在没有树。
+            if let (Some(status), Some(change)) = (&worker.worktree, worker.active.as_deref()) {
                 attention.push(AttentionRow {
                     change: change.to_owned(),
                     path: path_of(change),
                     action: format!("{} 的工作", worker.id),
-                    reason: crate::workspace::nmk::worktree_wait_status(ahead),
+                    reason: status.clone(),
                     since: None,
                 });
             }
