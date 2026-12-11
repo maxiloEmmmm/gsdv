@@ -1188,8 +1188,6 @@ GPU 时间是"缓存失效那一帧"：作废层缓存后按 `prepare` 的路径
   tooltip、十字线、元素选择两条路径共用同一份布局与拾取，结果相同。
 - **退回烘焙**：像素场（密度、heatmap）、效果组（阴影、透明组）、渐变的状态覆盖色，GPU 状态表达不了：这张图记住
   （`Chart::state_baked`），之后按旧规则把状态烘焙进场景、状态变化时重建（后台）。
-- 调试：gsdv 的截图请求文件支持 `pointer:x,y` / `click:x,y` / `drag:x0,y0,x1,y1` / `zoom:x,y,f`（`GSDV_SCREENSHOT_REQUEST_POLL`，
-  经 `raw_input_hook` 注入真实的 egui 输入）。
 
 **验收：**
 

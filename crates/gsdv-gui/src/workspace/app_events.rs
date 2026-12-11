@@ -41,7 +41,7 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         self.app.enqueue_workspace_action_visibility(self.ctx);
         // 切换标签页 / 视图是检查时机：路由变了就检查新路由的可见文件。
         self.app.ctl.queue_route_file_check();
-        if let Some(delay) = self.app.next_gui_update_delay() {
+        if let Some(delay) = self.app.ctl.next_update_delay() {
             loop_ctx.wake_after(delay);
         }
     }
@@ -153,9 +153,6 @@ impl GsdvGuiApp {
         }
         if self.pending_input_repaint {
             self.queue_frontend_event(AppEvent::ProcessPendingInputRepaint);
-        }
-        if self.screenshot_request_poll_due() {
-            self.queue_frontend_event(AppEvent::HandleScreenshotRequestFile);
         }
         if self
             .ctl
@@ -343,13 +340,6 @@ impl GsdvGuiApp {
         // 不能默认旧协议：Codex working 时已可能启用 kitty 增强键盘。
         // 防止回归：事件队列先写裸 Esc，破坏后续 CSI-u 解析。
         host.is_some_and(GuiTerminalHost::kitty_keyboard_protocol_enabled)
-    }
-
-    /// 判断截图请求文件轮询是否到期。
-    pub(super) fn screenshot_request_poll_due(&self) -> bool {
-        self.screenshot_request_poll_enabled
-            && !self.screenshot_request_read_in_flight
-            && self.last_screenshot_request_poll.elapsed() >= SCREENSHOT_REQUEST_POLL_INTERVAL
     }
 
     /// 测试辅助：在预算内排空 AppEvent 队列（生产路径走 uiloop `begin_frame`）。
@@ -582,32 +572,6 @@ impl GsdvGuiApp {
             AppEvent::ScreenshotCaptured { purpose, image } => {
                 self.handle_screenshot_captured(ctx, purpose, image);
             }
-            AppEvent::ScreenshotRequestLoaded { result } => {
-                self.screenshot_request_read_in_flight = false;
-                match result {
-                    Ok(Some(command)) => {
-                        let source = self.apply_debug_capture_command(ctx, command.trim());
-                        if debug_capture_waits_for_charts(source) {
-                            // 切到预览的那一帧图表还没派发构建：等图表画好（或超时）再截。
-                            self.pending_debug_capture =
-                                Some((source, Instant::now() + DEBUG_CAPTURE_SETTLE_TIMEOUT));
-                        } else {
-                            self.request_egui_screenshot(ctx, source);
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => self.ctl.push_toast(
-                        i18n::text_with_arg(
-                            self.ctl.app_language,
-                            "Screenshot request file failed: {error}",
-                            "{error}",
-                            error,
-                        ),
-                        ToastLevel::Error,
-                    ),
-                }
-            }
-
             AppEvent::SetWorkspaceActionsVisible(visible) => {
                 if visible != self.ctl.layer_id(LayerKind::WorkspaceActions).is_some() {
                     self.ctl.set_layer(
@@ -647,9 +611,6 @@ impl GsdvGuiApp {
 
             AppEvent::ProcessPendingInputRepaint => {
                 self.process_pending_input_repaint(ctx);
-            }
-            AppEvent::HandleScreenshotRequestFile => {
-                self.handle_screenshot_request_file(ctx);
             }
 
             AppEvent::AdvancePomodoroAnimation => self.advance_pomodoro_animation(ctx),

@@ -209,14 +209,6 @@ const POMODORO_CAT_SIZE: Vec2 = Vec2::new(220.0, 220.0);
 pub fn run() -> eframe::Result<()> {
     crate::workspace::frame_stats::mark_process_start();
     configure_platform_about_metadata();
-    let mut agent_launch = AgentLaunchConfig::from_env_args();
-    if !agent_launch.kind_explicit {
-        agent_launch.kind = data::load_default_agent_kind().unwrap_or_else(|| {
-            let agent_kind = default_agent_kind_from_available_commands();
-            data::save_default_agent_kind(agent_kind);
-            agent_kind
-        });
-    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: crate::workspace::gpu::wgpu_options(),
@@ -232,40 +224,54 @@ pub fn run() -> eframe::Result<()> {
     let result = eframe::run_native(
         "gsdv",
         options,
-        Box::new(move |cc| {
-            let system_fonts = scan_system_fonts();
-            let mut font_settings = if data::has_saved_font_settings() {
-                data::load_font_settings()
-            } else {
-                let font_settings = initial_font_settings(&system_fonts);
-                data::save_font_settings(&font_settings);
-                font_settings
-            };
-            if normalize_font_settings(&mut font_settings, &system_fonts) {
-                data::save_font_settings(&font_settings);
-            }
-            theme::configure(&cc.egui_ctx);
-            if let Some(theme_mode) = data::load_theme_mode() {
-                theme::set_mode(&cc.egui_ctx, theme_mode);
-            }
-            let data = data::load_initial_gui_data(agent_launch.kind);
-            apply_runtime_fonts(&cc.egui_ctx, &font_settings);
-            let mut app =
-                GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
-            i18n::apply_component_locale(&cc.egui_ctx, app.ctl.app_language);
-            app.attach_frontend_runtime(&cc.egui_ctx);
-            app.start_chart_gpu(cc.wgpu_render_state.as_ref(), samples);
-            app.lens_renderer = cc
-                .wgpu_render_state
-                .clone()
-                .map(|state| super::gravity_lens::LensRenderer::new(state, samples));
-            Ok(Box::new(app))
-        }),
+        Box::new(move |cc| Ok(new_app(cc, samples))),
     );
     if let Err(eframe::Error::Wgpu(error)) = &result {
         crate::workspace::gpu::report_startup_failure(&error.to_string());
     }
     result
+}
+
+/// 按 store（`GSDV_STORE_PATH`）、命令行参数与系统字体建好完整的桌面 app；`run` 与 GUI E2E（egui_kittest
+/// `build_eframe`）共用这一个入口。`samples` 是渲染目标的 MSAA 采样数。
+///
+/// 示例：`new_app(cc, 0)` -> 带 store 里全部工作区、已接上后台服务的 `GsdvGuiApp`。
+pub fn new_app(cc: &eframe::CreationContext<'_>, samples: u32) -> Box<dyn eframe::App> {
+    let mut agent_launch = AgentLaunchConfig::from_env_args();
+    if !agent_launch.kind_explicit {
+        agent_launch.kind = data::load_default_agent_kind().unwrap_or_else(|| {
+            let agent_kind = default_agent_kind_from_available_commands();
+            data::save_default_agent_kind(agent_kind);
+            agent_kind
+        });
+    }
+    let system_fonts = scan_system_fonts();
+    let mut font_settings = if data::has_saved_font_settings() {
+        data::load_font_settings()
+    } else {
+        let font_settings = initial_font_settings(&system_fonts);
+        data::save_font_settings(&font_settings);
+        font_settings
+    };
+    if normalize_font_settings(&mut font_settings, &system_fonts) {
+        data::save_font_settings(&font_settings);
+    }
+    theme::configure(&cc.egui_ctx);
+    if let Some(theme_mode) = data::load_theme_mode() {
+        theme::set_mode(&cc.egui_ctx, theme_mode);
+    }
+    let data = data::load_initial_gui_data(agent_launch.kind);
+    apply_runtime_fonts(&cc.egui_ctx, &font_settings);
+    let mut app =
+        GsdvGuiApp::new_with_font_settings(data, agent_launch, font_settings, system_fonts);
+    i18n::apply_component_locale(&cc.egui_ctx, app.ctl.app_language);
+    app.attach_frontend_runtime(&cc.egui_ctx);
+    app.start_chart_gpu(cc.wgpu_render_state.as_ref(), samples);
+    app.lens_renderer = cc
+        .wgpu_render_state
+        .clone()
+        .map(|state| super::gravity_lens::LensRenderer::new(state, samples));
+    Box::new(app)
 }
 
 #[cfg(target_os = "macos")]
@@ -416,21 +422,10 @@ struct GsdvGuiApp {
     /// 本帧 uiloop 帧闸门的等待时间（帧时间诊断用）。
     last_paint_gate_wait: Duration,
 
-    /// 可选截图请求文件是否正在后台读取。
-    screenshot_request_read_in_flight: bool,
     /// 截图文件名里的递增序号。
     screenshot_sequence: u64,
     /// 最近一次成功保存的截图路径。
     last_screenshot_path: Option<PathBuf>,
-    /// debug 截图请求文件轮询是否启用（`GSDV_SCREENSHOT_REQUEST_POLL`）。
-    screenshot_request_poll_enabled: bool,
-    /// 最近一次检查可选截图请求文件的时间。
-    last_screenshot_request_poll: Instant,
-    /// 截图调试命令注入的 egui 输入（`pointer:` / `drag:` / `click:` / `zoom:`；每帧一批，
-    /// 只在 `GSDV_SCREENSHOT_REQUEST_POLL` 开启时由 `capture.request` 产生）。
-    debug_input: std::collections::VecDeque<Vec<egui::Event>>,
-    /// 等预览图表画好再截的调试截图（`preview` / `preview-scroll:`）：截图来源与最晚截止时间。
-    pending_debug_capture: Option<(&'static str, Instant)>,
 
     /// 图表 GPU 后端（pipeline 后台预编译完成后由 `AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     chart_gpu: Option<eguichart::gpu::ChartGpu>,
@@ -682,13 +677,8 @@ impl GsdvGuiApp {
             frame_stats: crate::workspace::frame_stats::FrameStats::from_env(),
             last_paint_gate_wait: Duration::ZERO,
 
-            screenshot_request_read_in_flight: false,
             screenshot_sequence: 0,
             last_screenshot_path: None,
-            screenshot_request_poll_enabled: screenshot_request_poll_enabled(),
-            last_screenshot_request_poll: Instant::now(),
-            debug_input: std::collections::VecDeque::new(),
-            pending_debug_capture: None,
 
             chart_gpu: None,
             repaint_controller,
@@ -831,10 +821,6 @@ enum AppEvent {
         purpose: Option<ScreenshotPurpose>,
         image: Arc<egui::ColorImage>,
     },
-    /// 可选截图请求文件读取完成。
-    ScreenshotRequestLoaded {
-        result: Result<Option<String>, String>,
-    },
 
     /// input runtime 解析出的 UI 命令。
     InputUiCommand(UiCommand),
@@ -849,8 +835,6 @@ enum AppEvent {
 
     /// 处理 IME fallback 需要的下一帧 repaint。
     ProcessPendingInputRepaint,
-    /// 启用时轮询截图请求文件。
-    HandleScreenshotRequestFile,
 
     /// 更新 GUI 猫的位置和提示文字，例如 33ms 到期 -> 生成下一帧。
     AdvancePomodoroAnimation,
@@ -946,15 +930,6 @@ impl eframe::App for GsdvGuiApp {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::bg().to_normalized_gamma_f32()
-    }
-
-    /// 截图调试命令注入的输入：每帧并入一批（与真实指针事件走同一条 egui 输入路径）。
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        apply_debug_window_focus(raw_input);
-        if let Some(batch) = self.debug_input.pop_front() {
-            raw_input.events.extend(batch);
-            ctx.request_repaint();
-        }
     }
 
     /// eframe：每遍 `ui` 之前调用；窗口隐藏时只调这个（不绘制）。
@@ -1110,7 +1085,7 @@ impl GsdvGuiApp {
             return;
         };
         // 绘制可能改变截止时间（例如新 toast）：画完再登记一次。
-        if let Some(delay) = self.next_gui_update_delay() {
+        if let Some(delay) = self.ctl.next_update_delay() {
             event_loop.wake_at(Instant::now() + delay);
         }
         self.event_frames
@@ -1121,7 +1096,7 @@ impl GsdvGuiApp {
     /// 调度没有原生事件唤醒的 route 和后台工作。
     fn schedule_next_update(&self, ctx: &egui::Context) {
         crate::workspace::perf_log::count("app.schedule_next_update");
-        if let Some(duration) = self.next_gui_update_delay() {
+        if let Some(duration) = self.ctl.next_update_delay() {
             crate::workspace::perf_log::count("app.schedule_timed_update.next");
             self.schedule_timed_update(ctx, duration);
         }

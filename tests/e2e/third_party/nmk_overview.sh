@@ -8,8 +8,6 @@
 #    阻塞清单与在途变更表；c2 的合入被「前置未完成」挡住出现在阻塞清单。
 # 2. `gsdv nmk overview --markdown` 的图块通过 `chart-check --strict --render`。
 # 3. 状态变化原地更新：M 对 c6 `block` 后，同一面板（仍只有一个标签）的阻塞清单出现原因、统计变化。
-# 4. GUI：工作区节点汇总页的「NMK overview」按钮打开同样的面板（截图 + OCR），`block` 后原地更新；
-#    结束时关闭自己启动的 GUI。
 # O-47 / O-39（第四轮）：只允许一个 worktree 时 k3 排队，它的 K 卡片显示「等 worktree：前面 0 个」；阻塞清单
 #    一个变更一行（c5 的「未就绪」与 k3 的 worktree 排队合成一行）；关系图不声明宽度（`autoFit`），窄栏的面板
 #    不再横向延伸（没有「↔ a-b/W」）。
@@ -207,7 +205,6 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @shots = File.expand_path(ARGV.fetch(1, File.join(@tmp, 'shots')))
 FileUtils.mkdir_p(@shots)
 @socket = "gsdv-nmk-overview-#{Process.pid}"
-gui = nil
 begin
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'ws')
@@ -302,286 +299,125 @@ begin
          'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
          # O-47：一个 worktree，k1 占着，k3 排队。
          'GSDV_NMK_MAX_WORKTREES=1']
-  # NMK_OV_GUI_ONLY=1：只跑 GUI 段（调试 GUI 时省掉 TUI 段）。
-  unless ENV['NMK_OV_GUI_ONLY'] == '1'
-    command = Shellwords.join([*env, @binary, 'tui', '--fps', '30'])
-    tmux('new-session', '-d', '-x', '240', '-y', '64', '-c', @workspace, '-s', 'ov', "exec #{command}")
-    found = until_true('journal folder missing') do
-      Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).map { |f| File.dirname(f) }.first
-    end
-    fail("NMK folder #{found} is not the fixture's #{@nmk_dir}: the XXH3 helper is wrong") unless found == @nmk_dir
-    m1 = identity('m1')
-
-    # 1. 右键快捷操作 -> NMK overview：面板渲染图、图表与表格。
-    until_true('NMK view did not load') { screen.include?('Workspace ws') }
-    until_true('quick actions lack NMK overview') do
-      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<2;120;40M\e[<2;120;40m")
-      sleep 0.5
-      screen.include?('NMK overview') || (tmux('send-keys', '-t', 'ov:0.0', 'Escape') && false)
-    end
-    click('NMK overview')
-    # 面板上半部：统计、车道与 K 时间线并排、关系图。
-    opened = until_true('overview panel did not render', 60) do
-      t = screen
-      t if t.include?('NMK 全局视图') && t.include?('车道') && t.include?('K 忙闲') && t.include?('k1') &&
-           t.include?('需求与引用') && t.include?('待验')
-    end
-    # c3 的合入被 gsdv 挡住（前置未完成）：台账有 Land 阻塞项。
-    until_true('c3 has no prerequisite Land block') do
-      registry.dig('changes', 'c3', 'blocks').to_a.any? { |b| b['action'] == 'land' && b['reason'].start_with?('前置未完成') }
-    end
-    save_screen('01-tui-overview')
-    # 表格在关系图下面：在面板里向下滚（滚轮落在统计行上，不在图上）。
-    row = opened.lines.index { |line| line.include?('K 忙 / 总数') }
-    x = column(opened.lines[row], 'K 忙 / 总数') + 2
-    tables = until_true('panel lacks the block list and the open changes', 30) do
-      t = screen
-      next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+apps\/orbit-web/) && t.include?('c5')
-      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 1}M" * 5)
-      sleep 0.3
-      nil
-    end
-    fail("TUI panel shows unresolved N IDs:\n#{tables}") if tables.match?(/\bn-[0-9a-f]{16}/)
-    File.write(File.join(@shots, '01b-tui-tables.txt'), tables)
-    puts "PASS TUI: quick actions open the overview; lane chart, K timeline, graph, block list and open changes render (#{@shots}/01-tui-overview.txt, 01b-tui-tables.txt)"
-
-    # 2. Markdown 输出的图块通过 chart-check --strict。
-    markdown = run_as(m1, 'nmk', 'overview', '--markdown')
-    md = File.join(@shots, 'overview.md')
-    File.write(md, markdown)
-    %w[```g6 ```chart 阻塞清单 在途变更 c3 前置未完成].each do |needle|
-      fail("markdown lacks #{needle}") unless markdown.include?(needle)
-    end
-    fail('markdown should have two charts') unless markdown.scan('```chart').size == 2
-    # O-39：一个变更一行：c5 的「未就绪」与 k3 的 worktree 排队（O-47）在同一行。
-    attention = markdown[/#### 阻塞清单\n(.*?)#### 在途变更/m, 1].to_s
-    c5_rows = attention.lines.select { |line| line.start_with?('| c5 |') }
-    fail("c5 should have one block-list row: #{c5_rows}") unless c5_rows.size == 1 &&
-      c5_rows.first.include?('前置未完成') && c5_rows.first.include?('等 worktree：前面 0 个')
-    changes = attention.lines.select { |line| line.match?(/\A\| c\d+ \|/) }.map { |line| line.split('|')[1].strip }
-    fail("a change has more than one block-list row: #{changes}") unless changes.uniq.size == changes.size
-    # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
-    fail('the overview graph lacks autoFit') unless markdown.include?('"autoFit": "view"')
-    puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
-    # O-47：k3 的 K 卡片显示排队位置。
-    until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
-    puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'
-
-    out, err, status = Open3.capture3({'HOME' => @home}, @binary, 'chart-check', '--strict', md, '--render')
-    fail("chart-check --strict failed:\n#{out}\n#{err}") unless status.success?
-    File.write(File.join(@shots, 'chart-check.txt'), out + err)
-    puts 'PASS markdown: the overview blocks pass chart-check --strict --render'
-
-    # 3. 状态变化：M block c6 -> 同一面板原地更新（面板停在表格处）。
-    # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
-    row_c6 = /c6\s+infra\/orbit-deploy/
-    fail('c6 already blocked') if screen.match?(row_c6)
-    reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境'))
-    fail("block failed: #{reply}") unless reply['held'] == 'm1'
-    updated = until_true('the overview did not update in place') do
-      t = screen
-      t if t.match?(row_c6)
-    end
-    save_screen('02-tui-updated')
-    tabs = updated.scan('NMK 全局视图').size
-    fail("expected one overview panel, saw #{tabs}:\n#{updated}") unless tabs == 1
-    puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
-
-    # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与
-    # release/1.0、各仓库都分得开；
-    # 各块从上到下排，向下滚能看到两张表。
-    tmux('resize-window', '-t', 'ov', '-x', '140', '-y', '64')
-    narrow = until_true('narrow overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 150 } }
-    row = narrow.lines.index { |line| line.include?('NMK 全局视图') }
-    x = column(narrow.lines[row], 'NMK 全局视图') + 2
-    lanes = until_true('narrow panel lacks distinct lane labels', 30) do
-      t = screen
-      next t if t.match?(/api · rel/) && t.include?('api · main') && t.include?('cli · main')
-      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<64;#{x};#{row + 4}M" * 10)
-      sleep 0.3
-      nil
-    end
-    File.write(File.join(@shots, '03-tui-narrow-lanes.txt'), lanes)
-    bottom = until_true('narrow panel lacks both tables', 30) do
-      t = screen
-      next t if t.include?('在途变更') && t.match?(/c3\s+apps\/orbit-web/) && t.match?(/c6\s+infra\/orbit-deploy/)
-      tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
-      sleep 0.3
-      nil
-    end
-    File.write(File.join(@shots, '03b-tui-narrow-tables.txt'), bottom)
-    # O-39：关系图块不再声明 760px：画布就是面板的可见宽度，放不下时在图里平移（图自己的提示
-    # 「▸ 1–<可见宽>/<图宽>」），而不是靠面板横向滚动露出一截。表格的最小宽度仍可能让面板横向滚动。
-    graph_hint = [narrow, lanes, bottom].join("\n")[/[◂ ][▸ ] 1–(\d+)\/(\d+)/]
-    if graph_hint
-      seen, total = graph_hint.match(/1–(\d+)\/(\d+)/).captures.map(&:to_i)
-      # 面板横向滚动（表格更宽时）的可见列数与图的视口一致：图按面板宽度排、在图里平移。
-      visible = [narrow, lanes, bottom].join("\n")[/↔ 1-(\d+)\//, 1]&.to_i
-      fail("the graph viewport #{seen} is not the panel width #{visible}: #{graph_hint}") if visible && seen != visible
-      puts "PASS O-39 graph: autoFit picks the narrowest layout (#{total} columns) and pans inside the #{seen}-column panel"
-    end
-    puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling (#{@shots}/03-tui-narrow-lanes.txt)"
-    tmux('kill-server')
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30'])
+  tmux('new-session', '-d', '-x', '240', '-y', '64', '-c', @workspace, '-s', 'ov', "exec #{command}")
+  found = until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).map { |f| File.dirname(f) }.first
   end
-
-  # 4. GUI：工作区节点汇总页的按钮打开面板；block 后原地更新；截图 + OCR。
-  # 新的台账副本：c6 的阻塞项去掉，GUI 里再加一次。
-  state = JSON.parse(File.read(@store))
-  state['workspaces'][0]['nmk']['changes']['c6']['blocks'] = []
-  # GUI 段不测排队：去掉 k3 与 c5 的派工（K 数仍是 2，统计卡「0/2」）。
-  state['workspaces'][0]['nmk']['workers'].delete('k3')
-  state['workspaces'][0]['nmk']['changes']['c5']['workers'] = []
-  state['workspaces'][0]['nmk']['changes']['c5']['dispatch_rounds'] = {}
-  File.write(@store, state.to_json)
-  captures = File.join(@tmp, 'target', 'gsdv-screenshots')
-  request_file = File.join(captures, 'capture.request')
-  ocr = File.join(@tmp, 'ocr')
-  swift = File.join(@tmp, 'ocr.swift')
-  FileUtils.mkdir_p(captures)
-  File.write(swift, <<~'SWIFT')
-    import AppKit
-    import Foundation
-    import ImageIO
-    import Vision
-    // Window points: the frame is in device pixels, the clicks in points (display scale).
-    let url = URL(fileURLWithPath: CommandLine.arguments[1])
-    let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithURL(url as CFURL, nil)!, 0, nil)!
-    let ratio = NSScreen.main?.backingScaleFactor ?? 2
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    // Languages from argv[2] ("zh-Hans,en-US"); English alone reads Latin controls best.
-    request.recognitionLanguages = CommandLine.arguments.count > 2 ? CommandLine.arguments[2].components(separatedBy: ",") : ["en-US"]
-    request.usesLanguageCorrection = false
-    try VNImageRequestHandler(cgImage: image).perform([request])
-    var rows: [[Any]] = []
-    for observation in request.results ?? [] {
-      guard let candidate = observation.topCandidates(1).first else { continue }
-      let box = observation.boundingBox
-      rows.append([candidate.string,
-                   Int(box.midX * CGFloat(image.width) / ratio),
-                   Int((1 - box.midY) * CGFloat(image.height) / ratio)])
-    }
-    // The window size in points, for controls placed from its edges.
-    rows.append(["__size__", Int(CGFloat(image.width) / ratio), Int(CGFloat(image.height) / ratio)])
-    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: rows))
-  SWIFT
-  fail('unable to compile OCR helper') unless system('swiftc', swift, '-o', ocr)
-  request = lambda do |verb|
-    latest = File.join(captures, 'latest.txt')
-    previous = File.exist?(latest) && File.read(latest).strip
-    File.write(request_file + '.new', verb)
-    File.rename(request_file + '.new', request_file)
-    until_true(verb) do
-      next unless File.exist?(latest)
-      name = File.read(latest).strip
-      name if name != previous.to_s && File.file?(name) && File.size(name).positive?
-    end
-  end
-  # OCR 行 [文字, x, y]（窗口点）；zh 为真时同时识别简体中文（慢，约 30 秒）。
-  texts = lambda do |file, zh = false|
-    out, err, status = Open3.capture3(ocr, file, zh ? 'zh-Hans,en-US' : 'en-US')
-    fail(err) unless status.success?
-    JSON.parse(out)
-  end
-    # The docked panel takes the right ~40% of the window. The workspace summary in the middle also
-  # has cells like 「0/2」 (orbit-api steps) right of 560 points: a wheel there never reached the
-  # panel, which is why this GUI part used to time out on 「GUI block list and open changes」.
-  panel_x = ->(rows) { (rows.find { |text, _, _| text == '__size__' }&.dig(1) || 1560) * 0.6 }
-  in_panel = ->(rows, x) { x > panel_x.(rows) }
-  panel_text = ->(rows) { rows.select { |_, x, _| in_panel.(rows, x) }.map(&:first).join("\n") }
-  shot = lambda do |name, zh = false|
-    frame = request.('capture')
-    FileUtils.cp(frame, File.join(@shots, "#{name}.png"))
-    [frame, texts.(frame, zh)]
-  end
-  FileUtils.rm_rf(@log)
-  FileUtils.mkdir_p(@log)
-  gui_env = {'PATH' => bin + File::PATH_SEPARATOR + ENV.fetch('PATH'), 'HOME' => @home, 'TMPDIR' => root,
-             'NMK_FIXTURE_DIR' => @log, 'GSDV_SCREENSHOT_REQUEST_POLL' => '1', 'GSDV_STORE_PATH' => @store,
-             'LANG' => 'en_US.UTF-8', 'TERM' => 'xterm-256color', 'GSDV_NMK_MIN_FREE_MB' => '1'}
-  gui_log = File.join(@tmp, 'gui.log')
-  gui = Process.spawn(gui_env, @binary, chdir: @tmp, out: gui_log, err: [:child, :out], unsetenv_others: true)
-  request.('focus:on')
+  fail("NMK folder #{found} is not the fixture's #{@nmk_dir}: the XXH3 helper is wrong") unless found == @nmk_dir
   m1 = identity('m1')
-  workspace_row = until_true('GUI workspace row', 120) do
-    _, rows = shot.('03-gui-nmk')
-    rows.find { |text, _, _| text.match?(/Workspace ws/i) }
+
+  # 1. 右键快捷操作 -> NMK overview：面板渲染图、图表与表格。
+  until_true('NMK view did not load') { screen.include?('Workspace ws') }
+  until_true('quick actions lack NMK overview') do
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<2;120;40M\e[<2;120;40m")
+    sleep 0.5
+    screen.include?('NMK overview') || (tmux('send-keys', '-t', 'ov:0.0', 'Escape') && false)
   end
-  # 点工作区行：汇总页（带「NMK overview」按钮）进入工作区。先看再点：点完等下一帧画出来再
-  # 判断，不连点。OCR 的行时而带上「>_」：点它的中点，没中就左右挪一点再试。
-  offsets = [0, 15, -10].cycle
-  button = until_true('GUI overview button', 180) do
-    _, rows = shot.('04-gui-summary')
-    found = rows.find { |text, _, _| text.match?(/NMK overview/i) }
-    unless found
-      request.("click:#{workspace_row[1] + offsets.next},#{workspace_row[2]}")
-      request.('pointer:900,600')
-      sleep 1.5
-    end
-    found
+  click('NMK overview')
+  # 面板上半部：统计、车道与 K 时间线并排、关系图。
+  opened = until_true('overview panel did not render', 60) do
+    t = screen
+    t if t.include?('NMK 全局视图') && t.include?('车道') && t.include?('K 忙闲') && t.include?('k1') &&
+         t.include?('需求与引用') && t.include?('待验')
   end
-  stat = nil
-  # 小号中文 OCR 读得不稳：拉丁字符（变更号、仓库名、K、坐标轴）证明图表与表格画出来了，
-  # 中文只取标题里读得稳的词。
-  until_true('GUI overview panel did not render', 240) do
-    # 点「NMK overview」（再点只是把同一面板带到前台），直到面板出现在右侧。
-    request.("click:#{button[1]},#{button[2]}")
-    request.('pointer:900,600')
-    sleep 2
-    _, rows = shot.('05-gui-overview')
-    labels = panel_text.(rows)
-    # 汇总页（中间）也有仓库名：只认面板独有的字（统计「0/2」、K 时间线的 K 名）。
-    found = [%r{0/2}, /k[12]/i].all? { |token| labels.match?(token) }
-    stat = rows.find { |text, x, _| text.include?('0/2') && in_panel.(rows, x) } if found
-    found &&= !stat.nil?
-    button = rows.find { |text, _, _| text.match?(/NMK overview/i) } || button unless found
-    found
+  # c3 的合入被 gsdv 挡住（前置未完成）：台账有 Land 阻塞项。
+  until_true('c3 has no prerequisite Land block') do
+    registry.dig('changes', 'c3', 'blocks').to_a.any? { |b| b['action'] == 'land' && b['reason'].start_with?('前置未完成') }
   end
-  # 面板上半部：车道与 K 时间线并排（拉丁字符：K 名、车道名）。
-  until_true('GUI lane chart and K timeline', 180) do
-    _, rows = shot.('05b-gui-charts')
-    labels = panel_text.(rows)
-    [/k1/i, /k2/i, %r{release/1\.0}].all? { |token| labels.match?(token) }
+  save_screen('01-tui-overview')
+  # 表格在关系图下面：在面板里向下滚（滚轮落在统计行上，不在图上）。
+  row = opened.lines.index { |line| line.include?('K 忙 / 总数') }
+  x = column(opened.lines[row], 'K 忙 / 总数') + 2
+  tables = until_true('panel lacks the block list and the open changes', 30) do
+    t = screen
+    next t if t.include?('阻塞清单') && t.include?('在途') && t.match?(/c3\s+apps\/orbit-web/) && t.include?('c5')
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 1}M" * 5)
+    sleep 0.3
+    nil
   end
-  until_true('GUI overview headings', 180) do
-    _, rows = shot.('05b-gui-charts', true)
-    labels = panel_text.(rows)
-    labels.match?(/车道/) && labels.match?(/忙/)
+  fail("TUI panel shows unresolved N IDs:\n#{tables}") if tables.match?(/\bn-[0-9a-f]{16}/)
+  File.write(File.join(@shots, '01b-tui-tables.txt'), tables)
+  puts "PASS TUI: quick actions open the overview; lane chart, K timeline, graph, block list and open changes render (#{@shots}/01-tui-overview.txt, 01b-tui-tables.txt)"
+
+  # 2. Markdown 输出的图块通过 chart-check --strict。
+  markdown = run_as(m1, 'nmk', 'overview', '--markdown')
+  md = File.join(@shots, 'overview.md')
+  File.write(md, markdown)
+  %w[```g6 ```chart 阻塞清单 在途变更 c3 前置未完成].each do |needle|
+    fail("markdown lacks #{needle}") unless markdown.include?(needle)
   end
-  # 表格在关系图下面：在统计卡上（不在关系图上，图自己吃滚轮）向下滚。
-  _, rows = shot.('05b-gui-charts')
-  card = rows.find { |text, x, _| text.include?('0/2') && in_panel.(rows, x) } || fail('GUI stat card 0/2 not found')
-  # 阻塞清单里 c6 的行：需求是 infra/orbit-deploy、被挡的是「m1 的工作」，同一行既有 orbit-deploy 又有 m1
-  # （OCR 常把小号的 c 读成括号，不认变更号）。
-  c6_held = lambda do |rows|
-    rows.any? do |text, x, y|
-      in_panel.(rows, x) && text.match?(%r{infra/orbit-deploy}) &&
-        (text.match?(/m1/) || rows.any? { |other, ox, oy| (oy - y).abs < 6 && ox > x && other.match?(/m1/) })
-    end
+  fail('markdown should have two charts') unless markdown.scan('```chart').size == 2
+  # O-39：一个变更一行：c5 的「未就绪」与 k3 的 worktree 排队（O-47）在同一行。
+  attention = markdown[/#### 阻塞清单\n(.*?)#### 在途变更/m, 1].to_s
+  c5_rows = attention.lines.select { |line| line.start_with?('| c5 |') }
+  fail("c5 should have one block-list row: #{c5_rows}") unless c5_rows.size == 1 &&
+    c5_rows.first.include?('前置未完成') && c5_rows.first.include?('等 worktree：前面 0 个')
+  changes = attention.lines.select { |line| line.match?(/\A\| c\d+ \|/) }.map { |line| line.split('|')[1].strip }
+  fail("a change has more than one block-list row: #{changes}") unless changes.uniq.size == changes.size
+  # O-39：关系图按 G6 语义适应画布（autoFit），图块不声明宽度。
+  fail('the overview graph lacks autoFit') unless markdown.include?('"autoFit": "view"')
+  puts 'PASS O-39/O-47: one block-list row per change (c5 未就绪 + k3 等 worktree：前面 0 个 in one row); the graph declares autoFit'
+  # O-47：k3 的 K 卡片显示排队位置。
+  until_true('the K3 card lacks 等 worktree') { screen.include?('等 worktree：前面 0 个') }
+  puts 'PASS O-47: the K card of a K waiting for a free worktree shows 等 worktree：前面 0 个'
+
+  out, err, status = Open3.capture3({'HOME' => @home}, @binary, 'chart-check', '--strict', md, '--render')
+  fail("chart-check --strict failed:\n#{out}\n#{err}") unless status.success?
+  File.write(File.join(@shots, 'chart-check.txt'), out + err)
+  puts 'PASS markdown: the overview blocks pass chart-check --strict --render'
+
+  # 3. 状态变化：M block c6 -> 同一面板原地更新（面板停在表格处）。
+  # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
+  row_c6 = /c6\s+infra\/orbit-deploy/
+  fail('c6 already blocked') if screen.match?(row_c6)
+  reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境'))
+  fail("block failed: #{reply}") unless reply['held'] == 'm1'
+  updated = until_true('the overview did not update in place') do
+    t = screen
+    t if t.match?(row_c6)
   end
-  # 一次滚过关系图（滚完后那个位置可能落在图上，图会把滚轮当缩放）。
-  request.("wheel:#{card[1]},#{card[2]},0,-2000")
-  tables = until_true('GUI block list and open changes', 120) do
-    sleep 1
-    _, rows = shot.('05c-gui-tables')
-    labels = panel_text.(rows)
-    # The change IDs are small: OCR reads 「c3」 as 「(3」. The requirement paths (apps/…) appear only
-    # in the two tables, so they prove the rows of c3 (web) and c5 (cli) are painted.
-    rows if labels.match?(%r{apps/orbit-web}) && labels.match?(%r{apps/orbit-cli})
+  save_screen('02-tui-updated')
+  tabs = updated.scan('NMK 全局视图').size
+  fail("expected one overview panel, saw #{tabs}:\n#{updated}") unless tabs == 1
+  puts "PASS update: after M blocks c6 the same panel gains its block row in place (#{@shots}/02-tui-updated.txt)"
+
+  # O-39：窄面板（终端 140 列，面板约 50 列）：车道标签去掉共有前缀 orbit-，api 的 main 与
+  # release/1.0、各仓库都分得开；
+  # 各块从上到下排，向下滚能看到两张表。
+  tmux('resize-window', '-t', 'ov', '-x', '140', '-y', '64')
+  narrow = until_true('narrow overview did not repaint') { t = screen; t if t.include?('NMK 全局视图') && !t.lines.any? { |l| l.length > 150 } }
+  row = narrow.lines.index { |line| line.include?('NMK 全局视图') }
+  x = column(narrow.lines[row], 'NMK 全局视图') + 2
+  lanes = until_true('narrow panel lacks distinct lane labels', 30) do
+    t = screen
+    next t if t.match?(/api · rel/) && t.include?('api · main') && t.include?('cli · main')
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<64;#{x};#{row + 4}M" * 10)
+    sleep 0.3
+    nil
   end
-  fail('c6 already held in the GUI block list') if c6_held.(tables)
-  puts "PASS GUI: the workspace node's NMK overview button opens the panel: graph, lane chart, K timeline and tables (#{@shots}/05-gui-overview.png, 05b-gui-charts.png, 05c-gui-tables.png)"
-  run_as(m1, 'nmk', 'block', 'c6', '等部署环境')
-  until_true('GUI overview did not update in place', 240) do
-    _, rows = shot.('06-gui-updated')
-    c6_held.(rows)
+  File.write(File.join(@shots, '03-tui-narrow-lanes.txt'), lanes)
+  bottom = until_true('narrow panel lacks both tables', 30) do
+    t = screen
+    next t if t.include?('在途变更') && t.match?(/c3\s+apps\/orbit-web/) && t.match?(/c6\s+infra\/orbit-deploy/)
+    tmux('send-keys', '-l', '-t', 'ov:0.0', "\e[<65;#{x};#{row + 4}M" * 5)
+    sleep 0.3
+    nil
   end
-  puts "PASS GUI update: after M blocks c6 the same panel gains its block row in place (#{@shots}/06-gui-updated.png)"
+  File.write(File.join(@shots, '03b-tui-narrow-tables.txt'), bottom)
+  # O-39：关系图块不再声明 760px：画布就是面板的可见宽度，放不下时在图里平移（图自己的提示
+  # 「▸ 1–<可见宽>/<图宽>」），而不是靠面板横向滚动露出一截。表格的最小宽度仍可能让面板横向滚动。
+  graph_hint = [narrow, lanes, bottom].join("\n")[/[◂ ][▸ ] 1–(\d+)\/(\d+)/]
+  if graph_hint
+    seen, total = graph_hint.match(/1–(\d+)\/(\d+)/).captures.map(&:to_i)
+    # 面板横向滚动（表格更宽时）的可见列数与图的视口一致：图按面板宽度排、在图里平移。
+    visible = [narrow, lanes, bottom].join("\n")[/↔ 1-(\d+)\//, 1]&.to_i
+    fail("the graph viewport #{seen} is not the panel width #{visible}: #{graph_hint}") if visible && seen != visible
+    puts "PASS O-39 graph: autoFit picks the narrowest layout (#{total} columns) and pans inside the #{seen}-column panel"
+  end
+  puts "PASS O-39 narrow panel: lanes read api · main / api · release/1.0 / cli · main (shared prefix dropped), the block list and open changes are reachable by scrolling (#{@shots}/03-tui-narrow-lanes.txt)"
+  tmux('kill-server')
 ensure
-  if gui
-    Process.kill('TERM', gui) rescue nil
-    Process.wait(gui) rescue nil
-  end
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL) unless @keep
   FileUtils.rm_rf(File.join(@tmp, 'r')) unless @keep
 end

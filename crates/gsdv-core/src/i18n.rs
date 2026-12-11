@@ -714,7 +714,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Close Workspace Failed" => "关闭工作区失败",
         "Subagent already exists in target workspace" => "目标工作区已存在该子 Agent",
         "Screenshot failed: {error}" => "截图失败：{error}",
-        "Screenshot request file failed: {error}" => "截图请求文件失败：{error}",
         "Reveal Failed" => "显示失败",
         "Create Markdown Failed" => "新建 Markdown 失败",
         "Create Folder Failed" => "新建文件夹失败",
@@ -1481,9 +1480,6 @@ fn japanese_text(source: &'static str) -> &'static str {
             "対象ワークスペースに同じサブ Agent が既に存在します"
         }
         "Screenshot failed: {error}" => "スクリーンショットに失敗しました: {error}",
-        "Screenshot request file failed: {error}" => {
-            "スクリーンショット要求ファイルに失敗しました: {error}"
-        }
         "Reveal Failed" => "表示に失敗しました",
         "Create Markdown Failed" => "Markdown 作成に失敗しました",
         "Create Folder Failed" => "フォルダ作成に失敗しました",

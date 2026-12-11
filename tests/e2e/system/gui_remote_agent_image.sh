@@ -3,7 +3,7 @@
 # puts the image on the window clipboard and then writes the paste key (Ctrl+V, 0x16) to the Agent
 # PTY, answering 200; a malformed image is refused with 400. The stub Agent records raw PTY bytes.
 # The user's text clipboard is saved before and restored after (the test copies an image).
-# Example: sh tests/e2e/third_party/gui_remote_agent_image.sh target/debug/gsdv
+# Example: sh tests/e2e/system/gui_remote_agent_image.sh target/debug/gsdv
 set -eu
 cd "$(dirname "$0")/../../.."
 exec ruby - "$@" <<'RUBY'

@@ -22,4 +22,4 @@ mod repaint_gate;
 mod terminal_host;
 mod theme;
 
-pub use app::run;
+pub use app::{new_app, run};
