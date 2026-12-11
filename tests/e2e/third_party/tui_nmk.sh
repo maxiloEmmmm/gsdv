@@ -182,14 +182,16 @@ def click_role_effort(role)
   tmux('send-keys', '-l', '-t', @target, "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
 end
 
-# Choose one Agent's provider through its own right-click menu.
+# Type one Agent's provider through its right-click menu: Set model provider -> Other... (free text).
 def open_model_provider(label)
   line, y = shown(label).lines.each_with_index.find { |row, _| row.include?(label) }
   x = line.index(label) + 2
   tmux('send-keys','-l','-t',@target,"\e[<2;#{x};#{y+1}M\e[<2;#{x};#{y+1}m")
-  shown('Set model provider...')
-  click('Set model provider...')
   shown('Set model provider')
+  click('Set model provider')
+  shown('Other...')
+  click('Other...')
+  shown('Value')
 end
 
 # Read the native CLI descendants of the test pane without including the shared daemon.

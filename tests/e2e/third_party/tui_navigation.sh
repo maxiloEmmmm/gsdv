@@ -223,7 +223,7 @@ Stop agent|■
 Spotlight registration|★
 Restart agent|↻
 Set model...|┤M├
-Set model provider...|●─●
+Set model provider|●─●
 Set work-dir...|└─┘
 Set Code work-dir...|└#┘
 Effort|▂▄▆
