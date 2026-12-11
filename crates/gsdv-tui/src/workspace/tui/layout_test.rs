@@ -34,6 +34,7 @@ fn render(width: u16) -> Vec<String> {
         charts: &mut blocks,
         viewport_rows: rect.height,
         focused: None,
+        hovered: None,
         hit_regions: &mut hit_regions,
         now: Instant::now(),
     };

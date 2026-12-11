@@ -792,7 +792,7 @@ impl<'a> ChartRenderContext<'a> {
     /// 跟踪 mermaid 块的键盘焦点：`focused` 是这组块里当前（app 状态中）持有焦点的块。块的焦点与它
     /// 不一致时发 [`MarkdownChartCommand::DiagramFocus`]。
     ///
-    /// 示例：`.with_diagram_focus(None)` + 单击块 7 -> 命令 `(7, DiagramFocus(true))`。
+    /// 示例：`.with_diagram_focus(None)` + 点块 7 的 `keys` 徽标 -> 命令 `(7, DiagramFocus(true))`。
     pub(crate) fn with_diagram_focus(mut self, focused: Option<u64>) -> Self {
         self.diagram_focus = Some(focused);
         self

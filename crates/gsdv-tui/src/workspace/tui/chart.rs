@@ -650,11 +650,13 @@ impl ChartPointer {
         })
     }
 
-    /// mermaid 块的鼠标路由（同一套焦点 / 拖动状态，宿主按目标块是 mermaid 时调用）：按下取得焦点并开始拖动，
-    /// 拖动平移、松开结束；有焦点时滚轮纵向、Shift + 滚轮（或横向滚轮）横向，图没有动时交还预览；
-    /// 其余事件（悬停、离开）按图表规则。
+    /// 图块（mermaid / g6）的鼠标路由（同一套焦点 / 拖动状态，宿主按目标块是图块时调用）：按下开始拖动（g6
+    /// 松开没移动算单击），拖动平移、松开结束；焦点（键盘模式）只经右上角的键盘模式徽标（[`super::diagram::keys_badge`]）
+    /// 进入 / 退出，按在图的其他地方不改焦点，按在别的块或块外释放焦点；有焦点时滚轮纵向、Shift + 滚轮（或横向
+    /// 滚轮）横向，图没有动时交还预览；其余事件（悬停、离开）按图表规则。
     ///
-    /// 示例：在图上按下 -> `Consumed([Diagram(Press)])` 且取得焦点；没焦点的滚轮 -> `PassThrough`。
+    /// 示例：在图上按下 -> `Consumed([Diagram(Press)])`，焦点不变；按徽标 -> `Consumed([])` 且取得焦点；
+    /// 没焦点的滚轮 -> `PassThrough`。
     pub(super) fn route_diagram(
         &mut self,
         event: &MouseEvent,
@@ -672,8 +674,23 @@ impl ChartPointer {
                 let Some(region) = hit else {
                     return self.route(event, None);
                 };
+                let target = (region.key.clone(), region.id);
+                let focused = self.focused.as_ref() == Some(&target);
+                let on_badge =
+                    super::diagram::keys_badge(region.x, region.y, region.width, focused)
+                        .is_some_and(|(x, y, w)| {
+                            event.row == y && (x..x + w).contains(&event.column)
+                        });
+                if on_badge {
+                    // 键盘模式只在这里切换：焦点归路由，图本身不因点击拿走键盘。
+                    self.focused = if focused { None } else { Some(target) };
+                    return ChartRoute::Consumed(Vec::new());
+                }
+                if !focused {
+                    // 按在另一个块上：之前进入键盘模式的块退出。
+                    self.focused = None;
+                }
                 let (x, y) = region.local(event.column, event.row);
-                self.focused = Some((region.key.clone(), region.id));
                 let input = command(&region, View::Press(x, y));
                 self.dragging = Some((region, (x, y), false));
                 ChartRoute::Consumed(vec![input])
@@ -830,6 +847,8 @@ pub(super) struct TuiChartRenderer<'a> {
     pub viewport_rows: u16,
     /// 获得焦点的块。
     pub focused: Option<u64>,
+    /// 指针所在的块（图块据此显示键盘模式徽标）。
+    pub hovered: Option<u64>,
     /// 命中区（按钮与图表区域）。
     pub hit_regions: &'a mut Vec<HitRegion>,
     /// 动画时钟。
@@ -996,6 +1015,28 @@ impl TuiChartRenderer<'_> {
             focused,
             self.now,
         ) {
+            // 键盘模式徽标：指针在图上或已进入时画在可见区域第一行右侧（点它进入 / 退出，见 `route_diagram`）。
+            if (focused || self.hovered == Some(block.id))
+                && rect.height > 0
+                && let Some((x, y, _)) =
+                    super::diagram::keys_badge(rect.x, rect.y, rect.width, focused)
+            {
+                // 没进入时深蓝底浅蓝字（与选中元素的浅蓝底区分开），进入后与焦点提示同色。
+                let (fg, bg) = if focused {
+                    ((255, 255, 255), (37, 99, 235))
+                } else {
+                    ((191, 219, 254), (30, 58, 138))
+                };
+                styled_overlay_text(
+                    lines,
+                    y,
+                    x,
+                    super::diagram::KEYS_BADGE[usize::from(focused)],
+                    fg,
+                    bg,
+                    false,
+                );
+            }
             self.hit_regions.push(HitRegion {
                 rect,
                 left: Some(HitAction::ChartArea(ChartRegion {

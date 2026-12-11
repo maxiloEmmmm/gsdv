@@ -264,6 +264,8 @@ pub(super) struct PanelView {
     )>,
     /// 获得焦点的 md 块图（与预览共用 `ChartPointer` 的焦点；绘制前从它复制，用来画焦点提示）。
     pub focused_chart: Option<(String, u64)>,
+    /// 指针所在的 md 块图（绘制前从 `ChartPointer` 复制，图块据此画键盘模式徽标）。
+    pub hovered_chart: Option<(String, u64)>,
 }
 
 /// md 块里 ```chart 的后台构建请求：(workbench key, 请求)。
@@ -756,6 +758,7 @@ fn measure(
                 charts: &mut entry.charts,
                 viewport_rows: viewport,
                 focused: None,
+                hovered: None,
                 hit_regions: &mut hits,
                 now: Instant::now(),
             };
@@ -1087,6 +1090,11 @@ fn draw_block(
                 .as_ref()
                 .filter(|(focused, _)| *focused == key)
                 .map(|(_, id)| *id);
+            let hovered = view
+                .hovered_chart
+                .as_ref()
+                .filter(|(hovered, _)| *hovered == key)
+                .map(|(_, id)| *id);
             let entry = view.markdown.entry(key.clone()).or_default();
             let screen_y = ctx.top + (visible_start - ctx.scroll) as u16;
             let mut scroll = visible_start - vy;
@@ -1095,6 +1103,7 @@ fn draw_block(
                 charts: &mut entry.charts,
                 viewport_rows: ctx.view_rows as u16,
                 focused,
+                hovered,
                 hit_regions: ctx.hit_regions,
                 now: ctx.now,
             };
@@ -1900,6 +1909,7 @@ impl TuiState {
         }
         let workspace = Self::active_workspace_key(app);
         self.panel_view.focused_chart = self.markdown_workbenches.chart_pointer.focused.clone();
+        self.panel_view.hovered_chart = self.markdown_workbenches.chart_pointer.hovered.clone();
         draw_panel(
             &mut self.panel_view,
             frame,

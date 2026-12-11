@@ -4,7 +4,7 @@
 //! cd crates/eguidiagram && cargo run --release --features demo --example browse -- a.mmd [b.mmd …]
 //! ```
 //!
-//! 点图取得焦点；拖动 / 滚轮（有焦点时）平移，Ctrl/Cmd + 滚轮以指针为中心缩放，方向键平移，`+` / `-`
+//! 点右上角 `keys` 徽标取得焦点；拖动 / 滚轮（有焦点时）平移，Ctrl/Cmd + 滚轮以指针为中心缩放，方向键平移，`+` / `-`
 //! 缩放，`0` 适应宽度，`1` 原尺寸，双击在两者间切换，点小地图跳转。
 
 use eguidiagram::view::{Browse, Options, show};
@@ -32,7 +32,7 @@ impl eframe::App for Demo {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.label("Click a diagram to focus it. Drag / wheel pan, Ctrl+wheel zoom, arrows, + - 0 1, double-click, minimap.");
+                ui.label("Click the keys badge (top right) to focus a diagram. Drag / wheel pan, Ctrl+wheel zoom, arrows, + - 0 1, double-click, minimap.");
                 for (name, geom, state) in &mut self.items {
                     ui.heading(name.as_str());
                     match geom {

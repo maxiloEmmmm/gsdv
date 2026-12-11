@@ -8,14 +8,16 @@
 //! - 测量（Markdown 解析缓存）按块宽度挑第一档放得下的排版；都放不下时用正常间距的第一档（与
 //!   `TermDiagram::render` 相同）。块高度是图高，最多 [`max_view_rows`]（预览可见行数的四分之三）；图比这个
 //!   视口大时下面多一行浏览提示。
-//! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：点击取得焦点（焦点、
-//!   拖动、Esc 释放与图表相同），然后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 /
-//!   Shift + 滚轮横向、拖动；`m` 开关小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常
-//!   滚动预览，图滚到头时也把滚轮交还预览。
+//! - 放得下的图直接把字符格拷进帧里（居中）。放不下时用 `termdiagram::view` 浏览：拖动平移不需要焦点；
+//!   键盘模式只经右上角的 [`KEYS_BADGE`] 徽标进入（指针在可交互的图上或已进入时显示；再点徽标、Esc、点别处
+//!   退出），之后方向键 / `hjkl` 平移、PgUp / PgDn 翻页、Home / End、滚轮纵向 / Shift + 滚轮横向；`m` 开关
+//!   小地图；时序图滚过参与者行时把它钉在视口顶部。没有焦点时滚轮照常滚动预览，图滚到头时也把滚轮交还预览。
+//!   点 / 拖图本身不改焦点：键盘留给原来的输入目标（终端、编辑区）。
 //! - g6 块总是可交互（`termdiagram::interact`，状态机与命中索引与 GUI 共用 `vizcomp::graph`）：点击选中、
-//!   再点一次（400ms 内同一格）折叠 / 展开、指针悬停高亮邻居；有焦点时 Tab / Shift+Tab 在节点间移光标、
-//!   空格 / 回车选中、`c` 折叠 / 展开光标处，Esc 清空选中并释放焦点。折叠 / 展开带覆盖在后台重排
-//!   （`g6::toggle_collapse` + `g6::parse_state`）。终端里不拖元素（拖动总是平移）。
+//!   再点一次（400ms 内同一格）折叠 / 展开、指针悬停高亮邻居，图例项按 legend 的 `trigger` 悬停 / 单击；
+//!   键盘模式里 Tab / Shift+Tab 在节点与图例项间移光标、空格 / 回车选中（图例项上是单击它）、`c` 折叠 / 展开
+//!   光标处，Esc 清空选中并退出。折叠 / 展开带覆盖在后台重排（`g6::toggle_collapse` + `g6::parse_state`）。
+//!   终端里不拖元素（拖动总是平移）。
 //! - 解析错误画内联错误框（块内行列与改法建议）；警告不显示（`validate` / chart-check 报告）。
 //!
 //! 动画（`termdiagram::anim::Animator`，每个画过的块一个；放得下与浏览两条路径都按它每帧画视口，命中、
@@ -353,6 +355,18 @@ pub(super) enum DiagramInput {
 
 /// 双击判定：两次单击间隔。
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// 键盘模式徽标的文字：没进入时 / 进入后（画在可交互图块可见区域的第一行右侧）。
+pub(super) const KEYS_BADGE: [&str; 2] = [" keys ", " keys · Esc "];
+
+/// 键盘模式徽标在屏幕上的位置：可交互区域 `(x, y, width)` 第一行的右侧，返回 `(x, y, 宽)`；区域太窄
+/// （放不下徽标再留 4 列）时没有徽标。绘制与点击判定共用。
+///
+/// 示例：区域 `(10, 5, 40)`、没进入 -> `Some((44, 5, 6))`；区域宽 8 -> `None`。
+pub(super) fn keys_badge(x: u16, y: u16, width: u16, focused: bool) -> Option<(u16, u16, u16)> {
+    let w = KEYS_BADGE[usize::from(focused)].chars().count() as u16;
+    (width >= w + 4).then(|| (x + width - w, y, w))
+}
 
 /// g6 块的交互状态。
 struct GraphEntry {
@@ -1167,7 +1181,7 @@ impl DiagramBlocks {
     }
 }
 
-/// 浏览提示行：有焦点时白字蓝底，否则弱化色。示例：`draw_hint(lines, (0, 5), " ◂▸ 1–30/120 · click ", false)`。
+/// 浏览提示行：有焦点时白字蓝底，否则弱化色。示例：`draw_hint(lines, (0, 5), " ◂▸ 1–30/120 · drag ", false)`。
 fn draw_hint(lines: &mut [RenderLine], (x, y): (u16, u16), hint: &str, focused: bool) {
     let palette = tui_markdown_palette();
     let (fg, bg) = if focused {
@@ -1274,9 +1288,9 @@ fn error_title(lang: DiagramLang, info: &str) -> String {
     )
 }
 
-/// 浏览提示：可见范围（溢出的方向）与操作。没有焦点时提示点击，有焦点时列出按键。
+/// 浏览提示：可见范围（溢出的方向）与操作。没有焦点时提示拖动与右上角的键盘模式徽标，有焦点时列出按键。
 ///
-/// 示例：宽图、没焦点 -> ` ◂▸ 1–30/120 · click, ←/→ `；有焦点 -> ` ◂▸ 9–38/120 · Esc · ←→↑↓ hjkl … `。
+/// 示例：宽图、没焦点 -> ` ◂▸ 1–30/120 · drag · keys ↗ `；有焦点 -> ` ◂▸ 9–38/120 · Esc · ←→↑↓ hjkl … `。
 fn browse_hint(
     view: &vizcomp::pan_zoom::View,
     (vw, vh): (u16, u16),
@@ -1304,7 +1318,7 @@ fn browse_hint(
     if focused {
         format!(" {span} · Esc · ←→↑↓ hjkl PgUp/PgDn Home/End drag · m map ")
     } else {
-        format!(" {span} · click, ←/→ ↑/↓ ")
+        format!(" {span} · drag · keys ↗ ")
     }
 }
 

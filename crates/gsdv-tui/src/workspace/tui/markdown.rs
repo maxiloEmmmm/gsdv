@@ -328,6 +328,12 @@ pub(super) fn draw_markdown_workbench(
         .as_ref()
         .filter(|(focused_key, _)| focused_key == key)
         .map(|(_, id)| *id);
+    let hovered_chart = workbenches
+        .chart_pointer
+        .hovered
+        .as_ref()
+        .filter(|(hovered_key, _)| hovered_key == key)
+        .map(|(_, id)| *id);
     let Some(item) = workbenches.items.get_mut(key) else {
         return;
     };
@@ -435,6 +441,7 @@ pub(super) fn draw_markdown_workbench(
                 charts: &mut item.charts,
                 viewport_rows: 0,
                 focused: focused_chart,
+                hovered: hovered_chart,
                 hit_regions,
                 now: Instant::now(),
             };

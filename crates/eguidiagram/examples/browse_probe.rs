@@ -186,8 +186,11 @@ fn main() {
     let c = p.rect.center();
     p.step(wheel(c, 400.0, Modifiers::NONE));
     let c = p.rect.center();
-    let mut ev = button(c, true);
-    ev.extend(button(c, false));
+    // 焦点只经右上角的 `keys` 徽标取得：先把指针移到图上（徽标出现），再按徽标。
+    p.step(vec![Event::PointerMoved(c)]);
+    let badge = p.rect.right_top() + egui::vec2(-14.0, 15.0);
+    let mut ev = button(badge, true);
+    ev.extend(button(badge, false));
     let img = p.step(ev);
     save(&p, "02-click-focus", img, &mut log);
     let mut ev = key(Key::ArrowRight);

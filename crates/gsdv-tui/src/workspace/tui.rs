@@ -2905,6 +2905,7 @@ impl TuiState {
     fn route_chart_mouse(&mut self, event: &MouseEvent) -> bool {
         let hit = chart_region_at(&self.hit_regions, event.column, event.row);
         let focused_before = self.markdown_workbenches.chart_pointer.focused.clone();
+        let hovered_before = self.markdown_workbenches.chart_pointer.hovered.clone();
         // 拖动中按拖动的块，否则按指针下的块，决定走 mermaid 浏览映射还是图表映射。
         let target = self
             .markdown_workbenches
@@ -2920,7 +2921,9 @@ impl TuiState {
         } else {
             pointer.route(event, hit)
         };
-        if self.markdown_workbenches.chart_pointer.focused != focused_before {
+        // 焦点或悬停的块变了：重画（键盘模式徽标随它们出现 / 变化）。
+        let pointer = &self.markdown_workbenches.chart_pointer;
+        if pointer.focused != focused_before || pointer.hovered != hovered_before {
             self.dirty = true;
         }
         match route {

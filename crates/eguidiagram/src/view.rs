@@ -19,8 +19,12 @@
 //! | `+` / `-` | 有焦点 | 以中心缩放一档 |
 //! | `0` / `1` | 有焦点 | 适应宽度 / 原尺寸 |
 //! | 双击 | — | 适应宽度 ↔ 原尺寸 |
-//! | 单击 | — | 取得焦点；在小地图上 = 跳到那里 |
+//! | 单击 | — | 在小地图上 = 跳到那里（不取得焦点：键盘留给宿主原来的输入目标） |
+//! | 点右上角 `keys` 徽标 | 指针在图上或有焦点时显示 | 进入 / 退出键盘模式（取得 / 让出焦点） |
 //! | Esc | 有焦点 | 让出焦点（按键被吃掉，宿主与后面画的控件看不到） |
+//!
+//! 焦点只经徽标（或 egui 的 Tab 焦点切换）取得：点 / 拖图本身不改焦点，免得点一下图，宿主的终端、编辑区就收不到
+//! 按键。
 //!
 //! ```no_run
 //! # fn demo(ui: &mut egui::Ui, geom: &vizshape::geom::Geometry, state: &mut eguidiagram::view::Browse) {
@@ -568,8 +572,8 @@ pub fn paint_view_with(
 
 /// 浏览控件：占可用宽度、高度取 `min(图高 × 缩放, max_height)`；处理输入、更新 `state`、画出来。
 ///
-/// 焦点：单击取得焦点（只在点击那一帧请求，不每帧请求，免得打断输入法）；有焦点时方向键不再用于
-/// egui 的焦点切换。滚轮只在有焦点且图放不下时被吃掉，否则外层页面照常滚动。
+/// 焦点：点右上角 `keys` 徽标取得 / 让出（只在按下那一帧请求，不每帧请求，免得打断输入法）；点 / 拖图本身
+/// 不改焦点。有焦点时方向键不再用于 egui 的焦点切换。滚轮只在有焦点且图放不下时被吃掉，否则外层页面照常滚动。
 ///
 /// 示例：`show(ui, &geom, &style, &mut state, &Options::default())` -> 图的 `Response`（`changed()` 表示视图变了）。
 pub fn show(
@@ -605,6 +609,8 @@ pub fn show_with(
     let (height, gutters) = layout_height(geom, style, state, opts, width);
     let start = pan_zoom::start_point(geom)
         .map(|(x, y)| (x + f64::from(opts.pad), y + f64::from(opts.pad)));
+    // 分配前的焦点：按下徽标那一帧 egui 已因"点在别处"让出图的焦点，要按按下前的状态决定进 / 出键盘模式。
+    let focus_before = ui.memory(|m| m.focused());
     let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, height),
         Sense::click_and_drag().union(Sense::focusable_noninteractive()),
@@ -622,9 +628,7 @@ pub fn show_with(
         Some(v) => v,
     };
     state.last = Some((fr.content, fr.viewport));
-    if response.clicked() || response.drag_started() {
-        response.request_focus();
-    }
+    let badge = keys_badge(ui, &response, focus_before == Some(response.id));
     // Esc 释放焦点由图自己处理（焦点锁里包含 Esc，再在这里吃掉按键并让出焦点）。
     // 为什么：egui 默认在帧开始就因 Esc 清掉焦点，宿主在这一帧已看不出 Esc 是给图的，会把它当作自己的
     // Esc（终端发给 Agent、modal 关闭）；现在 Esc 那一帧焦点还在图上，且按键被吃掉，后面画的控件看不到。
@@ -731,7 +735,65 @@ pub fn show_with(
         (opts, focused, alpha),
         content,
     );
+    if let Some(b) = badge {
+        paint_keys_badge(ui.painter(), b, response.has_focus());
+    }
     response
+}
+
+/// 键盘模式徽标的文字：没进入时 / 进入后。
+const KEYS_BADGE: [&str; 2] = ["keys", "keys · Esc"];
+
+/// 键盘模式徽标（指针在图上或图有焦点时，视口右上角）：按下它进入 / 退出键盘模式。返回徽标框（不显示时 `None`）。
+/// 徽标是图之上的独立控件（只感知点击、不可聚焦），按在它上面不算按在图上。`was_focused` 是这一帧分配图之前
+/// 图是否有焦点。
+///
+/// 示例：指针在图上、按下徽标 -> 图取得焦点；有焦点时再按 -> 让出焦点。
+fn keys_badge(ui: &Ui, response: &Response, was_focused: bool) -> Option<Rect> {
+    let focused = response.has_focus() || was_focused;
+    if !(focused || response.contains_pointer()) {
+        return None;
+    }
+    let font = egui::FontId::proportional(11.0);
+    let text = KEYS_BADGE[usize::from(focused)];
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, Color32::BLACK)
+        .size()
+        .x
+        + 12.0;
+    let rect = response.rect;
+    if rect.width() < w + 24.0 || rect.height() < 28.0 {
+        return None;
+    }
+    let r = Rect::from_min_size(pos2(rect.max.x - 6.0 - w, rect.min.y + 6.0), vec2(w, 18.0));
+    let b = ui.interact(r, response.id.with("keys-badge"), Sense::CLICK);
+    if b.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+        if was_focused {
+            response.surrender_focus();
+        } else {
+            response.request_focus();
+        }
+    }
+    Some(r)
+}
+
+/// 画键盘模式徽标：没进入时浅底强调色字，进入后强调色底白字。示例：`paint_keys_badge(p, r, true)` -> 蓝底 "keys · Esc"。
+fn paint_keys_badge(painter: &Painter, r: Rect, focused: bool) {
+    let accent = Color32::from_rgb(0x25, 0x63, 0xEB);
+    let (fg, bg) = if focused {
+        (Color32::WHITE, accent)
+    } else {
+        (accent, Color32::from_rgb(0xDB, 0xEA, 0xFE))
+    };
+    painter.rect_filled(r, 4.0, bg);
+    painter.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        KEYS_BADGE[usize::from(focused)],
+        egui::FontId::proportional(11.0),
+        fg,
+    );
 }
 
 /// [`show`] 在 `width` 宽时占的高度（px）：`min(图高 × 缩放 + 横条边槽, max_height)`，至少 24。
