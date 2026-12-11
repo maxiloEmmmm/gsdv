@@ -1,7 +1,7 @@
-# Keyboard mode of a graph block (```mermaid / ```g6) in the TUI preview or a Live Panel, shared by the
-# TUI E2E scripts (pure bash; needs tui_quick_action.sh for tui_capture / tui_find_cell).
-# Clicking a graph never takes the keyboard; only its ` keys ` badge (top right, shown while the
-# pointer is on the graph) enters keyboard mode, which then shows ` keys · Esc `. tmux capture trims
+# Keyboard mode of a figure (```chart / ```mermaid / ```g6) in the TUI preview or a Live Panel, shared
+# by the TUI E2E scripts (pure bash; needs tui_quick_action.sh for tui_capture / tui_find_cell).
+# Clicking a figure never takes the keyboard; only its ` keys ` badge (top right, shown while the
+# pointer is on it) enters keyboard mode, which then shows ` keys · Esc `. tmux capture trims
 # trailing blanks, so the needles drop the badge's last space.
 
 # Screen row (1-based, TUI_ROW) and cell (1-based, TUI_COL) of the first ` keys ` badge in TUI_ROWS,

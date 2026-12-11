@@ -2,8 +2,9 @@
 
 A fenced code block with the `chart` info string holds a G2-compatible JSON spec
 and renders as a live chart in both the TUI and GUI previews. Hover for tooltips, click a legend
-item to filter, click a chart to focus it (then wheel / arrow keys / +/- go to the
-chart, Esc releases). A chart is a plain figure in the text flow (no header, buttons or border);
+item to filter. Clicking or dragging a chart never takes the keyboard: the keyboard-mode badge at
+its top right (shown while the pointer is on it) enters keyboard mode, where the wheel, arrows,
+Enter and +/- go to the chart; the badge, Esc or a click elsewhere leaves it. A chart is a plain figure in the text flow (no header, buttons or border);
 only a spec error shows an inline error box naming the file or spec and the reason.
 
 Writing charts (patterns, expressions, sizes, common mistakes): see

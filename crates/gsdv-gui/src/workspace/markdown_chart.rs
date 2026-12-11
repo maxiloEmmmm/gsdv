@@ -253,6 +253,8 @@ pub(crate) struct ChartPaintOutput {
     pub images: Vec<String>,
     /// 需要后台构建的场景（大图；小图已在本帧构建）。
     pub build: Option<eguichart::SceneJob>,
+    /// 画完后图表是否持有 egui 焦点（键盘模式）；只预建场景、没有画时为 `None`。
+    pub focused: Option<bool>,
 }
 
 /// 用 eguichart 画图表。
@@ -285,6 +287,7 @@ pub(crate) fn paint_chart(
         next_frame: response.next_frame,
         images: chart.chart.image_sources(),
         build: response.build,
+        focused: Some(response.response.has_focus()),
     }
 }
 
@@ -310,6 +313,7 @@ fn prefetch_chart(
         next_frame: None,
         images: Vec::new(),
         build: Some(job),
+        focused: None,
     })
 }
 
@@ -405,8 +409,8 @@ pub(crate) enum MarkdownChartCommand {
     DiagramView(Box<crate::workspace::diagram_view::DiagramView>),
     /// g6 块交互后要重排（拖动结束、折叠 / 展开）：app 编号后派发后台，结果经 `AppEvent::DiagramRelaid` 回来。
     DiagramRelayout(Box<crate::workspace::diagram::RelayoutJob>),
-    /// mermaid 块的键盘焦点变了（`true` = 单击后取得，`false` = Esc / 点别处后让出）。只有跟踪焦点的
-    /// 宿主（Live Panel，[`ChartRenderContext::with_diagram_focus`]）发；文档预览忽略。
+    /// 图（chart / mermaid / g6 块）的键盘焦点变了（`true` = 点 `keys` 徽标后取得，`false` = 再点徽标 / Esc / 点别处后
+    /// 让出）。只有跟踪焦点的宿主（Live Panel，[`ChartRenderContext::with_diagram_focus`]）发；文档预览忽略。
     DiagramFocus(bool),
 }
 
@@ -769,8 +773,8 @@ pub(crate) struct ChartRenderContext<'a> {
     pass: Option<u64>,
     /// 块所在表面的底色（Live Panel 的面板底色）；`None` = 预览底色。mermaid 浏览视口按它铺底。
     surface: Option<Color32>,
-    /// mermaid 键盘焦点跟踪：`None` = 不跟踪（文档预览）；`Some(f)` = 跟踪，`f` 是这组块里当前持有
-    /// 焦点的块（Live Panel：焦点持有期间 Agent 终端让出键盘）。
+    /// 图（chart / mermaid / g6 块）的键盘焦点跟踪：`None` = 不跟踪（文档预览）；`Some(f)` = 跟踪，`f` 是这组块里
+    /// 当前持有焦点的块（Live Panel：焦点持有期间 Agent 终端让出键盘）。
     diagram_focus: Option<Option<u64>>,
 }
 
@@ -789,8 +793,8 @@ impl<'a> ChartRenderContext<'a> {
         }
     }
 
-    /// 跟踪 mermaid 块的键盘焦点：`focused` 是这组块里当前（app 状态中）持有焦点的块。块的焦点与它
-    /// 不一致时发 [`MarkdownChartCommand::DiagramFocus`]。
+    /// 跟踪图（chart / mermaid / g6 块）的键盘焦点：`focused` 是这组块里当前（app 状态中）持有焦点的块。块的焦点与它
+    /// 不一致时发 [`MarkdownChartCommand::DiagramFocus`]（[`Self::track_focus`]）。
     ///
     /// 示例：`.with_diagram_focus(None)` + 点块 7 的 `keys` 徽标 -> 命令 `(7, DiagramFocus(true))`。
     pub(crate) fn with_diagram_focus(mut self, focused: Option<u64>) -> Self {
@@ -798,11 +802,19 @@ impl<'a> ChartRenderContext<'a> {
         self
     }
 
-    /// 焦点跟踪状态（见 [`Self::with_diagram_focus`]）：`None` = 不跟踪。
+    /// 上报块 `id` 这一帧画完后的 egui 焦点（图表、图块共用）：跟踪焦点的宿主（Live Panel）里与 app 记下的不一致时
+    /// 发 [`MarkdownChartCommand::DiagramFocus`]（点 `keys` 徽标取得、再点徽标 / Esc / 点别处让出）；文档预览不跟踪。
     ///
-    /// 示例：文档预览 -> `None`；Live Panel 块 7 持有焦点 -> `Some(Some(7))`。
-    pub(crate) fn diagram_focus(&self) -> Option<Option<u64>> {
-        self.diagram_focus
+    /// 为什么：Agent 终端每帧保持焦点，只有 app 状态知道"图拿着键盘"时它才让出；终端先于面板绘制，下一帧（事件
+    /// 合并后）就不再抢回。图不可见时不调用，egui 自己丢掉焦点，终端发现后清掉状态。
+    ///
+    /// 示例：`.with_diagram_focus(None)` + `track_focus(7, true)` -> 命令 `(7, DiagramFocus(true))`；文档预览 -> 无命令。
+    pub(crate) fn track_focus(&mut self, id: u64, has: bool) {
+        if let Some(owner) = self.diagram_focus
+            && has != (owner == Some(id))
+        {
+            self.push(id, MarkdownChartCommand::DiagramFocus(has));
+        }
     }
 
     /// 块画在另一种表面上（Live Panel）：mermaid 视口用这个底色，与周围一致。
@@ -997,6 +1009,9 @@ fn render_body(
     }
     if let Some(job) = output.build {
         ctx.push(block.id, MarkdownChartCommand::BuildScene(Box::new(job)));
+    }
+    if let Some(has) = output.focused {
+        ctx.track_focus(block.id, has);
     }
     ctx.wake_at(output.next_frame);
 }

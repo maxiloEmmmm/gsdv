@@ -19,6 +19,8 @@ gpu = ["dep:vizgpu", "dep:egui-wgpu", "dep:wgpu", "dep:bytemuck", "dep:pollster"
 [dependencies]
 termchart = { path = "../termchart" }
 vizcomp = { path = "../vizcomp" }
+# 键盘模式徽标（G2 图表与 G6 / mermaid 图示共用一份 egui 实现）。
+egui-kit = { path = "../egui-kit", features = ["keys-badge"] }
 vizshape = { path = "../vizshape" }
 # GPU 原语（实例化 SDF、颜料、交互状态、动画插值；与 eguidiagram 共用）。
 vizgpu = { path = "../vizgpu", optional = true }

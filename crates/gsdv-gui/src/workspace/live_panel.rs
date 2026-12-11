@@ -219,7 +219,7 @@ pub(crate) struct LivePanelKeyContext {
     pub hidden: bool,
     /// 上一帧的实际摆放（还没画过时按 right）。
     pub kind: PlacementKind,
-    /// 面板里的 mermaid 图持有键盘焦点（app 记下了，且 egui 里确有控件持有焦点）：按键归图，
+    /// 面板里的图（chart / mermaid / g6）持有键盘焦点（app 记下了，且 egui 里确有控件持有焦点）：按键归图，
     /// modal 不再用 Esc / 方向键关闭或滚动。
     pub diagram_focused: bool,
 }
@@ -420,6 +420,9 @@ pub(crate) enum LivePanelViewEvent {
         background: Arc<str>,
         result: Result<PreparedChart, String>,
     },
+    /// chart 块的键盘焦点变了（`true` = 点 `keys` 徽标后取得，`false` = 再点徽标 / Esc / 点别处后让出）：与 md 块里
+    /// 图的 `DiagramFocus` 同一份持有者状态，持有期间 Agent 终端让出键盘。
+    ChartFocus { key: String, focused: bool },
     ChartActions {
         key: String,
         actions: Vec<termchart::Action>,
@@ -435,7 +438,7 @@ pub(crate) enum LivePanelViewEvent {
     },
     /// 键盘滚动面板内容（modal 可见时 ↑ / ↓ / PageUp / PageDown / Home / End / 空格）。
     Scroll { panel: String, scroll: PanelScroll },
-    /// 清掉 mermaid 键盘焦点状态（Agent 终端发现焦点已不在任何控件上：图被收起、滚出视口、面板关闭）。
+    /// 清掉图的键盘焦点状态（Agent 终端发现焦点已不在任何控件上：图被收起、滚出视口、面板关闭）。
     ReleaseDiagramFocus,
 }
 
@@ -507,9 +510,9 @@ pub(crate) struct LivePanelView {
     pub measured: Option<(String, String, Vec2)>,
     /// 图表 GPU 后端（`AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     pub chart_gpu: Option<eguichart::gpu::ChartGpu>,
-    /// 持有键盘焦点的 mermaid 图（md 块 key，块标识）：只经 `DiagramFocus` 命令与
-    /// [`LivePanelViewEvent::ReleaseDiagramFocus`] 修改；持有期间 Agent 终端让出键盘。
-    diagram_focus: Option<(String, u64)>,
+    /// 持有键盘焦点的图（块 key，md 块里的图块标识；`None` = 整个 chart 块）：只经 `DiagramFocus` 命令、
+    /// [`LivePanelViewEvent::ChartFocus`] 与 [`LivePanelViewEvent::ReleaseDiagramFocus`] 修改；持有期间 Agent 终端让出键盘。
+    diagram_focus: Option<(String, Option<u64>)>,
 }
 
 impl std::fmt::Debug for LivePanelRequest {
@@ -760,7 +763,7 @@ impl LivePanelView {
         false
     }
 
-    /// 是否有面板里的 mermaid 图持有键盘焦点（app 状态）。
+    /// 是否有面板里的图（chart / mermaid / g6）持有键盘焦点（app 状态）。
     ///
     /// 示例：单击面板图、事件合并后 -> `true`；Esc 后 -> `false`。
     pub(crate) fn diagram_focused(&self) -> bool {
@@ -774,7 +777,29 @@ impl LivePanelView {
         self.diagram_focus
             .as_ref()
             .filter(|(k, _)| k == key)
-            .map(|(_, id)| *id)
+            .and_then(|(_, id)| *id)
+    }
+
+    /// chart 块 `key` 是否持有键盘焦点（app 状态）。
+    ///
+    /// 示例：点 chart 块 `p/c0` 的 `keys` 徽标、事件合并后 -> `chart_focused("p/c0") == true`。
+    pub(crate) fn chart_focused(&self, key: &str) -> bool {
+        self.diagram_focus
+            .as_ref()
+            .is_some_and(|(k, id)| k == key && id.is_none())
+    }
+
+    /// 记下图的焦点变化：取得时成为持有者；让出时只清自己的（点另一幅图时，新图的"取得"可能先于旧图的"让出"
+    /// 到达）。返回是否有可见变化。
+    ///
+    /// 示例：持有者 `("p/md0", Some(7))`，`("p/c0", None)` 取得 -> 持有者换成它；`("p/md0", Some(7))` 再让出 -> 不变。
+    fn set_figure_focus(&mut self, owner: (String, Option<u64>), focused: bool) -> bool {
+        if focused {
+            self.diagram_focus = Some(owner);
+        } else if self.diagram_focus.as_ref() == Some(&owner) {
+            self.diagram_focus = None;
+        }
+        true
     }
 
     /// 合并后台结果 / 交互。返回是否有可见变化。
@@ -874,18 +899,9 @@ impl LivePanelView {
                 key,
                 id,
                 command: MarkdownChartCommand::DiagramFocus(focused),
-            } => {
-                let held = self
-                    .diagram_focus
-                    .as_ref()
-                    .is_some_and(|(k, i)| *k == key && *i == id);
-                if focused {
-                    self.diagram_focus = Some((key, id));
-                } else if held {
-                    // 只清自己的：点另一幅图时，新图的"取得"可能先于旧图的"让出"到达。
-                    self.diagram_focus = None;
-                }
-                true
+            } => self.set_figure_focus((key, Some(id)), focused),
+            LivePanelViewEvent::ChartFocus { key, focused } => {
+                self.set_figure_focus((key, None), focused)
             }
             LivePanelViewEvent::ReleaseDiagramFocus => self.diagram_focus.take().is_some(),
             LivePanelViewEvent::MarkdownChart { key, id, command } => self
@@ -1636,6 +1652,7 @@ fn render_chart(
 ) {
     let height = chart_block_height(spec.height).clamp(120.0, 1800.0);
     let size = Vec2::new(width, height);
+    let held = view.chart_focused(key);
     let Some(entry) = view.charts.get_mut(key) else {
         placeholder(ui, size, "Preparing chart…", theme::muted());
         return;
@@ -1645,6 +1662,14 @@ fn render_chart(
             chart.set_gpu(view.chart_gpu.clone());
         }
         let response = chart.show_scene(ui, size, &entry.state);
+        // 键盘模式（`keys` 徽标）与 app 记下的不一致时上报：持有期间 Agent 终端让出键盘（与 md 块里的图同一规则）。
+        let has = response.response.has_focus();
+        if has != held {
+            out.events.push(LivePanelViewEvent::ChartFocus {
+                key: key.to_string(),
+                focused: has,
+            });
+        }
         if let Some(job) = response.build {
             out.events.push(LivePanelViewEvent::ChartBuildScene {
                 key: key.to_string(),

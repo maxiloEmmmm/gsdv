@@ -359,7 +359,7 @@ fn chart_region_is_found_above_markdown_region() {
 }
 
 #[test]
-fn plain_wheel_over_chart_scrolls_preview_until_chart_is_focused() {
+fn plain_wheel_over_chart_scrolls_preview_until_keys_badge_enters_keyboard_mode() {
     let mut pointer = ChartPointer::default();
     let wheel = mouse(MouseEventKind::ScrollDown, 12, 6);
     assert_eq!(
@@ -375,7 +375,7 @@ fn plain_wheel_over_chart_scrolls_preview_until_chart_is_focused() {
         pointer.route(&ctrl, Some(region(7))),
         ChartRoute::Wheel(_)
     ));
-    // 点击获得焦点后滚轮交给图表，坐标按裁剪偏移换算。
+    // 点击图表只交互，不进入键盘模式：滚轮仍然滚动预览。
     pointer.route(
         &mouse(MouseEventKind::Down(MouseButton::Left), 12, 6),
         Some(region(7)),
@@ -383,6 +383,20 @@ fn plain_wheel_over_chart_scrolls_preview_until_chart_is_focused() {
     pointer.route(
         &mouse(MouseEventKind::Up(MouseButton::Left), 12, 6),
         Some(region(7)),
+    );
+    assert_eq!(pointer.focused, None);
+    assert_eq!(
+        pointer.route(&wheel, Some(region(7))),
+        ChartRoute::PassThrough(Vec::new())
+    );
+    // 按右上角的 `keys` 徽标（区域 (10, 5, 40) 第 5 行 44..50 列）进入键盘模式后滚轮交给图表，
+    // 坐标按裁剪偏移换算。
+    assert_eq!(
+        pointer.route(
+            &mouse(MouseEventKind::Down(MouseButton::Left), 46, 5),
+            Some(region(7)),
+        ),
+        ChartRoute::Consumed(Vec::new())
     );
     assert_eq!(pointer.focused, Some(("directory".into(), 7)));
     assert_eq!(

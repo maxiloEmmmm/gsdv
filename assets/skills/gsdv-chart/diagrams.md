@@ -88,9 +88,9 @@ sequenceDiagram
 
 - A diagram first fits the width (GUI text not below 10pt; the TUI tries tighter spacing and
   wrapped labels). One that still doesn't fit is browsable in place, in the preview and in Live
-  Panels: drag or (after a click) arrow keys / wheel to pan, zoom (GUI: Ctrl/Cmd + wheel, `+` /
-  `-`, double-click), a minimap for the overflow, and a long sequence keeps its participant row
-  pinned at the top. Size alone is therefore no reason to split a diagram; splitting pays off
+  Panels: drag, or arrow keys / wheel in keyboard mode (the `keys` badge at its top right) to
+  pan, zoom (GUI: Ctrl/Cmd + wheel, `+` / `-`, double-click), a minimap for the overflow, and a
+  long sequence keeps its participant row pinned at the top. Size alone is therefore no reason to split a diagram; splitting pays off
   when the parts are separate ideas.
 - Use `<br>` to break a long node label at a meaningful point.
 - `LR` suits chains and pipelines; `TD` suits trees and decision flows.

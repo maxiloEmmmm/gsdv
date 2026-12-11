@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `markdown-editor` | `components::markdown_editor::MarkdownEditorState` | 每份文档保留一个编辑器状态。将正文和稳定的 widget ID 传给 `show`，用 `text_changed` 判断正文是否变更。磁盘重载走 `replace_document`，选区随文本映射。 |
 | `virtual-list` | `helper::virtual_list::VirtualList` | 为每行提供唯一且稳定的 key。数据顺序变化时用 `replace_keys` 更新行序。传入 `ScrollArea` 和绘制行的闭包，或者在自定义布局里查询可见范围、测量行高和恢复锚点。 |
+| `keys-badge` | `helper::keys_badge::{focus_before, update, paint}` | 可交互控件（图表、图示）右上角的键盘模式徽标：分配控件前记下焦点，分配后 `update`（徽标点击取得 / 让出焦点、Esc 退出、焦点锁），画完内容后 `paint`。点 / 拖控件本身不改焦点。 |
 | `devtools` | `devtools::attach` 和 `egui-devtools` | 在宿主初始化时传入 egui Context 和回环地址，持有返回的 Server 到窗口关闭。CLI 操作桌面程序的主视口。 |
 
 ## 从终端操作运行中的 Gallery

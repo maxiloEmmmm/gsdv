@@ -262,7 +262,7 @@ impl GsdvGuiApp {
         })
     }
 
-    /// Agent 终端是否让出键盘给面板里的 mermaid 图。
+    /// Agent 终端是否让出键盘给面板里的图（chart / mermaid / g6，经 `keys` 徽标进入键盘模式）。
     ///
     /// 为什么：终端每帧 `keep_focus`，图经 `keys` 徽标取得的焦点下一帧就被抢回，键盘与"有焦点时滚轮"都不可用。
     /// app 记下图持有焦点（`DiagramFocus` 事件）且 egui 里确有控件持有焦点时让出；egui 已没有焦点控件

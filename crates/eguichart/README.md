@@ -86,8 +86,10 @@ for a in r.actions {
   egui 一帧多次调用 `show` 不会重建。悬停只重画 tooltip 浮层。
 - slider 手柄文字：`labelFormatter`（d3-format 串或表达式）优先；否则数值按刻度间隔取精度（d3 `precisionFixed`，
   多一位、去掉末尾的 0：`48539.82176108565` → `48540`），时间显示 `YYYY/M/D`。G2 本身显示 `String(value)`。
-- 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点（单击取得）或按住 Ctrl / ⌘ 时生效，
-  其余滚轮留给外层滚动区。
+- 滚轮缩放（`sliderWheel` / `zoom` 交互）只在图表有焦点或按住 Ctrl / ⌘ 时生效，其余滚轮留给外层滚动区。
+- 焦点（键盘模式）只经右上角的 `keys` 徽标取得 / 让出（egui-kit `helper::keys_badge`，与 eguidiagram 共用）：
+  点 / 拖图表只交互，不改焦点，键盘留给宿主原来的输入目标。键盘模式里方向键移动 tooltip、Enter 选中、`+` / `-`
+  缩放，Esc 清掉焦点、选中与视口并退出（按键被吃掉，宿主看不到）。
 
 ## 性能
 

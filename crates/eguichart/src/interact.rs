@@ -596,13 +596,17 @@ fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
     }
 }
 
-/// egui 响应 → 动作（坐标换成相对图表左上角）。
+/// egui 响应 → 动作（坐标换成相对图表左上角）。按键只在键盘模式（图表有焦点，经 `keys` 徽标进入）时读；
+/// `escaped` 是这一帧 Esc 退出了键盘模式（Esc 已被徽标逻辑吃掉、焦点已让出），照 Esc 键清掉焦点、选中与视口。
+///
+/// 例：键盘模式里按 → -> `[Focus(下一个图元)]`；`escaped` -> `[Focus(None), ClearSelect, ViewportX(0, None), …]`。
 pub fn from_egui(
     plan: &Plan,
     state: &ChartState,
     response: &egui::Response,
     rect: Rect,
     ui: &egui::Ui,
+    escaped: bool,
 ) -> Vec<Action> {
     let mut out = Vec::new();
     let local = |p: Pos2| u(pos2(p.x - rect.min.x, p.y - rect.min.y));
@@ -671,7 +675,6 @@ pub fn from_egui(
                 (egui::Key::ArrowUp, Key::Up),
                 (egui::Key::ArrowDown, Key::Down),
                 (egui::Key::Enter, Key::Enter),
-                (egui::Key::Escape, Key::Escape),
                 (egui::Key::Plus, Key::ZoomIn),
                 (egui::Key::Minus, Key::ZoomOut),
             ]
@@ -683,6 +686,9 @@ pub fn from_egui(
         for k in keys {
             out.extend(handle(plan, state, Input::Key(k)));
         }
+    }
+    if escaped {
+        out.extend(handle(plan, state, Input::Key(Key::Escape)));
     }
     let _ = Vec2::ZERO;
     out

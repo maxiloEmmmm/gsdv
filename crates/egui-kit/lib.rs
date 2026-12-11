@@ -6,5 +6,5 @@ pub mod devtools;
 #[cfg(feature = "markdown-editor")]
 pub mod components;
 
-#[cfg(feature = "virtual-list")]
+#[cfg(any(feature = "virtual-list", feature = "keys-badge"))]
 pub mod helper;

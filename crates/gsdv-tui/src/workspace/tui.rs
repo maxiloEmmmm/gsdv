@@ -32,6 +32,8 @@ pub(super) use directory_picker::Event as TuiDirectoryEvent;
 
 #[path = "tui/diagram.rs"]
 mod diagram;
+#[path = "tui/keys_badge.rs"]
+mod keys_badge;
 #[path = "tui/layers.rs"]
 mod layers;
 #[path = "tui/panel.rs"]
