@@ -48,10 +48,13 @@ debug = "line-tables-only"
 # but workspace crates compile incrementally in 256 codegen units, so a one-line edit in
 # gsdv-core relinks in about a minute instead of the several minutes `release` takes.
 # Third-party crates keep release's codegen units. Publishing and perf gates use `release`.
+# `lto = "off"` drops the crate-local ThinLTO pass: it was ~2/3 of gsdv-core's rebuild time
+# after a one-line edit; the binary runs a little slower, which only perf work (on `release`) cares about.
 [profile.release-fast]
 inherits = "release"
 incremental = true
 codegen-units = 256
+lto = "off"
 
 [profile.release-fast.package."*"]
 codegen-units = 16
