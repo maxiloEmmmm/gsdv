@@ -14,7 +14,7 @@ use diagram::network::{
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use vizshape::geom::Symbol;
+use vizshape::geom::{Role, Symbol};
 use vizshape::style::Rgb;
 
 /// 静态插件的输入：解析好的元素与它们的原始数据（下标对齐）。
@@ -180,16 +180,18 @@ fn marker_of(shape: Symbol) -> LegendMarker {
 }
 
 /// 一类元素的分组：`field` 是字段名（字符串）或返回字段名的表达式（G6 的 `nodeField` 回调返回的也是字段名），
-/// 分类值是 `data[字段]`；空白的值跳过。顺序按 JS `Object.values`（整数样的值在前）。
+/// 分类值是 `data[字段]`；空白的值跳过。顺序按 JS `Object.values`（整数样的值在前）。每组记下全部成员
+/// （G6 `fieldMap`：点 / 悬停图例项时改它们的状态），`role` 把元素下标换成几何里的 Role。
 ///
-/// 示例：三个节点 `cluster` 为 `a`、`b`、`a` -> `[(a, 第一个 a 的颜色), (b, …)]`。
+/// 示例：三个节点 `cluster` 为 `a`、`b`、`a` -> `[(a, 第一个 a 的颜色, [Node(0), Node(2)]), (b, …, [Node(1)])]`。
 fn groups(
     ctx: &mut Ctx,
     field: &Value,
     what: &str,
+    role: fn(usize) -> Role,
     elems: Vec<(Datum<'_>, Rgb, LegendMarker)>,
 ) -> Vec<LegendItem> {
-    let mut first: HashMap<String, (Rgb, LegendMarker)> = HashMap::new();
+    let mut first: HashMap<String, (Rgb, LegendMarker, Vec<Role>)> = HashMap::new();
     let mut keys: Vec<String> = Vec::new();
     for (d, color, marker) in elems {
         let name = match ctx.eval.value(field, &d, what) {
@@ -209,17 +211,22 @@ fn groups(
         if value.trim().is_empty() {
             continue;
         }
-        first.entry(value.clone()).or_insert((color, marker));
+        first
+            .entry(value.clone())
+            .or_insert((color, marker, Vec::new()))
+            .2
+            .push(role(d.index));
         keys.push(value);
     }
     object_key_order(&keys)
         .into_iter()
         .filter_map(|k| {
-            let (color, marker) = *first.get(&k)?;
+            let (color, marker, members) = first.remove(&k)?;
             Some(LegendItem {
                 label: k,
                 color,
                 marker,
+                members,
             })
         })
         .collect()
@@ -243,6 +250,8 @@ fn field_of(ctx: &Ctx, m: &Map<String, Value>, key: &str, section: &str) -> Opti
 /// `legend` 插件（G6 `plugins/legend`）：`nodeField` / `edgeField` / `comboField`、`position`、`titleText`、
 /// `itemLabelFontSize`、`itemMarkerSize`、`itemLabelFill`、`colPadding`。
 ///
+/// 项的顺序与 G6 相同：节点、combo、边。点 / 悬停的交互（`trigger`）由 [`crate::interaction`] 解析。
+///
 /// 示例：`{type: "legend", nodeField: "cluster"}` -> 节点每个 `cluster` 值一项，在图的下方。
 fn legend(ctx: &mut Ctx, m: &Map<String, Value>, el: &Elements) -> NetLegend {
     let default_fill = color::parse("#1783ff").map_or(Rgb(23, 131, 255), |c| c.0);
@@ -261,23 +270,7 @@ fn legend(ctx: &mut Ctx, m: &Map<String, Value>, el: &Elements) -> NetLegend {
                 )
             })
             .collect();
-        items.extend(groups(ctx, &f, "legend.nodeField", elems));
-    }
-    if let Some(f) = field_of(ctx, m, "edgeField", "edge") {
-        let elems: Vec<_> = el
-            .edges
-            .iter()
-            .zip(el.edge_json)
-            .enumerate()
-            .map(|(i, (e, d))| {
-                (
-                    Datum { json: d, index: i },
-                    e.stroke.color.unwrap_or(default_fill),
-                    LegendMarker::Line,
-                )
-            })
-            .collect();
-        items.extend(groups(ctx, &f, "legend.edgeField", elems));
+        items.extend(groups(ctx, &f, "legend.nodeField", Role::Node, elems));
     }
     if let Some(f) = m.get("comboField").cloned() {
         let elems: Vec<_> = el
@@ -293,7 +286,23 @@ fn legend(ctx: &mut Ctx, m: &Map<String, Value>, el: &Elements) -> NetLegend {
                 )
             })
             .collect();
-        items.extend(groups(ctx, &f, "legend.comboField", elems));
+        items.extend(groups(ctx, &f, "legend.comboField", Role::Cluster, elems));
+    }
+    if let Some(f) = field_of(ctx, m, "edgeField", "edge") {
+        let elems: Vec<_> = el
+            .edges
+            .iter()
+            .zip(el.edge_json)
+            .enumerate()
+            .map(|(i, (e, d))| {
+                (
+                    Datum { json: d, index: i },
+                    e.stroke.color.unwrap_or(default_fill),
+                    LegendMarker::Line,
+                )
+            })
+            .collect();
+        items.extend(groups(ctx, &f, "legend.edgeField", Role::Edge, elems));
     }
     // G6 的 CardinalPlacement：`top` / `bottom` / `left` / `right` 与 `top-left` 等，按第一个方向放。
     let side = match m.get("position").and_then(Value::as_str) {

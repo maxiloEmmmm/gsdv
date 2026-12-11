@@ -2848,16 +2848,17 @@ impl TuiState {
         let mut reacted = false;
         for command in commands {
             match command {
+                // 预览与 Live Panel md 块共用：按 key 找块（面板块的离开、悬停也要送到）。
                 ChartCommand::Input { key, id, input } => {
-                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                        let (acted, changed) = item.charts.handle_input(id, input);
+                    if let Some(charts) = self.fenced_blocks_mut(&key) {
+                        let (acted, changed) = charts.handle_input(id, input);
                         reacted |= acted;
                         self.dirty |= changed;
                     }
                 }
                 ChartCommand::CancelBrush { key, id } => {
-                    if let Some(item) = self.markdown_workbenches.items.get_mut(&key) {
-                        self.dirty |= item.charts.apply_action(id, termchart::Action::Brush(None));
+                    if let Some(charts) = self.fenced_blocks_mut(&key) {
+                        self.dirty |= charts.apply_action(id, termchart::Action::Brush(None));
                     }
                 }
                 ChartCommand::Diagram { key, id, input } => {

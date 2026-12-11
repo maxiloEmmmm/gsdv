@@ -1,6 +1,7 @@
 //! 图的命中索引与拓扑（`graph::Topology` 的实现，画家共用：eguidiagram、termdiagram）：从几何建——节点 / combo 框、
 //! 边折线；边的两端按折线首尾点落在哪个节点（或 combo）框上推出来，combo 的成员按"框在 combo 框里"推出。
-//! mermaid 与 G6 的几何都适用，不依赖图模型。坐标是几何的单位（GUI 像素、终端格）。
+//! mermaid 与 G6 的几何都适用，不依赖图模型。坐标是几何的单位（GUI 像素、终端格）。图例项（`Role::Legend`）的框
+//! 从它的标记与文字图元并出来，成员取 `Geometry::legend`。
 
 use crate::graph::{Elem, Pt, Topology};
 use std::collections::HashMap;
@@ -32,6 +33,10 @@ pub struct GraphIndex {
     pub folded: Vec<usize>,
     /// 命中网格：格子 → 元素。
     grid: HashMap<(i32, i32), Vec<Elem>>,
+    /// 图例项的框（标记与文字的并），按项下标。
+    pub legend: Vec<Option<g::Rect>>,
+    /// 图例项的成员元素，按项下标。
+    legend_members: Vec<Vec<Elem>>,
 }
 
 /// 外接矩形的并。示例：`(0,0,10,10)` ∪ `(5,5,10,10)` -> `(0,0,15,15)`。
@@ -102,6 +107,16 @@ impl GraphIndex {
                         ix.combos[c] = Some(*rect);
                     }
                 }
+                (Prim::Shape { rect, .. } | Prim::Text { rect, .. }, Role::Legend(k)) => {
+                    grow(&mut ix.legend, k);
+                    ix.legend[k] = Some(union(ix.legend[k], *rect));
+                }
+                (Prim::Path { points, .. }, Role::Legend(k)) => {
+                    grow(&mut ix.legend, k);
+                    if let Some(r) = points_box(points) {
+                        ix.legend[k] = Some(union(ix.legend[k], r));
+                    }
+                }
                 (Prim::Path { points, .. }, Role::Edge(i)) if points.len() >= 2 => {
                     if paths.len() <= i {
                         paths.resize(i + 1, None);
@@ -113,6 +128,11 @@ impl GraphIndex {
                 _ => {}
             }
         }
+        ix.legend_members = geom
+            .legend
+            .iter()
+            .map(|m| m.iter().filter_map(|r| GraphIndex::elem(*r)).collect())
+            .collect();
         ix.nodes
             .resize(ix.hit_nodes.len().max(ix.nodes.len()), None);
         ix.hit_nodes.resize(ix.nodes.len(), None);
@@ -217,13 +237,22 @@ impl GraphIndex {
         ix
     }
 
-    /// 命中：节点（命中框里面积最小的）> 边（离折线 `tol` 内最近的）> combo（最小的）。
+    /// 命中：图例项（摆在内容外面，不与元素重叠）> 节点（命中框里面积最小的）> 边（离折线 `tol` 内最近的）>
+    /// combo（最小的）。
     ///
-    /// 示例：点在节点 3 框里 -> `Some(Node(3))`；在边旁 2px、`tol 4` -> `Some(Edge(i))`；空白 -> `None`。
+    /// 示例：点在节点 3 框里 -> `Some(Node(3))`；在边旁 2px、`tol 4` -> `Some(Edge(i))`；在图例第 1 项上 ->
+    /// `Some(Legend(1))`；空白 -> `None`。
     pub fn hit(&self, p: Pt, tol: f64) -> Option<Elem> {
+        let q = g::Point::new(p.0, p.1);
+        if let Some(k) = self
+            .legend
+            .iter()
+            .position(|r| r.is_some_and(|r| r.contains(q)))
+        {
+            return Some(Elem::Legend(k));
+        }
         let key = ((p.0 / CELL).floor() as i32, (p.1 / CELL).floor() as i32);
         let list = self.grid.get(&key)?;
-        let q = g::Point::new(p.0, p.1);
         let node = list
             .iter()
             .filter_map(|&e| match e {
@@ -272,15 +301,19 @@ impl GraphIndex {
             Elem::Node(i) => Role::Node(i),
             Elem::Edge(i) => Role::Edge(i),
             Elem::Combo(c) => Role::Cluster(c),
+            Elem::Legend(k) => Role::Legend(k),
         }
     }
 
-    /// Role → 元素（边标签算边；其他 Role 不是图元素）。示例：`EdgeLabel(1)` -> `Some(Edge(1))`。
+    /// Role → 元素（边标签算边；图例项是 `Legend`；其他 Role 不是图元素）。
+    ///
+    /// 示例：`EdgeLabel(1)` -> `Some(Edge(1))`；`Legend(0)` -> `Some(Legend(0))`；`Title` -> `None`。
     pub fn elem(role: Role) -> Option<Elem> {
         match role {
             Role::Node(i) => Some(Elem::Node(i)),
             Role::Edge(i) | Role::EdgeLabel(i) => Some(Elem::Edge(i)),
             Role::Cluster(c) => Some(Elem::Combo(c)),
+            Role::Legend(k) => Some(Elem::Legend(k)),
             _ => None,
         }
     }
@@ -333,7 +366,7 @@ impl Topology for GraphIndex {
                         .flatten()
                         .any(|(a, b, _)| *a == Elem::Node(i) && *b != Elem::Node(i))
             }
-            Elem::Edge(_) => false,
+            Elem::Edge(_) | Elem::Legend(_) => false,
         }
     }
 
@@ -372,8 +405,35 @@ impl Topology for GraphIndex {
                 let m = p[p.len() / 2];
                 Some((m.x, m.y))
             }
+            Elem::Legend(k) => self.legend.get(k).copied().flatten().map(|r| {
+                let c = r.center();
+                (c.x, c.y)
+            }),
         }
     }
+
+    /// 示例：三个分类的图例 -> `3`。
+    fn legend_len(&self) -> usize {
+        self.legend.len()
+    }
+
+    /// 示例：分类 `core`（节点 1、2）-> `[Node(1), Node(2)]`；越界 -> `[]`。
+    fn legend(&self, item: usize) -> Vec<Elem> {
+        self.legend_members.get(item).cloned().unwrap_or_default()
+    }
+}
+
+/// 点列的外接框（图例的线段标记）。示例：`(0,5)-(16,5)` -> `(0, 5, 16, 0)`；空 -> `None`。
+fn points_box(points: &[g::Point]) -> Option<g::Rect> {
+    let first = points.first()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
+    for q in points {
+        x0 = x0.min(q.x);
+        y0 = y0.min(q.y);
+        x1 = x1.max(q.x);
+        y1 = y1.max(q.y);
+    }
+    Some(g::Rect::new(x0, y0, x1 - x0, y1 - y0))
 }
 
 /// 线段经过的网格格子（按半格步长采样，去掉连续重复）。示例：`(0,0)-(130,0)` -> `(0,0)`、`(1,0)`、`(2,0)`。

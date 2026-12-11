@@ -593,6 +593,13 @@
           "position": {
             "type": "string"
           },
+          "trigger": {
+            "description": "legend: how an item highlights its category (hover: active while hovered; click: toggles selected).",
+            "enum": [
+              "hover",
+              "click"
+            ]
+          },
           "members": {
             "type": "array",
             "items": {

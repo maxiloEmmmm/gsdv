@@ -188,6 +188,12 @@ impl DiagramViews {
                         let map = |e| g6::migrate(&from.net, &to.net, e);
                         next.selected = old.selected.iter().filter_map(|e| map(*e)).collect();
                         next.cursor = old.cursor.and_then(map);
+                        // 被点的图例项按分类名接上（折叠可能让分类消失、下标前移）。
+                        next.legend = old
+                            .legend
+                            .iter()
+                            .filter_map(|k| g6::migrate_legend(&from.net, &to.net, *k))
+                            .collect();
                     }
                     view.graph = next;
                 }

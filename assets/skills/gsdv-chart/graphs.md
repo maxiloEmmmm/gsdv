@@ -87,7 +87,8 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
 
 - Drawn into the picture: `{"type": "title", "title": "…", "subtitle": "…"}`;
   `{"type": "legend", "nodeField": "team"}` (categories of a data field with their colors; without
-  a field it follows the palette's `field`; `position` `bottom` / `top` / `left` / `right`);
+  a field it follows the palette's `field`; `position` `bottom` / `top` / `left` / `right`;
+  hovering an item highlights its category, `"trigger": "click"` toggles it as a selection instead);
   `{"type": "hull", "members": ["a", "b"], "labelText": "core", "fill": "#2563eb"}` (a soft
   outline around a set of nodes).
 - Interactive: `minimap`, `tooltip` (hovered element's label), `grid-line`, `watermark`.

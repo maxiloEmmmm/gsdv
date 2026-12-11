@@ -264,7 +264,7 @@ fn initial_enter(diagram: &mut TermDiagram) -> bool {
 
 /// 折叠 / 展开了哪个元素（`toggle_collapse` 之后调用，按覆盖里的新值判断方向）。
 ///
-/// 示例：节点 `ui` 的覆盖变成 `true` -> `Some(Collapse("ui"))`；变成 `false` -> `Some(Expand("ui"))`；边 -> `None`。
+/// 示例：节点 `ui` 的覆盖变成 `true` -> `Some(Collapse("ui"))`；变成 `false` -> `Some(Expand("ui"))`；边、图例项 -> `None`。
 fn fold_change(
     net: &::diagram::network::Network,
     e: Elem,
@@ -273,7 +273,7 @@ fn fold_change(
     let id = match e {
         Elem::Combo(c) => &net.combos.get(c)?.id,
         Elem::Node(i) => &net.nodes.get(i)?.id,
-        Elem::Edge(_) => return None,
+        Elem::Edge(_) | Elem::Legend(_) => return None,
     };
     Some(if overrides.collapsed.get(id).copied().unwrap_or(false) {
         Change::Collapse(id.clone())
@@ -383,13 +383,10 @@ impl GraphEntry {
         }
     }
 
-    /// 行为（没写 `behaviors` 时用浏览默认）。示例：没写 -> 单击选中、悬停高亮邻居、双击折叠。
+    /// 行为（没写 `behaviors` 时用浏览默认；图例的 `trigger` 跟着 legend 插件）。
+    /// 示例：没写 -> 单击选中、悬停高亮邻居、双击折叠。
     fn behaviors(&self) -> Behaviors {
-        if self.interaction.has_behaviors {
-            self.interaction.behaviors
-        } else {
-            Behaviors::browse()
-        }
+        self.interaction.effective()
     }
 }
 
@@ -744,6 +741,13 @@ impl DiagramBlocks {
                                     .filter_map(|e| map(*e))
                                     .collect(),
                                 cursor: gb.state.cursor.and_then(map),
+                                // 被点的图例项按分类名接上（折叠可能让分类消失、下标前移）。
+                                legend: gb
+                                    .state
+                                    .legend
+                                    .iter()
+                                    .filter_map(|k| g6::migrate_legend(&from, &to, *k))
+                                    .collect(),
                                 ..Default::default()
                             };
                             Some((gb.browse.view, state))
@@ -1228,12 +1232,8 @@ fn handle_graph(entry: &mut DiagramEntry, input: DiagramInput) -> bool {
         }
         DiagramInput::View(ev) => graph_input(gb, GraphInput::View(ev)),
         DiagramInput::Hover(x, y) => graph_input(gb, GraphInput::Move(x, y)),
-        DiagramInput::Leave => {
-            let had = gb.state.hover.is_some() || !gb.state.active.is_empty();
-            gb.state.hover = None;
-            gb.state.active.clear();
-            (had, Vec::new())
-        }
+        // 离开走状态机：清掉悬停与 active，悬停触发的图例也恢复。
+        DiagramInput::Leave => graph_input(gb, GraphInput::Leave),
         DiagramInput::Graph(key) => graph_input(gb, GraphInput::Key(key)),
         DiagramInput::Escape => {
             graph.press = None;

@@ -486,8 +486,10 @@ impl GraphContent<'_> {
                 row += 1;
             }
         }
+        // 图例项不是图元素：不出 tooltip（G6 的图例在另一张画布上）。
         if self.plugins.tooltip
             && let (Some(e), Some(p)) = (self.state.hover, self.pointer)
+            && !matches!(e, Elem::Legend(_))
         {
             let label = self.label(e);
             let text = if label.is_empty() {
@@ -750,12 +752,14 @@ fn decorate(
     }
 }
 
-/// 交互状态 → GPU 元素状态（元素号按场景的元素表）：选中、active 字节，选中 / 激活标志，拖动的元素与平移。
+/// 交互状态 → GPU 元素状态（元素号按场景的元素表）：选中、active 字节，选中 / 激活标志，变淡的图例项，
+/// 拖动的元素与平移。
 ///
 /// 示例：选中节点 1 -> `bytes[1] == E_SELECTED`、`any_selected`。
 #[cfg(feature = "gpu")]
 pub fn elem_state(state: &State, elements: &crate::gpu::Elements) -> crate::gpu::ElemState {
     use vizgpu::state::{E_ACTIVE, E_SELECTED};
+    use vizshape::geom::Role;
     let id = |e: Elem| elements.id(GraphIndex::role(e));
     let mut st = crate::gpu::ElemState::default();
     for e in &state.selected {
@@ -766,6 +770,15 @@ pub fn elem_state(state: &State, elements: &crate::gpu::Elements) -> crate::gpu:
     for e in &state.active {
         if let Some(i) = id(*e) {
             st.set(i, E_ACTIVE);
+        }
+    }
+    // 图例项：变淡的项在图例槽里置 `LEGEND_DIM` 位（图例槽的样式只认这一位）。
+    let base = elements.nodes + elements.edges + elements.clusters;
+    for (k, role) in elements.others.iter().enumerate() {
+        if let Role::Legend(item) = *role
+            && vizcomp::graph::legend_dimmed(&state.legend, item)
+        {
+            st.set(base + k as u32, crate::gpu::state::LEGEND_DIM);
         }
     }
     st.any_selected = !state.selected.is_empty();

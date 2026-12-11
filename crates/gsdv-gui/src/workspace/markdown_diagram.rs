@@ -507,14 +507,11 @@ fn show_g6(
 }
 
 /// 按 G6 `behaviors` / `plugins` 配置控件（没写 `behaviors` 时用浏览默认：拖画布、缩放、单击选中、悬停高亮邻居、
-/// 双击折叠 / 展开）。只改配置，不动交互状态与动画时间线。示例：`behaviors: ["drag-element"]` -> 只开拖元素。
+/// 双击折叠 / 展开；图例的 `trigger` 总是跟着 legend 插件）。只改配置，不动交互状态与动画时间线。
+/// 示例：`behaviors: ["drag-element"]` -> 只开拖元素。
 fn configure(gv: &mut GraphView, model: &diagram::G6Model) {
     let ix = &model.interaction;
-    gv.behaviors = if ix.has_behaviors {
-        ix.behaviors
-    } else {
-        Behaviors::browse()
-    };
+    gv.behaviors = ix.effective();
     gv.trees = g6::collapsible_trees(&model.net);
     gv.plugins = Plugins {
         tooltip: ix.plugins.tooltip,

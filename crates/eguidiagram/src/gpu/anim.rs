@@ -340,7 +340,7 @@ pub fn crossfade(tw: &Tween, prims: &[usize]) -> Tween {
     }
 }
 
-/// 几何除图元以外的部分（尺寸、曲线、主题、键、流动、动效）。
+/// 几何除图元以外的部分（尺寸、曲线、主题、键、流动、动效、图例成员）。
 trait CloneMeta {
     /// 示例：`g.clone_meta().prims.is_empty() -> true`、`width` 相同。
     fn clone_meta(&self) -> Geometry;
@@ -360,6 +360,7 @@ impl CloneMeta for Geometry {
             flows: self.flows.clone(),
             pulses: self.pulses.clone(),
             motion: self.motion.clone(),
+            legend: self.legend.clone(),
         }
     }
 }

@@ -44,7 +44,8 @@ mod value;
 mod warn;
 
 pub use interaction::{
-    GridLine, Interaction, Plugins, collapsible_trees, interaction, migrate, toggle_collapse,
+    GridLine, Interaction, Plugins, collapsible_trees, interaction, migrate, migrate_legend,
+    toggle_collapse,
 };
 pub use limits::Limits;
 pub use parse::{Overrides, parse, parse_state, parse_with};

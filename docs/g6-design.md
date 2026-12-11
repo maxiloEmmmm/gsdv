@@ -432,7 +432,7 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
 | 拖动 | 被拖的元素进拖动槽（vizgpu `ZOOM_MOVE_ALL`，字形也平移），每帧只写 176 B；松开时宿主按新坐标重建（`Network::with_centers`）。**限制**：拖动中相连的边停在旧位置，松开才跟上（G6 实时重算边）；`drag-element-force` 以当前坐标为初值重跑布局，被拖节点不固定 |
 | 状态外观 | 一份表（`eguidiagram::interact::looks`），GPU 槽样式与 CPU 降级路径都由它来。光晕画不出来：节点 active 用墨色描边（强调色在蓝色节点上看不出来）、selected 墨色加粗 4；边 active 强调色 2.5、selected 加粗 3；inactive 按 G6 的透明度 |
 | 命中 | `vizcomp::graph_index::GraphIndex`（GUI 与终端共用）：从几何推边的两端与 combo 成员，64 单位的网格；长边按线段走格子。**限制**：5000 节点 / 10000 边的图第一次显示时在 UI 线程建索引 62 ms（之后缓存） |
-| 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。**没做**：legend（G6 按数据字段分组，几何里没有字段） |
+| 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。legend 的交互见 §11.2 |
 | mermaid 切到 GPU | 对照过关（下表），库里的切换点是 `eguidiagram::gpu::show`（与 `view::show` 同样的浏览，内容走 GPU、没就绪时 CPU）；gsdv 里换成它是集成阶段的事（不在本轮范围） |
 
 ### 10.2 GPU / CPU 对照
@@ -515,7 +515,14 @@ GPU、字符格）都画得出来，交互宿主不用再碰数据。分类顺�
 
 - **title**：主 / 副标题（G6 默认 16px 粗体 #1D2129 × 0.9、12px × 0.65、`align`、`spacing`），在内容上方；终端是两行字。
 - **legend**：`marker` 按 G6 `markerMapping`（矩形是方块、椭圆是圆……），边是短线；横排按内容宽度（至少 240px / 30 列）
-  折行，左右竖排；`titleText` 是粗体首行。终端里标记是彩色的 `● ■ ▲ ◆ ★ ─`。
+  折行，左右竖排；`titleText` 是粗体首行。终端里标记是彩色的 `● ■ ▲ ◆ ★ ─`。项的顺序与 G6 相同：节点、combo、边。
+  交互（G6 legend 插件，`trigger`）：每一项的标记与文字带 `Role::Legend(i)`，项的成员（G6 `fieldMap`）随几何放在
+  `Geometry::legend`；`GraphIndex` 先命中图例项（摆在内容外面，不与元素重叠）。状态机（`vizcomp::graph`）：`hover`
+  （默认）悬停项时成员 active、移开恢复；`click` 单击切换项，成员并入 / 移出选中集合；`State::legend`（G6
+  `selectedItems`）非空时其余项变淡 0.5（G6 `itemMarkerOpacity` / `itemLabelOpacity`）。终端里悬停 / 单击相同，
+  键盘模式里 Tab 在节点之后也经过图例项（光标停在项上等同悬停，空格等同单击）。GPU：图例项是"其他"元素，进单独的
+  图例槽（只有"变淡"一种样式，借选中位表示），图里的选中 / 激活全局标志不影响它。G6 的 legend 不隐藏元素（隐藏是 G2
+  `legendFilter` 的语义），这里也不隐藏。
 - **hull**：成员中心的凸包（单调链）向外扩"成员渲染框（节点 ∪ 标签）从中心量出的最大半边长 + `padding`"，`rounded`
   是凸包与圆的 Minkowski 和（15° 一段），`sharp` 是斜接偏移（限 4r）；一个点是圆 / 方，两个点是胶囊 / 矩形
   （G6 `computeHullPath` 的特例）。颜色按 `fillOpacity` / `strokeOpacity` 预混。几何 IR 新增 `Prim::Polygon`

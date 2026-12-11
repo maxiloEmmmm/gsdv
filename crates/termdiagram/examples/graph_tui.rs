@@ -76,12 +76,7 @@ impl Probe {
         let ov = g6::Overrides::default();
         let (grid, geom, ids, combo_ids) = layout(&src, &ov, usize::from(size.0))?;
         let ix = g6::interaction(&src);
-        let b = if ix.has_behaviors {
-            ix.behaviors
-        } else {
-            Behaviors::browse()
-        };
-        let mut gb = GraphBrowse::new(&grid, &geom, size, b, trees);
+        let mut gb = GraphBrowse::new(&grid, &geom, size, ix.effective(), trees);
         // 画成节点的（已折叠）combo：可展开。
         gb.index.folded = ids
             .iter()
@@ -123,7 +118,7 @@ impl Probe {
                         .unwrap_or(false);
                     (id, !is_combo && !folded)
                 }
-                Elem::Edge(_) => (None, false),
+                Elem::Edge(_) | Elem::Legend(_) => (None, false),
             };
             let Some(id) = id else { continue };
             self.overrides.collapsed.insert(id.clone(), next);

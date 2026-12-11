@@ -99,11 +99,7 @@ impl Probe {
         let mut off = Offscreen::new();
         off.scale = 2.0;
         let ix = g6::interaction(&src);
-        let mut gv = GraphView::new(if ix.has_behaviors {
-            ix.behaviors
-        } else {
-            Behaviors::browse()
-        });
+        let mut gv = GraphView::new(ix.effective());
         gv.trees = trees;
         gv.plugins = Plugins {
             tooltip: ix.plugins.tooltip,
@@ -244,7 +240,7 @@ impl Probe {
                     let id = match e {
                         Elem::Combo(c) => self.net.combos.get(*c).map(|c| c.id.clone()),
                         Elem::Node(i) => self.net.nodes.get(*i).map(|n| n.id.clone()),
-                        Elem::Edge(_) => None,
+                        Elem::Edge(_) | Elem::Legend(_) => None,
                     };
                     if let Some(id) = id {
                         // combo：展开的 → 折叠；画成节点的 combo（已折叠）→ 展开；树节点：切换。
@@ -326,11 +322,12 @@ impl Probe {
         let st = &self.gv.state;
         let _ = writeln!(
             self.log,
-            "{:02} {name}: selected {:?} hover {:?} active {} region {} drag {:?} actions {:?} {}",
+            "{:02} {name}: selected {:?} hover {:?} active {} legend {:?} region {} drag {:?} actions {:?} {}",
             self.n,
             st.selected,
             st.hover,
             st.active.len(),
+            st.legend,
             st.region.is_some(),
             st.drag.as_ref().map(|d| (d.elems.len(), d.offset)),
             actions.iter().map(short).collect::<Vec<_>>(),
@@ -656,6 +653,29 @@ fn main() {
         let blank = p.screen((-6.0, -6.0));
         p.step("press-blank", button(blank, true, none));
         p.step("click-blank-clears", button(blank, false, none));
+    }
+    // 图例（G6 legend 插件）：`trigger: hover`（默认）悬停项时该类元素 active、其余项变淡，移开恢复；
+    // `trigger: click` 单击切换该类元素选中，可以选多项。
+    for (scene, file) in [
+        ("legend-hover", "plugin-legend-basic"),
+        ("legend-click", "plugin-legend-click"),
+    ] {
+        if !run(scene) {
+            continue;
+        }
+        let mut p = Probe::new(gpu.clone(), load(&dir, file), out.join(scene), false);
+        p.step("initial", vec![]);
+        let a = p.at(Elem::Legend(0));
+        let b = p.at(Elem::Legend(1));
+        p.step("hover-item0", vec![Event::PointerMoved(a)]);
+        p.step("press-item0", button(a, true, none));
+        p.step("click-item0", button(a, false, none));
+        p.step("hover-item1", vec![Event::PointerMoved(b)]);
+        p.step("press-item1", button(b, true, none));
+        p.step("click-item1", button(b, false, none));
+        p.step("press-item0-again", button(a, true, none));
+        p.step("click-item0-again", button(a, false, none));
+        p.step("leave", vec![Event::PointerGone]);
     }
     if run("hover") {
         let mut p = Probe::new(

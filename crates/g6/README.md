@@ -45,7 +45,7 @@ let text = term.render(100)?.grid.to_plain();
 - 交互（P4，静态渲染不看）：`g6::interaction(src)` 把 `behaviors` / `plugins` 解析成 `vizcomp::graph::Behaviors`
   （drag-canvas、zoom-canvas、scroll-canvas、drag-element[-force]、click-select（`multiple`、`trigger`、`degree`、
   `unselectedState`）、hover-activate（`degree`、`inactiveState`）、collapse-expand（`trigger`）、focus-element、
-  brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap、tooltip、legend、grid-line、watermark），
+  brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap、tooltip、legend（`trigger: hover | click`）、grid-line、watermark），
   其余列为不支持（`parse` 的警告指向列表里的那一项）。`g6::parse_state(src, limits, &Overrides)` 带交互式折叠覆盖解析：combo 折叠 / 展开，树节点
   （数据 `style.collapsed` 或覆盖）折叠时后代不画、节点上标 `+后代数`；`Network::folded` 是折叠着的节点，
   `g6::toggle_collapse(net, elem, &mut overrides)` 是宿主处理 `ToggleCollapse` 的规则，`g6::collapsible_trees` 判断
@@ -54,7 +54,9 @@ let text = term.render(100)?.grid.to_plain();
   `edgeField` / `comboField` 字段或返回字段名的表达式，分类按 JS `Object.values` 顺序，颜色取元素合并后的填充 /
   描边；没写字段时用这类元素色板的 `field`；`position`、`titleText`、`itemLabelFontSize`、`itemMarkerSize`）、
   `hull`（成员凸包向外扩 `padding` + 成员半边长，`corner: rounded | sharp`（`smooth` 按圆角），颜色按不透明度预混，
-  `labelText` / `labelBackgroundFill`）。几何里是 `Role::Title` / `Role::Decoration`，轮廓是 `Prim::Polygon`。
+  `labelText` / `labelBackgroundFill`）。几何里是 `Role::Title` / `Role::Legend(i)`（图例项，成员在
+  `Geometry::legend`）/ `Role::Decoration`，轮廓是 `Prim::Polygon`。图例项按 G6 legend 交互：`hover`（默认）悬停时
+  该类元素 active，`click` 单击切换该类元素选中；有被点 / 悬停的项时其余项变淡（0.5）。项的顺序是节点、combo、边。
 - 动画（解析成 `vizshape::motion` 的 IR，布局带到 `Geometry`，画家另做）：
   - 过渡：图级 `animation`（`false` 全关；`true` / 时序对象 `{duration, delay, easing, iterations, direction}` 是
     每条元素动效的基础时序）与 `node` / `edge` / `combo` 的 `animation`（`false` 关这类元素；按阶段 `enter` / `exit` /
