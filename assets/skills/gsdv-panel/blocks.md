@@ -55,7 +55,10 @@ not less than its content needs (table columns, the longest code or log line up 
 chart's spec `width` or 320 px, 320 px for diagrams, 320 px for passages unless shorter); with it the block keeps that
 width. Either way the panel scrolls sideways when a block is wider than the screen. In a `row`,
 children with a `width` keep it and the rest share what remains by `weights`, none narrower than its
-content needs. `set` with `"width": null` removes it.
+content needs. `set` with `"width": null` removes it. `"autoFit": true` (G2's name) makes a block exactly
+as wide as its parent gives it, never wider: a table narrows its widest columns with an ellipsis, a row
+shares its width among its children (a container passes `autoFit` to all of them), so a narrow panel
+does not scroll sideways; a declared `width` still wins.
 
 | type | fields |
 |---|---|
@@ -68,7 +71,7 @@ content needs. `set` with `"width": null` removes it.
 | `steps` | `items: [{"text", "state", "id"?}]`, state: todo / doing / done / failed / skipped |
 | `image` | `path` or `data` (base64 data URL), `height` |
 | `row` / `col` | `children`, `weights` — row = side by side, col = stacked |
-| any | `width` — px; see above |
+| any | `width` — px; `autoFit` — true to fit the parent width; see above |
 
 Frames are limited to 64 KB: put large content in files (`md.file`, `image.path`; `md.file` is read
 up to 512 KB). `spec.data` may be an array or the object form `{"value": [...], "transform": [...]}`:

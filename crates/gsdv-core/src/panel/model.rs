@@ -122,10 +122,21 @@ pub struct PanelBlock {
     pub rev: u64,
     /// 声明宽度（spec px）；`None` 时取父级宽度，但不窄于 `measure` 的固有宽度。
     pub width: Option<u32>,
+    /// `autoFit`：块宽就是父级宽度，不按固有宽度延伸画布（容器的 `autoFit` 建块时传给全部子块）。
+    pub fit: bool,
     /// 内容的固有宽度：内容变化时测量，排版只读。
     pub measure: BlockMeasure,
 }
 
+/// 容器的 `autoFit` 传给子块（递归）：容器按父级宽度排，子块也不能再按固有宽度把它撑宽。
+///
+/// 适用场景：建块与 `set` 打开容器的 `autoFit`。示例：`row(autoFit)[stat, stat]` -> 两个 stat 的 `fit` 都为 `true`。
+fn inherit_fit(children: &mut [PanelBlock]) {
+    for child in children {
+        child.fit = true;
+        inherit_fit(&mut child.children);
+    }
+}
 /// 一个面板。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
@@ -837,6 +848,7 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         children,
         data,
         width,
+        fit,
     } = block;
     let previous = id
         .as_ref()
@@ -862,8 +874,12 @@ fn build_block(panel: &mut Panel, block: Block, ctx: &mut BuildCtx<'_>) -> Optio
         image_path: None,
         rev: panel.touch(),
         width,
+        fit,
         measure: BlockMeasure::default(),
     };
+    if fit {
+        inherit_fit(&mut block.children);
+    }
     resolve_paths(&mut block.kind, ctx.base_dir);
     block.buffer = empty_buffer(&block.kind);
     if let Some(previous) = previous {
@@ -1122,6 +1138,14 @@ fn apply_set(
         None if replace => None,
         None => block.width,
     };
+    // `autoFit` 同样是排版字段：缺省时保留（容器传下来的也保留）。
+    let fit = match super::protocol::parse_fit(fields.remove("autoFit").as_ref(), &at) {
+        Ok(fit) => fit.unwrap_or(block.fit),
+        Err(error) => {
+            panel.invalid(error.0);
+            return;
+        }
+    };
     let (props, data) = match split_block_object(&type_name, &fields, &at) {
         Ok(split) => split,
         Err(error) => {
@@ -1171,6 +1195,10 @@ fn apply_set(
     );
     block.kind = kind;
     block.width = width;
+    block.fit = fit;
+    if fit {
+        inherit_fit(&mut block.children);
+    }
     if type_changed || replace {
         block.buffer = empty_buffer(&block.kind);
         block.file_text = None;

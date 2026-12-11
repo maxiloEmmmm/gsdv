@@ -235,6 +235,7 @@ fn row_children_split_width_by_weights() {
         image_path: None,
         rev: 0,
         width,
+        fit: false,
         measure: Default::default(),
     };
     let row = |weights: Vec<f32>, children: Vec<PanelBlock>| PanelBlock {

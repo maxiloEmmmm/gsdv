@@ -552,10 +552,60 @@ pub fn brush_rect(plan: &Plan, vi: usize, inter: &Opt, a: Pos2, b: Pos2) -> Rect
     }
 }
 
-/// 键盘：egui 的焦点按图元表的序号移动（←↑ 上一个、→↓ 下一个，到头绕回），Enter 选中，
-/// Esc 清除焦点、选中与全部视口，+/- 缩放第一个视图的 x。
+/// 键盘光标的悬停锚点（局部 px）：图元上一个指针命中的确是它自己的点。键盘光标把指针"放"在这里，
+/// tooltip 与 active 高亮就和指针悬停在这个图元上完全一样（同一条 `Move` 路径）。
+/// 依次试外框中心、末点（折线取最右端，与终端一致）、首点、轮廓均值、轮廓对点中点（扇形 / 环形）；都不中时用外框中心。
 ///
-/// 例：3 个图元、焦点在最后一个，`Right` -> `Focus(第一个)`
+/// 例：柱 bbox `(10, 20, 30, 80)` -> `(20, 50)`；折线 `[(0, 5), (50, 9)]` -> 外框中心不在线上 -> `(50, 9)`
+fn focus_anchor(plan: &Plan, el: &Element) -> Option<Pos2> {
+    let view = plan.views.get(el.view)?;
+    let center = pos2(
+        ((el.bbox.0 + el.bbox.2) / 2.0) as f32,
+        ((el.bbox.1 + el.bbox.3) / 2.0) as f32,
+    );
+    let pts = outline(el, view);
+    let n = pts.len();
+    let mean = (n > 0).then(|| {
+        let sum = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2());
+        (sum / n as f32).to_pos2()
+    });
+    // 轮廓上相对的两点的中点：扇形 / 环形的外弧中点与内弧中点之间必在图元内。
+    let tries = n.min(8);
+    let pairs = (0..tries).map(|k| {
+        let i = k * n / tries;
+        let (a, b) = (pts[i], pts[(i + n / 2) % n]);
+        pos2((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+    });
+    let candidates = std::iter::once(center)
+        .chain(el.points.last().map(|&p| px(p)))
+        .chain(el.points.first().map(|&p| px(p)))
+        .chain(mean)
+        .chain(pairs);
+    let fallback = center.x.is_finite() && center.y.is_finite();
+    candidates
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .find(|&p| pick_hit(plan, p).is_some_and(|h| hit_key(plan, h) == el.key))
+        .or(fallback.then_some(center))
+}
+
+/// 键盘光标落到 `el`：与指针移到它的锚点（[`focus_anchor`]）时的动作完全相同（tooltip、elementHighlight 的
+/// active、图例高亮清除），前面先解开点击锁定的 tooltip（锁定时 `Pointer` 不生效）。
+///
+/// 例：焦点移到柱 Bravo -> `[Pointer(Some(Bravo 中心))]`；开了 elementHighlight -> 再加 `SetActive({Bravo})`
+fn hover_focus(plan: &Plan, state: &ChartState, el: &Element, out: &mut Vec<Action>) {
+    if state.locked {
+        out.push(Action::Lock(false));
+    }
+    if let Some(p) = focus_anchor(plan, el) {
+        let (x, y) = u(p);
+        out.extend(handle(plan, state, Input::Move(x, y)));
+    }
+}
+
+/// 键盘：egui 的焦点按图元表的序号移动（←↑ 上一个、→↓ 下一个，到头绕回），光标所在图元像指针悬停那样
+/// 显示 tooltip 与 active 高亮（[`hover_focus`]）；Enter 选中，Esc 清除焦点、选中与全部视口，+/- 缩放第一个视图的 x。
+///
+/// 例：3 个图元、焦点在最后一个，`Right` -> `[Focus(第一个), Pointer(第一个的锚点)]`
 fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
     let order = select::focus_order(&plan.elements, FocusOrder::Index);
     if order.is_empty() {
@@ -570,6 +620,7 @@ fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
             let forward = matches!(k, Key::Right | Key::Down);
             let i = select::step(order.len(), idx, forward, true);
             out.push(Action::Focus(Some(order[i].key.clone())));
+            hover_focus(plan, state, order[i], out);
         }
         Key::Enter => {
             if let Some(i) = idx {
@@ -598,8 +649,10 @@ fn keyboard(plan: &Plan, state: &ChartState, k: Key, out: &mut Vec<Action>) {
 
 /// egui 响应 → 动作（坐标换成相对图表左上角）。按键只在键盘模式（图表有焦点，经 `keys` 徽标进入）时读；
 /// `escaped` 是这一帧 Esc 退出了键盘模式（Esc 已被徽标逻辑吃掉、焦点已让出），照 Esc 键清掉焦点、选中与视口。
+/// 键盘模式里有键盘光标时，悬停位置（`state.pointer`）由最后一次输入决定：静止的指针不抢回光标的 tooltip，
+/// 指针真的移动（或离开窗口）才按指针悬停 / 离开处理；退出键盘模式后的第一帧照常按指针位置纠正。
 ///
-/// 例：键盘模式里按 → -> `[Focus(下一个图元)]`；`escaped` -> `[Focus(None), ClearSelect, ViewportX(0, None), …]`。
+/// 例：键盘模式里按 → -> `[Focus(下一个图元), Pointer(它的锚点)]`；`escaped` -> `[Focus(None), ClearSelect, ViewportX(0, None), …]`。
 pub fn from_egui(
     plan: &Plan,
     state: &ChartState,
@@ -633,10 +686,19 @@ pub fn from_egui(
         let (x, y) = local(p);
         out.extend(handle(plan, state, Input::Click(x, y)));
     }
+    // 键盘光标占着悬停位置时，只有真实的指针移动才把它交回指针。
+    let keyboard_cursor = response.has_focus() && state.focus.is_some();
+    let pointer_moved = !keyboard_cursor
+        || ui.input(|i| {
+            i.pointer.delta() != Vec2::ZERO
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerGone))
+        });
     match response.hover_pos() {
         Some(p) => {
             let lp = local(p);
-            if state.pointer != Some(lp) {
+            if state.pointer != Some(lp) && pointer_moved {
                 out.extend(handle(plan, state, Input::Move(lp.0, lp.1)));
             }
             // 滚轮缩放只在图表有焦点（滚轮）或按住 Ctrl / ⌘（egui 的 zoom_delta）时生效，
@@ -662,7 +724,7 @@ pub fn from_egui(
             }
         }
         None => {
-            if state.pointer.is_some() {
+            if state.pointer.is_some() && pointer_moved {
                 out.extend(handle(plan, state, Input::Leave));
             }
         }
@@ -690,6 +752,5 @@ pub fn from_egui(
     if escaped {
         out.extend(handle(plan, state, Input::Key(Key::Escape)));
     }
-    let _ = Vec2::ZERO;
     out
 }

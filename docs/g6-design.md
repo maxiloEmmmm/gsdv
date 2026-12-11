@@ -118,6 +118,9 @@ eguidiagram 按 egui `TextShape::angle` 画、背景换成转过的四边形，t
 ### 画布与主题
 
 `width` / `height` 是布局视口；几何总是紧贴内容加 `padding`（默认 8px），`autoFit` 记在模型里交给宿主。
+GUI 宿主按 `autoFit` 把图缩放到画布；终端不能缩放，宿主先取最窄的一档排版，展开的图每档都放不下块宽时（且用户还没
+折叠 / 展开过）改显示概览：顶层 combo 全部折叠的同一张图（`gsdv-tui` `diagram.rs` 的 `Overview`，后台和各档一起排好，
+按块宽挑档），双击概览上的 combo 从概览的折叠状态展开它，之后折叠状态归用户的覆盖。
 `theme: dark` 用 G6 暗色 token，`background` 覆盖预混底色；几何的 `theme` 是 `g6` / `g6-dark`。
 
 ## 4. 终端

@@ -108,6 +108,9 @@ pub struct Block {
     pub data: BlockData,
     /// 声明宽度（spec px，见 [`super::canvas`]）；`None` 时随父级自适应。
     pub width: Option<u32>,
+    /// `autoFit`（G2 的同名语义）：块宽就是父级给的宽度，不因内容的固有宽度把画布向右延伸；放不下的内容
+    /// 在块内压缩（表格按比例收窄列、省略号）或换行。容器的 `autoFit` 传给全部子块。
+    pub fit: bool,
 }
 
 /// 块的流式数据部分（不参与 `set` 浅合并，由 model 的有界缓冲持有）。
@@ -677,6 +680,7 @@ pub fn parse_block(value: &Value, at: &str, depth: usize) -> Result<Block, Proto
     let (props, data) = split_block_object(type_name, object, &at)?;
     let kind = BlockKind::from_props(type_name, &props, &at)?;
     let width = parse_width(object.get("width"), &at)?;
+    let fit = parse_fit(object.get("autoFit"), &at)?.unwrap_or(false);
     let children = if kind.is_container() {
         match object.get("children") {
             None | Some(Value::Null) => Vec::new(),
@@ -692,7 +696,21 @@ pub fn parse_block(value: &Value, at: &str, depth: usize) -> Result<Block, Proto
         children,
         data,
         width,
+        fit,
     })
+}
+
+/// 解析块的 `autoFit`（布尔）；缺省或 `null` 为未声明（`None`）。
+///
+/// 适用场景：`layout` / `insert` 的块与 `set` 的字段。示例：`true` -> `Some(true)`，`"yes"` -> 错误。
+pub fn parse_fit(value: Option<&Value>, at: &str) -> Result<Option<bool>, ProtocolError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(fit)) => Ok(Some(*fit)),
+        Some(_) => err(format!(
+            "{at}: `autoFit` must be true (the block takes the panel width and compresses its content) or false"
+        )),
+    }
 }
 
 /// 解析块的 `width`（spec px，整数）；缺省或 `null` 为未声明。
@@ -725,7 +743,15 @@ pub fn split_block_object(
         .filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "id" | "type" | "children" | "actions" | "op" | "panel" | "v" | "replace" | "width"
+                "id" | "type"
+                    | "children"
+                    | "actions"
+                    | "op"
+                    | "panel"
+                    | "v"
+                    | "replace"
+                    | "width"
+                    | "autoFit"
             )
         })
         .map(|(key, value)| (key.clone(), value.clone()))
