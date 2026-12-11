@@ -27,6 +27,9 @@
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
+# Round decisions (a separate gsdv first; NMK_PROTOCOL_ONLY=decisions runs only it, O-53 / O-54):
+# Ks `depend` on a pending decision and go on with its answer once the user sends it (or its
+# withdrawal); each plan works from the spec commit recorded at its first dispatch.
 # NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
 # its withdrawal told to the resumed N (O-51), a stopped N's terminal hint (O-52) and the N form
 # of `ask-n` (O-55).
@@ -1590,6 +1593,183 @@ def round_yield(tmp, binary)
   tmux('kill-session', '-t', 'nmk')
 end
 
+# Round decisions (O-53 / O-54, orbit round 6 21:41–21:59): a separate gsdv. O-53 replays d24: the
+# step N `request`s its task N (d1); k1 and k2 `depend d1` instead of idling after a progress; a
+# quiet turn of a K that waits for d1 is not 「未交付」 and its card and the overview read 「等 d1」;
+# M's `block … 等 d2` registers a decision as well, and withdrawing d2 releases k3 with 「d2 已撤回」;
+# the task N answers d1 and the user types done: in that same step k1 and k2 are released with
+# the answer and m1 is told. O-54: each plan's first dispatch records the spec commit; the step N
+# edits the step while k1 works on plan 0 and is told the edit does not reach K; k1's show still
+# gives the plan 0 snapshot (without the new text); the amend's plan 1 carries the new commit.
+# Example: round_decisions(tmp, binary).
+def round_decisions(tmp, binary)
+  root = File.join(tmp, 'decisions')
+  @workspace = File.join(root, 'workspace')
+  @log = File.join(root, 'providers')
+  @store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  @binary = File.join(root, 'gsdv')
+  bin = File.join(root, 'bin')
+  project = File.join(@workspace, 'gsdv-spec', 'ps', 'p001.desktop')
+  FileUtils.mkdir_p([project, @log, File.dirname(@store), @home, bin], mode: 0o700)
+  abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+  system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  doc = 'gsdv-spec/ps/p001.desktop/t001.task-navigation.md'
+  File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
+  File.write(project + '/root.md', "# Desktop\n")
+  File.write(File.join(@workspace, doc), "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n按天统计完成数。\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
+  File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
+  File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
+    require 'json'
+    if ARGV.first == 'catalog'
+      puts JSON.generate(suites: [{name: 'keyboard', cases: ['aaaaaa/k3f9']}])
+    else
+      puts JSON.generate(cases: {'aaaaaa/k3f9' => {status: 'passed'}})
+    end
+  SUITE
+  git(@workspace, 'init', '-q', '-b', 'main')
+  git(@workspace, 'config', 'user.name', 'NMK Fixture')
+  git(@workspace, 'config', 'user.email', 'nmk@example.test')
+  git(@workspace, 'add', '-A')
+  git(@workspace, 'commit', '-q', '-m', 'base')
+  leaf = 'n-root-r001-p001-t001-aaaaaa'
+  task = 'n-root-r001-p001-t001'
+  File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                      workspaces: [{path: @workspace, agent_kind: 'codex', nmk: {enabled: false, managers: {m1: 'M1'}}}]}.to_json)
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+         'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1',
+         'GSDV_NMK_PARK_AFTER_SECS=600']
+  command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
+  tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
+  shown('[Ctrl+Q]')
+  tmux('send-keys', '-t', 'nmk:0.0', 'F8')
+  tmux('send-keys', '-t', 'nmk:0.0', 'Home')
+  %w[Right Right Right].each { |key| tmux('send-keys', '-t', 'nmk:0.0', key) }
+  shown('Keyboard')
+  node_menu('Keyboard', 'Start agent')
+  n = identity(leaf)
+  user_submit_turn('Keyboard', leaf)
+  works = %w[A B C].map { |name| cli(n, 'submit', 'development', "统计 #{name}").fetch('change_id') }
+  m1 = identity('m1')
+  @nmk_dir = until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  end
+  # 21:41:15 ogbyv0 `request d24`: the step N asks its task N to fix the day boundary's time zone.
+  d1 = cli(n, 'request', task, '日界时区写进契约：按哪个时区归日？').fetch('decision_id')
+  plan0 = git(@workspace, 'rev-parse', 'main').strip
+  ks = works.map { |change| cli(m1, 'dispatch', change, "实现 #{change}；日界时区等 #{d1}", '--plan', '0', '--new').fetch('worker_id') }
+  abort "dispatch did not create k1..k3: #{ks}" unless ks == %w[k1 k2 k3]
+  # O-54: the first dispatch of each plan records the spec commit it works from.
+  works.each do |change|
+    spec = until_true("#{change} plan 0 snapshot not saved") { registry.dig('changes', change, 'plan_specs', '0') }
+    abort "#{change} plan 0 snapshot: #{spec.inspect}" unless spec['commit'] == plan0 && spec['document'] == doc
+  end
+  assignment = received('k1', "assignment #{works[0]} plan 0")
+  abort "assignment lacks the spec line: #{assignment}" unless assignment.include?('Spec of plan 0') && assignment.include?("show #{plan0}:#{doc}")
+  puts 'PASS O-54: each plan 0 dispatch records the spec commit; the assignment names it and how to read it'
+
+  # 21:45 k2 / 21:46 k3 only wrote progress 「等 d24」 and idled. Now they `depend d1`.
+  %w[k1 k2].each_with_index do |k, i|
+    received(k, "assignment #{works[i]} plan 0")
+    File.write(prefix(k) + '.run', ['depend', d1, '--change', works[i], '--plan', '0'].to_json)
+    ran = until_true("#{k} depend did not run") { JSON.parse(File.read(prefix(k) + '.ran')) if File.exist?(prefix(k) + '.ran') }
+    abort "#{k} depend: #{ran}" unless ran['status'].zero? && ran['out'].include?("the user sends the answer to #{d1}")
+    File.delete(prefix(k) + '.ran')
+    until_true("#{k} hold does not wait for #{d1}") do
+      registry.dig('changes', works[i], 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => d1} }
+    end
+  end
+  # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
+  rows = journal.size
+  File.delete(prefix('k1') + '.busy-done') if File.exist?(prefix('k1') + '.busy-done')
+  File.write(prefix('k1') + '.busy', '0.5')
+  until_true('the quiet turn of k1 did not end') { File.exist?(prefix('k1') + '.busy-done') && journal.drop(rows).any? { |row| row['agent'] == 'k1' && row['ev'] == 'idle' } }
+  sleep 3
+  abort 'a K waiting for a decision was reported as undelivered' if journal.drop(rows).any? { |row| row['ev'] == 'undelivered' }
+  abort 'm1 was told a K waiting for d1 left its work undelivered' if count('m1', '一轮结束但没交付') > 0
+  overview = until_true('the overview lacks 等 d1') do
+    out, _, status = Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
+                                    @binary, 'nmk', 'overview', '--markdown')
+    out if status.success? && out.include?("等 #{d1}")
+  end
+  abort "overview marks a waiting K undelivered: #{overview}" if overview.include?('空闲 · 未交付')
+  # A card's status line is exactly 「等 d1」 (the dispatch text it replaces also names d1).
+  card_waits = -> { tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.count { |line| line.split('│').first.to_s.strip == "等 #{d1}" } }
+  until_true('the K cards lack 等 d1') { card_waits.call == 2 }
+  puts "PASS O-53: k1 and k2 depend on #{d1} (a decision, not a change); a quiet turn is not undelivered; cards and overview read 等 #{d1}"
+
+  # M's block naming a decision registers it too; withdrawing it releases the K with the reason.
+  d2 = cli(n, 'request', task, '统计口径要不要含已归档的任务？').fetch('decision_id')
+  received('k3', "assignment #{works[2]} plan 0")
+  blocked = cli(m1, 'block', works[2], "等 #{d2} 的口径结论", '--worker', 'k3')
+  abort "block reply #{blocked}" unless blocked['waits_for'] == {'decision' => d2}
+  cli(n, 'withdraw', d2, '口径已在 step 里写明')
+  released = received('k3', "released the hold on #{works[2]}")
+  abort "k3 release lacks the withdrawal: #{released}" unless released.include?("#{d2} 已撤回：口径已在 step 里写明")
+  received('m1', "#{d2} 已撤回")
+  abort 'k1 was released by the withdrawal of another decision' if count('k1', 'released the hold') > 0
+  puts "PASS O-53: m1's block 「等 #{d2}…」 waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
+
+  # 21:55:46 wj47 `answer d24` -> 21:55:57 the user's done: k1 and k2 go on with the answer.
+  node_menu('navigati', 'Start agent') # the task column truncates its title
+  tn = identity(task)
+  received(task, "request #{d1}")
+  drafted = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
+  abort "answer did not draft: #{drafted}" unless drafted['pending']
+  rows = journal.size
+  tab = until_true('task N reply tab') do
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.find { |line| line.match?(/\A\S+ \/ [Nn]avigation\b|\A[Nn]avigation\b/) }
+  end
+  confirm_drafts(tab[/\A\S+(?: \/ [Nn]avigation)?/], task)
+  %w[k1 k2].each_with_index do |k, i|
+    note = received(k, "released the hold on #{works[i]}")
+    abort "#{k} release lacks the answer: #{note}" unless note.include?("#{d1} 已答复") && note.include?('Asia/Shanghai')
+    received('m1', "released the hold on #{works[i]}")
+  end
+  received(leaf, "answer #{d1}")
+  released = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' && row['why'].to_s.include?(d1) }.map { |row| row['change'] }
+  abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
+  until_true('the cards still read 等 d1') { card_waits.call.zero? }
+  puts "PASS O-53: done on #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」, tells m1, and the requester gets the answer"
+
+  # O-54 (21:50:01 24edf0 `spec edit` before the amend): the step N changes the step while k1
+  # develops plan 0. The reply says the edit does not reach K; k1's show keeps the plan 0 spec.
+  old_frag = File.join(root, 'old.md')
+  new_frag = File.join(root, 'new.md')
+  File.write(old_frag, '按天统计完成数。')
+  File.write(new_frag, '按天统计完成数，并返回 daily_window_end（数组末项日期）。')
+  edited = cli(n, 'spec', 'edit', leaf, '--old-file', old_frag, '--new-file', new_frag)
+  plan1 = git(@workspace, 'rev-parse', 'main').strip
+  abort "spec edit did not commit: #{edited}" unless edited['commit'] == plan1 && plan1 != plan0
+  abort "spec edit lacks the in-development note: #{edited}" unless edited['note'].to_s.include?("#{works[0]} 正由 k1 按 plan 0 的规格快照开发") && edited['note'].include?("amend #{works[0]}")
+  shown_c1 = cli(identity('k1'), 'show', works[0])
+  abort "k1 show is not the plan 0 snapshot: #{shown_c1['spec']}" unless shown_c1.dig('spec', 'plan') == 0 && shown_c1.dig('spec', 'commit') == plan0
+  abort "k1 show still gives the latest document: #{shown_c1['node']}" if shown_c1['node'].key?('document')
+  read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
+  abort "plan 0 snapshot read: #{read}" unless read.include?('按天统计完成数。') && !read.include?('daily_window_end')
+  mine = cli(identity('k1'), 'show').dig('assignments', works[0], 'spec', 'commit')
+  abort "k1's own show: #{mine}" unless mine == plan0
+  puts "PASS O-54: the step N's edit during development is told it does not reach k1 (amend); k1's show keeps the plan 0 snapshot without daily_window_end"
+
+  # The user sends the amend: plan 1 starts, and its first dispatch carries the new commit.
+  drafted = cli(n, 'amend', works[0], '加 daily_window_end：数组末项日期')
+  abort "amend did not draft: #{drafted}" unless drafted['pending']
+  confirm_drafts('navigation / Keyboard', leaf)
+  until_true("#{works[0]} not on plan 1") { registry.dig('changes', works[0], 'amendments').to_a.size == 1 }
+  cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1', '--to', 'k1')
+  specs = until_true('plan 1 snapshot not saved') { s = registry.dig('changes', works[0], 'plan_specs'); s if s&.key?('1') }
+  abort "plan specs after the amend: #{specs}" unless specs.dig('0', 'commit') == plan0 && specs.dig('1', 'commit') == plan1
+  received('k1', "Spec of plan 1: the step as of spec commit #{plan1}")
+  shown_c1 = cli(identity('k1'), 'show', works[0])
+  read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
+  abort "plan 1 snapshot read: #{read}" unless shown_c1.dig('spec', 'plan') == 1 && read.include?('daily_window_end')
+  puts "PASS O-54: after the user sends the amend, plan 1's dispatch records the new commit; k1 reads daily_window_end only from plan 1"
+  tmux('kill-session', '-t', 'nmk')
+end
+
 binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 @socket = "gsdv-nmk-protocol-#{Process.pid}"
 # Detached runners this test made agents start; killed in `ensure` if gsdv missed one.
@@ -1599,6 +1779,8 @@ begin
   tmp = File.realpath(dir)
   # NMK_PROTOCOL_ONLY=main skips the separate rounds (round 7, blocks) and runs the main gsdv.
   unless ENV['NMK_PROTOCOL_ONLY'] == 'main'
+    round_decisions(tmp, binary) if [nil, 'decisions'].include?(ENV['NMK_PROTOCOL_ONLY'])
+    exit if ENV['NMK_PROTOCOL_ONLY'] == 'decisions'
     round_yield(tmp, binary) if [nil, 'yield'].include?(ENV['NMK_PROTOCOL_ONLY'])
     exit if ENV['NMK_PROTOCOL_ONLY'] == 'yield'
     round7(tmp, binary) unless ENV['NMK_PROTOCOL_ONLY'] == 'blocks'
