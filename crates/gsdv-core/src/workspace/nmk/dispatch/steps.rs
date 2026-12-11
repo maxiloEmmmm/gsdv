@@ -2,7 +2,9 @@
 use super::*;
 use crate::data::WorkflowAgentTargetKind;
 use crate::nmk_canvas::{StepStarts, StepStops};
-use crate::nmk_model::NmkAgentAction;
+use crate::nmk_journal::{self, NmkEvent};
+use crate::nmk_model::{NmkAgentAction, NmkSubmitGrant};
+use serde_json::json;
 
 impl WorkspaceRuntime {
     /// Choose direct children by their Workflow checkbox, e.g. unchecked Steps of task A.
@@ -30,13 +32,17 @@ impl WorkspaceRuntime {
             .collect())
     }
 
-    /// Request this Step's own development change, starting its N only when there is
-    /// something to send. Example: a Step already developing -> Ok(false), no process starts.
+    /// Request this Step's own development change: record a one-time submit permission in the
+    /// ledger (O-46), then start its N (the permission leads its startup backlog) or hand the
+    /// running N the news. `by` is the grantor, the task N or [`crate::nmk_model::GRANT_BY_USER`]. A failed start
+    /// keeps the permission. Example: a Step already developing or granted -> Ok(false), no
+    /// process starts.
     pub(in crate::workspace::nmk) fn nmk_request_step(
         &mut self,
         index: usize,
         id: &str,
         skip_active_change: bool,
+        by: &str,
     ) -> Result<bool, String> {
         let ws = &self.slots[index].data;
         if *self.workspace_store_paused.borrow() {
@@ -58,35 +64,78 @@ impl WorkspaceRuntime {
                     && change.kind == NmkTaskKind::Development
                     && (!change.accepted() || ws.nmk.landing(change_id))
             });
-        let entry = MailEntry::development_request();
-        let requested = self.nmk_view(&ws.path).is_some_and(|view| {
-            view.live
-                .get(id)
-                .is_some_and(|live| live.development_requested)
-                || view
-                    .mailboxes
-                    .get(id)
-                    .is_some_and(|mailbox| mailbox.contains(entry.hash))
-        });
-        if developing || requested {
+        if developing || ws.nmk.submit_grant(id).is_some() {
             return Ok(false);
         }
-        if !self.nmk_host_running(index, id) {
-            self.nmk_agent_action(index, id, NmkAgentAction::Start)?;
+        let path = ws.path.clone();
+        let grant = NmkSubmitGrant {
+            by: by.to_owned(),
+            at: crate::file_sink::now_ms(),
+        };
+        self.slots[index]
+            .data
+            .nmk
+            .grant_submit(id, &grant.by, grant.at);
+        self.mark_nmk_topology_dirty(index);
+        nmk_journal::record(&path, NmkEvent::SubmitGrant, json!({"step": id, "by": by}));
+        if self.nmk_host_running(index, id) {
+            self.nmk_notify(index, id, None, MailEntry::development_request(id, &grant));
+        } else {
+            self.nmk_agent_action(index, id, NmkAgentAction::Start)
+                .map_err(|error| format!("已记授权；打开该 step N 即可提交：{error}"))?;
         }
-        self.nmk_notify(index, id, None, entry);
         Ok(true)
     }
 
-    /// Start each unfinished Step independently, e.g. a retry skips queued and existing development.
+    /// Use up `step`'s submit permission once its development change `change` exists (O-46).
+    /// Example: n-…-3231bf submitted c24 -> grant gone, `submit_grant_used` journaled.
+    pub(in crate::workspace::nmk) fn nmk_use_submit_grant(
+        &mut self,
+        index: usize,
+        step: &str,
+        change: &str,
+    ) {
+        let Some(grant) = self.slots[index].data.nmk.take_submit_grant(step) else {
+            return;
+        };
+        nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::SubmitGrantUsed,
+            json!({"step": step, "change": change, "by": grant.by}),
+        );
+        self.mark_nmk_topology_dirty(index);
+    }
+
+    /// Withdraw `step`'s submit permission without a submit (O-46, G7): the user stopped its N,
+    /// or the step was ticked or removed. Example: Stop on n-…-3231bf -> revoked, journaled.
+    pub(in crate::workspace::nmk) fn nmk_revoke_submit_grant(
+        &mut self,
+        index: usize,
+        step: &str,
+        why: &str,
+    ) {
+        let Some(grant) = self.slots[index].data.nmk.revoke_submit_grant(step) else {
+            return;
+        };
+        nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::SubmitGrantRevoked,
+            json!({"step": step, "by": grant.by, "why": why}),
+        );
+        self.mark_nmk_topology_dirty(index);
+    }
+
+    /// Start each unfinished Step independently, each with a submit permission granted `by` the
+    /// task N or [`crate::nmk_model::GRANT_BY_USER`], e.g. a retry skips granted and existing development.
     pub(in crate::workspace::nmk) fn nmk_start_task_steps(
         &mut self,
         index: usize,
         task: &str,
+        by: &str,
     ) -> Result<StepStarts, String> {
         let mut result = StepStarts::default();
         for id in self.nmk_task_steps(index, task, false)? {
-            match self.nmk_request_step(index, &id, true) {
+            match self.nmk_request_step(index, &id, true, by) {
                 Ok(true) => result.queued.push(id),
                 Ok(false) => result.active.push(id),
                 Err(error) => {

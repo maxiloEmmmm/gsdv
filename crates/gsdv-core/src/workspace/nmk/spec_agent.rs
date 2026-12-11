@@ -479,6 +479,7 @@ impl WorkspaceRuntime {
         let state = &mut self.slots[index].data.nmk;
         let change_id = state.submit_change(step, NmkTaskKind::Development, text)?;
         let manager = state.changes[&change_id].manager.clone();
+        self.nmk_use_submit_grant(index, &step.id, &change_id);
         self.mark_nmk_topology_dirty(index);
         let submit = format!(
             "submit {change_id} development plan 0 from a plain agent for {} (its N is the source); node={}; document={}\n{text}\nDispatch it with `gsdv nmk dispatch {change_id} TEXT --plan 0 --to K` or `--new`.",

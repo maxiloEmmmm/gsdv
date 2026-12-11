@@ -357,7 +357,7 @@ def round7(tmp, binary)
   File.open(doc, 'a') { |file| file.write("\n### 需要验证如下\n#### Scroll once case {#d2f2}\n") }
   File.write(doc, File.read(doc).sub("### [ ]dddddd Nested heading", "### 需要验证如下\n#### Shortcut opens case {#k3f9}\n#### benchmark Shortcut case 需要达到 p95 ≤ 300ms {#b7q0}\nLegacy note: the runner is nmk-run.\n\n### [ ]dddddd Nested heading"))
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
-    File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n## [x]ffffff Shipped\n") }
+    File.open(doc, 'a') { |f| f.write("\n## [ ]eeeeee Touch\n\n### 需要验证如下\n#### Touch case {#t1c1}\n\n## [ ]gggggg Swipe\n\n## [x]ffffff Shipped\n") }
   end
   # The Suite contract's sample project: nmk-run checks every required input itself and
   # exits 2 on a bad one; `stale-catalog` makes the Catalog name a Suite nmk-run rejects.
@@ -497,6 +497,7 @@ def round7(tmp, binary)
 
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
     touch = "#{task_n}-eeeeee"
+    swipe = "#{task_n}-gggggg"
     shipped = "#{task_n}-ffffff"
     request = '用户指令：提交开发'
     tmux('send-keys', '-t', 'nmk:0.0', 'Home', 'Right', 'Right', 'Right')
@@ -512,31 +513,58 @@ def round7(tmp, binary)
     rejected(tn, '用户', 'start-steps')
     user_submit_turn('navigation', task_n, prompt: '开始全部')
     result = cli(tn, 'start-steps')
-    abort "wrong Task start result #{result}" unless result.fetch('queued') == [touch] &&
+    abort "wrong Task start result #{result}" unless result.fetch('queued').sort == [touch, swipe].sort &&
       result.fetch('active').sort == [keyboard, mouse].sort && result.fetch('failed').empty?
     received(touch, request)
+    received(swipe, request)
+    # O-46: each started step holds a one-time submit permission in the ledger, shown on the tree.
+    grants = -> { registry['submit_grants'] || {} }
+    until_true('start-steps did not record the permissions') { grants.call.keys.sort == [swipe, touch].sort }
+    abort "permission source #{grants.call}" unless grants.call.values.all? { |grant| grant['by'] == task_n }
+    # The step row carries the mark: 「Submit granted」, or ⇡ when the column is too narrow.
+    until_true('the step rows lack the permission mark') do
+      tmux('capture-pane', '-p', '-t', 'nmk:0.0').match?(/Touch >_ (Submit granted|⇡)/)
+    end
+    # O-46 (orbit 01:43:36 / 01:43:41): a second digest right after start-steps (the task N's
+    # notify) no longer takes the permission away; Touch submits in a turn the user did not open.
+    cli(tn, 'notify', '文档变更：Touch 手势阈值 12px')
+    received(touch, '手势阈值 12px')
+    sleep 0.5
+    touch_change = cli(identity(touch), 'submit', 'development', 'Touch gestures').fetch('change_id')
+    received('m1', "submit #{touch_change} development")
+    until_true('the used permission stayed') { !grants.call.key?(touch) }
+    used = journal.find { |row| row['ev'] == 'submit_grant_used' && row['step'] == touch }
+    abort "submit_grant_used #{used}" unless used && used['change'] == touch_change && used['by'] == task_n
+    rejected(identity(touch), '不是由用户开启', 'submit', 'development', 'Second change')
     repeated = cli(tn, 'start-steps')
     abort "repeat queued duplicate work #{repeated}" unless repeated.fetch('queued').empty? &&
-      repeated.fetch('active').sort == [touch, keyboard, mouse].sort
+      repeated.fetch('active').sort == [touch, swipe, keyboard, mouse].sort
     abort 'started a completed sibling' if File.exist?(prefix(shipped) + '.json')
     abort 'started a different Task' if File.exist?(prefix("#{server_n}-t002-cccccc") + '.json')
 
-    node_menu('Touch', 'Stop agent')
-    until_true('Touch stopped') { registry.dig('agent_configs', touch, 'stopped') }
+    # G7: the user's Stop of a step N revokes its unused permission; a new start grants anew.
+    node_menu('Swipe', 'Stop agent')
+    until_true('Swipe stopped') { registry.dig('agent_configs', swipe, 'stopped') }
+    until_true('Stop kept the permission') { !grants.call.key?(swipe) }
+    revoked = journal.find { |row| row['ev'] == 'submit_grant_revoked' && row['step'] == swipe }
+    abort "submit_grant_revoked #{revoked}" unless revoked && revoked['why'] == 'stopped by the user'
     # The Quick actions grid truncates long captions to its column width.
     node_menu('navigation', 'Schedule all unfinished')
-    until_true('Task menu resumed Touch and sent again') { count(touch, request) == 2 }
+    until_true('Task menu resumed Swipe and sent again') { count(swipe, request) == 2 }
+    abort "menu permission source #{grants.call}" unless grants.call.dig(swipe, 'by') == 'user'
     abort 'duplicate start of Mouse' unless count(mouse, request) == 1
+    abort 'Touch was asked again after its submit' unless count(touch, request) == 1
     node_menu('Shipped', 'Start agent')
     identity(shipped)
     node_menu('navigation', 'Stop completed Step agen')
     until_true('only completed Step stopped') { registry.dig('agent_configs', shipped, 'stopped') }
     # Keyboard was already developing (c1): nothing to send, so its N was never started.
     abort 'started a Step N with nothing to send' if File.exist?(prefix(keyboard) + '.json')
-    [task_n, touch, mouse].each { |id| cli(identity(id), 'show') }
+    [task_n, touch, swipe, mouse].each { |id| cli(identity(id), 'show') }
     node_menu('Mouse', 'Start scheduling')
     until_true('explicit Step request delivered for an open change') { count(mouse, request) == 2 }
     puts 'PASS Step context submit, Task chat and context start, completed-only stop'
+    puts 'PASS O-46: start-steps records one-time permissions that survive a following digest; a submit uses one up; the user Stop revokes it'
     tmux('kill-session', '-t', 'nmk')
     return
   end

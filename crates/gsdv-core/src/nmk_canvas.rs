@@ -250,6 +250,8 @@ pub struct Node {
     pub coord: Option<Coord>,
     /// A handoff from the workspace N waits for this node's N (「交接」).
     pub handoff: bool,
+    /// A step whose N holds an unused development submit permission (「已授权 · 待提交」, O-46).
+    pub granted: bool,
     /// A repository row whose default (spec) branch is unknown: no `目标分支：` in its root.md
     /// and no `origin/HEAD` (「未定默认分支」).
     pub branch_unknown: bool,
@@ -412,6 +414,7 @@ fn graph(
             .then(|| coord_index.coord(id))
             .flatten(),
             handoff: state.handoffs.get(id).is_some_and(|list| !list.is_empty()),
+            granted: state.submit_grant(id).is_some(),
             branch_unknown: requirement.kind == WorkflowAgentTargetKind::Repo
                 && facts.loaded
                 && !facts.spec_branches.contains_key(&requirement.repo),
@@ -515,6 +518,7 @@ fn agent_node(id: &str, label: String, description: String, manager: String) -> 
         hidden: 0,
         coord: None,
         handoff: false,
+        granted: false,
         branch_unknown: false,
     }
 }

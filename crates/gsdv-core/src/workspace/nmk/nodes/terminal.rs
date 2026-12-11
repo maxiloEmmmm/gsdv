@@ -198,9 +198,8 @@ impl WorkspaceRuntime {
         if let Some(slot) = self.slots.get_mut(index)
             && let Some(view) = slot.nmk.as_mut()
         {
-            if let Some(mailbox) = view.mailboxes.get_mut(id) {
-                mailbox.cancel_development_request();
-            }
+            // A step's submit permission is the ledger's (O-46): an internal stop (restart,
+            // provider switch, worktree release) keeps it; only the user's Stop revokes it.
             if view.live.remove(id).is_some() {
                 let path = &slot.data.path;
                 crate::nmk_journal::record(path, NmkEvent::Stop, serde_json::json!({"agent": id}));

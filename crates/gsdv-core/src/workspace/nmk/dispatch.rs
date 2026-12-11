@@ -234,7 +234,7 @@ impl WorkspaceRuntime {
                 if !self.nmk_user_turn(index, actor) {
                     return Err("开始全部需要用户在 Task 对话中发起".into());
                 }
-                self.nmk_start_task_steps(index, actor)
+                self.nmk_start_task_steps(index, actor, actor)
                     .map(|result| json!(result))
             }
             Command::Notify { text } => self.nmk_notify_descendants(index, actor, &text),
@@ -634,11 +634,9 @@ impl WorkspaceRuntime {
         if kind == NmkTaskKind::Development && source.kind != data::WorkflowAgentTargetKind::Step {
             return Err("开发变更由 step 的 N 提交".into());
         }
+        // The user started this step earlier (O-46): any turn may use that permission.
         let delegated = kind == NmkTaskKind::Development
-            && self
-                .nmk_view(&self.slots[index].data.path)
-                .and_then(|view| view.live.get(actor))
-                .is_some_and(|live| live.development_requested);
+            && self.slots[index].data.nmk.submit_grant(actor).is_some();
         if !delegated && !self.nmk_user_turn(index, actor) {
             return Err(
                 "这一轮不是由用户开启：请用户在本对话再发一条要求提交的消息，在它开启的那一轮提交"
@@ -660,13 +658,8 @@ impl WorkspaceRuntime {
         let state = &mut self.slots[index].data.nmk;
         let change_id = state.submit_change(&source, kind, text)?;
         let manager = state.changes[&change_id].manager.clone();
-        if kind == NmkTaskKind::Development
-            && let Some(live) = self.slots[index]
-                .nmk
-                .as_mut()
-                .and_then(|view| view.live.get_mut(actor))
-        {
-            live.development_requested = false;
+        if kind == NmkTaskKind::Development {
+            self.nmk_use_submit_grant(index, actor, &change_id);
         }
         self.mark_nmk_topology_dirty(index);
         if kind != NmkTaskKind::Development {

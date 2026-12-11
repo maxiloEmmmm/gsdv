@@ -119,6 +119,14 @@ pub enum NmkEvent {
     Undelivered,
     /// A resumed session was started under other role rules and got the current ones (O-31).
     RulesUpdated,
+    /// The user started a step: its N got a one-time development submit permission (O-46),
+    /// e.g. {"step":"n-…-3231bf","by":"n-…-ner8"}.
+    SubmitGrant,
+    /// A step's development submit used its permission up, e.g. {"step", "change":"c24", "by"}.
+    SubmitGrantUsed,
+    /// A permission went without a submit: the user stopped that N, or the step was ticked or
+    /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
+    SubmitGrantRevoked,
 }
 
 impl NmkEvent {
@@ -178,6 +186,9 @@ impl NmkEvent {
             Self::Handoff => "handoff",
             Self::Undelivered => "undelivered",
             Self::RulesUpdated => "rules_updated",
+            Self::SubmitGrant => "submit_grant",
+            Self::SubmitGrantUsed => "submit_grant_used",
+            Self::SubmitGrantRevoked => "submit_grant_revoked",
         }
     }
 }

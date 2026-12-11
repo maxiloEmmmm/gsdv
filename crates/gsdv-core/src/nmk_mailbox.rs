@@ -18,8 +18,6 @@ pub struct MailEntry {
     pub text: String,
     /// False for recovery summaries, which legitimately repeat across restarts.
     pub dedupe: bool,
-    /// This event carries the user’s instruction for one Step to submit development.
-    pub request_development: bool,
     /// The question to N this entry asks or withdraws, if any, e.g. Asked("d14").
     pub question: Option<Question>,
     /// False for a mention that only rides along with the next digest and never wakes anyone.
@@ -84,7 +82,6 @@ impl MailEntry {
             text,
             dedupe: true,
             question: None,
-            request_development: false,
             wake: true,
         }
     }
@@ -97,12 +94,19 @@ impl MailEntry {
         }
     }
 
-    /// Make an explicit Step request that the user can send again after the turn, e.g. from a Task menu.
-    pub fn development_request() -> Self {
+    /// Tell a step's N about its one-time development submit permission (O-46); one entry per
+    /// grant, so the same grant is delivered once (online, or in its startup backlog).
+    /// Example: grant by n-…-ner8 at 01:43:33 -> "用户指令：提交开发（来源 n-…-ner8，…）…".
+    pub fn development_request(step: &str, grant: &crate::nmk_model::NmkSubmitGrant) -> Self {
+        let text = format!(
+            "用户指令：提交开发（来源 {}，{}）。gsdv 已为本 step 记下一次提交授权，之后任意一轮 `gsdv nmk submit development TEXT` 都有效，用掉即止。读本 step 的规格，用工作范围作 TEXT 提交。",
+            grant.by,
+            crate::file_sink::local_stamp(grant.at)
+        );
+        let key = format!("submit-grant\u{1f}{step}\u{1f}{}", grant.at);
         Self {
-            dedupe: false,
-            request_development: true,
-            ..Self::new(None, "用户指令：提交开发。".to_owned())
+            hash: xxhash_rust::xxh3::xxh3_64(key.as_bytes()),
+            ..Self::new(None, text)
         }
     }
 
@@ -114,7 +118,6 @@ impl MailEntry {
             text,
             dedupe: false,
             question: None,
-            request_development: false,
             wake: true,
         }
     }
@@ -197,11 +200,6 @@ impl Mailbox {
     /// Check for waiting work that should wake the agent, e.g. only mentions -> false.
     pub fn has_pending(&self) -> bool {
         self.pending.iter().any(|entry| entry.wake)
-    }
-
-    /// Cancel an outstanding user start when stopping its recipient, e.g. a completed Step.
-    pub fn cancel_development_request(&mut self) {
-        self.pending.retain(|entry| !entry.request_development);
     }
 
     /// Drop waiting entries with these hashes, e.g. a withdrawn handoff not yet delivered.
