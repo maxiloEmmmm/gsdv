@@ -225,5 +225,46 @@ All four files agree with the masters except where tripman step 5 allows:
   say `out of 2338`/`out of 27042` (master: 1674/8367); the used counts
   (`47 strings`, `253 string characters`) agree.
 
-Step 6 (`trip.typ`, DVItype output level 2 at 72.27 dpi) runs when
-`RTEX_DVITYPE` names a DVItype binary.
+Step 6 (`trip.typ`, DVItype output level 2 at 72.27 dpi) runs with
+texware's DVItype, or with the command `RTEX_DVITYPE` names.
+
+### e-TRIP test
+
+`tests/e2e/third_party/rtex_etrip.sh` runs etripman.tex with the same
+`--features trip` build (etripman: e-TRIPTEX has TRIPTEX's constants) and
+the masters of `ETRIP_REF` (default `~/.cache/gsdv-work/tex-ref/etex/etrip`,
+TeX Live's etex):
+
+- steps 1–3: `rtex_trip.sh` (compatibility mode);
+- step 4: the TRIP test in extended mode (`*\input trip`, then
+  `&trip \toksdef\tokens=0 \input trip`). Its differences from rtex's own
+  compatibility-mode run must be those `etrip.diffs` lists for
+  `diff ctrip* xtrip*`; statistic lines are compared by their changes
+  (38 more memory words dumped, 23 more buffer and 2 more save stack
+  positions), and `trip.typ`/`tripos.tex` must not change;
+- steps 6–10: PLtoTF `etrip.pl`, `*etrip` against `etripin.log`,
+  `&etrip etrip` against `etrip.fot`/`etrip.log`, `etrip.out`, and
+  DVItype against `etrip.typ`.
+
+All files agree with the masters except where etripman step 9 allows,
+each caused by TeX Live's web2c build:
+
+- dates, program name and version tags, file names (`(./etrip.tex`), and
+  the `.fot` banner's format (TeX Live ran VIRTEX with `etex.fmt`);
+- string statistics (see the trip test) and capacities (`out of N`:
+  TeX Live's `mem_top=3998`, `hyph_size=659`, `trie_op_size=35111`,
+  `hash_size=15000`). etripman also asks for `max_strings>=3200`; rtex
+  keeps tex.web's 3000, since its pool holds only the WEB constants used
+  as `str_number` and the e-TRIP runs use fewer than 750 strings;
+- memory statistics: TeX Live's SyncTeX adds two words to every box node,
+  so `Memory usage before: 52&185` (a page with one box) reads `50&185`
+  in rtex, and the words of memory used differ; `still untouched`
+  depends on `mem_top`. dyn_used and the `after:` values agree;
+- hyphenation exceptions at the end: `11` in rtex, `10` in the master.
+  etrip.tex l.1133 enters `qqrpp` in language 3 again (l.102 did);
+  tex.web §940 counts the repeated entry, TeX Live's tex.ch merges it;
+- multiletter control sequences: the master counts TeX Live's
+  `\synctex` (one more, in compatibility mode too), rtex's extended mode
+  counts `\expanded` and `\pdfstrcmp` (two more); rtex's count is the
+  master's plus one, and its extended-minus-compatibility change is
+  etrip.diffs' 66 plus two.

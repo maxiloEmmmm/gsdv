@@ -116,6 +116,10 @@ version must give the same results there.
 
 ## Tests
 
+`tests/e2e/third_party/rtex_etrip.sh` runs the e-TRIP test (etripman.tex,
+TeX Live's etrip masters); the allowed differences are listed in the
+README ("e-TRIP test").
+
 `tests/cases/etex_*.tex` run in extended mode (`compare.rs` passes the
 first line `*NAME`); `rtex_tectonic.sh` does the same and compares them
 with Tectonic (XeTeX, always extended). `etex_expand` and `etex_show`
