@@ -1,0 +1,188 @@
+entering extended mode
+***etex_para
+(etex_para.tex
+> \pagediscards=\pagediscards.
+l.7 \show\pagediscards
+                       \show\splitdiscards \show\lastlinefit \show\sa...
+
+> \splitdiscards=\splitdiscards.
+l.7 \show\pagediscards \show\splitdiscards
+                                           \show\lastlinefit \show\sa...
+
+> \lastlinefit=\lastlinefit.
+l.7 ...how\splitdiscards \show\lastlinefit
+                                           \show\savingvdiscards
+
+> \savingvdiscards=\savingvdiscards.
+l.7 ...w\lastlinefit \show\savingvdiscards
+                                          
+
+> 0.
+l.8 \showthe\savinghyphcodes
+                            
+
+@firstpass
+| 
+@ via @@0 b=10000 p=0 d=100000000
+@@1: line 1.0 t=100000000 s=70.0 g=0.0 -> @@0
+| 
+@\par via @@0 b=0 p=-10000 d=0
+@\par via @@1 b=0 p=-10000 d=0
+@@2: line 1.2- t=0 s=0.0 a=0.0 -> @@0
+
+> \box0=
+\vbox(0.0+0.0)x100.0
+.\hbox(0.0+0.0)x100.0, glue set 30.0fil
+..\rule(*+*)x30.0
+..\glue 10.0 plus 20.0
+..\rule(*+*)x30.0
+..\penalty 10000
+..\glue(\parfillskip) 0.0 plus 1.0fil
+..\glue(\rightskip) 0.0
+
+! OK.
+l.14 \showbox0
+              
+
+@firstpass
+| 
+@ via @@0 b=10000 p=0 d=100000000
+@@1: line 1.0 t=100000000 s=60.0 g=0.0 -> @@0
+| 
+@ via @@0 b=12 p=0 d=144
+@ via @@1 b=10000 p=0 d=100000000
+@@2: line 1.2 t=144 s=10.0 g=20.0 -> @@0
+| 
+@\par via @@1 b=0 p=-10000 d=0
+@\par via @@2 b=0 p=-10000 d=0
+@@3: line 2.2- t=144 s=0.0 a=0.0 -> @@2
+
+
+Loose \hbox (badness 12) in paragraph at lines 15--16
+| |
+
+\hbox(0.0+0.0)x100.0, glue set 0.5
+.\rule(*+*)x40.0
+.\glue 10.0 plus 20.0
+.\rule(*+*)x40.0
+.\glue(\rightskip) 0.0
+
+> \box0=
+\vbox(0.0+0.0)x100.0
+.\hbox(0.0+0.0)x100.0, glue set 0.5
+..\rule(*+*)x40.0
+..\glue 10.0 plus 20.0
+..\rule(*+*)x40.0
+..\glue(\rightskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0, glue set 60.0fil
+..\rule(*+*)x40.0
+..\penalty 10000
+..\glue(\parfillskip) 0.0 plus 1.0fil
+..\glue(\rightskip) 0.0
+
+! OK.
+l.17 \showbox0
+              
+
+
+Underfull \vbox (badness 10000) detected at line 24
+
+\vbox(4.0+0.0)x0.0
+.\rule(1.0+0.0)x*
+
+> \box1=
+\vbox(8.0+0.0)x0.0
+.\glue(\splittopskip) 0.0
+.\rule(2.0+0.0)x*
+.\glue 4.0
+.\penalty 6
+.\kern 1.0
+.\rule(1.0+0.0)x*
+
+! OK.
+l.25 \showbox1
+              
+
+> \box3=
+\vbox(3.0+0.0)x0.0
+.\penalty 5
+.\kern 3.0
+
+! OK.
+l.26 ...box3\vbox{\splitdiscards}\showbox3
+                                          
+
+> \box3=
+\vbox(0.0+0.0)x0.0
+
+! OK.
+l.27 ...box3\vbox{\splitdiscards}\showbox3
+                                          
+
+> \box3=
+\vbox(0.0+0.0)x0.0
+
+! OK.
+l.30 ...box3\vbox{\splitdiscards}\showbox3
+                                          
+
+> \box3=
+\vbox(0.0+0.0)x0.0
+
+! OK.
+<to be read again> 
+                   }
+l.36 \hrule height 1pt\penalty-10000
+                                    
+
+> \box3=
+\vbox(7.0+0.0)x0.0
+.\penalty 10000
+.\glue 5.0
+.\kern 2.0
+.\penalty 7
+
+! OK.
+l.38 \setbox3\vbox{\pagediscards}\showbox3
+                                          
+
+> \box3=
+\vbox(6.0+0.0)x0.0
+.\glue 6.0
+.\penalty 8
+
+! OK.
+<to be read again> 
+                   }
+l.40 \hrule height 1pt\penalty-10000
+                                    
+
+> \box3=
+\vbox(0.0+0.0)x0.0
+.\penalty 10000
+
+! OK.
+l.44 \setbox3\vbox{\pagediscards}\showbox3
+                                          
+
+! Not a letter.
+l.50 \hyphenation{a
+                   -b}
+Letters in \hyphenation words must have \lccode>0.
+Proceed; I'll ignore the character I just read.
+
+! Not a letter.
+l.52 \hyphenation{a-b c
+                       }
+Letters in \hyphenation words must have \lccode>0.
+Proceed; I'll ignore the character I just read.
+
+! Not a letter.
+l.53 \language=1 \hyphenation{c a
+                                 }
+Letters in \hyphenation words must have \lccode>0.
+Proceed; I'll ignore the character I just read.
+
+ )
+No pages of output.

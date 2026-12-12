@@ -16,8 +16,10 @@ pub const LOOSE_FIT: i32 = 1;
 pub const TIGHT_FIT: i32 = 3;
 /// §817 `very_loose_fit`: fitness classification for lines stretching more than
 pub const VERY_LOOSE_FIT: i32 = 0;
-/// §819 `active_node_size`: number of words in active nodes
-pub const ACTIVE_NODE_SIZE: i32 = 3;
+/// §819 (etex.ch) `active_node_size_normal`: number of words in normal
+/// active nodes (the global `active_node_size` of §1577 says which size
+/// the current paragraph uses)
+pub const ACTIVE_NODE_SIZE_NORMAL: i32 = 3;
 /// §819 `hyphenated`: the `type` of an active node that breaks at a `disc_node`
 pub const HYPHENATED: i32 = 1;
 /// §819 `last_active`: the active list ends where it begins
@@ -72,7 +74,9 @@ impl Globals {
     /// §848 (get ready), §863 (find optimal breakpoints), §876 and §865.
     /// Example: a paragraph `a b c` with `\hsize` wide enough ->
     /// one line box appended, `prev_graf` advanced by 1.
-    pub fn line_break(&mut self, final_widow_penalty: i32) {
+    /// etex.ch §814: `d` is true for partial paragraphs preceding display
+    /// math mode (`\displaywidowpenalty`/`\displaywidowpenalties` apply).
+    pub fn line_break(&mut self, d: bool) {
         // §862 Local variables for line breaking
         let mut auto_breaking: bool; // is node `cur_p` outside a formula?
         let mut prev_p: i32; // helps to determine when glue nodes are breakpoints
@@ -108,6 +112,7 @@ impl Globals {
         let x = self.new_param_glue(PAR_FILL_SKIP_CODE);
         let tail = self.cur_list.tail_field;
         self.set_link(tail, x);
+        self.last_line_fill = self.link(tail); // etex.ch
         self.init_cur_lang = self.cur_list.pg_field % 0o200000;
         self.init_l_hyf = self.cur_list.pg_field / 0o20000000;
         self.init_r_hyf = (self.cur_list.pg_field / 0o200000) % 0o100;
@@ -137,6 +142,26 @@ impl Globals {
         self.background[(2 + self.stretch_order(q)) as usize] = self.stretch(q);
         self.background[(2 + self.stretch_order(r)) as usize] += self.stretch(r);
         self.background[6] = self.shrink(q) + self.shrink(r);
+        // §1578 Check for special treatment of last line of paragraph
+        // (etex.ch)
+        self.do_last_line_fit = false;
+        self.active_node_size = ACTIVE_NODE_SIZE_NORMAL; // just in case
+        if self.last_line_fit() > 0 {
+            q = self.glue_ptr(self.last_line_fill);
+            if self.stretch(q) > 0
+                && self.stretch_order(q) > NORMAL
+                && self.background[3] == 0
+                && self.background[4] == 0
+                && self.background[5] == 0
+            {
+                self.do_last_line_fit = true;
+                self.active_node_size = ACTIVE_NODE_SIZE_EXTENDED;
+                self.fill_width[0] = 0;
+                self.fill_width[1] = 0;
+                self.fill_width[2] = 0;
+                self.fill_width[(self.stretch_order(q) - 1) as usize] = self.stretch(q);
+            }
+        }
 
         // §834 Get ready to start (continued)
         self.minimum_demerits = AWFUL_BAD;
@@ -215,9 +240,10 @@ impl Globals {
                 self.cur_lang = self.init_cur_lang;
                 self.l_hyf = self.init_l_hyf;
                 self.r_hyf = self.init_r_hyf;
+                self.set_hyph_index(); // etex.ch
             }
             // §864 Create an active breakpoint representing the beginning of the paragraph
-            q = self.get_node(ACTIVE_NODE_SIZE);
+            q = self.get_node(self.active_node_size);
             self.set_type(q, UNHYPHENATED);
             self.set_fitness(q, DECENT_FIT);
             self.set_link(q, LAST_ACTIVE);
@@ -226,6 +252,12 @@ impl Globals {
             self.set_line_number(q, pg + 1);
             self.set_total_demerits(q, 0);
             self.set_link(ACTIVE, q);
+            if self.do_last_line_fit {
+                // §1580 Initialize additional fields of the first active
+                // node (etex.ch)
+                self.set_active_short(q, 0);
+                self.set_active_glue(q, 0);
+            }
             for k in 1..=6 {
                 self.active_width[k] = self.background[k]; // store_background
             }
@@ -316,6 +348,10 @@ impl Globals {
                                                     && self.subtype(s) == NORMAL
                                                 {
                                                     break 'continue_;
+                                                } else if self.type_(s) == MATH_NODE
+                                                    && self.subtype(s) >= L_CODE
+                                                {
+                                                    break 'continue_; // etex.ch
                                                 } else if self.type_(s) == WHATSIT_NODE {
                                                     // §1363 Advance past a whatsit node in
                                                     // the pre-hyphenation loop
@@ -324,8 +360,9 @@ impl Globals {
                                                 } else {
                                                     break 'done1;
                                                 }
-                                                if self.lc_code(c) != 0 {
-                                                    if self.lc_code(c) == c || self.uc_hyph() > 0 {
+                                                self.set_lc_code(c); // etex.ch
+                                                if self.hc[0] != 0 {
+                                                    if self.hc[0] == c || self.uc_hyph() > 0 {
                                                         break 'done2;
                                                     } else {
                                                         break 'done1;
@@ -358,7 +395,8 @@ impl Globals {
                                                 }
                                                 self.hyf_bchar = self.character(s);
                                                 c = qo(self.hyf_bchar);
-                                                if self.lc_code(c) == 0 {
+                                                self.set_lc_code(c); // etex.ch
+                                                if self.hc[0] == 0 {
                                                     break 'done3;
                                                 }
                                                 if self.hn == 63 {
@@ -367,7 +405,7 @@ impl Globals {
                                                 self.hb = s;
                                                 self.hn += 1;
                                                 self.hu[self.hn as usize] = c;
-                                                self.hc[self.hn as usize] = self.lc_code(c);
+                                                self.hc[self.hn as usize] = self.hc[0];
                                                 self.hyf_bchar = NON_CHAR;
                                             } else if self.type_(s) == LIGATURE_NODE {
                                                 // §898 Move the characters of a ligature
@@ -383,7 +421,8 @@ impl Globals {
                                                 }
                                                 while q > NULL {
                                                     c = qo(self.character(q));
-                                                    if self.lc_code(c) == 0 {
+                                                    self.set_lc_code(c); // etex.ch
+                                                    if self.hc[0] == 0 {
                                                         break 'done3;
                                                     }
                                                     if j == 63 {
@@ -391,7 +430,7 @@ impl Globals {
                                                     }
                                                     j += 1;
                                                     self.hu[j as usize] = c;
-                                                    self.hc[j as usize] = self.lc_code(c);
+                                                    self.hc[j as usize] = self.hc[0];
                                                     q = self.link(q);
                                                 }
                                                 self.hb = s;
@@ -430,6 +469,14 @@ impl Globals {
                                                     WHATSIT_NODE | GLUE_NODE | PENALTY_NODE
                                                     | INS_NODE | ADJUST_NODE | MARK_NODE => {
                                                         break 'done4;
+                                                    }
+                                                    MATH_NODE => {
+                                                        // etex.ch
+                                                        if self.subtype(s) >= L_CODE {
+                                                            break 'done4;
+                                                        } else {
+                                                            break 'done1;
+                                                        }
                                                     }
                                                     _ => break 'done1,
                                                 }
@@ -487,7 +534,10 @@ impl Globals {
                             break 'done5;
                         }
                         MATH_NODE => {
-                            auto_breaking = self.subtype(cur_p) == AFTER;
+                            // etex.ch: text direction nodes keep `auto_breaking`
+                            if self.subtype(cur_p) < L_CODE {
+                                auto_breaking = (self.subtype(cur_p) & 1) == 1; // odd
+                            }
                             self.kern_break(auto_breaking);
                         }
                         PENALTY_NODE => {
@@ -580,11 +630,25 @@ impl Globals {
             self.end_diagnostic(true);
             self.normalize_selector();
         }
+        if self.do_last_line_fit {
+            // §1588 Adjust the final line of the paragraph (etex.ch)
+            if self.active_short(self.best_bet) == 0 {
+                self.do_last_line_fit = false;
+            } else {
+                q = self.new_spec(self.glue_ptr(self.last_line_fill));
+                self.delete_glue_ref(self.glue_ptr(self.last_line_fill));
+                let w = self.width(q) + self.active_short(self.best_bet)
+                    - self.active_glue(self.best_bet);
+                self.set_width(q, w);
+                self.set_stretch(q, 0);
+                self.set_glue_ptr(self.last_line_fill, q);
+            }
+        }
 
         // §876 Break the paragraph at the chosen breakpoints, justify the
         // resulting lines to the correct widths, and append them to the
         // current vertical list
-        self.post_line_break(final_widow_penalty);
+        self.post_line_break(d);
 
         // §865 Clean up the memory by removing the break nodes
         self.clean_up_break_nodes();
@@ -602,7 +666,7 @@ impl Globals {
             if self.type_(q) == DELTA_NODE {
                 self.free_node(q, DELTA_NODE_SIZE);
             } else {
-                self.free_node(q, ACTIVE_NODE_SIZE);
+                self.free_node(q, self.active_node_size);
             }
             q = self.cur_p;
         }
@@ -704,6 +768,9 @@ impl Globals {
         let mut d: i32; // demerits of test line
         let mut artificial_demerits: bool; // has d been forced to zero?
         let mut shortfall: i32; // used in badness calculations
+        // §1579 (etex.ch) glue stretch or shrink of test line, adjustment
+        // for last line
+        let mut g: i32 = 0;
 
         'exit: {
             // §831 Make sure that pi is in the proper range
@@ -842,12 +909,18 @@ impl Globals {
                                 self.pass_number += 1;
                                 self.set_serial(q, self.pass_number);
                                 self.set_prev_break(q, self.best_place[fc]);
-                                q = self.get_node(ACTIVE_NODE_SIZE);
+                                q = self.get_node(self.active_node_size);
                                 self.set_break_node(q, self.passive);
                                 self.set_line_number(q, self.best_pl_line[fc] + 1);
                                 self.set_fitness(q, fit_class);
                                 self.set_type(q, break_type);
                                 self.set_total_demerits(q, self.minimal_demerits[fc]);
+                                if self.do_last_line_fit {
+                                    // §1586 Store additional data in the new
+                                    // active node (etex.ch)
+                                    self.set_active_short(q, self.best_pl_short[fc]);
+                                    self.set_active_glue(q, self.best_pl_glue[fc]);
+                                }
                                 self.set_link(q, r);
                                 self.set_link(prev_r, q);
                                 prev_r = q;
@@ -864,6 +937,18 @@ impl Globals {
                                     }
                                     self.print(" t=");
                                     self.print_int(self.total_demerits(q));
+                                    if self.do_last_line_fit {
+                                        // §1587 Print additional data in the
+                                        // new active node (etex.ch)
+                                        self.print(" s=");
+                                        self.print_scaled(self.active_short(q));
+                                        if self.cur_p == NULL {
+                                            self.print(" a=");
+                                        } else {
+                                            self.print(" g=");
+                                        }
+                                        self.print_scaled(self.active_glue(q));
+                                    }
                                     self.print(" -> @@");
                                     if self.prev_break(self.passive) == NULL {
                                         self.print_char(b'0' as i32);
@@ -916,48 +1001,159 @@ impl Globals {
                 // otherwise record a new feasible break
                 artificial_demerits = false;
                 shortfall = line_width - self.cur_active_width[1]; // we're this much too short
-                if shortfall > 0 {
-                    // §852 Set the value of b to the badness for stretching
-                    // the line, and compute the corresponding fit_class
-                    if self.cur_active_width[3] != 0
-                        || self.cur_active_width[4] != 0
-                        || self.cur_active_width[5] != 0
-                    {
-                        b = 0;
-                        fit_class = DECENT_FIT; // infinite stretch
-                    } else {
-                        'done1: {
-                            if shortfall > 7230584 && self.cur_active_width[2] < 1663497 {
-                                b = INF_BAD;
-                                fit_class = VERY_LOOSE_FIT;
-                                break 'done1;
-                            }
-                            b = self.badness(shortfall, self.cur_active_width[2]);
-                            if b > 12 {
-                                if b > 99 {
-                                    fit_class = VERY_LOOSE_FIT;
-                                } else {
-                                    fit_class = LOOSE_FIT;
+                'found: {
+                    if shortfall > 0 {
+                        // §852 Set the value of b to the badness for stretching
+                        // the line, and compute the corresponding fit_class
+                        if self.cur_active_width[3] != 0
+                            || self.cur_active_width[4] != 0
+                            || self.cur_active_width[5] != 0
+                        {
+                            if self.do_last_line_fit {
+                                // etex.ch
+                                if self.cur_p == NULL {
+                                    // the last line of a paragraph
+                                    // §1581 Perform computations for last line
+                                    // and goto found
+                                    'not_found: {
+                                        if self.active_short(r) == 0 || self.active_glue(r) <= 0 {
+                                            // previous line was neither stretched nor
+                                            // shrunk, or was infinitely bad
+                                            break 'not_found;
+                                        }
+                                        if self.cur_active_width[3] != self.fill_width[0]
+                                            || self.cur_active_width[4] != self.fill_width[1]
+                                            || self.cur_active_width[5] != self.fill_width[2]
+                                        {
+                                            // infinite stretch of this line not
+                                            // entirely due to par_fill_skip
+                                            break 'not_found;
+                                        }
+                                        if self.active_short(r) > 0 {
+                                            g = self.cur_active_width[2];
+                                        } else {
+                                            g = self.cur_active_width[6];
+                                        }
+                                        if g <= 0 {
+                                            break 'not_found; // no finite stretch resp. no shrink
+                                        }
+                                        self.arith_error = false;
+                                        g = self.fract(
+                                            g,
+                                            self.active_short(r),
+                                            self.active_glue(r),
+                                            MAX_DIMEN,
+                                        );
+                                        if self.last_line_fit() < 1000 {
+                                            g = self.fract(
+                                                g,
+                                                self.last_line_fit(),
+                                                1000,
+                                                MAX_DIMEN,
+                                            );
+                                        }
+                                        if self.arith_error {
+                                            if self.active_short(r) > 0 {
+                                                g = MAX_DIMEN;
+                                            } else {
+                                                g = -MAX_DIMEN;
+                                            }
+                                        }
+                                        if g > 0 {
+                                            // §1582 Set the value of b to the badness
+                                            // of the last line for stretching,
+                                            // compute the corresponding fit_class,
+                                            // and goto found
+                                            if g > shortfall {
+                                                g = shortfall;
+                                            }
+                                            if g > 7230584 && self.cur_active_width[2] < 1663497 {
+                                                b = INF_BAD;
+                                                fit_class = VERY_LOOSE_FIT;
+                                                break 'found;
+                                            }
+                                            b = self.badness(g, self.cur_active_width[2]);
+                                            if b > 12 {
+                                                if b > 99 {
+                                                    fit_class = VERY_LOOSE_FIT;
+                                                } else {
+                                                    fit_class = LOOSE_FIT;
+                                                }
+                                            } else {
+                                                fit_class = DECENT_FIT;
+                                            }
+                                            break 'found;
+                                        } else if g < 0 {
+                                            // §1583 Set the value of b to the badness
+                                            // of the last line for shrinking,
+                                            // compute the corresponding fit_class,
+                                            // and goto found
+                                            if -g > self.cur_active_width[6] {
+                                                g = -self.cur_active_width[6];
+                                            }
+                                            b = self.badness(-g, self.cur_active_width[6]);
+                                            if b > 12 {
+                                                fit_class = TIGHT_FIT;
+                                            } else {
+                                                fit_class = DECENT_FIT;
+                                            }
+                                            break 'found;
+                                        }
+                                    }
+                                    // not_found:
                                 }
-                            } else {
-                                fit_class = DECENT_FIT;
+                                shortfall = 0;
+                            }
+                            b = 0;
+                            fit_class = DECENT_FIT; // infinite stretch
+                        } else {
+                            'done1: {
+                                if shortfall > 7230584 && self.cur_active_width[2] < 1663497 {
+                                    b = INF_BAD;
+                                    fit_class = VERY_LOOSE_FIT;
+                                    break 'done1;
+                                }
+                                b = self.badness(shortfall, self.cur_active_width[2]);
+                                if b > 12 {
+                                    if b > 99 {
+                                        fit_class = VERY_LOOSE_FIT;
+                                    } else {
+                                        fit_class = LOOSE_FIT;
+                                    }
+                                } else {
+                                    fit_class = DECENT_FIT;
+                                }
                             }
                         }
-                    }
-                } else {
-                    // §853 Set the value of b to the badness for shrinking
-                    // the line, and compute the corresponding fit_class
-                    if -shortfall > self.cur_active_width[6] {
-                        b = INF_BAD + 1;
                     } else {
-                        b = self.badness(-shortfall, self.cur_active_width[6]);
+                        // §853 Set the value of b to the badness for shrinking
+                        // the line, and compute the corresponding fit_class
+                        if -shortfall > self.cur_active_width[6] {
+                            b = INF_BAD + 1;
+                        } else {
+                            b = self.badness(-shortfall, self.cur_active_width[6]);
+                        }
+                        if b > 12 {
+                            fit_class = TIGHT_FIT;
+                        } else {
+                            fit_class = DECENT_FIT;
+                        }
                     }
-                    if b > 12 {
-                        fit_class = TIGHT_FIT;
-                    } else {
-                        fit_class = DECENT_FIT;
+                    if self.do_last_line_fit {
+                        // §1584 Adjust the additional data for last line (etex.ch)
+                        if self.cur_p == NULL {
+                            shortfall = 0;
+                        }
+                        if shortfall > 0 {
+                            g = self.cur_active_width[2];
+                        } else if shortfall < 0 {
+                            g = self.cur_active_width[6];
+                        } else {
+                            g = 0;
+                        }
                     }
                 }
+                // found:
                 'deactivate: {
                     if b > INF_BAD || pi == EJECT_PENALTY {
                         // §854 Prepare to deactivate node r, and goto
@@ -1067,6 +1263,12 @@ impl Globals {
                         self.minimal_demerits[fc] = d;
                         self.best_place[fc] = self.break_node(r);
                         self.best_pl_line[fc] = l;
+                        if self.do_last_line_fit {
+                            // §1585 Store additional data for this feasible
+                            // break (etex.ch)
+                            self.best_pl_short[fc] = shortfall;
+                            self.best_pl_glue[fc] = g;
+                        }
                         if d < self.minimum_demerits {
                             self.minimum_demerits = d;
                         }
@@ -1077,7 +1279,7 @@ impl Globals {
                 }
                 // deactivate: §860 Deactivate node r
                 self.set_link(prev_r, self.link(r));
-                self.free_node(r, ACTIVE_NODE_SIZE);
+                self.free_node(r, self.active_node_size);
                 if prev_r == ACTIVE {
                     // §861 Update the active widths, since the first active
                     // node has been deleted

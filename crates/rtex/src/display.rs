@@ -38,7 +38,14 @@ impl Globals {
                             self.print_char(b' ' as i32);
                         }
                     }
-                    MATH_NODE => self.print_char(b'$' as i32),
+                    MATH_NODE => {
+                        // etex.ch: text direction nodes print as `[]`
+                        if self.subtype(p) >= L_CODE {
+                            self.print("[]");
+                        } else {
+                            self.print_char(b'$' as i32);
+                        }
+                    }
                     LIGATURE_NODE => self.short_display(self.lig_ptr(p)),
                     DISC_NODE => {
                         self.short_display(self.pre_break(p));
@@ -243,16 +250,31 @@ impl Globals {
                         }
                     }
                     MATH_NODE => {
-                        // §192 Display math node p
-                        self.print_esc("math");
-                        if self.subtype(p) == BEFORE {
-                            self.print("on");
+                        // §192 (etex.ch) Display math node p
+                        if self.subtype(p) > AFTER {
+                            if self.end_lr(p) {
+                                self.print_esc("end");
+                            } else {
+                                self.print_esc("begin");
+                            }
+                            if self.subtype(p) > R_CODE {
+                                self.print_char(b'R' as i32);
+                            } else if self.subtype(p) > L_CODE {
+                                self.print_char(b'L' as i32);
+                            } else {
+                                self.print_char(b'M' as i32);
+                            }
                         } else {
-                            self.print("off");
-                        }
-                        if self.width(p) != 0 {
-                            self.print(", surrounded ");
-                            self.print_scaled(self.width(p));
+                            self.print_esc("math");
+                            if self.subtype(p) == BEFORE {
+                                self.print("on");
+                            } else {
+                                self.print("off");
+                            }
+                            if self.width(p) != 0 {
+                                self.print(", surrounded ");
+                                self.print_scaled(self.width(p));
+                            }
                         }
                     }
                     LIGATURE_NODE => {
@@ -287,8 +309,12 @@ impl Globals {
                         self.flush_char(); // recursive call
                     }
                     MARK_NODE => {
-                        // §196 Display mark p
+                        // §196 (etex.ch) Display mark p
                         self.print_esc("mark");
+                        if self.mark_class(p) != 0 {
+                            self.print_char(b's' as i32);
+                            self.print_int(self.mark_class(p));
+                        }
                         self.print_mark(self.mark_ptr(p));
                     }
                     ADJUST_NODE => {
@@ -412,6 +438,12 @@ impl Globals {
                 self.print(", shifted ");
                 self.print_scaled(self.shift_amount(p));
             }
+            if self.etex_ex() {
+                // §1435 Display if this box is never to be reversed
+                if (self.type_(p) == HLIST_NODE) && (self.box_lr(p) == DLIST) {
+                    self.print(", display");
+                }
+            }
         }
         self.node_list_display(self.list_ptr(p)); // recursive call
     }
@@ -480,19 +512,24 @@ impl Globals {
                 self.print_delimiter(delimiter(p));
             }
             RIGHT_NOAD => {
-                self.print_esc("right");
+                // etex.ch: a right noad of subtype `middle_noad` is `\middle`
+                if self.subtype(p) == NORMAL {
+                    self.print_esc("right");
+                } else {
+                    self.print_esc("middle");
+                }
                 self.print_delimiter(delimiter(p));
             }
             _ => {}
         }
-        if self.subtype(p) != NORMAL {
-            if self.subtype(p) == LIMITS {
-                self.print_esc("limits");
-            } else {
-                self.print_esc("nolimits");
-            }
-        }
         if self.type_(p) < LEFT_NOAD {
+            if self.subtype(p) != NORMAL {
+                if self.subtype(p) == LIMITS {
+                    self.print_esc("limits");
+                } else {
+                    self.print_esc("nolimits");
+                }
+            }
             self.print_subsidiary_data(nucleus(p), b'.' as i32);
         }
         self.print_subsidiary_data(supscr(p), b'^' as i32);

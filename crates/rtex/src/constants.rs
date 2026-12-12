@@ -15,9 +15,22 @@
 //! and feed other constants; a runtime parameter would turn every
 //! dependent `const` into a field.
 
-/// §2 `banner`: printed when TeX starts. tex.web §2 asks modified
-/// systems not to call themselves `TeX`, hence `rtex`.
-pub const BANNER: &str = "This is rtex, Version 3.141592653";
+/// §2 (etex.ch) `eTeX_version=2`: the value of `\eTeXversion`.
+pub const ETEX_VERSION: i32 = 2;
+/// §2 (etex.ch) `eTeX_revision==".6"`: the text of `\eTeXrevision`.
+pub const ETEX_REVISION: &str = ".6";
+/// §2 (etex.ch) `eTeX_version_string=='-2.6'`: current e-TeX version.
+pub const ETEX_VERSION_STRING: &str = "-2.6";
+/// §2 `banner` (etex.ch: `banner==eTeX_banner`): printed when the program
+/// starts. tex.web §2 and etex.ch reserve `TeX`/`e-TeX` for systems that
+/// pass the (e)trip test, hence `rtex`; the version carries e-TeX's
+/// `eTeX_version_string`.
+pub const BANNER: &str = "This is rtex, Version 3.141592653-2.6";
+/// §2 (etex.ch) `TeXXeT_code=0`: the TeX--XeT feature is optional; its
+/// state variable is `eTeX_state(TeXXeT_code)`.
+pub const TEXXET_CODE: i32 = 0;
+/// §2 (etex.ch) `eTeX_states=1`: number of e-TeX state variables in `eqtb`.
+pub const ETEX_STATES: i32 = 1;
 
 /// §11 `mem_max`: greatest index in TeX's internal `mem` array.
 #[cfg(not(feature = "trip"))]

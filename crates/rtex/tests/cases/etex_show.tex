@@ -1,0 +1,18 @@
+% e-TeX diagnostics in extended mode: \showtokens (etex.web §1415), the
+% \protected prefix (§1212, §1213, §1295), \unless errors (§1500),
+% \interactionmode (§1427), \tracingscantokens (§1490).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1
+\count0=1 % plain.tex starts with \pageno=1; keeps [1] comparable with Tectonic
+\showtokens{\xa #1 {x}}
+\protected\long\def\xp{}\show\xp
+\protected\chardef\xc=1
+\protected\relax
+\unless\ifcase 1\fi
+\unless\relax
+\interactionmode=7
+\showthe\interactionmode
+\tracingscantokens=1 \scantokens{\message{in}}
+\tracingscantokens=0 \scantokens{\message{out}}
+\showthe\lastnodetype
+\end

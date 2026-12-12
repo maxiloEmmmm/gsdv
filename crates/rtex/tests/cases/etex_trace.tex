@@ -1,0 +1,40 @@
+% e-TeX tracing in extended mode (etex.web §274-§284, §299, §494, §581,
+% §1211, §1257, §1293, §1335, §1392-§1393, §1406-§1412, §1420-§1422).
+\catcode`\{=1 \catcode`\}=2 \catcode`\$=3 \catcode`\#=6 \catcode`\^=7
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \tracingonline=1
+% §277-§279 \tracingassigns: changing, reassigning, globally changing
+\tracingassigns=1
+\count1=5 \count1=5 \global\count1=6
+\def\a{x}\let\b=\a \let\b=\a \global\let\b=\relax
+\dimen0=1pt {\dimen0=1pt \dimen0=2pt}
+\font\f=nullfont
+\tracingassigns=0
+% §274, §282, §1393 \tracinggroups
+\tracinggroups=1
+{\begingroup\endgroup}
+\setbox1=\hbox{}
+\tracinggroups=0
+% §326 optimized \aftergroup: one backed-up list, same order
+\def\x{\message{X}}\def\y{\message{Y}}{\aftergroup\x\aftergroup\y\aftergroup}}
+% §1410 \showgroups with box contexts
+\begingroup{\setbox2=\vbox to 5pt{\moveleft 3pt\hbox spread 2pt{\showgroups}}}\endgroup
+\setbox3=\vtop{\vbox{\halign{#\cr\noalign{\showgroups}}}}
+\hbox{$\mathchoice{}{\showgroups}{}{}$}
+\vbox{\insert100{\showgroups}}
+\hbox{\vadjust{\hbox{\discretionary{}{\showgroups}{}}}}
+\hbox{$\vcenter{\showgroups}$}
+% §299, §494 \tracingifs, §1422 \showifs
+\tracingifs=1 \tracingcommands=2
+\showifs
+\iftrue \ifcase 2 \or a\or \showifs \else b\fi \else \fi
+\ifnum1>2 \else \ifx aa\showifs\fi \fi
+\tracingifs=0 \tracingcommands=0
+% §1211 \tracingcommands>2 shows prefixes
+\tracingcommands=3 \global\long\def\c{} \tracingcommands=0
+% §581 \tracinglostchars>1 shows lost characters on the terminal
+\tracingonline=0 \tracinglostchars=2 \setbox0=\hbox{A}
+\tracinglostchars=1 \setbox0=\hbox{B}
+\tracingonline=1
+% §1335 \end inside groups shows them
+{\begingroup
+\end

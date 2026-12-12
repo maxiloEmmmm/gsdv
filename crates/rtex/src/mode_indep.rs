@@ -48,20 +48,40 @@ impl Globals {
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.print_char(b'\'' as i32);
                 self.help(&["I'll pretend you didn't say \\long or \\outer or \\global."]);
+                if self.etex_ex() {
+                    self.help_line[0] =
+                        "I'll pretend you didn't say \\long or \\outer or \\global or \\protected.";
+                }
                 self.back_error();
                 return;
             }
+            if self.tracing_commands() > 2 && self.etex_ex() {
+                self.show_cur_cmd_chr(); // etex.ch
+            }
         }
         // §1213 Discard the prefixes \long and \outer if they are irrelevant
-        if self.cur_cmd != DEF && a % 4 != 0 {
+        let j; // etex.ch: protected_token or 0
+        if a >= 8 {
+            j = PROTECTED_TOKEN;
+            a -= 8;
+        } else {
+            j = 0;
+        }
+        if self.cur_cmd != DEF && (a % 4 != 0 || j != 0) {
             self.print_err("You can't use `");
             self.print_esc("long");
             self.print("' or `");
             self.print_esc("outer");
+            self.help(&["I'll pretend you didn't say \\long or \\outer here."]);
+            if self.etex_ex() {
+                self.help_line[0] =
+                    "I'll pretend you didn't say \\long or \\outer or \\protected here.";
+                self.print("' or `");
+                self.print_esc("protected");
+            }
             self.print("' with `");
             self.print_cmd_chr(self.cur_cmd, self.cur_chr);
             self.print_char(b'\'' as i32);
-            self.help(&["I'll pretend you didn't say \\long or \\outer here."]);
             self.error();
         }
         // §1214 Adjust for the setting of \globaldefs
@@ -87,6 +107,13 @@ impl Globals {
                     self.get_r_token();
                     let p = self.cur_cs;
                     let _q = self.scan_toks(true, e);
+                    if j != 0 {
+                        // etex.ch: a \protected macro starts with protected_token
+                        let q = self.get_avail();
+                        self.set_info(q, j);
+                        self.set_link(q, self.link(self.def_ref));
+                        self.set_link(self.def_ref, q);
+                    }
                     self.define(a, p, CALL + (a % 4), self.def_ref);
                 }
                 LET => {
@@ -117,6 +144,10 @@ impl Globals {
                     } // note that back_input doesn't affect cur_cmd, cur_chr
                     if self.cur_cmd >= CALL {
                         self.add_token_ref(self.cur_chr);
+                    } else if (self.cur_cmd == REGISTER || self.cur_cmd == TOKS_REGISTER)
+                        && (self.cur_chr < MEM_BOT || self.cur_chr > LO_MEM_STAT_MAX)
+                    {
+                        self.add_sa_ref(self.cur_chr); // etex.ch
                     }
                     self.define(a, p, self.cur_cmd, self.cur_chr);
                 }
@@ -137,27 +168,47 @@ impl Globals {
                             self.define(a, p, MATH_GIVEN, self.cur_val);
                         }
                         _ => {
-                            self.scan_eight_bit_int();
-                            match n {
-                                COUNT_DEF_CODE => {
-                                    self.define(a, p, ASSIGN_INT, COUNT_BASE + self.cur_val)
+                            self.scan_register_num();
+                            if self.cur_val > 255 {
+                                // etex.ch: a sparse array element
+                                let mut j = n - COUNT_DEF_CODE; // int_val..box_val
+                                if j > MU_VAL {
+                                    j = TOK_VAL; // int_val..mu_val or tok_val
                                 }
-                                DIMEN_DEF_CODE => {
-                                    self.define(a, p, ASSIGN_DIMEN, SCALED_BASE + self.cur_val)
+                                self.find_sa_element(j, self.cur_val, true);
+                                self.add_sa_ref(self.cur_ptr);
+                                if j == TOK_VAL {
+                                    j = TOKS_REGISTER;
+                                } else {
+                                    j = REGISTER;
                                 }
-                                SKIP_DEF_CODE => {
-                                    self.define(a, p, ASSIGN_GLUE, SKIP_BASE + self.cur_val)
-                                }
-                                MU_SKIP_DEF_CODE => {
-                                    self.define(a, p, ASSIGN_MU_GLUE, MU_SKIP_BASE + self.cur_val)
-                                }
-                                _ => self.define(a, p, ASSIGN_TOKS, TOKS_BASE + self.cur_val),
-                            } // there are no other cases
+                                self.define(a, p, j, self.cur_ptr);
+                            } else {
+                                match n {
+                                    COUNT_DEF_CODE => {
+                                        self.define(a, p, ASSIGN_INT, COUNT_BASE + self.cur_val)
+                                    }
+                                    DIMEN_DEF_CODE => {
+                                        self.define(a, p, ASSIGN_DIMEN, SCALED_BASE + self.cur_val)
+                                    }
+                                    SKIP_DEF_CODE => {
+                                        self.define(a, p, ASSIGN_GLUE, SKIP_BASE + self.cur_val)
+                                    }
+                                    MU_SKIP_DEF_CODE => self.define(
+                                        a,
+                                        p,
+                                        ASSIGN_MU_GLUE,
+                                        MU_SKIP_BASE + self.cur_val,
+                                    ),
+                                    _ => self.define(a, p, ASSIGN_TOKS, TOKS_BASE + self.cur_val),
+                                } // there are no other cases
+                            }
                         }
                     }
                 }
                 READ_TO_CS => {
                     // §1225
+                    let j = self.cur_chr; // etex.ch: \read or \readline
                     self.scan_int();
                     let n = self.cur_val;
                     if !self.scan_keyword("to") {
@@ -170,36 +221,58 @@ impl Globals {
                     }
                     self.get_r_token();
                     let p = self.cur_cs;
-                    self.read_toks(n, p);
+                    self.read_toks(n, p, j);
                     self.define(a, p, CALL, self.cur_val);
                 }
                 TOKS_REGISTER | ASSIGN_TOKS => {
                     // §1226
                     let mut q = self.cur_cs;
-                    let p;
+                    let mut e = false; // just in case, will be set true for sparse array elements
                     if self.cur_cmd == TOKS_REGISTER {
-                        self.scan_eight_bit_int();
-                        p = TOKS_BASE + self.cur_val;
-                    } else {
-                        p = self.cur_chr; // p=every_par_loc or output_routine_loc or ...
+                        if self.cur_chr == MEM_BOT {
+                            self.scan_register_num();
+                            if self.cur_val > 255 {
+                                self.find_sa_element(TOK_VAL, self.cur_val, true);
+                                self.cur_chr = self.cur_ptr;
+                                e = true;
+                            } else {
+                                self.cur_chr = TOKS_BASE + self.cur_val;
+                            }
+                        } else {
+                            e = true;
+                        }
                     }
+                    let p = self.cur_chr; // p=every_par_loc or output_routine_loc or ...
                     self.scan_optional_equals();
                     self.get_next_nonblank_nonrelax_noncall();
                     if self.cur_cmd != LEFT_BRACE {
                         // §1227 If the right-hand side is a token parameter or token
                         // register, finish the assignment and goto done
-                        if self.cur_cmd == TOKS_REGISTER {
-                            self.scan_eight_bit_int();
-                            self.cur_cmd = ASSIGN_TOKS;
-                            self.cur_chr = TOKS_BASE + self.cur_val;
-                        }
-                        if self.cur_cmd == ASSIGN_TOKS {
-                            q = self.equiv(self.cur_chr);
+                        if self.cur_cmd == TOKS_REGISTER || self.cur_cmd == ASSIGN_TOKS {
+                            if self.cur_cmd == TOKS_REGISTER {
+                                if self.cur_chr == MEM_BOT {
+                                    self.scan_register_num();
+                                    if self.cur_val < 256 {
+                                        q = self.equiv(TOKS_BASE + self.cur_val);
+                                    } else {
+                                        self.find_sa_element(TOK_VAL, self.cur_val, false);
+                                        if self.cur_ptr == NULL {
+                                            q = NULL;
+                                        } else {
+                                            q = self.sa_ptr(self.cur_ptr);
+                                        }
+                                    }
+                                } else {
+                                    q = self.sa_ptr(self.cur_chr);
+                                }
+                            } else {
+                                q = self.equiv(self.cur_chr);
+                            }
                             if q == NULL {
-                                self.define(a, p, UNDEFINED_CS, NULL);
+                                self.sa_define(a, e, p, UNDEFINED_CS, NULL);
                             } else {
                                 self.add_token_ref(q);
-                                self.define(a, p, CALL, q);
+                                self.sa_define(a, e, p, CALL, q);
                             }
                             break 'done;
                         }
@@ -209,10 +282,10 @@ impl Globals {
                     q = self.scan_toks(false, false);
                     if self.link(self.def_ref) == NULL {
                         // empty list: revert to the default
-                        self.define(a, p, UNDEFINED_CS, NULL);
+                        self.sa_define(a, e, p, UNDEFINED_CS, NULL);
                         self.free_avail(self.def_ref);
                     } else {
-                        if p == OUTPUT_ROUTINE_LOC {
+                        if p == OUTPUT_ROUTINE_LOC && !e {
                             // enclose in curlies
                             let r = self.get_avail();
                             self.set_link(q, r);
@@ -223,7 +296,7 @@ impl Globals {
                             self.set_link(q, self.link(self.def_ref));
                             self.set_link(self.def_ref, q);
                         }
-                        self.define(a, p, CALL, self.def_ref);
+                        self.sa_define(a, e, p, CALL, self.def_ref);
                     }
                 }
                 ASSIGN_INT => {
@@ -302,16 +375,16 @@ impl Globals {
                 }
                 REGISTER | ADVANCE | MULTIPLY | DIVIDE => self.do_register_command(a), // §1235
                 SET_BOX => {
-                    // §1241
-                    self.scan_eight_bit_int();
+                    // §1241 (etex.ch)
+                    self.scan_register_num();
                     let n = if a >= 4 {
-                        256 + self.cur_val
+                        GLOBAL_BOX_FLAG + self.cur_val
                     } else {
-                        self.cur_val
+                        BOX_FLAG + self.cur_val
                     };
                     self.scan_optional_equals();
                     if self.set_box_allowed {
-                        self.scan_box(BOX_FLAG + n);
+                        self.scan_box(n);
                     } else {
                         self.print_err("Improper ");
                         self.print_esc("setbox");
@@ -330,12 +403,27 @@ impl Globals {
                 SET_BOX_DIMEN => self.alter_box_dimen(),
                 SET_SHAPE => {
                     // §1248
+                    let q = self.cur_chr; // etex.ch: \parshape or a penalties array
                     self.scan_optional_equals();
                     self.scan_int();
-                    let n = self.cur_val;
+                    let mut n = self.cur_val;
                     let p;
                     if n <= 0 {
                         p = NULL;
+                    } else if q > PAR_SHAPE_LOC {
+                        // etex.ch: \interlinepenalties etc.
+                        n = (self.cur_val / 2) + 1;
+                        p = self.get_node(2 * n + 1);
+                        self.set_info(p, n);
+                        n = self.cur_val;
+                        self.mem[p + 1].set_int(n); // number of penalties
+                        for j in p + 2..=p + n + 1 {
+                            self.scan_int();
+                            self.mem[j].set_int(self.cur_val); // penalty values
+                        }
+                        if !odd(n) {
+                            self.mem[p + n + 2].set_int(0); // unused
+                        }
                     } else {
                         p = self.get_node(2 * n + 1);
                         self.set_info(p, n);
@@ -346,7 +434,7 @@ impl Globals {
                             self.mem[p + 2 * j].set_sc(self.cur_val); // width
                         }
                     }
-                    self.define(a, PAR_SHAPE_LOC, SHAPE_REF, p);
+                    self.define(a, q, SHAPE_REF, p);
                 }
                 HYPH_DATA => {
                     // §1252
@@ -441,6 +529,9 @@ impl Globals {
         let q = self.cur_cmd;
         let l;
         let p;
+        let mut e = false; // does l refer to a sparse array element?
+        let mut w = 0; // integer or dimen value of l
+        let mut s = NULL; // glue value of l
         // §1237 Compute the register location l and its type p; but return if invalid
         'found: {
             if q != REGISTER {
@@ -460,16 +551,39 @@ impl Globals {
                     return;
                 }
             }
-            p = self.cur_chr;
-            self.scan_eight_bit_int();
-            l = match p {
-                INT_VAL => self.cur_val + COUNT_BASE,
-                DIMEN_VAL => self.cur_val + SCALED_BASE,
-                GLUE_VAL => self.cur_val + SKIP_BASE,
-                _ => self.cur_val + MU_SKIP_BASE,
-            }; // there are no other cases
+            if self.cur_chr < MEM_BOT || self.cur_chr > LO_MEM_STAT_MAX {
+                l = self.cur_chr;
+                p = self.sa_type(l);
+                e = true;
+            } else {
+                p = self.cur_chr - MEM_BOT;
+                self.scan_register_num();
+                if self.cur_val > 255 {
+                    self.find_sa_element(p, self.cur_val, true);
+                    l = self.cur_ptr;
+                    e = true;
+                } else {
+                    l = match p {
+                        INT_VAL => self.cur_val + COUNT_BASE,
+                        DIMEN_VAL => self.cur_val + SCALED_BASE,
+                        GLUE_VAL => self.cur_val + SKIP_BASE,
+                        _ => self.cur_val + MU_SKIP_BASE,
+                    }; // there are no other cases
+                }
+            }
         }
         // found:
+        if p < GLUE_VAL {
+            if e {
+                w = self.sa_int(l);
+            } else {
+                w = self.eqtb[l].int();
+            }
+        } else if e {
+            s = self.sa_ptr(l);
+        } else {
+            s = self.equiv(l);
+        }
         if q == REGISTER {
             self.scan_optional_equals();
         } else if self.scan_keyword("by") {
@@ -485,14 +599,14 @@ impl Globals {
                     self.scan_normal_dimen();
                 }
                 if q == ADVANCE {
-                    self.cur_val = self.cur_val.wrapping_add(self.eqtb[l].int());
+                    self.cur_val = self.cur_val.wrapping_add(w);
                 }
             } else {
                 self.scan_glue(p);
                 if q == ADVANCE {
                     // §1239 Compute the sum of two glue specs
                     let q = self.new_spec(self.cur_val);
-                    let r = self.equiv(l);
+                    let r = s;
                     self.delete_glue_ref(self.cur_val);
                     self.set_width(q, self.width(q) + self.width(r));
                     if self.stretch(q) == 0 {
@@ -523,15 +637,14 @@ impl Globals {
             if p < GLUE_VAL {
                 if q == MULTIPLY {
                     if p == INT_VAL {
-                        self.cur_val = self.mult_integers(self.eqtb[l].int(), self.cur_val);
+                        self.cur_val = self.mult_integers(w, self.cur_val);
                     } else {
-                        self.cur_val = self.nx_plus_y(self.eqtb[l].int(), self.cur_val, 0);
+                        self.cur_val = self.nx_plus_y(w, self.cur_val, 0);
                     }
                 } else {
-                    self.cur_val = self.x_over_n(self.eqtb[l].int(), self.cur_val);
+                    self.cur_val = self.x_over_n(w, self.cur_val);
                 }
             } else {
-                let s = self.equiv(l);
                 let r = self.new_spec(s);
                 if q == MULTIPLY {
                     let v = self.nx_plus_y(self.width(s), self.cur_val, 0);
@@ -564,10 +677,10 @@ impl Globals {
             return;
         }
         if p < GLUE_VAL {
-            self.word_define(a, l, self.cur_val);
+            self.sa_word_define(a, e, l, self.cur_val);
         } else {
             self.trap_zero_glue();
-            self.define(a, l, GLUE_REF, self.cur_val);
+            self.sa_define(a, e, l, GLUE_REF, self.cur_val);
         }
     }
 
@@ -629,21 +742,35 @@ impl Globals {
         self.scan_int();
         if c == 0 {
             self.dead_cycles = self.cur_val;
+        } else if c == 2 {
+            // §1427 Cases for alter_integer
+            if self.cur_val < BATCH_MODE || self.cur_val > ERROR_STOP_MODE {
+                self.print_err("Bad interaction mode");
+                self.help(&[
+                    "Modes are 0=batch, 1=nonstop, 2=scroll, and",
+                    "3=errorstop. Proceed, and I'll ignore this case.",
+                ]);
+                self.int_error(self.cur_val);
+            } else {
+                self.cur_chr = self.cur_val;
+                self.new_interaction();
+            }
         } else {
             self.insert_penalties = self.cur_val;
         }
     }
 
-    /// §1247 `alter_box_dimen`: `\wd`, `\ht`, `\dp` assignment.
+    /// §1247 (etex.ch) `alter_box_dimen`: `\wd`, `\ht`, `\dp` assignment.
+    /// Example: `\wd300=5pt` changes the width of box 300 if not void.
     pub fn alter_box_dimen(&mut self) {
         let c = self.cur_chr;
-        self.scan_eight_bit_int();
-        let b = self.cur_val;
+        // etex.ch: b is the box register itself
+        self.scan_register_num();
+        let b = self.fetch_box();
         self.scan_optional_equals();
         self.scan_normal_dimen();
-        if self.box_(b) != NULL {
-            let q = self.box_(b) + c;
-            self.mem[q].set_sc(self.cur_val);
+        if b != NULL {
+            self.mem[b + c].set_sc(self.cur_val);
         }
     }
 
@@ -734,7 +861,7 @@ impl Globals {
             f = self.read_font_info(u, self.cur_name, self.cur_area, s);
         }
         // common_ending:
-        self.set_equiv(u, f);
+        self.define(a, u, SET_FONT, f); // etex.ch: traced by \tracingassigns
         self.eqtb[FONT_ID_BASE + f] = self.eqtb[u];
         self.set_font_id_text(f, t);
     }
@@ -865,7 +992,8 @@ impl Globals {
         self.free_avail(self.def_ref); // omit reference count
     }
 
-    /// §1293 `show_whatever`: `\show`, `\showbox`, `\showthe`, `\showlists`.
+    /// §1293 `show_whatever`: `\show`, `\showbox`, `\showthe`, `\showlists`
+    /// (etex.ch: also `\showgroups`, `\showifs`).
     /// Example: `\showthe\count0` -> `> 0.`
     pub fn show_whatever(&mut self) {
         'common_ending: {
@@ -874,17 +1002,65 @@ impl Globals {
                     self.begin_diagnostic();
                     self.show_activities();
                 }
+                // §1408 Cases for show_whatever (etex.ch)
+                SHOW_GROUPS => {
+                    self.begin_diagnostic();
+                    self.show_save_groups();
+                }
+                // §1422 Cases for show_whatever (etex.ch)
+                SHOW_IFS => {
+                    self.begin_diagnostic();
+                    self.print_nl("");
+                    self.print_ln();
+                    if self.cond_ptr == NULL {
+                        self.print_nl("### ");
+                        self.print("no active conditionals");
+                    } else {
+                        let mut p = self.cond_ptr;
+                        let mut n = 0; // level of \if...\fi nesting
+                        loop {
+                            n += 1;
+                            p = self.link(p);
+                            if p == NULL {
+                                break;
+                            }
+                        }
+                        p = self.cond_ptr;
+                        let mut t = self.cur_if; // type of conditional being shown
+                        let mut l = self.if_line; // line where that conditional began
+                        let mut m = self.if_limit; // upper bound on fi_or_else codes
+                        loop {
+                            self.print_nl("### level ");
+                            self.print_int(n);
+                            self.print(": ");
+                            self.print_cmd_chr(IF_TEST, t);
+                            if m == FI_CODE {
+                                self.print_esc("else");
+                            }
+                            self.print_if_line(l);
+                            n -= 1;
+                            t = self.subtype(p);
+                            l = self.if_line_field(p);
+                            m = self.type_(p);
+                            p = self.link(p);
+                            if p == NULL {
+                                break;
+                            }
+                        }
+                    }
+                }
                 SHOW_BOX_CODE => {
-                    // §1296 Show the current contents of a box
-                    self.scan_eight_bit_int();
+                    // §1296 (etex.ch) Show the current contents of a box
+                    self.scan_register_num();
+                    let p = self.fetch_box();
                     self.begin_diagnostic();
                     self.print_nl("> \\box");
                     self.print_int(self.cur_val);
                     self.print_char(b'=' as i32);
-                    if self.box_(self.cur_val) == NULL {
+                    if p == NULL {
                         self.print("void");
                     } else {
-                        self.show_box(self.box_(self.cur_val));
+                        self.show_box(p);
                     }
                 }
                 SHOW_CODE => {
@@ -941,7 +1117,7 @@ impl Globals {
 
     /// §1214 `define(#)`: `geq_define` if `global`, else `eq_define`.
     #[inline]
-    fn define(&mut self, a: i32, p: i32, t: i32, e: i32) {
+    pub fn define(&mut self, a: i32, p: i32, t: i32, e: i32) {
         if a >= 4 {
             self.geq_define(p, t, e);
         } else {
@@ -951,7 +1127,7 @@ impl Globals {
 
     /// §1214 `word_define(#)`: `geq_word_define` if `global`, else `eq_word_define`.
     #[inline]
-    fn word_define(&mut self, a: i32, p: i32, w: i32) {
+    pub fn word_define(&mut self, a: i32, p: i32, w: i32) {
         if a >= 4 {
             self.geq_word_define(p, w);
         } else {

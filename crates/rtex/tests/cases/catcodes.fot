@@ -1,4 +1,4 @@
-This is rtex, Version 3.141592653 (INITEX)
+This is rtex, Version 3.141592653-2.6 (INITEX)
 (catcodes.tex
 [AZz] [\foo] [AB] [XX\ X] [a b c] \par [ab] [T]
 ! Text line contains an invalid character.

@@ -1,0 +1,168 @@
+This is rtex, Version 3.141592653-2.6 (INITEX)
+entering extended mode
+(etex_trace.tex
+{into \tracingassigns=1}
+{changing \count1=0}
+{into \count1=5}
+{reassigning \count1=5}
+{globally changing \count1=5}
+{into \count1=6}
+{changing \a=undefined}
+{into \a=macro:->x}
+{changing \b=undefined}
+{into \b=macro:->x}
+{reassigning \b=macro:->x}
+{globally changing \b=macro:->x}
+{into \b=\relax}
+{changing \dimen0=0.0pt}
+{into \dimen0=1.0pt}
+{reassigning \dimen0=1.0pt}
+{changing \dimen0=1.0pt}
+{into \dimen0=2.0pt}
+{changing \f=undefined}
+{into \f=select font nullfont}
+! Font \f=nullfont not loadable: Metric (TFM) file not found.
+<to be read again> 
+                   \tracingassigns 
+l.11 \tracingassigns
+                    =0
+{reassigning \f=select font nullfont}
+{changing \tracingassigns=1}
+{entering simple group (level 1) at line 14}
+{entering semi simple group (level 2) at line 14}
+{leaving semi simple group (level 2) entered at line 14}
+{leaving simple group (level 1) entered at line 14}
+{entering hbox group (level 1) at line 15}
+{leaving hbox group (level 1) entered at line 15}
+X Y
+! Too many }'s.
+<recently read> \x \y }
+                       
+l.18 ...rgroup\x\aftergroup\y\aftergroup}}
+                                          
+
+### adjusted hbox group (level 4) entered at line 20 (\moveleft3.0pt\hbox sprea
+d2.0pt{)
+### vbox group (level 3) entered at line 20 (\setbox2=\vbox to5.0pt{)
+### simple group (level 2) entered at line 20 ({)
+### semi simple group (level 1) entered at line 20 (\begingroup)
+### bottom level
+
+! OK.
+l.20 ...ft 3pt\hbox spread 2pt{\showgroups
+                                          }}}\endgroup
+
+Underfull \vbox (badness 10000) detected at line 20
+
+\vbox(5.0+0.0)x0.0 []
+
+
+### no align group (level 5) entered at line 21 (\noalign{)
+### align group (level 4) entered at line 21 (\cr)
+### align group (level 3) entered at line 21 (\halign{)
+### vbox group (level 2) entered at line 21 (\vbox{)
+### vtop group (level 1) entered at line 21 (\setbox3=\vtop{)
+### bottom level
+
+! OK.
+l.21 ...x{\halign{#\cr\noalign{\showgroups
+                                          }}}}
+
+### math choice group (level 3) entered at line 22 (\mathchoice{}{)
+### math shift group (level 2) entered at line 22 ($)
+### adjusted hbox group (level 1) entered at line 22 (\hbox{)
+### bottom level
+
+! OK.
+l.22 \hbox{$\mathchoice{}{\showgroups
+                                     }{}{}$}
+! Math formula deleted: Insufficient symbol fonts.
+l.22 ...x{$\mathchoice{}{\showgroups}{}{}$
+                                          }
+
+### insert group (level 2) entered at line 23 (\insert100{)
+### vbox group (level 1) entered at line 23 (\vbox{)
+### bottom level
+
+! OK.
+l.23 \vbox{\insert100{\showgroups
+                                 }}
+
+### disc group (level 4) entered at line 24 (\discretionary{}{)
+### adjusted hbox group (level 3) entered at line 24 (\hbox{)
+### insert group (level 2) entered at line 24 (\vadjust{)
+### adjusted hbox group (level 1) entered at line 24 (\hbox{)
+### bottom level
+
+! OK.
+l.24 ...\hbox{\discretionary{}{\showgroups
+                                          }{}}}}
+
+### vcenter group (level 3) entered at line 25 (\vcenter{)
+### math shift group (level 2) entered at line 25 ($)
+### adjusted hbox group (level 1) entered at line 25 (\hbox{)
+### bottom level
+
+! OK.
+l.25 \hbox{$\vcenter{\showgroups
+                                }$}
+! Math formula deleted: Insufficient symbol fonts.
+l.25 \hbox{$\vcenter{\showgroups}$
+                                  }
+{vertical mode: \showifs}
+
+### no active conditionals
+
+! OK.
+l.28 \showifs
+             
+{\iftrue: (level 1) entered on line 29}
+{true}
+{\ifcase: (level 2) entered on line 29}
+{case 2}
+{\or: \ifcase (level 2) entered on line 29}
+{\or: \ifcase (level 2) entered on line 29}
+{\showifs}
+
+### level 2: \ifcase entered on line 29
+### level 1: \iftrue entered on line 29
+
+! OK.
+l.29 \iftrue \ifcase 2 \or a\or \showifs
+                                         \else b\fi \else \fi
+{\else: \ifcase (level 2) entered on line 29}
+{\fi: \ifcase (level 2) entered on line 29}
+{\else: \iftrue (level 1) entered on line 29}
+{\fi: \iftrue (level 1) entered on line 29}
+{\ifnum: (level 1) entered on line 30}
+{false}
+{\else: \ifnum (level 1) entered on line 30}
+{\ifx: (level 2) entered on line 30}
+{true}
+{\showifs}
+
+### level 2: \ifx entered on line 30
+### level 1: \ifnum\else entered on line 30
+
+! OK.
+l.30 \ifnum1>2 \else \ifx aa\showifs
+                                    \fi \fi
+{\fi: \ifx (level 2) entered on line 30}
+{\fi: \ifnum (level 1) entered on line 30}
+{\tracingifs}
+{\tracingcommands}
+{\global}
+{\long}
+{\def}
+{blank space  }
+{\tracingcommands}
+Missing character: There is no A in font nullfont!
+[0.6] )
+(\end occurred inside a group at level 2)
+
+### semi simple group (level 2) entered at line 39 (\begingroup)
+### simple group (level 1) entered at line 39 ({)
+### bottom level
+(see the transcript file for additional information)
+Output written on etex_trace.dvi (1 page, 128 bytes).
+Transcript written on etex_trace.log.

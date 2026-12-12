@@ -28,11 +28,14 @@ impl Globals {
     /// before the first box or rule of vlist `p` and puts a
     /// `split_top_skip` glue node in front of that box (§969).
     /// Used after a page break or `\vsplit` to adjust the top of the rest.
+    /// etex.ch: when `s` is false the deleted nodes are destroyed,
+    /// otherwise they are collected in a list starting at `split_disc`.
     /// Example: `glue, penalty, hbox(h=8pt)` with `split_top_skip=10pt`
-    /// -> `glue(2pt), hbox`.
-    pub fn prune_page_top(&mut self, mut p: i32) -> i32 {
+    /// -> `glue(2pt), hbox`; with `s=true` `split_disc` gets `glue, penalty`.
+    pub fn prune_page_top(&mut self, mut p: i32, s: bool) -> i32 {
         let mut prev_p = TEMP_HEAD; // lags one step behind `p`
-        let mut q: i32; // temporary variable for list manipulation
+        let mut q: i32; // temporary variables for list manipulation
+        let mut r: i32 = NULL; // etex.ch: tail of the `split_disc` list
         self.set_link(TEMP_HEAD, p);
         while p != NULL {
             match self.type_(p) {
@@ -58,7 +61,17 @@ impl Globals {
                     p = self.link(q);
                     self.set_link(q, NULL);
                     self.set_link(prev_p, p);
-                    self.flush_node_list(q);
+                    // etex.ch
+                    if s {
+                        if self.split_disc() == NULL {
+                            self.set_split_disc(q);
+                        } else {
+                            self.set_link(r, q);
+                        }
+                        r = q;
+                    } else {
+                        self.flush_node_list(q);
+                    }
                 }
                 _ => self.confusion("pruning"),
             }
@@ -220,9 +233,10 @@ impl Globals {
         }
     }
 
-    /// §977 `vsplit`: extracts a page of height `h` from box `n`; the
-    /// remainder (pruned, §968) stays in box `n`, and the marks of the
-    /// split-off part set `split_first_mark`/`split_bot_mark`.
+    /// §977 (etex.ch) `vsplit`: extracts a page of height `h` from box `n`
+    /// (`0..32767`); the remainder (pruned, §968) stays in box `n`, and the
+    /// marks of the split-off part set `split_first_mark`/`split_bot_mark`
+    /// (`\splitfirstmarks`/`\splitbotmarks` for nonzero classes).
     /// Implements `\vsplit n to h`.
     /// Example: `\vsplit0 to 12pt` on a vbox of two 10pt lines -> a vbox
     /// with the first line; box 0 keeps the second.
@@ -230,7 +244,14 @@ impl Globals {
         let v: i32; // the box to be split
         let mut p: i32; // runs through the vlist
         let mut q: i32; // points to where the break occurs
-        v = self.box_(n);
+        self.cur_val = n; // etex.ch: fetch_box(v)
+        v = self.fetch_box();
+        // etex.ch
+        self.flush_node_list(self.split_disc());
+        self.set_split_disc(NULL);
+        if self.sa_mark() != NULL && self.do_marks(VSPLIT_INIT, 0, self.sa_mark()) {
+            self.set_sa_mark(NULL);
+        }
         // split_first_mark == cur_mark[split_first_mark_code], and likewise
         // split_bot_mark
         if self.cur_mark[SPLIT_FIRST_MARK_CODE as usize] != NULL {
@@ -264,7 +285,18 @@ impl Globals {
         } else {
             loop {
                 if self.type_(p) == MARK_NODE {
-                    if self.cur_mark[SPLIT_FIRST_MARK_CODE as usize] == NULL {
+                    if self.mark_class(p) != 0 {
+                        // §1562 (etex.ch) Update the current marks for vsplit
+                        self.find_sa_element(MARK_VAL, self.mark_class(p), true);
+                        if self.sa_split_first_mark(self.cur_ptr) == NULL {
+                            self.set_sa_split_first_mark(self.cur_ptr, self.mark_ptr(p));
+                            self.add_token_ref(self.mark_ptr(p));
+                        } else {
+                            self.delete_token_ref(self.sa_split_bot_mark(self.cur_ptr));
+                        }
+                        self.set_sa_split_bot_mark(self.cur_ptr, self.mark_ptr(p));
+                        self.add_token_ref(self.mark_ptr(p));
+                    } else if self.cur_mark[SPLIT_FIRST_MARK_CODE as usize] == NULL {
                         let m = self.mark_ptr(p);
                         self.cur_mark[SPLIT_FIRST_MARK_CODE as usize] = m;
                         self.cur_mark[SPLIT_BOT_MARK_CODE as usize] = m;
@@ -283,16 +315,13 @@ impl Globals {
             }
         }
         // done:
-        q = self.prune_page_top(q);
+        q = self.prune_page_top(q, self.saving_vdiscards() > 0); // etex.ch
         p = self.list_ptr(v);
         self.free_node(v, BOX_NODE_SIZE);
-        if q == NULL {
-            self.set_box(n, NULL); // the `eq_level` of the box stays the same
-        } else {
-            // vpack(q, natural)
-            let b = self.vpack(q, 0, ADDITIONAL);
-            self.set_box(n, b);
+        if q != NULL {
+            q = self.vpack(q, 0, ADDITIONAL); // vpack(q, natural)
         }
+        self.change_box(q); // the `eq_level` of the box stays the same
         self.vpackage(p, h, EXACTLY, self.split_max_depth())
     }
 }

@@ -12,6 +12,9 @@ pub(crate) const POOL: &[&str] = &[];
 pub const CS_TOKEN_FLAG: i32 = 0o7777;
 /// §289 `end_match_token`: 2^8cdot`end_match`
 pub const END_MATCH_TOKEN: i32 = 0o7000;
+/// §289 (etex.ch) `protected_token=@'7001`: `2^8*end_match+1`, the first
+/// token of a `\protected` macro's parameter part
+pub const PROTECTED_TOKEN: i32 = 0o7001;
 /// §289 `left_brace_limit`: 2^8cdot(`left_brace`+1)
 pub const LEFT_BRACE_LIMIT: i32 = 0o1000;
 /// §289 `left_brace_token`: 2^8cdot`left_brace`
@@ -88,7 +91,12 @@ impl Globals {
                                 return;
                             }
                         }
-                        END_MATCH => self.print("->"),
+                        END_MATCH => {
+                            if c == 0 {
+                                // etex.ch: protected_token prints nothing
+                                self.print("->");
+                            }
+                        }
                         _ => self.print_esc("BAD."),
                     }
                 }
@@ -117,7 +125,8 @@ impl Globals {
             self.print_char(b':' as i32);
             self.print_ln();
             self.token_show(self.cur_chr);
-        } else if self.cur_cmd == TOP_BOT_MARK {
+        } else if (self.cur_cmd == TOP_BOT_MARK) && (self.cur_chr < MARKS_CODE) {
+            // etex.ch
             self.print_char(b':' as i32);
             self.print_ln();
             self.token_show(self.cur_mark[self.cur_chr as usize]);

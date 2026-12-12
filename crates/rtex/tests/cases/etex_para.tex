@@ -1,0 +1,54 @@
+% e-TeX paragraph and page extensions in extended mode (etex.web
+% §1577-§1601): \lastlinefit tracing (§1586/§1587, no fract path),
+% \savingvdiscards with \splitdiscards/\pagediscards (§968, §977, §999,
+% §1023, §1598), \savinghyphcodes for \hyphenation (§934, §937, §1590-§1593).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \tracingonline=1 \showboxdepth=10 \showboxbreadth=100
+\show\pagediscards \show\splitdiscards \show\lastlinefit \show\savingvdiscards
+\showthe\savinghyphcodes
+% \lastlinefit: one-line paragraph (r has active_short=0) and a two-line
+% paragraph whose last line has extra fil stretch (not_found before fract).
+\hsize=100pt \parfillskip=0pt plus 1fil \lastlinefit=500
+\tracingparagraphs=1 \pretolerance=10000
+\setbox0\vbox{\noindent\vrule width 30pt\hskip 10pt plus 20pt\vrule width 30pt\par}
+\showbox0
+\setbox0\vbox{\noindent\vrule width 40pt\hskip 10pt plus 20pt\vrule width 40pt
+  \hskip 10pt plus 20pt\vrule width 40pt\hskip 0pt plus 1fil\par}
+\showbox0
+\tracingparagraphs=0
+% \vsplit with \savingvdiscards: discarded glue/kern/penalty go to
+% \splitdiscards; without it they are destroyed.
+\setbox1\vbox{\hrule height 1pt\penalty5\kern3pt\hrule height 2pt\vskip 4pt
+  \penalty 6\kern 1pt\hrule height 1pt}
+\savingvdiscards=1 \splitmaxdepth=0pt \splittopskip=0pt
+\setbox2\vsplit1 to 4pt
+\showbox1
+\setbox3\vbox{\splitdiscards}\showbox3
+\setbox3\vbox{\splitdiscards}\showbox3
+\savingvdiscards=0
+\setbox1\vbox{\hrule height 1pt\penalty5\kern3pt\hrule height 2pt}
+\setbox2\vsplit1 to 1pt \setbox3\vbox{\splitdiscards}\showbox3
+% Page builder: items discarded at the top of an empty page are saved
+% until \pagediscards takes them or the next output routine ends.
+\savingvdiscards=1 \vsize=100pt \maxdepth=2pt
+\output={\global\setbox9\box255 \deadcycles=0
+  \setbox3\vbox{\pagediscards}\showbox3}
+\hrule height 1pt\penalty-10000
+\vskip 5pt\kern 2pt\penalty 7
+\setbox3\vbox{\pagediscards}\showbox3
+\vskip 6pt\penalty 8
+\hrule height 1pt\penalty-10000
+\vskip 7pt\penalty 9
+\output={\global\setbox9\box255 \deadcycles=0}
+\hrule height 1pt\penalty-10000
+\setbox3\vbox{\pagediscards}\showbox3
+% \savinghyphcodes: codes stored with \patterns replace \lccode later.
+\lccode`c=0 % INITEX gives every letter an \lccode (§232)
+\savinghyphcodes=1 \patterns{a1b} \savinghyphcodes=0
+\language=1 \patterns{b1a}
+\lccode`c=`c \lccode`a=0 \language=0
+\hyphenation{a-b}
+\setbox0\vbox{\pretolerance=-1 \noindent\vrule\par}
+\hyphenation{a-b c}
+\language=1 \hyphenation{c a}
+\end

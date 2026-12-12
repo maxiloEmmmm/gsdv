@@ -11,6 +11,8 @@
 //! The expected files follow tex.web (the sections are cited in each case
 //! file); `tests/e2e/third_party/rtex_tectonic.sh` cross-checks the same
 //! cases against Tectonic and lists the known XeTeX/plain differences.
+//! Cases named `etex_*` run in e-TeX's extended mode: the first line is
+//! `*NAME` (etex.web §1379).
 //! Set `RTEX_BLESS=1` to rewrite the expected files from the current run.
 
 use std::path::{Path, PathBuf};
@@ -24,8 +26,9 @@ fn cases_dir() -> PathBuf {
         .join("cases")
 }
 
-/// Runs one case and returns `(terminal, log without its first line)`.
-/// Example: `run_case("macros")`.
+/// Runs one case and returns `(terminal, log without its first line)`;
+/// `etex_*` cases start with `*` and so run in extended mode.
+/// Example: `run_case("macros")`; `run_case("etex_expand")` runs `rtex *etex_expand`.
 fn run_case(name: &str) -> (String, String) {
     let work = std::env::temp_dir().join(format!("rtex-compare-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
@@ -35,8 +38,13 @@ fn run_case(name: &str) -> (String, String) {
         work.join(format!("{name}.tex")),
     )
     .unwrap();
+    let first_line = if name.starts_with("etex_") {
+        format!("*{name}")
+    } else {
+        name.to_string()
+    };
     let out = Command::new(env!("CARGO_BIN_EXE_rtex"))
-        .arg(name)
+        .arg(first_line)
         .current_dir(&work)
         .stdin(Stdio::null())
         .output()

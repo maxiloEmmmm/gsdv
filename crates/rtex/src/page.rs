@@ -207,6 +207,7 @@ impl Globals {
                 }
                 self.last_penalty = 0;
                 self.last_kern = 0;
+                self.last_node_type = self.type_(p) + 1; // etex.ch
                 if self.type_(p) == GLUE_NODE {
                     self.last_glue = self.glue_ptr(p);
                     self.add_glue_ref(self.last_glue);
@@ -612,7 +613,17 @@ impl Globals {
                     // done1: §999 Recycle node `p`
                     self.set_link(CONTRIB_HEAD, self.link(p));
                     self.set_link(p, NULL);
-                    self.flush_node_list(p);
+                    // etex.ch
+                    if self.saving_vdiscards() > 0 {
+                        if self.page_disc() == NULL {
+                            self.set_page_disc(p);
+                        } else {
+                            self.set_link(self.tail_page_disc(), p);
+                        }
+                        self.set_tail_page_disc(p);
+                    } else {
+                        self.flush_node_list(p);
+                    }
                 }
                 // done:
                 break 'continue_;
@@ -656,6 +667,10 @@ impl Globals {
             self.set_penalty(self.best_page_break, INF_PENALTY);
         } else {
             self.geq_word_define(INT_BASE + OUTPUT_PENALTY_CODE, INF_PENALTY);
+        }
+        // etex.ch
+        if self.sa_mark() != NULL && self.do_marks(FIRE_UP_INIT, 0, self.sa_mark()) {
+            self.set_sa_mark(NULL);
         }
         // bot_mark, top_mark, first_mark == cur_mark[..._code]
         if self.cur_mark[BOT_MARK_CODE as usize] != NULL {
@@ -739,7 +754,7 @@ impl Globals {
                                     }
                                     self.set_link(s, NULL);
                                     self.set_split_top_skip(self.split_top_ptr(p));
-                                    let t = self.prune_page_top(self.broken_ptr(r));
+                                    let t = self.prune_page_top(self.broken_ptr(r), false); // etex.ch
                                     self.set_ins_ptr(p, t);
                                     if self.ins_ptr(p) != NULL {
                                         // vpack(ins_ptr(p), natural)
@@ -783,16 +798,30 @@ impl Globals {
                     p = prev_p;
                 }
             } else if self.type_(p) == MARK_NODE {
-                // §1016 Update the values of `first_mark` and `bot_mark`
-                if self.cur_mark[FIRST_MARK_CODE as usize] == NULL {
-                    self.cur_mark[FIRST_MARK_CODE as usize] = self.mark_ptr(p);
-                    self.add_token_ref(self.cur_mark[FIRST_MARK_CODE as usize]);
+                if self.mark_class(p) != 0 {
+                    // §1565 (etex.ch) Update the current marks for fire_up
+                    self.find_sa_element(MARK_VAL, self.mark_class(p), true);
+                    if self.sa_first_mark(self.cur_ptr) == NULL {
+                        self.set_sa_first_mark(self.cur_ptr, self.mark_ptr(p));
+                        self.add_token_ref(self.mark_ptr(p));
+                    }
+                    if self.sa_bot_mark(self.cur_ptr) != NULL {
+                        self.delete_token_ref(self.sa_bot_mark(self.cur_ptr));
+                    }
+                    self.set_sa_bot_mark(self.cur_ptr, self.mark_ptr(p));
+                    self.add_token_ref(self.mark_ptr(p));
+                } else {
+                    // §1016 Update the values of `first_mark` and `bot_mark`
+                    if self.cur_mark[FIRST_MARK_CODE as usize] == NULL {
+                        self.cur_mark[FIRST_MARK_CODE as usize] = self.mark_ptr(p);
+                        self.add_token_ref(self.cur_mark[FIRST_MARK_CODE as usize]);
+                    }
+                    if self.cur_mark[BOT_MARK_CODE as usize] != NULL {
+                        self.delete_token_ref(self.cur_mark[BOT_MARK_CODE as usize]);
+                    }
+                    self.cur_mark[BOT_MARK_CODE as usize] = self.mark_ptr(p);
+                    self.add_token_ref(self.cur_mark[BOT_MARK_CODE as usize]);
                 }
-                if self.cur_mark[BOT_MARK_CODE as usize] != NULL {
-                    self.delete_token_ref(self.cur_mark[BOT_MARK_CODE as usize]);
-                }
-                self.cur_mark[BOT_MARK_CODE as usize] = self.mark_ptr(p);
-                self.add_token_ref(self.cur_mark[BOT_MARK_CODE as usize]);
             }
             prev_p = p;
             p = self.link(prev_p);
@@ -835,6 +864,7 @@ impl Globals {
         self.last_glue = MAX_HALFWORD;
         self.last_penalty = 0;
         self.last_kern = 0;
+        self.last_node_type = -1; // etex.ch
         self.page_so_far[7] = 0; // page_depth
         self.page_max_depth = 0;
         if q != HOLD_HEAD {
@@ -849,6 +879,10 @@ impl Globals {
             r = q;
         }
         self.set_link(PAGE_INS_HEAD, PAGE_INS_HEAD);
+        // etex.ch
+        if self.sa_mark() != NULL && self.do_marks(FIRE_UP_DONE, 0, self.sa_mark()) {
+            self.set_sa_mark(NULL);
+        }
         if self.cur_mark[TOP_MARK_CODE as usize] != NULL
             && self.cur_mark[FIRST_MARK_CODE as usize] == NULL
         {
@@ -898,6 +932,8 @@ impl Globals {
             self.set_link(PAGE_HEAD, NULL);
             self.page_tail = PAGE_HEAD;
         }
+        self.flush_node_list(self.page_disc()); // etex.ch
+        self.set_page_disc(NULL);
         self.ship_out(self.box_(255));
         self.set_box(255, NULL);
     }

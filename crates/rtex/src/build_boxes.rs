@@ -36,10 +36,13 @@ pub const BOX_FLAG: i32 = 0o10000000000;
 pub const COPY_CODE: i32 = 1;
 /// §1071 `last_box_code`: `chr_code` for `.{lastbox}'
 pub const LAST_BOX_CODE: i32 = 2;
-/// §1071 `leader_flag`: context code for `.{leaders}'
-pub const LEADER_FLAG: i32 = BOX_FLAG + 513;
-/// §1071 `ship_out_flag`: context code for `.{shipout}'
-pub const SHIP_OUT_FLAG: i32 = BOX_FLAG + 512;
+/// §1071 (etex.ch) `global_box_flag`: context code for
+/// `.{global.setbox0}'
+pub const GLOBAL_BOX_FLAG: i32 = 0o10000100000;
+/// §1071 (etex.ch) `leader_flag`: context code for `.{leaders}'
+pub const LEADER_FLAG: i32 = 0o10000200001;
+/// §1071 (etex.ch) `ship_out_flag`: context code for `.{shipout}'
+pub const SHIP_OUT_FLAG: i32 = 0o10000200000;
 /// §1071 `vsplit_code`: `chr_code` for `.{vsplit}'
 pub const VSPLIT_CODE: i32 = 3;
 /// §1071 `vtop_code`: `chr_code` for `.{vtop}'
@@ -270,6 +273,8 @@ impl Globals {
                     self.set_link(PAGE_HEAD, NULL);
                     self.page_tail = PAGE_HEAD;
                 }
+                self.flush_node_list(self.page_disc()); // etex.ch
+                self.set_page_disc(NULL);
                 self.pop_nest();
                 self.build_page();
             }
@@ -390,6 +395,10 @@ impl Globals {
         if self.par_shape_ptr() != NULL {
             self.eq_define(PAR_SHAPE_LOC, SHAPE_REF, NULL);
         }
+        if self.inter_line_penalties_ptr() != NULL {
+            // etex.ch
+            self.eq_define(INTER_LINE_PENALTIES_LOC, SHAPE_REF, NULL);
+        }
     }
 
     /// §1075 `box_end`: puts `cur_box` into its context: append it shifted
@@ -400,6 +409,7 @@ impl Globals {
     pub fn box_end(&mut self, box_context: i32) {
         // p: ord_noad for new box in math mode
         let p: i32;
+        let a: i32; // global prefix (etex.ch)
         if box_context < BOX_FLAG {
             // §1076 Append box cur_box to the current list, shifted by
             // box_context
@@ -431,15 +441,18 @@ impl Globals {
                 }
             }
         } else if box_context < SHIP_OUT_FLAG {
-            // §1077 Store cur_box in a box register
-            if box_context < BOX_FLAG + 256 {
-                self.eq_define(BOX_BASE - BOX_FLAG + box_context, BOX_REF, self.cur_box);
+            // §1077 (etex.ch) Store cur_box in a box register
+            if box_context < GLOBAL_BOX_FLAG {
+                self.cur_val = box_context - BOX_FLAG;
+                a = 0;
             } else {
-                self.geq_define(
-                    BOX_BASE - BOX_FLAG - 256 + box_context,
-                    BOX_REF,
-                    self.cur_box,
-                );
+                self.cur_val = box_context - GLOBAL_BOX_FLAG;
+                a = 4;
+            }
+            if self.cur_val < 256 {
+                self.define(a, BOX_BASE + self.cur_val, BOX_REF, self.cur_box);
+            } else {
+                self.sa_def_box(a);
             }
         } else if self.cur_box != NULL {
             if box_context > SHIP_OUT_FLAG {
@@ -483,22 +496,27 @@ impl Globals {
     ///
     /// Example: `\box3` -> `cur_box:=box(3)`, `box(3):=null`, `box_end`.
     pub fn begin_box(&mut self, box_context: i32) {
-        // p, q: run through the current list
-        let mut p: i32;
-        let mut q: i32;
+        // p, r, fm (etex.ch): in `fetch_effective_tail` (§1080)
+        // q: the box register's box for `\copy` (etex.ch `fetch_box(q)`)
+        let q: i32;
         // k: 0 or vmode or hmode
         let mut k: i32;
-        // n: a box number
+        // tx: effective tail node (etex.ch)
+        let tx: i32;
+        // n: a box number (etex.ch: halfword)
         let n: i32;
         match self.cur_chr {
             BOX_CODE => {
-                self.scan_eight_bit_int();
-                self.cur_box = self.box_(self.cur_val);
-                self.set_box(self.cur_val, NULL); // the box becomes void, at the same level
+                // etex.ch
+                self.scan_register_num();
+                self.cur_box = self.fetch_box();
+                self.change_box(NULL); // the box becomes void, at the same level
             }
             COPY_CODE => {
-                self.scan_eight_bit_int();
-                self.cur_box = self.copy_node_list(self.box_(self.cur_val));
+                // etex.ch
+                self.scan_register_num();
+                q = self.fetch_box();
+                self.cur_box = self.copy_node_list(q);
             }
             LAST_BOX_CODE => {
                 // §1080 If the current list ends with a box node, delete
@@ -519,34 +537,14 @@ impl Globals {
                     ]);
                     self.error();
                 } else {
-                    let tail = self.cur_list.tail_field;
-                    if !self.is_char_node(tail) {
-                        if (self.type_(tail) == HLIST_NODE) || (self.type_(tail) == VLIST_NODE) {
-                            // §1081 Remove the last box, unless it's part
+                    tx = self.find_effective_tail(); // check_effective_tail (etex.ch)
+                    if !self.is_char_node(tx) {
+                        if (self.type_(tx) == HLIST_NODE) || (self.type_(tx) == VLIST_NODE) {
+                            // §1081 (etex.ch) Remove the last box, unless it's part
                             // of a discretionary
-                            'done: {
-                                q = self.cur_list.head_field;
-                                loop {
-                                    p = q;
-                                    if !self.is_char_node(q) {
-                                        if self.type_(q) == DISC_NODE {
-                                            for _m in 1..=self.replace_count(q) {
-                                                p = self.link(p);
-                                            }
-                                            if p == self.cur_list.tail_field {
-                                                break 'done;
-                                            }
-                                        }
-                                    }
-                                    q = self.link(p);
-                                    if q == self.cur_list.tail_field {
-                                        break;
-                                    }
-                                }
-                                self.cur_box = self.cur_list.tail_field;
+                            if self.fetch_effective_tail(tx) {
+                                self.cur_box = tx;
                                 self.set_shift_amount(self.cur_box, 0);
-                                self.cur_list.tail_field = p;
-                                self.set_link(p, NULL);
                             }
                         }
                     }
@@ -555,7 +553,7 @@ impl Globals {
             VSPLIT_CODE => {
                 // §1082 Split off part of a vertical box, make cur_box
                 // point to it
-                self.scan_eight_bit_int();
+                self.scan_register_num(); // etex.ch
                 n = self.cur_val;
                 if !self.scan_keyword("to") {
                     self.print_err("Missing `to' inserted");
@@ -783,13 +781,18 @@ impl Globals {
     /// §1096 `end_graf`: ends a paragraph in horizontal mode by
     /// `line_break` (empty paragraphs are dropped).
     ///
-    /// Example: `\par` after text -> `line_break(widow_penalty)`.
+    /// Example: `\par` after text -> `line_break(false)`.
     pub fn end_graf(&mut self) {
         if self.cur_list.mode_field == HMODE {
             if self.cur_list.head_field == self.cur_list.tail_field {
                 self.pop_nest(); // null paragraphs are ignored
             } else {
-                self.line_break(self.widow_penalty());
+                self.line_break(false);
+                // etex.ch: LR_save (eTeX_aux) of the interrupted paragraph
+                if self.cur_list.etex_aux_field != NULL {
+                    self.flush_list(self.cur_list.etex_aux_field);
+                    self.cur_list.etex_aux_field = NULL;
+                }
             }
             self.normal_paragraph();
             self.error_count = 0;
@@ -824,15 +827,25 @@ impl Globals {
         self.cur_list.aux_field.set_sc(IGNORE_DEPTH);
     }
 
-    /// §1101 `make_mark`: appends a mark node with the expanded token list.
+    /// §1101 (etex.ch) `make_mark`: appends a mark node with the expanded
+    /// token list; `\marks n` (`cur_chr<>0`) scans the mark class `n`.
     ///
-    /// Example: `\mark{x}` -> mark node with `mark_ptr=def_ref`.
+    /// Example: `\mark{x}` -> mark node with `mark_ptr=def_ref`, class 0;
+    /// `\marks3{x}` -> class 3.
     pub fn make_mark(&mut self) {
         // p: new node
+        let c; // the mark class
+        if self.cur_chr == 0 {
+            c = 0;
+        } else {
+            self.scan_register_num();
+            c = self.cur_val;
+        }
         // tex.web: `p:=scan_toks(false,true)`; the value is overwritten at
         // once (the list is in `def_ref`)
         let _ = self.scan_toks(false, true);
         let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_mark_class(p, c);
         self.set_type(p, MARK_NODE);
         self.set_subtype(p, 0); // the subtype is not used
         self.set_mark_ptr(p, self.def_ref);
@@ -857,9 +870,7 @@ impl Globals {
     ///
     /// Example: `\unskip` after glue -> the glue node is flushed.
     pub fn delete_last(&mut self) {
-        // p, q: run through the current list
-        let mut p: i32;
-        let mut q: i32;
+        // p, q, r, fm (etex.ch): in `fetch_effective_tail` (§1080)
         if (self.cur_list.mode_field == VMODE)
             && (self.cur_list.tail_field == self.cur_list.head_field)
         {
@@ -879,69 +890,114 @@ impl Globals {
                 self.error();
             }
         } else {
-            let tail = self.cur_list.tail_field;
-            if !self.is_char_node(tail) {
-                if self.type_(tail) == self.cur_chr {
-                    q = self.cur_list.head_field;
-                    loop {
-                        p = q;
-                        if !self.is_char_node(q) {
-                            if self.type_(q) == DISC_NODE {
-                                for _m in 1..=self.replace_count(q) {
-                                    p = self.link(p);
-                                }
-                                if p == self.cur_list.tail_field {
-                                    return;
-                                }
-                            }
-                        }
-                        q = self.link(p);
-                        if q == self.cur_list.tail_field {
-                            break;
-                        }
+            let tx = self.find_effective_tail(); // check_effective_tail (etex.ch)
+            if !self.is_char_node(tx) {
+                if self.type_(tx) == self.cur_chr {
+                    if !self.fetch_effective_tail(tx) {
+                        return;
                     }
-                    self.set_link(p, NULL);
-                    self.flush_node_list(self.cur_list.tail_field);
-                    self.cur_list.tail_field = p;
+                    self.flush_node_list(tx);
                 }
             }
         }
     }
 
-    /// §1110 `unpackage`: `\unhbox`, `\unhcopy`, `\unvbox`, `\unvcopy`
-    /// append the contents of a box register to the current list.
+    /// §1080 (etex.ch) `fetch_effective_tail_eTeX`: detaches the effective
+    /// tail node `tx` (found by `find_effective_tail`) from the current
+    /// list, dropping a final `\beginM` `\endM` pair around it. Returns
+    /// `false` (the macro's `#` exit, `goto done`/`return`) when `tx` is
+    /// part of a discretionary, leaving the list unchanged.
+    /// Example: list `a, box, \endM` -> `true`, list `a, \endM`.
+    pub fn fetch_effective_tail(&mut self, tx: i32) -> bool {
+        let mut p: i32 = NULL; // runs through the current list
+        let mut q: i32 = self.cur_list.head_field; // runs ahead of `p`
+        let mut r: i32; // running behind `p`
+        let mut fm: bool; // a final `\beginM` `\endM` node pair?
+        loop {
+            r = p;
+            p = q;
+            fm = false;
+            if !self.is_char_node(q) {
+                if self.type_(q) == DISC_NODE {
+                    for _m in 1..=self.replace_count(q) {
+                        p = self.link(p);
+                    }
+                    if p == tx {
+                        return false;
+                    }
+                } else if (self.type_(q) == MATH_NODE) && (self.subtype(q) == BEGIN_M_CODE) {
+                    fm = true;
+                }
+            }
+            q = self.link(p);
+            if q == tx {
+                break; // found r->p->q=tx
+            }
+        }
+        q = self.link(tx);
+        self.set_link(p, q);
+        self.set_link(tx, NULL);
+        if q == NULL {
+            if fm {
+                self.confusion("tail1");
+            } else {
+                self.cur_list.tail_field = p;
+            }
+        } else if fm {
+            // r->p=begin_M->q=end_M
+            self.cur_list.tail_field = r;
+            self.set_link(r, NULL);
+            self.flush_node_list(p);
+        }
+        true
+    }
+
+    /// §1110 (etex.ch) `unpackage`: `\unhbox`, `\unhcopy`, `\unvbox`,
+    /// `\unvcopy` append the contents of a box register to the current list.
     ///
     /// Example: `\unhbox0` in hmode -> list of box 0 appended, box 0 void.
+    /// etex.ch: `\pagediscards` / `\splitdiscards` (`cur_chr>copy_code`)
+    /// append the saved list `disc_ptr[cur_chr]` and empty it (§1598).
     pub fn unpackage(&mut self) {
         // p: the box; c: should we copy?
-        let c = self.cur_chr;
-        self.scan_eight_bit_int();
-        let p = self.box_(self.cur_val);
-        if p == NULL {
-            return;
+        'done: {
+            if self.cur_chr > COPY_CODE {
+                // §1598 Handle saved items and goto done (etex.ch)
+                let tail = self.cur_list.tail_field;
+                self.set_link(tail, self.disc_ptr[self.cur_chr]);
+                self.disc_ptr[self.cur_chr] = NULL;
+                break 'done;
+            }
+            let c = self.cur_chr;
+            self.scan_register_num(); // etex.ch
+            let p = self.fetch_box(); // etex.ch
+            if p == NULL {
+                return;
+            }
+            let m = self.cur_list.mode_field.abs();
+            if (m == MMODE)
+                || ((m == VMODE) && (self.type_(p) != VLIST_NODE))
+                || ((m == HMODE) && (self.type_(p) != HLIST_NODE))
+            {
+                self.print_err("Incompatible list can't be unboxed");
+                self.help(&[
+                    "Sorry, Pandora. (You sneaky devil.)",
+                    "I refuse to unbox an \\hbox in vertical mode or vice versa.",
+                    "And I can't open any boxes in math mode.",
+                ]);
+                self.error();
+                return;
+            }
+            if c == COPY_CODE {
+                let l = self.copy_node_list(self.list_ptr(p));
+                self.set_link(self.cur_list.tail_field, l);
+            } else {
+                self.set_link(self.cur_list.tail_field, self.list_ptr(p));
+                self.change_box(NULL); // etex.ch
+                self.free_node(p, BOX_NODE_SIZE);
+            }
         }
-        let m = self.cur_list.mode_field.abs();
-        if (m == MMODE)
-            || ((m == VMODE) && (self.type_(p) != VLIST_NODE))
-            || ((m == HMODE) && (self.type_(p) != HLIST_NODE))
-        {
-            self.print_err("Incompatible list can't be unboxed");
-            self.help(&[
-                "Sorry, Pandora. (You sneaky devil.)",
-                "I refuse to unbox an \\hbox in vertical mode or vice versa.",
-                "And I can't open any boxes in math mode.",
-            ]);
-            self.error();
-            return;
-        }
-        if c == COPY_CODE {
-            let l = self.copy_node_list(self.list_ptr(p));
-            self.set_link(self.cur_list.tail_field, l);
-        } else {
-            self.set_link(self.cur_list.tail_field, self.list_ptr(p));
-            self.set_box(self.cur_val, NULL);
-            self.free_node(p, BOX_NODE_SIZE);
-        }
+        // done: (etex.ch)
         while self.link(self.cur_list.tail_field) != NULL {
             self.cur_list.tail_field = self.link(self.cur_list.tail_field);
         }

@@ -14,6 +14,8 @@ impl Globals {
     /// (§227 … §1346) in place.
     /// Example: `(assign_int, int_base+mag_code)` -> `\mag`.
     pub fn print_cmd_chr(&mut self, cmd: i32, chr_code: i32) {
+        // etex.ch adds `var n:integer` and every e-TeX `Cases of … for
+        // print_cmd_chr` fragment below (§1381 … §1600)
         match cmd {
             LEFT_BRACE => self.chr_cmd("begin-group character ", chr_code),
             RIGHT_BRACE => self.chr_cmd("end-group character ", chr_code),
@@ -52,6 +54,8 @@ impl Globals {
                         EVERY_VBOX_LOC => self.print_esc("everyvbox"),
                         EVERY_JOB_LOC => self.print_esc("everyjob"),
                         EVERY_CR_LOC => self.print_esc("everycr"),
+                        // §1389 Cases of assign_toks for print_cmd_chr
+                        EVERY_EOF_LOC => self.print_esc("everyeof"),
                         _ => self.print_esc("errhelp"),
                     }
                 }
@@ -90,13 +94,25 @@ impl Globals {
             END_CS_NAME => self.print_esc("endcsname"),
             END_GROUP => self.print_esc("endgroup"),
             EX_SPACE => self.print_esc(" "),
-            EXPAND_AFTER => self.print_esc("expandafter"),
+            EXPAND_AFTER => {
+                if chr_code == 0 {
+                    self.print_esc("expandafter");
+                } else {
+                    // §1498 Cases of expandafter for print_cmd_chr
+                    self.print_esc("unless");
+                }
+            }
             HALIGN => self.print_esc("halign"),
             HRULE => self.print_esc("hrule"),
             IGNORE_SPACES => self.print_esc("ignorespaces"),
             INSERT => self.print_esc("insert"),
             ITAL_CORR => self.print_esc("/"),
-            MARK => self.print_esc("mark"),
+            MARK => {
+                self.print_esc("mark");
+                if chr_code > 0 {
+                    self.print_char(b's' as i32);
+                }
+            }
             MATH_ACCENT => self.print_esc("mathaccent"),
             MATH_CHAR_NUM => self.print_esc("mathchar"),
             MATH_CHOICE => self.print_esc("mathchoice"),
@@ -107,15 +123,57 @@ impl Globals {
             NON_SCRIPT => self.print_esc("nonscript"),
             OMIT => self.print_esc("omit"),
             RADICAL => self.print_esc("radical"),
-            READ_TO_CS => self.print_esc("read"),
+            READ_TO_CS => {
+                if chr_code == 0 {
+                    self.print_esc("read");
+                } else {
+                    // §1495 Cases of read for print_cmd_chr
+                    self.print_esc("readline");
+                }
+            }
             RELAX => self.print_esc("relax"),
             SET_BOX => self.print_esc("setbox"),
             SET_PREV_GRAF => self.print_esc("prevgraf"),
-            SET_SHAPE => self.print_esc("parshape"),
-            THE => self.print_esc("the"),
-            TOKS_REGISTER => self.print_esc("toks"),
+            SET_SHAPE => match chr_code {
+                PAR_SHAPE_LOC => self.print_esc("parshape"),
+                // §1600 Cases of set_shape for print_cmd_chr
+                INTER_LINE_PENALTIES_LOC => self.print_esc("interlinepenalties"),
+                CLUB_PENALTIES_LOC => self.print_esc("clubpenalties"),
+                WIDOW_PENALTIES_LOC => self.print_esc("widowpenalties"),
+                DISPLAY_WIDOW_PENALTIES_LOC => self.print_esc("displaywidowpenalties"),
+                _ => {} // there are no other cases
+            },
+            THE => {
+                if chr_code == 0 {
+                    self.print_esc("the");
+                } else if chr_code == 1 {
+                    // §1418 Cases of the for print_cmd_chr
+                    self.print_esc("unexpanded");
+                } else {
+                    self.print_esc("detokenize");
+                }
+            }
+            TOKS_REGISTER => {
+                // §1568 Cases of toks_register for print_cmd_chr
+                self.print_esc("toks");
+                if chr_code != MEM_BOT {
+                    self.print_sa_num(chr_code);
+                }
+            }
             VADJUST => self.print_esc("vadjust"),
-            VALIGN => self.print_esc("valign"),
+            VALIGN => {
+                if chr_code == 0 {
+                    self.print_esc("valign");
+                } else {
+                    // §1433 Cases of valign for print_cmd_chr
+                    match chr_code {
+                        BEGIN_L_CODE => self.print_esc("beginL"),
+                        END_L_CODE => self.print_esc("endL"),
+                        BEGIN_R_CODE => self.print_esc("beginR"),
+                        _ => self.print_esc("endR"),
+                    }
+                }
+            }
             VCENTER => self.print_esc("vcenter"),
             VRULE => self.print_esc("vrule"),
             // §335
@@ -124,28 +182,45 @@ impl Globals {
             INPUT => {
                 if chr_code == 0 {
                     self.print_esc("input");
+                } else if chr_code == 2 {
+                    // §1483 Cases of input for print_cmd_chr
+                    self.print_esc("scantokens");
                 } else {
                     self.print_esc("endinput");
                 }
             }
             // §385
-            TOP_BOT_MARK => match chr_code {
-                FIRST_MARK_CODE => self.print_esc("firstmark"),
-                BOT_MARK_CODE => self.print_esc("botmark"),
-                SPLIT_FIRST_MARK_CODE => self.print_esc("splitfirstmark"),
-                SPLIT_BOT_MARK_CODE => self.print_esc("splitbotmark"),
-                _ => self.print_esc("topmark"),
-            },
+            TOP_BOT_MARK => {
+                match chr_code % MARKS_CODE {
+                    FIRST_MARK_CODE => self.print_esc("firstmark"),
+                    BOT_MARK_CODE => self.print_esc("botmark"),
+                    SPLIT_FIRST_MARK_CODE => self.print_esc("splitfirstmark"),
+                    SPLIT_BOT_MARK_CODE => self.print_esc("splitbotmark"),
+                    _ => self.print_esc("topmark"),
+                }
+                if chr_code >= MARKS_CODE {
+                    self.print_char(b's' as i32);
+                }
+            }
             // §412
             REGISTER => {
-                if chr_code == INT_VAL {
+                // §1567 Cases of register for print_cmd_chr
+                let (cmd, chr_code) = if chr_code < MEM_BOT || chr_code > LO_MEM_STAT_MAX {
+                    (self.sa_type(chr_code), chr_code)
+                } else {
+                    (chr_code - MEM_BOT, NULL)
+                };
+                if cmd == INT_VAL {
                     self.print_esc("count");
-                } else if chr_code == DIMEN_VAL {
+                } else if cmd == DIMEN_VAL {
                     self.print_esc("dimen");
-                } else if chr_code == GLUE_VAL {
+                } else if cmd == GLUE_VAL {
                     self.print_esc("skip");
                 } else {
                     self.print_esc("muskip");
+                }
+                if chr_code != NULL {
+                    self.print_sa_num(chr_code);
                 }
             }
             // §417
@@ -159,6 +234,9 @@ impl Globals {
             SET_PAGE_INT => {
                 if chr_code == 0 {
                     self.print_esc("deadcycles");
+                } else if chr_code == 2 {
+                    // §1424 Cases of set_page_int for print_cmd_chr
+                    self.print_esc("interactionmode");
                 } else {
                     self.print_esc("insertpenalties");
                 }
@@ -177,6 +255,38 @@ impl Globals {
                 DIMEN_VAL => self.print_esc("lastkern"),
                 GLUE_VAL => self.print_esc("lastskip"),
                 INPUT_LINE_NO_CODE => self.print_esc("inputlineno"),
+                // Cases of last_item for print_cmd_chr: §1381
+                LAST_NODE_TYPE_CODE => self.print_esc("lastnodetype"),
+                ETEX_VERSION_CODE => self.print_esc("eTeXversion"),
+                // §1395
+                CURRENT_GROUP_LEVEL_CODE => self.print_esc("currentgrouplevel"),
+                CURRENT_GROUP_TYPE_CODE => self.print_esc("currentgrouptype"),
+                // §1398
+                CURRENT_IF_LEVEL_CODE => self.print_esc("currentiflevel"),
+                CURRENT_IF_TYPE_CODE => self.print_esc("currentiftype"),
+                CURRENT_IF_BRANCH_CODE => self.print_esc("currentifbranch"),
+                // §1401
+                FONT_CHAR_WD_CODE => self.print_esc("fontcharwd"),
+                FONT_CHAR_HT_CODE => self.print_esc("fontcharht"),
+                FONT_CHAR_DP_CODE => self.print_esc("fontchardp"),
+                FONT_CHAR_IC_CODE => self.print_esc("fontcharic"),
+                // §1404
+                PAR_SHAPE_LENGTH_CODE => self.print_esc("parshapelength"),
+                PAR_SHAPE_INDENT_CODE => self.print_esc("parshapeindent"),
+                PAR_SHAPE_DIMEN_CODE => self.print_esc("parshapedimen"),
+                // §1514
+                c if c == ETEX_EXPR - INT_VAL + INT_VAL => self.print_esc("numexpr"),
+                c if c == ETEX_EXPR - INT_VAL + DIMEN_VAL => self.print_esc("dimexpr"),
+                c if c == ETEX_EXPR - INT_VAL + GLUE_VAL => self.print_esc("glueexpr"),
+                c if c == ETEX_EXPR - INT_VAL + MU_VAL => self.print_esc("muexpr"),
+                // §1537
+                GLUE_STRETCH_ORDER_CODE => self.print_esc("gluestretchorder"),
+                GLUE_SHRINK_ORDER_CODE => self.print_esc("glueshrinkorder"),
+                GLUE_STRETCH_CODE => self.print_esc("gluestretch"),
+                GLUE_SHRINK_CODE => self.print_esc("glueshrink"),
+                // §1541
+                MU_TO_GLUE_CODE => self.print_esc("mutoglue"),
+                GLUE_TO_MU_CODE => self.print_esc("gluetomu"),
                 _ => self.print_esc("badness"),
             },
             // §469
@@ -186,28 +296,41 @@ impl Globals {
                 STRING_CODE => self.print_esc("string"),
                 MEANING_CODE => self.print_esc("meaning"),
                 FONT_NAME_CODE => self.print_esc("fontname"),
+                ETEX_REVISION_CODE => self.print_esc("eTeXrevision"),
+                // pdftex.web §495
+                EXPANDED_CODE => self.print_esc("expanded"),
+                PDF_STRCMP_CODE => self.print_esc("pdfstrcmp"),
                 _ => self.print_esc("jobname"),
             },
             // §488
-            IF_TEST => match chr_code {
-                IF_CAT_CODE => self.print_esc("ifcat"),
-                IF_INT_CODE => self.print_esc("ifnum"),
-                IF_DIM_CODE => self.print_esc("ifdim"),
-                IF_ODD_CODE => self.print_esc("ifodd"),
-                IF_VMODE_CODE => self.print_esc("ifvmode"),
-                IF_HMODE_CODE => self.print_esc("ifhmode"),
-                IF_MMODE_CODE => self.print_esc("ifmmode"),
-                IF_INNER_CODE => self.print_esc("ifinner"),
-                IF_VOID_CODE => self.print_esc("ifvoid"),
-                IF_HBOX_CODE => self.print_esc("ifhbox"),
-                IF_VBOX_CODE => self.print_esc("ifvbox"),
-                IFX_CODE => self.print_esc("ifx"),
-                IF_EOF_CODE => self.print_esc("ifeof"),
-                IF_TRUE_CODE => self.print_esc("iftrue"),
-                IF_FALSE_CODE => self.print_esc("iffalse"),
-                IF_CASE_CODE => self.print_esc("ifcase"),
-                _ => self.print_esc("if"),
-            },
+            IF_TEST => {
+                if chr_code >= UNLESS_CODE {
+                    self.print_esc("unless");
+                }
+                match chr_code % UNLESS_CODE {
+                    IF_CAT_CODE => self.print_esc("ifcat"),
+                    IF_INT_CODE => self.print_esc("ifnum"),
+                    IF_DIM_CODE => self.print_esc("ifdim"),
+                    IF_ODD_CODE => self.print_esc("ifodd"),
+                    IF_VMODE_CODE => self.print_esc("ifvmode"),
+                    IF_HMODE_CODE => self.print_esc("ifhmode"),
+                    IF_MMODE_CODE => self.print_esc("ifmmode"),
+                    IF_INNER_CODE => self.print_esc("ifinner"),
+                    IF_VOID_CODE => self.print_esc("ifvoid"),
+                    IF_HBOX_CODE => self.print_esc("ifhbox"),
+                    IF_VBOX_CODE => self.print_esc("ifvbox"),
+                    IFX_CODE => self.print_esc("ifx"),
+                    IF_EOF_CODE => self.print_esc("ifeof"),
+                    IF_TRUE_CODE => self.print_esc("iftrue"),
+                    IF_FALSE_CODE => self.print_esc("iffalse"),
+                    IF_CASE_CODE => self.print_esc("ifcase"),
+                    // §1499 Cases of if_test for print_cmd_chr
+                    IF_DEF_CODE => self.print_esc("ifdefined"),
+                    IF_CS_CODE => self.print_esc("ifcsname"),
+                    IF_FONT_CHAR_CODE => self.print_esc("iffontchar"),
+                    _ => self.print_esc("if"),
+                }
+            }
             // §492
             FI_OR_ELSE => {
                 if chr_code == FI_CODE {
@@ -341,6 +464,11 @@ impl Globals {
             UN_VBOX => {
                 if chr_code == COPY_CODE {
                     self.print_esc("unvcopy");
+                } else if chr_code == LAST_BOX_CODE {
+                    // §1597 Cases of un_vbox for print_cmd_chr
+                    self.print_esc("pagediscards");
+                } else if chr_code == VSPLIT_CODE {
+                    self.print_esc("splitdiscards");
                 } else {
                     self.print_esc("unvbox");
                 }
@@ -405,6 +533,9 @@ impl Globals {
             LEFT_RIGHT => {
                 if chr_code == LEFT_NOAD {
                     self.print_esc("left");
+                } else if chr_code == MIDDLE_NOAD {
+                    // §1429 Cases of left_right for print_cmd_chr
+                    self.print_esc("middle");
                 } else {
                     self.print_esc("right");
                 }
@@ -415,6 +546,9 @@ impl Globals {
                     self.print_esc("long");
                 } else if chr_code == 2 {
                     self.print_esc("outer");
+                } else if chr_code == 8 {
+                    // §1506 Cases of prefix for print_cmd_chr
+                    self.print_esc("protected");
                 } else {
                     self.print_esc("global");
                 }
@@ -535,16 +669,33 @@ impl Globals {
                 SHOW_BOX_CODE => self.print_esc("showbox"),
                 SHOW_THE_CODE => self.print_esc("showthe"),
                 SHOW_LISTS_CODE => self.print_esc("showlists"),
+                // Cases of xray for print_cmd_chr: §1407, §1416, §1421
+                SHOW_GROUPS => self.print_esc("showgroups"),
+                SHOW_TOKENS => self.print_esc("showtokens"),
+                SHOW_IFS => self.print_esc("showifs"),
                 _ => self.print_esc("show"),
             },
             // §1295
             UNDEFINED_CS => self.print("undefined"),
-            CALL => self.print("macro"),
-            LONG_CALL => self.print_esc("long macro"),
-            OUTER_CALL => self.print_esc("outer macro"),
-            LONG_OUTER_CALL => {
-                self.print_esc("long");
-                self.print_esc("outer macro");
+            CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
+                // etex.ch: protected macros
+                let mut n = cmd - CALL;
+                if self.info(self.link(chr_code)) == PROTECTED_TOKEN {
+                    n += 4;
+                }
+                if odd(n / 4) {
+                    self.print_esc("protected");
+                }
+                if odd(n) {
+                    self.print_esc("long");
+                }
+                if odd(n / 2) {
+                    self.print_esc("outer");
+                }
+                if n > 0 {
+                    self.print_char(b' ' as i32);
+                }
+                self.print("macro");
             }
             END_TEMPLATE => self.print_esc("outer endtemplate"),
             // §1346
@@ -563,6 +714,8 @@ impl Globals {
 
     /// §299 `show_cur_cmd_chr`: displays the current command (for
     /// `\tracingcommands`). Example: `{vertical mode: \relax}`.
+    /// (etex.ch) With `\tracingifs>0` conditionals also show their level
+    /// and line: `{\fi: \ifx (level 1) entered on line 3}`.
     pub fn show_cur_cmd_chr(&mut self) {
         self.begin_diagnostic();
         self.print_nl("{");
@@ -572,6 +725,29 @@ impl Globals {
             self.shown_mode = self.cur_list.mode_field;
         }
         self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        if self.tracing_ifs() > 0 && self.cur_cmd >= IF_TEST && self.cur_cmd <= FI_OR_ELSE {
+            self.print(": ");
+            let mut n; // level of \if...\fi nesting
+            let l; // line where \if started
+            if self.cur_cmd == FI_OR_ELSE {
+                self.print_cmd_chr(IF_TEST, self.cur_if);
+                self.print_char(b' ' as i32);
+                n = 0;
+                l = self.if_line;
+            } else {
+                n = 1;
+                l = self.line;
+            }
+            let mut p = self.cond_ptr;
+            while p != NULL {
+                n += 1;
+                p = self.link(p);
+            }
+            self.print("(level ");
+            self.print_int(n);
+            self.print_char(b')' as i32);
+            self.print_if_line(l);
+        }
         self.print_char(b'}' as i32);
         self.end_diagnostic(false);
     }

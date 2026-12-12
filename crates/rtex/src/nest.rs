@@ -56,6 +56,7 @@ impl Globals {
         self.cur_list.tail_field = self.cur_list.head_field;
         self.cur_list.pg_field = 0;
         self.cur_list.ml_field = self.line;
+        self.cur_list.etex_aux_field = NULL; // etex.ch: eTeX_aux:=null
     }
 
     /// §217 `pop_nest`: leave a semantic level, re-enter the old.

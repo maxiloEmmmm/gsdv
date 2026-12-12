@@ -120,7 +120,9 @@ impl Globals {
     /// §264 `primitive`: enters primitive `s` with command `c` and
     /// modifier `o` into `eqtb` (INITEX). The name enters the pool through
     /// `id_lookup`, which tex.web then replaces by the identical TANGLE
-    /// pool string; rtex keeps the copy made by `id_lookup`.
+    /// pool string; rtex keeps the copy made by `id_lookup`. etex.ch: the
+    /// name goes to `buffer[first..]`, since the e-TeX primitives are
+    /// generated while the first line is in the buffer (§1379).
     /// Example: `primitive("par", par_end, 256)` sets `cur_val=par_loc`.
     pub fn primitive(&mut self, s: &'static str, c: i32, o: i32) {
         let bytes = s.as_bytes();
@@ -128,11 +130,14 @@ impl Globals {
             self.cur_val = bytes[0] as i32 + SINGLE_BASE;
         } else {
             let l = bytes.len() as i32;
-            // we will move s into the (empty) buffer
-            for (j, &b) in bytes.iter().enumerate() {
-                self.buffer[j as i32] = b as i32;
+            // we will move s into the (possibly non-empty) buffer
+            if self.first + l > BUF_SIZE + 1 {
+                self.overflow("buffer size", BUF_SIZE);
             }
-            self.cur_val = self.id_lookup(0, l); // no_new_control_sequence is false
+            for (j, &b) in bytes.iter().enumerate() {
+                self.buffer[self.first + j as i32] = b as i32;
+            }
+            self.cur_val = self.id_lookup(self.first, l); // no_new_control_sequence is false
         }
         self.set_eq_level(self.cur_val, LEVEL_ONE);
         self.set_eq_type(self.cur_val, c);

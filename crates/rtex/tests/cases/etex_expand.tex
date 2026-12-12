@@ -1,0 +1,38 @@
+% e-TeX expansion in extended mode (etex.web 1379-1405, 1413-1419, 1482-1507)
+% and pdfTeX \expanded, \pdfstrcmp (pdftex.web 497); line 1 is ASCII for \readline.
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1
+\count0=1 % plain.tex starts with \pageno=1; keeps [1] comparable with Tectonic
+\ifdefined\pdfstrcmp\else\let\pdfstrcmp\strcmp\fi % XeTeX calls it \strcmp
+% §1380 \eTeXversion, \eTeXrevision.
+\message{[\the\eTeXversion\eTeXrevision]}
+% §1501 \ifdefined; §1502 \ifcsname does not define the name.
+\def\xa{x}\message{[\ifdefined\xa y\else n\fi\ifdefined\xundef y\else n\fi]}
+\message{[\ifcsname xa\endcsname y\else n\fi\ifcsname xzz\endcsname y\else n\fi
+  \ifdefined\xzz y\else n\fi]}
+% §1500 \unless negates a boolean conditional.
+\message{[\unless\ifx\xa\xa y\else n\fi\unless\ifdefined\xb y\else n\fi]}
+% §1419 \detokenize and \unexpanded; §478 \unexpanded inside \edef.
+\message{[\detokenize{\xa #{y}}][\unexpanded{\xa}]}
+\edef\xb{\unexpanded{\xa}\xa}\message{[\meaning\xb]}
+% §1505 \protected macros are not expanded by \edef (§478).
+\protected\def\xp{P}\edef\xc{\xp\xa}\message{[\meaning\xc][\meaning\xp]}
+\protected\long\def\xq#1{#1}\message{[\meaning\xq]}
+% pdftex.web §497 \expanded expands like \edef, once.
+\message{[\expanded{\xa\noexpand\xa\unexpanded{\xa}}]}
+\edef\xd{\expanded{\noexpand\xa}}\message{[\meaning\xd]}
+% pdftex.web §1537 \pdfstrcmp compares the expanded texts.
+\message{[\pdfstrcmp{abc}{abd}\pdfstrcmp{\xa}{x}\pdfstrcmp{b}{a}\pdfstrcmp{}{}]}
+% §1488 \scantokens rereads tokens as a pseudo file; §1389 \everyeof.
+\scantokens{\message{[st]}}
+\everyeof{\noexpand}\edef\xe{\scantokens{a\xa}}\everyeof{}\message{[\meaning\xe]}
+% §1396, §1399 group and conditional levels.
+\message{[\the\currentgrouplevel{\the\currentgrouplevel}]}
+\begingroup\message{[\the\currentgrouplevel,\the\currentgrouptype]}\endgroup
+\message{[\iftrue\the\currentiflevel,\the\currentiftype,\the\currentifbranch\fi
+  \unless\iffalse\the\currentiftype\fi]}
+% §1425 \interactionmode.
+\message{[\the\interactionmode]}
+% §1496 \readline keeps the characters (catcode 12 and spaces).
+\openin1=etex_expand.tex \readline1 to\xf \closein1 \message{[\meaning\xf]}
+\end

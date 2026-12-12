@@ -1,0 +1,65 @@
+% e-TeX sparse arrays and mark classes, extended mode (etex.web §1544-§1576;
+% etex.ch §196, §275, §282, §296, §386, §505, §977, §979, §1012, §1014,
+% §1077, §1079, §1082, §1101, §1110, §1241, §1247, §1296).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \showboxdepth=2 \showboxbreadth=5 \tracingonline=1
+% §1554 registers above 255 (§1546 scan_register_num)
+\count300=7 \dimen4000=2pt \skip32767=1pt plus 1fil \muskip1000=3mu
+\toks500={abc}
+\message{[\the\count300,\the\dimen4000,\the\skip32767,\the\muskip1000,\the\toks500]}
+\message{[\the\count301,\the\dimen301,\the\skip301,\the\toks301]}
+\countdef\c=1234 \c=5 \toksdef\t=4097 \t={x}
+\message{[\the\count1234,\meaning\c,\the\toks4097,\meaning\t]}
+\skipdef\s=999 \s=4pt \muskipdef\m=999 \m=1mu \dimendef\d=65 \d=1pt
+\message{[\meaning\s=\the\skip999,\meaning\m=\the\muskip999,\meaning\d]}
+\advance\count300 by 3 \multiply\dimen4000 by 2 \divide\skip32767 by 2
+\message{[\the\count300,\the\dimen4000,\the\skip32767]}
+\let\c=\relax \let\t=\relax \message{[\the\count1234,\the\toks4097]}
+% §1572-§1576 grouping: save and restore (show_sa §1558)
+\tracingrestores=1
+{\count300=1 \global\count301=2 \toks500={def} \dimen4000=0pt
+ \skip300=1pt \setbox302=\hbox{} \count303=0
+ {\count300=9 \global\toks500={ghi}}
+ \message{[\the\count300,\the\toks500]}}
+\message{[\the\count300,\the\count301,\the\toks500,\the\dimen4000,\the\skip300]}
+\tracingrestores=0
+% §1077, §1079, §1247, §505, §1296, §1110 box registers
+\setbox300=\hbox{\vrule width 1pt height 2pt}
+\wd300=5pt \showbox300
+\message{[\ifvoid300 void\else full\fi,\ifhbox300 h\fi,\ifvbox300 v\fi]}
+{\global\setbox4096=\copy300}\showbox4096
+\setbox301=\hbox{\unhbox300}\showbox300 \showbox301
+\message{[\ifvoid300 void\fi,\ifvoid4095 void\fi]}
+\setbox302=\hbox{\box4096}\showbox4096
+% §1546 bad register code
+\count32768=1 \message{[\the\count0]}
+% §1101 \marks, §196 display, §296 \meaning, §386 \topmarks etc.
+\message{[\meaning\topmarks,\meaning\marks,\meaning\splitbotmarks]}
+\setbox6=\vbox{\marks7{u}\mark{v}\marks0{w}}\showbox6
+% §1012, §1014 fire_up with mark classes (§1560-§1565)
+\output={\message{[top:\topmarks1|\topmarks2|\topmark]%
+ [first:\firstmarks1|\firstmarks2|\firstmark]%
+ [bot:\botmarks1|\botmarks2|\botmark]}\global\setbox9=\box255}
+\vsize=100pt
+\hrule height 10pt \marks1{a}\mark{m}\marks2{x}
+\hrule height 10pt \marks1{b}
+\penalty-10000
+\hrule height 10pt \marks2{y}
+\penalty-10000
+\hrule height 10pt \marks2{}
+\penalty-10000
+\hrule height 10pt
+\penalty-10000
+% §977, §979 vsplit with mark classes
+\setbox5000=\vbox{\hrule height 10pt\marks3{p}\hrule height 10pt\marks3{q}%
+ \penalty0\hrule height 10pt\marks3{r}\splitmaxdepth=0pt}
+\setbox2=\vsplit5000 to 20pt
+\message{[\splitfirstmarks3|\splitbotmarks3|\splitfirstmarks4|\splitfirstmark]}
+\showbox5000 \showbox2
+\setbox2=\vsplit5000 to 20pt
+\message{[\splitfirstmarks3|\splitbotmarks3]}
+\message{[\ifvoid5000 void\fi]}
+\setbox2=\vsplit5000 to 20pt
+\message{[\splitfirstmarks3|\splitbotmarks3]}
+\deadcycles=0
+\end

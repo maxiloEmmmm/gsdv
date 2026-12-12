@@ -1,9 +1,12 @@
-//! rtex: a faithful pure-Rust port of Knuth's `tex.web` (TeX 3.141592653).
+//! rtex: a faithful pure-Rust port of Knuth's `tex.web` (TeX 3.141592653)
+//! with e-TeX (`etex.ch`, e-TeX 2.6) and the pdfTeX primitives LaTeX3
+//! requires.
 //!
-//! One module per tex.web part ("chapter"), in tex.web order; every
-//! procedure is a method on [`globals::Globals`] named after the WEB
-//! procedure, and every item's doc comment names its tex.web section.
-//! See `README.md` for the porting conventions.
+//! One module per tex.web part ("chapter"), in tex.web order, plus the
+//! `etex_*` modules for e-TeX's chapter [53a]; every procedure is a method
+//! on [`globals::Globals`] named after the WEB procedure, and every item's
+//! doc comment names its etex.web section (§1–§1378 are tex.web's).
+//! See `README.md` and `ETEX.md` for the porting conventions.
 
 // tex.web style: WEB names, Pascal integer arithmetic, procedures with many
 // parameters, `if` chains mirroring `case` statements, and explicit index
@@ -56,6 +59,15 @@ pub mod dump; // [50] §1299–§1329
 pub mod dvi; // [31] §583–§591
 pub mod eqtb; // [17] §220–§255
 pub mod errors; // [6] §72–§98
+pub mod etex_cond; // [53a] §1497–§1507
+pub mod etex_expr; // [53a] §1513–§1543
+pub mod etex_mode; // [53a] §1379–§1391, §1394–§1405
+pub mod etex_para; // [53a] §1577–§1601
+pub mod etex_pseudo; // [53a] §1482–§1496
+pub mod etex_sparse; // [53a] §1544–§1576
+pub mod etex_texxet; // [53a] §1428–§1481
+pub mod etex_tokens; // [53a] §1413–§1419
+pub mod etex_trace; // [53a] §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512
 pub mod expand; // [25] §366–§401
 pub mod extensions; // [53] §1340–§1378
 pub mod files; // [29] §511–§538
@@ -79,6 +91,7 @@ pub mod nodes; // [10] §133–§161
 pub mod pack; // [33] §644–§679
 pub mod packed; // [8] §110–§114
 pub mod page; // [45] §980–§1028
+pub mod pdftex; // pdftex.web §494–§498, §673, §686, §708, §1537, §1555
 pub mod posthyph; // [41] §900–§918
 pub mod prehyph; // [40] §891–§899
 pub mod printing; // [5] §54–§71
@@ -115,6 +128,15 @@ pub mod prelude {
     pub use crate::dvi::*;
     pub use crate::eqtb::*;
     pub use crate::errors::*;
+    pub use crate::etex_cond::*;
+    pub use crate::etex_expr::*;
+    pub use crate::etex_mode::*;
+    pub use crate::etex_para::*;
+    pub use crate::etex_pseudo::*;
+    pub use crate::etex_sparse::*;
+    pub use crate::etex_texxet::*;
+    pub use crate::etex_tokens::*;
+    pub use crate::etex_trace::*;
     pub use crate::expand::*;
     pub use crate::extensions::*;
     pub use crate::files::*;
@@ -139,6 +161,7 @@ pub mod prelude {
     pub use crate::pack::*;
     pub use crate::packed::*;
     pub use crate::page::*;
+    pub use crate::pdftex::*;
     pub use crate::posthyph::*;
     pub use crate::prehyph::*;
     pub use crate::printing::*;

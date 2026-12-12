@@ -57,7 +57,14 @@ pub const U_TEMPLATE: i32 = 1;
 /// §307 `v_template`: `token_type` code for <v_j> template
 pub const V_TEMPLATE: i32 = 2;
 /// §307 `write_text`: `token_type` code for .{write}
-pub const WRITE_TEXT: i32 = 15;
+pub const WRITE_TEXT: i32 = TOKS_BASE - ETEX_TEXT_OFFSET;
+/// §307 (etex.ch) `eTeX_text_offset=output_routine_loc-output_text`:
+/// e-TeX's token list parameters precede `toks_base`, so their token types
+/// precede `write_text`
+pub const ETEX_TEXT_OFFSET: i32 = OUTPUT_ROUTINE_LOC - OUTPUT_TEXT;
+/// §307 (etex.ch) `every_eof_text=every_eof_loc-eTeX_text_offset`:
+/// `token_type` code for `\everyeof`
+pub const EVERY_EOF_TEXT: i32 = EVERY_EOF_LOC - ETEX_TEXT_OFFSET;
 
 impl Globals {
     /// §306 `runaway`: warns about an unfinished definition, argument,
@@ -103,7 +110,7 @@ impl Globals {
         loop {
             self.cur_input = self.input_stack[self.base_ptr]; // enter into the context
             if self.cur_input.state_field != TOKEN_LIST
-                && (self.cur_input.name_field > 17 || self.base_ptr == 0)
+                && (self.cur_input.name_field > 19 || self.base_ptr == 0)
             {
                 bottom_line = true;
             }
@@ -138,7 +145,12 @@ impl Globals {
                             }
                         } else {
                             self.print_nl("l.");
-                            self.print_int(self.line);
+                            if self.cur_input.index_field == self.in_open {
+                                self.print_int(self.line);
+                            } else {
+                                // etex.ch: input from a pseudo file
+                                self.print_int(self.line_stack[self.cur_input.index_field + 1]);
+                            }
                         }
                         self.print_char(b' ' as i32);
                         // §318 Pseudoprint the line
@@ -182,6 +194,7 @@ impl Globals {
                             EVERY_JOB_TEXT => self.print_nl("<everyjob> "),
                             EVERY_CR_TEXT => self.print_nl("<everycr> "),
                             MARK_TEXT => self.print_nl("<mark> "),
+                            EVERY_EOF_TEXT => self.print_nl("<everyeof> "),
                             WRITE_TEXT => self.print_nl("<write> "),
                             _ => self.print_nl("?"), // this should never happen
                         }

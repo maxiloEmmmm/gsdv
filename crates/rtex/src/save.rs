@@ -12,6 +12,9 @@ pub(crate) const POOL: &[&str] = &[];
 pub const INSERT_TOKEN: i32 = 2;
 /// §268 `level_boundary`: `save_type` corresponding to beginning of group
 pub const LEVEL_BOUNDARY: i32 = 3;
+/// §268 (etex.ch) `restore_sa=4`: `save_type` when sparse array entries
+/// should be restored
+pub const RESTORE_SA: i32 = 4;
 /// §268 `restore_old_value`: `save_type` when a value should be restored later
 pub const RESTORE_OLD_VALUE: i32 = 0;
 /// §268 `restore_zero`: `save_type` when an undefined entry should be restored
@@ -56,8 +59,14 @@ pub const VTOP_GROUP: i32 = 5;
 impl Globals {
     /// §274 `new_save_level`: begin a new level of grouping with group code `c`.
     /// Example: `{` -> `new_save_level(simple_group)`, `cur_level+1`.
+    /// (etex.ch) In extended mode the word below the boundary holds the
+    /// line number where the group began (`saved(-1)` of §1392).
     pub fn new_save_level(&mut self, c: i32) {
         self.check_full_save_stack();
+        if self.etex_ex() {
+            self.set_saved(0, self.line);
+            self.save_ptr += 1;
+        }
         self.set_save_type(self.save_ptr, LEVEL_BOUNDARY);
         self.set_save_level(self.save_ptr, self.cur_group);
         self.set_save_index(self.save_ptr, self.cur_boundary);
@@ -65,13 +74,17 @@ impl Globals {
             self.overflow("grouping levels", MAX_QUARTERWORD - MIN_QUARTERWORD);
         } // quit if (cur_level+1) is too big to be stored in eqtb
         self.cur_boundary = self.save_ptr;
+        self.cur_group = c;
+        if self.tracing_groups() > 0 {
+            self.group_trace(false); // etex.ch
+        }
         self.cur_level += 1;
         self.save_ptr += 1;
-        self.cur_group = c;
     }
 
-    /// §275 `eq_destroy`: gets ready to forget `w`.
-    /// Example: a macro's old meaning loses one token-list reference.
+    /// §275 (etex.ch) `eq_destroy`: gets ready to forget `w`.
+    /// Example: a macro's old meaning loses one token-list reference;
+    /// an old `\countdef` to `\count300` releases its sparse element.
     pub fn eq_destroy(&mut self, w: MemoryWord) {
         match eq_type_field(w) {
             CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
@@ -85,6 +98,12 @@ impl Globals {
                 }
             } // such a block is 2n+1 words long, where n=info(q)
             BOX_REF => self.flush_node_list(equiv_field(w)),
+            // §1569 Cases for eq_destroy
+            TOKS_REGISTER | REGISTER => {
+                if (equiv_field(w) < MEM_BOT) || (equiv_field(w) > LO_MEM_STAT_MAX) {
+                    self.delete_sa_ref(equiv_field(w));
+                }
+            }
             _ => {}
         }
     }
@@ -107,7 +126,15 @@ impl Globals {
 
     /// §277 `eq_define`: new data for `eqtb` (regions 1–4).
     /// Example: `\let\a=\relax` -> `eq_define(a, relax, 256)`.
+    /// (etex.ch) In extended mode an unchanged value is only traced
+    /// (`{reassigning …}`), not saved again.
     pub fn eq_define(&mut self, p: i32, t: i32, e: i32) {
+        if self.etex_ex() && self.eq_type(p) == t && self.equiv(p) == e {
+            self.assign_trace(p, "reassigning");
+            self.eq_destroy(self.eqtb[p]);
+            return;
+        }
+        self.assign_trace(p, "changing");
         if self.eq_level(p) == self.cur_level {
             self.eq_destroy(self.eqtb[p]);
         } else if self.cur_level > LEVEL_ONE {
@@ -116,32 +143,53 @@ impl Globals {
         self.set_eq_level(p, self.cur_level);
         self.set_eq_type(p, t);
         self.set_equiv(p, e);
+        self.assign_trace(p, "into");
     }
 
     /// §278 `eq_word_define`: the counterpart of `eq_define` for regions 5–6.
     /// Example: `\count0=5` -> `eq_word_define(count_base, 5)`.
     pub fn eq_word_define(&mut self, p: i32, w: i32) {
+        if self.etex_ex() && self.eqtb[p].int() == w {
+            self.assign_trace(p, "reassigning");
+            return;
+        }
+        self.assign_trace(p, "changing");
         if self.xeq_level[p] != self.cur_level {
             self.eq_save(p, self.xeq_level[p]);
             self.xeq_level[p] = self.cur_level;
         }
         self.eqtb[p].set_int(w);
+        self.assign_trace(p, "into");
     }
 
     /// §279 `geq_define`: global `eq_define`.
     /// Example: `\global\let\a=\relax`.
     pub fn geq_define(&mut self, p: i32, t: i32, e: i32) {
+        self.assign_trace(p, "globally changing");
         self.eq_destroy(self.eqtb[p]);
         self.set_eq_level(p, LEVEL_ONE);
         self.set_eq_type(p, t);
         self.set_equiv(p, e);
+        self.assign_trace(p, "into");
     }
 
     /// §279 `geq_word_define`: global `eq_word_define`.
     /// Example: `\global\count0=5`.
     pub fn geq_word_define(&mut self, p: i32, w: i32) {
+        self.assign_trace(p, "globally changing");
         self.eqtb[p].set_int(w);
         self.xeq_level[p] = LEVEL_ONE;
+        self.assign_trace(p, "into");
+    }
+
+    /// §277 (etex.ch) `assign_trace(#)`: `restore_trace(#)` when
+    /// `\tracingassigns>0` (stat).
+    /// Example: `\tracingassigns=1 \count1=2` -> `{changing \count1=0}` `{into \count1=2}`.
+    #[inline]
+    pub fn assign_trace(&mut self, p: i32, s: &'static str) {
+        if self.tracing_assigns() > 0 {
+            self.restore_trace(p, s);
+        }
     }
 
     /// §280 `save_for_after`: puts token `t` on the stack for `\aftergroup`.
@@ -160,6 +208,7 @@ impl Globals {
     /// Example: `}` restores every value saved since the matching `{`.
     pub fn unsave(&mut self) {
         let mut l = 0;
+        let mut a = false; // etex.ch: have we already processed an \aftergroup?
         if self.cur_level > LEVEL_ONE {
             self.cur_level -= 1;
             // §282 Clear off top level from save_stack
@@ -170,11 +219,34 @@ impl Globals {
                 }
                 let p = self.save_index(self.save_ptr);
                 if self.save_type(self.save_ptr) == INSERT_TOKEN {
-                    // §326 Insert token p into TeX's input
+                    // §326 (etex.ch) Insert token p into TeX's input; in
+                    // extended mode later \aftergroup tokens join the first
+                    // backed-up list instead of each getting an input level
                     let t = self.cur_tok;
                     self.cur_tok = p;
-                    self.back_input();
+                    if a {
+                        let p = self.get_avail();
+                        self.set_info(p, self.cur_tok);
+                        self.set_link(p, self.cur_input.loc_field);
+                        self.cur_input.loc_field = p;
+                        self.cur_input.start_field = p;
+                        if self.cur_tok < RIGHT_BRACE_LIMIT {
+                            if self.cur_tok < LEFT_BRACE_LIMIT {
+                                self.align_state -= 1;
+                            } else {
+                                self.align_state += 1;
+                            }
+                        }
+                    } else {
+                        self.back_input();
+                        a = self.etex_ex();
+                    }
                     self.cur_tok = t;
+                } else if self.save_type(self.save_ptr) == RESTORE_SA {
+                    // etex.ch
+                    self.sa_restore();
+                    self.sa_chain = p;
+                    self.sa_level = self.save_level(self.save_ptr);
                 } else {
                     if self.save_type(self.save_ptr) == RESTORE_OLD_VALUE {
                         l = self.save_level(self.save_ptr);
@@ -208,8 +280,18 @@ impl Globals {
                     }
                 }
             }
+            // done: (etex.ch)
+            if self.tracing_groups() > 0 {
+                self.group_trace(true);
+            }
+            if self.grp_stack[self.in_open] == self.cur_boundary {
+                self.group_warning(); // groups possibly not properly nested with files
+            }
             self.cur_group = self.save_level(self.save_ptr);
             self.cur_boundary = self.save_index(self.save_ptr);
+            if self.etex_ex() {
+                self.save_ptr -= 1;
+            }
         } else {
             self.confusion("curlevel"); // unsave is not used when cur_group=bottom_level
         }
@@ -251,12 +333,12 @@ impl Globals {
         self.mag_set = self.mag();
     }
 
-    /// §273 `check_full_save_stack`: room for up to six more entries.
+    /// §273 `check_full_save_stack`: (etex.ch) room for up to seven more entries.
     #[inline]
     pub fn check_full_save_stack(&mut self) {
         if self.save_ptr > self.max_save_stack {
             self.max_save_stack = self.save_ptr;
-            if self.max_save_stack > SAVE_SIZE - 6 {
+            if self.max_save_stack > SAVE_SIZE - 7 {
                 self.overflow("save size", SAVE_SIZE);
             }
         }

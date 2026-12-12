@@ -21,9 +21,23 @@ pub const MU_VAL: i32 = 3;
 /// §410 `tok_val`: token lists
 pub const TOK_VAL: i32 = 5;
 /// §416 `badness_code`: code for .{badness}
-pub const BADNESS_CODE: i32 = GLUE_VAL + 2;
+pub const BADNESS_CODE: i32 = INPUT_LINE_NO_CODE + 1;
+/// §416 (etex.ch) `last_node_type_code=glue_val+1`: code for `\lastnodetype`
+pub const LAST_NODE_TYPE_CODE: i32 = GLUE_VAL + 1;
+/// §416 (etex.ch) `eTeX_int=badness_code+1`: first of e-TeX codes for
+/// integers
+pub const ETEX_INT: i32 = BADNESS_CODE + 1;
+/// §416 (etex.ch) `eTeX_dim=eTeX_int+8`: first of e-TeX codes for dimensions
+pub const ETEX_DIM: i32 = ETEX_INT + 8;
+/// §416 (etex.ch) `eTeX_glue=eTeX_dim+9`: first of e-TeX codes for glue
+pub const ETEX_GLUE: i32 = ETEX_DIM + 9;
+/// §416 (etex.ch) `eTeX_mu=eTeX_glue+1`: first of e-TeX codes for muglue
+pub const ETEX_MU: i32 = ETEX_GLUE + 1;
+/// §416 (etex.ch) `eTeX_expr=eTeX_mu+1`: first of e-TeX codes for
+/// expressions
+pub const ETEX_EXPR: i32 = ETEX_MU + 1;
 /// §416 `input_line_no_code`: code for .{inputlineno}
-pub const INPUT_LINE_NO_CODE: i32 = GLUE_VAL + 1;
+pub const INPUT_LINE_NO_CODE: i32 = GLUE_VAL + 2;
 /// §421 `max_dimen`: 2^{30}-1
 pub const MAX_DIMEN: i32 = 0o7777777777;
 /// §438 `alpha_token`: reverse apostrophe, precedes alpha constants
@@ -149,10 +163,25 @@ impl Globals {
                 } else if self.cur_cmd <= ASSIGN_TOKS {
                     if self.cur_cmd < ASSIGN_TOKS {
                         // cur_cmd=toks_register
-                        self.scan_eight_bit_int();
-                        m = TOKS_BASE + self.cur_val;
+                        if m == MEM_BOT {
+                            self.scan_register_num();
+                            if self.cur_val < 256 {
+                                self.cur_val = self.equiv(TOKS_BASE + self.cur_val);
+                            } else {
+                                self.find_sa_element(TOK_VAL, self.cur_val, false);
+                                if self.cur_ptr == NULL {
+                                    self.cur_val = NULL;
+                                } else {
+                                    self.cur_val = self.sa_ptr(self.cur_ptr);
+                                }
+                            }
+                        } else {
+                            self.cur_val = self.sa_ptr(m);
+                        }
+                    } else {
+                        self.cur_val = self.equiv(m);
                     }
-                    self.scanned_result(self.equiv(m), TOK_VAL);
+                    self.cur_val_level = TOK_VAL;
                 } else {
                     self.back_input();
                     self.scan_font_ident();
@@ -203,6 +232,9 @@ impl Globals {
                 // §419 Fetch the dead_cycles or the insert_penalties
                 if m == 0 {
                     self.cur_val = self.dead_cycles;
+                } else if m == 2 {
+                    // §1425 Cases for `Fetch the dead_cycles or the insert_penalties'
+                    self.cur_val = self.interaction;
                 } else {
                     self.cur_val = self.insert_penalties;
                 }
@@ -223,7 +255,18 @@ impl Globals {
             }
             SET_SHAPE => {
                 // §423 Fetch the par_shape size
-                if self.par_shape_ptr() == NULL {
+                if m > PAR_SHAPE_LOC {
+                    // §1601 Fetch a penalties array element
+                    self.scan_int();
+                    if self.equiv(m) == NULL || self.cur_val < 0 {
+                        self.cur_val = 0;
+                    } else {
+                        if self.cur_val > self.penalty(self.equiv(m)) {
+                            self.cur_val = self.penalty(self.equiv(m));
+                        }
+                        self.cur_val = self.penalty(self.equiv(m) + self.cur_val);
+                    }
+                } else if self.par_shape_ptr() == NULL {
                     self.cur_val = 0;
                 } else {
                     self.cur_val = self.info(self.par_shape_ptr());
@@ -232,11 +275,12 @@ impl Globals {
             }
             SET_BOX_DIMEN => {
                 // §420 Fetch a box dimension
-                self.scan_eight_bit_int();
-                if self.box_(self.cur_val) == NULL {
+                self.scan_register_num();
+                let q = self.fetch_box();
+                if q == NULL {
                     self.cur_val = 0;
                 } else {
-                    self.cur_val = self.mem[self.box_(self.cur_val) + m].sc();
+                    self.cur_val = self.mem[q + m].sc();
                 }
                 self.cur_val_level = DIMEN_VAL;
             }
@@ -258,64 +302,257 @@ impl Globals {
             }
             REGISTER => {
                 // §427 Fetch a register
-                self.scan_eight_bit_int();
-                match m {
-                    INT_VAL => self.cur_val = self.count(self.cur_val),
-                    DIMEN_VAL => self.cur_val = self.dimen(self.cur_val),
-                    GLUE_VAL => self.cur_val = self.skip(self.cur_val),
-                    _ => self.cur_val = self.mu_skip(self.cur_val),
-                } // there are no other cases
-                self.cur_val_level = m;
+                if m < MEM_BOT || m > LO_MEM_STAT_MAX {
+                    // a sparse array element (from \countdef etc.)
+                    self.cur_val_level = self.sa_type(m);
+                    if self.cur_val_level < GLUE_VAL {
+                        self.cur_val = self.sa_int(m);
+                    } else {
+                        self.cur_val = self.sa_ptr(m);
+                    }
+                } else {
+                    self.scan_register_num();
+                    self.cur_val_level = m - MEM_BOT;
+                    if self.cur_val > 255 {
+                        self.find_sa_element(self.cur_val_level, self.cur_val, false);
+                        if self.cur_ptr == NULL {
+                            if self.cur_val_level < GLUE_VAL {
+                                self.cur_val = 0;
+                            } else {
+                                self.cur_val = ZERO_GLUE;
+                            }
+                        } else if self.cur_val_level < GLUE_VAL {
+                            self.cur_val = self.sa_int(self.cur_ptr);
+                        } else {
+                            self.cur_val = self.sa_ptr(self.cur_ptr);
+                        }
+                    } else {
+                        match self.cur_val_level {
+                            INT_VAL => self.cur_val = self.count(self.cur_val),
+                            DIMEN_VAL => self.cur_val = self.dimen(self.cur_val),
+                            GLUE_VAL => self.cur_val = self.skip(self.cur_val),
+                            _ => self.cur_val = self.mu_skip(self.cur_val),
+                        } // there are no other cases
+                    }
+                }
             }
             LAST_ITEM => {
                 // §424 Fetch an item in the current node, if appropriate
-                if self.cur_chr > GLUE_VAL {
-                    if self.cur_chr == INPUT_LINE_NO_CODE {
-                        self.cur_val = self.line;
+                if m >= INPUT_LINE_NO_CODE {
+                    if m >= ETEX_GLUE {
+                        // §1515 Process an expression and return
+                        if m < ETEX_MU {
+                            match m {
+                                // §1542 Cases for fetching a glue value
+                                MU_TO_GLUE_CODE => self.scan_mu_glue(),
+                                _ => {} // there are no other cases
+                            }
+                            self.cur_val_level = GLUE_VAL;
+                        } else if m < ETEX_EXPR {
+                            match m {
+                                // §1543 Cases for fetching a mu value
+                                GLUE_TO_MU_CODE => self.scan_normal_glue(),
+                                _ => {} // there are no other cases
+                            }
+                            self.cur_val_level = MU_VAL;
+                        } else {
+                            self.cur_val_level = m - ETEX_EXPR + INT_VAL;
+                            self.scan_expr();
+                        }
+                        while self.cur_val_level > level {
+                            if self.cur_val_level == GLUE_VAL {
+                                m = self.cur_val;
+                                self.cur_val = self.width(m);
+                                self.delete_glue_ref(m);
+                            } else if self.cur_val_level == MU_VAL {
+                                self.mu_error();
+                            }
+                            self.cur_val_level -= 1;
+                        }
+                        if negative {
+                            if self.cur_val_level >= GLUE_VAL {
+                                m = self.cur_val;
+                                self.cur_val = self.new_spec(m);
+                                self.delete_glue_ref(m);
+                                // §431 Negate all three glue components of cur_val
+                                self.set_width(self.cur_val, -self.width(self.cur_val));
+                                self.set_stretch(self.cur_val, -self.stretch(self.cur_val));
+                                self.set_shrink(self.cur_val, -self.shrink(self.cur_val));
+                            } else {
+                                self.cur_val = self.cur_val.wrapping_neg();
+                            }
+                        }
+                        return;
+                    } else if m >= ETEX_DIM {
+                        match m {
+                            // §1402 Cases for fetching a dimension value
+                            FONT_CHAR_WD_CODE | FONT_CHAR_HT_CODE | FONT_CHAR_DP_CODE
+                            | FONT_CHAR_IC_CODE => {
+                                self.scan_font_ident();
+                                let q = self.cur_val;
+                                self.scan_char_num();
+                                if self.font_bc[q] <= self.cur_val
+                                    && self.font_ec[q] >= self.cur_val
+                                {
+                                    let i = self.char_info(q, qi(self.cur_val));
+                                    match m {
+                                        FONT_CHAR_WD_CODE => self.cur_val = self.char_width(q, i),
+                                        FONT_CHAR_HT_CODE => {
+                                            self.cur_val = self.char_height(q, height_depth(i))
+                                        }
+                                        FONT_CHAR_DP_CODE => {
+                                            self.cur_val = self.char_depth(q, height_depth(i))
+                                        }
+                                        _ => self.cur_val = self.char_italic(q, i),
+                                    } // there are no other cases
+                                } else {
+                                    self.cur_val = 0;
+                                }
+                            }
+                            // §1405
+                            PAR_SHAPE_LENGTH_CODE
+                            | PAR_SHAPE_INDENT_CODE
+                            | PAR_SHAPE_DIMEN_CODE => {
+                                let mut q = self.cur_chr - PAR_SHAPE_LENGTH_CODE;
+                                self.scan_int();
+                                if self.par_shape_ptr() == NULL || self.cur_val <= 0 {
+                                    self.cur_val = 0;
+                                } else {
+                                    if q == 2 {
+                                        q = self.cur_val % 2;
+                                        self.cur_val = (self.cur_val + q) / 2;
+                                    }
+                                    if self.cur_val > self.info(self.par_shape_ptr()) {
+                                        self.cur_val = self.info(self.par_shape_ptr());
+                                    }
+                                    self.cur_val =
+                                        self.mem[self.par_shape_ptr() + 2 * self.cur_val - q].sc();
+                                }
+                                self.cur_val_level = DIMEN_VAL;
+                            }
+                            // §1539
+                            GLUE_STRETCH_CODE | GLUE_SHRINK_CODE => {
+                                self.scan_normal_glue();
+                                let q = self.cur_val;
+                                if m == GLUE_STRETCH_CODE {
+                                    self.cur_val = self.stretch(q);
+                                } else {
+                                    self.cur_val = self.shrink(q);
+                                }
+                                self.delete_glue_ref(q);
+                            }
+                            _ => {} // there are no other cases
+                        }
+                        self.cur_val_level = DIMEN_VAL;
                     } else {
-                        self.cur_val = self.last_badness; // cur_chr=badness_code
+                        match m {
+                            INPUT_LINE_NO_CODE => self.cur_val = self.line,
+                            BADNESS_CODE => self.cur_val = self.last_badness,
+                            // §1382 Cases for fetching an integer value
+                            ETEX_VERSION_CODE => self.cur_val = ETEX_VERSION,
+                            // §1396
+                            CURRENT_GROUP_LEVEL_CODE => self.cur_val = self.cur_level - LEVEL_ONE,
+                            CURRENT_GROUP_TYPE_CODE => self.cur_val = self.cur_group,
+                            // §1399
+                            CURRENT_IF_LEVEL_CODE => {
+                                let mut q = self.cond_ptr;
+                                self.cur_val = 0;
+                                while q != NULL {
+                                    self.cur_val += 1;
+                                    q = self.link(q);
+                                }
+                            }
+                            CURRENT_IF_TYPE_CODE => {
+                                if self.cond_ptr == NULL {
+                                    self.cur_val = 0;
+                                } else if self.cur_if < UNLESS_CODE {
+                                    self.cur_val = self.cur_if + 1;
+                                } else {
+                                    self.cur_val = -(self.cur_if - UNLESS_CODE + 1);
+                                }
+                            }
+                            CURRENT_IF_BRANCH_CODE => {
+                                if self.if_limit == OR_CODE || self.if_limit == ELSE_CODE {
+                                    self.cur_val = 1;
+                                } else if self.if_limit == FI_CODE {
+                                    self.cur_val = -1;
+                                } else {
+                                    self.cur_val = 0;
+                                }
+                            }
+                            // §1538
+                            GLUE_STRETCH_ORDER_CODE | GLUE_SHRINK_ORDER_CODE => {
+                                self.scan_normal_glue();
+                                let q = self.cur_val;
+                                if m == GLUE_STRETCH_ORDER_CODE {
+                                    self.cur_val = self.stretch_order(q);
+                                } else {
+                                    self.cur_val = self.shrink_order(q);
+                                }
+                                self.delete_glue_ref(q);
+                            }
+                            _ => {} // there are no other cases
+                        }
+                        self.cur_val_level = INT_VAL;
                     }
-                    self.cur_val_level = INT_VAL;
                 } else {
                     if self.cur_chr == GLUE_VAL {
                         self.cur_val = ZERO_GLUE;
                     } else {
                         self.cur_val = 0;
                     }
-                    self.cur_val_level = self.cur_chr;
-                    let tail = self.cur_list.tail_field;
-                    if !self.is_char_node(tail) && self.cur_list.mode_field != 0 {
+                    // etex.ch §424 find_effective_tail: tx is the last
+                    // non-\endM node of the current list
+                    let tx = self.find_effective_tail();
+                    if self.cur_chr == LAST_NODE_TYPE_CODE {
+                        self.cur_val_level = INT_VAL;
+                        if tx == self.cur_list.head_field || self.cur_list.mode_field == 0 {
+                            self.cur_val = -1;
+                        }
+                    } else {
+                        self.cur_val_level = self.cur_chr;
+                    }
+                    if !self.is_char_node(tx) && self.cur_list.mode_field != 0 {
                         match self.cur_chr {
                             INT_VAL => {
-                                if self.type_(tail) == PENALTY_NODE {
-                                    self.cur_val = self.penalty(tail);
+                                if self.type_(tx) == PENALTY_NODE {
+                                    self.cur_val = self.penalty(tx);
                                 }
                             }
                             DIMEN_VAL => {
-                                if self.type_(tail) == KERN_NODE {
-                                    self.cur_val = self.width(tail);
+                                if self.type_(tx) == KERN_NODE {
+                                    self.cur_val = self.width(tx);
                                 }
                             }
-                            _ => {
-                                if self.type_(tail) == GLUE_NODE {
-                                    self.cur_val = self.glue_ptr(tail);
-                                    if self.subtype(tail) == MU_GLUE {
+                            GLUE_VAL => {
+                                if self.type_(tx) == GLUE_NODE {
+                                    self.cur_val = self.glue_ptr(tx);
+                                    if self.subtype(tx) == MU_GLUE {
                                         self.cur_val_level = MU_VAL;
                                     }
                                 }
                             }
-                        } // there are no other cases
-                    } else if self.cur_list.mode_field == VMODE && tail == self.cur_list.head_field
-                    {
+                            LAST_NODE_TYPE_CODE => {
+                                if self.type_(tx) <= UNSET_NODE {
+                                    self.cur_val = self.type_(tx) + 1;
+                                } else {
+                                    self.cur_val = UNSET_NODE + 2;
+                                }
+                            }
+                            _ => {} // there are no other cases
+                        }
+                    } else if self.cur_list.mode_field == VMODE && tx == self.cur_list.head_field {
                         match self.cur_chr {
                             INT_VAL => self.cur_val = self.last_penalty,
                             DIMEN_VAL => self.cur_val = self.last_kern,
-                            _ => {
+                            GLUE_VAL => {
                                 if self.last_glue != MAX_HALFWORD {
                                     self.cur_val = self.last_glue;
                                 }
                             }
-                        } // there are no other cases
+                            LAST_NODE_TYPE_CODE => self.cur_val = self.last_node_type,
+                            _ => {} // there are no other cases
+                        }
                     }
                 }
             }
@@ -356,6 +593,40 @@ impl Globals {
             }
         } else if self.cur_val_level >= GLUE_VAL && self.cur_val_level <= MU_VAL {
             self.add_glue_ref(self.cur_val);
+        }
+    }
+
+    /// §424 (etex.ch) `find_effective_tail_eTeX`: the last non-`\endM`
+    /// node of the current list (`tx`); equals `tail` unless TeX--XeT has
+    /// appended an `\endM` math node.
+    /// Example: list `… kern, \endM` -> the kern node.
+    pub fn find_effective_tail(&self) -> i32 {
+        let mut tx = self.cur_list.tail_field;
+        if !self.is_char_node(tx) && self.type_(tx) == MATH_NODE && self.subtype(tx) == END_M_CODE {
+            let mut r = self.cur_list.head_field;
+            let mut q;
+            loop {
+                q = r;
+                r = self.link(q);
+                if r == tx {
+                    break;
+                }
+            }
+            tx = q;
+        }
+        tx
+    }
+
+    /// §1546 `scan_register_num`: scans a register number, at most 255 in
+    /// compatibility mode and 32767 in extended mode (`max_reg_num`).
+    /// Example: compatibility mode `\count256` -> `! Bad register code`.
+    pub fn scan_register_num(&mut self) {
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > self.max_reg_num {
+            self.print_err("Bad register code");
+            self.help(&[self.max_reg_help_line, "I changed this one to zero."]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
         }
     }
 

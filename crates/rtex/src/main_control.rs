@@ -694,7 +694,18 @@ impl Globals {
             (_, NO_ALIGN) => self.no_align_error(),
             (_, OMIT) => self.omit_error(),
             // §1130
-            (VMODE, HALIGN) | (HMODE, VALIGN) => self.init_align(),
+            (VMODE, HALIGN) => self.init_align(),
+            (HMODE, VALIGN) => {
+                // §1434 Cases of main_control for hmode+valign (etex.ch)
+                if self.cur_chr > 0 {
+                    if self.etex_enabled(self.texxet_en(), self.cur_cmd, self.cur_chr) {
+                        let m = self.new_math(0, self.cur_chr);
+                        self.tail_append(m);
+                    }
+                } else {
+                    self.init_align();
+                }
+            }
             (MMODE, HALIGN) => {
                 if self.privileged() {
                     if self.cur_group == MATH_SHIFT_GROUP {

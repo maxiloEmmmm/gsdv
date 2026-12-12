@@ -127,6 +127,10 @@ impl Globals {
         self.in_open += 1;
         self.push_input();
         self.cur_input.index_field = self.in_open;
+        // etex.ch §328
+        self.eof_seen[self.cur_input.index_field] = false;
+        self.grp_stack[self.cur_input.index_field] = self.cur_boundary;
+        self.if_stack[self.cur_input.index_field] = self.cond_ptr;
         self.line_stack[self.cur_input.index_field] = self.line;
         self.cur_input.start_field = self.first;
         self.cur_input.state_field = MID_LINE;
@@ -138,7 +142,9 @@ impl Globals {
     pub fn end_file_reading(&mut self) {
         self.first = self.cur_input.start_field;
         self.line = self.line_stack[self.cur_input.index_field];
-        if self.cur_input.name_field > 17 {
+        if self.cur_input.name_field == 18 || self.cur_input.name_field == 19 {
+            self.pseudo_close(); // etex.ch
+        } else if self.cur_input.name_field > 17 {
             let i = self.cur_input.index_field;
             a_close(&mut self.input_file[i]); // forget it
         }

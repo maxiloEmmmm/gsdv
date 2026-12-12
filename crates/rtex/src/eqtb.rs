@@ -94,8 +94,22 @@ pub const THIN_MU_SKIP_CODE: i32 = 15;
 pub const TOP_SKIP_CODE: i32 = 9;
 /// §224 `xspace_skip_code`: glue after sentences (if not `zero_glue`)
 pub const XSPACE_SKIP_CODE: i32 = 13;
-/// §230 `box_base`: table of 256 box registers
-pub const BOX_BASE: i32 = TOKS_BASE + 256;
+/// §230 (etex.ch) `box_base=etex_pens`: table of 256 box registers
+pub const BOX_BASE: i32 = ETEX_PENS;
+/// §230 (etex.ch) `etex_pen_base=toks_base+256`: start of table of
+/// e-TeX's penalties
+pub const ETEX_PEN_BASE: i32 = TOKS_BASE + 256;
+/// §230 (etex.ch) `inter_line_penalties_loc`: additional penalties
+/// between lines (`\interlinepenalties`)
+pub const INTER_LINE_PENALTIES_LOC: i32 = ETEX_PEN_BASE;
+/// §230 (etex.ch) `club_penalties_loc`: penalties for creating club lines
+pub const CLUB_PENALTIES_LOC: i32 = ETEX_PEN_BASE + 1;
+/// §230 (etex.ch) `widow_penalties_loc`: penalties for creating widow lines
+pub const WIDOW_PENALTIES_LOC: i32 = ETEX_PEN_BASE + 2;
+/// §230 (etex.ch) `display_widow_penalties_loc`: ditto, just before a display
+pub const DISPLAY_WIDOW_PENALTIES_LOC: i32 = ETEX_PEN_BASE + 3;
+/// §230 (etex.ch) `etex_pens`: end of table of e-TeX's penalties
+pub const ETEX_PENS: i32 = ETEX_PEN_BASE + 4;
 /// §230 `cat_code_base`.
 pub const CAT_CODE_BASE: i32 = MATH_FONT_BASE + 48;
 /// §230 `cur_font_loc`: internal font number outside math mode
@@ -130,8 +144,19 @@ pub const OUTPUT_ROUTINE_LOC: i32 = LOCAL_BASE + 1;
 pub const PAR_SHAPE_LOC: i32 = LOCAL_BASE;
 /// §230 `sf_code_base`: table of 256 spacefactor mappings
 pub const SF_CODE_BASE: i32 = UC_CODE_BASE + 256;
-/// §230 `toks_base`: table of 256 token list registers
-pub const TOKS_BASE: i32 = LOCAL_BASE + 10;
+/// §230 (etex.ch) `tex_toks=local_base+10`: end of TeX's token list
+/// parameters
+pub const TEX_TOKS: i32 = LOCAL_BASE + 10;
+/// §230 (etex.ch) `etex_toks_base=tex_toks`: base for e-TeX's token list
+/// parameters
+pub const ETEX_TOKS_BASE: i32 = TEX_TOKS;
+/// §230 (etex.ch) `every_eof_loc`: points to token list for `\everyeof`
+pub const EVERY_EOF_LOC: i32 = ETEX_TOKS_BASE;
+/// §230 (etex.ch) `etex_toks=etex_toks_base+1`: end of e-TeX's token list
+/// parameters
+pub const ETEX_TOKS: i32 = ETEX_TOKS_BASE + 1;
+/// §230 (etex.ch) `toks_base=etex_toks`: table of 256 token list registers
+pub const TOKS_BASE: i32 = ETEX_TOKS;
 /// §230 `uc_code_base`: table of 256 uppercase mappings
 pub const UC_CODE_BASE: i32 = LC_CODE_BASE + 256;
 /// §232 `null_font`.
@@ -189,7 +214,38 @@ pub const HOLDING_INSERTS_CODE: i32 = 53;
 /// §236 `hyphen_penalty_code`: penalty for break after discretionary hyphen
 pub const HYPHEN_PENALTY_CODE: i32 = 3;
 /// §236 `int_pars`: total number of integer parameters
-pub const INT_PARS: i32 = 55;
+pub const INT_PARS: i32 = ETEX_INT_PARS;
+/// §236 (etex.ch) `tex_int_pars=55`: total number of TeX's integer parameters
+pub const TEX_INT_PARS: i32 = 55;
+/// §236 (etex.ch) `etex_int_base=tex_int_pars`: base for e-TeX's integer
+/// parameters
+pub const ETEX_INT_BASE: i32 = TEX_INT_PARS;
+/// §236 (etex.ch) `tracing_assigns_code`: show assignments
+pub const TRACING_ASSIGNS_CODE: i32 = ETEX_INT_BASE;
+/// §236 (etex.ch) `tracing_groups_code`: show save/restore groups
+pub const TRACING_GROUPS_CODE: i32 = ETEX_INT_BASE + 1;
+/// §236 (etex.ch) `tracing_ifs_code`: show conditionals
+pub const TRACING_IFS_CODE: i32 = ETEX_INT_BASE + 2;
+/// §236 (etex.ch) `tracing_scan_tokens_code`: show pseudo file open and close
+pub const TRACING_SCAN_TOKENS_CODE: i32 = ETEX_INT_BASE + 3;
+/// §236 (etex.ch) `tracing_nesting_code`: show incomplete groups and ifs
+/// within files
+pub const TRACING_NESTING_CODE: i32 = ETEX_INT_BASE + 4;
+/// §236 (etex.ch) `pre_display_direction_code`: text direction preceding
+/// a display
+pub const PRE_DISPLAY_DIRECTION_CODE: i32 = ETEX_INT_BASE + 5;
+/// §236 (etex.ch) `last_line_fit_code`: adjustment for last line of paragraph
+pub const LAST_LINE_FIT_CODE: i32 = ETEX_INT_BASE + 6;
+/// §236 (etex.ch) `saving_vdiscards_code`: save items discarded from vlists
+pub const SAVING_VDISCARDS_CODE: i32 = ETEX_INT_BASE + 7;
+/// §236 (etex.ch) `saving_hyph_codes_code`: save hyphenation codes for
+/// languages
+pub const SAVING_HYPH_CODES_CODE: i32 = ETEX_INT_BASE + 8;
+/// §236 (etex.ch) `eTeX_state_code`: e-TeX state variables
+pub const ETEX_STATE_CODE: i32 = ETEX_INT_BASE + 9;
+/// §236 (etex.ch) `etex_int_pars=eTeX_state_code+eTeX_states`: total number
+/// of e-TeX's integer parameters
+pub const ETEX_INT_PARS: i32 = ETEX_STATE_CODE + ETEX_STATES;
 /// §236 `inter_line_penalty_code`: additional penalty between lines
 pub const INTER_LINE_PENALTY_CODE: i32 = 13;
 /// §236 `language_code`: current hyphenation table
@@ -329,7 +385,9 @@ pub const GLUE_PAR_NAMES: [&str; GLUE_PARS as usize] = [
 ];
 
 /// §237/§238 names of the integer parameters, indexed by `..._code`
-/// (`pretolerance_code=0` … `error_context_lines_code=54`).
+/// (`pretolerance_code=0` … `error_context_lines_code=54`), followed by
+/// etex.ch's `Cases for print_param` (§1390, §1431):
+/// `tracing_assigns_code=55` … `eTeX_state_code+TeXXeT_code=64`.
 pub const INT_PAR_NAMES: [&str; INT_PARS as usize] = [
     "pretolerance",
     "tolerance",
@@ -386,6 +444,16 @@ pub const INT_PAR_NAMES: [&str; INT_PARS as usize] = [
     "righthyphenmin",
     "holdinginserts",
     "errorcontextlines",
+    "tracingassigns",
+    "tracinggroups",
+    "tracingifs",
+    "tracingscantokens",
+    "tracingnesting",
+    "predisplaydirection",
+    "lastlinefit",
+    "savingvdiscards",
+    "savinghyphcodes",
+    "TeXXeTstate",
 ];
 
 /// §247/§248 names of the dimension parameters, indexed by `..._code`
@@ -540,11 +608,20 @@ impl Globals {
             }
         } else if n < INT_BASE {
             // §233 Show equivalent n, in region 4
-            if n == PAR_SHAPE_LOC {
-                self.print_esc("parshape");
+            if n == PAR_SHAPE_LOC || (n >= ETEX_PEN_BASE && n < ETEX_PENS) {
+                // etex.ch: \parshape and the e-TeX penalties arrays
+                self.print_cmd_chr(SET_SHAPE, n);
                 self.print_char(b'=' as i32);
-                if self.par_shape_ptr() == NULL {
+                if self.equiv(n) == NULL {
                     self.print_char(b'0' as i32);
+                } else if n > PAR_SHAPE_LOC {
+                    let e = self.equiv(n);
+                    self.print_int(self.penalty(e));
+                    self.print_char(b' ' as i32);
+                    self.print_int(self.penalty(e + 1));
+                    if self.penalty(e) > 1 {
+                        self.print_esc("ETC.");
+                    }
                 } else {
                     self.print_int(self.info(self.par_shape_ptr()));
                 }
@@ -879,6 +956,26 @@ impl Globals {
         output_routine, set_output_routine, OUTPUT_ROUTINE_LOC
     );
     crate::eqtb_param!(
+        /// §1389 `every_eof==equiv(every_eof_loc)`
+        every_eof, set_every_eof, EVERY_EOF_LOC
+    );
+    crate::eqtb_param!(
+        /// §1599 `inter_line_penalties_ptr==equiv(inter_line_penalties_loc)`
+        inter_line_penalties_ptr, set_inter_line_penalties_ptr, INTER_LINE_PENALTIES_LOC
+    );
+    crate::eqtb_param!(
+        /// §1599 `club_penalties_ptr==equiv(club_penalties_loc)`
+        club_penalties_ptr, set_club_penalties_ptr, CLUB_PENALTIES_LOC
+    );
+    crate::eqtb_param!(
+        /// §1599 `widow_penalties_ptr==equiv(widow_penalties_loc)`
+        widow_penalties_ptr, set_widow_penalties_ptr, WIDOW_PENALTIES_LOC
+    );
+    crate::eqtb_param!(
+        /// §1599 `display_widow_penalties_ptr==equiv(display_widow_penalties_loc)`
+        display_widow_penalties_ptr, set_display_widow_penalties_ptr, DISPLAY_WIDOW_PENALTIES_LOC
+    );
+    crate::eqtb_param!(
         /// §230 `every_par`
         every_par, set_every_par, EVERY_PAR_LOC
     );
@@ -1133,6 +1230,42 @@ impl Globals {
     crate::eqtb_param!(
         /// §236 `error_context_lines`
         error_context_lines, set_error_context_lines, INT_BASE + ERROR_CONTEXT_LINES_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `tracing_assigns`
+        tracing_assigns, set_tracing_assigns, INT_BASE + TRACING_ASSIGNS_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `tracing_groups`
+        tracing_groups, set_tracing_groups, INT_BASE + TRACING_GROUPS_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `tracing_ifs`
+        tracing_ifs, set_tracing_ifs, INT_BASE + TRACING_IFS_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `tracing_scan_tokens`
+        tracing_scan_tokens, set_tracing_scan_tokens, INT_BASE + TRACING_SCAN_TOKENS_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `tracing_nesting`
+        tracing_nesting, set_tracing_nesting, INT_BASE + TRACING_NESTING_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `pre_display_direction`
+        pre_display_direction, set_pre_display_direction, INT_BASE + PRE_DISPLAY_DIRECTION_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `last_line_fit`
+        last_line_fit, set_last_line_fit, INT_BASE + LAST_LINE_FIT_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `saving_vdiscards`
+        saving_vdiscards, set_saving_vdiscards, INT_BASE + SAVING_VDISCARDS_CODE
+    );
+    crate::eqtb_param!(
+        /// §236 (etex.ch) `saving_hyph_codes`
+        saving_hyph_codes, set_saving_hyph_codes, INT_BASE + SAVING_HYPH_CODES_CODE
     );
     crate::eqtb_param!(
         /// §247 `par_indent`

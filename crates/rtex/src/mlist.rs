@@ -351,6 +351,12 @@ impl Globals {
                 // done_with_noad:
                 r = q;
                 r_type = self.type_(r);
+                if r_type == RIGHT_NOAD {
+                    // etex.ch: a `\middle` noad acts like `\left` for what follows
+                    r_type = LEFT_NOAD;
+                    self.cur_style = style;
+                    self.set_cur_size_and_mu(); // §703
+                }
             }
             // done_with_node:
             q = self.link(q);
@@ -465,6 +471,9 @@ impl Globals {
                         self.set_link(p, z);
                         p = z;
                     }
+                }
+                if self.type_(q) == RIGHT_NOAD {
+                    t = OPEN_NOAD; // etex.ch
                 }
                 r_type = t;
             }
@@ -1080,7 +1089,7 @@ impl Globals {
         }
     }
 
-    /// §762 `make_left_right` — `function make_left_right(q:pointer;style:small_number; max_d,max_h:scaled):small_number;`
+    /// §762 (etex.ch) `make_left_right` — `function make_left_right(q:pointer;style:small_number; max_d,max_h:scaled):small_number;`
     /// Builds the `\left`/`\right` delimiter of noad `q` to cover
     /// `max_h`/`max_d`; returns `open_noad` or `close_noad`.
     /// Example: `\left(` around a tall fraction -> big paren, `open_noad`.
@@ -1088,11 +1097,8 @@ impl Globals {
         let mut delta: i32; // dimension used in the calculation
         let mut delta1: i32; // dimension used in the calculation
         let mut delta2: i32; // dimension used in the calculation
-        if style < SCRIPT_STYLE {
-            self.cur_size = TEXT_SIZE;
-        } else {
-            self.cur_size = 16 * ((style - TEXT_STYLE) / 2);
-        }
+        self.cur_style = style; // etex.ch
+        self.set_cur_size_and_mu(); // §703
         delta2 = max_d + self.axis_height(self.cur_size);
         delta1 = max_h + max_d - delta2;
         if delta2 > delta1 {

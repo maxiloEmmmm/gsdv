@@ -116,6 +116,16 @@ pub const POOL_STRINGS: &[&[&str]] = &[
     crate::main_program::POOL,
     crate::debug::POOL,
     crate::extensions::POOL,
+    crate::etex_mode::POOL,
+    crate::etex_trace::POOL,
+    crate::etex_tokens::POOL,
+    crate::etex_texxet::POOL,
+    crate::etex_pseudo::POOL,
+    crate::etex_cond::POOL,
+    crate::etex_expr::POOL,
+    crate::etex_sparse::POOL,
+    crate::etex_para::POOL,
+    crate::pdftex::POOL,
 ];
 
 /// The preloaded constants of [`POOL_STRINGS`] in order, duplicates removed.

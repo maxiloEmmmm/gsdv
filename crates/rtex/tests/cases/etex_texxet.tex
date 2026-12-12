@@ -1,0 +1,55 @@
+% e-TeX TeX--XeT and \middle in extended mode (etex.ch §1428-§1481 and the
+% fragments in hpack §649/§651, post_line_break §877-§881, init_math
+% §1145-§1147, after_math §1194-§1206, delete_last §1105, \lastbox §1080,
+% mlist_to_hlist §727/§760/§762, show_box §175/§184/§192/§696).
+% Values cross-checked with Tectonic (XeTeX, which contains TeX--XeT).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \catcode`\$=3 \catcode`\&=4
+\nullfont \scrollmode \tracingonline=1 \showboxbreadth=255 \showboxdepth=255
+\fontdimen22\nullfont=0pt
+\textfont2=\nullfont \scriptfont2=\nullfont \scriptscriptfont2=\nullfont
+\textfont3=\nullfont \scriptfont3=\nullfont \scriptscriptfont3=\nullfont
+\nulldelimiterspace=1.5pt \hsize=100pt \parindent=5pt \parfillskip=0pt
+\leftskip=3pt \rightskip=4pt \baselineskip=0pt \lineskip=0pt
+\abovedisplayskip=0pt \belowdisplayskip=0pt \predisplaypenalty=0
+\postdisplaypenalty=0 \abovedisplayshortskip=0pt \belowdisplayshortskip=0pt
+\boxmaxdepth=0pt \displaywidowpenalty=0 \interlinepenalty=0
+\clubpenalty=0 \widowpenalty=0 \overfullrule=0pt
+% disabled: Improper \beginL (§1434, §1387)
+\setbox0\hbox{\beginL\endR}
+\TeXXeTstate=1
+% hpack: missing and extra \endL/\endR (§1442-§1444)
+\setbox1\hbox{\beginR\kern1pt\beginL\vrule width2pt}\showbox1
+\setbox1\hbox{\kern1pt\endR\kern2pt}
+\setbox1\hbox{\beginR\kern1pt\endR\endL\endR}
+% \showlists of LR nodes; \lastbox and \unkern do not look behind \endR
+\setbox1\hbox{\beginR\kern1pt\hbox{}\endR\showlists
+  \setbox2\lastbox\showbox2 \unkern\showlists}
+% line breaking: LR nodes repeated at line ends (§1438-§1440, §866, §881)
+\setbox0\vbox{\hsize=10pt \beginR\vrule width8pt\hskip0pt
+  \beginL\vrule width8pt\hskip0pt\vrule width8pt\endL\endR\par}
+\showbox0
+% displays after R-text: \predisplaydirection, prototype box, app_display
+\setbox0\vbox{\beginR\vrule width7pt\kern2pt$$\showthe\predisplaydirection
+  \showthe\predisplaysize \vrule width3pt\eqno\vrule width4pt$$
+  \vrule width1pt\endR\par}
+\showbox0
+\setbox0\vbox{\beginL\vrule width7pt\beginR\vrule width2pt$$\showthe
+  \predisplaydirection \showthe\predisplaysize\vrule width3pt
+  \leqno\vrule width4pt$$\endR\endL\par}
+\showbox0
+\setbox0\vbox{\beginR\vrule width7pt$$\vrule width3pt$$$$\showthe
+  \predisplaydirection\vrule width5pt$$\par}
+\showbox0
+% the last display line ends with \endM, which \unkern and \lastbox skip
+% (§424, §1080, §1105); the final \unkern drops the \beginM \endM pair
+\setbox2\vbox{\unvcopy0 \unskip\unpenalty \global\setbox3\lastbox}
+\setbox4\hbox{\unhcopy3 \unkern\setbox5\lastbox\showbox5 \unkern\showlists}
+\setbox0\vbox{\noindent$$\showthe\predisplaydirection\halign{#\cr
+  \vrule width3pt\cr}$$\par}
+\showbox0
+% \middle (§1191, §1192, §1185, §727, §760, §762, §696)
+\setbox0\hbox{$\middle.$}
+\setbox0\hbox{$\left.\vrule height5pt\middle.\vrule depth5pt\middle.\right.
+  \showlists$}
+\showbox0
+\end

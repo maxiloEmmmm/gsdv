@@ -59,23 +59,78 @@ impl Globals {
         let n: i32; // scope of paragraph shape specification
         let mut v: i32; // w plus possible glue amount
         let mut d: i32; // increment to v
+        let mut j: i32; // prototype box for display (etex.ch)
+        let x: i32; // new `pre_display_direction` (etex.ch)
         self.get_token(); // get_x_token would fail on \ifmmode!
         if self.cur_cmd == MATH_SHIFT && self.cur_list.mode_field > 0 {
-            // §1145 Go into display math mode
+            // §1145 (etex.ch) Go into display math mode
+            j = NULL;
+            w = -MAX_DIMEN;
             if self.cur_list.head_field == self.cur_list.tail_field {
                 // `\noindent$$` or `$${ }$$`
+                // §1467 Prepare for display after an empty paragraph
                 self.pop_nest();
-                w = -MAX_DIMEN;
+                // §1466 Set the value of `x` to the text direction before the display
+                if self.cur_list.etex_aux_field == NULL {
+                    x = 0; // LR_save=null
+                } else if self.info(self.cur_list.etex_aux_field) >= R_CODE {
+                    x = -1;
+                } else {
+                    x = 1;
+                }
             } else {
-                self.line_break(self.display_widow_penalty());
-                // §1146 Calculate the natural width, w, by which the
+                self.line_break(true);
+                // §1146 (etex.ch) Calculate the natural width, w, by which the
                 // characters of the final line extend to the right of the
                 // reference point, plus two ems; or set w:=max_dimen if the
                 // non-blank information on that line is affected by
                 // stretching or shrinking
-                v = self.shift_amount(self.just_box) + 2 * self.quad(self.cur_font());
-                w = -MAX_DIMEN;
-                p = self.list_ptr(self.just_box);
+                // §1469 Prepare for display after a non-empty paragraph
+                if self.etex_ex() {
+                    // §1475 Let `j` be the prototype box for the display
+                    if self.right_skip() == ZERO_GLUE {
+                        j = self.new_kern(0);
+                    } else {
+                        j = self.new_param_glue(RIGHT_SKIP_CODE);
+                    }
+                    if self.left_skip() == ZERO_GLUE {
+                        p = self.new_kern(0);
+                    } else {
+                        p = self.new_param_glue(LEFT_SKIP_CODE);
+                    }
+                    self.set_link(p, j);
+                    j = self.new_null_box();
+                    self.set_width(j, self.width(self.just_box));
+                    self.set_shift_amount(j, self.shift_amount(self.just_box));
+                    self.set_list_ptr(j, p);
+                    self.set_glue_order(j, self.glue_order(self.just_box));
+                    self.set_glue_sign(j, self.glue_sign(self.just_box));
+                    self.set_glue_set(j, self.glue_set(self.just_box));
+                }
+                v = self.shift_amount(self.just_box);
+                // §1466 Set the value of `x` to the text direction before the display
+                if self.cur_list.etex_aux_field == NULL {
+                    x = 0; // LR_save=null
+                } else if self.info(self.cur_list.etex_aux_field) >= R_CODE {
+                    x = -1;
+                } else {
+                    x = 1;
+                }
+                if x >= 0 {
+                    p = self.list_ptr(self.just_box);
+                    self.set_link(TEMP_HEAD, NULL);
+                } else {
+                    v = -v - self.width(self.just_box);
+                    p = self.new_math(0, BEGIN_L_CODE);
+                    self.set_link(TEMP_HEAD, p);
+                    let e = self.new_math(0, END_L_CODE);
+                    self.just_copy(self.list_ptr(self.just_box), p, e);
+                    self.cur_dir = RIGHT_TO_LEFT;
+                }
+                v += 2 * self.quad(self.cur_font());
+                if self.texxet_en() {
+                    self.put_lr(BEFORE); // §1441 Initialize the LR stack
+                }
                 'done: while p != NULL {
                     // §1147 Let d be the natural width of node p; if the node
                     // is "visible," goto found; if the node is glue that
@@ -100,8 +155,39 @@ impl Globals {
                                 p = LIG_TRICK;
                                 continue 'reswitch;
                             }
-                            KERN_NODE | MATH_NODE => {
+                            KERN_NODE => {
                                 d = self.width(p);
+                                found = false;
+                            }
+                            MATH_NODE => {
+                                // §1471 Cases of `Let d be the natural width' that need
+                                // special treatment
+                                d = self.width(p);
+                                if self.texxet_en() {
+                                    // §1472 Adjust the LR stack for the `init_math` routine
+                                    if self.end_lr(p) {
+                                        if self.info(self.lr_ptr) == self.end_lr_type(p) {
+                                            self.pop_lr();
+                                        } else if self.subtype(p) > L_CODE {
+                                            w = MAX_DIMEN;
+                                            break 'done;
+                                        }
+                                    } else {
+                                        self.push_lr(p);
+                                        if self.lr_dir(p) != self.cur_dir {
+                                            self.just_reverse(p);
+                                            p = TEMP_HEAD;
+                                        }
+                                    }
+                                } else if self.subtype(p) >= L_CODE {
+                                    w = MAX_DIMEN;
+                                    break 'done;
+                                }
+                                found = false;
+                            }
+                            EDGE_NODE => {
+                                d = self.width(p);
+                                self.cur_dir = self.subtype(p);
                                 found = false;
                             }
                             GLUE_NODE => {
@@ -153,6 +239,18 @@ impl Globals {
                     p = self.link(p);
                 }
                 // done:
+                // §1470 Finish the natural width computation
+                if self.texxet_en() {
+                    while self.lr_ptr != NULL {
+                        self.pop_lr();
+                    }
+                    if self.lr_problems != 0 {
+                        w = MAX_DIMEN;
+                        self.lr_problems = 0;
+                    }
+                }
+                self.cur_dir = LEFT_TO_RIGHT;
+                self.flush_node_list(self.link(TEMP_HEAD));
             }
             // now we are in vertical mode, working on the list that will
             // contain the display
@@ -187,6 +285,10 @@ impl Globals {
             self.cur_list.mode_field = MMODE;
             self.eq_word_define(INT_BASE + CUR_FAM_CODE, -1);
             self.eq_word_define(DIMEN_BASE + PRE_DISPLAY_SIZE_CODE, w);
+            self.cur_list.etex_aux_field = j; // etex.ch: LR_box:=j
+            if self.etex_ex() {
+                self.eq_word_define(INT_BASE + PRE_DISPLAY_DIRECTION_CODE, x);
+            }
             self.eq_word_define(DIMEN_BASE + DISPLAY_WIDTH_CODE, l);
             self.eq_word_define(DIMEN_BASE + DISPLAY_INDENT_CODE, s);
             if self.every_display() != NULL {
@@ -549,11 +651,13 @@ impl Globals {
                 q = inc;
             } else {
                 q = self.info(numerator(inc));
-                if self.type_(q) != LEFT_NOAD {
+                // etex.ch: `delim_ptr` (eTeX_aux) is the last `\left`/`\middle`
+                let delim_ptr = self.cur_list.etex_aux_field;
+                if (self.type_(q) != LEFT_NOAD) || (delim_ptr == NULL) {
                     self.confusion("right");
                 }
-                self.set_info(numerator(inc), self.link(q));
-                self.set_link(q, inc);
+                self.set_info(numerator(inc), self.link(delim_ptr));
+                self.set_link(delim_ptr, inc);
                 self.set_link(inc, p);
             }
         } else {
@@ -564,21 +668,27 @@ impl Globals {
         q
     }
 
-    /// §1191 `math_left_right` — `procedure math_left_right;`
-    /// Handles `\left` (opens a group) and `\right` (closes it into an
-    /// `inner_noad`).
-    /// Example: `\left( x \right)` -> inner noad around `( x )`.
+    /// §1191 (etex.ch) `math_left_right` — `procedure math_left_right;`
+    /// Handles `\left` (opens a group), `\middle` (closes the group and
+    /// opens a new one) and `\right` (closes it into an `inner_noad`).
+    /// Example: `\left( x \middle| y \right)` -> inner noad around `( x | y )`.
     pub fn math_left_right(&mut self) {
-        let t: i32; // left_noad or right_noad
-        let mut p: i32; // new noad
+        let t: i32; // left_noad or right_noad (or middle_noad)
+        let p: i32; // new noad
+        let q: i32; // resulting mlist
         t = self.cur_chr;
-        if t == RIGHT_NOAD && self.cur_group != MATH_LEFT_GROUP {
-            // §1192 Try to recover from mismatched \right
+        if t != LEFT_NOAD && self.cur_group != MATH_LEFT_GROUP {
+            // §1192 (etex.ch) Try to recover from mismatched \right
             if self.cur_group == MATH_SHIFT_GROUP {
                 self.scan_delimiter(GARBAGE, false);
                 self.print_err("Extra ");
-                self.print_esc("right");
-                self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                if t == MIDDLE_NOAD {
+                    self.print_esc("middle");
+                    self.help(&["I'm ignoring a \\middle that had no matching \\left."]);
+                } else {
+                    self.print_esc("right");
+                    self.help(&["I'm ignoring a \\right that had no matching \\left."]);
+                }
                 self.error();
             } else {
                 self.off_save();
@@ -587,19 +697,28 @@ impl Globals {
             p = self.new_noad();
             self.set_type(p, t);
             self.scan_delimiter(delimiter(p), false);
+            if t == MIDDLE_NOAD {
+                self.set_type(p, RIGHT_NOAD);
+                self.set_subtype(p, MIDDLE_NOAD);
+            }
             if t == LEFT_NOAD {
-                self.push_math(MATH_LEFT_GROUP);
-                self.set_link(self.cur_list.head_field, p);
-                self.cur_list.tail_field = p;
+                q = p;
             } else {
-                p = self.fin_mlist(p);
+                q = self.fin_mlist(p);
                 self.unsave(); // end of math_left_group
+            }
+            if t != RIGHT_NOAD {
+                self.push_math(MATH_LEFT_GROUP);
+                self.set_link(self.cur_list.head_field, q);
+                self.cur_list.tail_field = p;
+                self.cur_list.etex_aux_field = p; // etex.ch: delim_ptr:=p
+            } else {
                 let n = self.new_noad();
                 self.tail_append(n);
                 let tail = self.cur_list.tail_field;
                 self.set_type(tail, INNER_NOAD);
                 self.set_math_type(nucleus(tail), SUB_MLIST);
-                self.set_info(nucleus(tail), p);
+                self.set_info(nucleus(tail), q);
             }
         }
     }
@@ -670,12 +789,17 @@ impl Globals {
         let mut e: i32; // width of equation number
         let q: i32; // width of equation number plus space to separate from equation
         let mut d: i32; // displacement of equation in the line
-        let s: i32; // move the line right this much
+        let mut s: i32; // move the line right this much
         let g1: i32; // glue parameter code for before
         let mut g2: i32; // glue parameter code for after
         let r: i32; // kern node used to position the display
         let t: i32; // tail of adjustment list
+        let mut j: i32 = NULL; // prototype box (etex.ch)
         danger = false;
+        // §1477 Retrieve the prototype box
+        if self.cur_list.mode_field == MMODE {
+            j = self.cur_list.etex_aux_field; // LR_box
+        }
         self.after_math_check_fonts(&mut danger);
         m = self.cur_list.mode_field;
         l = false;
@@ -688,12 +812,17 @@ impl Globals {
             self.mlist_penalties = false;
             self.mlist_to_hlist();
             a = self.hpack(self.link(TEMP_HEAD), 0, ADDITIONAL);
+            self.set_box_lr(a, DLIST); // etex.ch
             self.unsave();
             self.save_ptr -= 1; // now cur_group=math_shift_group
             if self.saved(0) == 1 {
                 l = true;
             }
             danger = false;
+            // §1477 Retrieve the prototype box
+            if self.cur_list.mode_field == MMODE {
+                j = self.cur_list.etex_aux_field; // LR_box
+            }
             self.after_math_check_fonts(&mut danger);
             m = self.cur_list.mode_field;
             p = self.fin_mlist(NULL);
@@ -734,6 +863,9 @@ impl Globals {
             w = self.width(b);
             z = self.display_width();
             s = self.display_indent();
+            if self.pre_display_direction() < 0 {
+                s = -s - z; // etex.ch
+            }
             if a == NULL || danger {
                 e = 0;
                 q = 0;
@@ -764,6 +896,7 @@ impl Globals {
             }
             // §1202 Determine the displacement, d, of the left edge of the
             // equation, with respect to the line size z, assuming that l=false
+            self.set_box_lr(b, DLIST); // etex.ch
             d = self.half(z - w);
             if e > 0 && d < 2 * e {
                 // too close
@@ -785,8 +918,7 @@ impl Globals {
             }
             if l && e == 0 {
                 // it follows that type(a)=hlist_node
-                self.set_shift_amount(a, s);
-                self.append_to_vlist(a);
+                self.app_display(j, a, 0); // etex.ch
                 let n = self.new_penalty(INF_PENALTY);
                 self.tail_append(n);
             } else {
@@ -807,14 +939,12 @@ impl Globals {
                 }
                 b = self.hpack(b, 0, ADDITIONAL);
             }
-            self.set_shift_amount(b, s + d);
-            self.append_to_vlist(b);
+            self.app_display(j, b, d); // etex.ch
             // §1205 Append the glue or equation number following the display
             if a != NULL && e == 0 && !l {
                 let n = self.new_penalty(INF_PENALTY);
                 self.tail_append(n);
-                self.set_shift_amount(a, s + z - self.width(a));
-                self.append_to_vlist(a);
+                self.app_display(j, a, z - self.width(a)); // etex.ch
                 g2 = 0;
             }
             if t != ADJUST_HEAD {
@@ -828,6 +958,7 @@ impl Globals {
                 let n = self.new_param_glue(g2);
                 self.tail_append(n);
             }
+            self.flush_node_list(j); // §1478 Flush the prototype box
             self.resume_after_display();
         }
     }

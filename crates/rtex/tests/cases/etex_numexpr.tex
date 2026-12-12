@@ -1,0 +1,25 @@
+% e-TeX expressions in extended mode (etex.web §1513-§1543).
+% Pending until package D (etex_expr) is merged: then move these three
+% files to tests/cases/. The expected files come from Tectonic (XeTeX).
+\catcode`\{=1 \catcode`\}=2
+\scrollmode \errorcontextlines=5 \newlinechar=-1
+\count0=1 % plain.tex starts with \pageno=1; keeps [1] comparable with Tectonic
+% §1517 scan_expr: precedence, parentheses, rounding of / (§1532).
+\message{[\the\numexpr 7*(3+4)/2\relax][\the\numexpr -7/2\relax]
+  [\the\numexpr 2147483647/2\relax][\the\numexpr(1+2)*(3-4)\relax]}
+% §1533 scaling a*b/c with a double-length intermediate (§1534 fract).
+\message{[\the\numexpr 2147483647*3/4\relax][\the\dimexpr 1pt*3/4\relax]
+  [\the\dimexpr(1pt+2pt)/3\relax][\the\dimexpr -1.5pt*2\relax]}
+% Glue and muglue expressions.
+\message{[\the\glueexpr 1pt plus 2fil*2\relax]
+  [\the\glueexpr 1pt plus 1fil minus 2pt + 3pt plus 2fill\relax]
+  [\the\muexpr 3mu minus 1 mu*2\relax]}
+% §1538, §1539 \gluestretch etc.; §1542, §1543 \mutoglue, \gluetomu.
+\message{[\the\gluestretch\glueexpr 1pt plus 2fil\relax]
+  [\the\gluestretchorder\glueexpr 1pt plus 2fill\relax]
+  [\the\glueshrink 1pt minus 3pt][\the\glueshrinkorder 1pt]}
+\message{[\the\mutoglue\muexpr 3mu plus 1fill\relax][\the\gluetomu\glueexpr 4pt\relax]}
+% Assignments and \ifnum with expressions.
+\count1=\numexpr 3*4\relax \dimen0=\dimexpr\count1 pt/5\relax
+\message{[\the\count1][\the\dimen0][\ifnum\numexpr 1+1=2 y\else n\fi]}
+\end
