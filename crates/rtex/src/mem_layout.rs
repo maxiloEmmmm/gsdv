@@ -54,15 +54,165 @@ pub const TEMP_HEAD: i32 = MEM_TOP - 3;
 pub const ZERO_GLUE: i32 = MEM_BOT;
 
 impl Globals {
-    /// §167 `check_mem` — `procedure check_mem(print_locs : boolean);`
+    /// §167 `check_mem` (debug): makes sure that the available space lists
+    /// of `mem` are well formed; with `print_locs`, prints newly busy cells.
+    /// Example: consistent memory -> prints nothing.
     pub fn check_mem(&mut self, print_locs: bool) {
-        let _ = (print_locs,);
-        self.unported(167)
+        for p in MEM_MIN..=self.lo_mem_max {
+            self.free[p] = false;
+        }
+        for p in self.hi_mem_min..=self.mem_end {
+            self.free[p] = false;
+        }
+        // §168 Check single-word avail list
+        let mut p = self.avail;
+        let mut q = NULL;
+        let mut clobbered = false;
+        while p != NULL {
+            if p > self.mem_end || p < self.hi_mem_min || self.free[p] {
+                clobbered = true;
+            }
+            if clobbered {
+                self.print_nl("AVAIL list clobbered at ");
+                self.print_int(q);
+                break;
+            }
+            self.free[p] = true;
+            q = p;
+            p = self.link(q);
+        }
+        // §169 Check variable-size avail list
+        p = self.rover;
+        q = NULL;
+        clobbered = false;
+        'done2: loop {
+            if p >= self.lo_mem_max || p < MEM_MIN {
+                clobbered = true;
+            } else if self.rlink(p) >= self.lo_mem_max || self.rlink(p) < MEM_MIN {
+                clobbered = true;
+            } else if !self.is_empty(p)
+                || self.node_size(p) < 2
+                || p + self.node_size(p) > self.lo_mem_max
+                || self.llink(self.rlink(p)) != p
+            {
+                clobbered = true;
+            }
+            if clobbered {
+                self.print_nl("Double-AVAIL list clobbered at ");
+                self.print_int(q);
+                break 'done2;
+            }
+            for q in p..p + self.node_size(p) {
+                // mark all locations free
+                if self.free[q] {
+                    self.print_nl("Doubly free location at ");
+                    self.print_int(q);
+                    break 'done2;
+                }
+                self.free[q] = true;
+            }
+            q = p;
+            p = self.rlink(p);
+            if p == self.rover {
+                break;
+            }
+        }
+        // §170 Check flags of unavailable nodes
+        p = MEM_MIN;
+        while p <= self.lo_mem_max {
+            // node p should not be empty
+            if self.is_empty(p) {
+                self.print_nl("Bad flag at ");
+                self.print_int(p);
+            }
+            while p <= self.lo_mem_max && !self.free[p] {
+                p += 1;
+            }
+            while p <= self.lo_mem_max && self.free[p] {
+                p += 1;
+            }
+        }
+        if print_locs {
+            // §171 Print newly busy locations
+            self.print_nl("New busy locs:");
+            for p in MEM_MIN..=self.lo_mem_max {
+                if !self.free[p] && (p > self.was_lo_max || self.was_free[p]) {
+                    self.print_char(b' ' as i32);
+                    self.print_int(p);
+                }
+            }
+            for p in self.hi_mem_min..=self.mem_end {
+                if !self.free[p]
+                    && (p < self.was_hi_min || p > self.was_mem_end || self.was_free[p])
+                {
+                    self.print_char(b' ' as i32);
+                    self.print_int(p);
+                }
+            }
+        }
+        for p in MEM_MIN..=self.lo_mem_max {
+            self.was_free[p] = self.free[p];
+        }
+        for p in self.hi_mem_min..=self.mem_end {
+            self.was_free[p] = self.free[p];
+        }
+        self.was_mem_end = self.mem_end;
+        self.was_lo_max = self.lo_mem_max;
+        self.was_hi_min = self.hi_mem_min;
     }
 
-    /// §172 `search_mem` — `procedure search_mem(p:pointer);`
+    /// §172 `search_mem` (debug): look for pointers to `p`.
+    /// Example: prints `LINK(123)` for every word whose link is `p`.
     pub fn search_mem(&mut self, p: i32) {
-        let _ = (p,);
-        self.unported(172)
+        for q in MEM_MIN..=self.lo_mem_max {
+            if self.link(q) == p {
+                self.print_nl("LINK(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+            if self.info(q) == p {
+                self.print_nl("INFO(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+        }
+        for q in self.hi_mem_min..=self.mem_end {
+            if self.link(q) == p {
+                self.print_nl("LINK(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+            if self.info(q) == p {
+                self.print_nl("INFO(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+        }
+        // §255 Search eqtb for equivalents equal to p
+        for q in ACTIVE_BASE..=BOX_BASE + 255 {
+            if self.equiv(q) == p {
+                self.print_nl("EQUIV(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+        }
+        // §285 Search save_stack for equivalents that point to p
+        if self.save_ptr > 0 {
+            for q in 0..self.save_ptr {
+                if equiv_field(self.save_stack[q]) == p {
+                    self.print_nl("SAVE(");
+                    self.print_int(q);
+                    self.print_char(b')' as i32);
+                }
+            }
+        }
+        // §933 Search hyph_list for pointers to p
+        for q in 0..=HYPH_SIZE {
+            if self.hyph_list[q] == p {
+                self.print_nl("HYPH(");
+                self.print_int(q);
+                self.print_char(b')' as i32);
+            }
+        }
     }
 }

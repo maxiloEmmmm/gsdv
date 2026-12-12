@@ -291,7 +291,7 @@ impl Globals {
     }
 
     /// §93 `succumb`: prints TeX's last words before dying.
-    fn succumb(&mut self) -> ! {
+    pub fn succumb(&mut self) -> ! {
         if self.interaction == ERROR_STOP_MODE {
             self.interaction = SCROLL_MODE; // no more interaction
         }
