@@ -9,9 +9,217 @@ use crate::prelude::*;
 pub(crate) const POOL: &[&str] = &[];
 
 impl Globals {
-    /// §877 `post_line_break` — `procedure post_line_break(final_widow_penalty:integer);`
+    crate::mem_field!(
+        /// §877 `next_break == prev_break`: new name for `prev_break` after
+        /// links are reversed.
+        next_break, set_next_break, lh, set_lh, 1
+    );
+
+    /// §877 `post_line_break`: once the best breakpoints are known
+    /// (`best_bet`), justifies each line to its width, appends the line
+    /// boxes and interline penalties to the vertical list, and updates
+    /// `prev_graf`. `final_widow_penalty` is added before the last line.
+    /// Example: breaks after "a" and at the end of "a b" -> two boxes,
+    /// `prev_graf += 2`.
     pub fn post_line_break(&mut self, final_widow_penalty: i32) {
-        let _ = (final_widow_penalty,);
-        self.unported(877)
+        let mut q: i32; // temporary registers for list manipulation
+        let mut r: i32;
+        let mut s: i32;
+        let mut disc_break: bool; // was the current break at a discretionary node?
+        let mut post_disc_break: bool; // and did it have a nonempty post-break part?
+        let mut t: i32; // used for replacement counts in discretionary nodes
+        let mut pen: i32; // use when calculating penalties between lines
+        let mut cur_line: i32; // the current line number being justified
+
+        // §878 Reverse the links of the relevant passive nodes, setting
+        // cur_p to the first breakpoint
+        q = self.break_node(self.best_bet);
+        self.cur_p = NULL;
+        loop {
+            r = q;
+            q = self.prev_break(q);
+            self.set_next_break(r, self.cur_p);
+            self.cur_p = r;
+            if q == NULL {
+                break;
+            }
+        }
+        cur_line = self.cur_list.pg_field + 1;
+        loop {
+            // §880 Justify the line ending at breakpoint cur_p, and append
+            // it to the current vertical list, together with associated
+            // penalties and other insertions
+
+            // §881 Modify the end of the line to reflect the nature of the
+            // break and to include \rightskip; also set the proper value of
+            // disc_break
+            q = self.cur_break(self.cur_p);
+            disc_break = false;
+            post_disc_break = false;
+            'done: {
+                if q != NULL {
+                    // q cannot be a char_node
+                    if self.type_(q) == GLUE_NODE {
+                        let g = self.glue_ptr(q);
+                        self.delete_glue_ref(g);
+                        let rs = self.right_skip();
+                        self.set_glue_ptr(q, rs);
+                        self.set_subtype(q, RIGHT_SKIP_CODE + 1);
+                        self.add_glue_ref(rs);
+                        break 'done;
+                    } else if self.type_(q) == DISC_NODE {
+                        // §882 Change discretionary to compulsory and set disc_break:=true
+                        t = self.replace_count(q);
+                        // §883 Destroy the t nodes following q, and make r
+                        // point to the following node
+                        if t == 0 {
+                            r = self.link(q);
+                        } else {
+                            r = q;
+                            while t > 1 {
+                                r = self.link(r);
+                                t -= 1;
+                            }
+                            s = self.link(r);
+                            r = self.link(s);
+                            self.set_link(s, NULL);
+                            self.flush_node_list(self.link(q));
+                            self.set_replace_count(q, 0);
+                        }
+                        if self.post_break(q) != NULL {
+                            // §884 Transplant the post-break list
+                            s = self.post_break(q);
+                            while self.link(s) != NULL {
+                                s = self.link(s);
+                            }
+                            self.set_link(s, r);
+                            r = self.post_break(q);
+                            self.set_post_break(q, NULL);
+                            post_disc_break = true;
+                        }
+                        if self.pre_break(q) != NULL {
+                            // §885 Transplant the pre-break list
+                            s = self.pre_break(q);
+                            self.set_link(q, s);
+                            while self.link(s) != NULL {
+                                s = self.link(s);
+                            }
+                            self.set_pre_break(q, NULL);
+                            q = s;
+                        }
+                        self.set_link(q, r);
+                        disc_break = true;
+                    } else if self.type_(q) == MATH_NODE || self.type_(q) == KERN_NODE {
+                        self.set_width(q, 0);
+                    }
+                } else {
+                    q = TEMP_HEAD;
+                    while self.link(q) != NULL {
+                        q = self.link(q);
+                    }
+                }
+                // §886 Put the \rightskip glue after node q
+                r = self.new_param_glue(RIGHT_SKIP_CODE);
+                self.set_link(r, self.link(q));
+                self.set_link(q, r);
+                q = r;
+            }
+            // done:
+
+            // §887 Put the \leftskip glue at the left and detach this line
+            r = self.link(q);
+            self.set_link(q, NULL);
+            q = self.link(TEMP_HEAD);
+            self.set_link(TEMP_HEAD, r);
+            if self.left_skip() != ZERO_GLUE {
+                r = self.new_param_glue(LEFT_SKIP_CODE);
+                self.set_link(r, q);
+                q = r;
+            }
+
+            // §889 Call the packaging subroutine, setting just_box to the justified box
+            // (cur_width: width of line number cur_line;
+            // cur_indent: left margin of line number cur_line)
+            let (cur_width, cur_indent) = if cur_line > self.last_special_line {
+                (self.second_width, self.second_indent)
+            } else if self.par_shape_ptr() == NULL {
+                (self.first_width, self.first_indent)
+            } else {
+                (
+                    self.mem[self.par_shape_ptr() + 2 * cur_line].sc(),
+                    self.mem[self.par_shape_ptr() + 2 * cur_line - 1].sc(),
+                )
+            };
+            self.adjust_tail = ADJUST_HEAD;
+            self.just_box = self.hpack(q, cur_width, EXACTLY);
+            self.set_shift_amount(self.just_box, cur_indent);
+
+            // §888 Append the new box to the current vertical list, followed
+            // by the list of special nodes taken out of the box by the packager
+            self.append_to_vlist(self.just_box);
+            if ADJUST_HEAD != self.adjust_tail {
+                let tail = self.cur_list.tail_field;
+                self.set_link(tail, self.link(ADJUST_HEAD));
+                self.cur_list.tail_field = self.adjust_tail;
+            }
+            self.adjust_tail = NULL;
+
+            // §890 Append a penalty node, if a nonzero penalty is appropriate
+            if cur_line + 1 != self.best_line {
+                pen = self.inter_line_penalty();
+                if cur_line == self.cur_list.pg_field + 1 {
+                    pen += self.club_penalty();
+                }
+                if cur_line + 2 == self.best_line {
+                    pen += final_widow_penalty;
+                }
+                if disc_break {
+                    pen += self.broken_penalty();
+                }
+                if pen != 0 {
+                    r = self.new_penalty(pen);
+                    let tail = self.cur_list.tail_field;
+                    self.set_link(tail, r);
+                    self.cur_list.tail_field = r;
+                }
+            }
+
+            cur_line += 1;
+            self.cur_p = self.next_break(self.cur_p);
+            if self.cur_p != NULL && !post_disc_break {
+                // §879 Prune unwanted nodes at the beginning of the next line
+                r = TEMP_HEAD;
+                loop {
+                    q = self.link(r);
+                    if q == self.cur_break(self.cur_p) {
+                        break; // cur_break(cur_p) is the next breakpoint
+                    }
+                    // now q cannot be null
+                    if self.is_char_node(q) {
+                        break;
+                    }
+                    if self.non_discardable(q) {
+                        break;
+                    }
+                    if self.type_(q) == KERN_NODE && self.subtype(q) != EXPLICIT {
+                        break;
+                    }
+                    r = q; // now type(q)=glue_node, kern_node, math_node, or penalty_node
+                }
+                // done1:
+                if r != TEMP_HEAD {
+                    self.set_link(r, NULL);
+                    self.flush_node_list(self.link(TEMP_HEAD));
+                    self.set_link(TEMP_HEAD, q);
+                }
+            }
+            if self.cur_p == NULL {
+                break;
+            }
+        }
+        if cur_line != self.best_line || self.link(TEMP_HEAD) != NULL {
+            self.confusion("line breaking");
+        }
+        self.cur_list.pg_field = self.best_line - 1;
     }
 }
