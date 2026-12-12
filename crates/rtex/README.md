@@ -84,7 +84,11 @@ procedures and state transitions as they are, section by section.
   `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
   system clock in UTC (§241); the first line may come from the command line
   (§37); `xchr`/`xord` are exactly §21–§24 (bytes outside 32..126 read as
-  `invalid_code`, as tex.web specifies); the terminal is stdout/stdin.
+  `invalid_code`, as tex.web specifies); the terminal is stdout/stdin;
+  the banner says `rtex` (§2 reserves `TeX` for systems that pass the trip
+  test); §186 regards a `glue_set` as malformed (`?.?`) only when it is
+  NaN, since the `int` view of an f64 `glue_ratio` (its low half) says
+  nothing about its validity.
 - **`init`/`stat`/`debug`.** rtex is INITEX with statistics (`init…tini`
   and `stat…tats` compiled in, as tripman requires); `debug…gubed` code is
   behind the cargo feature `debug`.
@@ -176,22 +180,31 @@ expected files.
 where XeTeX/e-TeX/plain.tex differ from tex.web INITEX (listed in the
 script).
 
-### Towards the trip test
+### Trip test
 
-The trip test (tripman.tex) is not run yet. Missing pieces:
+`tests/e2e/third_party/rtex_trip.sh` runs tripman.tex Appendix A with the
+`--features trip` build: step 3 (empty `**` line, then `\input trip`,
+dumping `trip.fmt`) against `tripin.log`/`tripin.fot`, step 4
+(` &trip  trip `) against `trip.log`/`trip.fot`, plus the side files
+`tripos.tex` and `8terminal.tex`. It needs `trip.tfm` made by PLtoTF from
+`trip.pl` (`RTEX_TRIP_TFM`, default `~/.cache/gsdv-work/texware/trip.tfm`)
+and the masters (`TRIP_REF`, default `~/.cache/gsdv-work/tex-ref/knuth`).
+The terminal is a pipe, so the driver inserts the typed lines after their
+`**` prompts (the masters show the terminal's echo).
 
-1. `trip.tfm`: tripman builds it from `trip.pl` with PLtoTF (TeXware, not
-   tex.web); rtex has no PLtoTF, so the TFM must be produced elsewhere or
-   PLtoTF ported.
-2. A trip driver: build with `--features trip`, run the two INITEX passes
-   (`tripin.log`: `\input trip` after an empty `**` line, ending in
-   `\dump`; then `&trip  trip`) and compare `tripin.log`, `trip.log`,
-   `trip.fot` with the masters; compare `trip.dvi` through DVItype
-   (`trip.typ`), which is also TeXware.
-3. End-to-end checks of the chapters ported in parallel, which so far
-   only have their own E2E checks: format dumping and loading (§1299–§1329),
-   hyphenation patterns and exceptions (§919–§966), alignment, math and the
-   page builder against `trip.log`.
-4. Allowed trip differences (tripman step 5): dates, glue set ratios,
-   string counts (rtex's pool holds only the constants used as
-   `str_number`, not TANGLE's ~1000 strings) and capacity values.
+All four files agree with the masters except where tripman step 5 allows:
+
+- (a) the date: rtex prints the system date (§241), the masters
+  `4 JUL 1776 12:00`; the program name in the banner (§2) is masked too.
+- (b) glue set ratios: eight `\vbox` lines of `trip.log` print e.g.
+  `16341.99998fil` where the master has `16342.0fil` (Knuth's single
+  precision `real` versus rtex's f64; §658 computes the same quotient).
+  The driver accepts a glue set within `0.00002+1e-5*|value|`.
+- (f) string statistics: rtex preloads only the WEB constants used as
+  `str_number` (README "Strings"), so `tripin.log` says `662 strings of
+  total length 4958` (master: 1326/23633) and `trip.log`'s capacity lines
+  say `out of 2338`/`out of 27042` (master: 1674/8367); the used counts
+  (`47 strings`, `253 string characters`) agree.
+
+Step 6 (`trip.typ`, DVItype output level 2 at 72.27 dpi) runs when
+`RTEX_DVITYPE` names a DVItype binary.
