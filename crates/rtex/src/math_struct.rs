@@ -125,3 +125,100 @@ impl Globals {
         self.unported(694)
     }
 }
+
+impl Globals {
+    /// §681 `nucleus(#)==#+1`: the `nucleus` field of a noad.
+    #[inline]
+    pub fn nucleus(&self, p: i32) -> i32 {
+        p + 1
+    }
+    /// §681 `supscr(#)==#+2`: the `supscr` field of a noad.
+    #[inline]
+    pub fn supscr(&self, p: i32) -> i32 {
+        p + 2
+    }
+    /// §681 `subscr(#)==#+3`: the `subscr` field of a noad.
+    #[inline]
+    pub fn subscr(&self, p: i32) -> i32 {
+        p + 3
+    }
+    crate::mem_field!(
+        /// §681 `math_type==link`: a `halfword` in `mem`.
+        math_type, set_math_type, rh, set_rh, 0
+    );
+    crate::mem_field!(
+        /// §681 `fam==font`: a `quarterword` in `mem`.
+        fam, set_fam, b0, set_b0, 0
+    );
+    /// §683 `left_delimiter(#)==#+4`: first delimiter field of a noad.
+    #[inline]
+    pub fn left_delimiter(&self, p: i32) -> i32 {
+        p + 4
+    }
+    /// §683 `right_delimiter(#)==#+5`: second delimiter field of a fraction noad.
+    #[inline]
+    pub fn right_delimiter(&self, p: i32) -> i32 {
+        p + 5
+    }
+    crate::mem_field!(
+        /// §683 `small_fam(#)==mem[#].qqqq.b0`: `fam` for "small" delimiter.
+        small_fam, set_small_fam, b0, set_b0, 0
+    );
+    crate::mem_field!(
+        /// §683 `small_char(#)==mem[#].qqqq.b1`: `character` for "small" delimiter.
+        small_char, set_small_char, b1, set_b1, 0
+    );
+    crate::mem_field!(
+        /// §683 `large_fam(#)==mem[#].qqqq.b2`: `fam` for "large" delimiter.
+        large_fam, set_large_fam, b2, set_b2, 0
+    );
+    crate::mem_field!(
+        /// §683 `large_char(#)==mem[#].qqqq.b3`: `character` for "large" delimiter.
+        large_char, set_large_char, b3, set_b3, 0
+    );
+    crate::mem_field!(
+        /// §683 `thickness==width`: `thickness` field in a fraction noad.
+        thickness, set_thickness, sc, set_sc, WIDTH_OFFSET
+    );
+    /// §683 `numerator==supscr`: `numerator` field in a fraction noad.
+    #[inline]
+    pub fn numerator(&self, p: i32) -> i32 {
+        p + 2
+    }
+    /// §683 `denominator==subscr`: `denominator` field in a fraction noad.
+    #[inline]
+    pub fn denominator(&self, p: i32) -> i32 {
+        p + 3
+    }
+    /// §687 `accent_chr(#)==#+4`: the `accent_chr` field of an accent noad.
+    #[inline]
+    pub fn accent_chr(&self, p: i32) -> i32 {
+        p + 4
+    }
+    /// §687 `delimiter==nucleus`: `delimiter` field in left and right noads.
+    #[inline]
+    pub fn delimiter(&self, p: i32) -> i32 {
+        p + 1
+    }
+    /// §687 `scripts_allowed(#)==(type(#)>=ord_noad)and(type(#)<left_noad)`.
+    #[inline]
+    pub fn scripts_allowed(&self, p: i32) -> bool {
+        self.type_(p) >= ORD_NOAD && self.type_(p) < LEFT_NOAD
+    }
+    crate::mem_field!(
+        /// §689 `display_mlist(#)==info(#+1)`: mlist to be used in display style.
+        display_mlist, set_display_mlist, lh, set_lh, 1
+    );
+    crate::mem_field!(
+        /// §689 `text_mlist(#)==link(#+1)`: mlist to be used in text style.
+        text_mlist, set_text_mlist, rh, set_rh, 1
+    );
+    crate::mem_field!(
+        /// §689 `script_mlist(#)==info(#+2)`: mlist to be used in script style.
+        script_mlist, set_script_mlist, lh, set_lh, 2
+    );
+    crate::mem_field!(
+        /// §689 `script_script_mlist(#)==link(#+2)`: mlist for scriptscript style.
+        script_script_mlist, set_script_script_mlist, rh, set_rh, 2
+    );
+}
