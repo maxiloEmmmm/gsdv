@@ -1,6 +1,6 @@
 [workspace]
 default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
-members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit"]
+members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit", "crates/rtex"]
 
 [package]
 name = "gsdv"

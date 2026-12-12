@@ -1,0 +1,12 @@
+//! [42] Hyphenation (tex.web §919–§941).
+
+use crate::globals::Globals;
+#[allow(unused_imports)]
+use crate::prelude::*;
+
+impl Globals {
+    /// §934 `new_hyph_exceptions` — `procedure new_hyph_exceptions;`
+    pub fn new_hyph_exceptions(&mut self) {
+        self.unported(934)
+    }
+}
