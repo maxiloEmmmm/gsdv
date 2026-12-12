@@ -195,7 +195,20 @@ impl Globals {
         }
         self.cur_input.limit_field = self.last;
         self.first = self.last + 1; // init_terminal has set loc and last
-        if self.format_ident == 0 || self.buffer[self.cur_input.loc_field] == b'&' as i32 {
+        // §1379 Enable eTeX, if requested (the init…tini part)
+        if self.buffer[self.cur_input.loc_field] == b'*' as i32
+            && self.format_ident == self.s(" (INITEX)")
+        {
+            self.no_new_control_sequence = false;
+            self.generate_etex_primitives();
+            self.cur_input.loc_field += 1;
+            self.etex_mode = 1; // enter extended mode
+            self.init_etex_extended_vars(); // §1548
+        }
+        if !self.no_new_control_sequence {
+            // just entered extended mode?
+            self.no_new_control_sequence = true;
+        } else if self.format_ident == 0 || self.buffer[self.cur_input.loc_field] == b'&' as i32 {
             if self.format_ident != 0 {
                 self.initialize(); // erase preloaded format
             }
@@ -212,6 +225,9 @@ impl Globals {
             {
                 self.cur_input.loc_field += 1;
             }
+        }
+        if self.etex_ex() {
+            self.wterm_ln(b"entering extended mode");
         }
         if self.end_line_char_inactive() {
             self.cur_input.limit_field -= 1;
@@ -451,6 +467,7 @@ impl Globals {
     /// the `Put each of TeX's primitives into the hash table` fragments.
     pub fn init_prim(&mut self) {
         self.no_new_control_sequence = false;
+        self.first = 0; // etex.ch
         // §226
         self.primitive("lineskip", ASSIGN_GLUE, GLUE_BASE + LINE_SKIP_CODE);
         self.primitive("baselineskip", ASSIGN_GLUE, GLUE_BASE + BASELINE_SKIP_CODE);
@@ -726,7 +743,7 @@ impl Globals {
         self.primitive("noexpand", NO_EXPAND, 0);
         self.primitive("nonscript", NON_SCRIPT, 0);
         self.primitive("omit", OMIT, 0);
-        self.primitive("parshape", SET_SHAPE, 0);
+        self.primitive("parshape", SET_SHAPE, PAR_SHAPE_LOC);
         self.primitive("penalty", BREAK_PENALTY, 0);
         self.primitive("prevgraf", SET_PREV_GRAF, 0);
         self.primitive("radical", RADICAL, 0);
@@ -735,7 +752,7 @@ impl Globals {
         self.frozen_copy(FROZEN_RELAX);
         self.primitive("setbox", SET_BOX, 0);
         self.primitive("the", THE, 0);
-        self.primitive("toks", TOKS_REGISTER, 0);
+        self.primitive("toks", TOKS_REGISTER, MEM_BOT);
         self.primitive("vadjust", VADJUST, 0);
         self.primitive("valign", VALIGN, 0);
         self.primitive("vcenter", VCENTER, 0);
@@ -754,10 +771,10 @@ impl Globals {
         self.primitive("splitfirstmark", TOP_BOT_MARK, SPLIT_FIRST_MARK_CODE);
         self.primitive("splitbotmark", TOP_BOT_MARK, SPLIT_BOT_MARK_CODE);
         // §411
-        self.primitive("count", REGISTER, INT_VAL);
-        self.primitive("dimen", REGISTER, DIMEN_VAL);
-        self.primitive("skip", REGISTER, GLUE_VAL);
-        self.primitive("muskip", REGISTER, MU_VAL);
+        self.primitive("count", REGISTER, MEM_BOT + INT_VAL);
+        self.primitive("dimen", REGISTER, MEM_BOT + DIMEN_VAL);
+        self.primitive("skip", REGISTER, MEM_BOT + GLUE_VAL);
+        self.primitive("muskip", REGISTER, MEM_BOT + MU_VAL);
         // §416
         self.primitive("spacefactor", SET_AUX, HMODE);
         self.primitive("prevdepth", SET_AUX, VMODE);

@@ -67,7 +67,7 @@ impl Globals {
                 self.pop_nest();
                 w = -MAX_DIMEN;
             } else {
-                self.line_break(self.display_widow_penalty());
+                self.line_break(true);
                 // §1146 Calculate the natural width, w, by which the
                 // characters of the final line extend to the right of the
                 // reference point, plus two ems; or set w:=max_dimen if the

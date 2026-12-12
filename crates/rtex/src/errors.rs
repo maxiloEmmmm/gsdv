@@ -41,20 +41,21 @@ pub const FINAL_END: i32 = 9999;
 
 impl Globals {
     /// rtex helper (not in tex.web): stops TeX with a fatal error naming
-    /// the tex.web section `sec` whose code has not been ported yet; goes
-    /// through `fatal_error` (§93) once the log can be written.
+    /// the etex.web section `sec` whose code has not been ported yet
+    /// (etex.web §1–§1378 are tex.web's sections); goes through
+    /// `fatal_error` (§93) once the log can be written.
     /// Example: `unported(1029)` -> `! Emergency stop.` … `(§1029)`.
     pub fn unported(&mut self, sec: u32) -> ! {
         thread_local!(static IN_UNPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if IN_UNPORTED.with(|f| f.replace(true)) {
             // reporting itself reached unported code: stop without printing
             self.update_terminal();
-            eprintln!("! rtex: tex.web §{sec} has not been ported yet.");
+            eprintln!("! rtex: etex.web §{sec} has not been ported yet.");
             self.history = FATAL_ERROR_STOP;
             std::panic::panic_any(JumpOut(FINAL_END));
         }
         let msg: &'static str = Box::leak(
-            format!("rtex has not ported this part of tex.web yet (§{sec}).").into_boxed_str(),
+            format!("rtex has not ported this part of etex.web yet (§{sec}).").into_boxed_str(),
         );
         self.fatal_error(msg)
     }

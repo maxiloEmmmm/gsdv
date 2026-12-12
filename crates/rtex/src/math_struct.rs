@@ -58,6 +58,9 @@ pub const LEFT_NOAD: i32 = VCENTER_NOAD + 1;
 pub const OVER_NOAD: i32 = UNDER_NOAD + 1;
 /// §687 `right_noad`: `type` of a noad for .{right}
 pub const RIGHT_NOAD: i32 = LEFT_NOAD + 1;
+/// §687 (etex.ch) `middle_noad==1`: `subtype` of right noad representing
+/// `\middle`
+pub const MIDDLE_NOAD: i32 = 1;
 /// §687 `under_noad`: `type` of a noad for underlining
 pub const UNDER_NOAD: i32 = FRACTION_NOAD + 1;
 /// §687 `vcenter_noad`: `type` of a noad for .{vcenter}

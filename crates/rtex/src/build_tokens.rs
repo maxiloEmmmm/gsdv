@@ -11,7 +11,15 @@ pub(crate) const POOL: &[&str] = &[];
 /// §468 `font_name_code`: command code for .{fontname}
 pub const FONT_NAME_CODE: i32 = 4;
 /// §468 `job_name_code`: command code for .{jobname}
-pub const JOB_NAME_CODE: i32 = 5;
+pub const JOB_NAME_CODE: i32 = PDFTEX_CONVERT_CODES;
+/// §468 (etex.ch) `etex_convert_base=5`: base for e-TeX's command codes
+pub const ETEX_CONVERT_BASE: i32 = 5;
+/// §468 (etex.ch) `eTeX_revision_code=etex_convert_base`: command code for
+/// `\eTeXrevision`
+pub const ETEX_REVISION_CODE: i32 = ETEX_CONVERT_BASE;
+/// §468 (etex.ch) `etex_convert_codes=etex_convert_base+1`: end of e-TeX's
+/// command codes
+pub const ETEX_CONVERT_CODES: i32 = ETEX_CONVERT_BASE + 1;
 /// §468 `meaning_code`: command code for .{meaning}
 pub const MEANING_CODE: i32 = 3;
 /// §468 `number_code`: command code for .{number}

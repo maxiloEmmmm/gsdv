@@ -18,6 +18,8 @@ pub const SPLIT_BOT_MARK_CODE: i32 = 4;
 pub const SPLIT_FIRST_MARK_CODE: i32 = 3;
 /// §382 `top_mark_code`: the mark in effect at the previous page break
 pub const TOP_MARK_CODE: i32 = 0;
+/// §382 (etex.ch) `marks_code==5`: add this for `\topmarks` etc.
+pub const MARKS_CODE: i32 = 5;
 
 impl Globals {
     /// §366 `expand`: expands the current (expandable) command `cur_cmd`,

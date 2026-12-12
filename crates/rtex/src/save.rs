@@ -12,6 +12,9 @@ pub(crate) const POOL: &[&str] = &[];
 pub const INSERT_TOKEN: i32 = 2;
 /// §268 `level_boundary`: `save_type` corresponding to beginning of group
 pub const LEVEL_BOUNDARY: i32 = 3;
+/// §268 (etex.ch) `restore_sa=4`: `save_type` when sparse array entries
+/// should be restored
+pub const RESTORE_SA: i32 = 4;
 /// §268 `restore_old_value`: `save_type` when a value should be restored later
 pub const RESTORE_OLD_VALUE: i32 = 0;
 /// §268 `restore_zero`: `save_type` when an undefined entry should be restored

@@ -10,6 +10,16 @@ pub(crate) const POOL: &[&str] = &[];
 
 /// §605 `movement_node_size`: number of words per entry in the down and right stacks
 pub const MOVEMENT_NODE_SIZE: i32 = 3;
+/// §616 (etex.ch) `reversed=1`: subtype for an `hlist_node` whose hlist has
+/// been reversed
+pub const REVERSED: i32 = 1;
+/// §616 (etex.ch) `dlist=2`: subtype for an `hlist_node` from display math
+/// mode
+pub const DLIST: i32 = 2;
+/// §616 (etex.ch) `left_to_right=0`: a text direction
+pub const LEFT_TO_RIGHT: i32 = 0;
+/// §616 (etex.ch) `right_to_left=1`: a text direction
+pub const RIGHT_TO_LEFT: i32 = 1;
 /// §608 `d_fixed`: `info` corresponding to a {down} that can't change
 pub const D_FIXED: i32 = 6;
 /// §608 `y_OK`: `info` corresponding to a {down} that can't become a `z`
@@ -38,6 +48,27 @@ pub const NEXT_P: i32 = 15;
 pub const BILLION: f64 = 1000000000.0;
 
 impl Globals {
+    /// §616 (etex.ch) `box_lr(#)==(qo(subtype(#)))`: direction mode of a box.
+    /// Example: a display box -> `dlist`.
+    #[inline]
+    pub fn box_lr(&self, p: i32) -> i32 {
+        qo(self.subtype(p))
+    }
+
+    /// §616 (etex.ch) `set_box_lr(#)(#2)==subtype(#):=qi(#2)`.
+    /// Example: `set_box_lr(b, dlist)` marks a display box.
+    #[inline]
+    pub fn set_box_lr(&mut self, p: i32, v: i32) {
+        self.set_subtype(p, qi(v));
+    }
+
+    /// §616 (etex.ch) `reflected==1-cur_dir`: the opposite of `cur_dir`.
+    /// Example: `cur_dir=left_to_right` -> `right_to_left`.
+    #[inline]
+    pub fn reflected(&self) -> i32 {
+        1 - self.cur_dir
+    }
+
     crate::mem_field!(
         /// §605 `location(#)==mem[#+2].int`: DVI byte number for a movement command.
         location, set_location, int, set_int, 2

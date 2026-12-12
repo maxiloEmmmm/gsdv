@@ -8,6 +8,8 @@ use crate::prelude::*;
 /// values (`self.s("...")`); `get_strings_started` preloads them (§51).
 pub(crate) const POOL: &[&str] = &[];
 
+/// §487 (etex.ch) `unless_code=32`: amount added for `\unless` prefix
+pub const UNLESS_CODE: i32 = 32;
 /// §487 `if_case_code`: `.{ifcase}'
 pub const IF_CASE_CODE: i32 = 16;
 /// §487 `if_cat_code`: `.{ifcat}'

@@ -390,6 +390,10 @@ impl Globals {
         if self.par_shape_ptr() != NULL {
             self.eq_define(PAR_SHAPE_LOC, SHAPE_REF, NULL);
         }
+        if self.inter_line_penalties_ptr() != NULL {
+            // etex.ch
+            self.eq_define(INTER_LINE_PENALTIES_LOC, SHAPE_REF, NULL);
+        }
     }
 
     /// §1075 `box_end`: puts `cur_box` into its context: append it shifted
@@ -783,13 +787,18 @@ impl Globals {
     /// §1096 `end_graf`: ends a paragraph in horizontal mode by
     /// `line_break` (empty paragraphs are dropped).
     ///
-    /// Example: `\par` after text -> `line_break(widow_penalty)`.
+    /// Example: `\par` after text -> `line_break(false)`.
     pub fn end_graf(&mut self) {
         if self.cur_list.mode_field == HMODE {
             if self.cur_list.head_field == self.cur_list.tail_field {
                 self.pop_nest(); // null paragraphs are ignored
             } else {
-                self.line_break(self.widow_penalty());
+                self.line_break(false);
+                // etex.ch: LR_save (eTeX_aux) of the interrupted paragraph
+                if self.cur_list.etex_aux_field != NULL {
+                    self.flush_list(self.cur_list.etex_aux_field);
+                    self.cur_list.etex_aux_field = NULL;
+                }
             }
             self.normal_paragraph();
             self.error_count = 0;

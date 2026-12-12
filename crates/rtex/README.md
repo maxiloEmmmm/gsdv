@@ -1,8 +1,12 @@
 # rtex
 
-A faithful, pure-Rust port of Knuth's `tex.web` (TeX 3.141592653).
-The only specification is `tex.web`; the port keeps its data structures,
-procedures and state transitions as they are, section by section.
+A faithful, pure-Rust port of Knuth's `tex.web` (TeX 3.141592653) with
+e-TeX 2.6 (`etex.ch`) and the pdfTeX primitives `\expanded` and
+`\pdfstrcmp`. The only specifications are `tex.web`, `etex.ch` and (for
+those two primitives) `pdftex.web`; the port keeps their data structures,
+procedures and state transitions as they are, section by section. The
+e-TeX part — modes, module split, work status and the map of every
+etex.ch change block — is described in [`ETEX.md`](ETEX.md).
 
 ## Porting principles
 
@@ -11,8 +15,11 @@ procedures and state transitions as they are, section by section.
   `input_stack`, `nest`, `font_info`, `trie`, `dvi_buf`. Algorithms, integer
   arithmetic, overflow checks and error recovery are copied, not improved.
 - **Section numbers.** Every Rust function, struct, field and constant names
-  its tex.web section in its doc comment (`/// §366 expand`). Rust function
-  names are the WEB procedure names in snake_case.
+  its section in its doc comment (`/// §366 expand`). Numbers are those of
+  etex.web (tex.web merged with etex.ch): §1–§1378 are tex.web's own
+  sections — a change by etex.ch is marked `(etex.ch)` — and §1379–§1601
+  are e-TeX's chapter [53a]; the pdfTeX primitives cite `pdftex.web §N`.
+  Rust function names are the WEB procedure names in snake_case.
 - **Two constant sets, one switch.** `constants.rs` holds §11/§12. Default
   values are those printed in tex.web; the cargo feature `trip` applies the
   values tripman.tex prescribes (`mem_min=mem_bot=1`, `mem_top=mem_max=3000`,
@@ -73,8 +80,8 @@ procedures and state transitions as they are, section by section.
 - **Pascal `var` files.** `a_open_in(&mut file, path)` etc. take the file
   and the name explicitly (§27/§28); `input_ln` names its file with
   `io::InFile` (`TermIn`, `Input(i)`, `Read(i)`).
-- **Not yet ported code** calls `self.unported(N)` with the tex.web section
-  number: a fatal stop that names the section, never silent output.
+- **Not yet ported code** calls `self.unported(N)` with the etex.web
+  section number: a fatal stop that names the section, never silent output.
 - **Integer overflow.** Pascal `integer` overflow (e.g. `\advance` past
   2^31-1, negating -2^31) wraps as in the 32-bit C implementations of TeX
   (`wrapping_*` in `arith.rs` and the scanner); tex.web's own overflow
@@ -151,11 +158,23 @@ procedures and state transitions as they are, section by section.
 | `main_program` | [51] The main program | §1330–§1337 |
 | `debug` | [52] Debugging | §1338–§1339 |
 | `extensions` | [53] Extensions | §1340–§1378 |
+| `etex_mode` | [53a] e-TeX: modes, primitives, items | §1379–§1391, §1394–§1405 |
+| `etex_trace` | [53a] e-TeX: group and conditional tracing | §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512 |
+| `etex_tokens` | [53a] e-TeX: general texts, `\detokenize` | §1413–§1419 |
+| `etex_texxet` | [53a] e-TeX: `\middle`, TeX--XeT | §1428–§1481 |
+| `etex_pseudo` | [53a] e-TeX: `\scantokens`, `\readline` | §1482–§1496 |
+| `etex_cond` | [53a] e-TeX: conditionals, `\protected` | §1497–§1507 |
+| `etex_expr` | [53a] e-TeX: expressions | §1513–§1543 |
+| `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
+| `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
+| `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp` | pdftex.web §494–§498, §686, §1537 |
 
 ## Progress
 
-Every procedure of tex.web §1–§1379 is ported (no `unported(N)` stub is
-left). The chapters were ported in parallel and merged; this phase covered
+Every procedure of tex.web §1–§1379 is ported. The e-TeX port is in
+progress; `ETEX.md` lists which etex.ch changes and [53a] procedures are
+done (the others are `unported(N)` stubs reachable only in extended mode).
+The tex.web chapters were ported in parallel and merged; this phase covered
 §1–§538 (except the font, DVI and typesetting chapters), §1029–§1054
 (`main_control` with the whole §1045 dispatch and the inner loop),
 §1208–§1298 (`prefixed_command`, assignments, `\message`, `\show…`) and

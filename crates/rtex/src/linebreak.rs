@@ -72,7 +72,9 @@ impl Globals {
     /// §848 (get ready), §863 (find optimal breakpoints), §876 and §865.
     /// Example: a paragraph `a b c` with `\hsize` wide enough ->
     /// one line box appended, `prev_graf` advanced by 1.
-    pub fn line_break(&mut self, final_widow_penalty: i32) {
+    /// etex.ch §814: `d` is true for partial paragraphs preceding display
+    /// math mode (`\displaywidowpenalty`/`\displaywidowpenalties` apply).
+    pub fn line_break(&mut self, d: bool) {
         // §862 Local variables for line breaking
         let mut auto_breaking: bool; // is node `cur_p` outside a formula?
         let mut prev_p: i32; // helps to determine when glue nodes are breakpoints
@@ -584,7 +586,7 @@ impl Globals {
         // §876 Break the paragraph at the chosen breakpoints, justify the
         // resulting lines to the correct widths, and append them to the
         // current vertical list
-        self.post_line_break(final_widow_penalty);
+        self.post_line_break(d);
 
         // §865 Clean up the memory by removing the break nodes
         self.clean_up_break_nodes();

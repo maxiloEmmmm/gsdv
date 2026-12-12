@@ -303,6 +303,11 @@ impl Globals {
         self.print_two(self.sys_time / 60);
         self.print_char(b':' as i32);
         self.print_two(self.sys_time % 60);
+        if self.etex_ex() {
+            // etex.ch
+            self.wlog_cr();
+            self.wlog(b"entering extended mode");
+        }
         self.input_stack[self.input_ptr] = self.cur_input; // make sure bottom level is in memory
         self.print_nl("**");
         let mut l = self.input_stack[0].limit_field; // last position of first line

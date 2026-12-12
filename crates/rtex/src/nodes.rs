@@ -56,6 +56,32 @@ pub const WHATSIT_NODE: i32 = 8;
 pub const AFTER: i32 = 1;
 /// §147 `before`: `subtype` for math node that introduces a formula
 pub const BEFORE: i32 = 0;
+/// §147 (etex.ch) `begin_LR_type(#)==(#-after+before)`: the begin code
+/// matching end code `x`. Example: `begin_lr_type(END_L_CODE) -> BEGIN_L_CODE`.
+#[inline]
+pub const fn begin_lr_type(x: i32) -> i32 {
+    x - AFTER + BEFORE
+}
+/// §147 (etex.ch) `M_code=2`
+pub const M_CODE: i32 = 2;
+/// §147 (etex.ch) `begin_M_code=M_code+before`: `subtype` for `\beginM` node
+pub const BEGIN_M_CODE: i32 = M_CODE + BEFORE;
+/// §147 (etex.ch) `end_M_code=M_code+after`: `subtype` for `\endM` node
+pub const END_M_CODE: i32 = M_CODE + AFTER;
+/// §147 (etex.ch) `L_code=4`
+pub const L_CODE: i32 = 4;
+/// §147 (etex.ch) `begin_L_code=L_code+begin_M_code`: `subtype` for
+/// `\beginL` node
+pub const BEGIN_L_CODE: i32 = L_CODE + BEGIN_M_CODE;
+/// §147 (etex.ch) `end_L_code=L_code+end_M_code`: `subtype` for `\endL` node
+pub const END_L_CODE: i32 = L_CODE + END_M_CODE;
+/// §147 (etex.ch) `R_code=L_code+L_code`
+pub const R_CODE: i32 = L_CODE + L_CODE;
+/// §147 (etex.ch) `begin_R_code=R_code+begin_M_code`: `subtype` for
+/// `\beginR` node
+pub const BEGIN_R_CODE: i32 = R_CODE + BEGIN_M_CODE;
+/// §147 (etex.ch) `end_R_code=R_code+end_M_code`: `subtype` for `\endR` node
+pub const END_R_CODE: i32 = R_CODE + END_M_CODE;
 /// §147 `math_node`: `type` of a math node
 pub const MATH_NODE: i32 = 9;
 /// §149 `a_leaders`: `subtype` for aligned leaders
@@ -321,6 +347,22 @@ impl Globals {
         /// §142 `adjust_ptr == mark_ptr`: vertical list moved out of horizontal list.
         adjust_ptr, set_adjust_ptr, int, set_int, 1
     );
+
+    /// §147 (etex.ch) `end_LR(#)==odd(subtype(#))`: is math node `p` an
+    /// end node (`\endM`, `\endL`, `\endR`, or `after`)?
+    /// Example: `\endL` node -> `true`.
+    #[inline]
+    pub fn end_lr(&self, p: i32) -> bool {
+        odd(self.subtype(p))
+    }
+
+    /// §147 (etex.ch) `end_LR_type(#)==(L_code*(subtype(#) div L_code)+end_M_code)`:
+    /// the end code matching math node `p`.
+    /// Example: `\beginR` node -> `end_R_code`.
+    #[inline]
+    pub fn end_lr_type(&self, p: i32) -> i32 {
+        L_CODE * (self.subtype(p) / L_CODE) + END_M_CODE
+    }
 
     /// §143 `lig_char(#) == #+1`: the word where the ligature is to be found.
     /// Example: `lig_char(100) -> 101`.

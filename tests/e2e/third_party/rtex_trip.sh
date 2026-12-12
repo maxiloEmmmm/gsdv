@@ -90,11 +90,12 @@ echo_input "$work/tripin.fot" "" '\input trip'
 echo_input "$work/trip.fot" ' &trip  trip '
 
 # Step 5 masks: (a) the date in the banner, the format identifier and the
-# DVI comment; (f) string statistics. The program name in the banner is
-# masked too: tex.web §2 reserves "TeX" for systems that pass this test.
+# DVI comment; (f) string statistics. The program name and the e-TeX
+# version suffix in the banner are masked too: tex.web §2 reserves "TeX"
+# for systems that pass this test.
 normalize() {
   sed -E \
-    -e '1s/^This is [A-Za-z]+, Version/This is TeX, Version/' \
+    -e '1s/^This is [A-Za-z]+, Version 3\.141592653(-[0-9.]+)?/This is TeX, Version 3.141592653/' \
     -e '1s/  [0-9]{1,2} [A-Z]{3} [0-9]+ [0-9]{2}:[0-9]{2}$/  DATE/' \
     -e 's/\(preloaded format=([^ ]*) [0-9]+\.[0-9]+\.[0-9]+\)/(preloaded format=\1 DATE)/' \
     -e "s/^' TeX output [0-9.]+:[0-9]+'\$/' TeX output DATE'/" \

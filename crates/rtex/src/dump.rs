@@ -170,6 +170,15 @@ impl Globals {
 
         // §1307 Dump constants for consistency check
         self.dump_int(pool_check_sum()); // @$
+        // §1385 Dump the e-TeX state
+        self.dump_int(self.etex_mode);
+        for j in 0..ETEX_STATES {
+            self.set_etex_state(j, 0); // disable all enhancements
+        }
+        // §1493
+        while self.pseudo_files != NULL {
+            self.pseudo_close(); // flush pseudo files
+        }
         self.dump_int(MEM_BOT);
         self.dump_int(MEM_TOP);
         self.dump_int(EQTB_SIZE);
@@ -199,6 +208,11 @@ impl Globals {
         self.var_used = 0;
         self.dump_int(self.lo_mem_max);
         self.dump_int(self.rover);
+        if self.etex_ex() {
+            for k in INT_VAL..=TOK_VAL {
+                self.dump_int(self.sa_root[k as usize]);
+            }
+        }
         let mut p = MEM_BOT;
         let mut q = self.rover;
         let mut x = 0;
@@ -411,6 +425,7 @@ impl Globals {
             self.init_trie();
         }
         self.dump_int(self.trie_max);
+        self.dump_int(self.hyph_start); // etex.ch
         for k in 0..=self.trie_max {
             self.dump_hh(self.trie[k]);
         }
@@ -463,6 +478,13 @@ impl Globals {
             if x != pool_check_sum() {
                 return Err(BadFmt); // check that strings are the same
             }
+            // §1386 Undump the e-TeX state
+            self.etex_mode = self.undump(0, 1)?;
+            if self.etex_ex() {
+                self.init_etex_extended_vars(); // §1548
+            } else {
+                self.init_etex_compat_vars(); // §1547
+            }
             x = self.undump_int();
             if x != MEM_BOT {
                 return Err(BadFmt);
@@ -503,6 +525,11 @@ impl Globals {
             // §1312 Undump the dynamic memory
             self.lo_mem_max = self.undump(LO_MEM_STAT_MAX + 1000, HI_MEM_STAT_MIN - 1)?;
             self.rover = self.undump(LO_MEM_STAT_MAX + 1, self.lo_mem_max)?;
+            if self.etex_ex() {
+                for k in INT_VAL..=TOK_VAL {
+                    self.sa_root[k as usize] = self.undump(NULL, self.lo_mem_max)?;
+                }
+            }
             let mut p = MEM_BOT;
             let mut q = self.rover;
             loop {
@@ -627,6 +654,7 @@ impl Globals {
             }
             let mut j = self.undump_size(0, TRIE_SIZE, "trie size")?;
             self.trie_max = j; // init..tini
+            self.hyph_start = self.undump(0, j)?; // etex.ch
             for k in 0..=j {
                 self.trie[k] = self.undump_hh();
             }

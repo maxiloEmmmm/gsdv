@@ -24,6 +24,10 @@ pub struct ListStateRecord {
     pub ml_field: i32,
     /// `aux_field`: `prev_depth` / `space_factor`+`clang` / `incompleat_noad`.
     pub aux_field: MemoryWord,
+    /// §212 (etex.ch) `eTeX_aux_field`: auxiliary data for e-TeX, known as
+    /// `LR_save` (vertical modes), `LR_box` (display math mode) and
+    /// `delim_ptr` (math mode).
+    pub etex_aux_field: i32,
 }
 
 /// §300 `in_state_record`: the state of one input level.
@@ -695,6 +699,68 @@ pub struct Globals {
     pub write_open: [bool; 18],
     /// §1345 `write_loc`: `eqtb` address of `\write`.
     pub write_loc: i32,
+    /// §982 (etex.ch) `last_node_type`: used to implement `\lastnodetype`.
+    pub last_node_type: i32,
+    /// §1383 `eTeX_mode`: `0..1`, identifies compatibility and extended mode.
+    pub etex_mode: i32,
+    /// §1391 `eof_seen`: `array[1..max_in_open] of boolean`, has eof been
+    /// seen?
+    pub eof_seen: PArray<bool>,
+    /// §1436 `LR_ptr`: stack of LR codes for `hpack`, `ship_out`, and
+    /// `init_math`.
+    pub lr_ptr: i32,
+    /// §1436 `LR_problems`: counts missing begins and ends.
+    pub lr_problems: i32,
+    /// §1436 `cur_dir`: current text direction.
+    pub cur_dir: i32,
+    /// §1485 `pseudo_files`: stack of pseudo files.
+    pub pseudo_files: i32,
+    /// §1508 `grp_stack`: `array[0..max_in_open] of save_pointer`, initial
+    /// `cur_boundary`.
+    pub grp_stack: PArray<i32>,
+    /// §1508 `if_stack`: `array[0..max_in_open] of pointer`, initial
+    /// `cond_ptr`.
+    pub if_stack: PArray<i32>,
+    /// §1549 `max_reg_num`: largest allowed register number.
+    pub max_reg_num: i32,
+    /// §1549 `max_reg_help_line`: first line of help message (a WEB string
+    /// constant, see README "Strings").
+    pub max_reg_help_line: &'static str,
+    /// §1551 `sa_root`: `array[int_val..mark_val] of pointer`, roots of
+    /// sparse arrays (`sa_mark==sa_root[mark_val]`).
+    pub sa_root: [i32; 7],
+    /// §1551 `cur_ptr`: value returned by `new_index` and `find_sa_element`.
+    pub cur_ptr: i32,
+    /// §1551 `sa_null`: two `null` pointers.
+    pub sa_null: MemoryWord,
+    /// §1571 `sa_chain`: chain of saved sparse array entries.
+    pub sa_chain: i32,
+    /// §1571 `sa_level`: group level for `sa_chain`.
+    pub sa_level: i32,
+    /// §1578 `last_line_fill`: the `par_fill_skip` glue node of the new
+    /// paragraph.
+    pub last_line_fill: i32,
+    /// §1578 `do_last_line_fit`: special algorithm for last line of
+    /// paragraph?
+    pub do_last_line_fit: bool,
+    /// §1578 `active_node_size`: number of words in active nodes.
+    pub active_node_size: i32,
+    /// §1578 `fill_width`: `array[0..2] of scaled`, infinite stretch
+    /// components of `par_fill_skip`.
+    pub fill_width: [i32; 3],
+    /// §1578 `best_pl_short`: `array[very_loose_fit..tight_fit] of scaled`,
+    /// `shortfall` corresponding to `minimal_demerits`.
+    pub best_pl_short: [i32; 4],
+    /// §1578 `best_pl_glue`: `array[very_loose_fit..tight_fit] of scaled`,
+    /// corresponding glue stretch or shrink.
+    pub best_pl_glue: [i32; 4],
+    /// §1593 `hyph_start`: root of the packed trie for `hyph_codes`.
+    pub hyph_start: i32,
+    /// §1593 `hyph_index`: pointer to hyphenation codes for `cur_lang`.
+    pub hyph_index: i32,
+    /// §1594 `disc_ptr`: `array[copy_code..vsplit_code] of pointer`, list
+    /// pointers (`tail_page_disc`, `page_disc`, `split_disc`).
+    pub disc_ptr: PArray<i32>,
 }
 
 impl Globals {
@@ -1027,6 +1093,31 @@ impl Globals {
             write_file: files(0, 15),
             write_open: [false; 18],
             write_loc: 0,
+            last_node_type: 0,
+            etex_mode: 0,
+            eof_seen: PArray::new(1, MAX_IN_OPEN, false),
+            lr_ptr: 0,
+            lr_problems: 0,
+            cur_dir: 0,
+            pseudo_files: 0,
+            grp_stack: PArray::new(0, MAX_IN_OPEN, 0),
+            if_stack: PArray::new(0, MAX_IN_OPEN, 0),
+            max_reg_num: 0,
+            max_reg_help_line: "",
+            sa_root: [0; 7],
+            cur_ptr: 0,
+            sa_null: MemoryWord(0),
+            sa_chain: 0,
+            sa_level: 0,
+            last_line_fill: 0,
+            do_last_line_fit: false,
+            active_node_size: 0,
+            fill_width: [0; 3],
+            best_pl_short: [0; 4],
+            best_pl_glue: [0; 4],
+            hyph_start: 0,
+            hyph_index: 0,
+            disc_ptr: PArray::new(COPY_CODE, VSPLIT_CODE, 0),
         })
     }
 
@@ -1085,6 +1176,7 @@ impl Globals {
         self.cur_list.aux_field.set_sc(IGNORE_DEPTH); // prev_depth
         self.cur_list.ml_field = 0;
         self.cur_list.pg_field = 0;
+        self.cur_list.etex_aux_field = NULL; // etex.ch: eTeX_aux:=null
         self.shown_mode = 0;
         // §991 Start a new current page
         self.page_contents = EMPTY;
@@ -1093,6 +1185,7 @@ impl Globals {
         self.last_glue = MAX_HALFWORD;
         self.last_penalty = 0;
         self.last_kern = 0;
+        self.last_node_type = -1; // etex.ch
         self.page_so_far[7] = 0; // page_depth
         self.page_max_depth = 0;
         // §254
@@ -1202,6 +1295,22 @@ impl Globals {
         self.format_ident = 0;
         // §1343
         self.write_open = [false; 18];
+        // §1437
+        self.lr_ptr = NULL;
+        self.lr_problems = 0;
+        self.cur_dir = LEFT_TO_RIGHT;
+        // §1486
+        self.pseudo_files = NULL;
+        // §1552
+        self.sa_root[MARK_VAL as usize] = NULL; // sa_mark:=null
+        self.sa_null.set_lh(NULL);
+        self.sa_null.set_rh(NULL);
+        // §1571
+        self.sa_chain = NULL;
+        self.sa_level = LEVEL_ZERO;
+        // §1595
+        self.disc_ptr[LAST_BOX_CODE] = NULL; // page_disc:=null
+        self.disc_ptr[VSPLIT_CODE] = NULL; // split_disc:=null
 
         // ---- Initialize table entries (done by INITEX only) ----
         // §164
@@ -1282,6 +1391,10 @@ impl Globals {
         self.set_equiv(PAR_SHAPE_LOC, NULL); // par_shape_ptr:=null
         self.set_eq_type(PAR_SHAPE_LOC, SHAPE_REF);
         self.set_eq_level(PAR_SHAPE_LOC, LEVEL_ONE);
+        for k in ETEX_PEN_BASE..ETEX_PENS {
+            // etex.ch: the penalties arrays start out like \parshape
+            self.eqtb[k] = self.eqtb[PAR_SHAPE_LOC];
+        }
         for k in OUTPUT_ROUTINE_LOC..=TOKS_BASE + 255 {
             self.eqtb[k] = self.eqtb[UNDEFINED_CONTROL_SEQUENCE];
         }
@@ -1402,5 +1515,15 @@ impl Globals {
         self.set_eq_level(END_WRITE, LEVEL_ONE);
         self.set_eq_type(END_WRITE, OUTER_CALL);
         self.set_equiv(END_WRITE, NULL);
+        // §1384
+        self.etex_mode = 0; // initially we are in compatibility mode
+        self.init_etex_compat_vars(); // §1547
+        // §1553
+        for i in INT_VAL..=TOK_VAL {
+            self.sa_root[i as usize] = NULL;
+        }
+        // §1592
+        self.trie_r[0] = 0; // hyph_root:=0
+        self.hyph_start = 0;
     }
 }

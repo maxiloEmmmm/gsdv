@@ -18,10 +18,11 @@ impl Globals {
     /// §877 `post_line_break`: once the best breakpoints are known
     /// (`best_bet`), justifies each line to its width, appends the line
     /// boxes and interline penalties to the vertical list, and updates
-    /// `prev_graf`. `final_widow_penalty` is added before the last line.
+    /// `prev_graf`. etex.ch: `d` is true for a partial paragraph before a
+    /// display (the display widow penalties apply to its last line).
     /// Example: breaks after "a" and at the end of "a b" -> two boxes,
     /// `prev_graf += 2`.
-    pub fn post_line_break(&mut self, final_widow_penalty: i32) {
+    pub fn post_line_break(&mut self, d: bool) {
         let mut q: i32; // temporary registers for list manipulation
         let mut r: i32;
         let mut s: i32;
@@ -166,12 +167,44 @@ impl Globals {
 
             // §890 Append a penalty node, if a nonzero penalty is appropriate
             if cur_line + 1 != self.best_line {
-                pen = self.inter_line_penalty();
-                if cur_line == self.cur_list.pg_field + 1 {
+                // etex.ch: the penalties arrays override the single values
+                q = self.inter_line_penalties_ptr();
+                if q != NULL {
+                    r = cur_line;
+                    if r > self.penalty(q) {
+                        r = self.penalty(q);
+                    }
+                    pen = self.penalty(q + r);
+                } else {
+                    pen = self.inter_line_penalty();
+                }
+                q = self.club_penalties_ptr();
+                if q != NULL {
+                    r = cur_line - self.cur_list.pg_field;
+                    if r > self.penalty(q) {
+                        r = self.penalty(q);
+                    }
+                    pen += self.penalty(q + r);
+                } else if cur_line == self.cur_list.pg_field + 1 {
                     pen += self.club_penalty();
                 }
-                if cur_line + 2 == self.best_line {
-                    pen += final_widow_penalty;
+                if d {
+                    q = self.display_widow_penalties_ptr();
+                } else {
+                    q = self.widow_penalties_ptr();
+                }
+                if q != NULL {
+                    r = self.best_line - cur_line - 1;
+                    if r > self.penalty(q) {
+                        r = self.penalty(q);
+                    }
+                    pen += self.penalty(q + r);
+                } else if cur_line + 2 == self.best_line {
+                    if d {
+                        pen += self.display_widow_penalty();
+                    } else {
+                        pen += self.widow_penalty();
+                    }
                 }
                 if disc_break {
                     pen += self.broken_penalty();

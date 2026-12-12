@@ -207,6 +207,7 @@ impl Globals {
                 }
                 self.last_penalty = 0;
                 self.last_kern = 0;
+                self.last_node_type = self.type_(p) + 1; // etex.ch
                 if self.type_(p) == GLUE_NODE {
                     self.last_glue = self.glue_ptr(p);
                     self.add_glue_ref(self.last_glue);
@@ -835,6 +836,7 @@ impl Globals {
         self.last_glue = MAX_HALFWORD;
         self.last_penalty = 0;
         self.last_kern = 0;
+        self.last_node_type = -1; // etex.ch
         self.page_so_far[7] = 0; // page_depth
         self.page_max_depth = 0;
         if q != HOLD_HEAD {
