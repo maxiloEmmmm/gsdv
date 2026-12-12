@@ -254,6 +254,52 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// Stop a live node because its settings changed: the NMK settings save (O-63) and a
+    /// node's own Set model / provider / CLI (O-70) take this one path. The stop is journaled
+    /// with its reason and whether a turn was running; a turn it cuts off is handled like an
+    /// interrupted one: that turn's batch goes back to the front of the mailbox after a note,
+    /// and the restarted process gets them. A node not live is stopped plainly.
+    /// Example: k2 busy on its release note when the user sets its model -> `stop {reason:
+    /// "settings", scope: "node", busy: true}`, after the restart k2 reads 「上一轮因这个节点的设置
+    /// 变更被结束…」 and the release note again.
+    pub(in crate::workspace::nmk) fn stop_nmk_node_for_settings(
+        &mut self,
+        index: usize,
+        id: &str,
+        change: super::SettingsChange,
+    ) {
+        if !self.nmk_host_running(index, id) {
+            self.stop_nmk_node(index, id);
+            return;
+        }
+        let Some(slot) = self.slots.get_mut(index) else {
+            return;
+        };
+        let Some(view) = slot.nmk.as_mut() else {
+            return;
+        };
+        let busy = view.live.get(id).is_some_and(|node| node.busy);
+        crate::nmk_journal::record(
+            &slot.data.path,
+            NmkEvent::Stop,
+            serde_json::json!({"agent": id, "reason": crate::nmk_journal::STOP_SETTINGS,
+                "scope": change.as_str(), "busy": busy}),
+        );
+        let mailbox = view.mailboxes.entry(id.to_owned()).or_default();
+        // Only a turn still running is cut off; an ended one already consumed its batch.
+        let batch = std::mem::take(&mut mailbox.unconfirmed);
+        if busy {
+            let mut again = vec![crate::nmk_mailbox::MailEntry::recovery(
+                change.note().to_owned(),
+            )];
+            again.extend(batch);
+            mailbox.requeue(again);
+        }
+        view.idle_since.remove(id);
+        view.live.remove(id);
+        view.statuses.insert(id.to_owned(), "Stopped".into());
+    }
+
     /// Accept an asynchronous launch only if its node generation is still live. Example: close workspace while starting.
     pub(in crate::workspace::nmk) fn nmk_terminal_spawned(
         &mut self,

@@ -1,6 +1,7 @@
 //! Apply node menu actions to the selected logical agent and its native terminal.
 use super::*;
 use crate::nmk_model::NmkAgentAction;
+use crate::workspace::nmk::nodes::SettingsChange;
 
 /// Normalize an optional text override. Example: a whitespace-only model restores the provider default.
 fn setting_text(text: Option<String>) -> Option<String> {
@@ -86,7 +87,7 @@ impl WorkspaceRuntime {
                 self.mark_nmk_topology_dirty(index);
                 // Provider-specific sessions survive switching back and forth. Opening a fresh session is an explicit command.
                 if self.nmk_host_running(index, id) {
-                    self.stop_nmk_node(index, id);
+                    self.stop_nmk_node_for_settings(index, id, SettingsChange::Node);
                     self.start_nmk_node(index, id)?;
                 }
                 return Ok(());
@@ -128,7 +129,7 @@ impl WorkspaceRuntime {
                     self.mark_nmk_topology_dirty(index);
                 }
                 if running && (saved || pinned) && live != desired {
-                    self.stop_nmk_node(index, id);
+                    self.stop_nmk_node_for_settings(index, id, SettingsChange::Node);
                     self.start_nmk_node(index, id)?;
                 }
                 return Ok(());
@@ -139,7 +140,8 @@ impl WorkspaceRuntime {
             self.slots[index].data.nmk.set_agent_config(id, config);
             self.mark_workspace_store_dirty();
             if self.nmk_host_running(index, id) {
-                self.stop_nmk_node(index, id);
+                // A settings restart, like saving the NMK settings (O-70): a cut-off turn is re-sent.
+                self.stop_nmk_node_for_settings(index, id, SettingsChange::Node);
                 self.start_nmk_node(index, id)?;
             }
         }

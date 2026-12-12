@@ -207,6 +207,20 @@ pub async fn switch(
     Ok((tree, markers, to.branch))
 }
 
+/// What a K is told about requirement documents among its conflict markers (design 21, O-69):
+/// the branch carries an older copy of them (e.g. cut before the user rewrote the trunk), and
+/// the target branch's version is the one. Empty when no marker is under `gsdv-spec/`.
+/// Example: ("main", ["gsdv-spec/ps/a.md", "src/a.rs"]) -> " For files under gsdv-spec/ take
+/// main's version (git checkout main -- <file>): documents change only through N."
+pub fn spec_conflict_note(trunk: &str, markers: &[String]) -> String {
+    if !markers.iter().any(|file| file.starts_with(SPEC_PREFIX)) {
+        return String::new();
+    }
+    format!(
+        " For files under gsdv-spec/ take {trunk}'s version (git checkout {trunk} -- <file>): documents change only through N."
+    )
+}
+
 /// Files of a tree still holding conflict markers, e.g. after a trunk merge left src/a.rs.
 pub async fn unresolved(path: &Path) -> Result<Vec<String>> {
     let listed = git(path, &["diff", "--name-only", "--diff-filter=U"], &[]).await?;
@@ -301,7 +315,8 @@ pub async fn check_result(
         }
     }
     let merged = match nmk_trunk::merge_tree(tree, trunk, &head).await? {
-        Merged::Clean(merged) => merged,
+        // Only old copies of N's documents conflict: the candidate takes the trunk's (O-69).
+        Merged::Clean(merged) | Merged::TrunkSpec(merged, _) => merged,
         Merged::Conflict(conflicts) => {
             // Hand the conflict to the K the way a return does: the trunk merged in, markers left.
             let _ = git_exit(tree, &["merge", "--no-edit", "-q", trunk], &[]).await?;

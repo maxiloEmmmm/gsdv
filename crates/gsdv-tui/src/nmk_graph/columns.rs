@@ -37,6 +37,11 @@ pub(super) struct Columns {
 }
 
 impl Columns {
+    /// The selected path, one row index per level, e.g. [orbit-web, its project, a task].
+    pub(super) fn path(&self) -> &[usize] {
+        &self.path
+    }
+
     /// Index the loaded hierarchy and restore the most specific surviving selection.
     /// Example: if a selected step is removed, select its task.
     pub(super) fn sync(&mut self, previous: &[Node], graph: &Graph) {

@@ -69,6 +69,9 @@ pub struct Synced {
     pub applied: Vec<Applied>,
     /// Branches left out.
     pub conflicts: Vec<Conflict>,
+    /// Branches merged with the target branch's version of their conflicting requirement
+    /// documents (O-69), as "change/worker", e.g. ["c40/k2"].
+    pub spec_taken: Vec<String>,
 }
 
 /// Where a lane's trial worktree lives (design 2.5): `<dir>/trial/<repo-key>/<branch-key>`,
@@ -145,6 +148,7 @@ pub async fn sync(
     let mut head = trunk.to_owned();
     let mut applied: Vec<Applied> = Vec::new();
     let mut conflicts = Vec::new();
+    let mut spec_taken = Vec::new();
     for (done, entry) in entries.iter().enumerate() {
         progress(
             done,
@@ -156,8 +160,13 @@ pub async fn sync(
             applied.push((entry.change_id.clone(), entry.worker.clone(), files));
             continue;
         }
-        match nmk_trunk::merge_tree(repo, &head, &entry.head).await? {
-            Merged::Clean(tree) => {
+        let merged = nmk_trunk::merge_tree(repo, &head, &entry.head).await?;
+        if matches!(merged, Merged::TrunkSpec(..)) {
+            // Only old copies of N's documents were in the way; the trunk's version is in.
+            spec_taken.push(format!("{}/{}", entry.change_id, entry.worker));
+        }
+        match merged {
+            Merged::Clean(tree) | Merged::TrunkSpec(tree, _) => {
                 let subject = entry.subject();
                 let args = [
                     "commit-tree",
@@ -175,10 +184,10 @@ pub async fn sync(
             Merged::Conflict(paths) => {
                 // Does it merge into the trunk by itself? Then only other deliveries are in
                 // the way.
-                let alone = matches!(
-                    nmk_trunk::merge_tree(repo, trunk, &entry.head).await?,
-                    Merged::Clean(_)
-                );
+                let alone = nmk_trunk::merge_tree(repo, trunk, &entry.head)
+                    .await?
+                    .tree()
+                    .is_some();
                 let mut behind: Vec<String> = applied
                     .iter()
                     .filter(|(_, _, touched)| touched.iter().any(|file| files.contains(file)))
@@ -231,5 +240,6 @@ pub async fn sync(
         }),
         applied,
         conflicts,
+        spec_taken,
     })
 }

@@ -219,7 +219,9 @@ impl NmkEvent {
     }
 }
 
-/// `reason` of a `stop` row: a save of the NMK settings stopped every running agent (O-63).
+/// `reason` of a `stop` row: a settings change restarted the agent, the row's `scope` says
+/// which: `workspace` (a save of the NMK settings stops every running agent, O-63) or `node`
+/// (its own Set model / provider / CLI, O-70).
 pub const STOP_SETTINGS: &str = "settings";
 
 /// Longest string kept per field, e.g. a result body is cut to 240 chars.

@@ -85,6 +85,10 @@
 #    （全局视图、待验交付的 N），pull 之后待验交付被告知重新试用、试用目录按新头重建；O-66 用户
 #    `git pull --rebase` 改写 NMK 的规格提交：journal trunk_rewritten、在途 K 收到通知、不先合入也能交付
 #    （不当成改了文档、不互相「含有对方的提交」）、快照经 refs/nmk/snap 保活（gc 后可读），合入后清掉。
+# 第九轮（接着第八轮的现场，同一段）：O-68 交付送到 N 时已落后远端，交付正文带「落后」；O-69 已交付分支的旧规格
+#    副本与之后的规格写入 / rebase 冲突时 gsdv 取 main 的文档，不撤回交付，已交付的 K 收到「交付照常」，合入不带回
+#    旧文档；O-71 rebase 之后 F7（NMK 视图切换）就识别改写；O-70 节点级 Set model 切断一轮时记 stop（settings /
+#    node）并重投被切断的批次；O-63 保存 NMK 设置时被切断的批次同样重投。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -915,6 +919,10 @@ begin
     # 重启后收到被打断的那一轮。
     busy_k = kids['ds0001']
     rows = journal.size
+    # 这一轮消费的批次：M 的一条 note 送到后 K 开始长轮次（第九轮：被切断的批次要随说明重投）。
+    cut = "r8 设置保存前送到的 note #{busy_k}"
+    cli(wm1, 'tell', busy_k, cut, '--change', changes['ds0001'])
+    received(busy_k, cut)
     File.delete(prefix(busy_k) + '.busy-done') rescue nil
     File.write(prefix(busy_k) + '.busy', '30')
     until_true("#{busy_k} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == busy_k } }
@@ -934,10 +942,11 @@ begin
     stopped = until_true("no settings stop for #{busy_k}") do
       journal.drop(rows).find { |row| row['ev'] == 'stop' && row['agent'] == busy_k && row['reason'] == 'settings' }
     end
-    fail("stop row #{stopped}") unless stopped['busy'] == true
+    fail("stop row #{stopped}") unless stopped['busy'] == true && stopped['scope'] == 'workspace'
     fail('the running m1 was stopped without a journal row') unless journal.drop(rows).any? { |row| row['ev'] == 'stop' && row['agent'] == 'm1' && row['reason'] == 'settings' }
     received(busy_k, '上一轮因 NMK 设置变更被结束', 60)
-    puts "PASS O-63: saving NMK settings journals stop (reason settings) for every running agent; #{busy_k}, stopped mid-turn, gets that turn back with a note"
+    until_true("#{busy_k} did not get the cut-off batch again") { count(busy_k, cut) >= 2 }
+    puts "PASS O-63: saving NMK settings journals stop (reason settings, scope workspace) for every running agent; #{busy_k}, stopped mid-turn, gets that turn's batch back after a note"
 
     # O-66（11:49:28 用户 `git pull --rebase` 改写 NMK 的规格提交，11:52:37 k2 的交付被当成改了需求文档）。
     ks = kids.transform_values { |k| identity(k) }
@@ -1026,6 +1035,134 @@ begin
     fail('the other change lost its snapshot ref') if git(delta, 'for-each-ref', "refs/nmk/snap/#{changes['ds0002']}/").empty?
     fail("#{c1} not on main") unless git(delta, 'show', "main:#{c1}.txt") == "#{c1} work\n" && git(delta, 'show', 'main:mate2.txt').include?('teammate')
     puts "PASS O-66: #{c1} lands on the pulled main; its snapshot refs are gone, #{changes['ds0002']}'s stay"
+
+    # 第九轮（orbit 15:10–18:17，接着用上面的 delta、bare 远端与同事克隆）：O-68 交付送到 N 时本地 main 已落后
+    # 远端，交付正文自己带「落后」；O-69 已交付的分支带着改写前的旧规格副本，之后的规格写入与 rebase 都不让
+    # gsdv 撤回交付（gsdv-spec/ 的冲突取 main 的版本），已交付的 K 收到「交付照常」的说明，合入也不带回旧文档；
+    # O-71 rebase 之后只靠 F7（NMK 视图切换）就识别改写；O-70 节点级 Set model 切断一轮：记 stop（settings /
+    # node），被切断的批次随说明重投。
+    c2 = changes['ds0002']
+    k2 = kids['ds0002']
+    s2n = steps['ds0002'].fetch('GSDV_AGENT_ID')
+    wm1 = identity('m1')
+    git(delta, 'push', '-q', 'origin', 'main')
+    git(mate, 'pull', '-q', '--ff-only', 'origin', 'main')
+    # O-68（16:31:31 同事推送，16:32:36 打开 N 时 fetch 已见 behind 1；16:36:15 c40 交付投给 N，没有落后提示）。
+    rows = journal.size
+    mate_push.('mate3.txt')
+    File.delete(prefix(task_n) + '.ran') rescue nil
+    File.write(File.join(@log, 'line-run-td01'), ['start-steps'].to_json)
+    pick_repo('delta')
+    open_terminal('rwtask')
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', '开始 Delta 三')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    ran = until_true('start-steps for Delta 三 did not run') do
+      JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
+    end
+    fail("start-steps: #{ran}") unless ran['status'].zero?
+    File.delete(File.join(@log, 'line-run-td01'))
+    back.call
+    received(step3_n, '用户指令：提交开发')
+    c3 = cli(identity(step3_n), 'submit', 'development', 'Delta 三 的工作').fetch('change_id')
+    k3 = cli(wm1, 'dispatch', c3, 'Implement Delta 三', '--plan', '0', '--new').fetch('worker_id')
+    received(k3, "assignment #{c3} plan 0")
+    until_true('the lane was not seen 1 behind before the delivery') do
+      journal.drop(rows).any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'] == 1 }
+    end
+    until_true("#{k3} worktree") { path = registry.dig('worktrees', k3, 'path'); path if path && File.directory?(path) }
+    deliver(identity(k3), c3, "#{c3}.txt")
+    delivery = received(step3_n, "delivery #{c3} round 1", 60)
+    fail("the delivery lacks the remote state: #{delivery}") unless delivery.include?('[目标分支落后远端] 本地 main 落后 origin/main 1 个提交') &&
+                                                                    delivery.include?("#{c3} 第 1 轮交付的试用目录基于本地的 main")
+    puts "PASS O-68: main was already 1 behind origin/main when #{c3} was delivered; the delivery #{step3_n} reads says so itself"
+
+    # O-69（17:02:32 rebase 之后 task N 再改文档，c40 与 main 在 xsls 文档冲突，gsdv 撤回交付、派回 k2）：c2 的分支
+    # 切自改写前的 s1，带着旧的「第八轮任务（e1）」；main 上这一行再改成（e4）：冲突只在 gsdv-spec/，取 main 的。
+    rows = journal.size
+    # 像 17:02 的 task N 一样在它的一轮里改文档：一轮结束时 gsdv 看一眼分支头，试用目录随 main 重建。
+    File.delete(prefix(task_n) + '.ran') rescue nil
+    File.write(prefix(task_n) + '.run', ['spec', 'edit', task_n, *fragment.('第八轮任务（e1）。', '第八轮任务（e4）。')].to_json)
+    ran = until_true('the spec edit turn did not run') do
+      JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
+    end
+    fail("spec edit: #{ran}") unless ran['status'].zero?
+    trial_of = -> { (registry['lanes'] || []).find { |lane| lane.dig('key', 'repo') == 'delta' }&.dig('trial') }
+    synced = until_true("the trial did not take main's documents for #{c2}") do
+      journal.drop(rows).find { |row| row['ev'] == 'integration' && row['lane'] == 'delta · main' && row['spec_taken'].to_a.include?("#{c2}/#{k2}") }
+    end
+    fail("integration #{synced}") unless synced['conflicts'].empty? && synced['entries'].include?("#{c2}/#{k2}") && synced['entries'].include?("#{c3}/#{k3}")
+    trial = until_true('the trial was not rebuilt on the edited main') { t = trial_of.call; t if t && t['base'] == head(delta, 'main') }
+    fail("the trial's task document is not main's") unless File.read(File.join(trial['path'], task_doc)) == git(delta, 'show', "main:#{task_doc}")
+    fail("the trial lacks #{c2}") unless File.exist?(File.join(trial['path'], "#{c2}.txt"))
+    fail("#{c2} was withdrawn") if journal.drop(rows).any? { |row| %w[bounce redispatch].include?(row['ev']) }
+    puts "PASS O-69: a spec write conflicting with #{c2}'s old copy of the task document keeps #{c2} in the trial with main's document (spec_taken #{c2}/#{k2}); nothing is withdrawn"
+
+    # O-71（16:40:29 orbit-web pull --rebase，F7 与换仓库树都没识别，16:48:05 FocusGained 才识别）：只按 F7。
+    pick_repo('delta')
+    open_terminal('rwtask')
+    until_true('the task N terminal did not open') { screen.include?('[F7 Back]') }
+    sleep 1
+    rows = journal.size
+    edited = head(delta, 'main')
+    git(delta, 'pull', '-q', '--rebase', 'origin', 'main')
+    fail('pull --rebase kept the spec commit') if system('git', '-C', delta, 'merge-base', '--is-ancestor', edited, 'main', err: File::NULL)
+    sleep 2
+    fail('the rewrite was noticed before any view switch') if journal.drop(rows).any? { |row| row['ev'] == 'trunk_rewritten' }
+    tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+    rewritten = until_true('F7 did not notice the rewrite', 10) do
+      journal.drop(rows).find { |row| row['ev'] == 'trunk_rewritten' && row['repo'] == 'delta' }
+    end
+    fail("trunk_rewritten #{rewritten}") unless rewritten['told'].empty? && rewritten['delivered'].sort == [k2, k3].sort
+    trial = until_true('the trial was not rebuilt on the rebased main') do
+      t = trial_of.call
+      t if t && t['base'] == head(delta, 'main') && File.exist?(File.join(t['path'], 'mate3.txt'))
+    end
+    fail("#{c2} left the trial after the rebase") unless File.exist?(File.join(trial['path'], "#{c2}.txt")) &&
+                                                       File.read(File.join(trial['path'], task_doc)).include?('第八轮任务（e4）。')
+    fail('a delivery was withdrawn after the rebase') if journal.drop(rows).any? { |row| %w[bounce redispatch].include?(row['ev']) }
+    puts "PASS O-71: after pull --rebase only F7 (an NMK view switch) noticed the rewrite; trunk_rewritten names #{k2}, #{k3} as delivered, both deliveries stay in the rebuilt trial"
+
+    # O-70（18:01:45 k2 正处理放行通知时被节点级 Set model 重启：stop {}，通知没有重投）。改写说明不唤醒已交付
+    # 的 K，随它下一条消息到。
+    rows = journal.size
+    cut = "r9 Set model 前送到的 note #{k2}"
+    cli(wm1, 'tell', k2, cut, '--change', c2)
+    told = received(k2, cut)
+    fail("#{k2} did not read the rewrite note with it: #{told}") unless told.include?('[目标分支被改写]') && told.include?("#{c2} 的交付照常等待验收")
+    File.delete(prefix(k2) + '.busy-done') rescue nil
+    File.write(prefix(k2) + '.busy', '30')
+    until_true("#{k2} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == k2 } }
+    fresh.(k2)
+    label = registry.dig('workers', k2, 'label').to_s
+    label = k2.upcase if label.empty?
+    k_card_menu(label, 'Set model...')
+    until_true('the model form did not open') { screen.include?('Value') }
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', 'gpt-r9')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    stopped = until_true("no settings stop for #{k2}") do
+      journal.drop(rows).find { |row| row['ev'] == 'stop' && row['agent'] == k2 && row['reason'] == 'settings' }
+    end
+    fail("stop row #{stopped}") unless stopped['scope'] == 'node' && stopped['busy'] == true
+    received(k2, '上一轮因这个节点的设置变更被结束', 60)
+    until_true("#{k2} did not get the cut-off batch again") { count(k2, cut) >= 2 }
+    fail("#{k2} did not restart on gpt-r9") unless identity(k2).fetch('argv').include?('gpt-r9')
+    puts "PASS O-70: Set model on #{k2} mid-turn journals stop (settings, node, busy) and re-sends that turn's batch after a note"
+
+    # O-69 合入：squash 同样取 main 的文档，旧副本里的（e1）不会被带回 main。
+    pick_repo('delta')
+    browse('rwtask')
+    node_menu('Delta 二', 'Start agent') unless File.size?(prefix(s2n) + '.json')
+    received(s2n, "delivery #{c2} round 1", 60)
+    drafted = cli(identity(s2n), 'accept', c2, '1')
+    fail("accept did not draft for #{c2}: #{drafted}") unless drafted['pending']
+    until_true("#{s2n} drafts were not persisted") { registry.dig('drafts', s2n).to_a.any? }
+    confirm_done('rwtask / Delta 二', s2n)
+    until_true("#{c2} did not land", 120) { registry.dig('changes', c2, 'landed_at') }
+    landed_doc = git(delta, 'show', "main:#{task_doc}")
+    fail("#{c2} not on main") unless git(delta, 'show', "main:#{c2}.txt") == "#{c2} work\n"
+    fail("the landing brought the old document back: #{landed_doc}") unless landed_doc.include?('第八轮任务（e4）。') && !landed_doc.include?('（e1）')
+    fail('a landing conflicted') if journal.drop(rows).any? { |row| row['ev'] == 'land' && row['outcome'] == 'conflict' }
+    puts "PASS O-69: #{c2} lands on the rebased main; main keeps its own task document"
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
     @nmk_dir = nil
     @typed_after_done = nil

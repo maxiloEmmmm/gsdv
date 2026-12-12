@@ -23,6 +23,13 @@ const RETRY_MAX: Duration = Duration::from_secs(600);
 /// Start of a node's status after the provider refused its request (O-63).
 const REJECTED: &str = "agent 未就绪";
 
+/// How to fix a refused model that is the shared NMK setting (O-63).
+const SHARED_FIX: &str = "在 NMK 设置里换模型后重新打开它";
+
+/// How to fix a refused model the node sets itself (O-72): the NMK settings show the shared,
+/// working model, so the user is pointed at the node's own override.
+const NODE_FIX: &str = "这个节点有自己的模型设置：右键它 → Set model（或 Set model provider）改掉或清空覆盖，它会按新设置自动重启";
+
 /// Longest typed line repeated in a status, in characters.
 const UNSENT_CHARS: usize = 120;
 
@@ -81,6 +88,17 @@ impl WorkspaceRuntime {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
         };
+        // Where the refused model comes from (O-72): the node's own override, or the shared one.
+        let fix = {
+            let workspace = &self.slots[index].data;
+            let kind = self.nmk_agent_kind(workspace, agent);
+            let config = workspace.nmk.agent_config(agent);
+            if config.model_override(kind).is_some() || config.provider_override(kind).is_some() {
+                NODE_FIX
+            } else {
+                SHARED_FIX
+            }
+        };
         let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
@@ -132,10 +150,7 @@ impl WorkspaceRuntime {
             if let Some(live) = view.live.get_mut(agent) {
                 live.stalled = true;
             }
-            let status = format!(
-                "{REJECTED}（{}）：{reason}；在 NMK 设置里换模型后重新打开它{unsent}",
-                failure.label()
-            );
+            let status = format!("{REJECTED}（{}）：{reason}；{fix}{unsent}", failure.label());
             view.statuses.insert(agent.to_owned(), status.clone());
             nmk_journal::record(
                 path,

@@ -49,8 +49,9 @@ pub struct WorkspaceController {
     /// Codex `[model_providers.<name>]` names of ~/.codex/config.toml loaded before rendering,
     /// offered by the TUI provider menu next to the built-in `openai`. Example: ["frank"].
     pub codex_provider_names: Vec<String>,
-    /// Route seen by the last route-change file check; a different route queues a check.
-    pub file_check_route: Option<AppRoute>,
+    /// View seen by the last view-change file check: the route and a key of what is shown
+    /// inside it (NMK selection, the frontend's own view); a different view queues a check.
+    pub file_check_route: Option<(AppRoute, u64)>,
     /// runtime settings 需要从事件阶段派发持久化。
     pub pending_runtime_settings_save: bool,
     /// 语言设置需要从事件阶段持久化。

@@ -5,7 +5,7 @@ use crate::workspace::nmk_canvas::NmkCanvasAction;
 use nmk_replies::{ReplyTabs, has_pending, pending_tabs};
 
 /// Which NMK area owns input. Example: clicking a reply tab moves typing to the lower terminal.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Focus {
     /// Workflow browser and manager view.
     #[default]
@@ -503,6 +503,24 @@ impl NmkTui {
                         .nmk_view(&ws.path)
                         .is_some_and(|view| view.selected.is_some())
             })
+    }
+
+    /// A key of this TUI's own NMK view: the Workflow selection (the repository picked in the
+    /// top bar included), which pane has focus, the reply pane's N and the upper terminal's
+    /// node. A different key is a view switch and queues a file check (O-71: F7, switching the
+    /// repository tree). Example: F7 closing the upper N terminal changes the key.
+    pub(super) fn view_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (
+            &self.workspace,
+            self.graph.selection(),
+            self.focus,
+            &self.reply,
+            self.main_terminal.target.as_ref().map(|(id, _)| id),
+        )
+            .hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Route keys to the focused view. Example: F7 hides the reply PTY and keeps the tab.

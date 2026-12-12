@@ -1,8 +1,10 @@
 //! On-demand file checks: stat what is visible at explicit moments, reload only what changed.
 //!
-//! Nothing runs while idle. Focus returning, switching views, opening a file, an agent's
-//! file write or turn end, and the refresh icon queue [`AppEvent::CheckFiles`]; the stat pass
-//! runs in the background and its stamps come back as [`AppEvent::FilesChecked`].
+//! Nothing runs while idle. Focus returning, switching views (the route, or the NMK view: a
+//! node opened or closed, F7, another repository tree), opening a file, an agent's file write
+//! or turn end, and the refresh icon queue [`AppEvent::CheckFiles`]; the stat pass runs in the
+//! background and its stamps come back as [`AppEvent::FilesChecked`]. The stamps include each
+//! spec branch's ref files, so the same moments notice a target branch the user moved (O-71).
 use super::*;
 use termchart::source::{Stamp, stamp_of};
 
@@ -470,15 +472,29 @@ impl WorkspaceController {
             mode: FileCheckMode::Stat,
         });
     }
-    /// Queue a check when the visible route changed since the last batch.
+    /// Queue a check when the visible view changed since the last batch: the route, the NMK
+    /// selection of its workspace (opening or closing a node, a step preview, a manager tab, a
+    /// tree branch), or `frontend_view`, a key of the frontend's own view state (the TUI's
+    /// repository column, reply pane and F7; 0 when it has none). Each view switch is also when
+    /// a target branch moved outside gsdv (`git pull --rebase`) is noticed (O-71): the check
+    /// stats the spec branch refs and a moved one reloads the tree, which compares the heads.
     ///
-    /// Example: Agent -> Preview of workspace 2 -> one `CheckFiles { ws2, Stat }`.
-    pub fn queue_route_file_check(&mut self) {
+    /// Example: Agent -> Preview of workspace 2 -> one `CheckFiles { ws2, Stat }`; F7 closing
+    /// an N terminal on the NMK canvas -> one `CheckFiles` as well.
+    pub fn queue_route_file_check(&mut self, frontend_view: u64) {
+        use std::hash::{Hash, Hasher};
         let route = *self.router.current();
-        if self.file_check_route == Some(route) {
+        let mut hasher = std::hash::DefaultHasher::new();
+        frontend_view.hash(&mut hasher);
+        if let Some(index) = self.workspace.slot_index(route.workspace) {
+            let path = &self.workspace.slots[index].data.path;
+            self.workspace.nmk_view_key(path).hash(&mut hasher);
+        }
+        let view = (route, hasher.finish());
+        if self.file_check_route == Some(view) {
             return;
         }
-        self.file_check_route = Some(route);
+        self.file_check_route = Some(view);
         if route.workspace != NO_WORKSPACE {
             self.queue_app_event(AppEvent::CheckFiles {
                 ws: route.workspace,

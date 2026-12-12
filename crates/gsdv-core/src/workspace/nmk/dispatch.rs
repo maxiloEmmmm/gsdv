@@ -1074,7 +1074,12 @@ impl WorkspaceRuntime {
         state.awaits.remove(change_id);
         let source = state.changes[change_id].source_n.clone();
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
-        let entry = crate::nmk_digest::review_entry(state, change_id, round, from, summary);
+        let mut entry = crate::nmk_digest::review_entry(state, change_id, round, from, summary);
+        // O-68: a lane already behind its remote says so in the delivery itself (outside the
+        // hash, like the stale-draft note: the catch-up copy without it is the same delivery).
+        entry
+            .text
+            .push_str(&self.nmk_review_remote_note(index, change_id, round));
         self.nmk_notify(index, &source, None, entry);
         // O-64: a delivery shown to N is a moment to look at the remote (its N hears if behind).
         self.nmk_fetch_change(index, change_id);

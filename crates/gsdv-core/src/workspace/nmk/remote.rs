@@ -8,7 +8,7 @@ use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_mailbox::MailEntry;
 use crate::nmk_model::LaneKey;
-use crate::nmk_remote::Fetched;
+use crate::nmk_remote::{Fetched, RemoteStatus};
 use serde_json::json;
 
 impl WorkspaceRuntime {
@@ -81,8 +81,9 @@ impl WorkspaceRuntime {
 
     /// Apply a fetch result (the only writer of the lane's remote status). A new 「落后」 state
     /// is journaled and told to the N of each delivery waiting for a verdict on the lane (once
-    /// per remote head: the same text is not sent twice); a failure removes the status quietly
-    /// and is journaled once per new reason.
+    /// per remote head: the same text is not sent twice); a delivery shown after that carries
+    /// the unchanged state in its own text (O-68, [`Self::nmk_review_remote_note`]). A failure
+    /// removes the status quietly and is journaled once per new reason.
     /// Example: origin/main got 1ac6326 -> journal `remote_fetch {behind: 1}`, c37's N reads
     /// 「[目标分支落后远端] 本地 main 落后 origin/main 1 个提交…」.
     pub(super) fn nmk_remote_fetched(&mut self, path: &Path, key: LaneKey, fetched: Fetched) {
@@ -149,12 +150,8 @@ impl WorkspaceRuntime {
                 ))
             })
             .collect();
-        let remote = status.remote_head.chars().take(12).collect::<String>();
         for (change, source, round, plan) in waiting {
-            let text = format!(
-                "[目标分支落后远端] {hint}（远端 {} 在 {remote}）。{change} 第 {round} 轮交付的试用目录基于本地的 {}，不含远端这些提交：请用户先 pull，gsdv 会按 pull 后的 {} 重建试用目录，再请用户试用、验收。",
-                status.tracking, key.branch, key.branch
-            );
+            let text = behind_note(&status, &key, &hint, &change, round);
             self.nmk_notify(
                 index,
                 &source,
@@ -163,4 +160,48 @@ impl WorkspaceRuntime {
             );
         }
     }
+
+    /// The 「落后」 note a delivery carries when it is shown to its N (O-68): read from the
+    /// lane's last fetch (`remotes`, written only by [`Self::nmk_remote_fetched`]), so a lane
+    /// already behind when the delivery comes says so in the delivery itself; the fetch the
+    /// delivery starts only speaks again if the remote moved meanwhile. Empty when not behind.
+    /// Example: c40 round 1 while main is 1 behind origin/main -> "\n[目标分支落后远端] 本地 main
+    /// 落后 origin/main 1 个提交…c40 第 1 轮交付的试用目录基于本地的 main…".
+    pub(super) fn nmk_review_remote_note(
+        &self,
+        index: usize,
+        change_id: &str,
+        round: u64,
+    ) -> String {
+        let Some(key) = self.nmk_lane_of(index, change_id) else {
+            return String::new();
+        };
+        let Some(status) = self
+            .nmk_view(&self.slots[index].data.path)
+            .and_then(|view| view.remotes.get(&key))
+        else {
+            return String::new();
+        };
+        status
+            .hint(&key.branch)
+            .map(|hint| format!("\n{}", behind_note(status, &key, &hint, change_id, round)))
+            .unwrap_or_default()
+    }
+}
+
+/// What the N of a delivery on a lane behind its remote reads (O-64 / O-68).
+/// Example: (origin/main at 7447f40, main, c40, round 1) -> 「[目标分支落后远端] 本地 main 落后
+/// origin/main 1 个提交…（远端 origin/main 在 7447f40…）。c40 第 1 轮交付的试用目录基于本地的 main…」.
+fn behind_note(
+    status: &RemoteStatus,
+    key: &LaneKey,
+    hint: &str,
+    change: &str,
+    round: u64,
+) -> String {
+    let remote = status.remote_head.chars().take(12).collect::<String>();
+    format!(
+        "[目标分支落后远端] {hint}（远端 {} 在 {remote}）。{change} 第 {round} 轮交付的试用目录基于本地的 {}，不含远端这些提交：请用户先 pull，gsdv 会按 pull 后的 {} 重建试用目录，再请用户试用、验收。",
+        status.tracking, key.branch, key.branch
+    )
 }

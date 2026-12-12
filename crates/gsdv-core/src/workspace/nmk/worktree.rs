@@ -494,7 +494,12 @@ impl WorkspaceRuntime {
                 if !markers.is_empty()
                     && let Some(change) = tree.change.clone()
                 {
-                    conflicted = Some((change, tree.plan.unwrap_or_default(), markers));
+                    conflicted = Some((
+                        change,
+                        tree.plan.unwrap_or_default(),
+                        markers,
+                        lane.branch.clone(),
+                    ));
                 }
                 let state = &mut self.slots[index].data.nmk;
                 let moved = state
@@ -556,10 +561,11 @@ impl WorkspaceRuntime {
             self.push_toast(format!("{worker}: {error}"), ToastLevel::Error);
         }
         // After the start: a resumed K first gets its recovery summary, then these notes.
-        if let Some((change, plan, markers)) = conflicted {
+        if let Some((change, plan, markers, trunk)) = conflicted {
             let text = format!(
-                "gsdv merged the trunk into your branch for {change} plan {plan}; conflict markers are left in: {}. Resolve them, commit the merge and keep your change.",
-                markers.join(", ")
+                "gsdv merged the trunk into your branch for {change} plan {plan}; conflict markers are left in: {}. Resolve them, commit the merge and keep your change.{}",
+                markers.join(", "),
+                crate::nmk_branch::spec_conflict_note(&trunk, &markers)
             );
             self.nmk_notify(
                 index,

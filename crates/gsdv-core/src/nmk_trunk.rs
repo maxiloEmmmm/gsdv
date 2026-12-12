@@ -5,7 +5,7 @@
 //! Everything here is plumbing (`merge-tree`, `commit-tree`, two-tree `read-tree`,
 //! `update-ref` with the old value), so the user's hooks and merge settings play no part and
 //! the user's own index keeps what they staged.
-use super::nmk_git::{command, git, git_exit};
+use super::nmk_git::{command, git, git_exit, git_input, git_raw};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,12 +19,32 @@ pub const HEADS: &str = "refs/heads/";
 pub enum Merged {
     /// The merged tree, e.g. "4b825dc6…".
     Clean(String),
+    /// Merged once the conflicts, all under `gsdv-spec/`, took `ours`' requirement documents
+    /// (O-69): the tree and those documents, e.g. ("4b82…", ["gsdv-spec/ps/p/t.md"]).
+    TrunkSpec(String, Vec<String>),
     /// Paths that conflict, e.g. ["src/a.rs"].
     Conflict(Vec<String>),
 }
 
+impl Merged {
+    /// The merged tree when the merge went through, e.g. Clean("4b82…") -> Some("4b82…");
+    /// Conflict([..]) -> None.
+    pub fn tree(&self) -> Option<&str> {
+        match self {
+            Self::Clean(tree) | Self::TrunkSpec(tree, _) => Some(tree),
+            Self::Conflict(_) => None,
+        }
+    }
+}
+
 /// Merge `theirs` into `ours` in memory (`git merge-tree --write-tree`), e.g. trunk + nmk/c84.
-/// Example: both edited src/a.rs differently -> Conflict(["src/a.rs"]).
+/// `ours` is always the trunk side (the target branch, plus deliveries merged before it) and
+/// `theirs` a K's branch. A K never owns requirement documents (2.5), so when every conflict is
+/// under `gsdv-spec/` the merge takes `ours`' `gsdv-spec/` and goes through (O-69: a branch cut
+/// before the user rewrote the trunk carries old copies of N's spec commits, which later spec
+/// writes conflict with). Any other conflict is reported as it is.
+/// Example: both edited src/a.rs differently -> Conflict(["src/a.rs"]); only the task document
+/// conflicts -> TrunkSpec(tree holding ours' gsdv-spec, ["gsdv-spec/ps/p/t.md"]).
 pub async fn merge_tree(repo: &Path, ours: &str, theirs: &str) -> Result<Merged> {
     let args = [
         "merge-tree",
@@ -52,7 +72,36 @@ pub async fn merge_tree(repo: &Path, ours: &str, theirs: &str) -> Result<Merged>
     let mut files = files;
     files.sort();
     files.dedup();
+    let spec = format!("{}/", crate::workflow::GSDV_SPEC_DIR);
+    if files.iter().all(|file| file.starts_with(&spec)) {
+        let merged = with_spec_of(repo, &tree, ours).await?;
+        return Ok(Merged::TrunkSpec(merged, files));
+    }
     Ok(Merged::Conflict(files))
+}
+
+/// `tree` with its top-level `gsdv-spec` entry replaced by the one of commit `ours` (dropped
+/// when `ours` has none), written with `mktree`; every other entry of `tree` stays.
+/// Example: (merge-tree output with conflict markers in gsdv-spec/ps/a.md, main) -> a tree
+/// whose gsdv-spec/ is main's and whose src/ is the merge's.
+async fn with_spec_of(repo: &Path, tree: &str, ours: &str) -> Result<String> {
+    let spec = crate::workflow::GSDV_SPEC_DIR;
+    let listed = git_raw(repo, &["ls-tree", "-z", tree], &[]).await?;
+    // Each entry is `<mode> <type> <object>\t<name>`; every entry but gsdv-spec stays.
+    let kept = listed.split(|byte| *byte == 0).filter(|entry| {
+        !entry.is_empty()
+            && entry
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .is_none_or(|tab| &entry[tab + 1..] != spec.as_bytes())
+    });
+    let documents = git_raw(repo, &["ls-tree", "-z", ours, "--", spec], &[]).await?;
+    let mut input = Vec::new();
+    for entry in kept.chain(documents.split(|byte| *byte == 0).filter(|e| !e.is_empty())) {
+        input.extend_from_slice(entry);
+        input.push(0);
+    }
+    git_input(repo, &["mktree", "-z"], &[], input).await
 }
 
 /// Branch the checkout is on, e.g. Some("main"); None for a detached HEAD.
@@ -136,7 +185,7 @@ pub async fn squash_commit(
     for head in heads {
         match merge_tree(repo, &tip, head).await? {
             Merged::Conflict(files) => return Ok(Squashed::Conflict(files)),
-            Merged::Clean(merged) => {
+            Merged::Clean(merged) | Merged::TrunkSpec(merged, _) => {
                 tree = merged;
                 let args = [
                     "commit-tree",

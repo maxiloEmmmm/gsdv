@@ -138,12 +138,7 @@ pub(super) fn draw_drafts(
     draw_text(
         frame,
         TuiRect::new(area.x, area.y, area.width, 1),
-        &gsdv_core::i18n::text_with_arg(
-            language,
-            "Pending · type done to send {count} items",
-            "{count}",
-            drafts.len().to_string(),
-        ),
+        &gsdv_core::nmk_replies::pending_heading(drafts.len(), language),
         GOLD,
         SURFACE,
     );

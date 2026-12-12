@@ -909,7 +909,8 @@ impl WorkspaceRuntime {
                 "conflicts": synced.conflicts.iter()
                     .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>(),
                 "waiting": synced.conflicts.iter().filter(|c| c.alone)
-                    .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>()}),
+                    .map(|c| format!("{}/{}", c.change_id, c.worker)).collect::<Vec<_>>(),
+                "spec_taken": synced.spec_taken}),
         );
         let state = &mut self.slots[index].data.nmk;
         state.lane_mut(key).trial = synced.integration;
