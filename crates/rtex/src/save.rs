@@ -54,68 +54,212 @@ pub const VCENTER_GROUP: i32 = 12;
 pub const VTOP_GROUP: i32 = 5;
 
 impl Globals {
-    /// §274 `new_save_level` — `procedure new_save_level(c:group_code);`
+    /// §274 `new_save_level`: begin a new level of grouping with group code `c`.
+    /// Example: `{` -> `new_save_level(simple_group)`, `cur_level+1`.
     pub fn new_save_level(&mut self, c: i32) {
-        let _ = (c,);
-        self.unported(274)
+        self.check_full_save_stack();
+        self.set_save_type(self.save_ptr, LEVEL_BOUNDARY);
+        self.set_save_level(self.save_ptr, self.cur_group);
+        self.set_save_index(self.save_ptr, self.cur_boundary);
+        if self.cur_level == MAX_QUARTERWORD {
+            self.overflow("grouping levels", MAX_QUARTERWORD - MIN_QUARTERWORD);
+        } // quit if (cur_level+1) is too big to be stored in eqtb
+        self.cur_boundary = self.save_ptr;
+        self.cur_level += 1;
+        self.save_ptr += 1;
+        self.cur_group = c;
     }
 
-    /// §275 `eq_destroy` — `procedure eq_destroy(w:memory_word);`
+    /// §275 `eq_destroy`: gets ready to forget `w`.
+    /// Example: a macro's old meaning loses one token-list reference.
     pub fn eq_destroy(&mut self, w: MemoryWord) {
-        let _ = (w,);
-        self.unported(275)
+        match eq_type_field(w) {
+            CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
+                self.delete_token_ref(equiv_field(w))
+            }
+            GLUE_REF => self.delete_glue_ref(equiv_field(w)),
+            SHAPE_REF => {
+                let q = equiv_field(w); // we need to free a \parshape block
+                if q != NULL {
+                    self.free_node(q, self.info(q) + self.info(q) + 1);
+                }
+            } // such a block is 2n+1 words long, where n=info(q)
+            BOX_REF => self.flush_node_list(equiv_field(w)),
+            _ => {}
+        }
     }
 
-    /// §276 `eq_save` — `procedure eq_save(p:pointer;l:quarterword);`
+    /// §276 `eq_save`: saves `eqtb[p]`, established at level `l`.
+    /// Example: local `\count0=1` inside a group saves the old value.
     pub fn eq_save(&mut self, p: i32, l: i32) {
-        let _ = (p, l);
-        self.unported(276)
+        self.check_full_save_stack();
+        if l == LEVEL_ZERO {
+            self.set_save_type(self.save_ptr, RESTORE_ZERO);
+        } else {
+            self.save_stack[self.save_ptr] = self.eqtb[p];
+            self.save_ptr += 1;
+            self.set_save_type(self.save_ptr, RESTORE_OLD_VALUE);
+        }
+        self.set_save_level(self.save_ptr, l);
+        self.set_save_index(self.save_ptr, p);
+        self.save_ptr += 1;
     }
 
-    /// §277 `eq_define` — `procedure eq_define(p:pointer;t:quarterword;e:halfword);`
+    /// §277 `eq_define`: new data for `eqtb` (regions 1–4).
+    /// Example: `\let\a=\relax` -> `eq_define(a, relax, 256)`.
     pub fn eq_define(&mut self, p: i32, t: i32, e: i32) {
-        let _ = (p, t, e);
-        self.unported(277)
+        if self.eq_level(p) == self.cur_level {
+            self.eq_destroy(self.eqtb[p]);
+        } else if self.cur_level > LEVEL_ONE {
+            self.eq_save(p, self.eq_level(p));
+        }
+        self.set_eq_level(p, self.cur_level);
+        self.set_eq_type(p, t);
+        self.set_equiv(p, e);
     }
 
-    /// §278 `eq_word_define` — `procedure eq_word_define(p:pointer;w:integer);`
+    /// §278 `eq_word_define`: the counterpart of `eq_define` for regions 5–6.
+    /// Example: `\count0=5` -> `eq_word_define(count_base, 5)`.
     pub fn eq_word_define(&mut self, p: i32, w: i32) {
-        let _ = (p, w);
-        self.unported(278)
+        if self.xeq_level[p] != self.cur_level {
+            self.eq_save(p, self.xeq_level[p]);
+            self.xeq_level[p] = self.cur_level;
+        }
+        self.eqtb[p].set_int(w);
     }
 
-    /// §279 `geq_define` — `procedure geq_define(p:pointer;t:quarterword;e:halfword);`
+    /// §279 `geq_define`: global `eq_define`.
+    /// Example: `\global\let\a=\relax`.
     pub fn geq_define(&mut self, p: i32, t: i32, e: i32) {
-        let _ = (p, t, e);
-        self.unported(279)
+        self.eq_destroy(self.eqtb[p]);
+        self.set_eq_level(p, LEVEL_ONE);
+        self.set_eq_type(p, t);
+        self.set_equiv(p, e);
     }
 
-    /// §279 `geq_word_define` — `procedure geq_word_define(p:pointer;w:integer);`
+    /// §279 `geq_word_define`: global `eq_word_define`.
+    /// Example: `\global\count0=5`.
     pub fn geq_word_define(&mut self, p: i32, w: i32) {
-        let _ = (p, w);
-        self.unported(279)
+        self.eqtb[p].set_int(w);
+        self.xeq_level[p] = LEVEL_ONE;
     }
 
-    /// §280 `save_for_after` — `procedure save_for_after(t:halfword);`
+    /// §280 `save_for_after`: puts token `t` on the stack for `\aftergroup`.
+    /// Example: `{\aftergroup\x}` -> `\x` is inserted after `}`.
     pub fn save_for_after(&mut self, t: i32) {
-        let _ = (t,);
-        self.unported(280)
+        if self.cur_level > LEVEL_ONE {
+            self.check_full_save_stack();
+            self.set_save_type(self.save_ptr, INSERT_TOKEN);
+            self.set_save_level(self.save_ptr, LEVEL_ZERO);
+            self.set_save_index(self.save_ptr, t);
+            self.save_ptr += 1;
+        }
     }
 
-    /// §281 `unsave` — `procedure unsave;`
+    /// §281 `unsave`: pops the top level off the save stack.
+    /// Example: `}` restores every value saved since the matching `{`.
     pub fn unsave(&mut self) {
-        self.unported(281)
+        let mut l = 0;
+        if self.cur_level > LEVEL_ONE {
+            self.cur_level -= 1;
+            // §282 Clear off top level from save_stack
+            loop {
+                self.save_ptr -= 1;
+                if self.save_type(self.save_ptr) == LEVEL_BOUNDARY {
+                    break;
+                }
+                let p = self.save_index(self.save_ptr);
+                if self.save_type(self.save_ptr) == INSERT_TOKEN {
+                    // §326 Insert token p into TeX's input
+                    let t = self.cur_tok;
+                    self.cur_tok = p;
+                    self.back_input();
+                    self.cur_tok = t;
+                } else {
+                    if self.save_type(self.save_ptr) == RESTORE_OLD_VALUE {
+                        l = self.save_level(self.save_ptr);
+                        self.save_ptr -= 1;
+                    } else {
+                        self.save_stack[self.save_ptr] = self.eqtb[UNDEFINED_CONTROL_SEQUENCE];
+                    }
+                    // §283 Store save_stack[save_ptr] in eqtb[p], unless eqtb[p]
+                    // holds a global value
+                    if p < INT_BASE {
+                        if self.eq_level(p) == LEVEL_ONE {
+                            self.eq_destroy(self.save_stack[self.save_ptr]); // destroy the saved value
+                            if self.tracing_restores() > 0 {
+                                self.restore_trace(p, "retaining");
+                            }
+                        } else {
+                            self.eq_destroy(self.eqtb[p]); // destroy the current value
+                            self.eqtb[p] = self.save_stack[self.save_ptr]; // restore the saved value
+                            if self.tracing_restores() > 0 {
+                                self.restore_trace(p, "restoring");
+                            }
+                        }
+                    } else if self.xeq_level[p] != LEVEL_ONE {
+                        self.eqtb[p] = self.save_stack[self.save_ptr];
+                        self.xeq_level[p] = l;
+                        if self.tracing_restores() > 0 {
+                            self.restore_trace(p, "restoring");
+                        }
+                    } else if self.tracing_restores() > 0 {
+                        self.restore_trace(p, "retaining");
+                    }
+                }
+            }
+            self.cur_group = self.save_level(self.save_ptr);
+            self.cur_boundary = self.save_index(self.save_ptr);
+        } else {
+            self.confusion("curlevel"); // unsave is not used when cur_group=bottom_level
+        }
     }
 
-    /// §284 `restore_trace` — `procedure restore_trace(p:pointer;s:str_number);`
+    /// §284 `restore_trace`: `eqtb[p]` has just been restored or retained.
+    /// Example: `{restoring \count0=0}` in the log.
     pub fn restore_trace(&mut self, p: i32, s: impl Into<PStr>) {
-        let _ = (p, s);
-        self.unported(284)
+        self.begin_diagnostic();
+        self.print_char(b'{' as i32);
+        self.print(s);
+        self.print_char(b' ' as i32);
+        self.show_eqtb(p);
+        self.print_char(b'}' as i32);
+        self.end_diagnostic(false);
     }
 
-    /// §288 `prepare_mag` — `procedure prepare_mag;`
+    /// §288 `prepare_mag`: checks `\mag` before it is used.
+    /// Example: `\mag=0` -> `! Illegal magnification has been changed to 1000`.
     pub fn prepare_mag(&mut self) {
-        self.unported(288)
+        if self.mag_set > 0 && self.mag() != self.mag_set {
+            self.print_err("Incompatible magnification (");
+            self.print_int(self.mag());
+            self.print(");");
+            self.print_nl(" the previous value will be retained");
+            self.help(&[
+                "I can handle only one magnification ratio per job. So I've",
+                "reverted to the magnification you used earlier on this run.",
+            ]);
+            self.int_error(self.mag_set);
+            self.geq_word_define(INT_BASE + MAG_CODE, self.mag_set); // mag:=mag_set
+        }
+        if self.mag() <= 0 || self.mag() > 32768 {
+            self.print_err("Illegal magnification has been changed to 1000");
+            self.help(&["The magnification ratio must be between 1 and 32768."]);
+            self.int_error(self.mag());
+            self.geq_word_define(INT_BASE + MAG_CODE, 1000);
+        }
+        self.mag_set = self.mag();
+    }
+
+    /// §273 `check_full_save_stack`: room for up to six more entries.
+    #[inline]
+    pub fn check_full_save_stack(&mut self) {
+        if self.save_ptr > self.max_save_stack {
+            self.max_save_stack = self.save_ptr;
+            if self.max_save_stack > SAVE_SIZE - 6 {
+                self.overflow("save size", SAVE_SIZE);
+            }
+        }
     }
 }
 

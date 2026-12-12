@@ -305,45 +305,342 @@ pub const VFUZZ_CODE: i32 = 9;
 /// §247 `vsize_code`: page height in vertical mode
 pub const VSIZE_CODE: i32 = 4;
 
+/// §225/§226 names of the glue parameters, indexed by `..._skip_code`
+/// (`line_skip_code=0` … `thick_mu_skip_code=17`).
+pub const GLUE_PAR_NAMES: [&str; GLUE_PARS as usize] = [
+    "lineskip",
+    "baselineskip",
+    "parskip",
+    "abovedisplayskip",
+    "belowdisplayskip",
+    "abovedisplayshortskip",
+    "belowdisplayshortskip",
+    "leftskip",
+    "rightskip",
+    "topskip",
+    "splittopskip",
+    "tabskip",
+    "spaceskip",
+    "xspaceskip",
+    "parfillskip",
+    "thinmuskip",
+    "medmuskip",
+    "thickmuskip",
+];
+
+/// §237/§238 names of the integer parameters, indexed by `..._code`
+/// (`pretolerance_code=0` … `error_context_lines_code=54`).
+pub const INT_PAR_NAMES: [&str; INT_PARS as usize] = [
+    "pretolerance",
+    "tolerance",
+    "linepenalty",
+    "hyphenpenalty",
+    "exhyphenpenalty",
+    "clubpenalty",
+    "widowpenalty",
+    "displaywidowpenalty",
+    "brokenpenalty",
+    "binoppenalty",
+    "relpenalty",
+    "predisplaypenalty",
+    "postdisplaypenalty",
+    "interlinepenalty",
+    "doublehyphendemerits",
+    "finalhyphendemerits",
+    "adjdemerits",
+    "mag",
+    "delimiterfactor",
+    "looseness",
+    "time",
+    "day",
+    "month",
+    "year",
+    "showboxbreadth",
+    "showboxdepth",
+    "hbadness",
+    "vbadness",
+    "pausing",
+    "tracingonline",
+    "tracingmacros",
+    "tracingstats",
+    "tracingparagraphs",
+    "tracingpages",
+    "tracingoutput",
+    "tracinglostchars",
+    "tracingcommands",
+    "tracingrestores",
+    "uchyph",
+    "outputpenalty",
+    "maxdeadcycles",
+    "hangafter",
+    "floatingpenalty",
+    "globaldefs",
+    "fam",
+    "escapechar",
+    "defaulthyphenchar",
+    "defaultskewchar",
+    "endlinechar",
+    "newlinechar",
+    "language",
+    "lefthyphenmin",
+    "righthyphenmin",
+    "holdinginserts",
+    "errorcontextlines",
+];
+
+/// §247/§248 names of the dimension parameters, indexed by `..._code`
+/// (`par_indent_code=0` … `emergency_stretch_code=20`).
+pub const DIMEN_PAR_NAMES: [&str; DIMEN_PARS as usize] = [
+    "parindent",
+    "mathsurround",
+    "lineskiplimit",
+    "hsize",
+    "vsize",
+    "maxdepth",
+    "splitmaxdepth",
+    "boxmaxdepth",
+    "hfuzz",
+    "vfuzz",
+    "delimitershortfall",
+    "nulldelimiterspace",
+    "scriptspace",
+    "predisplaysize",
+    "displaywidth",
+    "displayindent",
+    "overfullrule",
+    "hangindent",
+    "hoffset",
+    "voffset",
+    "emergencystretch",
+];
+
+/// Days from 1970-01-01 to the civil date, the inverse used by
+/// `fix_date_and_time`. Example: `civil_from_days(0) -> (1970, 1, 1)`.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 impl Globals {
-    /// §225 `print_skip_param` — `procedure print_skip_param(n:integer);`
+    /// §225 `print_skip_param`: prints the name of glue parameter `n`.
+    /// Example: `print_skip_param(baseline_skip_code)` -> `\baselineskip`.
     pub fn print_skip_param(&mut self, n: i32) {
-        let _ = (n,);
-        self.unported(225)
+        if (0..GLUE_PARS).contains(&n) {
+            self.print_esc(GLUE_PAR_NAMES[n as usize]);
+        } else {
+            self.print("[unknown glue parameter!]");
+        }
     }
 
-    /// §237 `print_param` — `procedure print_param(n:integer);`
+    /// §237 `print_param`: prints the name of integer parameter `n`.
+    /// Example: `print_param(mag_code)` -> `\mag`.
     pub fn print_param(&mut self, n: i32) {
-        let _ = (n,);
-        self.unported(237)
+        if (0..INT_PARS).contains(&n) {
+            self.print_esc(INT_PAR_NAMES[n as usize]);
+        } else {
+            self.print("[unknown integer parameter!]");
+        }
     }
 
-    /// §241 `fix_date_and_time` — `procedure fix_date_and_time;`
+    /// §241 `fix_date_and_time`: establishes `\time`, `\day`, `\month`,
+    /// `\year`. tex.web leaves the clock to the system; rtex reads the
+    /// system clock (UTC) through `std::time`.
+    /// Example: 2026-12-12 05:30 UTC -> `\time=330`, `\day=12`.
     pub fn fix_date_and_time(&mut self) {
-        self.unported(241)
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let (y, m, d) = civil_from_days(secs.div_euclid(86400));
+        self.sys_time = (secs.rem_euclid(86400) / 60) as i32;
+        self.sys_day = d as i32;
+        self.sys_month = m as i32;
+        self.sys_year = y as i32;
+        self.set_time(self.sys_time); // minutes since midnight
+        self.set_day(self.sys_day); // day of the month
+        self.set_month(self.sys_month); // month of the year
+        self.set_year(self.sys_year); // Anno Domini
     }
 
-    /// §245 `begin_diagnostic` — `procedure begin_diagnostic;`
+    /// §245 `begin_diagnostic`: prepare to do some tracing.
+    /// Example: `\tracingonline=0` -> tracing goes to the log only.
     pub fn begin_diagnostic(&mut self) {
-        self.unported(245)
+        self.old_setting = self.selector;
+        if self.tracing_online() <= 0 && self.selector == TERM_AND_LOG {
+            self.selector -= 1;
+            if self.history == SPOTLESS {
+                self.history = WARNING_ISSUED;
+            }
+        }
     }
 
-    /// §245 `end_diagnostic` — `procedure end_diagnostic(blank_line:boolean);`
+    /// §245 `end_diagnostic`: restore proper conditions after tracing.
+    /// Example: `end_diagnostic(false)` -> back to `old_setting`.
     pub fn end_diagnostic(&mut self, blank_line: bool) {
-        let _ = (blank_line,);
-        self.unported(245)
+        self.print_nl("");
+        if blank_line {
+            self.print_ln();
+        }
+        self.selector = self.old_setting;
     }
 
-    /// §247 `print_length_param` — `procedure print_length_param(n:integer);`
+    /// §247 `print_length_param`: prints the name of dimen parameter `n`.
+    /// Example: `print_length_param(hsize_code)` -> `\hsize`.
     pub fn print_length_param(&mut self, n: i32) {
-        let _ = (n,);
-        self.unported(247)
+        if (0..DIMEN_PARS).contains(&n) {
+            self.print_esc(DIMEN_PAR_NAMES[n as usize]);
+        } else {
+            self.print("[unknown dimen parameter!]");
+        }
     }
 
-    /// §252 `show_eqtb` — `procedure show_eqtb(n:pointer);`
+    /// §252 `show_eqtb`: displays the contents of `eqtb[n]` symbolically
+    /// (used by `\tracingrestores`).
+    /// Example: `show_eqtb(int_base+mag_code)` -> `\mag=1000`.
     pub fn show_eqtb(&mut self, n: i32) {
-        let _ = (n,);
-        self.unported(252)
+        if n < ACTIVE_BASE {
+            self.print_char(b'?' as i32); // this can't happen
+        } else if n < GLUE_BASE {
+            // §223 Show equivalent n, in region 1 or 2
+            self.sprint_cs(n);
+            self.print_char(b'=' as i32);
+            self.print_cmd_chr(self.eq_type(n), self.equiv(n));
+            if self.eq_type(n) >= CALL {
+                self.print_char(b':' as i32);
+                self.show_token_list(self.link(self.equiv(n)), NULL, 32);
+            }
+        } else if n < LOCAL_BASE {
+            // §229 Show equivalent n, in region 3
+            if n < SKIP_BASE {
+                self.print_skip_param(n - GLUE_BASE);
+                self.print_char(b'=' as i32);
+                if n < GLUE_BASE + THIN_MU_SKIP_CODE {
+                    self.print_spec(self.equiv(n), "pt");
+                } else {
+                    self.print_spec(self.equiv(n), "mu");
+                }
+            } else if n < MU_SKIP_BASE {
+                self.print_esc("skip");
+                self.print_int(n - SKIP_BASE);
+                self.print_char(b'=' as i32);
+                self.print_spec(self.equiv(n), "pt");
+            } else {
+                self.print_esc("muskip");
+                self.print_int(n - MU_SKIP_BASE);
+                self.print_char(b'=' as i32);
+                self.print_spec(self.equiv(n), "mu");
+            }
+        } else if n < INT_BASE {
+            // §233 Show equivalent n, in region 4
+            if n == PAR_SHAPE_LOC {
+                self.print_esc("parshape");
+                self.print_char(b'=' as i32);
+                if self.par_shape_ptr() == NULL {
+                    self.print_char(b'0' as i32);
+                } else {
+                    self.print_int(self.info(self.par_shape_ptr()));
+                }
+            } else if n < TOKS_BASE {
+                self.print_cmd_chr(ASSIGN_TOKS, n);
+                self.print_char(b'=' as i32);
+                if self.equiv(n) != NULL {
+                    self.show_token_list(self.link(self.equiv(n)), NULL, 32);
+                }
+            } else if n < BOX_BASE {
+                self.print_esc("toks");
+                self.print_int(n - TOKS_BASE);
+                self.print_char(b'=' as i32);
+                if self.equiv(n) != NULL {
+                    self.show_token_list(self.link(self.equiv(n)), NULL, 32);
+                }
+            } else if n < CUR_FONT_LOC {
+                self.print_esc("box");
+                self.print_int(n - BOX_BASE);
+                self.print_char(b'=' as i32);
+                if self.equiv(n) == NULL {
+                    self.print("void");
+                } else {
+                    self.depth_threshold = 0;
+                    self.breadth_max = 1;
+                    self.show_node_list(self.equiv(n));
+                }
+            } else if n < CAT_CODE_BASE {
+                // §234 Show the font identifier in eqtb[n]
+                if n == CUR_FONT_LOC {
+                    self.print("current font");
+                } else if n < MATH_FONT_BASE + 16 {
+                    self.print_esc("textfont");
+                    self.print_int(n - MATH_FONT_BASE);
+                } else if n < MATH_FONT_BASE + 32 {
+                    self.print_esc("scriptfont");
+                    self.print_int(n - MATH_FONT_BASE - 16);
+                } else {
+                    self.print_esc("scriptscriptfont");
+                    self.print_int(n - MATH_FONT_BASE - 32);
+                }
+                self.print_char(b'=' as i32);
+                self.print_esc(self.hash[FONT_ID_BASE + self.equiv(n)].rh());
+                // that's font_id_text(equiv(n))
+            } else {
+                // §235 Show the halfword code in eqtb[n]
+                if n < MATH_CODE_BASE {
+                    if n < LC_CODE_BASE {
+                        self.print_esc("catcode");
+                        self.print_int(n - CAT_CODE_BASE);
+                    } else if n < UC_CODE_BASE {
+                        self.print_esc("lccode");
+                        self.print_int(n - LC_CODE_BASE);
+                    } else if n < SF_CODE_BASE {
+                        self.print_esc("uccode");
+                        self.print_int(n - UC_CODE_BASE);
+                    } else {
+                        self.print_esc("sfcode");
+                        self.print_int(n - SF_CODE_BASE);
+                    }
+                    self.print_char(b'=' as i32);
+                    self.print_int(self.equiv(n));
+                } else {
+                    self.print_esc("mathcode");
+                    self.print_int(n - MATH_CODE_BASE);
+                    self.print_char(b'=' as i32);
+                    self.print_int(ho(self.equiv(n)));
+                }
+            }
+        } else if n < DIMEN_BASE {
+            // §242 Show equivalent n, in region 5
+            if n < COUNT_BASE {
+                self.print_param(n - INT_BASE);
+            } else if n < DEL_CODE_BASE {
+                self.print_esc("count");
+                self.print_int(n - COUNT_BASE);
+            } else {
+                self.print_esc("delcode");
+                self.print_int(n - DEL_CODE_BASE);
+            }
+            self.print_char(b'=' as i32);
+            self.print_int(self.eqtb[n].int());
+        } else if n <= EQTB_SIZE {
+            // §251 Show equivalent n, in region 6
+            if n < SCALED_BASE {
+                self.print_length_param(n - DIMEN_BASE);
+            } else {
+                self.print_esc("dimen");
+                self.print_int(n - SCALED_BASE);
+            }
+            self.print_char(b'=' as i32);
+            self.print_scaled(self.eqtb[n].sc());
+            self.print("pt");
+        } else {
+            self.print_char(b'?' as i32); // this can't happen either
+        }
     }
 }
 
