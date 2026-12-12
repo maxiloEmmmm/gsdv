@@ -82,7 +82,8 @@ impl Globals {
 
     /// §1379 `Generate all \eTeX\ primitives`: every fragment of that name
     /// (§1380 … §1599) in section order, plus rtex's pdfTeX additions
-    /// (`\expanded`, `\pdfstrcmp`, see `pdftex.rs`), which rtex also
+    /// (`\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`,
+    /// `\pdfshellescape`, see `pdftex.rs`), which rtex also
     /// generates only in extended mode so that compatibility mode keeps
     /// tex.web's hash table. Runs from §1379 when INITEX's first line
     /// starts with `*`. Example: afterwards `\numexpr` is `last_item`.

@@ -91,7 +91,7 @@ pub mod nodes; // [10] §133–§161
 pub mod pack; // [33] §644–§679
 pub mod packed; // [8] §110–§114
 pub mod page; // [45] §980–§1028
-pub mod pdftex; // pdftex.web §494–§498, §673, §686, §708, §1537, §1555
+pub mod pdftex; // pdftex.web §442–§450, §494–§498, §673–§708, §1537–§1584
 pub mod posthyph; // [41] §900–§918
 pub mod prehyph; // [40] §891–§899
 pub mod printing; // [5] §54–§71

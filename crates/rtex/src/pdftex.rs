@@ -1,6 +1,8 @@
-//! The pdfTeX primitives that LaTeX3 requires of its engine: `\expanded`
-//! and `\pdfstrcmp` (pdftex.web §494–§498, §673, §686, §708, §1537,
-//! §1555).
+//! The pdfTeX primitives that LaTeX requires of its engine: `\expanded`
+//! and `\pdfstrcmp` for expl3, `\pdffilesize` for latex.ltx,
+//! `\pdfelapsedtime` and `\pdfshellescape` for expl3's `l3sys`
+//! (pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708,
+//! §1537, §1555, §1584).
 //!
 //! Section numbers in this module are those of pdftex.web (pdfTeX
 //! 1.40), prefixed `pdftex.web`; everything else in rtex uses etex.web

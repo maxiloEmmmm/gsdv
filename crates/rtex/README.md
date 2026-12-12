@@ -1,12 +1,15 @@
 # rtex
 
 A faithful, pure-Rust port of Knuth's `tex.web` (TeX 3.141592653) with
-e-TeX 2.6 (`etex.ch`) and the pdfTeX primitives `\expanded` and
-`\pdfstrcmp`. The only specifications are `tex.web`, `etex.ch` and (for
-those two primitives) `pdftex.web`; the port keeps their data structures,
+e-TeX 2.6 (`etex.ch`) and the five pdfTeX primitives that LaTeX needs
+(`\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`,
+`\pdfshellescape`). The only specifications are `tex.web`, `etex.ch` and
+(for those primitives) `pdftex.web`; the port keeps their data structures,
 procedures and state transitions as they are, section by section. The
 e-TeX part — modes, module split, work status and the map of every
-etex.ch change block — is described in [`ETEX.md`](ETEX.md).
+etex.ch change block — is described in [`ETEX.md`](ETEX.md). rtex loads
+the unmodified LaTeX kernel and typesets formulas exactly as TeX does
+(section "LaTeX" below).
 
 ## Porting principles
 
@@ -20,12 +23,20 @@ etex.ch change block — is described in [`ETEX.md`](ETEX.md).
   sections — a change by etex.ch is marked `(etex.ch)` — and §1379–§1601
   are e-TeX's chapter [53a]; the pdfTeX primitives cite `pdftex.web §N`.
   Rust function names are the WEB procedure names in snake_case.
-- **Two constant sets, one switch.** `constants.rs` holds §11/§12. Default
-  values are those printed in tex.web; the cargo feature `trip` applies the
-  values tripman.tex prescribes (`mem_min=mem_bot=1`, `mem_top=mem_max=3000`,
-  `error_line=64`, `half_error_line=32`, `max_print_line=72`). A feature is
-  the single source because these values size arrays and feed other
-  compile-time constants.
+- **Two constant sets, one switch.** `constants.rs` holds §11/§12 (and
+  `packed.rs` §110's `max_halfword`). The default set is sized for LaTeX
+  (mostly TeX Live's texmf.cnf values; each constant's doc comment gives
+  tex.web's value and the reason): `mem_max=mem_top=5000000`,
+  `buf_size=200000`, `stack_size=10000`, `max_in_open=15`, `font_max=255`,
+  `font_mem_size=8000000`, `param_size=10000`, `nest_size=500`,
+  `max_strings=500000`, `pool_size=6250000`, `save_size=100000`,
+  `hash_size=100000`/`hash_prime=84991`, `max_halfword=0xFFFFFFF`; the
+  other constants keep tex.web's values. The cargo feature `trip` keeps
+  tex.web's values everywhere except those tripman.tex prescribes
+  (`mem_min=mem_bot=1`, `mem_top=mem_max=3000`, `error_line=64`,
+  `half_error_line=32`, `max_print_line=72`). A feature is the single
+  source because these values size arrays and feed other compile-time
+  constants.
 - **Pure Rust, no dependencies.** Only `std`. System-dependent parts
   (§25–§37 file and terminal I/O, §241 date and time, §1340+ extensions)
   use the standard library with tex.web semantics and nothing more.
@@ -87,7 +98,9 @@ etex.ch change block — is described in [`ETEX.md`](ETEX.md).
   (`wrapping_*` in `arith.rs` and the scanner); tex.web's own overflow
   checks (`arith_error`, `Number too big`, …) are kept unchanged.
 - **System-dependent choices** (each marked in its section): file areas
-  use `/` (§516) and the standard areas are `TeXinputs/`, `TeXfonts/`,
+  use `/` (§516); a `"` quotes a file name, so that it may contain spaces,
+  and is not part of it (§515/§516, as web2c's tex.ch; LaTeX quotes the
+  names it opens); the standard areas are `TeXinputs/`, `TeXfonts/`,
   `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
   system clock in UTC (§241); the first line may come from the command line
   (§37); `xchr`/`xord` are exactly §21–§24 (bytes outside 32..126 read as
@@ -167,7 +180,7 @@ etex.ch change block — is described in [`ETEX.md`](ETEX.md).
 | `etex_expr` | [53a] e-TeX: expressions | §1513–§1543 |
 | `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
-| `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 |
+| `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 |
 
 ## Progress
 
@@ -265,6 +278,68 @@ each caused by TeX Live's web2c build:
   tex.web §940 counts the repeated entry, TeX Live's tex.ch merges it;
 - multiletter control sequences: the master counts TeX Live's
   `\synctex` (one more, in compatibility mode too), rtex's extended mode
-  counts `\expanded` and `\pdfstrcmp` (two more); rtex's count is the
-  master's plus one, and its extended-minus-compatibility change is
-  etrip.diffs' 66 plus two.
+  counts its five pdfTeX primitives (`pdftex_prims` in the script); rtex's
+  count is the master's plus four, and its extended-minus-compatibility
+  change is etrip.diffs' 66 plus five.
+
+## LaTeX
+
+rtex builds a LaTeX format from CTAN's unmodified sources (LaTeX
+2021-11-15 PL1, expl3 2022-02-24, the TeX Live 2022 versions that
+Tectonic's bundle v33 holds; `~/.cache/gsdv-work/tex-ref/latex/`, listed
+in its `MANIFEST.tsv`) and typesets with it.
+
+`tests/e2e/third_party/rtex_latex_format.sh` lays out the TeX tree in
+`~/.cache/gsdv-work/tex-ref/latex-run/tree` (copies, nothing modified),
+runs INITEX in extended mode on `*latex.ltx`, which dumps `latex.fmt`,
+and then runs a document with `&latex`. The sources lie in the working
+directory itself rather than in `TeXinputs/`: LaTeX probes every file
+with `\openin` before it `\input`s it, and tex.web's `\openin` (§1275)
+opens the name as given, with no `TEX_area` fallback like `\input`'s
+(§537); latex.ltx undefines `\input@path`, which only texsys.cfg could
+set. TFM files are in `TeXfonts/` (§563). TeX Live's `language.dat` is
+left out (its 80 languages' patterns are not in the material), so
+hyphen.cfg falls back to `hyphen.tex` as `\language0`. The format holds
+18163 strings, 279747 memory words, 17686 multiletter control sequences
+and 28 fonts; it is built in about 0.3 s.
+
+What LaTeX needed of rtex:
+
+- capacities: the default constant set (see "Two constant sets" above);
+- quoted file names (§515/§516, system-dependent): LaTeX passes
+  `"name"` to `\openin` and `\input`;
+- `\pdffilesize`: latex.ltx refuses to load expl3 unless one of
+  `\pdffilesize`, `\filesize`, LuaTeX or pTeX exists;
+- `\pdfelapsedtime`: expl3's fallback for engines without a timer calls
+  `\msg_new:nnnn` before l3msg is loaded (expl3-code.tex l.7681);
+- `\pdfshellescape`: expl3 reads `\tex_shellescape:D` in every job on all
+  engines but LuaTeX, without a fallback (value 0: rtex never runs
+  `\write18`);
+- the Unicode data files `UnicodeData.txt`, `CaseFolding.txt` and
+  `SpecialCasing.txt`, which expl3 reads while the format is built.
+
+expl3's other pdfTeX primitives are not implemented: they are either
+probed with `\cs_if_exist` (`\pdftexversion`, `\pdfuniformdeviate`,
+`\pdfprimitive`, …) or used only inside functions that the kernel and
+the corpus packages never call (`\pdfmdfivesum`, `\pdffiledump`,
+`\pdffilemoddate` in `\file_mdfive_hash:n` and its kin). expl3 sees an
+e-TeX engine (`\c_sys_engine_str` empty) and loads
+`l3backend-dvips.def`; graphics/color choose `dvips.def`.
+
+`tests/e2e/third_party/rtex_corpus.sh` (with `rtex_corpus.py`) typesets
+the formula corpus (`~/.cache/gsdv-work/tex-ref/corpus`, 818 samples) in
+the same documents and boxes as its XeTeX reference and compares sizes
+(sp) and box dumps line by line; results go to `latex-run/corpus/`. On
+the 669 normal samples coverage and size correctness are 100%; 659 box
+dumps are identical, and the other 10 (every `\binom`/`\tbinom`/
+`\genfrac` with delimiters) are amsmath's engine branch: amsmath.sty
+l.244 builds them with `\atopwithdelims` unless `\XeTeXcharclass` is
+defined, as in the XeTeX reference, which gets `\left…\right` boxes of
+the same size. The script reruns each mismatch with that branch forced
+and then gets the reference's dump byte for byte. The 61 truncated and
+88 broken samples fail exactly where the reference fails, with the same
+error message class, except the four raw UTF-8 samples: XeTeX reads them
+as Unicode, rtex's §21–§24 input conversion maps bytes above 126 to
+`invalid_code` (`Text line contains an invalid character`). The seven
+`valid-prefix` truncations typeset identically. 818 samples take about
+30 s with 8 jobs.
