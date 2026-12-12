@@ -51,7 +51,7 @@ procedure in its chapter module, as everywhere in rtex.
 | `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M (done) |
 | `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D (done) |
 | `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A (done) |
-| `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C |
+| `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C (done) |
 | `pdftex` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M (done) |
 
 Every procedure that is not ported yet calls `self.unported(N)` with its
@@ -86,6 +86,9 @@ version must give the same results there.
   `find_effective_tail` (§424) is in scan.rs; §1080/§1105 also need the
   `fetch_effective_tail` macro. §1454 is the compiled `reverse` (the
   "NEW VERSION" §1455–§1458 is inside a WEB meta-comment `@{…@}`).
+  `LR_save`, `LR_box` and `delim_ptr` are parameterless macros for
+  `eTeX_aux` and so are expanded in place (`self.cur_list.etex_aux_field`
+  with the macro name in a comment), like `tail` and `loc`.
 - **C — paragraph and page** (`etex_para`, 35 blocks): `\lastlinefit`
   (`active_node_size` becomes the global of §1577, constant
   `active_node_size_normal`), `\savinghyphcodes` (dump of `hyph_start`
@@ -116,9 +119,8 @@ version must give the same results there.
 `tests/cases/etex_*.tex` run in extended mode (`compare.rs` passes the
 first line `*NAME`); `rtex_tectonic.sh` does the same and compares them
 with Tectonic (XeTeX, always extended). `etex_expand` and `etex_show`
-agree with Tectonic line for line. `tests/cases/pending/etex_numexpr.*`
-(expected files from Tectonic) waits for package D: move it to
-`tests/cases/` when `etex_expr` is merged.
+agree with Tectonic line for line, and so does `etex_numexpr` (expected
+files from Tectonic).
 
 Hot spots touched by several packages (merge with care): `scan.rs`
 `scan_something_internal` (done in S), `mode_indep.rs` `prefixed_command`

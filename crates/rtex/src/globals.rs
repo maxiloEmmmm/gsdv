@@ -733,9 +733,9 @@ pub struct Globals {
     pub cur_ptr: i32,
     /// §1551 `sa_null`: two `null` pointers.
     pub sa_null: MemoryWord,
-    /// §1571 `sa_chain`: chain of saved sparse array entries.
+    /// §1570 `sa_chain`: chain of saved sparse array entries.
     pub sa_chain: i32,
-    /// §1571 `sa_level`: group level for `sa_chain`.
+    /// §1570 `sa_level`: group level for `sa_chain`.
     pub sa_level: i32,
     /// §1577 `last_line_fill`: the `par_fill_skip` glue node of the new
     /// paragraph.
@@ -1309,7 +1309,7 @@ impl Globals {
         self.sa_root[MARK_VAL as usize] = NULL; // sa_mark:=null
         self.sa_null.set_lh(NULL);
         self.sa_null.set_rh(NULL);
-        // §1571
+        // §1570
         self.sa_chain = NULL;
         self.sa_level = LEVEL_ZERO;
         // §1595
