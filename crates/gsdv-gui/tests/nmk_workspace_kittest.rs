@@ -16,7 +16,9 @@ use std::path::Path;
 /// `Workspace orbitws` above `coord`, `Coordination` and `Handoff` on fav, only `M1`, a
 /// `Continue` in the pending list; clicking the workspace row lists `svc-b` / `svc-c` with
 /// `0/2` / `1/2` steps, `No spec`, `Default branch`, `No default branch`, `Coordination nodes`;
-/// opening the stopped fav N shows `Agent is stopped.` and `Start agent`, which starts it (O-52).
+/// opening the stopped fav N shows `Agent is stopped.` and `Start agent`, which starts it (O-52);
+/// the Delete button N's block list (c1 waits for nothing, c3 waits for c2) is headed `Blocked · 2
+/// items: Continue or type done retries those not waiting; …` (orbit round 7 leftover).
 #[test]
 fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     let sandbox = Sandbox::new("nmkws");
@@ -46,7 +48,12 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
                    "blocks": [{"id": 7, "action": {"work": {"agent": "m2"}}, "reason": "Wait for svc-b", "since": 0}]},
             "c2": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m1", "kind": "development",
                    "text": "Probe work", "workers": ["k1"], "dispatch_rounds": {"k1": 0},
-                   "results": {}, "reviews": [], "blocks": []}
+                   "results": {}, "reviews": [], "blocks": []},
+            // Waits for c2 (a `depend`): it continues by itself when c2 lands.
+            "c3": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m1", "kind": "development",
+                   "text": "Delete confirm", "workers": [], "results": {}, "reviews": [],
+                   "blocks": [{"id": 9, "action": {"work": {"agent": "m1"}}, "reason": "等 c2 合入", "since": 0,
+                               "waits_for": {"change": "c2"}}]}
         },
         "workers": {"k1": {"manager": "m1", "label": "Probe"}},
         "worktrees": {"k1": {"path": k1_tree, "cwd": k1_tree, "change": "c2", "plan": 0}},
@@ -165,6 +172,23 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         let nmk = sandbox.read_store()["workspaces"][0]["nmk"].clone();
         (nmk["agent_configs"][task_n]["stopped"] != true).then_some(())
     });
+
+    // 5. The Delete button N's reply row opens its terminal; the heading of its block list says
+    // what done does for these items: c1 waits for nothing, c3 waits for c2.
+    let reply = wait_for(&mut gui, "the Delete button reply row", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, _)| text.contains("Delete button") && text.contains("(2)"))
+            .map(|(_, rect)| rect)
+    });
+    click(&mut gui, reply.center());
+    wait_for(&mut gui, "mixed block heading", 30, |h| {
+        find(h, "Blocked · 2 items: Continue or type done retries")
+    });
+    assert!(
+        find(&gui, "Continue or type done to retry").is_none(),
+        "a block list with a waiting item is headed as if done retried everything"
+    );
     close(gui);
 }
 

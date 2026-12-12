@@ -330,6 +330,29 @@ else
           sleep 0.4
           print "\e]0;Ready\a"
         end
+        # <folder>/line-fail-<suffix> holds a provider error: each typed line of that N starts a
+        # turn that the provider ends with it (task_complete with an error, the typed line
+        # recorded as the turn's user message), like Codex refusing a model it does not support.
+        line_fail = Dir.glob(File.join(folder, 'line-fail-*')).find do |path|
+          id.end_with?('-' + File.basename(path).delete_prefix('line-fail-'))
+        end
+        if line_fail
+          error = File.read(line_fail)
+          print "\e]0;Working\a"
+          sleep 0.4
+          File.open(rollout, 'a') do |file|
+            file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {type: 'task_started'}}.to_json)
+            file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {type: 'user_message', message: terminal_line.dup.force_encoding('UTF-8')}}.to_json)
+            file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {
+              type: 'task_complete', last_agent_message: nil, error: {message: error}
+            }}.to_json)
+          end
+          File.write(prefix + '.failed', error)
+          sleep 0.2
+          print "\e]0;Ready\a"
+          terminal_line = ''
+          next
+        end
         # <prefix>.approval: this line answers a provider dialog (an approval), which the
         # provider does not record as a user message.
         approval = File.exist?(prefix + '.approval') && (File.delete(prefix + '.approval') || true)

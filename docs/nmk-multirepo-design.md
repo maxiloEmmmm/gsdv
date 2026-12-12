@@ -581,7 +581,7 @@ func render(profiles)
 ## 6. 风险
 
 - **文档和代码分处两条分支**：发版线上的 `gsdv-spec` 会过时，只有规格分支上的才算数。K 拿到的是规格路径，不是它自己 worktree 里的那份。
-- **NMK 只写本地分支**：不 fetch、不 push（G12）。本地 `main` 落后远端时，K 会从旧的头切出；用户 push 时可能要先合并。
+- **NMK 只写本地分支**：不 push；第八轮起只读 fetch，只用来提示落后（G12=b，第 21 节）。本地 `main` 落后远端时，K 仍从本地的头切出；用户 push 时可能要先合并。
 - **扫描**：顶层很大时第一次扫描慢；深度和跳过集合（G7）是唯一的阀门。
 - **仓库重名**：按名引用一律失败，只能靠改目录名解决。
 - **跨仓库集成验证不在范围内**：每个 Suite 只跑一个仓库的候选；需要联调时，由某个仓库 step 自己的 Suite 去拉取别的仓库的目标分支。
@@ -631,7 +631,7 @@ func render(profiles)
 | G9 | **a** 车道没有待验交付就删除试用树 | 磁盘优先 |
 | G10 | **a** K 不绑定仓库 | 由 M 的全局视角决定 |
 | G11 | **a** ok 只在用户开启的这一轮有效 | 授权范围最小 |
-| G12 | **a** 从不联网，只用本地分支 | push / pull 归用户，单一控制者 |
+| G12 | **b**（第八轮改定，O-64）只读联网：在已有时机后台 `git fetch` 目标分支的远端（upstream，没有就 origin），只用来提示本地落后；从不 push、从不移动本地分支，K 仍从本地目标分支切出（见第 21 节） | push / pull 仍归用户，单一控制者；从远端分支切出会让 squash 把同事的改动算进 NMK 的提交，用户之后 pull 会冲突 |
 | G13 | **a** 固定 `nmk/<line>-<意图>` | 不引入模板语言 |
 | G14 | **b**（第二轮改定）工作区 N 还可以修改它新建、尚未交接、且它和它下面都还没有任何变更的节点；台账 `ws_created` 记「由 n-ws 新建」，`handoff` 或第一次提交后归属转给对应 N，之后拒绝 | 单一所有者不变：同一时刻只有一个控制者；协同 task 先建、step 后建时工作区 N 能回头补 References 与前置（O-13） |
 
@@ -798,3 +798,32 @@ func render(profiles)
 - 取舍：答复按被放行 K 当时被派的 plan 记，而不是变更的 `plan_round()`：K 放行后继续做的是它被派的那个 plan；amend 已开新 plan 时，旧 plan 的答复照样进入新 plan 的依据（累计）。
 - 取舍：快照的 `references` 只记经 References 到达的节点；它们的父级（project / 仓库根）和 step 自己的父级都在同一提交里，由该仓库的 `files` 覆盖，不逐个列出。
 - 已知限制：回复区 / 待确认区阻塞项的标题仍是「点继续或输入 done 重试」；全部是等待型时这句话对 `done` 不准确，等待型的行本身以「等 dX / 等 cN」开头。
+
+
+## 21. orbit 体验第八轮修订（2026-12-12，O-66 取 C，O-64 取 B：G12 改为 b）
+
+原则不变：只用现有事件与台账，不加监视、轮询；事件处理路径不做 git IO（需要 git 的都在后台任务里，结果回事件）。O-64 用户拍板 B：允许只读联网（G12 改为 b），规格小提交不压缩（不改写历史）。
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-66 交付检查 | 11:49:02 c39 派给 k2，分支切自本地 main 的 2fec66c（其下 f9e5724 / 2fec66c 两个还没 push 的 spec 提交）；11:49:28 用户 `git pull --rebase` 把它们改写成 9b0fa29 / 5415228；11:52:37 k2 `result c39` 被拒「changes requirement documents: …gy4g.task-task-priority.md」，k2 根本没改文档 | `check_result` 按「分支独有提交（`trunk...head`）改过的路径」判断；spec 提交与代码共用目标分支，rebase 后同一内容在主干上换了新 ID，旧 ID 的副本还留在 K 的分支上 | 按内容判断：先 `merge-tree` 算候选树（目标分支 + K 的分支），K 改了需求文档 = 候选树与目标分支头在 `gsdv-spec/` 下有差异；`files`（交付改动的路径、空交付判断）也改为候选树对目标分支树的差异。冲突仍交给 K（合入目标分支、留冲突标记）；冲突文件里有 `gsdv-spec/` 时说明「取目标分支的版本」。「分支含别的在途变更的提交」的判断改用 `rev-list --cherry-pick --right-only --no-merges trunk...head`：与目标分支 patch 相同的旧副本（被 rebase 改写的 NMK 提交）不算谁的变更，否则两个都切自改写前 main 的分支会互相「含有对方的提交」 |
+| O-66 快照保活 | c36 / c37 / c38 的 plan 快照 b3e6e48、c39 的 2fec66c 在 rebase 后只靠 reflog / 归档 tag 可达，gc 后 `git show 快照:文档` 会失败 | 快照按提交 ID 记，不随改写迁移 | 每个 plan 的快照第一次记下时（`nmk_record_plan_spec`，台账 `record_plan_spec` 返回新记录），后台给快照涉及的每个仓库（step 所在仓库与 `references` 各仓库，同一仓库只一条）写 `refs/nmk/snap/<变更>/<plan>/<仓库键>` → 该仓库的快照提交；变更合入（`land` 成功、归档分支之后）时删除该变更在这些仓库的全部快照引用（`LandInput::snapshots`）。单一所有者：只有这两条路径写（`nmk_snapshot_ref::keep` / `drop_change`）。`show` / 派工里的读法不变（仍是 `git show 提交:文档`），引用只负责让提交可达 |
+| O-66 识别改写 | 11:33:54 用户 rebase 改写 7 个 NMK 提交后，events 无记录，规格检出的 `.head` 停在旧 SHA 直到下一次 spec 写入 | 没有任何时机比较「之前看到的分支头」和「现在的分支头」 | 在已有的规格加载里识别（不新增轮询 / 监视）：加载请求带上一次装入的（规格分支，分支头）（`NmkLoad::known_heads`，取自 `SpecFacts`；进程刚启动、还没装入过时取检出记录 `.head`），加载任务同步检出后若旧头不是新头的祖先（`nmk_trunk::left_branch`：`merge-base --is-ancestor`，旧提交已被 gc 也算），产出 `SpecRewrite{repo, branch, old, new}`；装入时 `nmk_spec_rewritten` 记 journal `trunk_rewritten`，并给该车道（仓库 · 目标分支）上还在开发的 K（有未交付派工、门槛不在跑）发「[目标分支被改写] … 先 `git merge 目标分支`（不要 rebase；冲突时 gsdv-spec/ 取目标分支版本）再交付；快照照旧可读」。规格检出本就随加载跟到新分支头。spec 命令之后的加载、文件检查触发的加载、合入后的加载都是识别时机 |
+| O-66 约定 | 多数团队 pull 习惯 rebase | G12：pull / push 归用户 | n.md「远端与 pull / push」：有在途变更时建议 `git pull --no-rebase`（merge）；rebase 也能工作，但 K 要多合入一次。k.md：收到「目标分支被改写」怎么做；`result` 按内容比较 |
+| O-63 模型不可用 | 11:19:24 n-ws 提需求，provider 回「The 'gpt-6.3' model is not supported when using Codex with a ChatGPT account.」，gsdv 记 `provider_retry`（events 0）并显示「30 秒后重试」，之后没有任何重试，那句需求丢了 | 失败不分暂时 / 确定性；`provider_retry` 只重投 NMK 事件，N 自己的轮次（events 0）也显示「将重试」 | 轮次结果识别（`codex_turns`）的 `Failure` 加 `Rejected`（模型不支持 / 找不到 / 无权访问，按错误文本识别，判别用枚举），`Failure::retried()` 只对 Busy / Interrupted 为真；`TurnEnd::Failed` 带上这一轮用户键入的原文（`typed`，rollout 里的 user_message，去掉 gsdv 信封）。轮次结束的处理移到 `workspace/nmk/turn_end.rs`：Rejected 不退避、不计时，节点标未就绪（`stalled`，树行 ⚠ / Not ready，状态「agent 未就绪（模型不可用）：原因；在 NMK 设置里换模型后重新打开它。未发送：「用户那句」」），这一轮的批次放回信箱留到修好后，journal `not_ready {rejected, unsent}`；被拒节点不再投递（`nmk_flush` 跳过 `stalled`），下一轮正常结束时清掉标记。暂时性错误照旧退避重投；N 自己的轮次（没有 gsdv 的批次）不再显示「将重试」，改为「这一轮没有完成，gsdv 不会自动重试。未发送：「…」」，journal `provider_failed` |
+| O-63 保存设置 | 11:22:03 保存 NMK 设置，在跑的 n-ws 被静默结束，events 无 stop | `apply_nmk_workspace_models` 直接清空 live | 清空前对每个在跑的节点记 `stop {reason: "settings", busy}`；正在一轮中的节点按「轮次被中断」处理：把这一轮的批次连同一条说明（「上一轮因 NMK 设置变更被结束…接着做被打断的事」）放回信箱，重启后投递 |
+| O-65 task N 交接新 step | 11:46:57 gy4g task N add-step 085292，11:47:01 `handoff` 被拒「handoff is for the workspace N only」，改用 `request d36` 冒充交接，085292 N 首条消息变成要答复的决策 | 交接只允许工作区 N；台账只记 n-ws 新建的节点 | 台账 `ws_created`（集合）改为 `created`（节点 → 新建它的 N，旧台账的列表读作全是 n-ws 的），唯一写者 `nmk_spec_created`（N 新建节点的 spec 命令提交后）；第一次提交释放其上的节点（`release_created`），交接删除该节点。`handoff` 允许工作区 N（任何节点，同前）和节点的新建者（还没交接、上下都还没有变更时）；交接后归该节点的 N。撤回只撤自己发出的交接。交接说明对非工作区 N 的新建者写「上层 N 新建并交给你…这是交接，不是决策，不用答复」。n.md：建完 step 用 handoff，不要用 request 代替 |
+| O-67 | 11:27 425788 N 第一轮只收到交接就 `request d34` 项目 N；11:41:46 gsdv 撤回交付后的新派工署名「from m1」；用户 `git worktree list` 列出 gsdv 的 worktree | n.md 没要求先和用户说；`nmk_assign` 的署名固定取变更的 M | n.md：request / ask-n 前先和用户说，用户同意再发。`nmk_assign` 带 `by`（派工者）：gsdv 自己的再派工（`nmk_after_return`：退回或 gsdv 撤回交付后派回同一 K）署名 gsdv，台账 `NmkChange::dispatchers` 记下（排队稍后送达时同样署名），journal 另记 `redispatch {by: "gsdv"}`（M 的派工是它的 `dispatch` 命令行）。worktree 列表属正常，n.md 写明不要删 |
+| O-64 远端可见（G12=b） | 11:30:43 teammate 推 1ac6326，11:33:09 c35 合入本地 main 后 `git status` 只显示 ahead 7，gsdv 无任何远端信息；11:41:08 用户 pull 进与 c37 冲突的 99bf407，c37 的交付与试用树仍按旧 main 呈现，直到 11:41:46 accept 才重建、发现冲突 | 设计上不联网；主干变化只在 gsdv 自己推进或命令触发重建时被看见 | 只读 fetch：在已有时机——派工（`nmk_assign`）、交付呈现给 N（`nmk_publish_review`）、打开 N（`launch_nmk_node`）、起草 accept、规格加载发现分支变化——后台跑用户自己的 git `fetch --no-tags --no-write-fetch-head <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>`（remote 取目标分支的 upstream，没有就 origin，都没有就跳过；`GIT_TERMINAL_PROMPT=0`，没有自定 ssh 命令时 `BatchMode=yes`，60 秒超时），再数 `本地...远端` 的 ahead / behind；结果回事件 `RemoteFetched`，`nmk_remote_fetched` 是 `WorkspaceNodes::remotes` 的唯一写者（同一车道同时只有一个 fetch）。落后时：派工回复与 accept 回复带 `remote`「本地 main 落后 origin/main N 个提交，请先 pull（建议 `git pull --no-rebase`）」，该车道每个待验交付的 N 收到「[目标分支落后远端] …」（同一远端头只发一次），全局视图阻塞清单每条落后车道一行（`pull`）。失败（离线、认证）安静降级：不显示，journal `remote_fetch {ok: false}`，同一原因只记一次。K 仍从本地目标分支切出：从 origin/<target> 切会让 squash 把同事的改动算进 NMK 的提交 |
+| O-64 pull 后重新试用 | 同上：pull 之后到下一次 accept 之间，N 介绍的交付、用户试用的都不是将来要合入的结果 | 同上 | 与 O-66 的改写识别合并为一处判断：规格加载比较「上一次装入看到的分支头」与新头，产出 `SpecMove{rewritten, code}`（`code`：两头在 `gsdv-spec/` 之外内容不同，`nmk_trunk::code_moved`；只有规格文档变了的前进不报）。`code` 且该车道的试用目录基于别的头时：journal `trunk_moved`，该车道每个待验交付的 N 收到「[目标分支已变化] …需要重新试用」，并让车道重新检查试用目录（`trials_checked` 去掉该车道，由车道任务自己按新头重建；合不进的交付照现有路径撤回、派回 K）。任何分支变化之后都再 fetch 一次，pull 之后「落后」提示随之消失 |
+| 第七轮遗留 | 回复区阻塞项标题「点继续或输入 done 重试」在全是等待型阻塞项时不准 | 标题不看列表内容 | `nmk_replies::BlocksHeading` 按列表给文案：都不在等待 →「点继续或输入 done 重试 N 项」；都在等待 →「N 项在等待，等的事完成时自动放行」；混合 →「点继续或输入 done 重试不在等待的项，等待中的会自动放行」。GUI 与 TUI 共用，三种语言 |
+
+- 取舍：改写识别以「上一次装入的加载看到的分支头」为基准，而不是检出 `.head`：spec 命令提交后会立即同步检出、改写 `.head`，用它会让 rebase 之后的第一次 spec 写入吞掉这次改写。进程刚启动时没有装入过，才退回 `.head`（覆盖 gsdv 不在运行时发生的改写）。
+- 取舍：被通知的 K 只看车道（变更的 `base` 与改写的仓库、分支相同）与「还在开发」，不逐个检查分支是否真的切自改写前：多一条「先合入目标分支」对切自新头的分支是空操作，而逐个检查要在事件处理里做 git IO。已交付待验收的变更不通知：accept 时按新头重建试用树，合不进就按现有路径撤回交付并派回 K（第八轮 11:41:46 已验证）。
+- 已知限制：内容比较在一种情况下仍会误拒：改写前的旧规格提交加了一行、改写后 N 又在新主干上删掉了这一行，三方合并会把这一行带回来。拒绝说明给的解法（合入目标分支、`git checkout 目标分支 -- gsdv-spec`）照样适用。
+- 已知限制：rebase 过程中用户解决冲突改了 patch，`--cherry-pick` 认不出旧副本，两条切自改写前的分支仍可能互相「含有对方的提交」；照拒绝说明合入目标分支、重建分支即可。
+- 已知限制：smoke / research 由 gsdv 直接派工，署名仍是变更的 M（不在本轮范围）。
+- 取舍（O-64）：fetch 用用户自己的 git 配置（凭据助手、`insteadOf`、ssh 设置），而不是 NMK 的隔离配置：fetch 不改用户的工作，要连得上用户平时连的远端；它只写远端跟踪引用 `refs/remotes/<remote>/<b>`（与用户自己 fetch 一样），不写 FETCH_HEAD、不动本地分支。
+- 取舍（O-64）：「落后」提示用最近一次 fetch 的结果（派工、accept 的回复不等这次 fetch），本次 fetch 的结果回来后才更新，并在落后时通知待验交付的 N：事件处理不等网络。
+- 不做（O-64）：NMK 推到共享 main 的规格小提交不压缩（不改写已经在本地主干上的历史）。
+- 已知限制（O-64）：分支变化与远端都只按仓库的规格分支看（规格检出跟随的分支）；目标分支是发版线（`目标分支：release/x`）的车道只在派工、交付、accept 时 fetch，不做「已变化」判断。

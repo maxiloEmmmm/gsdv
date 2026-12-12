@@ -577,6 +577,7 @@ impl WorkspaceController {
                 origin_heads,
                 spec_branches,
                 spec_heads,
+                moves,
                 sources,
                 notices,
                 ws,
@@ -600,6 +601,8 @@ impl WorkspaceController {
                             spec_heads,
                         },
                     );
+                    // After the install: the notes name the changes of the new projection.
+                    self.workspace.nmk_spec_moved(&workspace_path, &moves);
                 }
                 self.apply_workflow_tree_loaded(
                     index,

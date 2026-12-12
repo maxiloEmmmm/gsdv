@@ -241,8 +241,13 @@ pub enum Checked {
 /// Check a K's branch for `result` (D14, R6): the tree is on its branch and fully committed,
 /// the branch holds no commit of another in-flight branch, and adds no file `.gitignore`
 /// ignores; then it must merge into the trunk, else the trunk is merged into the tree.
+/// Whether the K changed requirement documents is judged by content (O-66): the candidate
+/// (trunk merged with the branch) must hold the trunk's `gsdv-spec/`. A list of the branch's
+/// own commits would misjudge a branch cut before the user rewrote the trunk: it still carries
+/// the old copies of N's spec commits, whose content the trunk has under new IDs.
 /// `others` are (change, branch) of every other in-flight branch, e.g. [("c85", "nmk/c85")].
-/// Example: k3 left src/a.rs uncommitted -> Refused("commit first: src/a.rs").
+/// Example: k3 left src/a.rs uncommitted -> Refused("commit first: src/a.rs"); k2's c39 branch
+/// cut before `git pull --rebase` rewrote main, no document touched -> Ready.
 pub async fn check_result(
     tree: &Path,
     branch: &str,
@@ -264,24 +269,15 @@ pub async fn check_result(
         )));
     }
     let head = git(tree, &["rev-parse", "HEAD"], &[]).await?;
-    let own_range = format!("{trunk}..{head}");
-    let own: Vec<String> = git(tree, &["rev-list", &own_range], &[])
-        .await?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let own = own_commits(tree, trunk, &head).await?;
     for (change, other) in others {
         let name = format!("{HEADS}{other}");
         let (exists, _, _) = git_exit(tree, &["rev-parse", "--verify", "-q", &name], &[]).await?;
         if !exists {
             continue;
         }
-        let range = format!("{trunk}..{name}");
-        let theirs = git(tree, &["rev-list", &range], &[]).await?;
-        if let Some(shared) = theirs
-            .lines()
-            .find(|sha| own.iter().any(|mine| mine == sha))
-        {
+        let theirs = own_commits(tree, trunk, &name).await?;
+        if let Some(shared) = theirs.iter().find(|sha| own.contains(sha)) {
             return Ok(Checked::Refused(format!(
                 "{branch} contains commit {} of {change} ({other}); merge only {trunk} into your branch, never another change's branch. Rebuild the branch without it",
                 &shared[..shared.len().min(12)]
@@ -304,11 +300,21 @@ pub async fn check_result(
             )));
         }
     }
-    let files: Vec<String> = git(tree, &["diff", "--name-only", &added_range], &[])
-        .await?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let merged = match nmk_trunk::merge_tree(tree, trunk, &head).await? {
+        Merged::Clean(merged) => merged,
+        Merged::Conflict(conflicts) => {
+            // Hand the conflict to the K the way a return does: the trunk merged in, markers left.
+            let _ = git_exit(tree, &["merge", "--no-edit", "-q", trunk], &[]).await?;
+            let mut markers = unresolved(tree).await?;
+            if markers.is_empty() {
+                markers = conflicts;
+            }
+            return Ok(Checked::Conflict(markers));
+        }
+    };
+    // What landing the branch would change: the candidate tree against the trunk's.
+    let trunk_tree = format!("{trunk}^{{tree}}");
+    let files = nmk_trunk::changed_paths(tree, &trunk_tree, &merged).await?;
     // Documents change only through N's spec commands, on the spec branch (2.5).
     let spec: Vec<String> = files
         .iter()
@@ -317,22 +323,32 @@ pub async fn check_result(
         .collect();
     if !spec.is_empty() {
         return Ok(Checked::Refused(format!(
-            "{branch} changes requirement documents, which only N's spec commands may change: {}. Revert them on your branch (git checkout {trunk} -- gsdv-spec, commit) and report what should change to M with `ask`",
+            "merged into {trunk}, {branch} would change requirement documents, which only N's spec commands may change: {}. Take {trunk}'s version on your branch (git merge {trunk}, then git checkout {trunk} -- gsdv-spec, commit) and report what should change to M with `ask`",
             sample(&spec)
         )));
     }
-    if !files.is_empty()
-        && let Merged::Conflict(conflicts) = nmk_trunk::merge_tree(tree, trunk, &head).await?
-    {
-        // Hand the conflict to the K the way a return does: the trunk merged in, markers left.
-        let _ = git_exit(tree, &["merge", "--no-edit", "-q", trunk], &[]).await?;
-        let mut markers = unresolved(tree).await?;
-        if markers.is_empty() {
-            markers = conflicts;
-        }
-        return Ok(Checked::Conflict(markers));
-    }
     Ok(Checked::Ready(head, files))
+}
+
+/// Commits of `head` the trunk has neither as such nor as a patch-equal copy (`--cherry-pick`),
+/// merges left out (O-66): a branch cut before the user rebased the trunk (`git pull
+/// --rebase`) keeps the old copies of the trunk's commits, shared with every other such
+/// branch, and they belong to no change.
+/// Example: ("main", nmk/c39 cut before the rebase) -> only k2's own two commits.
+async fn own_commits(tree: &Path, trunk: &str, head: &str) -> Result<Vec<String>> {
+    let range = format!("{trunk}...{head}");
+    let args = [
+        "rev-list",
+        "--cherry-pick",
+        "--right-only",
+        "--no-merges",
+        range.as_str(),
+    ];
+    Ok(git(tree, &args, &[])
+        .await?
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Paths among NUL-separated `paths` that `.gitignore` ignores (tracked or not), e.g.

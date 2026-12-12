@@ -14,28 +14,6 @@ const COALESCE: Duration = Duration::from_millis(300);
 /// After handing over a digest, treat the agent as busy until its turn becomes visible.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// First wait before re-delivering after a provider failure; doubles per failure up to
-/// [`RETRY_MAX`]. Example: 30 s, 60 s, 120 s, … 600 s.
-const RETRY_BASE: Duration = Duration::from_secs(30);
-
-/// First words of the note that comes with a re-delivery after a provider failure.
-const PROVIDER_NOTE: &str = "上一轮被 provider 中断";
-
-/// Longest wait between two re-deliveries after provider failures.
-const RETRY_MAX: Duration = Duration::from_secs(600);
-
-/// Backoff after `failures` consecutive provider failures, e.g. `GSDV_NMK_PROVIDER_RETRY_SECS=1`
-/// in E2E -> 1 s, 2 s, 4 s; default 30 s, 60 s, … capped at 10 min.
-fn retry_delay(failures: u32) -> Duration {
-    let base = std::env::var("GSDV_NMK_PROVIDER_RETRY_SECS")
-        .ok()
-        .and_then(|secs| secs.parse::<u64>().ok())
-        .filter(|secs| *secs > 0)
-        .map(Duration::from_secs)
-        .unwrap_or(RETRY_BASE);
-    base.saturating_mul(1 << failures.saturating_sub(1).min(16))
-        .min(RETRY_MAX.max(base))
-}
 impl WorkspaceRuntime {
     /// Add a mention to `agent`'s next digest without waking or starting it.
     /// Example: m1 hears about an N's dirty paths with its next real event.
@@ -195,7 +173,10 @@ impl WorkspaceRuntime {
         // for its backoff (the timer flushes again).
         let checking = mailbox.checking && !mailbox.unconfirmed.is_empty();
         let backing_off = mailbox.retry_at.is_some_and(|at| Instant::now() < at);
+        // A node the provider refused (O-63, `stalled` after connecting) gets nothing until
+        // the user fixes its settings: the same request would be refused again.
         if !live.registered
+            || live.stalled
             || live.busy
             || settling
             || mailbox.in_flight
@@ -554,99 +535,6 @@ impl WorkspaceRuntime {
             self.nmk_schedule_flush(path, id);
         }
         self.nmk_publish_awake();
-    }
-
-    /// Apply how an agent's turn ended (read from its rollout). A provider failure (429,
-    /// overload, account limit, dropped stream) keeps the work alive: the batch that turn got
-    /// goes back to the front of the mailbox, M and K also get a note to continue, and one
-    /// timer flushes again after the backoff; the node shows why. Any other end confirms the
-    /// batch. Example: k4's digest turn ended with "429 Too Many Requests" -> re-delivered in 30 s.
-    pub(super) fn nmk_turn_ended(
-        &mut self,
-        path: &Path,
-        agent: &str,
-        generation: u128,
-        end: Option<crate::codex_turns::TurnEnd>,
-    ) {
-        use crate::codex_turns::{Failure, TurnEnd};
-        let Some(index) = self.slot_index_by_path(path) else {
-            return;
-        };
-        let Some(view) = self.nmk_view_mut(path) else {
-            return;
-        };
-        if view
-            .live
-            .get(agent)
-            .is_none_or(|live| live.generation != generation)
-        {
-            return;
-        }
-        let mailbox = view.mailboxes.entry(agent.to_owned()).or_default();
-        mailbox.checking = false;
-        let Some(TurnEnd::Failed(reason)) = end else {
-            // Completed, interrupted by the user, or no record: the batch was handled.
-            mailbox.unconfirmed.clear();
-            mailbox.retry_at = None;
-            if std::mem::take(&mut mailbox.provider_failures) > 0 {
-                view.statuses.remove(agent);
-                self.mark_nmk_topology_dirty(index);
-            }
-            self.nmk_check_quiet_turn(index, agent);
-            self.nmk_schedule_flush(path, agent);
-            return;
-        };
-        let failure = Failure::of(&reason);
-        mailbox.provider_failures += 1;
-        let failures = mailbox.provider_failures;
-        let delay = retry_delay(failures);
-        mailbox.retry_at = Some(Instant::now() + delay);
-        let batch = std::mem::take(&mut mailbox.unconfirmed);
-        // The ledger delta of the lost digest is not in the batch: M's next digest starts
-        // from the whole ledger again.
-        view.digest_lines.remove(agent);
-        let events = batch.len();
-        let reason = reason.lines().next().unwrap_or_default().to_owned();
-        // An N's own turns are the user's: they see the error in its terminal and type again.
-        // M and K carry on by themselves, so they are told to continue even without a batch.
-        let worker = NmkRole::of(agent) != Some(NmkRole::N);
-        if worker || !batch.is_empty() {
-            let note = MailEntry::recovery(format!(
-                "{PROVIDER_NOTE}（{}：{reason}）。gsdv 重新投递这一轮的消息：先看台账与工作区现状再继续，已经成功的命令不要重复。",
-                failure.label()
-            ));
-            let mut again = vec![note];
-            // The note of an earlier failure is replaced, not repeated.
-            again.extend(
-                batch
-                    .into_iter()
-                    .filter(|entry| entry.dedupe || !entry.text.starts_with(PROVIDER_NOTE)),
-            );
-            mailbox.requeue(again);
-        }
-        let status = format!(
-            "{}，{} 秒后重试（第 {failures} 次）：{reason}",
-            failure.label(),
-            delay.as_secs()
-        );
-        view.statuses.insert(agent.to_owned(), status.clone());
-        nmk_journal::record(
-            path,
-            NmkEvent::ProviderRetry,
-            json!({"agent": agent, "failures": failures, "delay_ms": delay.as_millis() as u64,
-                "kind": failure.label(), "reason": reason, "events": events}),
-        );
-        if failures == 1 {
-            self.push_toast(format!("{agent}: {status}"), ToastLevel::Warning);
-        }
-        self.mark_nmk_topology_dirty(index);
-        // One timer per failure, not polling: the flush after it re-delivers.
-        let tx = self.app_event_tx.clone();
-        let (path, agent) = (path.to_owned(), agent.to_owned());
-        crate::task::spawn_on(&self.background_runtime, async move {
-            tokio::time::sleep(delay).await;
-            (tx)(RuntimeEvent::Flush(path, agent));
-        });
     }
 
     /// A K's turn ended without any protocol command while it holds an undelivered assignment

@@ -14,6 +14,9 @@ mod workspace_n;
 pub use input::NmkInput;
 pub use terminal::{UNDELIVERED, worktree_wait_status};
 
+/// Note re-sent to an agent whose turn a save of the NMK settings cut off (O-63).
+const SETTINGS_STOP_NOTE: &str = "上一轮因 NMK 设置变更被结束（gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。";
+
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
 pub struct WorkspaceNodes {
@@ -65,6 +68,14 @@ pub struct WorkspaceNodes {
     /// Lanes whose trial worktree was checked against the ledger and the branch since gsdv
     /// started; a lane missing here runs one rebuild check (no-op when nothing moved).
     pub(super) trials_checked: BTreeSet<crate::nmk_model::LaneKey>,
+    /// Each lane's local target branch against its remote after the last fetch (O-64), e.g.
+    /// (svc/a, main) -> 3 behind origin/main. A lane without a remote, or whose last fetch
+    /// failed, has none. Written only by the fetch result (`nmk_remote_fetched`).
+    pub(super) remotes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::RemoteStatus>,
+    /// Lanes whose fetch is running; one fetch per lane at a time.
+    pub(super) fetching: BTreeSet<crate::nmk_model::LaneKey>,
+    /// The last fetch failure per lane, journaled once per new reason, e.g. "could not resolve host".
+    pub(super) fetch_errors: BTreeMap<crate::nmk_model::LaneKey, String>,
     /// The git check (and the one-time migration) of this workspace is running; agents and
     /// the lane wait for it.
     pub(super) git_checking: bool,
@@ -449,7 +460,11 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// Apply workspace defaults and restore live work. Example: a model edit restarts M with its saved session.
+    /// Apply workspace defaults and restore live work. Every running agent is stopped (journal
+    /// `stop` with reason `settings`, O-63); one stopped mid-turn gets the batch of that turn
+    /// back with a note, so nothing is lost when it runs again.
+    /// Example: a model edit restarts M with its saved session; n-ws stopped mid-turn reads
+    /// 「上一轮因 NMK 设置变更被结束…」 when the user opens it again.
     pub fn apply_nmk_workspace_models(&mut self, path: &Path, models: NmkWorkspaceModels) {
         let Some(index) = self
             .slots
@@ -477,6 +492,28 @@ impl WorkspaceRuntime {
                     .get(id)
                     .is_some_and(|node| node.host.as_ref().is_none_or(|host| !host.has_exited()))
         });
+        // Stopping for the new settings is a stop like any other (O-63): journaled with its
+        // reason, and a turn it cuts off is handled like an interrupted one (batch re-sent).
+        for (id, node) in &view.live {
+            if node.host.as_ref().is_none_or(|host| host.has_exited()) {
+                continue;
+            }
+            crate::nmk_journal::record(
+                path,
+                crate::nmk_journal::NmkEvent::Stop,
+                serde_json::json!({"agent": id, "reason": crate::nmk_journal::STOP_SETTINGS,
+                    "busy": node.busy}),
+            );
+            let mailbox = view.mailboxes.entry(id.clone()).or_default();
+            // Only a turn still running is cut off; an ended one already consumed its batch.
+            let batch = std::mem::take(&mut mailbox.unconfirmed);
+            if node.busy {
+                let note = crate::nmk_mailbox::MailEntry::recovery(SETTINGS_STOP_NOTE.to_owned());
+                let mut again = vec![note];
+                again.extend(batch);
+                mailbox.requeue(again);
+            }
+        }
         // Invalidate old capabilities and pending launches before issuing any recovery turns.
         view.live.clear();
         view.statuses.clear();
@@ -967,13 +1004,23 @@ impl WorkspaceRuntime {
         self.launch_nmk_node(index, id, true)
     }
 
-    /// Launch on the selected backend, e.g. a fresh restart clears that backend’s own session slot.
+    /// Launch on the selected backend, e.g. a fresh restart clears that backend’s own session
+    /// slot. Opening an N is one of the moments its lane's remote is fetched (O-64).
     pub(super) fn launch_nmk_node(
         &mut self,
         index: usize,
         id: &str,
         resume: bool,
     ) -> Result<(), String> {
+        self.launch_nmk_process(index, id, resume)?;
+        if NmkRole::of(id) == Some(NmkRole::N) {
+            self.nmk_fetch_node(index, id);
+        }
+        Ok(())
+    }
+
+    /// The launch itself, e.g. k3 resumes its session in its worktree.
+    fn launch_nmk_process(&mut self, index: usize, id: &str, resume: bool) -> Result<(), String> {
         // M and K work on branches the git check (and migration) may still rebuild; they
         // start afterwards.
         if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {

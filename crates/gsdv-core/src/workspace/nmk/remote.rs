@@ -1,0 +1,166 @@
+//! Read-only remote status of each lane (O-64, G12=b). At moments gsdv already has — a
+//! dispatch, a delivery shown to N, an N opened, an accept drafted, a branch move found by a
+//! spec load — it fetches the lane's remote in the background (`nmk_remote::fetch`); the result
+//! comes back as an event and is the only writer of `WorkspaceNodes::remotes`. A local target
+//! branch behind its remote is shown (dispatch reply, accept reply, the N of each delivery
+//! waiting there, the overview's attention list); a failed fetch shows nothing and is journaled.
+use super::*;
+use crate::nmk_journal::{self, NmkEvent};
+use crate::nmk_mailbox::MailEntry;
+use crate::nmk_model::LaneKey;
+use crate::nmk_remote::Fetched;
+use serde_json::json;
+
+impl WorkspaceRuntime {
+    /// Fetch one lane's remote in the background, unless a fetch of it is running.
+    /// Example: dispatch of c39 on (core/orbit-api, main) -> `git fetch origin main` once.
+    pub(super) fn nmk_fetch_lane(&mut self, index: usize, key: &LaneKey) {
+        let path = self.slots[index].data.path.clone();
+        let repo = self.nmk_repo_path(index, &key.repo);
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        if !view.fetching.insert(key.clone()) {
+            return;
+        }
+        let tx = self.app_event_tx.clone();
+        let key = key.clone();
+        crate::task::spawn_on(&self.background_runtime, async move {
+            let fetched = crate::nmk_remote::fetch(&repo, &key.branch).await;
+            (tx)(RuntimeEvent::RemoteFetched(path, key, fetched));
+        });
+    }
+
+    /// The lane of a change by its ID (`nmk_change_lane`): where its branch was cut, else where
+    /// its step lands. Example: "c39" -> (core/orbit-api, main).
+    pub(super) fn nmk_lane_of(&self, index: usize, change_id: &str) -> Option<LaneKey> {
+        let change = self.slots[index].data.nmk.changes.get(change_id)?;
+        self.nmk_change_lane(index, change)
+    }
+
+    /// Fetch the remote of a change's lane. Example: c37 shown to its N -> its lane is fetched.
+    pub(super) fn nmk_fetch_change(&mut self, index: usize, change_id: &str) {
+        if let Some(key) = self.nmk_lane_of(index, change_id) {
+            self.nmk_fetch_lane(index, &key);
+        }
+    }
+
+    /// Fetch the remote of the lane an N's node lands in, when it has one (the workspace N has
+    /// none). Example: opening the gy4g task N -> (core/orbit-api, main) is fetched.
+    pub(super) fn nmk_fetch_node(&mut self, index: usize, id: &str) {
+        let Some(key) = self
+            .nmk_requirement(index, id)
+            .and_then(|node| self.nmk_node_lane(index, node).ok())
+        else {
+            return;
+        };
+        self.nmk_fetch_lane(index, &key);
+    }
+
+    /// The 「落后」 hint of a lane from its last fetch; None when not behind or unknown.
+    /// Example: (core/orbit-api, main) 3 behind -> "本地 main 落后 origin/main 3 个提交，请先 pull（…）".
+    pub(super) fn nmk_remote_hint(&self, index: usize, key: &LaneKey) -> Option<String> {
+        self.nmk_view(&self.slots[index].data.path)?
+            .remotes
+            .get(key)?
+            .hint(&key.branch)
+    }
+
+    /// Every lane's 「落后」 hint for the overview, as (lane, hint), e.g. ("core/orbit-api · main",
+    /// "本地 main 落后 origin/main 3 个提交…").
+    pub fn nmk_remote_hints(&self, path: &Path) -> Vec<(String, String)> {
+        self.nmk_view(path)
+            .map(|view| {
+                view.remotes
+                    .iter()
+                    .filter_map(|(key, status)| Some((key.to_string(), status.hint(&key.branch)?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Apply a fetch result (the only writer of the lane's remote status). A new 「落后」 state
+    /// is journaled and told to the N of each delivery waiting for a verdict on the lane (once
+    /// per remote head: the same text is not sent twice); a failure removes the status quietly
+    /// and is journaled once per new reason.
+    /// Example: origin/main got 1ac6326 -> journal `remote_fetch {behind: 1}`, c37's N reads
+    /// 「[目标分支落后远端] 本地 main 落后 origin/main 1 个提交…」.
+    pub(super) fn nmk_remote_fetched(&mut self, path: &Path, key: LaneKey, fetched: Fetched) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
+        let Some(view) = self.slots[index].nmk.as_mut() else {
+            return;
+        };
+        view.fetching.remove(&key);
+        let status = match fetched {
+            Fetched::NoRemote => {
+                if view.remotes.remove(&key).is_some() {
+                    self.mark_nmk_topology_dirty(index);
+                }
+                return;
+            }
+            Fetched::Failed(reason) => {
+                let removed = view.remotes.remove(&key).is_some();
+                let new = view.fetch_errors.get(&key) != Some(&reason);
+                if new {
+                    view.fetch_errors.insert(key.clone(), reason.clone());
+                    nmk_journal::record(
+                        path,
+                        NmkEvent::RemoteFetch,
+                        json!({"lane": key.to_string(), "ok": false, "error": reason}),
+                    );
+                }
+                if removed {
+                    self.mark_nmk_topology_dirty(index);
+                }
+                return;
+            }
+            Fetched::Compared(status) => status,
+        };
+        view.fetch_errors.remove(&key);
+        let previous = view.remotes.insert(key.clone(), status.clone());
+        if previous.as_ref() == Some(&status) {
+            return;
+        }
+        nmk_journal::record(
+            path,
+            NmkEvent::RemoteFetch,
+            json!({"lane": key.to_string(), "ok": true, "tracking": status.tracking,
+                "behind": status.behind, "ahead": status.ahead, "remote_head": status.remote_head}),
+        );
+        self.mark_nmk_topology_dirty(index);
+        let Some(hint) = status.hint(&key.branch) else {
+            return;
+        };
+        let waiting: Vec<(String, String, u64, u64)> = self.slots[index]
+            .data
+            .nmk
+            .changes
+            .iter()
+            .filter(|(_, change)| change.base.as_ref() == Some(&key))
+            .filter_map(|(id, change)| {
+                let review = change.pending_review()?;
+                Some((
+                    id.clone(),
+                    change.source_n.clone(),
+                    review.round,
+                    change.plan_round(),
+                ))
+            })
+            .collect();
+        let remote = status.remote_head.chars().take(12).collect::<String>();
+        for (change, source, round, plan) in waiting {
+            let text = format!(
+                "[目标分支落后远端] {hint}（远端 {} 在 {remote}）。{change} 第 {round} 轮交付的试用目录基于本地的 {}，不含远端这些提交：请用户先 pull，gsdv 会按 pull 后的 {} 重建试用目录，再请用户试用、验收。",
+                status.tracking, key.branch, key.branch
+            );
+            self.nmk_notify(
+                index,
+                &source,
+                None,
+                MailEntry::new(Some((&change, plan)), text),
+            );
+        }
+    }
+}

@@ -243,14 +243,14 @@ pub enum Command {
         /// What should change and why.
         text: String,
     },
-    /// Workspace N: hand a node it created over to that node's N with a note.
+    /// Workspace N, or the N that created the node (O-65): hand it over to its N with a note.
     Handoff {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
         node: String,
         /// Background, why it was split this way, what to discuss with the user next.
         text: String,
     },
-    /// Workspace N: withdraw its handoffs to a node that its N has not received yet.
+    /// The sender: withdraw its handoffs to a node that its N has not received yet.
     HandoffWithdraw {
         /// The node: `仓库名#id`, `仓库名` or the N's ID.
         node: String,

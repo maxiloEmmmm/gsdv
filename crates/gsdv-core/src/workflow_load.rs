@@ -37,6 +37,29 @@ pub struct NmkLoad {
     pub dir: Option<PathBuf>,
     /// 迁移根仓库的旧主干（台账 `legacy_trunks`），例：`{"": "main"}`。
     pub legacy: BTreeMap<PathBuf, String>,
+    /// 上一次装入的加载看到的（规格分支，分支头）（`SpecFacts::spec_branches` / `spec_heads`），用来识别
+    /// 用户改写了分支（O-66）；还没有装入过时取检出记录的提交。例：`{"core/orbit-api": ("main", "2fec66c…")}`。
+    pub known_heads: BTreeMap<PathBuf, (String, String)>,
+}
+
+/// 一次加载发现的规格分支变化（O-64 / O-66，同一处判断）：之前看到的分支头已不在分支上（用户 `git pull
+/// --rebase`、reset 等改写），或分支在 `gsdv-spec/` 之外有了新内容（用户 pull 进别人的提交、gsdv 合入）。
+/// 只有规格文档变了的前进（N 的 spec 提交）不报。
+/// 例：`{repo: "core/orbit-api", branch: "main", old: "2fec66c…", new: "5415228…", rewritten: true, code: true}`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecMove {
+    /// 仓库相对工作区的路径，例：`core/orbit-api`。
+    pub repo: PathBuf,
+    /// 变化的规格分支，例：`main`。
+    pub branch: String,
+    /// 之前看到的分支头。
+    pub old: String,
+    /// 现在的分支头（检出已跟过去）。
+    pub new: String,
+    /// 旧头已不在分支上：历史被改写（O-66）。
+    pub rewritten: bool,
+    /// 新旧两头在 `gsdv-spec/` 之外的内容不同：试用目录基于旧头时要重新试用（O-64）。
+    pub code: bool,
 }
 
 /// 一个仓库的规格读自哪里。
@@ -66,6 +89,8 @@ pub struct Loaded {
     pub spec_branches: BTreeMap<PathBuf, String>,
     /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照取它，O-54；读目录的不放）。
     pub spec_heads: BTreeMap<PathBuf, String>,
+    /// 这次加载发现的规格分支变化（改写 O-66、外来内容 O-64），交给 NMK 记 journal 并通知在途的 K / N。
+    pub moves: Vec<SpecMove>,
     /// 树里每个仓库的规格来源（相对路径为键）。
     pub sources: BTreeMap<PathBuf, SpecSource>,
     /// 不致命的提示：顶层规格、退回读目录的原因、同步被挡住、子仓库加载失败。
@@ -124,6 +149,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
     let mut sources = BTreeMap::new();
     let mut spec_branches = BTreeMap::new();
     let mut spec_heads = BTreeMap::new();
+    let mut moves = Vec::new();
     let mut notices = Vec::new();
     if top_spec {
         // 非 git 顶层的旧规格：照旧显示在树里，但不进 NMK（投影与图都跳过不属于仓库的树）。
@@ -182,7 +208,30 @@ pub async fn load(request: LoadRequest) -> Loaded {
             }
         };
         spec_branches.insert(repo.rel.clone(), branch.clone());
+        // The head seen before: the last installed load's, else the checkout's own record.
+        let before = match nmk.known_heads.get(&repo.rel) {
+            Some((seen, head)) if *seen == branch => Some(head.clone()),
+            // The spec branch itself changed (a new `目标分支：`): nothing to compare.
+            Some(_) => None,
+            None => checkout.current().await,
+        };
         let synced = spec_source::sync(&repo.path, &checkout, &branch).await;
+        if let (Some(old), Ok(Synced::Ready(new))) = (before, &synced)
+            && old != *new
+        {
+            let rewritten = crate::nmk_trunk::left_branch(&repo.path, &old, new).await;
+            let code = crate::nmk_trunk::code_moved(&repo.path, &old, new).await;
+            if rewritten || code {
+                moves.push(SpecMove {
+                    repo: repo.rel.clone(),
+                    branch: branch.clone(),
+                    old,
+                    new: new.clone(),
+                    rewritten,
+                    code,
+                });
+            }
+        }
         // The commit the tree is read from: the branch head, or the old commit a blocked sync
         // left the checkout on.
         let head = match &synced {
@@ -255,6 +304,7 @@ pub async fn load(request: LoadRequest) -> Loaded {
         origin_heads,
         spec_branches,
         spec_heads,
+        moves,
         sources,
         notices,
         tree,

@@ -25,6 +25,17 @@ const BUSY_MARKERS: [&str; 7] = [
     "usage limit",
     "try again",
 ];
+/// Error texts that mean the request itself is refused (a configuration error, O-63): a retry
+/// gets the same answer, so gsdv does not retry. Compared case-insensitively, e.g. "The
+/// 'gpt-6.3' model is not supported when using Codex with a ChatGPT account."
+const REJECTED_MARKERS: [&str; 6] = [
+    "model is not supported",
+    "model_not_found",
+    "model not found",
+    "does not exist or you do not have access",
+    "unsupported model",
+    "invalid model",
+];
 /// Reads of a rollout that does not show the awaited record yet (the provider flushes it a
 /// moment after the terminal title changes), and the pause between them.
 const READS: u32 = 10;
@@ -41,8 +52,14 @@ pub enum TurnEnd {
     Completed,
     /// The user interrupted it (Esc).
     Aborted,
-    /// The provider failed it (429, overload, account limit, dropped stream): the message.
-    Failed(String),
+    /// The provider failed it (429, overload, account limit, dropped stream, unsupported model).
+    Failed {
+        /// The provider's error message.
+        message: String,
+        /// What the user typed into this turn, oldest first (gsdv envelopes left out); the
+        /// failure means the provider did not act on it, e.g. ["加一个优先级字段"].
+        typed: Vec<String>,
+    },
 }
 
 /// What kind of provider failure a message describes.
@@ -50,18 +67,34 @@ pub enum TurnEnd {
 pub enum Failure {
     /// Overloaded, rate or concurrency limited: wait and retry.
     Busy,
-    /// Anything else that ended the turn with an error (stream disconnected, server error).
+    /// Anything else that ended the turn with an error (stream disconnected, server error):
+    /// temporary, retried like Busy.
     Interrupted,
+    /// The request is refused as configured (unsupported or unknown model, O-63): retrying
+    /// gets the same answer; the node is not ready until the user changes its settings.
+    Rejected,
 }
 
 impl Failure {
-    /// Classify a failure message. Example: "Concurrency limit exceeded for account" -> Busy.
+    /// Classify a failure message. Example: "Concurrency limit exceeded for account" -> Busy;
+    /// "The 'gpt-6.3' model is not supported when using Codex with a ChatGPT account." -> Rejected.
     pub fn of(message: &str) -> Self {
         let lower = message.to_lowercase();
-        if BUSY_MARKERS.iter().any(|marker| lower.contains(marker)) {
+        if REJECTED_MARKERS.iter().any(|marker| lower.contains(marker)) {
+            Self::Rejected
+        } else if BUSY_MARKERS.iter().any(|marker| lower.contains(marker)) {
             Self::Busy
         } else {
             Self::Interrupted
+        }
+    }
+
+    /// Whether waiting and sending the same turn again can help. Example: Busy -> true;
+    /// Rejected -> false.
+    pub fn retried(self) -> bool {
+        match self {
+            Self::Busy | Self::Interrupted => true,
+            Self::Rejected => false,
         }
     }
 
@@ -70,6 +103,7 @@ impl Failure {
         match self {
             Self::Busy => "provider 繁忙",
             Self::Interrupted => "provider 轮次失败",
+            Self::Rejected => "模型不可用",
         }
     }
 }
@@ -152,28 +186,30 @@ pub async fn prompts_since(session: &str, after: DateTime<Utc>) -> Vec<String> {
 }
 
 /// How the latest turn that ended at or after `after` finished; None when the rollout shows no
-/// ended turn there (the title flapped, or the session is not a Codex rollout).
-/// Example: task_complete with error "429 Too Many Requests" -> Some(Failed("…429…")).
+/// ended turn there (the title flapped, or the session is not a Codex rollout). A failed turn
+/// carries what the user typed into it, which the provider did not act on (O-63).
+/// Example: task_complete with error "429 Too Many Requests" -> Some(Failed{"…429…", []}).
 pub async fn turn_end(session: &str, after: DateTime<Utc>) -> Option<TurnEnd> {
     for read in 0..READS {
-        let end = records_since(session, after)
-            .await
-            .iter()
-            .rev()
-            .find_map(|record| {
-                let payload = &record["payload"];
-                match payload["type"].as_str()? {
-                    "turn_aborted" => Some(TurnEnd::Aborted),
-                    "task_complete" => Some(match payload["error"]["message"].as_str() {
-                        Some(message) => TurnEnd::Failed(message.to_owned()),
-                        None if !payload["error"].is_null() => {
-                            TurnEnd::Failed(payload["error"].to_string())
-                        }
-                        None => TurnEnd::Completed,
-                    }),
-                    _ => None,
-                }
-            });
+        let records = records_since(session, after).await;
+        let end = records.iter().rev().find_map(|record| {
+            let payload = &record["payload"];
+            let message = match payload["type"].as_str()? {
+                "turn_aborted" => return Some(TurnEnd::Aborted),
+                "task_complete" => match payload["error"]["message"].as_str() {
+                    Some(message) => message.to_owned(),
+                    None if !payload["error"].is_null() => payload["error"].to_string(),
+                    None => return Some(TurnEnd::Completed),
+                },
+                _ => return None,
+            };
+            let typed = records
+                .iter()
+                .filter_map(user_prompt)
+                .filter(|text| !text.starts_with(ENVELOPE_START))
+                .collect();
+            Some(TurnEnd::Failed { message, typed })
+        });
         if end.is_some() || read + 1 == READS {
             return end;
         }

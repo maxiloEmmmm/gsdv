@@ -22,12 +22,15 @@ mod plan_spec;
 mod probe;
 mod profile;
 mod queue;
+mod remote;
 mod repos;
 mod result;
 mod spec;
 mod spec_agent;
 mod suite;
+mod trunk_move;
 mod turn_check;
+mod turn_end;
 mod upper;
 mod worktree;
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
@@ -131,6 +134,12 @@ pub enum RuntimeEvent {
     ),
     /// A gate or landing Suite run recorded in the ledger finished.
     SuiteDone(Box<suite::SuiteDone>),
+    /// The read-only fetch of a lane's remote finished (O-64): (workspace, lane, outcome).
+    RemoteFetched(
+        PathBuf,
+        crate::nmk_model::LaneKey,
+        crate::nmk_remote::Fetched,
+    ),
     /// The user clicked [Continue] on a block item: (workspace, change, item ID).
     ContinueBlock(PathBuf, String, u64),
     /// The git check of a workspace (and its one-time migration) finished.
@@ -395,6 +404,9 @@ impl WorkspaceRuntime {
                 self.nmk_merged(&path, key, job, result)
             }
             RuntimeEvent::SuiteDone(done) => self.nmk_suite_done(*done),
+            RuntimeEvent::RemoteFetched(path, key, fetched) => {
+                self.nmk_remote_fetched(&path, key, fetched)
+            }
             RuntimeEvent::ContinueBlock(path, change, id) => {
                 self.nmk_continue_clicked(&path, &change, id)
             }

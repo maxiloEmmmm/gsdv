@@ -33,7 +33,9 @@
 # the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
 # answered (O-61), the step N and its K see the decisions already open above them (O-57). Round 7
 # decisions: a released answer joins the plan basis (show, edit notes, delivery note, O-58), and
-# `done` passes over holds that wait for a decision.
+# `done` passes over holds that wait for a decision, and the block list of only waiting holds is headed
+# as waiting (they continue by themselves), not 「Continue or type done to retry」. The main gsdv's
+# return re-dispatch is signed by gsdv and journaled as `redispatch` (O-67).
 # Step-starts also covers O-62 (a permission withdrawn before its N saw it is not delivered with
 # the withdrawal); the main gsdv covers `notify --to` (O-56).
 # NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
@@ -271,10 +273,12 @@ end
 
 # Confirm drafts in the N's terminal and wait for them to be applied before leaving.
 # Example: confirm_drafts('navigation / Keyboard', keyboard).
-def confirm_drafts(label, id)
+def confirm_drafts(label, id, expect: nil)
   until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
   shown('Pending · type done to send')
+  # Something the reply area must show before done, e.g. the block list heading.
+  shown(expect) if expect
   receipts = count(id, '[NMK done]')
   input = prefix(id) + '.stdin'
   prior = File.size?(input).to_i
@@ -1777,7 +1781,10 @@ def round_decisions(tmp, binary)
   rows = journal.size
   drafted = cli(n, 'amend', works[2], '口径不含已归档的任务')
   abort "amend did not draft: #{drafted}" unless drafted['pending']
-  confirm_drafts('navigation / Keyboard', leaf)
+  # Orbit round 7 leftover: both block items wait for d1, so the heading says they continue by
+  # themselves instead of 「Continue or type done to retry」.
+  confirm_drafts('navigation / Keyboard', leaf,
+                 expect: 'Blocked · 2 items wait and continue by themselves when what they wait for is done')
   receipt = digests(leaf).select { |digest| digest.include?('[NMK done]') }.last
   abort "done receipt #{receipt}" unless receipt.include?('已发出') && !receipt.include?('已继续')
   abort 'done continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
@@ -2165,6 +2172,13 @@ begin
   quiet('m1') do
     verdict(n, 'return', 'c1', 1, 'Please also handle the empty state.')
     received('k1', "Their feedback, verbatim:\nPlease also handle the empty state.")
+  end
+  # O-67: gsdv re-dispatched the return itself, so the assignment is signed by gsdv, not m1, and
+  # the journal says so (M's own dispatches are its `dispatch` command rows).
+  received('k1', 'assignment c1 plan 1 from gsdv')
+  abort 'the return re-dispatch is signed by m1' if digests('k1').any? { |digest| digest.include?('assignment c1 plan 1 from m1') }
+  until_true('no redispatch row by gsdv') do
+    journal.any? { |row| row['ev'] == 'redispatch' && row['change'] == 'c1' && row['by'] == 'gsdv' && row['agent'] == 'k1' }
   end
   until_true('return did not open plan 1 on k1') { registry.dig('changes', 'c1', 'dispatch_rounds', 'k1') == 1 }
   # The redispatch reset k1's tree to the latest shared state in place; k1 keeps running there.

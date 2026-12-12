@@ -327,6 +327,11 @@ pub struct NmkChange {
     /// Explicit dispatch instructions for an individual worker on this change.
     #[serde(default)]
     pub instructions: BTreeMap<String, String>,
+    /// Who sent a worker its current assignment when it was not the change's M: "gsdv" for a
+    /// re-dispatch gsdv made by itself after a return or a withdrawn delivery (O-67), e.g.
+    /// k3 -> "gsdv". Written only by `nmk_assign`; the announcement signs with it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dispatchers: BTreeMap<String, String>,
     /// Last planning round delivered to each worker. Existing assignments belong to round zero.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatch_rounds: BTreeMap<String, u64>,
@@ -847,14 +852,14 @@ impl NmkDecision {
 /// document. Example: n-ws -> zettos-task#a1b2/c3d4 "协同文档已建好，下一步和用户定验收".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NmkHandoff {
-    /// Sender, the workspace N.
+    /// Sender: the workspace N, or the N that created the node (O-65), e.g. "n-ws".
     pub from: String,
     /// The note as written.
     pub text: String,
     /// Unix milliseconds when it was recorded.
     pub at: u64,
-    /// The workspace N created the node in this gsdv run (else it hands over an existing
-    /// node, e.g. to have its N change it); only the wording of the note differs.
+    /// The sender created the node (else the workspace N hands over an existing node, e.g. to
+    /// have its N change it); only the wording of the note differs.
     #[serde(default)]
     pub created: bool,
 }
@@ -1195,11 +1200,17 @@ pub struct NmkState {
     /// {why: stopped_by_user}; written only by the same three methods as `submit_grants`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     submit_revocations: BTreeMap<String, NmkSubmitRevocation>,
-    /// Graph IDs of nodes the workspace N created and still owns (G14=b), e.g.
-    /// "orbit-api#cmyr/qtqw": it may still edit them until it hands them off or a change is
-    /// submitted on them or below them; then they belong to their own N.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub ws_created: BTreeSet<String>,
+    /// Nodes an N created and still owns, by graph ID, with that N (G14=b, O-65), e.g.
+    /// "orbit-api#cmyr/qtqw" -> "n-ws", "orbit-api#085292" -> "n-orbit-api-cmyr-gy4g". The
+    /// creator may hand the node over until it does or a change is submitted on the node or
+    /// below it; then it belongs to its own N. The workspace N may also still edit its nodes.
+    /// Older ledgers list only the workspace N's nodes, as `ws_created`.
+    #[serde(
+        alias = "ws_created",
+        deserialize_with = "creators",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub created: BTreeMap<String, String>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub delivered: BTreeMap<String, VecDeque<u64>>,
@@ -1296,7 +1307,7 @@ impl Default for NmkState {
             handoffs: Default::default(),
             submit_grants: Default::default(),
             submit_revocations: Default::default(),
-            ws_created: Default::default(),
+            created: Default::default(),
             delivered: Default::default(),
             unhealthy: Default::default(),
             awaits: Default::default(),
@@ -1327,6 +1338,30 @@ impl Default for NmkState {
 /// Skip a zero counter when saving, e.g. a ledger without dispatches omits `dispatch_counter`.
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+/// Read `NmkState::created` (O-65): the map of node -> creating N, or an older ledger's
+/// `ws_created` list, whose nodes are all the workspace N's.
+/// Example: ["orbit-api#cmyr/qtqw"] -> {"orbit-api#cmyr/qtqw": "n-ws"}.
+fn creators<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    /// The two ledger shapes of the created nodes.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Created {
+        /// Node -> creating N (current).
+        Map(BTreeMap<String, String>),
+        /// Nodes of the workspace N (older `ws_created`).
+        List(BTreeSet<String>),
+    }
+    Ok(match Created::deserialize(deserializer)? {
+        Created::Map(map) => map,
+        Created::List(list) => list
+            .into_iter()
+            .map(|node| (node, WORKSPACE_N.to_owned()))
+            .collect(),
+    })
 }
 
 /// Return the next unused ID in a domain, e.g. m1, m2 -> m3.
@@ -2046,16 +2081,23 @@ impl NmkState {
     /// The workspace N still owns this node (G14=b): it created it, has not handed it off and
     /// no change was submitted on it or below it. Example: a task n-ws added a minute ago -> true.
     pub fn ws_owns(&self, spec_id: &str) -> bool {
-        self.ws_created.contains(spec_id)
+        self.creator(spec_id) == Some(WORKSPACE_N)
     }
 
-    /// Hand every workspace-N node at or above `spec_id` over to its own N, e.g. a submit on
+    /// The N that created this node and still owns it (G14=b, O-65): not handed over, no
+    /// change on it or below it yet. Example: step 085292 the gy4g task N just added ->
+    /// Some("n-orbit-api-cmyr-gy4g"); after its handoff -> None.
+    pub fn creator(&self, spec_id: &str) -> Option<&str> {
+        self.created.get(spec_id).map(String::as_str)
+    }
+
+    /// Hand every created node at or above `spec_id` over to its own N, e.g. a submit on
     /// step "api#a1b2/c3d4/k3f9aa" releases "api#a1b2/c3d4" and "api#a1b2". Returns whether any went.
-    pub fn release_ws_created(&mut self, spec_id: &str) -> bool {
-        let before = self.ws_created.len();
-        self.ws_created
-            .retain(|owner| !Self::spec_id_within(spec_id, owner));
-        before != self.ws_created.len()
+    pub fn release_created(&mut self, spec_id: &str) -> bool {
+        let before = self.created.len();
+        self.created
+            .retain(|owned, _| !Self::spec_id_within(spec_id, owned));
+        before != self.created.len()
     }
 
     /// Open a change for the submitting node and capture its manager. Development comes
@@ -2070,9 +2112,9 @@ impl NmkState {
         if kind == NmkTaskKind::Development && source.kind != WorkflowAgentTargetKind::Step {
             return Err(DEVELOPMENT_FROM_STEP.into());
         }
-        // The first change on a node (or below it) hands the workspace N's nodes above it over
-        // to their own N (G14=b).
-        self.release_ws_created(&source.spec_id);
+        // The first change on a node (or below it) hands the created nodes above it over to
+        // their own N (G14=b, O-65).
+        self.release_created(&source.spec_id);
         let id = next_id(&self.changes, "c");
         self.changes.insert(
             id.clone(),
@@ -2084,6 +2126,7 @@ impl NmkState {
                 amendments: Vec::new(),
                 workers: Default::default(),
                 instructions: Default::default(),
+                dispatchers: Default::default(),
                 dispatch_rounds: Default::default(),
                 progress: Default::default(),
                 results: Default::default(),

@@ -399,8 +399,20 @@ impl WorkspaceRuntime {
                     .and_then(|change| change.base.as_ref())
                     .map(|base| base.branch.clone())
                     .unwrap_or_default();
+                // A document in the conflict: the branch carries an older copy of it (e.g. cut
+                // before the user rewrote the trunk, O-66); the trunk's version is the one.
+                let documents = if markers
+                    .iter()
+                    .any(|file| file.starts_with(nmk_branch::SPEC_PREFIX))
+                {
+                    format!(
+                        " For files under gsdv-spec/ take {trunk}'s version (git checkout {trunk} -- <file>): documents change only through N."
+                    )
+                } else {
+                    String::new()
+                };
                 return Err(format!(
-                    "{branch} conflicts with the trunk {trunk}: gsdv merged {trunk} into your worktree and left conflict markers in {}. Resolve them, commit the merge, then run result again.",
+                    "{branch} conflicts with the trunk {trunk}: gsdv merged {trunk} into your worktree and left conflict markers in {}. Resolve them, commit the merge, then run result again.{documents}",
                     nmk_branch::sample(&markers)
                 ));
             }

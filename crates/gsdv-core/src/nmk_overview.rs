@@ -100,6 +100,10 @@ pub struct Ledger {
     pub workers: Vec<Worker>,
     /// 还没送达的交接，按时间排序。
     pub handoffs: Vec<Handoff>,
+    /// 本地目标分支落后远端的车道（O-64，最近一次只读 fetch 的结果）：（车道，提示），例：
+    /// `("orbit-api · main", "本地 main 落后 origin/main 3 个提交，请先 pull（…）")`。
+    /// 运行时状态：由拷出快照的一方补上。
+    pub remotes: Vec<(String, String)>,
 }
 
 /// drain 拷出的计算输入：台账摘要、需求投影与引用图（Arc，拷贝便宜）。
@@ -218,6 +222,7 @@ impl Ledger {
             changes,
             workers,
             handoffs,
+            remotes: Vec::new(),
         }
     }
 }

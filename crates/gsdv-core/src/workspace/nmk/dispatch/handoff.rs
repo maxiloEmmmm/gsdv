@@ -1,13 +1,18 @@
-//! `gsdv nmk handoff NODE TEXT`: the workspace N hands a node it created to that node's N
-//! (2.12). The note waits in the ledger until delivered: at once when the N runs, else as one
-//! item of its first digest; the tree marks the node 「交接」 meanwhile.
+//! `gsdv nmk handoff NODE TEXT`: the workspace N hands a node to that node's N (2.12), and the
+//! N that created a node (a task N's new step, O-65) hands it over before it is handed over or
+//! submitted on. The note waits in the ledger until delivered: at once when the N runs, else as
+//! one item of its first digest; the tree marks the node 「交接」 meanwhile.
 use super::*;
 use crate::nmk_journal::{self, NmkEvent};
 use crate::nmk_model::{NmkHandoff, WORKSPACE_N};
 
+/// Why a handoff is refused to an N that may not send it (O-65).
+const HANDOFF_SENDERS: &str = "handoff is for the workspace N, and for the N that created the node until it is handed over or a change is submitted on it; to ask another N to change its document use `request`";
+
 impl WorkspaceRuntime {
     /// Record and deliver one handoff, e.g. n-ws `handoff zettos-task#a1b2/c3d4 '背景…'` ->
-    /// {"node":"n-…-c3d4","delivered":"now"}; the same note twice -> {"duplicate":true}.
+    /// {"node":"n-…-c3d4","delivered":"now"}; the gy4g task N handing its new step 085292 ->
+    /// the same; the same note twice -> {"duplicate":true}.
     pub(in crate::workspace::nmk) fn nmk_handoff(
         &mut self,
         index: usize,
@@ -15,9 +20,6 @@ impl WorkspaceRuntime {
         node: &str,
         text: &str,
     ) -> Reply {
-        if actor != WORKSPACE_N {
-            return Err("handoff is for the workspace N only".into());
-        }
         let text = text.trim();
         if text.is_empty() {
             return Err("handoff needs the note for the next N".into());
@@ -26,11 +28,19 @@ impl WorkspaceRuntime {
         if target == WORKSPACE_N {
             return Err("hand a node over to its own N, not to the workspace N".into());
         }
+        if target == actor {
+            return Err("hand a node over to its own N, not to yourself".into());
+        }
         let spec_id = self
             .nmk_requirement(index, &target)
             .map(|node| node.spec_id.clone())
             .unwrap_or_default();
-        let created = self.slots[index].data.nmk.ws_owns(&spec_id);
+        let creator = self.slots[index].data.nmk.creator(&spec_id);
+        // The workspace N hands over any node; another N only one it created and still owns.
+        if actor != WORKSPACE_N && creator != Some(actor) {
+            return Err(HANDOFF_SENDERS.into());
+        }
+        let created = creator == Some(actor);
         let handoff = NmkHandoff {
             from: actor.to_owned(),
             text: text.to_owned(),
@@ -51,8 +61,8 @@ impl WorkspaceRuntime {
             .entry(target.clone())
             .or_default()
             .push(handoff);
-        // Handing a node over ends the workspace N's ownership of it (G14=b).
-        state.ws_created.remove(&spec_id);
+        // Handing a node over ends its creator's ownership of it (G14=b, O-65).
+        state.created.remove(&spec_id);
         let running = self.nmk_host_running(index, &target);
         nmk_journal::record(
             &self.slots[index].data.path,
@@ -67,7 +77,7 @@ impl WorkspaceRuntime {
             "delivered": if running { "now" } else { "when the user opens that N" }}))
     }
 
-    /// Withdraw the workspace N's handoffs to a node that its N has not received yet (single
+    /// Withdraw the caller's own handoffs to a node that its N has not received yet (single
     /// controller: the sender; a delivered one is the N's to handle), e.g. the user already
     /// made the change -> {"node":"n-…","withdrawn":2}.
     pub(in crate::workspace::nmk) fn nmk_handoff_withdraw(
@@ -76,16 +86,18 @@ impl WorkspaceRuntime {
         actor: &str,
         node: &str,
     ) -> Reply {
-        if actor != WORKSPACE_N {
-            return Err("handoff is for the workspace N only".into());
-        }
         let target = self.nmk_node_target(index, node)?;
-        let hashes: Vec<u64> = self.slots[index]
-            .data
-            .nmk
-            .handoffs
-            .remove(&target)
-            .unwrap_or_default()
+        let state = &mut self.slots[index].data.nmk;
+        let list = state.handoffs.remove(&target).unwrap_or_default();
+        let (mine, others): (Vec<_>, Vec<_>) =
+            list.into_iter().partition(|handoff| handoff.from == actor);
+        if !others.is_empty() {
+            state.handoffs.insert(target.clone(), others);
+        }
+        if mine.is_empty() && actor != WORKSPACE_N {
+            return Err(format!("you have no handoff waiting for {target}"));
+        }
+        let hashes: Vec<u64> = mine
             .iter()
             .map(|handoff| crate::nmk_digest::handoff_entry(handoff).hash)
             .collect();

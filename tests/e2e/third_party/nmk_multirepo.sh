@@ -79,6 +79,12 @@
 # O-50 provider 表单底部只提示 Enter / Esc；焦点在 N 终端时 Ctrl+Q 退出 gsdv，N 收不到 0x11。
 # 第七轮架构（O-44 段内）：O-59 各部分的 plan 快照带上沿 References 向上的协同 task 所在仓库的提交，派工与
 #    show 给出读法；协同 task 改契约的 note 列出跨仓库的在途变更，等该 N 决策的那条写明答复将随放行到 K（O-58）。
+# 第八轮（独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
+# O-65 task N 交接自己新建的 step（别的 N 不能）；O-63 模型不支持时不重试、节点未就绪、显示未发送的输入，
+#    保存 NMK 设置记 stop（settings）并把被打断的一轮重投给 K；O-64 只读 fetch：远端有新提交时提示落后
+#    （全局视图、待验交付的 N），pull 之后待验交付被告知重新试用、试用目录按新头重建；O-66 用户
+#    `git pull --rebase` 改写 NMK 的规格提交：journal trunk_rewritten、在途 K 收到通知、不先合入也能交付
+#    （不当成改了文档、不互相「含有对方的提交」）、快照经 refs/nmk/snap 保活（gc 后可读），合入后清掉。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -199,9 +205,10 @@ def pick(nth, name)
   frame.lines[option].strip
 end
 
-# 在 NMK 树上选一个仓库（顶栏 `[ ▤ ] <名字>` 的下拉）。示例：pick_repo('orbit-web')。
+# 在 NMK 树上选一个仓库（顶栏 `[ ▤ ] <名字>` 的下拉；只有一个仓库时没有下拉）。示例：pick_repo('orbit-web')。
 def pick_repo(name)
-  return if screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") }
+  until_true('top bar missing') { screen.include?('[ ▤ ]') }
+  return if screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") || line.include?("[ ▤ ] #{name} ") }
   pick(0, name)
   until_true("repository #{name} not selected") { screen.lines.any? { |line| line.include?("[ ▤ ] #{name}▾") } }
 end
@@ -448,12 +455,49 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multirepo-#{Process.pid}"
+  # 通用 Suite 夹具：每个 step 一个 Suite `s<step>`，case 从规格分支（main）的文档读；候选里有
+  # `suite-fail` 时失败。nmk-* 入口只用 exec（Suite 契约）。
+  makefile = ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n"
+  suite = <<~'SUITE'
+    require 'json'
+    # 规格分支上每个 step 的 case，例：{"mbliyd" => ["mbliyd/qirb", "mbliyd/zaew"]}。
+    def steps
+      files = `git ls-tree -r --name-only main -- gsdv-spec`.lines.map(&:strip).select { |f| f.end_with?('.md') }
+      found = Hash.new { |hash, key| hash[key] = [] }
+      files.each do |file|
+        step = nil
+        `git show main:#{file}`.each_line do |line|
+          if (match = line.match(/\A## \[[ x]\]([0-9a-z]{6}) /))
+            step = match[1]
+          elsif line.start_with?('## ')
+            step = nil
+          elsif step && (match = line.match(/\A#### .* \{#([0-9a-z]{4})\}\s*\z/))
+            found[step] << "#{step}/#{match[1]}"
+          end
+        end
+      end
+      found
+    end
+    if ARGV.first == 'catalog'
+      puts JSON.generate(suites: steps.map { |step, cases| {name: "s#{step}", cases: cases} })
+      exit
+    end
+    cases = steps.fetch(ENV.fetch('NMK_SUITE').delete_prefix('s'))
+    # `needs-api` names another repository's file the run needs on its main (like a web Suite that
+    # needs the real api): missing -> no result, which gsdv treats as an environment fault.
+    if File.exist?('needs-api')
+      repo, file = File.read('needs-api').strip.split(':', 2)
+      exit 3 unless system('git', '-C', repo, 'cat-file', '-e', "main:#{file}", err: File::NULL)
+    end
+    status = File.exist?('suite-fail') ? 'failed' : 'passed'
+    puts JSON.generate(cases: cases.to_h { |name| [name, {status: status}] })
+  SUITE
 begin
   # A. Agents 视图与 NMK 解耦（独立 gsdv，存储为 Agents 视图、台账为空）：从未进入 N:M:K 视图时 NMK
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main parts r8].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -568,7 +612,7 @@ begin
   # 本 task 自己的 step 照旧；step 部分本身、task 部分的未完成直接 step 各记授权（来源 = task N）并拉起
   # 不在线的 N，由它们各自提交；project 部分进 skipped，解析不了的进 failed，已勾选的不动；再跑一次时
   # 已提交、已有授权的都在 active，不重复投递。
-  unless %w[main agent].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent r8].include?(ENV['NMK_MR_ONLY'])
     proot = File.join(@tmp, 'p')
     pws = File.join(proot, 'pws')
     @log = File.join(proot, 'providers')
@@ -716,6 +760,277 @@ begin
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
+
+  # 第八轮（orbit 11:16–11:56，独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
+  # O-65 task N 交接自己新建的 step；O-63 模型不可用不重试、输入显示未发送，保存 NMK 设置记 stop 并重投
+  # 被打断的一轮；O-66 用户 `git pull --rebase` 改写 NMK 的规格提交后在途 K 被通知、交付不被拒、快照
+  # 由 refs/nmk/snap 保活、合入后清掉；O-64 只读 fetch：远端有新提交时提示落后，pull 之后待验交付被告知
+  # 重新试用、试用目录按新头重建。
+  unless %w[main agent parts].include?(ENV['NMK_MR_ONLY'])
+    wroot = File.join(@tmp, 'w')
+    wws = File.join(wroot, 'wws')
+    @log = File.join(wroot, 'providers')
+    @store = File.join(wroot, 'store', 'store.json')
+    @home = File.join(wroot, 'home')
+    @binary = File.join(wroot, 'gsdv')
+    wbin = File.join(wroot, 'bin')
+    FileUtils.mkdir_p([wws, @log, File.dirname(@store), @home, wbin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(wbin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    wstep = ->(id, title) { "## [ ]#{id} #{title}\n#{title}的说明。\n\n### 需要验证如下\n#### #{title} case {#c#{id[-3..]}}\n\n" }
+    delta = File.join(wws, 'delta')
+    folder = File.join(delta, 'gsdv-spec', 'ps', 'pd01.app')
+    FileUtils.mkdir_p(folder)
+    File.write(File.join(delta, 'gsdv-spec', 'd1r1.root.md'), "# delta\n\n目标分支：main\n")
+    File.write(File.join(folder, 'root.md'), "# app\n\n项目说明。\n")
+    task_doc = 'gsdv-spec/ps/pd01.app/td01.task-rwtask.md'
+    File.write(File.join(delta, task_doc), "# rwtask\n\n第八轮任务。\n\n背景一。\n\n背景二。\n\n验收说明。\n\n#{wstep.('ds0001', 'Delta 一')}#{wstep.('ds0002', 'Delta 二')}")
+    File.write(File.join(delta, 'Makefile'), makefile)
+    File.write(File.join(delta, 'suite.rb'), suite)
+    git(delta, 'init', '-q', '-b', 'main')
+    git(delta, 'add', '-A')
+    git(delta, 'commit', '-q', '-m', 'fixture')
+    # 本地 bare 远端（G12=b 只读 fetch 的对象）与同事的克隆。
+    remote = File.join(wroot, 'remote', 'delta.git')
+    FileUtils.mkdir_p(File.dirname(remote))
+    git(wroot, 'clone', '-q', '--bare', delta, remote)
+    git(delta, 'remote', 'add', 'origin', remote)
+    git(delta, 'fetch', '-q', 'origin')
+    git(delta, 'branch', '-q', '-u', 'origin/main', 'main')
+    mate = File.join(wroot, 'mate')
+    git(wroot, 'clone', '-q', remote, mate)
+    mate_push = lambda do |file|
+      File.write(File.join(mate, file), "teammate #{file}\n")
+      git(mate, 'add', '--', file)
+      git(mate, 'commit', '-q', '-m', "teammate #{file}")
+      git(mate, 'push', '-q', 'origin', 'main')
+    end
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+    wenv = ['env', '-i', "HOME=#{@home}", "PATH=#{wbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{wroot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
+            'GSDV_NMK_MAX_WORKTREES=12', 'GSDV_NMK_CONNECT_TIMEOUT_SECS=3', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', wws, '-s', 'nmk',
+         "exec #{Shellwords.join([*wenv, @binary, 'tui', '--fps', '30', '--agent=codex'])}")
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
+    end
+    back = -> { tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]') }
+    # 重启过的 agent 换了令牌：先删旧的身份文件，再等新的。
+    fresh = ->(id) { File.delete(prefix(id) + '.json') rescue nil }
+    fragment = lambda do |old, new|
+      File.write(File.join(wroot, 'old.md'), old)
+      File.write(File.join(wroot, 'new.md'), new)
+      ['--old-file', File.join(wroot, 'old.md'), '--new-file', File.join(wroot, 'new.md')]
+    end
+    pick_repo('delta')
+    row_menu('rwtask', 'Start agent')
+    task = agent_ending('td01')
+    task_n = task.fetch('GSDV_AGENT_ID')
+    # NMK 在本地 main 上的规格提交（还没 push）。
+    s1 = cli(task, 'spec', 'edit', task_n, *fragment.('第八轮任务。', '第八轮任务（e1）。')).fetch('commit')
+    fail("spec commit #{s1} is not main") unless head(delta, 'main') == s1
+    # 用户说「全部开始」：task N 在这一轮 start-steps，两个 step 的 N 各自提交，M 派给两个新 K。
+    File.write(File.join(@log, 'line-run-td01'), ['start-steps'].to_json)
+    open_terminal('rwtask')
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', '全部开始')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    ran = until_true('start-steps did not run in the user turn') do
+      JSON.parse(File.read(prefix(task_n) + '.ran')) if File.exist?(prefix(task_n) + '.ran')
+    end
+    fail("start-steps: #{ran}") unless ran['status'].zero?
+    File.delete(File.join(@log, 'line-run-td01'))
+    back.call
+    steps = %w[ds0001 ds0002].to_h { |s| [s, agent_ending(s)] }
+    steps.each_value { |env| received(env.fetch('GSDV_AGENT_ID'), '用户指令：提交开发') }
+    changes = steps.to_h { |s, env| [s, cli(env, 'submit', 'development', "#{s} 的工作").fetch('change_id')] }
+    wm1 = identity('m1')
+    kids = changes.to_h { |s, c| [s, cli(wm1, 'dispatch', c, "Implement #{s}", '--plan', '0', '--new').fetch('worker_id')] }
+    changes.each do |s, c|
+      k = kids[s]
+      received(k, "assignment #{c} plan 0")
+      snap = until_true("#{c} plan 0 snapshot") { registry.dig('changes', c, 'plan_specs', '0') }
+      fail("#{c} snapshot #{snap} is not #{s1}") unless snap['commit'] == s1
+      ref = until_true("#{c} snapshot ref") do
+        git(delta, 'for-each-ref', '--format=%(refname) %(objectname)', "refs/nmk/snap/#{c}/").lines.first
+      end
+      fail("#{c} snapshot ref #{ref}") unless ref.start_with?("refs/nmk/snap/#{c}/0/delta-") && ref.strip.end_with?(" #{s1}")
+      tree = until_true("#{k} worktree") { path = registry.dig('worktrees', k, 'path'); path if path && File.directory?(path) }
+      until_true("#{k} branch not cut from #{s1}") { git(tree, 'rev-parse', 'HEAD').strip == s1 }
+    end
+    puts "PASS O-66: plan 0 of #{changes.values.join(', ')} records #{s1[0, 7]} and keeps it with refs/nmk/snap/<change>/0/<repo>"
+    until_true('the dispatch did not fetch the remote') do
+      journal.any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'].zero? }
+    end
+
+    # O-65（11:47:01 gy4g task N 建了 085292 后 handoff 被拒，改用 request d36）：task N 交出自己刚建的 step。
+    File.write(File.join(wroot, 'step3.md'), "Delta 三的说明。\n\n### 需要验证如下\n#### Delta 三 case\n")
+    added = cli(task, 'spec', 'add-step', 'delta#pd01/td01', '--title', 'Delta 三', '--file', File.join(wroot, 'step3.md'))
+    step3 = added.fetch('spec_id')
+    until_true("#{step3} is not recorded as made by #{task_n}") { registry.dig('created', step3) == task_n }
+    rejected(steps['ds0001'], 'handoff is for the workspace N', 'handoff', step3, '不是我建的')
+    handed = cli(task, 'handoff', step3, '背景：第八轮拆出的第三步；组内顺序待定；下一步和用户定验收')
+    fail("handoff #{handed}") unless handed['node'].to_s.end_with?(step3.split('/').last)
+    until_true('the created mark stayed after the handoff') { registry.dig('created', step3).nil? }
+    rejected(task, 'handoff is for the workspace N', 'handoff', step3, '再交一次')
+    pick_repo('delta')
+    browse('rwtask')
+    node_menu('Delta 三', 'Start agent')
+    step3_n = handed['node']
+    note = received(step3_n, "[交接 from #{task_n}]")
+    fail("handoff note #{note}") unless note.include?('This is a handoff, not a decision') && note.include?('第八轮拆出的第三步')
+    fail('the handoff became a decision') if (registry['decisions'] || {}).values.any? { |d| d['source_n'] == step3_n }
+    back.call
+    puts "PASS O-65: the task N hands over the step it just added (#{step3}); another N may not; after the handoff it is the step N's"
+
+    # O-63（11:19:24「The 'gpt-6.3' model is not supported…」显示 30 秒后重试，用户那句丢了）：不重试、未就绪、显示未发送。
+    rows = journal.size
+    File.write(File.join(@log, 'line-fail-td01'), "The 'gpt-6.3' model is not supported when using Codex with a ChatGPT account.")
+    File.delete(prefix(task_n) + '.failed') rescue nil
+    pick_repo('delta')
+    open_terminal('rwtask')
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', '加一个优先级字段')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    until_true('the refused turn did not run') { File.exist?(prefix(task_n) + '.failed') }
+    refused = until_true('no not_ready row for the refused model') do
+      journal.drop(rows).find { |row| row['ev'] == 'not_ready' && row['agent'] == task_n && row['rejected'] }
+    end
+    fail("not_ready row #{refused}") unless refused['rejected'].include?('not supported') && refused['unsent'] == ['加一个优先级字段']
+    until_true('the N terminal lacks the refusal and the unsent line') do
+      text = screen
+      text.include?('模型不可用') && text.include?('未发送：「加一')
+    end
+    sleep 2
+    fail('a refused model was retried') if journal.drop(rows).any? { |row| %w[provider_retry provider_failed].include?(row['ev']) && row['agent'] == task_n }
+    File.delete(File.join(@log, 'line-fail-td01'))
+    back.call
+    until_true('the tree row lacks the not-ready mark') { screen.match?(/rwt[a-z]* >_ (Not ready|⚠)/) }
+    puts 'PASS O-63: a model the provider does not support is not retried; the N is not ready with the reason and shows 未发送：「加一个优先级字段」'
+
+    # O-63（11:22:03 保存设置静默结束在跑的 n-ws）：保存 NMK 设置时在跑的 agent 记 stop（settings），一轮中的 K
+    # 重启后收到被打断的那一轮。
+    busy_k = kids['ds0001']
+    rows = journal.size
+    File.delete(prefix(busy_k) + '.busy-done') rescue nil
+    File.write(prefix(busy_k) + '.busy', '30')
+    until_true("#{busy_k} did not start its long turn") { journal.drop(rows).any? { |row| row['ev'] == 'busy' && row['agent'] == busy_k } }
+    (['m1', task_n, step3_n] + kids.values + steps.values.map { |env| env.fetch('GSDV_AGENT_ID') }).each { |id| fresh.(id) }
+    back.call
+    click('[NMK Settings]')
+    lines = until_true('NMK settings table did not open') { text = screen; text if text.include?('Shared Codex provider') }.lines
+    header = lines.index { |line| line.match?(/Agent\s+Model\s+Effort\s+Provider/) }
+    x = lines.fetch(header).index('Effort') + 1
+    y = header + 2 + 2
+    tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
+    sleep 0.5
+    tmux('send-keys', '-t', 'nmk:0.0', 'Down')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    tmux('send-keys', '-t', 'nmk:0.0', 'Enter')
+    until_true('the K effort was not saved') { registry.dig('models', 'roles', 2, 'codex', 'effort') }
+    stopped = until_true("no settings stop for #{busy_k}") do
+      journal.drop(rows).find { |row| row['ev'] == 'stop' && row['agent'] == busy_k && row['reason'] == 'settings' }
+    end
+    fail("stop row #{stopped}") unless stopped['busy'] == true
+    fail('the running m1 was stopped without a journal row') unless journal.drop(rows).any? { |row| row['ev'] == 'stop' && row['agent'] == 'm1' && row['reason'] == 'settings' }
+    received(busy_k, '上一轮因 NMK 设置变更被结束', 60)
+    puts "PASS O-63: saving NMK settings journals stop (reason settings) for every running agent; #{busy_k}, stopped mid-turn, gets that turn back with a note"
+
+    # O-66（11:49:28 用户 `git pull --rebase` 改写 NMK 的规格提交，11:52:37 k2 的交付被当成改了需求文档）。
+    ks = kids.transform_values { |k| identity(k) }
+    changes.each do |s, c|
+      tree = registry.dig('worktrees', kids[s], 'path')
+      File.write(File.join(tree, "#{c}.txt"), "#{c} work\n")
+      git(tree, 'add', '--', "#{c}.txt")
+      git(tree, 'commit', '-q', '-m', "#{c} work")
+    end
+    mate_push.('mate1.txt')
+    # 打开 N 是取远端的时机之一：本地 main 落后 origin/main 1 个提交。
+    row_menu('rwtask', 'Start agent')
+    task = identity(task_n)
+    until_true('the fetch did not see the remote ahead') do
+      journal.any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'] == 1 }
+    end
+    out, _, status = Open3.capture3(task.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
+                                    @binary, 'nmk', 'overview', '--markdown')
+    fail("overview lacks the remote hint: #{out}") unless status.success? && out.include?('本地 main 落后 origin/main 1 个提交')
+    puts 'PASS O-64: a read-only fetch when an N opens finds main 1 behind origin/main; the overview lists it'
+    before = head(delta, 'main')
+    rows = journal.size
+    git(delta, 'pull', '-q', '--rebase', 'origin', 'main')
+    fail('pull --rebase kept the NMK commits') if system('git', '-C', delta, 'merge-base', '--is-ancestor', s1, 'main')
+    # 规格加载是识别的时机：task N 在改写后的 main 上再改一处文档（像 11:51:04 的 f1efa9c）。
+    cli(task, 'spec', 'edit', task_n, *fragment.('验收说明。', '验收说明（e2）。'))
+    rewritten = until_true('no trunk_rewritten row') do
+      journal.drop(rows).find { |row| row['ev'] == 'trunk_rewritten' && row['repo'] == 'delta' }
+    end
+    fail("trunk_rewritten #{rewritten}") unless rewritten['branch'] == 'main' && rewritten['told'].sort == kids.values.sort &&
+                                              !system('git', '-C', delta, 'merge-base', '--is-ancestor', rewritten['old'], 'main', err: File::NULL)
+    kids.each_value { |k| received(k, '[目标分支被改写]') }
+    until_true('the fetch after the pull still says behind') do
+      journal.drop(rows).any? { |row| row['ev'] == 'remote_fetch' && row['ok'] && row['lane'] == 'delta · main' && row['behind'].zero? }
+    end
+    # 不先合入 main 就交付：两个分支都切自改写前的 main，交付不被拒（不当成改了文档，也不互相「含有对方的提交」）。
+    changes.each do |s, c|
+      reply = cli(ks[s], 'result', c, "#{c} done", '--plan', '0')
+      fail("#{c} result after the rebase: #{reply}") unless reply['gate'] == 'queued'
+    end
+    changes.each do |s, c|
+      until_true("#{c} gate did not pass", 90) { registry.dig('changes', c, 'results', kids[s]) }
+    end
+    fail('a result was refused') if journal.drop(rows).any? { |row| row['ev'] == 'merge' && row['outcome'] == 'refused' }
+    # 快照提交只剩 gsdv 的引用（和 K 的分支）可达：清掉 reflog 并 gc 之后 show 的读法照旧可用。
+    git(delta, 'reflog', 'expire', '--expire=now', '--all')
+    git(delta, 'gc', '-q', '--prune=now')
+    spec_view = cli(ks['ds0001'], 'show', changes['ds0001']).fetch('spec')
+    read, _, ok = Open3.capture3(*Shellwords.split(spec_view.fetch('read')))
+    fail("snapshot read #{spec_view['read']}: #{read}") unless ok.success? && read.include?('第八轮任务（e1）。') && !read.include?('（e2）')
+    puts "PASS O-66: after pull --rebase rewrote #{before[0, 7]}, gsdv journals trunk_rewritten and tells #{kids.values.join(', ')}; both deliver without merging (no document or shared-commit refusal); the plan snapshot still reads after gc"
+
+    # O-64（11:41:08 pull 进 99bf407 后 c37 的试用树仍是旧 main）：远端又有新提交 -> 待验交付的 N 被告知落后；
+    # pull 之后告知重新试用，试用目录按新头重建；验收合入后快照引用清掉。
+    s1n = steps['ds0001'].fetch('GSDV_AGENT_ID')
+    c1 = changes['ds0001']
+    mate_push.('mate2.txt')
+    pick_repo('delta')
+    browse('rwtask')
+    node_menu('Delta 一', 'Start agent')
+    received(s1n, "delivery #{c1} round 1", 60)
+    behind = received(s1n, '[目标分支落后远端]', 60)
+    fail("behind note #{behind}") unless behind.include?('本地 main 落后 origin/main 1 个提交') && behind.include?(c1)
+    rows = journal.size
+    git(delta, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main')
+    cli(task, 'spec', 'edit', task_n, *fragment.('验收说明（e2）。', '验收说明（e3）。'))
+    moved = until_true('no trunk_moved row') do
+      journal.drop(rows).find { |row| row['ev'] == 'trunk_moved' && row['repo'] == 'delta' }
+    end
+    fail("trunk_moved #{moved}") unless moved['told'].include?(s1n) && !moved['rewritten']
+    again = received(s1n, '[目标分支已变化]')
+    fail("retry note #{again}") unless again.include?('需要重新试用') && again.include?(c1)
+    until_true('the trial was not rebuilt on the pulled main') do
+      trial = (registry['lanes'] || []).find { |lane| lane.dig('key', 'repo') == 'delta' }&.dig('trial')
+      trial && trial['base'] == head(delta, 'main') && File.exist?(File.join(trial['path'], 'mate2.txt'))
+    end
+    puts "PASS O-64: origin/main ahead again -> #{s1n} hears main is behind; after the pull it is told to try #{c1} again and the trial is rebuilt on the new main"
+    back.call
+    # The step N is open already (accept_change would start it): accept there and confirm with done.
+    drafted = cli(identity(s1n), 'accept', c1, '1')
+    fail("accept did not draft for #{c1}: #{drafted}") unless drafted['pending']
+    until_true("#{s1n} drafts were not persisted") { registry.dig('drafts', s1n).to_a.any? }
+    confirm_done('rwtask / Delta 一', s1n)
+    until_true("#{c1} did not land") { registry.dig('changes', c1, 'landed_at') }
+    until_true("#{c1} snapshot refs stayed") { git(delta, 'for-each-ref', "refs/nmk/snap/#{c1}/").empty? }
+    fail('the other change lost its snapshot ref') if git(delta, 'for-each-ref', "refs/nmk/snap/#{changes['ds0002']}/").empty?
+    fail("#{c1} not on main") unless git(delta, 'show', "main:#{c1}.txt") == "#{c1} work\n" && git(delta, 'show', 'main:mate2.txt').include?('teammate')
+    puts "PASS O-66: #{c1} lands on the pulled main; its snapshot refs are gone, #{changes['ds0002']}'s stay"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    @typed_after_done = nil
+    exit if ENV['NMK_MR_ONLY'] == 'r8'
+  end
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'mrws')
   @log = File.join(root, 'providers')
@@ -738,43 +1053,6 @@ begin
   deploy = File.join(@workspace, 'infra', 'orbit-deploy')
   worker_repo = File.join(@workspace, 'services', 'orbit-worker')
   repos = [api, web, cli_repo, worker_repo, deploy, config, File.join(@workspace, 'libs', 'orbit-common')]
-  # 通用 Suite 夹具：每个 step 一个 Suite `s<step>`，case 从规格分支（main）的文档读；候选里有
-  # `suite-fail` 时失败。nmk-* 入口只用 exec（Suite 契约）。
-  makefile = ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n"
-  suite = <<~'SUITE'
-    require 'json'
-    # 规格分支上每个 step 的 case，例：{"mbliyd" => ["mbliyd/qirb", "mbliyd/zaew"]}。
-    def steps
-      files = `git ls-tree -r --name-only main -- gsdv-spec`.lines.map(&:strip).select { |f| f.end_with?('.md') }
-      found = Hash.new { |hash, key| hash[key] = [] }
-      files.each do |file|
-        step = nil
-        `git show main:#{file}`.each_line do |line|
-          if (match = line.match(/\A## \[[ x]\]([0-9a-z]{6}) /))
-            step = match[1]
-          elsif line.start_with?('## ')
-            step = nil
-          elsif step && (match = line.match(/\A#### .* \{#([0-9a-z]{4})\}\s*\z/))
-            found[step] << "#{step}/#{match[1]}"
-          end
-        end
-      end
-      found
-    end
-    if ARGV.first == 'catalog'
-      puts JSON.generate(suites: steps.map { |step, cases| {name: "s#{step}", cases: cases} })
-      exit
-    end
-    cases = steps.fetch(ENV.fetch('NMK_SUITE').delete_prefix('s'))
-    # `needs-api` names another repository's file the run needs on its main (like a web Suite that
-    # needs the real api): missing -> no result, which gsdv treats as an environment fault.
-    if File.exist?('needs-api')
-      repo, file = File.read('needs-api').strip.split(':', 2)
-      exit 3 unless system('git', '-C', repo, 'cat-file', '-e', "main:#{file}", err: File::NULL)
-    end
-    status = File.exist?('suite-fail') ? 'failed' : 'passed'
-    puts JSON.generate(cases: cases.to_h { |name| [name, {status: status}] })
-  SUITE
   install_suite = lambda do |dir|
     File.write(File.join(dir, 'Makefile'), makefile)
     File.write(File.join(dir, 'suite.rb'), suite)
@@ -1020,9 +1298,10 @@ begin
   tree = tree_of.(sort_step)
   File.write(File.join(tree, board), File.read(File.join(tree, board)) + "\nK edited the spec.\n")
   git(tree, 'commit', '-q', '-am', 'edit spec on the K branch')
-  rejected(sort_k, 'changes requirement documents', 'result', changes[sort_step], 'done', '--plan', '0')
+  # O-66: judged by content — merged into main, the branch would change the document.
+  rejected(sort_k, 'would change requirement documents', 'result', changes[sort_step], 'done', '--plan', '0')
   git(tree, 'reset', '-q', '--hard', 'HEAD~1')
-  puts 'PASS result refuses a K branch that changes gsdv-spec/'
+  puts 'PASS result refuses a K branch that changes gsdv-spec/ (merged into main it would change the document)'
 
   # 交付：web 两个、api [1]、config [2]、cli [4]。
   [sort_step, '6r6z1y', 'mbliyd', 'n51xrw'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
@@ -1329,7 +1608,8 @@ begin
   # G14=b（O-13）：工作区 N 还能修改自己新建、尚未交接的 task；O-28：提交信息取标题；task 片段可带
   # `## References` 标题行（old 与 new 都带），只带一边时报清楚的错。
   task_id = "orbit-deploy##{project}/#{task}"
-  fail("ws_created lacks the task: #{registry['ws_created']}") unless registry['ws_created'].to_a.include?(task_id)
+  # The ledger records which N created each node (O-65: `created`, node -> creator).
+  fail("created lacks the task: #{registry['created']}") unless registry.dig('created', task_id) == 'n-ws'
   File.write(old_file, '')
   File.write(new_file, "## References\n[1] https://example.com/rollout\n")
   cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
@@ -1347,7 +1627,7 @@ begin
   task_n = handed.fetch('node')
   until_true('handoff not in the ledger') { registry.dig('handoffs', task_n).to_a.size == 1 }
   rejected(nws, '工作区 N', 'submit', 'smoke', 'Not mine either')
-  fail('the handed-off task is still owned by the workspace N') if registry['ws_created'].to_a.include?(task_id)
+  fail('the handed-off task is still owned by the workspace N') if registry.dig('created', task_id)
   rejected(nws, '工作区 N 只能修改自己新建', 'spec', 'edit', task_id, '--old-file', new_file, '--new-file', old_file)
   puts 'PASS G14=b: after handoff the task belongs to its N and the workspace N may no longer edit it' 
   pick_repo('orbit-deploy')
