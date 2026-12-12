@@ -33,7 +33,8 @@
     clippy::single_match,
     clippy::manual_div_ceil,
     clippy::absurd_extreme_comparisons,
-    clippy::new_without_default
+    clippy::new_without_default,
+    clippy::needless_late_init
 )]
 
 pub mod constants;
