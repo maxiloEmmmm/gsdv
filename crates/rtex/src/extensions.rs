@@ -8,18 +8,6 @@ use crate::prelude::*;
 /// values (`self.s("...")`); `get_strings_started` preloads them (§51).
 pub(crate) const POOL: &[&str] = &["", ".tex"];
 
-// §586 DVI opcodes used by `special_out` (§1368) and the `synch_h`/`synch_v`
-// macros (§616). The skeleton's [31] does not export them yet; these private
-// copies shadow the prelude glob, so a later `pub const` there is harmless.
-/// §586 `right1`: move right.
-const RIGHT1: i32 = 143;
-/// §586 `down1`: move down.
-const DOWN1: i32 = 157;
-/// §586 `xxx1`: extension to DVI primitives.
-const XXX1: i32 = 239;
-/// §586 `xxx4`: potentially long extension to DVI primitives.
-const XXX4: i32 = 242;
-
 /// §1341 `close_node`: `subtype` in whatsits that represent streams to .{closeout}
 pub const CLOSE_NODE: i32 = 2;
 /// §1341 `language_node`: `subtype` in whatsits that change the current language
@@ -220,26 +208,8 @@ impl Globals {
     /// whatsit `p` to the DVI file as an `xxx1`/`xxx4` command.
     /// Example: `\special{ab}` -> DVI bytes `xxx1 2 'a' 'b'`.
     pub fn special_out(&mut self, p: i32) {
-        /// §598 `dvi_out(#)` (a macro of [31]), expanded here so this
-        /// module declares no method that chapter will own.
-        /// Example: `dvi_out(g, xxx1)` -> one byte into `dvi_buf`.
-        fn dvi_out(g: &mut Globals, x: i32) {
-            g.dvi_buf[g.dvi_ptr] = x as u8;
-            g.dvi_ptr += 1;
-            if g.dvi_ptr == g.dvi_limit {
-                g.dvi_swap();
-            }
-        }
-        // §616 synch_h
-        if self.cur_h != self.dvi_h {
-            self.movement(self.cur_h - self.dvi_h, RIGHT1);
-            self.dvi_h = self.cur_h;
-        }
-        // §616 synch_v
-        if self.cur_v != self.dvi_v {
-            self.movement(self.cur_v - self.dvi_v, DOWN1);
-            self.dvi_v = self.cur_v;
-        }
+        self.synch_h();
+        self.synch_v();
         let old_setting = self.selector;
         self.selector = NEW_STRING;
         self.show_token_list(
@@ -250,14 +220,14 @@ impl Globals {
         self.selector = old_setting;
         self.str_room(1);
         if self.cur_length() < 256 {
-            dvi_out(self, XXX1);
-            dvi_out(self, self.cur_length());
+            self.dvi_out(XXX1);
+            self.dvi_out(self.cur_length());
         } else {
-            dvi_out(self, XXX4);
+            self.dvi_out(XXX4);
             self.dvi_four(self.cur_length());
         }
         for k in self.str_start[self.str_ptr]..self.pool_ptr {
-            dvi_out(self, so(self.str_pool[k] as i32));
+            self.dvi_out(so(self.str_pool[k] as i32));
         }
         self.pool_ptr = self.str_start[self.str_ptr]; // erase the string
     }

@@ -1,9 +1,5 @@
 //! [44] Breaking vertical lists into pages (tex.web §967–§979).
 
-// tex.web style: every procedure declares its `var` locals up front
-// and assigns them later, as in the WEB text.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -293,8 +289,8 @@ impl Globals {
         if q == NULL {
             self.set_box(n, NULL); // the `eq_level` of the box stays the same
         } else {
-            // vpack(q, natural) == vpackage(q, 0, additional, max_dimen)
-            let b = self.vpackage(q, 0, ADDITIONAL, MAX_DIMEN);
+            // vpack(q, natural)
+            let b = self.vpack(q, 0, ADDITIONAL);
             self.set_box(n, b);
         }
         self.vpackage(p, h, EXACTLY, self.split_max_depth())

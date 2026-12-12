@@ -18,32 +18,6 @@ pub(crate) const POOL: &[&str] = &["", ".fmt"];
 /// closure's caller.
 struct BadFmt;
 
-/// The string-pool check value that TANGLE writes as `@$` (§1307, §1308):
-/// "check that strings are the same". rtex has no `TEX.POOL`; its pool
-/// constants are `strings::POOL_STRINGS`, so the check value is computed
-/// over them (length and characters of each string, in order) with
-/// TANGLE's recurrence `c:=c+c+x` modulo `check_sum_prime` (2^29-73),
-/// starting at 271828. A format written by an rtex with other pool
-/// constants is rejected. Example: same build -> same value.
-fn pool_check_sum() -> i32 {
-    /// TANGLE's `check_sum_prime`, `@'3777777667`.
-    const CHECK_SUM_PRIME: i64 = 0o3777777667;
-    let mut c: i64 = 271828;
-    let mut fold = |x: i64| {
-        c = c + c + x;
-        while c > CHECK_SUM_PRIME {
-            c -= CHECK_SUM_PRIME;
-        }
-    };
-    for lit in POOL_STRINGS.iter().flat_map(|p| p.iter()) {
-        fold(lit.len() as i64);
-        for b in lit.bytes() {
-            fold(b as i64);
-        }
-    }
-    c as i32
-}
-
 impl Globals {
     /// §1305 `dump_wd(#)`: `fmt_file^:=#; put(fmt_file)`.
     /// Example: `dump_wd(mem[k])` -> one word written.
@@ -158,18 +132,7 @@ impl Globals {
         if self.save_ptr != 0 {
             self.print_err("You can't dump inside a group");
             self.help(&["`{...\\dump}' is a no-no."]);
-            // §93 succumb (expanded: errors.rs keeps the macro private)
-            if self.interaction == ERROR_STOP_MODE {
-                self.interaction = SCROLL_MODE; // no more interaction
-            }
-            if self.log_opened {
-                self.error();
-            }
-            if cfg!(feature = "debug") && self.interaction > BATCH_MODE {
-                self.debug_help();
-            }
-            self.history = FATAL_ERROR_STOP;
-            self.jump_out(); // irrecoverable error
+            self.succumb();
         }
         // §1328 Create the format_ident, open the format file, and inform
         // the user that dumping has begun

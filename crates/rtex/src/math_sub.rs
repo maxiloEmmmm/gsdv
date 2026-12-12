@@ -227,7 +227,7 @@ impl Globals {
         self.set_link(q, p);
         p = self.new_kern(t);
         self.set_link(p, q);
-        self.vpackage(p, 0, ADDITIONAL, MAX_DIMEN) // vpack(p,natural)
+        self.vpack(p, 0, ADDITIONAL) // vpack(p,natural)
     }
 
     /// §706 `var_delimiter` — `function var_delimiter(d:pointer;s:small_number;v:scaled):pointer;`

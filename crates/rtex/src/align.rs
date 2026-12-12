@@ -5,11 +5,6 @@
 //! scanner and `main_control` (§785–§799), and the final setting of all
 //! unset boxes (§800–§812).
 
-// Locals are declared up front as in the Pascal `var` parts of
-// `push_alignment`, `init_align`, `fin_align` etc., then assigned where the
-// WEB text assigns them; clippy's late-init lint would reorder that.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -513,12 +508,7 @@ impl Globals {
                 self.cur_list.tail_field = self.cur_tail;
             }
         } else {
-            p = self.vpackage(
-                self.link(self.cur_list.head_field),
-                0,
-                ADDITIONAL,
-                MAX_DIMEN,
-            );
+            p = self.vpack(self.link(self.cur_list.head_field), 0, ADDITIONAL);
             self.pop_nest();
             self.set_link(self.cur_list.tail_field, p);
             self.cur_list.tail_field = p;
@@ -644,12 +634,7 @@ impl Globals {
                     break;
                 }
             }
-            p = self.vpackage(
-                self.link(ALIGN_HEAD),
-                self.saved(1),
-                self.saved(0),
-                MAX_DIMEN,
-            );
+            p = self.vpack(self.link(ALIGN_HEAD), self.saved(1), self.saved(0));
             q = self.link(self.link(ALIGN_HEAD));
             loop {
                 self.set_width(q, self.height(q));
@@ -727,17 +712,11 @@ impl Globals {
                             if t == self.width(r) {
                                 self.set_glue_sign(r, NORMAL);
                                 self.set_glue_order(r, NORMAL);
-                                {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
-                                }
+                                self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                             } else if t > self.width(r) {
                                 self.set_glue_sign(r, STRETCHING);
                                 if self.glue_stretch(r) == 0 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                                 } else {
                                     self.set_glue_set(
                                         r,
@@ -751,15 +730,11 @@ impl Globals {
                                 self.set_glue_order(r, self.glue_sign(r));
                                 self.set_glue_sign(r, SHRINKING);
                                 if self.glue_shrink(r) == 0 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                                 } else if self.glue_order(r) == NORMAL
                                     && self.width(r) - t > self.glue_shrink(r)
                                 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_one(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 1.0); // set_glue_ratio_one(glue_set(r))
                                 } else {
                                     self.set_glue_set(
                                         r,
@@ -778,17 +753,11 @@ impl Globals {
                             if t == self.height(r) {
                                 self.set_glue_sign(r, NORMAL);
                                 self.set_glue_order(r, NORMAL);
-                                {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
-                                }
+                                self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                             } else if t > self.height(r) {
                                 self.set_glue_sign(r, STRETCHING);
                                 if self.glue_stretch(r) == 0 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                                 } else {
                                     self.set_glue_set(
                                         r,
@@ -802,15 +771,11 @@ impl Globals {
                                 self.set_glue_order(r, self.glue_sign(r));
                                 self.set_glue_sign(r, SHRINKING);
                                 if self.glue_shrink(r) == 0 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_zero(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 0.0); // set_glue_ratio_zero(glue_set(r))
                                 } else if self.glue_order(r) == NORMAL
                                     && self.height(r) - t > self.glue_shrink(r)
                                 {
-                                    let mut g = self.glue_set(r);
-                                    set_glue_ratio_one(&mut g);
-                                    self.set_glue_set(r, g);
+                                    self.set_glue_set(r, 1.0); // set_glue_ratio_one(glue_set(r))
                                 } else {
                                     self.set_glue_set(
                                         r,

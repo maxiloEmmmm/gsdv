@@ -1,9 +1,5 @@
 //! [48] Building math lists (tex.web §1136–§1207).
 
-// tex.web style: each procedure declares its Pascal `var` locals up front
-// (with their WEB comments) and assigns them where the WEB code does.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;

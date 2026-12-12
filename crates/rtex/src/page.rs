@@ -5,10 +5,6 @@
 //! `bot_mark` (§382) are `cur_mark[top_mark_code]` …; `contrib_tail` (§995)
 //! is `nest[0].tail_field`. Each use is expanded in place with a comment.
 
-// tex.web style: every procedure declares its `var` locals up front
-// and assigns them later, as in the WEB text.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -747,13 +743,7 @@ impl Globals {
                                     self.set_ins_ptr(p, t);
                                     if self.ins_ptr(p) != NULL {
                                         // vpack(ins_ptr(p), natural)
-                                        // == vpackage(ins_ptr(p), 0, additional, max_dimen)
-                                        self.temp_ptr = self.vpackage(
-                                            self.ins_ptr(p),
-                                            0,
-                                            ADDITIONAL,
-                                            MAX_DIMEN,
-                                        );
+                                        self.temp_ptr = self.vpack(self.ins_ptr(p), 0, ADDITIONAL);
                                         self.set_height(
                                             p,
                                             self.height(self.temp_ptr) + self.depth(self.temp_ptr),
@@ -768,7 +758,7 @@ impl Globals {
                             self.temp_ptr = self.list_ptr(self.box_(n));
                             self.free_node(self.box_(n), BOX_NODE_SIZE);
                             // vpack(temp_ptr, natural)
-                            let b = self.vpackage(self.temp_ptr, 0, ADDITIONAL, MAX_DIMEN);
+                            let b = self.vpack(self.temp_ptr, 0, ADDITIONAL);
                             self.set_box(n, b);
                         } else {
                             while self.link(s) != NULL {

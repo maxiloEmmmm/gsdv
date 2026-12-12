@@ -1,9 +1,5 @@
 //! [36] Typesetting math formulas (tex.web §719–§767).
 
-// tex.web style: each procedure declares its Pascal `var` locals up front
-// (with their WEB comments) and assigns them where the WEB code does.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -504,7 +500,7 @@ impl Globals {
         self.set_link(x, p);
         let r = self.fraction_rule(self.default_rule_thickness());
         self.set_link(p, r);
-        y = self.vpackage(x, 0, ADDITIONAL, MAX_DIMEN); // vpack(x,natural)
+        y = self.vpack(x, 0, ADDITIONAL); // vpack(x,natural)
         delta = self.height(y) + self.depth(y) + self.default_rule_thickness();
         self.set_height(y, self.height(x));
         self.set_depth(y, delta - self.height(y));
@@ -660,7 +656,7 @@ impl Globals {
             p = self.new_kern(-delta);
             self.set_link(p, x);
             self.set_link(y, p);
-            y = self.vpackage(y, 0, ADDITIONAL, MAX_DIMEN); // vpack(y,natural)
+            y = self.vpack(y, 0, ADDITIONAL); // vpack(y,natural)
             self.set_width(y, self.width(x));
             if self.height(y) < h {
                 // §739 Make the height of box y equal to h
@@ -1069,7 +1065,7 @@ impl Globals {
                 p = self.new_kern((shift_up - self.depth(x)) - (self.height(y) - shift_down));
                 self.set_link(x, p);
                 self.set_link(p, y);
-                x = self.vpackage(x, 0, ADDITIONAL, MAX_DIMEN); // vpack(x,natural)
+                x = self.vpack(x, 0, ADDITIONAL); // vpack(x,natural)
                 self.set_shift_amount(x, shift_down);
             }
         }

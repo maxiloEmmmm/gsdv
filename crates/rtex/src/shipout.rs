@@ -713,8 +713,8 @@ impl Globals {
     }
 
     /// §638 `ship_out`: output the box `p` as one DVI page, report
-    /// `[\count0…]` on the terminal and flush the box. Includes §639–§641,
-    /// §617 and the `ensure_dvi_open` macro of §532.
+    /// `[\count0…]` on the terminal and flush the box. Includes §639–§641
+    /// and §617.
     /// Example: `ship_out(box255)` with `\count0=1` -> prints `[1]`, one `bop`…`eop`.
     pub fn ship_out(&mut self, p: i32) {
         if self.tracing_output() > 0 {
@@ -779,20 +779,7 @@ impl Globals {
             self.dvi_v = 0;
             self.cur_h = self.h_offset();
             self.dvi_f = NULL_FONT;
-            // §532 ensure_dvi_open
-            if self.output_file_name == 0 {
-                if self.job_name == 0 {
-                    self.open_log_file();
-                }
-                self.pack_job_name(".dvi");
-                while !b_open_out(
-                    &mut self.dvi_file,
-                    &file_path(&self.name_of_file, self.name_length),
-                ) {
-                    self.prompt_file_name("file name for output", ".dvi");
-                }
-                self.output_file_name = self.make_name_string(); // `b_make_name_string(dvi_file)`
-            }
+            self.ensure_dvi_open();
             if self.total_pages == 0 {
                 self.dvi_out(PRE);
                 self.dvi_out(ID_BYTE); // output the preamble

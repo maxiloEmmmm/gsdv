@@ -149,6 +149,32 @@ fn pool_literals() -> &'static std::collections::HashMap<&'static str, i32> {
     })
 }
 
+/// The string-pool check value that TANGLE writes as `@$` (§53, checked by
+/// §1307/§1308: "check that strings are the same"). rtex has no
+/// `TEX.POOL`; its pool constants are [`pool_order`], so the check value
+/// is computed over them (length and characters of each string, in
+/// order) with TANGLE's recurrence `c:=c+c+x` modulo `check_sum_prime`
+/// (2^29-73), starting at 271828. A format written by an rtex with other
+/// pool constants is rejected. Example: same build -> same value.
+pub fn pool_check_sum() -> i32 {
+    /// TANGLE's `check_sum_prime`, `@'3777777667`.
+    const CHECK_SUM_PRIME: i64 = 0o3777777667;
+    let mut c: i64 = 271828;
+    let mut fold = |x: i64| {
+        c = c + c + x;
+        while c > CHECK_SUM_PRIME {
+            c -= CHECK_SUM_PRIME;
+        }
+    };
+    for lit in pool_order() {
+        fold(lit.len() as i64);
+        for b in lit.bytes() {
+            fold(b as i64);
+        }
+    }
+    c as i32
+}
+
 /// §40 `length(#)==(str_start[#+1]-str_start[#])`, as a method below.
 /// §38 `si(#) == #`: convert from `ASCII_code` to `packed_ASCII_code`.
 /// Example: `si(65) -> 65`.
