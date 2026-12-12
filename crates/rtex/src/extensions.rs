@@ -76,38 +76,3 @@ impl Globals {
         self.unported(1376)
     }
 }
-
-impl Globals {
-    crate::mem_field!(
-        /// §1341 `what_lang(#)==link(#+1)`: language number, in the range `0..255`.
-        what_lang, set_what_lang, rh, set_rh, 1
-    );
-    crate::mem_field!(
-        /// §1341 `what_lhm(#)==type(#+1)`: minimum left fragment, in the range `1..63`.
-        what_lhm, set_what_lhm, b0, set_b0, 1
-    );
-    crate::mem_field!(
-        /// §1341 `what_rhm(#)==subtype(#+1)`: minimum right fragment, in the range `1..63`.
-        what_rhm, set_what_rhm, b1, set_b1, 1
-    );
-    crate::mem_field!(
-        /// §1341 `write_tokens(#)==link(#+1)`: reference count of token list to write.
-        write_tokens, set_write_tokens, rh, set_rh, 1
-    );
-    crate::mem_field!(
-        /// §1341 `write_stream(#)==info(#+1)`: stream number (0 to 17).
-        write_stream, set_write_stream, lh, set_lh, 1
-    );
-    crate::mem_field!(
-        /// §1341 `open_name(#)==link(#+1)`: string number of file name to open.
-        open_name, set_open_name, rh, set_rh, 1
-    );
-    crate::mem_field!(
-        /// §1341 `open_area(#)==info(#+2)`: string number of file area for `open_name`.
-        open_area, set_open_area, lh, set_lh, 2
-    );
-    crate::mem_field!(
-        /// §1341 `open_ext(#)==link(#+2)`: string number of file extension for `open_name`.
-        open_ext, set_open_ext, rh, set_rh, 2
-    );
-}
