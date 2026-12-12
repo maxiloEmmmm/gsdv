@@ -20,6 +20,8 @@
 #             wider XeTeX error context.
 #   errors    e-TeX adds `\protected' to the prefix messages, and Tectonic
 #             never waits for terminal input, so it has no Emergency stop.
+# Cases named etex_* run rtex in e-TeX's extended mode (first line `*NAME`,
+# etex.web §1379); Tectonic's XeTeX is always extended.
 # Example: tests/e2e/third_party/rtex_tectonic.sh -> "PASS rtex_tectonic".
 # Env: RTEX_BIN overrides the rtex binary (default: build it with cargo);
 # KEEP=1 keeps the work directory with the *.diff files.
@@ -36,14 +38,15 @@ if [ -z "$bin" ]; then
   bin="$root/target/debug/rtex"
 fi
 
-STRICT="catcodes conditionals expand macros"
+STRICT="catcodes conditionals expand macros etex_expand etex_show"
 fail=0
 for t in "$root"/crates/rtex/tests/cases/*.tex; do
   n=$(basename "$t" .tex)
   mkdir -p "$work/r/$n" "$work/x/$n"
   cp "$t" "$work/r/$n/"
   cp "$t" "$work/x/$n/"
-  (cd "$work/r/$n" && "$bin" "$n" </dev/null >"$n.fot" 2>&1) || true
+  case $n in etex_*) first="*$n" ;; *) first=$n ;; esac
+  (cd "$work/r/$n" && "$bin" "$first" </dev/null >"$n.fot" 2>&1) || true
   (cd "$work/x/$n" && tectonic --format plain -Z continue-on-errors --keep-logs \
     "$n.tex" >"$n.out" 2>&1) || true
   for side in r x; do

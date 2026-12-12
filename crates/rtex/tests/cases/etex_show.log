@@ -1,0 +1,53 @@
+entering extended mode
+***etex_show
+(etex_show.tex
+> \xa ##1 {x}.
+l.7 \showtokens{\xa #1 {x}}
+                           
+
+> \xp=\protected\long macro:
+->.
+l.8 \protected\long\def\xp{}\show\xp
+                                    
+
+! You can't use `\long' or `\outer' or `\protected' with `\chardef'.
+l.9 \protected\chardef
+                      \xc=1
+I'll pretend you didn't say \long or \outer or \protected here.
+
+! You can't use `\unless' before `\ifcase'.
+<to be read again> 
+                   \ifcase 
+l.11 \unless\ifcase
+                    1\fi
+Continue, and I'll forget that it ever happened.
+
+! You can't use `\unless' before `\relax'.
+<to be read again> 
+                   \relax 
+l.12 \unless\relax
+                  
+Continue, and I'll forget that it ever happened.
+
+! You can't use `\long' or `\outer' or `\protected' with `\interactionmode'.
+l.13 \interactionmode
+                     =7
+I'll pretend you didn't say \long or \outer or \protected here.
+
+! Bad interaction mode (7).
+l.13 \interactionmode=7
+                       
+Modes are 0=batch, 1=nonstop, 2=scroll, and
+3=errorstop. Proceed, and I'll ignore this case.
+
+> 2.
+l.14 \showthe\interactionmode
+                             
+
+(  in) out
+> -1.
+l.17 \showthe\lastnodetype
+                          
+
+ )
+No pages of output.

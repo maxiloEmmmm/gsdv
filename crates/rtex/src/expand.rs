@@ -32,152 +32,177 @@ impl Globals {
         let radix_backup = self.radix;
         let co_backup = self.cur_order;
         let backup_backup = self.link(BACKUP_HEAD);
-        if self.cur_cmd < CALL {
-            // §367 Expand a nonmacro
-            if self.tracing_commands() > 1 {
-                self.show_cur_cmd_chr();
-            }
-            match self.cur_cmd {
-                TOP_BOT_MARK => {
-                    // §386 Insert the appropriate mark text into the scanner
-                    if self.cur_mark[self.cur_chr as usize] != NULL {
-                        self.begin_token_list(self.cur_mark[self.cur_chr as usize], MARK_TEXT);
-                    }
+        // etex.ch: `reswitch`, the target of \unless
+        'reswitch: loop {
+            if self.cur_cmd < CALL {
+                // §367 Expand a nonmacro
+                if self.tracing_commands() > 1 {
+                    self.show_cur_cmd_chr();
                 }
-                EXPAND_AFTER => {
-                    // §368 Expand the token after the next token
-                    self.get_token();
-                    let t = self.cur_tok;
-                    self.get_token();
-                    if self.cur_cmd > MAX_COMMAND {
-                        self.expand();
-                    } else {
-                        self.back_input();
-                    }
-                    self.cur_tok = t;
-                    self.back_input();
-                }
-                NO_EXPAND => {
-                    // §369 Suppress expansion of the next token
-                    let save_scanner_status = self.scanner_status;
-                    self.scanner_status = NORMAL;
-                    self.get_token();
-                    self.scanner_status = save_scanner_status;
-                    let t = self.cur_tok;
-                    self.back_input(); // now start and loc point to the backed-up token t
-                    if t >= CS_TOKEN_FLAG {
-                        let p = self.get_avail();
-                        self.set_info(p, CS_TOKEN_FLAG + FROZEN_DONT_EXPAND);
-                        self.set_link(p, self.cur_input.loc_field);
-                        self.cur_input.start_field = p;
-                        self.cur_input.loc_field = p;
-                    }
-                }
-                CS_NAME => {
-                    // §372 Manufacture a control sequence name
-                    let r = self.get_avail();
-                    let mut p = r; // head of the list of characters
-                    loop {
-                        self.get_x_token();
-                        if self.cur_cs == 0 {
-                            p = self.store_new_token(p, self.cur_tok);
-                        }
-                        if self.cur_cs != 0 {
-                            break;
+                match self.cur_cmd {
+                    TOP_BOT_MARK => {
+                        // §386 Insert the appropriate mark text into the scanner
+                        if self.cur_mark[self.cur_chr as usize] != NULL {
+                            self.begin_token_list(self.cur_mark[self.cur_chr as usize], MARK_TEXT);
                         }
                     }
-                    if self.cur_cmd != END_CS_NAME {
-                        // §373 Complain about missing \endcsname
-                        self.print_err("Missing ");
-                        self.print_esc("endcsname");
-                        self.print(" inserted");
-                        self.help(&[
-                            "The control sequence marked <to be read again> should",
-                            "not appear between \\csname and \\endcsname.",
-                        ]);
+                    EXPAND_AFTER if self.cur_chr != 0 => {
+                        // §1500 Negate a boolean conditional and goto reswitch
+                        self.get_token();
+                        if self.cur_cmd == IF_TEST && self.cur_chr != IF_CASE_CODE {
+                            self.cur_chr += UNLESS_CODE;
+                            continue 'reswitch;
+                        }
+                        self.print_err("You can't use `");
+                        self.print_esc("unless");
+                        self.print("' before `");
+                        self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+                        self.print_char(b'\'' as i32);
+                        self.help(&["Continue, and I'll forget that it ever happened."]);
                         self.back_error();
                     }
-                    // §374 Look up the characters of list r in the hash table,
-                    // and set cur_cs
-                    let mut j = self.first;
-                    p = self.link(r);
-                    while p != NULL {
-                        if j >= self.max_buf_stack {
-                            self.max_buf_stack = j + 1;
-                            if self.max_buf_stack == BUF_SIZE {
-                                self.overflow("buffer size", BUF_SIZE);
+                    EXPAND_AFTER => {
+                        // §368 Expand the token after the next token
+                        self.get_token();
+                        let t = self.cur_tok;
+                        self.get_token();
+                        if self.cur_cmd > MAX_COMMAND {
+                            self.expand();
+                        } else {
+                            self.back_input();
+                        }
+                        self.cur_tok = t;
+                        self.back_input();
+                    }
+                    NO_EXPAND => {
+                        // §369 Suppress expansion of the next token
+                        let save_scanner_status = self.scanner_status;
+                        self.scanner_status = NORMAL;
+                        self.get_token();
+                        self.scanner_status = save_scanner_status;
+                        let t = self.cur_tok;
+                        self.back_input(); // now start and loc point to the backed-up token t
+                        if t >= CS_TOKEN_FLAG {
+                            let p = self.get_avail();
+                            self.set_info(p, CS_TOKEN_FLAG + FROZEN_DONT_EXPAND);
+                            self.set_link(p, self.cur_input.loc_field);
+                            self.cur_input.start_field = p;
+                            self.cur_input.loc_field = p;
+                        }
+                    }
+                    CS_NAME => {
+                        // §372 Manufacture a control sequence name
+                        let r = self.get_avail();
+                        let mut p = r; // head of the list of characters
+                        loop {
+                            self.get_x_token();
+                            if self.cur_cs == 0 {
+                                p = self.store_new_token(p, self.cur_tok);
+                            }
+                            if self.cur_cs != 0 {
+                                break;
                             }
                         }
-                        self.buffer[j] = self.info(p) % 0o400;
-                        j += 1;
-                        p = self.link(p);
-                    }
-                    if j > self.first + 1 {
-                        self.no_new_control_sequence = false;
-                        self.cur_cs = self.id_lookup(self.first, j - self.first);
-                        self.no_new_control_sequence = true;
-                    } else if j == self.first {
-                        self.cur_cs = NULL_CS; // the list is empty
-                    } else {
-                        self.cur_cs = SINGLE_BASE + self.buffer[self.first]; // the list has length one
-                    }
-                    self.flush_list(r);
-                    if self.eq_type(self.cur_cs) == UNDEFINED_CS {
-                        self.eq_define(self.cur_cs, RELAX, 256); // N.B.: The save_stack might change
-                    } // the control sequence will now match `\relax'
-                    self.cur_tok = self.cur_cs + CS_TOKEN_FLAG;
-                    self.back_input();
-                }
-                CONVERT => self.conv_toks(), // this procedure is discussed in Part 27 below
-                THE => self.ins_the_toks(),  // this procedure is discussed in Part 27 below
-                IF_TEST => self.conditional(), // this procedure is discussed in Part 28 below
-                FI_OR_ELSE => {
-                    // §510 Terminate the current conditional and skip to \fi
-                    if self.cur_chr > self.if_limit {
-                        if self.if_limit == IF_CODE {
-                            self.insert_relax(); // condition not yet evaluated
+                        if self.cur_cmd != END_CS_NAME {
+                            // §373 Complain about missing \endcsname
+                            self.print_err("Missing ");
+                            self.print_esc("endcsname");
+                            self.print(" inserted");
+                            self.help(&[
+                                "The control sequence marked <to be read again> should",
+                                "not appear between \\csname and \\endcsname.",
+                            ]);
+                            self.back_error();
+                        }
+                        // §374 Look up the characters of list r in the hash table,
+                        // and set cur_cs
+                        let mut j = self.first;
+                        p = self.link(r);
+                        while p != NULL {
+                            if j >= self.max_buf_stack {
+                                self.max_buf_stack = j + 1;
+                                if self.max_buf_stack == BUF_SIZE {
+                                    self.overflow("buffer size", BUF_SIZE);
+                                }
+                            }
+                            self.buffer[j] = self.info(p) % 0o400;
+                            j += 1;
+                            p = self.link(p);
+                        }
+                        if j > self.first + 1 {
+                            self.no_new_control_sequence = false;
+                            self.cur_cs = self.id_lookup(self.first, j - self.first);
+                            self.no_new_control_sequence = true;
+                        } else if j == self.first {
+                            self.cur_cs = NULL_CS; // the list is empty
                         } else {
-                            self.print_err("Extra ");
-                            self.print_cmd_chr(FI_OR_ELSE, self.cur_chr);
-                            self.help(&["I'm ignoring this; it doesn't match any \\if."]);
-                            self.error();
+                            self.cur_cs = SINGLE_BASE + self.buffer[self.first]; // the list has length one
                         }
-                    } else {
-                        while self.cur_chr != FI_CODE {
-                            self.pass_text(); // skip to \fi
+                        self.flush_list(r);
+                        if self.eq_type(self.cur_cs) == UNDEFINED_CS {
+                            self.eq_define(self.cur_cs, RELAX, 256); // N.B.: The save_stack might change
+                        } // the control sequence will now match `\relax'
+                        self.cur_tok = self.cur_cs + CS_TOKEN_FLAG;
+                        self.back_input();
+                    }
+                    CONVERT => self.conv_toks(), // this procedure is discussed in Part 27 below
+                    THE => self.ins_the_toks(),  // this procedure is discussed in Part 27 below
+                    IF_TEST => self.conditional(), // this procedure is discussed in Part 28 below
+                    FI_OR_ELSE => {
+                        // §510 Terminate the current conditional and skip to \fi
+                        if self.tracing_ifs() > 0 && self.tracing_commands() <= 1 {
+                            self.show_cur_cmd_chr(); // etex.ch
                         }
-                        self.pop_condition_stack();
+                        if self.cur_chr > self.if_limit {
+                            if self.if_limit == IF_CODE {
+                                self.insert_relax(); // condition not yet evaluated
+                            } else {
+                                self.print_err("Extra ");
+                                self.print_cmd_chr(FI_OR_ELSE, self.cur_chr);
+                                self.help(&["I'm ignoring this; it doesn't match any \\if."]);
+                                self.error();
+                            }
+                        } else {
+                            while self.cur_chr != FI_CODE {
+                                self.pass_text(); // skip to \fi
+                            }
+                            self.pop_condition_stack();
+                        }
+                    }
+                    INPUT => {
+                        // §378 Initiate or terminate input from a file
+                        if self.cur_chr == 1 {
+                            self.force_eof = true;
+                        } else if self.cur_chr == 2 {
+                            // §1484 Cases for input
+                            self.pseudo_start();
+                        } else if self.name_in_progress {
+                            self.insert_relax();
+                        } else {
+                            self.start_input();
+                        }
+                    }
+                    _ => {
+                        // §370 Complain about an undefined macro
+                        self.print_err("Undefined control sequence");
+                        self.help(&[
+                            "The control sequence at the end of the top line",
+                            "of your error message was never \\def'ed. If you have",
+                            "misspelled it (e.g., `\\hobx'), type `I' and the correct",
+                            "spelling (e.g., `I\\hbox'). Otherwise just continue,",
+                            "and I'll forget about whatever was undefined.",
+                        ]);
+                        self.error();
                     }
                 }
-                INPUT => {
-                    // §378 Initiate or terminate input from a file
-                    if self.cur_chr > 0 {
-                        self.force_eof = true;
-                    } else if self.name_in_progress {
-                        self.insert_relax();
-                    } else {
-                        self.start_input();
-                    }
-                }
-                _ => {
-                    // §370 Complain about an undefined macro
-                    self.print_err("Undefined control sequence");
-                    self.help(&[
-                        "The control sequence at the end of the top line",
-                        "of your error message was never \\def'ed. If you have",
-                        "misspelled it (e.g., `\\hobx'), type `I' and the correct",
-                        "spelling (e.g., `I\\hbox'). Otherwise just continue,",
-                        "and I'll forget about whatever was undefined.",
-                    ]);
-                    self.error();
-                }
+            } else if self.cur_cmd < END_TEMPLATE {
+                self.macro_call();
+            } else {
+                // §375 Insert a token containing frozen_endv
+                self.cur_tok = CS_TOKEN_FLAG + FROZEN_ENDV;
+                self.back_input();
             }
-        } else if self.cur_cmd < END_TEMPLATE {
-            self.macro_call();
-        } else {
-            // §375 Insert a token containing frozen_endv
-            self.cur_tok = CS_TOKEN_FLAG + FROZEN_ENDV;
-            self.back_input();
+            break;
         }
         self.cur_val = cv_backup;
         self.cur_val_level = cvl_backup;
@@ -285,6 +310,9 @@ impl Globals {
             self.print_cs(self.warning_index);
             self.token_show(ref_count);
             self.end_diagnostic(false);
+        }
+        if self.info(r) == PROTECTED_TOKEN {
+            r = self.link(r); // etex.ch
         }
         if self.info(r) != END_MATCH_TOKEN {
             // §391 Scan the parameters and make link(r) point to the macro body;

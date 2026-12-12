@@ -274,16 +274,38 @@ impl Globals {
                             self.line += 1;
                             self.first = self.cur_input.start_field;
                             if !self.force_eof {
-                                if self.input_ln(InFile::Input(self.cur_input.index_field), true) {
+                                // etex.ch: pseudo files (name 18, 19) and \everyeof
+                                let got_line = if self.cur_input.name_field <= 19 {
+                                    self.pseudo_input()
+                                } else {
+                                    self.input_ln(InFile::Input(self.cur_input.index_field), true)
+                                };
+                                if got_line {
                                     self.firm_up_the_line(); // this sets limit
+                                } else if self.every_eof() != NULL
+                                    && !self.eof_seen[self.cur_input.index_field]
+                                {
+                                    self.cur_input.limit_field = self.first - 1;
+                                    self.eof_seen[self.cur_input.index_field] = true; // fake one empty line
+                                    self.begin_token_list(self.every_eof(), EVERY_EOF_TEXT);
+                                    continue 'restart;
                                 } else {
                                     self.force_eof = true;
                                 }
                             }
                             if self.force_eof {
-                                self.print_char(b')' as i32);
-                                self.open_parens -= 1;
-                                self.update_terminal(); // show user that file has been read
+                                if self.tracing_nesting() > 0
+                                    && (self.grp_stack[self.in_open] != self.cur_boundary
+                                        || self.if_stack[self.in_open] != self.cond_ptr)
+                                {
+                                    // give warning for some unfinished groups and/or conditionals
+                                    self.file_warning();
+                                }
+                                if self.cur_input.name_field >= 19 {
+                                    self.print_char(b')' as i32);
+                                    self.open_parens -= 1;
+                                    self.update_terminal(); // show user that file has been read
+                                }
                                 self.force_eof = false;
                                 self.end_file_reading(); // resume previous level
                                 self.check_outer_validity();

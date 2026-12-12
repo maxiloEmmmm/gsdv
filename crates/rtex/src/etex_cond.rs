@@ -26,6 +26,18 @@ impl Globals {
     /// macros are not expanded (used by `align_peek` and `fin_col`).
     /// Example: `\protected\def\p{}` then `\p` -> `cur_cmd=call`.
     pub fn get_x_or_protected(&mut self) {
-        self.unported(1507)
+        loop {
+            self.get_token();
+            if self.cur_cmd <= MAX_COMMAND {
+                return;
+            }
+            if self.cur_cmd >= CALL
+                && self.cur_cmd < END_TEMPLATE
+                && self.info(self.link(self.cur_chr)) == PROTECTED_TOKEN
+            {
+                return;
+            }
+            self.expand();
+        }
     }
 }

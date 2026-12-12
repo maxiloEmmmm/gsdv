@@ -255,9 +255,8 @@ impl Globals {
     pub fn align_peek(&mut self) {
         'restart: loop {
             self.align_state = 1000000;
-            // §406 Get the next non-blank non-call token
             loop {
-                self.get_x_token();
+                self.get_x_or_protected(); // etex.ch
                 if self.cur_cmd != SPACER {
                     break;
                 }
@@ -482,9 +481,8 @@ impl Globals {
             self.init_span(p);
         }
         self.align_state = 1000000;
-        // §406 Get the next non-blank non-call token
         loop {
-            self.get_x_token();
+            self.get_x_or_protected(); // etex.ch
             if self.cur_cmd != SPACER {
                 break;
             }

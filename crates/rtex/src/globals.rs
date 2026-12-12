@@ -761,6 +761,9 @@ pub struct Globals {
     /// §1594 `disc_ptr`: `array[copy_code..vsplit_code] of pointer`, list
     /// pointers (`tail_page_disc`, `page_disc`, `split_disc`).
     pub disc_ptr: PArray<i32>,
+    /// pdftex.web §708 `last_tokens_string`: the number of the most
+    /// recently string created by `tokens_to_string`.
+    pub last_tokens_string: i32,
 }
 
 impl Globals {
@@ -1118,6 +1121,7 @@ impl Globals {
             hyph_start: 0,
             hyph_index: 0,
             disc_ptr: PArray::new(COPY_CODE, VSPLIT_CODE, 0),
+            last_tokens_string: 0,
         })
     }
 

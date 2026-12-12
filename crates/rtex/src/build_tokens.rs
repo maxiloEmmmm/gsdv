@@ -56,10 +56,29 @@ impl Globals {
         p
     }
 
-    /// §465 `the_toks`: implements `\the`, returning the tail of a token
-    /// list at `link(temp_head)`.
+    /// §465 `the_toks`: implements `\the` (and etex.ch's `\unexpanded`,
+    /// `\detokenize`, `\showtokens`: odd `cur_chr`), returning the tail of
+    /// a token list at `link(temp_head)`.
     /// Example: `\the\count0` with `\count0=12` -> `12`.
     pub fn the_toks(&mut self) -> i32 {
+        // §1419 Handle \unexpanded or \detokenize and return
+        if odd(self.cur_chr) {
+            let c = self.cur_chr;
+            self.scan_general_text();
+            if c == 1 {
+                return self.cur_val;
+            } else {
+                let old_setting = self.selector;
+                self.selector = NEW_STRING;
+                let b = self.pool_ptr;
+                let p = self.get_avail();
+                self.set_link(p, self.link(TEMP_HEAD));
+                self.token_show(p);
+                self.flush_list(p);
+                self.selector = old_setting;
+                return self.str_toks(b);
+            }
+        }
         self.get_x_token();
         self.scan_something_internal(TOK_VAL, false);
         if self.cur_val_level >= IDENT_VAL {
@@ -108,12 +127,52 @@ impl Globals {
     }
 
     /// §470 `conv_toks`: implements `\number`, `\romannumeral`, `\string`,
-    /// `\meaning`, `\fontname`, `\jobname`.
+    /// `\meaning`, `\fontname`, `\jobname`, etex.ch's `\eTeXrevision` and
+    /// pdfTeX's `\expanded` and `\pdfstrcmp` (pdftex.web §496–§498, whose
+    /// `u` saves a string under construction while their arguments are
+    /// scanned).
     /// Example: `\romannumeral 1984` -> `mcmlxxxiv`.
     pub fn conv_toks(&mut self) {
         let c = self.cur_chr;
+        let mut u = 0; // pdftex.web §496: saved current string
         // §471 Scan the argument for command c
         match c {
+            ETEX_REVISION_CODE => {} // etex.ch: do_nothing
+            EXPANDED_CODE => {
+                // pdftex.web §497
+                let save_scanner_status = self.scanner_status;
+                let save_warning_index = self.warning_index;
+                let save_def_ref = self.def_ref;
+                if self.str_start[self.str_ptr] < self.pool_ptr {
+                    u = self.make_string(); // save_cur_string
+                }
+                self.scan_pdf_ext_toks();
+                self.warning_index = save_warning_index;
+                self.scanner_status = save_scanner_status;
+                self.ins_list(self.link(self.def_ref));
+                self.free_avail(self.def_ref);
+                self.def_ref = save_def_ref;
+                if u != 0 {
+                    self.str_ptr -= 1; // restore_cur_string
+                }
+                return;
+            }
+            PDF_STRCMP_CODE => {
+                // pdftex.web §497
+                let save_scanner_status = self.scanner_status;
+                let save_warning_index = self.warning_index;
+                let save_def_ref = self.def_ref;
+                if self.str_start[self.str_ptr] < self.pool_ptr {
+                    u = self.make_string(); // save_cur_string
+                }
+                self.compare_strings();
+                self.def_ref = save_def_ref;
+                self.warning_index = save_warning_index;
+                self.scanner_status = save_scanner_status;
+                if u != 0 {
+                    self.str_ptr -= 1; // restore_cur_string
+                }
+            }
             NUMBER_CODE | ROMAN_NUMERAL_CODE => self.scan_int(),
             STRING_CODE | MEANING_CODE => {
                 let save_scanner_status = self.scanner_status;
@@ -151,6 +210,8 @@ impl Globals {
                     self.print("pt");
                 }
             }
+            ETEX_REVISION_CODE => self.print(ETEX_REVISION), // etex.ch
+            PDF_STRCMP_CODE => self.print_int(self.cur_val), // pdftex.web §498
             _ => self.print(self.job_name),
         } // there are no other cases
         self.selector = old_setting;
@@ -245,6 +306,13 @@ impl Globals {
                     // §478 Expand the next part of the input
                     loop {
                         self.get_next();
+                        if self.cur_cmd >= CALL
+                            && self.info(self.link(self.cur_chr)) == PROTECTED_TOKEN
+                        {
+                            // etex.ch: protected macros are not expanded
+                            self.cur_cmd = RELAX;
+                            self.cur_chr = NO_EXPAND_FLAG;
+                        }
                         if self.cur_cmd <= MAX_COMMAND {
                             break;
                         }
@@ -307,10 +375,11 @@ impl Globals {
         p
     }
 
-    /// §482 `read_toks`: implements `\read n to r`, leaving the token list
-    /// (with reference count) in `cur_val`.
+    /// §482 `read_toks`: implements `\read n to r` (etex.ch: `\readline`
+    /// when `j=1`), leaving the token list (with reference count) in
+    /// `cur_val`.
     /// Example: `\read16 to\x` prompts `\x=` on the terminal.
-    pub fn read_toks(&mut self, mut n: i32, r: i32) {
+    pub fn read_toks(&mut self, mut n: i32, r: i32, j: i32) {
         self.scanner_status = DEFINING;
         self.warning_index = r;
         self.def_ref = self.get_avail();
@@ -371,7 +440,24 @@ impl Globals {
             self.first = self.cur_input.limit_field + 1;
             self.cur_input.loc_field = self.cur_input.start_field;
             self.cur_input.state_field = NEW_LINE;
+            // §1496 Handle \readline and goto done
+            if j == 1 {
+                while self.cur_input.loc_field <= self.cur_input.limit_field {
+                    // current line not yet finished
+                    self.cur_chr = self.buffer[self.cur_input.loc_field];
+                    self.cur_input.loc_field += 1;
+                    if self.cur_chr == b' ' as i32 {
+                        self.cur_tok = SPACE_TOKEN;
+                    } else {
+                        self.cur_tok = self.cur_chr + OTHER_TOKEN;
+                    }
+                    p = self.store_new_token(p, self.cur_tok);
+                }
+            }
             loop {
+                if j == 1 {
+                    break; // goto done
+                }
                 self.get_token();
                 if self.cur_tok == 0 {
                     break; // cur_cmd=cur_chr=0 will occur at the end of the line

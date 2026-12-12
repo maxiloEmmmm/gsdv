@@ -110,7 +110,7 @@ impl Globals {
         loop {
             self.cur_input = self.input_stack[self.base_ptr]; // enter into the context
             if self.cur_input.state_field != TOKEN_LIST
-                && (self.cur_input.name_field > 17 || self.base_ptr == 0)
+                && (self.cur_input.name_field > 19 || self.base_ptr == 0)
             {
                 bottom_line = true;
             }
@@ -145,7 +145,12 @@ impl Globals {
                             }
                         } else {
                             self.print_nl("l.");
-                            self.print_int(self.line);
+                            if self.cur_input.index_field == self.in_open {
+                                self.print_int(self.line);
+                            } else {
+                                // etex.ch: input from a pseudo file
+                                self.print_int(self.line_stack[self.cur_input.index_field + 1]);
+                            }
                         }
                         self.print_char(b' ' as i32);
                         // §318 Pseudoprint the line

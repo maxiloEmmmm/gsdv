@@ -1,5 +1,6 @@
 //! The pdfTeX primitives that LaTeX3 requires of its engine: `\expanded`
-//! and `\pdfstrcmp` (pdftex.web §494–§498, §686, §1537).
+//! and `\pdfstrcmp` (pdftex.web §494–§498, §673, §686, §708, §1537,
+//! §1555).
 //!
 //! Section numbers in this module are those of pdftex.web (pdfTeX
 //! 1.40), prefixed `pdftex.web`; everything else in rtex uses etex.web
@@ -33,7 +34,7 @@ impl Globals {
     /// expansion into `def_ref`, like `\special`.
     /// Example: `\expanded{\a}` -> `def_ref` holds the expansion of `\a`.
     pub fn scan_pdf_ext_toks(&mut self) {
-        self.unported(1537)
+        let _ = self.scan_toks(false, true); // like \special (call_func)
     }
 
     /// pdftex.web §1537 `compare_strings`: `\pdfstrcmp{a}{b}` sets
@@ -41,6 +42,84 @@ impl Globals {
     /// texts.
     /// Example: `\pdfstrcmp{a}{b}` -> `cur_val=-1`.
     pub fn compare_strings(&mut self) {
-        self.unported(1537)
+        let save_cur_cs = self.cur_cs;
+        let _ = self.scan_toks(false, true);
+        let s1 = self.tokens_to_string(self.def_ref);
+        self.delete_token_ref(self.def_ref);
+        self.cur_cs = save_cur_cs;
+        let _ = self.scan_toks(false, true);
+        let s2 = self.tokens_to_string(self.def_ref);
+        self.delete_token_ref(self.def_ref);
+        let mut i1 = self.str_start[s1];
+        let j1 = self.str_start[s1 + 1];
+        let mut i2 = self.str_start[s2];
+        let j2 = self.str_start[s2 + 1];
+        'done: {
+            while i1 < j1 && i2 < j2 {
+                if self.str_pool[i1] < self.str_pool[i2] {
+                    self.cur_val = -1;
+                    break 'done;
+                }
+                if self.str_pool[i1] > self.str_pool[i2] {
+                    self.cur_val = 1;
+                    break 'done;
+                }
+                i1 += 1;
+                i2 += 1;
+            }
+            if i1 == j1 && i2 == j2 {
+                self.cur_val = 0;
+            } else if i1 < j1 {
+                self.cur_val = 1;
+            } else {
+                self.cur_val = -1;
+            }
+        }
+        // done:
+        self.flush_str(s2);
+        self.flush_str(s1);
+        self.cur_val_level = INT_VAL;
+    }
+
+    /// pdftex.web §686 `tokens_to_string`: the string shown by the token
+    /// list `p` (with its reference count), as `\detokenize` would show it.
+    /// Example: list `\a b` -> string `"\a b"`.
+    pub fn tokens_to_string(&mut self, p: i32) -> i32 {
+        if self.selector == NEW_STRING {
+            self.pdf_error(
+                "tokens",
+                "tokens_to_string() called while selector = new_string",
+            );
+        }
+        let old_setting = self.selector;
+        self.selector = NEW_STRING;
+        self.show_token_list(self.link(p), NULL, POOL_SIZE - self.pool_ptr);
+        self.selector = old_setting;
+        self.last_tokens_string = self.make_string();
+        self.last_tokens_string
+    }
+
+    /// pdftex.web §686 `pdf_error`: a fatal pdfTeX error `t: p`.
+    /// Example: `! pdfTeX error (tokens): …` then `succumb`.
+    pub fn pdf_error(&mut self, t: &'static str, p: &'static str) -> ! {
+        self.normalize_selector();
+        self.print_err("pdfTeX error");
+        if !t.is_empty() {
+            self.print(" (");
+            self.print(t);
+            self.print(")");
+        }
+        self.print(": ");
+        self.print(p);
+        self.succumb()
+    }
+
+    /// pdftex.web §1555 `flush_str`: flushes string `s` if it is the last
+    /// one (`flushable(#)==(#=str_ptr-1)`, pdftex.web §673).
+    /// Example: `flush_str(str_ptr-1)` -> `str_ptr` decremented.
+    pub fn flush_str(&mut self, s: i32) {
+        if s == self.str_ptr - 1 {
+            self.flush_string();
+        }
     }
 }

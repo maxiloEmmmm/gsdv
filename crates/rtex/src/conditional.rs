@@ -104,6 +104,9 @@ impl Globals {
     /// skips the false branch.
     /// Example: `\ifnum1<2 a\else b\fi` -> `a`.
     pub fn conditional(&mut self) {
+        if self.tracing_ifs() > 0 && self.tracing_commands() <= 1 {
+            self.show_cur_cmd_chr(); // etex.ch
+        }
         // §495 Push the condition stack
         let p = self.get_node(IF_NODE_SIZE);
         self.set_link(p, self.cond_ptr);
@@ -115,9 +118,10 @@ impl Globals {
         self.if_limit = IF_CODE;
         self.if_line = self.line;
         let save_cond_ptr = self.cond_ptr;
-        let this_if = self.cur_chr;
+        let is_unless = self.cur_chr >= UNLESS_CODE; // etex.ch: was this if preceded by \unless?
+        let this_if = self.cur_chr % UNLESS_CODE;
         // §501 Either process \ifcase or set b to the value of a boolean condition
-        let b: bool;
+        let mut b: bool;
         'common_ending: {
             match this_if {
                 IF_CHAR_CODE | IF_CAT_CODE => {
@@ -243,6 +247,74 @@ impl Globals {
                 }
                 IF_TRUE_CODE => b = true,
                 IF_FALSE_CODE => b = false,
+                // Cases for conditional: §1501
+                IF_DEF_CODE => {
+                    let save_scanner_status = self.scanner_status;
+                    self.scanner_status = NORMAL;
+                    self.get_next();
+                    b = self.cur_cmd != UNDEFINED_CS;
+                    self.scanner_status = save_scanner_status;
+                }
+                // §1502
+                IF_CS_CODE => {
+                    let n = self.get_avail();
+                    let mut p = n; // head of the list of characters
+                    loop {
+                        self.get_x_token();
+                        if self.cur_cs == 0 {
+                            p = self.store_new_token(p, self.cur_tok);
+                        }
+                        if self.cur_cs != 0 {
+                            break;
+                        }
+                    }
+                    if self.cur_cmd != END_CS_NAME {
+                        // §373 Complain about missing \endcsname
+                        self.print_err("Missing ");
+                        self.print_esc("endcsname");
+                        self.print(" inserted");
+                        self.help(&[
+                            "The control sequence marked <to be read again> should",
+                            "not appear between \\csname and \\endcsname.",
+                        ]);
+                        self.back_error();
+                    }
+                    // §1503 Look up the characters of list n in the hash table,
+                    // and set cur_cs
+                    let mut m = self.first;
+                    p = self.link(n);
+                    while p != NULL {
+                        if m >= self.max_buf_stack {
+                            self.max_buf_stack = m + 1;
+                            if self.max_buf_stack == BUF_SIZE {
+                                self.overflow("buffer size", BUF_SIZE);
+                            }
+                        }
+                        self.buffer[m] = self.info(p) % 0o400;
+                        m += 1;
+                        p = self.link(p);
+                    }
+                    if m > self.first + 1 {
+                        self.cur_cs = self.id_lookup(self.first, m - self.first); // no_new_control_sequence is true
+                    } else if m == self.first {
+                        self.cur_cs = NULL_CS; // the list is empty
+                    } else {
+                        self.cur_cs = SINGLE_BASE + self.buffer[self.first]; // the list has length one
+                    }
+                    self.flush_list(n);
+                    b = self.eq_type(self.cur_cs) != UNDEFINED_CS;
+                }
+                // §1504
+                IF_FONT_CHAR_CODE => {
+                    self.scan_font_ident();
+                    let n = self.cur_val;
+                    self.scan_char_num();
+                    if self.font_bc[n] <= self.cur_val && self.font_ec[n] >= self.cur_val {
+                        b = char_exists(self.char_info(n, qi(self.cur_val)));
+                    } else {
+                        b = false;
+                    }
+                }
                 _ => {
                     // if_case_code: §509 Select the appropriate case and return or
                     // goto common_ending
@@ -271,6 +343,9 @@ impl Globals {
                     return; // wait for \or, \else, or \fi
                 }
             } // there are no other cases
+            if is_unless {
+                b = !b; // etex.ch
+            }
             if self.tracing_commands() > 1 {
                 // §502 Display the value of b
                 self.begin_diagnostic();

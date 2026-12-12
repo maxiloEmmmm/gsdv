@@ -1,0 +1,40 @@
+This is rtex, Version 3.141592653-2.6 (INITEX)
+entering extended mode
+(etex_show.tex
+> \xa ##1 {x}.
+l.7 \showtokens{\xa #1 {x}}
+                           
+> \xp=\protected\long macro:
+->.
+l.8 \protected\long\def\xp{}\show\xp
+                                    
+! You can't use `\long' or `\outer' or `\protected' with `\chardef'.
+l.9 \protected\chardef
+                      \xc=1
+! You can't use `\unless' before `\ifcase'.
+<to be read again> 
+                   \ifcase 
+l.11 \unless\ifcase
+                    1\fi
+! You can't use `\unless' before `\relax'.
+<to be read again> 
+                   \relax 
+l.12 \unless\relax
+                  
+! You can't use `\long' or `\outer' or `\protected' with `\interactionmode'.
+l.13 \interactionmode
+                     =7
+! Bad interaction mode (7).
+l.13 \interactionmode=7
+                       
+> 2.
+l.14 \showthe\interactionmode
+                             
+(  in) out
+> -1.
+l.17 \showthe\lastnodetype
+                          
+ )
+(see the transcript file for additional information)
+No pages of output.
+Transcript written on etex_show.log.

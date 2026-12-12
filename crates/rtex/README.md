@@ -167,7 +167,7 @@ etex.ch change block — is described in [`ETEX.md`](ETEX.md).
 | `etex_expr` | [53a] e-TeX: expressions | §1513–§1543 |
 | `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
-| `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp` | pdftex.web §494–§498, §686, §1537 |
+| `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 |
 
 ## Progress
 

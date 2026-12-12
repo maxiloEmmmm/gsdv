@@ -45,14 +45,14 @@ procedure in its chapter module, as everywhere in rtex.
 |---|---|---|---|
 | `etex_mode` | §1379–§1391, §1394–§1405 | `eTeX_ex`, `eTeX_state`, `eTeX_enabled`, `Generate all e-TeX primitives`, item codes of `\currentgrouplevel` … `\parshapedimen` | S (done) |
 | `etex_trace` | §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512 | `print_group`, `group_trace`, `show_save_groups`, `print_if_line`, `group_warning`, `if_warning`, `file_warning` | E |
-| `etex_tokens` | §1413–§1419 | `scan_general_text`, `\showtokens`, `\unexpanded`, `\detokenize` | M |
+| `etex_tokens` | §1413–§1419 | `scan_general_text`, `\showtokens`, `\unexpanded`, `\detokenize` | M (done) |
 | `etex_texxet` | §1428–§1481 | `\middle`, glue rounding, TeX--XeT: LR stack, `new_edge`, `reverse`, `just_copy`, `just_reverse`, `app_display` | B |
-| `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M |
-| `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M |
+| `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M (done) |
+| `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M (done) |
 | `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D |
 | `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A |
 | `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C |
-| `pdftex` | pdftex.web §494–§498, §686, §1537 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M |
+| `pdftex` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M (done) |
 
 Every procedure that is not ported yet calls `self.unported(N)` with its
 etex.web section, a fatal stop that names the section. All e-TeX globals
@@ -105,7 +105,16 @@ version must give the same results there.
   `etex_cond`, `pdftex`, 31 blocks): `\protected`, `\unless`,
   `\ifdefined`, `\ifcsname`, `\iffontchar`, `\scantokens`, `\readline`,
   `\everyeof`, `\unexpanded`, `\detokenize`, `\showtokens`,
-  `\interactionmode`, `\eTeXrevision`, `\expanded`, `\pdfstrcmp`.
+  `\interactionmode`, `\eTeXrevision`, `\expanded`, `\pdfstrcmp`. Done.
+
+## Tests
+
+`tests/cases/etex_*.tex` run in extended mode (`compare.rs` passes the
+first line `*NAME`); `rtex_tectonic.sh` does the same and compares them
+with Tectonic (XeTeX, always extended). `etex_expand` and `etex_show`
+agree with Tectonic line for line. `tests/cases/pending/etex_numexpr.*`
+(expected files from Tectonic) waits for package D: move it to
+`tests/cases/` when `etex_expr` is merged.
 
 Hot spots touched by several packages (merge with care): `scan.rs`
 `scan_something_internal` (done in S), `mode_indep.rs` `prefixed_command`
@@ -196,7 +205,7 @@ Pascal declaration group (no Rust code).
 | 772 | §282 | `save` |  | tracing | E | todo |
 | 782 | §284 | `save` |  | tracing | E | placement only |
 | 788 | §289 | `tokens` |  | protected | M | done (skeleton) |
-| 795 | §294 | `tokens` |  | protected | M | todo |
+| 795 | §294 | `tokens` |  | protected | M | done (M) |
 | 801 | §296 | `tokens` | `print_meaning` | marks | A | todo |
 | 807 | §298 | `syntax` | `print_cmd_chr` | protected | M | done (skeleton) |
 | 814 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | todo |
@@ -204,27 +213,27 @@ Pascal declaration group (no Rust code).
 | 845 | §303 | `input_stack` | `show_context` | scan_tokens | M | doc only |
 | 853 | §307 | `input_stack` |  | basic, every_eof | M | doc only |
 | 864 | §307 | `input_stack` |  | basic | M | done (skeleton) |
-| 875 | §311 | `input_stack` | `show_context` | scan_tokens | M | todo |
-| 881 | §313 | `input_stack` |  | scan_tokens | M | todo |
+| 875 | §311 | `input_stack` | `show_context` | scan_tokens | M | done (M) |
+| 881 | §313 | `input_stack` |  | scan_tokens | M | done (M) |
 | 889 | §314 | `input_stack` |  | basic | M | done (skeleton) |
 | 896 | §326 | `input_maint` |  | optimized \aftergroup | E | todo |
-| 911 | §328 | `input_maint` | `begin_file_reading` | every_eof, tracing_nesting | M | todo |
-| 919 | §329 | `input_maint` | `end_file_reading` | scan_tokens | M | todo |
+| 911 | §328 | `input_maint` | `begin_file_reading` | every_eof, tracing_nesting | M | done (M) |
+| 919 | §329 | `input_maint` | `end_file_reading` | scan_tokens | M | done (M) |
 | 926 | §331 | `input_maint` |  | tracing_nesting | E | todo |
-| 933 | §362 | `scanner` |  | scan_tokens, every_eof | M | todo |
-| 949 | §362 | `scanner` |  | every_eof | M | todo |
-| 959 | §362 | `scanner` |  | scan_tokens | M | todo |
+| 933 | §362 | `scanner` |  | scan_tokens, every_eof | M | done (M) |
+| 949 | §362 | `scanner` |  | every_eof | M | done (M) |
+| 959 | §362 | `scanner` |  | scan_tokens | M | done (M) |
 | 973 | §366 | `expand` |  | basic | M | placement only |
-| 980 | §366 | `expand` | `expand` | cond | M | todo |
-| 987 | §366 | `expand` | `expand` | cond | M | todo |
-| 994 | §367 | `expand` |  | cond | M | todo |
+| 980 | §366 | `expand` | `expand` | cond | M | done (M) |
+| 987 | §366 | `expand` | `expand` | cond | M | done (M) |
+| 994 | §367 | `expand` |  | cond | M | done (M) |
 | 1001 | §377 | `expand` |  | scan_tokens | M | done (skeleton) |
-| 1009 | §378 | `expand` |  | scan_tokens | M | todo |
+| 1009 | §378 | `expand` |  | scan_tokens | M | done (M) |
 | 1016 | §382 | `expand` |  | marks | A | done (skeleton) |
 | 1024 | §385 | `expand` |  | marks | A | done (skeleton) |
 | 1030 | §385 | `expand` |  | marks | A | done (skeleton) |
 | 1038 | §386 | `expand` |  | marks | A | todo |
-| 1049 | §389 | `expand` | `macro_call` | protected | M | todo |
+| 1049 | §389 | `expand` | `macro_call` | protected | M | done (M) |
 | 1056 | §409 | `scan` |  | basic | M | placement only |
 | 1063 | §411 | `scan` |  | sparse arrays | A | doc only |
 | 1070 | §411 | `scan` |  | sparse arrays | A | done (skeleton) |
@@ -250,26 +259,26 @@ Pascal declaration group (no Rust code).
 | 1311 | §427 | `scan` |  | sparse arrays | A | done (skeleton) |
 | 1317 | §461 | `scan` |  | expr | D | placement only |
 | 1325 | §464 | `build_tokens` |  | basic | M | placement only |
-| 1332 | §465 | `build_tokens` | `the_toks` | unexpanded | M | todo |
-| 1339 | §465 | `build_tokens` | `the_toks` | unexpanded | M | todo |
+| 1332 | §465 | `build_tokens` | `the_toks` | unexpanded | M | done (M) |
+| 1339 | §465 | `build_tokens` | `the_toks` | unexpanded | M | done (M) |
 | 1347 | §465 | `build_tokens` | `the_toks` | unexpanded | M | doc only |
 | 1353 | §468 | `build_tokens` |  | basic | M | done (skeleton) |
 | 1361 | §468 | `build_tokens` |  | basic | M | done (skeleton) |
 | 1370 | §469 | `build_tokens` |  | basic | M | done (skeleton) |
-| 1377 | §471 | `build_tokens` |  | basic | M | todo |
-| 1384 | §472 | `build_tokens` |  | basic | M | todo |
-| 1391 | §478 | `build_tokens` |  | protected | M | todo |
-| 1401 | §482 | `build_tokens` | `read_toks` | read_line | M | todo |
-| 1407 | §483 | `build_tokens` |  | read_line | M | todo |
+| 1377 | §471 | `build_tokens` |  | basic | M | done (M) |
+| 1384 | §472 | `build_tokens` |  | basic | M | done (M) |
+| 1391 | §478 | `build_tokens` |  | protected | M | done (M) |
+| 1401 | §482 | `build_tokens` | `read_toks` | read_line | M | done (M) |
+| 1407 | §483 | `build_tokens` |  | read_line | M | done (M) |
 | 1414 | §487 | `conditional` |  | cond | M | done (skeleton) |
 | 1422 | §488 | `conditional` |  | cond | M | done (skeleton) |
 | 1429 | §488 | `conditional` |  | cond | M | done (skeleton) |
 | 1439 | §494 | `conditional` | `pass_text` | tracing | E | todo |
 | 1446 | §496 | `conditional` |  | tracing_nesting | E | todo |
-| 1454 | §498 | `conditional` | `conditional` | cond | M | todo |
-| 1466 | §501 | `conditional` |  | cond | M | todo |
+| 1454 | §498 | `conditional` | `conditional` | cond | M | done (M) |
+| 1466 | §501 | `conditional` |  | cond | M | done (M) |
 | 1473 | §505 | `conditional` |  | sparse arrays | A | todo |
-| 1479 | §510 | `conditional` |  | cond | M | todo |
+| 1479 | §510 | `conditional` |  | cond | M | done (M) |
 | 1486 | §510 | `conditional` |  | cond | M | doc only |
 | 1493 | §536 | `files` |  | basic | M | done (skeleton) |
 | 1502 | §581 | `tfm` | `char_warning` | tracing | E | todo |
@@ -303,8 +312,8 @@ Pascal declaration group (no Rust code).
 | 1756 | §727 | `mlist` |  | middle | B | todo |
 | 1765 | §760 | `mlist` |  | middle | B | todo |
 | 1772 | §762 | `mlist` | `make_left_right` | middle | B | todo |
-| 1779 | §785 | `align` | `align_peek` | protected | M | todo |
-| 1787 | §791 | `align` | `fin_col` | protected | M | todo |
+| 1779 | §785 | `align` | `align_peek` | protected | M | done (M) |
+| 1787 | §791 | `align` | `fin_col` | protected | M | done (M) |
 | 1795 | §807 | `align` |  | TeXXeT | B | todo |
 | 1802 | §808 | `align` |  | TeXXeT | B | todo |
 | 1809 | §814 | `linebreak` |  | penalties | C | done (skeleton) |
@@ -413,14 +422,14 @@ Pascal declaration group (no Rust code).
 | 2723 | §1208 | `mode_indep` |  | protected | M | doc only |
 | 2732 | §1209 | `mode_indep` |  | protected | M | done (skeleton) |
 | 2739 | §1211 | `mode_indep` | `prefixed_command` | tracing | E | todo |
-| 2746 | §1212 | `mode_indep` |  | protected | M | todo |
-| 2754 | §1213 | `mode_indep` |  | protected | M | todo |
+| 2746 | §1212 | `mode_indep` |  | protected | M | done (M) |
+| 2754 | §1213 | `mode_indep` |  | protected | M | done (M) |
 | 2775 | §1213 | `mode_indep` |  | protected | M | doc only |
-| 2780 | §1218 | `mode_indep` |  | protected | M | todo |
+| 2780 | §1218 | `mode_indep` |  | protected | M | done (M) |
 | 2791 | §1221 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2800 | §1224 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
-| 2814 | §1225 | `mode_indep` |  | read_line | M | todo |
-| 2820 | §1225 | `mode_indep` |  | read_line | M | todo |
+| 2814 | §1225 | `mode_indep` |  | read_line | M | done (M) |
+| 2820 | §1225 | `mode_indep` |  | read_line | M | done (M) |
 | 2826 | §1226 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2846 | §1226 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2856 | §1226 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
@@ -433,7 +442,7 @@ Pascal declaration group (no Rust code).
 | 2940 | §1239 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2946 | §1240 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2958 | §1241 | `mode_indep` |  | sparse arrays | A | todo |
-| 2970 | §1246 | `mode_indep` | `alter_integer` | interaction_mode | M | todo |
+| 2970 | §1246 | `mode_indep` | `alter_integer` | interaction_mode | M | done (M) |
 | 2982 | §1247 | `mode_indep` | `alter_box_dimen` | sparse arrays | A | todo |
 | 2994 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |
 | 3010 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |

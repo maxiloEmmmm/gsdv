@@ -48,20 +48,37 @@ impl Globals {
                 self.print_cmd_chr(self.cur_cmd, self.cur_chr);
                 self.print_char(b'\'' as i32);
                 self.help(&["I'll pretend you didn't say \\long or \\outer or \\global."]);
+                if self.etex_ex() {
+                    self.help_line[0] =
+                        "I'll pretend you didn't say \\long or \\outer or \\global or \\protected.";
+                }
                 self.back_error();
                 return;
             }
         }
         // §1213 Discard the prefixes \long and \outer if they are irrelevant
-        if self.cur_cmd != DEF && a % 4 != 0 {
+        let j; // etex.ch: protected_token or 0
+        if a >= 8 {
+            j = PROTECTED_TOKEN;
+            a -= 8;
+        } else {
+            j = 0;
+        }
+        if self.cur_cmd != DEF && (a % 4 != 0 || j != 0) {
             self.print_err("You can't use `");
             self.print_esc("long");
             self.print("' or `");
             self.print_esc("outer");
+            self.help(&["I'll pretend you didn't say \\long or \\outer here."]);
+            if self.etex_ex() {
+                self.help_line[0] =
+                    "I'll pretend you didn't say \\long or \\outer or \\protected here.";
+                self.print("' or `");
+                self.print_esc("protected");
+            }
             self.print("' with `");
             self.print_cmd_chr(self.cur_cmd, self.cur_chr);
             self.print_char(b'\'' as i32);
-            self.help(&["I'll pretend you didn't say \\long or \\outer here."]);
             self.error();
         }
         // §1214 Adjust for the setting of \globaldefs
@@ -87,6 +104,13 @@ impl Globals {
                     self.get_r_token();
                     let p = self.cur_cs;
                     let _q = self.scan_toks(true, e);
+                    if j != 0 {
+                        // etex.ch: a \protected macro starts with protected_token
+                        let q = self.get_avail();
+                        self.set_info(q, j);
+                        self.set_link(q, self.link(self.def_ref));
+                        self.set_link(self.def_ref, q);
+                    }
                     self.define(a, p, CALL + (a % 4), self.def_ref);
                 }
                 LET => {
@@ -181,6 +205,7 @@ impl Globals {
                 }
                 READ_TO_CS => {
                     // §1225
+                    let j = self.cur_chr; // etex.ch: \read or \readline
                     self.scan_int();
                     let n = self.cur_val;
                     if !self.scan_keyword("to") {
@@ -193,7 +218,7 @@ impl Globals {
                     }
                     self.get_r_token();
                     let p = self.cur_cs;
-                    self.read_toks(n, p);
+                    self.read_toks(n, p, j);
                     self.define(a, p, CALL, self.cur_val);
                 }
                 TOKS_REGISTER | ASSIGN_TOKS => {
@@ -714,6 +739,19 @@ impl Globals {
         self.scan_int();
         if c == 0 {
             self.dead_cycles = self.cur_val;
+        } else if c == 2 {
+            // §1427 Cases for alter_integer
+            if self.cur_val < BATCH_MODE || self.cur_val > ERROR_STOP_MODE {
+                self.print_err("Bad interaction mode");
+                self.help(&[
+                    "Modes are 0=batch, 1=nonstop, 2=scroll, and",
+                    "3=errorstop. Proceed, and I'll ignore this case.",
+                ]);
+                self.int_error(self.cur_val);
+            } else {
+                self.cur_chr = self.cur_val;
+                self.new_interaction();
+            }
         } else {
             self.insert_penalties = self.cur_val;
         }

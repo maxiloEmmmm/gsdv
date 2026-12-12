@@ -91,7 +91,12 @@ impl Globals {
                                 return;
                             }
                         }
-                        END_MATCH => self.print("->"),
+                        END_MATCH => {
+                            if c == 0 {
+                                // etex.ch: protected_token prints nothing
+                                self.print("->");
+                            }
+                        }
                         _ => self.print_esc("BAD."),
                     }
                 }
