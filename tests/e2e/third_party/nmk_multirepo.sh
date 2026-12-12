@@ -1298,9 +1298,10 @@ begin
   tree = tree_of.(sort_step)
   File.write(File.join(tree, board), File.read(File.join(tree, board)) + "\nK edited the spec.\n")
   git(tree, 'commit', '-q', '-am', 'edit spec on the K branch')
-  rejected(sort_k, 'changes requirement documents', 'result', changes[sort_step], 'done', '--plan', '0')
+  # O-66: judged by content — merged into main, the branch would change the document.
+  rejected(sort_k, 'would change requirement documents', 'result', changes[sort_step], 'done', '--plan', '0')
   git(tree, 'reset', '-q', '--hard', 'HEAD~1')
-  puts 'PASS result refuses a K branch that changes gsdv-spec/'
+  puts 'PASS result refuses a K branch that changes gsdv-spec/ (merged into main it would change the document)'
 
   # 交付：web 两个、api [1]、config [2]、cli [4]。
   [sort_step, '6r6z1y', 'mbliyd', 'n51xrw'].each { |step| deliver(workers[step], changes[step], "#{changes[step]}.txt") }
@@ -1607,7 +1608,8 @@ begin
   # G14=b（O-13）：工作区 N 还能修改自己新建、尚未交接的 task；O-28：提交信息取标题；task 片段可带
   # `## References` 标题行（old 与 new 都带），只带一边时报清楚的错。
   task_id = "orbit-deploy##{project}/#{task}"
-  fail("ws_created lacks the task: #{registry['ws_created']}") unless registry['ws_created'].to_a.include?(task_id)
+  # The ledger records which N created each node (O-65: `created`, node -> creator).
+  fail("created lacks the task: #{registry['created']}") unless registry.dig('created', task_id) == 'n-ws'
   File.write(old_file, '')
   File.write(new_file, "## References\n[1] https://example.com/rollout\n")
   cli(nws, 'spec', 'edit', task_id, '--old-file', old_file, '--new-file', new_file)
@@ -1625,7 +1627,7 @@ begin
   task_n = handed.fetch('node')
   until_true('handoff not in the ledger') { registry.dig('handoffs', task_n).to_a.size == 1 }
   rejected(nws, '工作区 N', 'submit', 'smoke', 'Not mine either')
-  fail('the handed-off task is still owned by the workspace N') if registry['ws_created'].to_a.include?(task_id)
+  fail('the handed-off task is still owned by the workspace N') if registry.dig('created', task_id)
   rejected(nws, '工作区 N 只能修改自己新建', 'spec', 'edit', task_id, '--old-file', new_file, '--new-file', old_file)
   puts 'PASS G14=b: after handoff the task belongs to its N and the workspace N may no longer edit it' 
   pick_repo('orbit-deploy')
