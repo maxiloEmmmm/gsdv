@@ -300,6 +300,7 @@ impl Globals {
                 // pdftex.web §495
                 EXPANDED_CODE => self.print_esc("expanded"),
                 PDF_STRCMP_CODE => self.print_esc("pdfstrcmp"),
+                PDF_FILE_SIZE_CODE => self.print_esc("pdffilesize"),
                 _ => self.print_esc("jobname"),
             },
             // §488

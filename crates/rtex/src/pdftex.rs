@@ -25,11 +25,71 @@ pub const PDFTEX_FIRST_EXPAND_CODE: i32 = EXPANDED_CODE + 1;
 /// pdftex.web §494 `pdf_strcmp_code=pdftex_first_expand_code+11`: command
 /// code for `\pdfstrcmp`.
 pub const PDF_STRCMP_CODE: i32 = PDFTEX_FIRST_EXPAND_CODE + 11;
+/// pdftex.web §494 `pdf_file_size_code=pdftex_first_expand_code+17`:
+/// command code for `\pdffilesize`.
+pub const PDF_FILE_SIZE_CODE: i32 = PDFTEX_FIRST_EXPAND_CODE + 17;
 /// pdftex.web §494 `pdftex_convert_codes=pdftex_first_expand_code+26`: end
 /// of pdfTeX's command codes (`job_name_code` follows them).
 pub const PDFTEX_CONVERT_CODES: i32 = PDFTEX_FIRST_EXPAND_CODE + 26;
 
 impl Globals {
+    /// pdftex.web §497 `pdf_file_size_code` case of `Scan the argument for
+    /// command c` in `conv_toks`: scans `{name}` with expansion and inserts
+    /// the size of that file in bytes (nothing if it does not exist).
+    /// Example: `\pdffilesize{latex.ltx}` -> `540518`.
+    pub fn conv_pdf_file_size(&mut self) {
+        let save_scanner_status = self.scanner_status;
+        let save_warning_index = self.warning_index;
+        let save_def_ref = self.def_ref;
+        let mut u = 0;
+        if self.str_start[self.str_ptr] < self.pool_ptr {
+            u = self.make_string(); // save_cur_string
+        }
+        self.scan_pdf_ext_toks();
+        let s = self.tokens_to_string(self.def_ref);
+        self.delete_token_ref(self.def_ref);
+        self.def_ref = save_def_ref;
+        self.warning_index = save_warning_index;
+        self.scanner_status = save_scanner_status;
+        let b = self.pool_ptr;
+        self.get_file_size(s);
+        let t = self.str_toks(b);
+        self.set_link(GARBAGE, t);
+        self.flush_str(s);
+        self.ins_list(self.link(TEMP_HEAD));
+        if u != 0 {
+            self.str_ptr -= 1; // restore_cur_string
+        }
+    }
+
+    /// pdfTeX's `getfilesize(s)` (utils.c, called by pdftex.web §497):
+    /// appends the decimal size of file `s` to the current string, or
+    /// nothing if the file is not found. `makecfilename` drops `"`
+    /// characters; kpathsea's `kpse_find_tex` is replaced by rtex's input
+    /// file lookup (§537: the name as given, then `TEX_area` when the name
+    /// has no area). Example: `s="latex.ltx"` -> appends `540518`.
+    pub fn get_file_size(&mut self, s: i32) {
+        let name: Vec<u8> = (self.str_start[s]..self.str_start[s + 1])
+            .map(|k| self.str_pool[k])
+            .filter(|&c| c != b'"')
+            .collect();
+        let name = String::from_utf8_lossy(&name).into_owned();
+        let mut paths = vec![name.clone()];
+        if !name.contains('/') {
+            paths.push(format!("{}{}", crate::files::TEX_AREA, name));
+        }
+        let size = paths
+            .iter()
+            .find_map(|p| std::fs::metadata(p).ok().filter(|m| m.is_file()));
+        if let Some(m) = size {
+            let digits = m.len().to_string();
+            self.str_room(digits.len() as i32);
+            for c in digits.bytes() {
+                self.append_char(c as i32);
+            }
+        }
+    }
+
     /// pdftex.web §1537 `scan_pdf_ext_toks`: scans a balanced text with
     /// expansion into `def_ref`, like `\special`.
     /// Example: `\expanded{\a}` -> `def_ref` holds the expansion of `\a`.

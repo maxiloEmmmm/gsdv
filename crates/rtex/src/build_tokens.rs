@@ -173,6 +173,11 @@ impl Globals {
                     self.str_ptr -= 1; // restore_cur_string
                 }
             }
+            PDF_FILE_SIZE_CODE => {
+                // pdftex.web §497
+                self.conv_pdf_file_size();
+                return;
+            }
             NUMBER_CODE | ROMAN_NUMERAL_CODE => self.scan_int(),
             STRING_CODE | MEANING_CODE => {
                 let save_scanner_status = self.scanner_status;

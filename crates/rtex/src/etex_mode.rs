@@ -215,5 +215,6 @@ impl Globals {
         // pdftex.web: the pdfTeX primitives that LaTeX3 requires
         self.primitive("expanded", CONVERT, EXPANDED_CODE);
         self.primitive("pdfstrcmp", CONVERT, PDF_STRCMP_CODE);
+        self.primitive("pdffilesize", CONVERT, PDF_FILE_SIZE_CODE);
     }
 }
