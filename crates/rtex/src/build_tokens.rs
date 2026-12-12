@@ -128,9 +128,9 @@ impl Globals {
 
     /// §470 `conv_toks`: implements `\number`, `\romannumeral`, `\string`,
     /// `\meaning`, `\fontname`, `\jobname`, etex.ch's `\eTeXrevision` and
-    /// pdfTeX's `\expanded` and `\pdfstrcmp` (pdftex.web §496–§498, whose
-    /// `u` saves a string under construction while their arguments are
-    /// scanned).
+    /// pdfTeX's `\expanded`, `\pdfstrcmp` and `\pdffilesize` (pdftex.web
+    /// §496–§498, whose `u` saves a string under construction while their
+    /// arguments are scanned).
     /// Example: `\romannumeral 1984` -> `mcmlxxxiv`.
     pub fn conv_toks(&mut self) {
         let c = self.cur_chr;
@@ -172,6 +172,11 @@ impl Globals {
                 if u != 0 {
                     self.str_ptr -= 1; // restore_cur_string
                 }
+            }
+            PDF_FILE_SIZE_CODE => {
+                // pdftex.web §497
+                self.conv_pdf_file_size();
+                return;
             }
             NUMBER_CODE | ROMAN_NUMERAL_CODE => self.scan_int(),
             STRING_CODE | MEANING_CODE => {

@@ -297,6 +297,9 @@ pub struct Globals {
     pub area_delimiter: i32,
     /// §513 `ext_delimiter`: the relevant `.`, if any.
     pub ext_delimiter: i32,
+    /// §513 (web2c tex.ch) `quoted_filename`: the current file name is
+    /// inside `"…"` (system-dependent, see `more_name`).
+    pub quoted_filename: bool,
     /// §520 `TEX_format_default`.
     pub tex_format_default: PArray<u8>,
     /// §527 `name_in_progress`: is a file name being scanned?
@@ -764,6 +767,11 @@ pub struct Globals {
     /// pdftex.web §708 `last_tokens_string`: the number of the most
     /// recently string created by `tokens_to_string`.
     pub last_tokens_string: i32,
+    /// pdftex.web §680 `epochseconds`: seconds part of the time
+    /// `\pdfelapsedtime` counts from.
+    pub epochseconds: i32,
+    /// pdftex.web §680 `microseconds`: microseconds part of that time.
+    pub microseconds: i32,
 }
 
 impl Globals {
@@ -899,6 +907,7 @@ impl Globals {
             cur_ext: 0,
             area_delimiter: 0,
             ext_delimiter: 0,
+            quoted_filename: false,
             tex_format_default: PArray::new(1, FORMAT_DEFAULT_LENGTH, b' '),
             name_in_progress: false,
             job_name: 0,
@@ -1122,6 +1131,8 @@ impl Globals {
             hyph_index: 0,
             disc_ptr: PArray::new(COPY_CODE, VSPLIT_CODE, 0),
             last_tokens_string: 0,
+            epochseconds: 0,
+            microseconds: 0,
         })
     }
 
@@ -1315,6 +1326,8 @@ impl Globals {
         // §1595
         self.disc_ptr[LAST_BOX_CODE] = NULL; // page_disc:=null
         self.disc_ptr[VSPLIT_CODE] = NULL; // split_disc:=null
+        // pdftex.web §1584 (the timer of \pdfelapsedtime)
+        (self.epochseconds, self.microseconds) = seconds_and_micros();
 
         // ---- Initialize table entries (done by INITEX only) ----
         // §164

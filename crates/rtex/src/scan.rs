@@ -25,8 +25,9 @@ pub const BADNESS_CODE: i32 = INPUT_LINE_NO_CODE + 1;
 /// §416 (etex.ch) `last_node_type_code=glue_val+1`: code for `\lastnodetype`
 pub const LAST_NODE_TYPE_CODE: i32 = GLUE_VAL + 1;
 /// §416 (etex.ch) `eTeX_int=badness_code+1`: first of e-TeX codes for
-/// integers
-pub const ETEX_INT: i32 = BADNESS_CODE + 1;
+/// integers. pdftex.web §442 puts pdfTeX's `last_item` codes in between:
+/// `eTeX_int=pdftex_last_item_codes+1`.
+pub const ETEX_INT: i32 = PDFTEX_LAST_ITEM_CODES + 1;
 /// §416 (etex.ch) `eTeX_dim=eTeX_int+8`: first of e-TeX codes for dimensions
 pub const ETEX_DIM: i32 = ETEX_INT + 8;
 /// §416 (etex.ch) `eTeX_glue=eTeX_dim+9`: first of e-TeX codes for glue
@@ -448,6 +449,11 @@ impl Globals {
                         match m {
                             INPUT_LINE_NO_CODE => self.cur_val = self.line,
                             BADNESS_CODE => self.cur_val = self.last_badness,
+                            // pdftex.web §450
+                            ELAPSED_TIME_CODE => self.cur_val = self.get_microinterval(),
+                            // pdftex.web §450: `shellenabledp` is false in
+                            // rtex (`\write18` is never executed)
+                            PDF_SHELL_ESCAPE_CODE => self.cur_val = 0,
                             // §1382 Cases for fetching an integer value
                             ETEX_VERSION_CODE => self.cur_val = ETEX_VERSION,
                             // §1396

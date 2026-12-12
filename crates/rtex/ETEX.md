@@ -1,8 +1,9 @@
 # rtex: the e-TeX port (etex.ch)
 
 rtex ports e-TeX 2.6 (`etex.ch`, 335 change blocks applied to tex.web
-3.141592653) and the two pdfTeX primitives that LaTeX3 needs
-(`\expanded`, `\pdfstrcmp`). Specification: `etex.ch` only (and
+3.141592653) and the five pdfTeX primitives that LaTeX needs
+(`\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`,
+`\pdfshellescape`; README "LaTeX"). Specification: `etex.ch` only (and
 `pdftex.web` for the pdfTeX part); the official e-TRIP test validates it.
 
 ## Section numbers
@@ -31,7 +32,7 @@ test passes unchanged. INITEX enters **extended mode** when the first
 line starts with `*` (`rtex '*\input file'`): §1379 generates all e-TeX
 primitives, prints `entering extended mode`, and allows registers up to
 32767. A format remembers the mode (§1385/§1386). rtex also generates
-`\expanded` and `\pdfstrcmp` in extended mode only, so compatibility mode
+its pdfTeX primitives in extended mode only, so compatibility mode
 keeps tex.web's hash table.
 
 ## Modules
@@ -52,7 +53,7 @@ procedure in its chapter module, as everywhere in rtex.
 | `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D (done) |
 | `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A (done) |
 | `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C (done) |
-| `pdftex` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M (done) |
+| `pdftex` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`); `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` (LaTeX phase) | M (done) |
 
 Every procedure that is not ported yet calls `self.unported(N)` with its
 etex.web section, a fatal stop that names the section. All e-TeX globals

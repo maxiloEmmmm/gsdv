@@ -27,7 +27,16 @@ use crate::prelude::*;
 /// values (`self.s("...")`); `get_strings_started` preloads them (§51).
 pub(crate) const POOL: &[&str] = &[];
 
-/// §110 `max_halfword`: largest allowable value in a `halfword`
+/// §110 `max_halfword`: largest allowable value in a `halfword`.
+/// tex.web: 65535. rtex: `0xFFFFFFF`, web2c's value; a halfword view
+/// (`lh`, `rh`) holds 32 bits (see the layout above), and §111/§290
+/// require `cs_token_flag+undefined_control_sequence`, `mem_max`,
+/// `max_strings`, `save_size` and `buf_size` to fit, which LaTeX's
+/// capacities (constants.rs) exceed at 65535.
+#[cfg(not(feature = "trip"))]
+pub const MAX_HALFWORD: i32 = 0x0FFF_FFFF;
+/// §110 `max_halfword` (tex.web: 65535).
+#[cfg(feature = "trip")]
 pub const MAX_HALFWORD: i32 = 65535;
 /// §110 `max_quarterword`: largest allowable value in a `quarterword`
 pub const MAX_QUARTERWORD: i32 = 255;

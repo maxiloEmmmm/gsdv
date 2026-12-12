@@ -46,9 +46,11 @@
 #     merges a repeated exception (etrip.tex l.1133 repeats l.102's
 #     `qqrpp` in language 3), tex.web §940 enters it again;
 #   - multiletter control sequences: TeX Live has `\synctex` (one more,
-#     also in compatibility mode), rtex's extended mode has the pdfTeX
-#     primitives `\expanded` and `\pdfstrcmp` (two more), so rtex's count
-#     is the master's plus one (plus two against etrip.diffs' deltas).
+#     also in compatibility mode), rtex's extended mode has the
+#     `pdftex_prims` pdfTeX primitives of pdftex.rs (`\expanded`,
+#     `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape`),
+#     so rtex's count is the master's plus `pdftex_prims-1` (plus
+#     `pdftex_prims` against etrip.diffs' deltas).
 #
 # Usage: tests/e2e/third_party/rtex_etrip.sh -> "PASS rtex_etrip" or a diff.
 # Env: ETRIP_REF     directory with etrip.tex, etrip.pl, the etrip masters
@@ -87,6 +89,10 @@ fi
 tw="$root/target/release"
 
 fail=0
+
+# rtex's pdfTeX primitives in extended mode (pdftex.rs): \expanded,
+# \pdfstrcmp, \pdffilesize, \pdfelapsedtime, \pdfshellescape.
+pdftex_prims=5
 
 # Steps 1-3: compatibility mode is Knuth's TRIP test.
 if RTEX_TRIP_BIN="$bin" RTEX_TRIP_TFM="$tfm" TRIP_REF="$tref" \
@@ -175,9 +181,9 @@ compare_modes() {
     fail=1
   fi
 }
-compare_modes tripin.log 2
-compare_modes trip.fot 2
-compare_modes trip.log 2
+compare_modes tripin.log "$pdftex_prims"
+compare_modes trip.fot "$pdftex_prims"
+compare_modes trip.log "$pdftex_prims"
 for f in trip.typ tripos.tex; do
   if cmp -s "$work/c/$f" "$work/x/$f"; then
     echo "ok   x$f (extended mode)"
@@ -211,8 +217,8 @@ mv "$e/etrip.log" "$e/etripin.log"
 printf '2\n*.*.*.*.*.*.*.*.*.*\n\n7227/100\n\n' |
   "$tw/dvitype" "$e/etrip.dvi" >"$e/etrip.typ" 2>/dev/null || true
 
-# normalize FILE MASTER: the step 9 masks (see above); MASTER=1 adds one
-# to the master's multiletter control sequence counts.
+# normalize FILE ADD: the step 9 masks (see above); ADD is added
+# to the multiletter control sequence counts (for the master).
 normalize() {
   sed -E \
     -e '1s/^This is [A-Za-z-]+, Version 3\.14159265[0-9]*(-[0-9.]+)?( \(TeX Live [^)]*\))?/This is e-TeX, Version 3.141592653-2.6/' \
@@ -233,7 +239,7 @@ normalize() {
     "$1" |
     awk -v m="$2" 'm && /^ ?[0-9]+ multiletter control sequences/ {
         match($0, /[0-9]+/)
-        $0 = substr($0, 1, RSTART - 1) (substr($0, RSTART, RLENGTH) + 1) substr($0, RSTART + RLENGTH) }
+        $0 = substr($0, 1, RSTART - 1) (substr($0, RSTART, RLENGTH) + m) substr($0, RSTART + RLENGTH) }
       { print }'
 }
 
@@ -244,7 +250,7 @@ fot_banner() {
 }
 
 compare() {
-  normalize "$eref/$1" 1 >"$work/$1.want"
+  normalize "$eref/$1" $((pdftex_prims - 1)) >"$work/$1.want"
   normalize "$e/$1" 0 >"$work/$1.got"
   case "$1" in
     *.fot)

@@ -28,18 +28,29 @@ pub const TEX_FORMAT_DEFAULT: &[u8; 20] = b"TeXformats/plain.fmt";
 pub const FORMAT_EXTENSION: &str = ".fmt";
 
 impl Globals {
-    /// §515 `begin_name`: start scanning a file name.
+    /// §515 `begin_name`: start scanning a file name (system-dependent:
+    /// web2c's tex.ch also clears `quoted_filename`).
+    /// Example: before `"a b.tex"` -> `quoted_filename=false`.
     pub fn begin_name(&mut self) {
         self.area_delimiter = 0;
         self.ext_delimiter = 0;
+        self.quoted_filename = false;
     }
 
     /// §516 `more_name`: contributes `c` to the file name; `false` ends
     /// it. The area delimiter is `/` (tex.web's system-dependent `>`/`:`).
-    /// Example: `dir/a.b.tex` -> area `dir/`, name `a`, ext `.b.tex`.
+    /// System-dependent, as web2c's tex.ch [29.516]: a `"` toggles
+    /// `quoted_filename` and is not part of the name, and a space ends the
+    /// name only outside quotes. LaTeX (since 2019) quotes every name it
+    /// passes to `\openin`/`\input`.
+    /// Example: `dir/a.b.tex` -> area `dir/`, name `a`, ext `.b.tex`;
+    /// `"expl3.ltx"` -> name `expl3`, ext `.ltx`.
     pub fn more_name(&mut self, c: i32) -> bool {
-        if c == b' ' as i32 {
+        if c == b' ' as i32 && !self.quoted_filename {
             false
+        } else if c == b'"' as i32 {
+            self.quoted_filename = !self.quoted_filename;
+            true
         } else {
             self.str_room(1);
             self.append_char(c); // contribute c to the current string

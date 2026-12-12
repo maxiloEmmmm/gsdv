@@ -82,7 +82,8 @@ impl Globals {
 
     /// §1379 `Generate all \eTeX\ primitives`: every fragment of that name
     /// (§1380 … §1599) in section order, plus rtex's pdfTeX additions
-    /// (`\expanded`, `\pdfstrcmp`, see `pdftex.rs`), which rtex also
+    /// (`\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`,
+    /// `\pdfshellescape`, see `pdftex.rs`), which rtex also
     /// generates only in extended mode so that compatibility mode keeps
     /// tex.web's hash table. Runs from §1379 when INITEX's first line
     /// starts with `*`. Example: afterwards `\numexpr` is `last_item`.
@@ -215,5 +216,8 @@ impl Globals {
         // pdftex.web: the pdfTeX primitives that LaTeX3 requires
         self.primitive("expanded", CONVERT, EXPANDED_CODE);
         self.primitive("pdfstrcmp", CONVERT, PDF_STRCMP_CODE);
+        self.primitive("pdffilesize", CONVERT, PDF_FILE_SIZE_CODE);
+        self.primitive("pdfelapsedtime", LAST_ITEM, ELAPSED_TIME_CODE);
+        self.primitive("pdfshellescape", LAST_ITEM, PDF_SHELL_ESCAPE_CODE);
     }
 }
