@@ -1,9 +1,11 @@
 # texware
 
-Faithful pure-Rust ports of the two TeXware programs that the trip test of
-[`rtex`](../rtex/README.md) needs (tripman.tex):
+Faithful pure-Rust ports of the three TeXware programs that the trip test
+of [`rtex`](../rtex/README.md) needs (tripman.tex):
 
 - **PLtoTF** (`pltotf.web`, Version 3.6): `trip.pl` → `trip.tfm` (step 1).
+- **TFtoPL** (`tftopl.web`, Version 3.3): `trip.tfm` → `tmp.pl`, which must
+  equal `trip.pl` (step 1, the partial test of PLtoTF).
 - **DVItype** (`dvitype.web`, Version 3.6): `trip.dvi` → `trip.typ` (step 6).
 
 They exist only for rtex's trip test and for cross-checks; they are not part
@@ -13,13 +15,16 @@ member, has no dependencies, and does not depend on rtex.
 ## Usage
 
 ```sh
-cargo build --manifest-path crates/texware/Cargo.toml --bin pltotf
+cargo build --manifest-path crates/texware/Cargo.toml --bin pltotf --bin tftopl
 target/debug/pltotf trip.pl trip.tfm
+target/debug/tftopl trip.tfm tmp.pl && diff trip.pl tmp.pl
 ```
 
-`pltotf IN.pl OUT.tfm` prints the banner, the octal progress report of the
-characters and any error messages on standard output (WEB's `output`), and
-writes the TFM file when it has finished.
+`pltotf IN.pl OUT.tfm` and `tftopl IN.tfm OUT.pl` print the banner, the
+octal progress report of the characters and any error messages on
+standard output (WEB's `output`), and write their output file when they
+have finished (TFtoPL also after `goto final_end`, with what it had
+written so far).
 
 ```sh
 cargo build --manifest-path crates/texware/Cargo.toml --bin dvitype
@@ -89,7 +94,9 @@ These follow rtex's conventions (see `crates/rtex/README.md`):
   `TeXfonts:`, same length) and keeps the case of font names with suffix
   `.tfm` (§66; Unix names are case-sensitive). Where DVItype's 32-bit
   arithmetic can overflow before its own checks (`h+p` in pixel rounding,
-  `-h`, `abs(h)`), it wraps.
+  `-h`, `abs(h)`), it wraps. TFtoPL's `goto final_end` (in `organize` and
+  in the ligature-cycle check, both inside the main program) becomes a
+  `false`/`Err` return; its PL text is written when the program ends.
 
 ## Module map
 
@@ -108,6 +115,19 @@ These follow rtex's conventions (see `crates/rtex/README.md`):
 | `check` | [9] The checking and massaging phase | §109–§126 |
 | `output` | [10] The output phase | §127–§145 |
 | `main_program` | [11] The main program, [12] System-dependent changes | §146–§148 |
+| `globals` | all globals, `initialize` (§2) | — |
+
+### TFtoPL (`src/tftopl/`)
+
+| Module | tftopl.web part | Sections |
+|---|---|---|
+| `intro` | [1] Introduction | §1–§5 |
+| `tfm_format` | [2] Font metric data | §6–§17 |
+| `unpacked` | [3] Unpacked representation | §18–§25 |
+| `output_subs` | [4] Basic output subroutines | §26–§43 |
+| `doing_it` | [5] Doing it | §44–§87 |
+| `lig_loops` | [6] Checking for ligature loops | §88–§95 |
+| `main_program` | [7] The main program, [8] System-dependent changes | §96–§100 |
 | `globals` | all globals, `initialize` (§2) | — |
 
 ### DVItype (`src/dvitype/`)
@@ -137,7 +157,12 @@ files, `output`, number formatting).
 E2E only (`tests/e2e/third_party/`):
 
 - `texware_pltotf.sh`: `pltotf trip.pl trip.tfm` must print exactly the
-  banner, the progress report of the 23 characters and `.`; then rtex
+  banner, the progress report of the 23 characters and `.`; `tftopl
+  trip.tfm tmp.pl` must give `trip.pl` back byte for byte (tripman step 1);
+  Tectonic's `cmr10.tfm` (METAFONT output) through TFtoPL and PLtoTF must
+  come back identical except for the two by-design changes (TFtoPL
+  upper-cases the coding scheme, PLtoTF sets the seven-bit-safe flag
+  METAFONT leaves 0); then rtex
   (INITEX, `read_font_info`) and Tectonic (XeTeX) load the TFM and print
   every `\fontdimen`, each character's width/height/depth/italic correction
   and every pair's kern or ligature width (with and without word

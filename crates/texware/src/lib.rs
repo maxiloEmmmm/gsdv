@@ -1,7 +1,8 @@
 //! texware: faithful pure-Rust ports of Knuth's TeXware programs that the
-//! trip test of rtex needs (tripman.tex): `pltotf.web` (PLtoTF) and
-//! `dvitype.web` (DVItype). They serve rtex's trip test and cross-checks
-//! only; they are not part of gsdv. See `README.md` for the conventions.
+//! trip test of rtex needs (tripman.tex): `pltotf.web` (PLtoTF),
+//! `tftopl.web` (TFtoPL) and `dvitype.web` (DVItype). They serve rtex's
+//! trip test and cross-checks only; they are not part of gsdv. See
+//! `README.md` for the conventions.
 
 // WEB style: WEB names, Pascal integer arithmetic, `if` chains mirroring
 // `case` statements and explicit index loops over Pascal arrays. Allowed
@@ -23,3 +24,4 @@ pub mod dvitype;
 pub mod parray;
 pub mod pascal_io;
 pub mod pltotf;
+pub mod tftopl;
