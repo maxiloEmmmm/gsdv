@@ -77,6 +77,8 @@
 #    标「已过时（起草于 plan 0）」；丢弃后验收。
 # O-49 K 换 provider：旧记录最后的派工是当前变更才提示；是别的变更（c999）时不提旧会话。
 # O-50 provider 表单底部只提示 Enter / Esc；焦点在 N 终端时 Ctrl+Q 退出 gsdv，N 收不到 0x11。
+# 第七轮架构（O-44 段内）：O-59 各部分的 plan 快照带上沿 References 向上的协同 task 所在仓库的提交，派工与
+#    show 给出读法；协同 task 改契约的 note 列出跨仓库的在途变更，等该 N 决策的那条写明答复将随放行到 K（O-58）。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -663,6 +665,53 @@ begin
     end
     fail("changes #{submitted}") unless submitted.all? { |s, c| registry.dig('changes', c, 'source_n').to_s.end_with?("-#{s}") }
     puts "PASS O-44: start-steps --parts starts the task's own step and forwards to step parts and a task part's open steps (each submits for itself: #{submitted.values.join(', ')}); project part skipped, unresolved failed, ticked untouched; a repeat is all active"
+
+    # O-59（第七轮：3538f0 写「格式见 task-due 协同契约」，c32 的 show 只给 orbit-common 一个提交）：每个
+    # 部分的 plan 0 快照同时记下 step 所在仓库（beta / gamma）与沿 References 向上的协同 task（alpha 的
+    # coord；bs0002 经 task 部分 tb01 再向上）所在仓库的提交；派工与 K 的 show 给出两种读法。
+    pm1 = identity('m1')
+    heads = %w[alpha beta gamma].to_h { |name| [name, git(File.join(pws, name), 'rev-parse', 'main').strip] }
+    kids = submitted.to_h { |s, c| [s, cli(pm1, 'dispatch', c, "Implement #{s}", '--plan', '0', '--new').fetch('worker_id')] }
+    submitted.each do |s, c|
+      snap = until_true("#{c} plan 0 snapshot") { registry.dig('changes', c, 'plan_specs', '0') }
+      repo = s.start_with?('bs') ? 'beta' : 'gamma'
+      refs = snap['references'].to_a
+      fail("#{c} snapshot #{snap}") unless snap['commit'] == heads[repo] && snap['repo'] == repo && refs.size == 1 &&
+                                         refs[0]['node'].end_with?('tq01') && refs[0]['repo'] == 'alpha' &&
+                                         refs[0]['commit'] == heads['alpha'] &&
+                                         refs[0]['document'] == 'gsdv-spec/ps/pa01.core/tq01.task-coord.md'
+      assignment = received(kids[s], "assignment #{c} plan 0")
+      fail("#{c} assignment lacks the coordination node: #{assignment}") unless assignment.include?("Coordination node #{refs[0]['node']}")
+      spec_view = cli(identity(kids[s]), 'show', c).fetch('spec')
+      own = Open3.capture2(*Shellwords.split(spec_view.fetch('read'))).first
+      contract = Open3.capture2(*Shellwords.split(spec_view.dig('references', 0, 'read'))).first
+      fail("#{c} reads #{spec_view}: #{own} / #{contract}") unless own.include?(s) && contract.include?('协同任务。')
+    end
+    puts "PASS O-59: plan 0 of #{submitted.values.join(', ')} records its step's repository and alpha (the coordination task above it); the assignment and the K's show read both"
+
+    # O-58 + O-59（第七轮 00:28:49：bftc 改契约的 note 只点了同仓库的 c34，还说「改动不会到 K」）：bs0001
+    # 的 K 在等 coord N 的决策时，coord N 改契约；note 列出 beta / gamma 的三个在途变更（各自的 K、由各自的
+    # N 发 amend），bs0001 的那条写明决策的答复将随放行到 K。
+    bs = submitted.fetch('bs0001')
+    asked = cli(part_ns.fetch('bs0001'), 'request', task_n, 'due 的格式与时区写进契约？').fetch('decision_id')
+    cli(identity(kids['bs0001']), 'depend', asked, '--change', bs, '--plan', '0')
+    until_true("#{bs} does not wait for #{asked}") do
+      registry.dig('changes', bs, 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => asked} }
+    end
+    # 协同 task 的改动：去掉 O-44 用过的未解析引用 [4]（规格写入只接受能解析的引用）。
+    contract_old = File.join(proot, 'contract-old.md')
+    contract_new = File.join(proot, 'contract-new.md')
+    references = coord[coord.index('## References')..]
+    File.write(contract_old, references)
+    File.write(contract_new, references.sub("[4] gamma#zz9999 — 不存在的 step\n", '').sub('[5] ', '[4] ').sub('[6] ', '[5] '))
+    note = cli(task, 'spec', 'edit', task_n, '--old-file', contract_old, '--new-file', contract_new)['note'].to_s
+    submitted.each do |s, c|
+      repo = s.start_with?('bs') ? 'beta' : 'gamma'
+      line = note.lines.find { |l| l.start_with?("#{c}（#{repo}）正由 #{kids[s]} 按 plan 0 的规格快照开发") }
+      fail("coord note lacks #{c}: #{note}") unless line&.include?("告诉 #{c} 的 N")
+      fail("coord note for #{c}: #{line}") unless line.include?("#{asked} 的答复将随放行到 K") == (s == 'bs0001')
+    end
+    puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; #{bs}'s line says #{asked}'s answer comes with the release"
     system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'parts'
