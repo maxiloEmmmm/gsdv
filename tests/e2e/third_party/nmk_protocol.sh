@@ -31,7 +31,9 @@
 # Ks `depend` on a pending decision and go on with its answer once the user sends it (or its
 # withdrawal); each plan works from the spec commit recorded at its first dispatch. Orbit round 7:
 # the hold reads 「等 dX 答复」 and leads the overview rows (O-60), its N is told where dX is
-# answered (O-61), the step N and its K see the decisions already open above them (O-57).
+# answered (O-61), the step N and its K see the decisions already open above them (O-57). Round 7
+# decisions: a released answer joins the plan basis (show, edit notes, delivery note, O-58), and
+# `done` passes over holds that wait for a decision.
 # Step-starts also covers O-62 (a permission withdrawn before its N saw it is not delivered with
 # the withdrawal); the main gsdv covers `notify --to` (O-56).
 # NMK_PROTOCOL_ONLY=step-starts (round 7 only) also covers O-46's one-time submit permission,
@@ -1661,7 +1663,7 @@ def round_decisions(tmp, binary)
   doc = 'gsdv-spec/ps/p001.desktop/t001.task-navigation.md'
   File.write(@workspace + '/gsdv-spec/r001.root.md', "# Requirements\n\n目标分支：main\n")
   File.write(project + '/root.md', "# Desktop\n")
-  File.write(File.join(@workspace, doc), "# Navigation\n\n## [ ]aaaaaa Keyboard\n\n按天统计完成数。\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
+  File.write(File.join(@workspace, doc), "# Navigation\n\n导航任务。\n\n## [ ]aaaaaa Keyboard\n\n按天统计完成数。\n\n### 需要验证如下\n#### Keyboard flow case {#k3f9}\n")
   File.write(File.join(@workspace, 'Makefile'), ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n")
   File.write(File.join(@workspace, 'suite.rb'), <<~'SUITE')
     require 'json'
@@ -1731,7 +1733,8 @@ def round_decisions(tmp, binary)
   # step N is told where d1 is answered (the task N it was requested from), not to continue it.
   hold_note = received(leaf, "#{works[0]} k1 的工作被挡：等 #{d1} 答复")
   abort "hold note #{hold_note}" unless hold_note.include?("等 #{d1}：去 ") && hold_note.include?('t001') &&
-                                       hold_note.include?('的 N 答复') && !hold_note.include?('tries it once more')
+                                       hold_note.include?('的 N 答复') && !hold_note.include?('tries it once more') &&
+                                       hold_note.include?('`done` here does not touch it')
   puts "PASS O-61: the N of a change whose K waits for #{d1} is told to answer it at the task N, not [Continue] / done"
   # A quiet turn of a K that waits for d1 is not 「未交付」 (O-42 applied to decisions).
   rows = journal.size
@@ -1769,6 +1772,22 @@ def round_decisions(tmp, binary)
   abort 'k1 was released by the withdrawal of another decision' if count('k1', 'released the hold') > 0
   puts "PASS O-53: m1's block 「等 #{d2}…」 waits for the decision; withdrawing #{d2} releases k3 with 「#{d2} 已撤回」 and tells m1"
 
+  # Orbit round 7 addendum: `done` in the step N sends its other pending item (an amend of the third
+  # change) but passes over the holds that wait for d1 (their release is gsdv's, on d1's answer).
+  rows = journal.size
+  drafted = cli(n, 'amend', works[2], '口径不含已归档的任务')
+  abort "amend did not draft: #{drafted}" unless drafted['pending']
+  confirm_drafts('navigation / Keyboard', leaf)
+  receipt = digests(leaf).select { |digest| digest.include?('[NMK done]') }.last
+  abort "done receipt #{receipt}" unless receipt.include?('已发出') && !receipt.include?('已继续')
+  abort 'done continued a hold that waits for d1' if journal.drop(rows).any? { |row| row['ev'] == 'continue' }
+  abort 'k1 or k2 was released by done' if count('k1', 'released the hold') + count('k2', 'released the hold') > 0
+  works[0, 2].each do |change|
+    held = registry.dig('changes', change, 'blocks').to_a.any? { |block| block['waits_for'] == {'decision' => d1} }
+    abort "#{change} lost its wait for #{d1} on done" unless held
+  end
+  puts "PASS done: the step N's done sends the amend of #{works[2]} and leaves the holds that wait for #{d1} alone"
+
   # 21:55:46 wj47 `answer d24` -> 21:55:57 the user's done: k1 and k2 go on with the answer.
   node_menu('navigati', 'Start agent') # the task column truncates its title
   tn = identity(task)
@@ -1784,6 +1803,22 @@ def round_decisions(tmp, binary)
   abort "k1 node_decisions #{seen}" unless seen.dig(d1, 'scope') == 'own' && seen.dig(d3, 'scope') == 'upper'
   cli(tn, 'withdraw', d3, '口径留在 task 里')
   puts "PASS O-57: the step N and its K see #{d1} (own request) and #{d3} (the task N's request upward) before asking again"
+  # O-58 (orbit 00:28:49: bftc wrote the contract while k3 waited for d28 and was told 「这次改动不会
+  # 到 K」): the task N edits its contract while k1 and k2 wait for d1. The note lists both changes,
+  # says d1's answer comes with the release and only the rest of the document needs the step N's amend.
+  task_old = File.join(root, 'task-old.md')
+  task_new = File.join(root, 'task-new.md')
+  File.write(task_old, '导航任务。')
+  File.write(task_new, '导航任务。日界按 Asia/Shanghai 的 00:00。')
+  edited = cli(tn, 'spec', 'edit', task, '--old-file', task_old, '--new-file', task_new)
+  works[0, 2].each_with_index do |change, i|
+    line = edited['note'].to_s.lines.find { |l| l.start_with?("#{change}（") }
+    abort "task N's note for #{change}: #{edited}" unless line&.include?("正由 k#{i + 1} 按 plan 0 的规格快照开发") &&
+                                                        line.include?("#{d1} 的答复将随放行到 K") &&
+                                                        line.include?('文档里除这些答复之外的改动不会到 K') &&
+                                                        line.include?("告诉 #{change} 的 N")
+  end
+  puts "PASS O-58: the task N's contract edit while k1 / k2 wait for #{d1} says the answer comes with the release, the rest needs the step N's amend"
   drafted = cli(tn, 'answer', d1, 'Asia/Shanghai：日界按 Asia/Shanghai 的 00:00')
   abort "answer did not draft: #{drafted}" unless drafted['pending']
   rows = journal.size
@@ -1802,6 +1837,19 @@ def round_decisions(tmp, binary)
   abort "auto_continue rows for #{d1}: #{released}" unless released.sort == works[0, 2].sort
   until_true('the cards still read 等 d1') { card_waits.call.zero? }
   puts "PASS O-53: done on #{d1}'s answer releases k1 and k2 in the same step with 「Asia/Shanghai」, tells m1, and the requester gets the answer"
+  # O-58: the release records d1's answer on the plan each K was on; it is part of that plan's basis
+  # (show's spec.decisions, the release note says so). The withdrawn d2 recorded nothing.
+  works[0, 2].each_with_index do |change, i|
+    answers = until_true("#{change} plan 0 answers") { registry.dig('changes', change, 'plan_answers', '0') }
+    abort "#{change} plan answers #{answers}" unless answers.size == 1 && answers[0]['decision'] == d1 &&
+                                                    answers[0]['worker'] == "k#{i + 1}" && answers[0]['from'] == task &&
+                                                    answers[0]['answer'].include?('Asia/Shanghai')
+  end
+  abort "withdrawn #{d2} recorded on #{works[2]}" if registry.dig('changes', works[2], 'plan_answers')
+  abort 'k1 release note lacks the plan basis' unless received('k1', "released the hold on #{works[0]}").include?('本 plan 的规格依据')
+  basis = cli(identity('k1'), 'show', works[0]).dig('spec', 'decisions')
+  abort "k1 show spec.decisions #{basis}" unless basis.size == 1 && basis[0]['decision'] == d1 && basis[0]['plan'].zero?
+  puts "PASS O-58: releasing k1 / k2 records #{d1}'s answer on plan 0 of #{works[0]} / #{works[1]}; k1's show lists it under spec.decisions"
 
   # O-54 (21:50:01 24edf0 `spec edit` before the amend): the step N changes the step while k1
   # develops plan 0. The reply says the edit does not reach K; k1's show keeps the plan 0 spec.
@@ -1812,7 +1860,10 @@ def round_decisions(tmp, binary)
   edited = cli(n, 'spec', 'edit', leaf, '--old-file', old_frag, '--new-file', new_frag)
   plan1 = git(@workspace, 'rev-parse', 'main').strip
   abort "spec edit did not commit: #{edited}" unless edited['commit'] == plan1 && plan1 != plan0
-  abort "spec edit lacks the in-development note: #{edited}" unless edited['note'].to_s.include?("#{works[0]} 正由 k1 按 plan 0 的规格快照开发") && edited['note'].include?("amend #{works[0]}")
+  line = edited['note'].to_s.lines.find { |l| l.start_with?("#{works[0]}（") }
+  abort "spec edit lacks the in-development note: #{edited}" unless line&.include?('正由 k1 按 plan 0 的规格快照开发') &&
+                                                                  line.include?("#{d1} 的答复已经到 K（plan 0 的规格依据）") &&
+                                                                  line.include?("和用户确认后发 `gsdv nmk amend #{works[0]} TEXT`")
   shown_c1 = cli(identity('k1'), 'show', works[0])
   abort "k1 show is not the plan 0 snapshot: #{shown_c1['spec']}" unless shown_c1.dig('spec', 'plan') == 0 && shown_c1.dig('spec', 'commit') == plan0
   abort "k1 show still gives the latest document: #{shown_c1['node']}" if shown_c1['node'].key?('document')
@@ -1835,6 +1886,22 @@ def round_decisions(tmp, binary)
   read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
   abort "plan 1 snapshot read: #{read}" unless shown_c1.dig('spec', 'plan') == 1 && read.include?('daily_window_end')
   puts "PASS O-54: after the user sends the amend, plan 1's dispatch records the new commit; k1 reads daily_window_end only from plan 1"
+  abort "plan 1 basis lost #{d1}" unless shown_c1.dig('spec', 'decisions').to_a.map { |d| d['decision'] } == [d1]
+
+  # O-58 (orbit 00:29: the api N offered to amend c34 for what k3 already had from d28): k2 delivers
+  # its plan 0; the delivery note says the plan basis includes d1's answer and no amend is needed.
+  k2 = identity('k2')
+  k2_tree = k2.fetch('cwd')
+  File.write(File.join(k2_tree, 'stats-b.txt'), "Asia/Shanghai\n")
+  git(k2_tree, 'add', '--', 'stats-b.txt')
+  git(k2_tree, 'commit', '-qm', 'Stats B')
+  cli(k2, 'result', works[1], '按 d1 的日界统计', '--plan', '0')
+  delivery = received(leaf, "delivery #{works[1]} round 1", 60)
+  abort "delivery note lacks the plan basis: #{delivery}" unless delivery.include?("plan 依据包含放行时 K 收到的决策答复：#{d1}（#{task}）") &&
+                                                                 delivery.include?('不要为 K 已收到的答复再发 amend')
+  reviewed = cli(n, 'show', works[1]).dig('spec', 'decisions').to_a
+  abort "the N's show of #{works[1]}: #{reviewed}" unless reviewed.map { |d| d['decision'] } == [d1]
+  puts "PASS O-58: #{works[1]}'s delivery tells the step N its plan 0 basis includes #{d1}'s answer (no amend); the N's show lists it"
   tmux('kill-session', '-t', 'nmk')
 end
 

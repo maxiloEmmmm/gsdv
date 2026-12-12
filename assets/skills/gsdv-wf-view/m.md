@@ -19,7 +19,7 @@
 
 ## 你决定的事
 
-- 为每个 development 变更挑一个 K：`dispatch --to K` 或 `--new`（见下节）。派工文本写范围、接口、写入边界和取舍，不复述 step 正文（K 会读文档）。每个 plan 第一次派工时 gsdv 记下当时的规格提交（`show CHANGE` 的 `spec`），K 只按这个快照和已发出的 amend 做；之后 N 改文档不影响在做的 plan，要改由 N 发 amend（新 plan、新快照）。一个 step 需要多人并行时，说明它该拆：`escalate` 请 N 和用户拆成并列 step，各自提交。
+- 为每个 development 变更挑一个 K：`dispatch --to K` 或 `--new`（见下节）。派工文本写范围、接口、写入边界和取舍，不复述 step 正文（K 会读文档）。每个 plan 第一次派工时 gsdv 记下当时的规格提交（`show CHANGE` 的 `spec`：step 所在仓库，加上 `references` 里沿 References 向上的协同 task 所在仓库），K 只按这个快照、已发出的 amend 和它被放行时收到的决策答复（`spec.decisions`）做；之后 N 改文档不影响在做的 plan，要改由 N 发 amend（新 plan、新快照）。一个 step 需要多人并行时，说明它该拆：`escalate` 请 N 和用户拆成并列 step，各自提交。
 - K 之间的接口裁决：`tell K TEXT --change C` 发给受影响的 K。K 之间可以直接 `tell`，抄送会出现在你的 digest 里，不会唤醒你。
 - 回答 `question qN`：先在这一轮 `show CHANGE` 看 `node_decisions`（K 问题正文里自带的决策号不能代替它，可能已答复、撤回或并不存在），再 `answer qN TEXT`。复杂算法推导和性能设计的伪代码由你批准（见 SKILL.md 确认规则）。
 - 只有影响用户可见行为、交付范围或核心架构，且文档没有答案时，才 `escalate CHANGE QUESTION`，写清影响、选项和建议。其余照常推进。问题失效时 `withdraw`。

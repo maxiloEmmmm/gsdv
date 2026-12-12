@@ -1,18 +1,27 @@
 //! The spec a plan works from (O-54): the first dispatch of a plan records the commit of the
-//! step's spec branch that gsdv had loaded (`SpecFacts::spec_heads`); the K reads the step from
-//! that commit, never from the latest spec checkout. N's later edits reach the K only as an
-//! amend, which starts a new plan with a new snapshot. The ledger record is the change's
-//! `plan_specs`; this module derives everything else (show, assignment line, N's hint) from it.
+//! step's spec branch that gsdv had loaded (`SpecFacts::spec_heads`), and the commit of every
+//! repository holding a coordination node whose References reach the step, walked up (O-59);
+//! the K reads the step and those nodes from these commits, never from the latest spec
+//! checkout. N's later edits reach the K only as an amend, which starts a new plan with a new
+//! snapshot. A decision answer the K received with its release joins the basis too (O-58):
+//! plan basis = snapshot + amendments sent up to the plan + those answers. The ledger records
+//! are the change's `plan_specs` and `plan_answers`; this module derives everything else
+//! (show, assignment line, N's hint) from them.
+use super::upper::Via;
 use super::*;
-use crate::nmk_model::{NmkChange, NmkRequirement, NmkSpecSnapshot};
+use crate::nmk_block::WaitTarget;
+use crate::nmk_model::{NmkChange, NmkRequirement, NmkSpecReference, NmkSpecSnapshot};
 use serde_json::{Value, json};
 
 impl WorkspaceRuntime {
     /// The snapshot a dispatch of `change_id` would record now: the change's step document at
-    /// the commit its repository's spec checkout was loaded from; None when that repository is
-    /// read from its directory (no spec checkout) or the step is not projected.
-    /// Example: c31 on orbit-api#cmyr/daux/mbliyd -> {commit: "3f2a…", repo: "core/orbit-api",
-    /// document: "gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md"}.
+    /// the commit its repository's spec checkout was loaded from, and each coordination node
+    /// above it (reached through References, O-59) at its own repository's loaded commit; None
+    /// when the step's repository is read from its directory (no spec checkout) or the step is
+    /// not projected. A coordination node in such a repository is left out.
+    /// Example: c32 on orbit-common#…/3538f0 listed by orbit-api#cmyr/bftc -> {commit:
+    /// "d787581…", repo: "libs/orbit-common", document: "gsdv-spec/…", references: [bftc at
+    /// 4034262…]}.
     pub(super) fn nmk_spec_snapshot(
         &self,
         index: usize,
@@ -22,10 +31,25 @@ impl WorkspaceRuntime {
         let node = self.nmk_requirement(index, change.target())?;
         let facts = self.nmk_facts(index);
         let commit = facts.spec_heads.get(&node.repo)?;
+        let references = self
+            .nmk_upper_walk(index, &node.id)
+            .into_iter()
+            .filter(|(_, via)| *via == Via::Reference)
+            .filter_map(|(id, _)| {
+                let above = self.nmk_requirement(index, &id)?;
+                Some(NmkSpecReference {
+                    node: above.spec_id.clone(),
+                    commit: facts.spec_heads.get(&above.repo)?.clone(),
+                    repo: above.repo.clone(),
+                    document: above.repo_document.clone(),
+                })
+            })
+            .collect();
         Some(NmkSpecSnapshot {
             commit: commit.clone(),
             repo: node.repo.clone(),
             document: node.repo_document.clone(),
+            references,
         })
     }
 
@@ -44,94 +68,214 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The shell command that prints a file of the snapshot, e.g. (snapshot, document) ->
-    /// "git -C /w/core/orbit-api show 3f2a…:gsdv-spec/ps/cmyr.api/daux.task-fav-delete.md".
-    fn nmk_spec_read(&self, index: usize, spec: &NmkSpecSnapshot) -> String {
-        let repo = self.nmk_repo_path(index, &spec.repo);
+    /// The shell command that prints `document` of `repo` at `commit`, e.g. ("core/orbit-api",
+    /// "3f2a…", "gsdv-spec/ps/…/daux.md") -> "git -C /w/core/orbit-api show 3f2a…:gsdv-spec/ps/…/daux.md".
+    fn nmk_spec_read(&self, index: usize, repo: &Path, commit: &str, document: &Path) -> String {
+        let repo = self.nmk_repo_path(index, repo);
         format!(
-            "git -C {} show {}:{}",
+            "git -C {} show {commit}:{}",
             shell_word(&repo.display().to_string()),
-            spec.commit,
-            shell_word(&spec.document.display().to_string())
+            shell_word(&document.display().to_string())
         )
     }
 
-    /// `show`'s view of the spec of `plan` for a K (and anyone reading `show CHANGE`): where the
-    /// step is and the commands that read it and the other spec files at that commit; Null when
-    /// the plan has no snapshot (read `node.document` then). Example: c31 plan 0 -> {"plan":0,
-    /// "commit":"3f2a…","document":"gsdv-spec/…","read":"git -C … show 3f2a…:gsdv-spec/…",…}.
+    /// The shell command that lists the spec files of `repo` at `commit`, e.g. ("core/orbit-api",
+    /// "3f2a…") -> "git -C /w/core/orbit-api ls-tree -r --name-only 3f2a… gsdv-spec".
+    fn nmk_spec_files(&self, index: usize, repo: &Path, commit: &str) -> String {
+        let repo = self.nmk_repo_path(index, repo);
+        format!(
+            "git -C {} ls-tree -r --name-only {commit} gsdv-spec",
+            shell_word(&repo.display().to_string())
+        )
+    }
+
+    /// `show`'s view of the spec basis of `plan` for a K (and anyone reading `show CHANGE`):
+    /// where the step is and the commands that read it and the other spec files at that commit,
+    /// the same for each coordination node above it (`references`, O-59), and the decision
+    /// answers received up to this plan (`decisions`, O-58); Null when the plan has no snapshot
+    /// (read `node.document` then). Example: c32 plan 0 -> {"plan":0,"commit":"d787581…",
+    /// "read":"git -C … show d787581…:gsdv-spec/…","references":[{"node":"orbit-api#cmyr/bftc",
+    /// "read":"git -C …/orbit-api show 4034262…:…",…}],"decisions":[{"decision":"d28",…}],…}.
     pub(super) fn nmk_plan_spec_json(&self, index: usize, change: &NmkChange, plan: u64) -> Value {
         let Some(spec) = change.plan_specs.get(&plan) else {
             return Value::Null;
         };
-        let repo = self.nmk_repo_path(index, &spec.repo);
+        let references: Vec<Value> = spec
+            .references
+            .iter()
+            .map(|reference| {
+                json!({
+                    "node": reference.node,
+                    "repo": reference.repo,
+                    "commit": reference.commit,
+                    "document": reference.document,
+                    "read": self.nmk_spec_read(index, &reference.repo, &reference.commit, &reference.document),
+                    "files": self.nmk_spec_files(index, &reference.repo, &reference.commit),
+                })
+            })
+            .collect();
+        let decisions: Vec<Value> = change
+            .plan_basis_answers(plan)
+            .into_iter()
+            .map(|(at, answer)| {
+                json!({"decision": answer.decision, "plan": at, "from": answer.from,
+                    "worker": answer.worker, "answer": answer.answer})
+            })
+            .collect();
         json!({
             "plan": plan,
             "commit": spec.commit,
+            "repo": spec.repo,
             "document": spec.document,
-            "read": self.nmk_spec_read(index, spec),
-            "files": format!(
-                "git -C {} ls-tree -r --name-only {} gsdv-spec",
-                shell_word(&repo.display().to_string()),
-                spec.commit
-            ),
-            "rule": "This plan works from this spec commit and the amendments sent up to it. Do not read the latest spec checkout: N's later edits reach you only as an amend (a new plan).",
+            "read": self.nmk_spec_read(index, &spec.repo, &spec.commit, &spec.document),
+            "files": self.nmk_spec_files(index, &spec.repo, &spec.commit),
+            "references": references,
+            "decisions": decisions,
+            "rule": "This plan works from: the step at this spec commit, the coordination nodes in `references` (each at its own repository's commit), the amendments sent up to it, and the decision answers in `decisions` (they reached you when gsdv released your wait on them; a later amend overrides them). Do not read the latest spec checkout: N's later edits reach you only as an amend (a new plan).",
         })
     }
 
-    /// The assignment's spec line (O-54): which commit the plan works from and how to read it;
-    /// empty when the plan has no snapshot. Example: c31 plan 0 -> "\nSpec of plan 0: the step
-    /// as of spec commit 3f2a…: `git -C … show 3f2a…:gsdv-spec/…` …".
+    /// The assignment's spec lines (O-54, O-58, O-59): which commits the plan works from, how to
+    /// read the step and each coordination node above it, and the decision answers received up
+    /// to it; empty when the plan has no snapshot. Example: c32 plan 0 -> "\nSpec of plan 0: the
+    /// step as of spec commit d787581…: `git -C … show d787581…:…` … Coordination node
+    /// orbit-api#cmyr/bftc … as of spec commit 4034262…: `git -C …/orbit-api show 4034262…:…` …".
     pub(super) fn nmk_plan_spec_line(&self, index: usize, change_id: &str, plan: u64) -> String {
-        let Some(spec) = self.slots[index]
-            .data
-            .nmk
-            .changes
-            .get(change_id)
-            .and_then(|change| change.plan_specs.get(&plan))
-        else {
+        let Some(change) = self.slots[index].data.nmk.changes.get(change_id) else {
             return String::new();
         };
-        format!(
-            "\nSpec of plan {plan}: the step as of spec commit {}: `{}` (`gsdv nmk show {change_id}` gives the commands for the other spec files at this commit). Work from this snapshot and the amendments sent up to this plan, not from the latest spec checkout: edits N makes later reach you only as an amend, which starts a new plan.",
+        let Some(spec) = change.plan_specs.get(&plan) else {
+            return String::new();
+        };
+        let mut line = format!(
+            "\nSpec of plan {plan}: the step as of spec commit {}: `{}` (`gsdv nmk show {change_id}` gives the commands for the other spec files at this commit).",
             spec.commit,
-            self.nmk_spec_read(index, spec)
-        )
+            self.nmk_spec_read(index, &spec.repo, &spec.commit, &spec.document)
+        );
+        for reference in &spec.references {
+            line.push_str(&format!(
+                " Coordination node {} (its References reach this step) as of spec commit {}: `{}`.",
+                reference.node,
+                reference.commit,
+                self.nmk_spec_read(index, &reference.repo, &reference.commit, &reference.document)
+            ));
+        }
+        for (at, answer) in change.plan_basis_answers(plan) {
+            line.push_str(&format!(
+                " Decision {} (answered by {}, reached you on plan {at}): {}",
+                answer.decision, answer.from, answer.answer
+            ));
+        }
+        line.push_str(" Work from this snapshot, the amendments sent up to this plan and these decision answers, not from the latest spec checkout: edits N makes later reach you only as an amend, which starts a new plan.");
+        line
     }
 
-    /// What N is told when it edits a node whose step has a change in development (O-54): the
-    /// edit does not reach the K, an amend does. None when nothing is in development there.
-    /// Example: N edits step daux/mbliyd while k3 works on c31 plan 0 -> "c31 正按 plan 0 的规格
-    /// 快照开发，这次改动不会到 K；…发 `gsdv nmk amend c31 TEXT`…".
+    /// What N is told when it edits a node that a change in development works from (O-54,
+    /// O-59): the changes whose step is the node, below it in its tree, or below it through
+    /// References (in any repository), each with its repository and K. The edit does not reach
+    /// the K; a decision answer does (O-58): one the K already received, or one it waits for,
+    /// which comes with its release. None when no such change is in development.
+    /// Example: the bftc task N edits the contract while k2 (c32) waits for d28 -> "c32
+    /// （orbit-common）正由 k2 按 plan 0 的规格快照开发；d28 的答复将随放行到 K；文档里除这些答复
+    /// 之外的改动不会到 K；要 K 按它们做，告诉 c32 的 N（…）…；\nc33（…）…；\nc34（…）…".
     pub(super) fn nmk_spec_edit_note(&self, index: usize, node: &NmkRequirement) -> Option<String> {
-        let requirements = self.nmk_requirements(index);
-        let below: Vec<&str> = std::iter::once(node.id.as_str())
-            .chain(
-                crate::nmk_model::nmk_descendants(requirements, &node.id)
-                    .into_iter()
-                    .map(|n| n.id.as_str()),
-            )
-            .collect();
-        let notes: Vec<String> = self.slots[index]
-            .data
-            .nmk
+        let state = &self.slots[index].data.nmk;
+        let notes: Vec<String> = state
             .changes
             .iter()
+            .filter(|(_, change)| !change.accepted() && change.landed_at.is_none())
             .filter(|(_, change)| {
-                below.contains(&change.target())
-                    && !change.accepted()
-                    && change.landed_at.is_none()
+                change.target() == node.id
+                    || self
+                        .nmk_upper_nodes(index, change.target())
+                        .contains(&node.id)
             })
             .filter_map(|(id, change)| {
                 let plan = change.plan_round();
                 change.plan_specs.get(&plan)?;
-                let workers = change.current_workers().join("、");
-                Some(format!(
-                    "{id} 正由 {workers} 按 plan {plan} 的规格快照开发，这次改动不会到 K；要 K 按它做，和用户确认后发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
-                ))
+                Some(self.nmk_spec_edit_line(index, node, id, change, plan))
             })
             .collect();
-        (!notes.is_empty()).then(|| notes.join("；"))
+        (!notes.is_empty()).then(|| notes.join("；\n"))
+    }
+
+    /// One change of [`Self::nmk_spec_edit_note`]: its repository and K, the decision answers
+    /// that reached (or will reach) its K, and who sends the amend: the editing N when the
+    /// change is its own, else the change's N after a `notify`.
+    /// Example: c34 of the api step, edited by the bftc task N, k3 has d28 -> "c34（orbit-api）
+    /// 正由 k3 按 plan 0 的规格快照开发；d28 的答复已经到 K（plan 0 的规格依据）；文档里除这些答复
+    /// 之外的改动不会到 K；要 K 按它们做，告诉 c34 的 N（…）…".
+    fn nmk_spec_edit_line(
+        &self,
+        index: usize,
+        node: &NmkRequirement,
+        id: &str,
+        change: &NmkChange,
+        plan: u64,
+    ) -> String {
+        let state = &self.slots[index].data.nmk;
+        let workers = change.current_workers().join("、");
+        let repo = self
+            .nmk_requirement(index, change.target())
+            .map(|step| {
+                step.spec_id
+                    .split('#')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "工作区仓库".to_owned());
+        let mut note = format!("{id}（{repo}）正由 {workers} 按 plan {plan} 的规格快照开发");
+        // Answers already in the plan basis, then those that come with a release.
+        let received: Vec<&str> = change
+            .plan_basis_answers(plan)
+            .into_iter()
+            .map(|(_, answer)| answer.decision.as_str())
+            .collect();
+        if !received.is_empty() {
+            note.push_str(&format!(
+                "；{} 的答复已经到 K（plan {plan} 的规格依据）",
+                received.join("、")
+            ));
+        }
+        let waiting: Vec<&str> = change
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.waits_for {
+                Some(WaitTarget::Decision(decision))
+                    if state
+                        .decisions
+                        .get(decision)
+                        .is_some_and(|decision| decision.pending()) =>
+                {
+                    Some(decision.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if !waiting.is_empty() {
+            note.push_str(&format!("；{} 的答复将随放行到 K", waiting.join("、")));
+        }
+        let (others, it) = if received.is_empty() && waiting.is_empty() {
+            ("这次改动不会到 K", "它")
+        } else {
+            ("文档里除这些答复之外的改动不会到 K", "它们")
+        };
+        let amend = if change.source_n == node.id {
+            format!(
+                "要 K 按{it}做，和用户确认后发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
+            )
+        } else {
+            let owner = self
+                .nmk_requirement(index, &change.source_n)
+                .map_or(change.source_n.as_str(), |owner| owner.path.as_str());
+            format!(
+                "要 K 按{it}做，告诉 {id} 的 N（{owner}，`gsdv nmk notify`），由它和用户确认后发 `gsdv nmk amend {id} TEXT`（开启新 plan，新 plan 带新快照）"
+            )
+        };
+        note.push_str(&format!("；{others}；{amend}"));
+        note
     }
 }
 

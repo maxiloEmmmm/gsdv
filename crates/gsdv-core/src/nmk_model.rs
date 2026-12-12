@@ -385,6 +385,12 @@ pub struct NmkChange {
     /// reach it only as an amend (a new plan). The only writer is [`NmkState::record_plan_spec`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plan_specs: BTreeMap<u64, NmkSpecSnapshot>,
+    /// Decision answers a K of this change received when gsdv released its wait on them
+    /// (O-58), by the plan that K was on, e.g. {0: [d28 "YYYY-MM-DD，Asia/Shanghai"]}. Part of
+    /// the plan's spec basis from that plan on: snapshot + amendments + these answers. The only
+    /// writer is [`NmkState::record_plan_answer`], called from the decision release path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plan_answers: BTreeMap<u64, Vec<NmkPlanAnswer>>,
     /// Lane the change's branch was cut from (G8): repository and target branch, set when its
     /// first worktree is prepared; a changed target applies from the next plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -412,6 +418,41 @@ pub struct NmkSpecSnapshot {
     /// The document holding the step, relative to its repository, as git sees it in `commit`,
     /// e.g. "gsdv-spec/ps/a1b2.p/c3d4.t.md".
     pub document: PathBuf,
+    /// The coordination nodes whose References reach the step, walked up level by level (O-59),
+    /// each at the commit its repository's spec checkout was loaded from at the same dispatch,
+    /// e.g. [orbit-api#cmyr/bftc at 4034262] for a step of orbit-common.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<NmkSpecReference>,
+}
+
+/// One coordination node of a plan's spec snapshot (O-59): where its document is read.
+/// Example: {node: "orbit-api#cmyr/bftc", commit: "4034262…", repo: "core/orbit-api",
+/// document: "gsdv-spec/ps/cmyr.api/bftc.task-due.md"}.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkSpecReference {
+    /// The node's ID in the reference graph, e.g. "orbit-api#cmyr/bftc".
+    pub node: String,
+    /// Spec branch commit of its repository, e.g. "4034262…".
+    pub commit: String,
+    /// Its repository relative to the workspace ("" for the workspace's own), e.g. "core/orbit-api".
+    #[serde(default)]
+    pub repo: PathBuf,
+    /// The document holding the node, relative to its repository, as git sees it in `commit`.
+    pub document: PathBuf,
+}
+
+/// A decision answer that reached a K with its release (O-58), e.g. d28 answered by the bftc
+/// task N, received by k3 on c34 plan 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NmkPlanAnswer {
+    /// The decision, e.g. "d28".
+    pub decision: String,
+    /// The N that answered it, e.g. "n-…-bftc".
+    pub from: String,
+    /// The K that received it in its release note, e.g. "k3".
+    pub worker: String,
+    /// The answer text as sent, e.g. "YYYY-MM-DD，Asia/Shanghai，次日 00:00 起逾期".
+    pub answer: String,
 }
 
 /// A worker's delivery: its branch head at `result`, e.g. c4/k2 plan 1 at nmk/c4 3f2a.
@@ -620,6 +661,16 @@ impl NmkChange {
 }
 
 impl NmkChange {
+    /// The decision answers in the spec basis of `plan` (O-58): those received on it or an
+    /// earlier plan (a later amend builds on them), with the plan each arrived on.
+    /// Example: d28 on plan 0 -> plan 0 and plan 1 both list (0, d28).
+    pub fn plan_basis_answers(&self, plan: u64) -> Vec<(u64, &NmkPlanAnswer)> {
+        self.plan_answers
+            .range(..=plan)
+            .flat_map(|(at, answers)| answers.iter().map(move |answer| (*at, answer)))
+            .collect()
+    }
+
     /// Identify the current plan for dispatch retries, e.g. returning review one opens a new plan for the same K.
     pub fn plan_round(&self) -> u64 {
         let returns = self
@@ -2049,6 +2100,7 @@ impl NmkState {
                 tick_pending: false,
                 landed_at: None,
                 plan_specs: BTreeMap::new(),
+                plan_answers: BTreeMap::new(),
                 base: None,
                 legacy_landing: false,
             },
@@ -2107,6 +2159,30 @@ impl NmkState {
             return false;
         }
         change.plan_specs.insert(plan, spec);
+        true
+    }
+
+    /// Record a decision answer that reached a K of `change_id` on `plan` with its release
+    /// (O-58); the same decision on the same change is kept once. True when recorded now.
+    /// Example: d28 released k3 on c34 plan 0 -> plan_answers {0: [d28]}; again -> false.
+    pub fn record_plan_answer(
+        &mut self,
+        change_id: &str,
+        plan: u64,
+        answer: NmkPlanAnswer,
+    ) -> bool {
+        let Some(change) = self.changes.get_mut(change_id) else {
+            return false;
+        };
+        if change
+            .plan_answers
+            .values()
+            .flatten()
+            .any(|known| known.decision == answer.decision)
+        {
+            return false;
+        }
+        change.plan_answers.entry(plan).or_default().push(answer);
         true
     }
 

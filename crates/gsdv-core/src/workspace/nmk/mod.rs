@@ -28,6 +28,7 @@ mod spec;
 mod spec_agent;
 mod suite;
 mod turn_check;
+mod upper;
 mod worktree;
 pub use nodes::{NmkInput, UNDELIVERED, WorkspaceNodes, worktree_wait_status};
 pub use spec_agent::{TOKEN_ENV as SPEC_TOKEN_ENV, spec_token};

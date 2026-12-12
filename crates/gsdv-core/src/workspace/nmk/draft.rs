@@ -172,7 +172,9 @@ impl WorkspaceRuntime {
                     input.line.clear();
                     input.uncertain = false;
                     let time = chrono::Utc::now();
-                    // Drafts are sent and this N's block items continued by the same done.
+                    // Drafts are sent and this N's block items continued by the same done,
+                    // except holds that wait for a decision or change: gsdv releases those by
+                    // itself, and only their own [Continue] lets the K go on without it.
                     let ids: Vec<u64> = state
                         .drafts
                         .get(actor)
@@ -182,7 +184,9 @@ impl WorkspaceRuntime {
                         .chain(
                             state
                                 .blocks()
-                                .filter(|(_, change, _)| change.source_n == actor)
+                                .filter(|(_, change, block)| {
+                                    change.source_n == actor && block.waits_for.is_none()
+                                })
                                 .map(|(_, _, block)| block.id),
                         )
                         .collect();
@@ -289,7 +293,10 @@ impl WorkspaceRuntime {
             .nmk
             .blocks()
             .filter(|(_, change, block)| {
-                change.source_n == actor && candidate.ids.contains(&block.id)
+                // A hold that came to wait for something after Enter is passed over too.
+                change.source_n == actor
+                    && block.waits_for.is_none()
+                    && candidate.ids.contains(&block.id)
             })
             .map(|(id, _, block)| (id.to_owned(), block.id))
             .collect();

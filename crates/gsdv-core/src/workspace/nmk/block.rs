@@ -96,8 +96,10 @@ impl WorkspaceRuntime {
             BlockedAction::Work { agent } | BlockedAction::Ready { agent } => agent.as_str(),
             BlockedAction::Land | BlockedAction::Suite => "it",
         };
+        // `done` passes over a hold that waits for something; only its own [Continue] lets the
+        // K go on without it.
         let skip = format!(
-            "Do not ask the user to click [Continue] here or type done for it: that lets {who} go on without it."
+            "`done` here does not touch it. Do not ask the user to click [Continue] on it: that lets {who} go on without it."
         );
         match waits {
             Some(WaitTarget::Decision(id)) => {
@@ -365,15 +367,74 @@ impl WorkspaceRuntime {
             return;
         };
         let why = match (&decision.answer, &decision.withdrawal_reason) {
-            (Some(answer), _) => format!("{decision_id} 已答复（{}）：{answer}", decision.source_n),
+            // The answer joins the released K's plan basis (O-58), recorded below.
+            (Some(answer), _) => format!(
+                "{decision_id} 已答复（{}）：{answer}\n这条答复从此是本 plan 的规格依据之一（`gsdv nmk show` 该变更时的 `spec.decisions`），按它做，不用等 amend",
+                decision.source_n
+            ),
             (None, Some(reason)) => format!(
                 "{decision_id} 已撤回：{reason}；不会再有答复，按现有文档继续，仍缺结论时 ask M"
             ),
             (None, None) => return,
         };
+        let answer = decision
+            .answer
+            .clone()
+            .map(|text| (decision.source_n.clone(), text));
         let held = self.nmk_waiting_on(index, &WaitTarget::Decision(decision_id.to_owned()));
-        if !held.is_empty() {
-            self.nmk_auto_continue(index, held, &why);
+        if held.is_empty() {
+            return;
+        }
+        if let Some((from, text)) = answer {
+            self.nmk_record_released_answers(index, &held, decision_id, &from, &text);
+        }
+        self.nmk_auto_continue(index, held, &why);
+    }
+
+    /// The answer a release carries becomes part of the spec basis of each released K's plan
+    /// (O-58): recorded on the change, under the plan the K was dispatched on, before the
+    /// release note goes out. Holds of an M (not a K) record nothing.
+    /// Example: d28 releases k3 on c34 (dispatched on plan 0) -> c34 plan_answers {0: [d28]}.
+    fn nmk_record_released_answers(
+        &mut self,
+        index: usize,
+        held: &[(String, u64)],
+        decision_id: &str,
+        from: &str,
+        text: &str,
+    ) {
+        let state = &mut self.slots[index].data.nmk;
+        let mut recorded = false;
+        for (change_id, id) in held {
+            let Some(change) = state.changes.get(change_id) else {
+                continue;
+            };
+            let Some(BlockedAction::Work { agent }) = change
+                .blocks
+                .iter()
+                .find(|block| block.id == *id)
+                .map(|block| &block.action)
+            else {
+                continue;
+            };
+            if NmkRole::of(agent) != Some(NmkRole::K) {
+                continue;
+            }
+            let plan = change
+                .dispatch_rounds
+                .get(agent)
+                .copied()
+                .unwrap_or_else(|| change.plan_round());
+            let answer = crate::nmk_model::NmkPlanAnswer {
+                decision: decision_id.to_owned(),
+                from: from.to_owned(),
+                worker: agent.clone(),
+                answer: text.to_owned(),
+            };
+            recorded |= state.record_plan_answer(change_id, plan, answer);
+        }
+        if recorded {
+            self.mark_workspace_store_dirty();
         }
     }
 

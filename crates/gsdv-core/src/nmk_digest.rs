@@ -309,8 +309,9 @@ pub fn review_entry(
     summary: &str,
 ) -> MailEntry {
     let text = format!(
-        "delivery {change_id} round {round} from {from}\n{summary}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
-        integration_note(state, change_id)
+        "delivery {change_id} round {round} from {from}\n{summary}{}{}\nShow it to the user. After their verdict run `gsdv nmk accept {change_id} {round}` or `gsdv nmk return {change_id} {round} FEEDBACK`.",
+        integration_note(state, change_id),
+        answers_note(state, change_id)
     );
     let hash = MailEntry::new(None, text.clone()).hash;
     MailEntry {
@@ -320,6 +321,29 @@ pub fn review_entry(
             format!("{text}{}", stale_draft_note(state, change_id)),
         )
     }
+}
+
+/// The decision answers in the delivered plan's spec basis (O-58): the K received them with its
+/// release and worked from them, so the verdict compares the delivery with them as well, and
+/// no amend is needed to bring them to the K. Example: c34 plan 0 with d28 -> "\n这次交付按 plan 0
+/// 做，plan 依据包含放行时 K 收到的决策答复：d28（n-…-bftc）：YYYY-MM-DD…；…"; none -> "".
+fn answers_note(state: &NmkState, change_id: &str) -> String {
+    let Some(change) = state.changes.get(change_id) else {
+        return String::new();
+    };
+    let plan = change.plan_round();
+    let answers: Vec<String> = change
+        .plan_basis_answers(plan)
+        .into_iter()
+        .map(|(_, answer)| format!("{}（{}）：{}", answer.decision, answer.from, answer.answer))
+        .collect();
+    if answers.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n这次交付按 plan {plan} 做，plan 依据包含放行时 K 收到的决策答复：{}。验收对照时把它们算进去（`gsdv nmk show {change_id}` 的 `spec.decisions`），不要为 K 已收到的答复再发 amend。",
+        answers.join("；")
+    )
 }
 
 /// Names the source N's amend drafts on this change that a delivery overtook (O-48): the user
@@ -350,7 +374,7 @@ fn stale_draft_note(state: &NmkState, change_id: &str) -> String {
             .collect();
         let _ = write!(
             note,
-            "\n本变更还挂着你在 plan {plan} 时起草的 amend（摘要：{summary}…），先和用户决定发出还是丢弃（`gsdv nmk discard {change_id}`）；直接 done 会把它一起发出（amend 开启新 plan，这一轮交付随之失效）。这次交付按 plan {} 做：对照 `gsdv nmk show {change_id}` 里该 plan 的要求（submit 文本、已发出的 amend、退回意见与该 plan 的规格快照 spec，K 也只按这个快照开发），不要拿文档现状里还没发出的改动评判它。",
+            "\n本变更还挂着你在 plan {plan} 时起草的 amend（摘要：{summary}…），先和用户决定发出还是丢弃（`gsdv nmk discard {change_id}`）；直接 done 会把它一起发出（amend 开启新 plan，这一轮交付随之失效）。这次交付按 plan {} 做：对照 `gsdv nmk show {change_id}` 里该 plan 的要求（submit 文本、已发出的 amend、退回意见、该 plan 的规格快照 spec 与放行时 K 收到的决策答复 spec.decisions，K 也只按这些开发），不要拿文档现状里还没发出的改动评判它。",
             change.plan_round()
         );
     }
