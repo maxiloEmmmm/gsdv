@@ -1,0 +1,11 @@
+**catcodes
+(catcodes.tex
+[AZz] [\foo] [AB] [XX\ X] [a b c] \par [ab] [T]
+! Text line contains an invalid character.
+l.24 \message{^^?
+                 }
+A funny symbol that I can't read has just been input.
+Continue, and I'll forget that it ever happened.
+
+[ok] [undefined] )
+No pages of output.

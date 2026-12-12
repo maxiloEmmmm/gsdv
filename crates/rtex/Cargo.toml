@@ -1,0 +1,20 @@
+[package]
+name = "rtex"
+version = "0.1.0"
+edition = "2024"
+description = "Faithful pure-Rust port of Knuth's tex.web (TeX 3.141592653)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rtex"
+path = "src/bin/rtex.rs"
+
+[features]
+# tex.web constants as tripman.tex prescribes for the trip test (§11, §12).
+trip = []
+# tex.web's debug..gubed code (§7): debug_help, check_mem, search_mem.
+debug = []
+
+[dependencies]

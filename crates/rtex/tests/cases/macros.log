@@ -1,0 +1,81 @@
+**macros
+(macros.tex
+[x|{yz}w|q] [p| q |r] [aa] [xy]{z} (5) macro:#1->(#1) macro:->F\f  macro:->F
+begin-group character { \relax K
+! Argument of \a has an extra }.
+<inserted text> 
+                \par 
+<to be read again> 
+                   }
+l.26 \message{\a x}
+                   .;}
+I've run across a `}' that doesn't seem to match anything.
+For example, `\def\a#1{...}' and `\a}' would produce
+this error. If you simply proceed now, the `\par' that
+I've just inserted will cause me to report a runaway
+argument that might be the root of the problem. But if
+your `}' was spurious, just type `2' and it will go away.
+
+Runaway argument?
+! Paragraph ended before \a was complete.
+<to be read again> 
+                   \par 
+<to be read again> 
+                   }
+l.26 \message{\a x}
+                   .;}
+I suspect you've forgotten a `}', causing me to apply this
+control sequence to too much text. How can we recover?
+My plan is to forget the whole thing and hope for the best.
+
+\par 
+! Too many }'s.
+l.26 \message{\a x}.;}
+                      
+You've closed more groups than you opened.
+Such booboos are generally harmless, so keep going.
+
+Runaway argument?
+{a 
+! Paragraph ended before \l was complete.
+<to be read again> 
+                   \par 
+l.29 
+     
+I suspect you've forgotten a `}', causing me to apply this
+control sequence to too much text. How can we recover?
+My plan is to forget the whole thing and hope for the best.
+
+! Too many }'s.
+l.30 b}
+       
+You've closed more groups than you opened.
+Such booboos are generally harmless, so keep going.
+
+! Use of \m doesn't match its definition.
+l.32 \def\m.{}\m x
+                  
+If you say, e.g., `\def\a1{...}', then you must always
+put `1' after `\a', since control sequence names are
+made up of letters only. The macro here has not been
+followed by the required stuff, so I'm ignoring it.
+
+! Parameters must be numbered consecutively.
+<to be read again> 
+                   3
+l.34 \def\n#1#3
+               {}
+I've inserted the digit you should have used after the #.
+Type `1' to delete what you did use.
+
+! Illegal parameter number in definition of \o.
+<to be read again> 
+                   2
+l.36 \def\o#1{#2
+                }
+You meant to type ## instead of #, right?
+Or maybe a } was forgotten somewhere earlier, and things
+are all screwed up? I'm going to assume that you meant ##.
+
+macro:#1->##2 [1] )
+Output written on macros.dvi (1 page, 128 bytes).

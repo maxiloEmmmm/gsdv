@@ -1,0 +1,25 @@
+% Error messages and recovery (tex.web §72-§98, §336-§339, §403, §1211-§1215,
+% §1283).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+% §1212 a prefix before a non-assignment
+\global\message{x}
+% §1213 \long with a non-\def assignment
+\long\count1=1
+% §1215 a \def without a control sequence
+\def x{y}
+% §403 a mandatory left brace is missing
+\toks0=\relax x}
+% §428 \the of something that isn't internal
+\count2=\the\message
+% §1283 \errmessage, with and without \errhelp
+\errmessage{first}
+\errmessage{second}
+% §338 an \outer macro in a definition
+\outer\def\o{}
+\def\p{\o}
+% §360 end of file with errorstopmode and no terminal input:
+% §71 fatal_error("End of file on the terminal!")
+\errorstopmode
+\undefinedcontrolsequence
+\end

@@ -1,0 +1,85 @@
+**registers
+(registers.tex
+[511,255,65,-12] [72.26999pt,12.0pt,28.45274pt,2.84526pt,1.00374pt]
+[1.07pt,12.8401pt,1.0pt,36.135pt,1.5pt] [5.0pt]
+[1.0pt plus 2.0fill minus 3.0fil][-1.0pt plus -2.0fill minus -3.0fil]
+[1.0mu plus 2.0mu] [3] [3.33333pt] [3.0pt plus 3.0fill minus 1.0pt]
+[6.0pt plus 6.0fill minus 2.0pt]
+! Arithmetic overflow.
+l.26 ...6=2147483647 \multiply\count6 by 2
+                                          
+I can't carry out that multiplication or division,
+since the result is out of range.
+
+! Arithmetic overflow.
+l.27 \count6=1 \divide\count6 by 0
+                                  
+I can't carry out that multiplication or division,
+since the result is out of range.
+
+[9,\count7,\dimen7,\skip7,\toks7] [\char"41,\mathchar"7161,65]
+! Number too big.
+l.34 \count8=2147483648
+                       
+I can only go up to 2147483647='17777777777="7FFFFFFF,
+so I'm using that number instead of yours.
+
+! Dimension too large.
+l.35 \dimen8=16384pt
+                    
+I can't work with sizes bigger than about 19 feet.
+Continue and I'll use the largest value I can.
+
+! Missing number, treated as zero.
+<to be read again> 
+                   x
+l.36 \count8=x
+              
+A number should have been here; I inserted `0'.
+(If you can't figure out why I needed to see a number,
+look up `weird error' in the index to The TeXbook.)
+
+! Illegal unit of measure (pt inserted).
+<to be read again> 
+                   z
+l.38 \dimen8=3z
+               z
+Dimensions can be in units of em, ex, in, pt, pc,
+cm, mm, dd, cc, bp, or sp; but yours is a new one!
+I'll assume that you meant to say pt, for printer's points.
+To recover gracefully from this error, it's best to
+delete the erroneous units; e.g., type `2' to delete
+two letters. (See Chapter 27 of The TeXbook.)
+
+! Illegal unit of measure (replaced by filll).
+l.39 \skip8=0pt plus 1fillll
+                            
+I dddon't go any higher than filll.
+
+! Bad register code (256).
+<to be read again> 
+                   =
+l.41 \count256=
+               1
+A register number must be between 0 and 255.
+I changed this one to zero.
+
+! Bad character code (300).
+<to be read again> 
+                   =
+l.42 \catcode300=
+                 1
+A character number must be between 0 and 255.
+I changed this one to zero.
+
+! Invalid code (16), should be in the range 0..15.
+l.43 \catcode`a=16
+                  
+I'm going to use 0 instead of that illegal code value.
+
+> 0.0pt.
+l.45 \skip9=0pt plus 0pt \showthe\skip9
+                                       
+
+[1.511.255.65.-12.3.1.9] )
+Output written on registers.dvi (1 page, 128 bytes).

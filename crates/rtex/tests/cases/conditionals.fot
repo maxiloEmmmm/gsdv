@@ -1,0 +1,25 @@
+This is rtex, Version 3.141592653 (INITEX)
+(conditionals.tex
+TFTFT TTFTT TF TFFF TFF TFTTT TTF ce. c
+! Extra \fi.
+l.30 \fi
+        
+! Extra \else.
+l.31 \else
+          
+! Extra \or.
+l.32 \or
+        
+! Missing = inserted for \ifnum.
+<to be read again> 
+                   2
+l.34 \ifnum 1 2
+                \fi
+{\ifnum}
+{true}
+{\fi}
+{\tracingcommands}
+ )
+(see the transcript file for additional information)
+No pages of output.
+Transcript written on conditionals.log.

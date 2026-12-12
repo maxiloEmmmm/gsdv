@@ -1,0 +1,39 @@
+% Conditional processing (tex.web §487-§510).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+\def\t{T}\def\f{F}
+% §506 \if and \ifcat compare character codes and catcodes.
+\message{\if aa\t\else\f\fi \if ab\t\else\f\fi \ifcat ab\t\else\f\fi
+  \ifcat a1\t\else\f\fi \if\relax\relax\t\else\f\fi}
+% §503 \ifnum and \ifdim
+\message{\ifnum1<2 \t\else\f\fi \ifnum 3=3\t\else\f\fi \ifnum-1>0 \t\else\f\fi
+  \ifdim 1pt=65536sp \t\else\f\fi \ifdim 1in>72pt \t\else\f\fi}
+% §504 \ifodd
+\message{\ifodd 3\t\else\f\fi \ifodd-2\t\else\f\fi}
+% §501 mode tests in vertical mode
+\message{\ifvmode\t\else\f\fi \ifhmode\t\else\f\fi \ifmmode\t\else\f\fi
+  \ifinner\t\else\f\fi}
+% §505 box tests
+\message{\ifvoid200 \t\else\f\fi \ifhbox200 \t\else\f\fi \ifvbox200 \t\else\f\fi}
+% §507-§508 \ifx
+\def\a{x}\def\b{x}\long\def\c{x}\let\d=\a
+\message{\ifx\a\b\t\else\f\fi \ifx\a\c\t\else\f\fi \ifx\a\d\t\else\f\fi
+  \ifx aa\t\else\f\fi \ifx\undefined\alsoundefined\t\else\f\fi}
+% §501 \ifeof, \iftrue, \iffalse
+\message{\ifeof 3\t\else\f\fi \iftrue\t\else\f\fi \iffalse\t\else\f\fi}
+% §509 \ifcase with \or
+\message{\ifcase 2 a\or b\or c\or d\else e\fi \ifcase 7 a\or b\else e\fi
+  \ifcase -1 a\or b\fi.}
+% §494 nested conditionals are skipped as units
+\message{\iffalse\iftrue a\else b\fi\else c\fi}
+% §510 extra \fi, \else, \or
+\fi
+\else
+\or
+% §503 missing relation
+\ifnum 1 2 \fi
+% §502 \tracingcommands shows the value of b
+\tracingcommands=2 \tracingonline=1
+\ifnum1=1 \fi
+\tracingcommands=0
+\end

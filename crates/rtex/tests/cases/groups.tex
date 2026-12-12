@@ -1,0 +1,26 @@
+% Grouping and save/restore (tex.web §268-§288, §1063, §1214, §1268-§1271).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+\count1=1
+{\count1=2 \message{[\the\count1]}}\message{[\the\count1]}
+{\global\count1=3 }\message{[\the\count1]}
+\begingroup\count1=4 \endgroup\message{[\the\count1]}
+% §1214 \globaldefs
+{\globaldefs=1 \count1=5 }\message{[\the\count1]}
+{\globaldefs=-1 \global\count1=6 }\message{[\the\count1]}
+% §280 \aftergroup, §1269 \afterassignment
+\def\a{\message{A}}\def\b{\message{B}}
+{\aftergroup\a\aftergroup\b}
+\afterassignment\b\count2=7 \message{[\the\count2]}
+% §283-§284 \tracingrestores
+\tracingrestores=1 \tracingonline=1
+{\count1=8 \global\dimen2=1pt \def\c{}}
+\tracingrestores=0
+% §1069 extra }, and \endgroup mismatch (§1064)
+}
+\begingroup }
+\endgroup
+{\endgroup}
+% §1335 an \end inside a group
+{\begingroup
+\end

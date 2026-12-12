@@ -1,0 +1,31 @@
+**expand
+(expand.tex
+[A] [[]A] macro:->\a A A
+> \zz=\relax.
+<recently read> \zz 
+                    
+l.12 \expandafter\show\csname zz\endcsname
+                                          
+
+\relax
+! Missing \endcsname inserted.
+<to be read again> 
+                   \relax 
+l.15 \message{\csname x\relax
+                              y\endcsname}
+The control sequence marked <to be read again> should
+not appear between \csname and \endcsname.
+
+\x \relax y\endcsname  \a~ \ 42-511 mmmcmxcixiv 21474836479797
+-17,-1.25pt,1.0pt plus -2.0fil x##y \uppercase {abcA} \lowercase {XyZ}
+! Undefined control sequence.
+l.27 \message{\undefined
+                        }
+The control sequence at the end of the top line
+of your error message was never \def'ed. If you have
+misspelled it (e.g., `\hobx'), type `I' and the correct
+spelling (e.g., `I\hbox'). Otherwise just continue,
+and I'll forget about whatever was undefined.
+
+ )
+No pages of output.

@@ -1,0 +1,244 @@
+**show
+(show.tex
+> \relax=\relax.
+l.5 \show\relax
+                \show\par \show\count \show\advance \show\catcode \sh...
+
+> \par=\par.
+l.5 \show\relax \show\par
+                          \show\count \show\advance \show\catcode \sh...
+
+> \count=\count.
+l.5 \show\relax \show\par \show\count
+                                      \show\advance \show\catcode \sh...
+
+> \advance=\advance.
+l.5 ...\show\par \show\count \show\advance
+                                           \show\catcode \show\def
+
+> \catcode=\catcode.
+l.5 ...w\count \show\advance \show\catcode
+                                           \show\def
+
+> \def=\def.
+l.5 ...how\advance \show\catcode \show\def
+                                          
+
+> \hbox=\hbox.
+l.6 \show\hbox
+               \show\vrule \show\end \show\ifx \show\fi \show\input
+
+> \vrule=\vrule.
+l.6 \show\hbox \show\vrule
+                           \show\end \show\ifx \show\fi \show\input
+
+> \end=\end.
+l.6 \show\hbox \show\vrule \show\end
+                                     \show\ifx \show\fi \show\input
+
+> \ifx=\ifx.
+l.6 ...box \show\vrule \show\end \show\ifx
+                                           \show\fi \show\input
+
+> \fi=\fi.
+l.6 ...\vrule \show\end \show\ifx \show\fi
+                                           \show\input
+
+> \input=\input.
+l.6 ...\end \show\ifx \show\fi \show\input
+                                          
+
+> \topmark=\topmark:
+.
+l.7 \show\topmark
+                  \show\the \show\number \show\expandafter \show\csname
+
+> \the=\the.
+l.7 \show\topmark \show\the
+                            \show\number \show\expandafter \show\csname
+
+> \number=\number.
+l.7 \show\topmark \show\the \show\number
+                                         \show\expandafter \show\csname
+
+> \expandafter=\expandafter.
+l.7 ...\the \show\number \show\expandafter
+                                           \show\csname
+
+> \csname=\csname.
+l.7 ...mber \show\expandafter \show\csname
+                                          
+
+> \tolerance=\tolerance.
+l.8 \show\tolerance
+                    \show\hsize \show\baselineskip \show\everypar \sh...
+
+> \hsize=\hsize.
+l.8 \show\tolerance \show\hsize
+                                \show\baselineskip \show\everypar \sh...
+
+> \baselineskip=\baselineskip.
+l.8 ...ance \show\hsize \show\baselineskip
+                                           \show\everypar \show\toks
+
+> \everypar=\everypar.
+l.8 ...e \show\baselineskip \show\everypar
+                                           \show\toks
+
+> \toks=\toks.
+l.8 ...elineskip \show\everypar \show\toks
+                                          
+
+> \nullfont=select font nullfont.
+l.9 \show\nullfont
+                   \show\mathcode \show\textfont \show\showlists
+
+> \mathcode=\mathcode.
+l.9 \show\nullfont \show\mathcode
+                                  \show\textfont \show\showlists
+
+> \textfont=\textfont.
+l.9 ...lfont \show\mathcode \show\textfont
+                                           \show\showlists
+
+> \showlists=\showlists.
+l.9 ...code \show\textfont \show\showlists
+                                          
+
+> \{=undefined.
+l.10 \show\{
+             \show a \show\undefined \show\  \show\/
+
+> the letter a.
+l.10 \show\{ \show a
+                     \show\undefined \show\  \show\/
+
+> \undefined=undefined.
+l.10 \show\{ \show a \show\undefined
+                                     \show\  \show\/
+
+> \ =\ .
+l.10 ...\{ \show a \show\undefined \show\ 
+                                           \show\/
+
+> \/=\/.
+l.10 ... a \show\undefined \show\  \show\/
+                                          
+
+> \m=macro:
+#1#2->#2#1.
+l.11 \def\m#1#2{#2#1}\show\m
+                            
+
+> 10000.
+l.12 \showthe\tolerance
+                        \showthe\hsize \showthe\baselineskip
+
+> 0.0pt.
+l.12 \showthe\tolerance \showthe\hsize
+                                       \showthe\baselineskip
+
+> 0.0pt.
+l.12 ...howthe\hsize \showthe\baselineskip
+                                          
+
+> 0.
+l.13 \showthe\catcode`\\ 
+                         \showthe\mathcode`a \showthe\lccode`A \showt...
+
+> 29025.
+l.13 ...he\catcode`\\ \showthe\mathcode`a 
+                                          \showthe\lccode`A \showthe\...
+
+> 97.
+l.13 ...wthe\mathcode`a \showthe\lccode`A 
+                                          \showthe\sfcode`Z
+
+> 999.
+l.13 ...showthe\lccode`A \showthe\sfcode`Z
+                                          
+
+> 0.
+l.14 \showthe\delcode`. 
+                        \showthe\escapechar \showthe\endlinechar
+
+> 92.
+l.14 ...wthe\delcode`. \showthe\escapechar
+                                           \showthe\endlinechar
+
+> 13.
+l.14 ...he\escapechar \showthe\endlinechar
+                                          
+
+> 15.
+l.15 \showthe\inputlineno
+                          \showthe\lastskip \showthe\fontname\nullfont
+
+> 0.0pt.
+l.15 ...wthe\inputlineno \showthe\lastskip
+                                           \showthe\fontname\nullfont
+
+! You can't use `the character n' after \the.
+<inserted text> n
+                 ullfont
+l.15 ...astskip \showthe\fontname\nullfont
+                                          
+I'm forgetting what you said and using zero instead.
+
+> 0.
+<inserted text> n
+                 ullfont
+l.15 ...astskip \showthe\fontname\nullfont
+                                          
+
+> \box0=void
+
+! OK.
+l.16 \showbox0
+              
+
+
+### horizontal mode entered at line 15 (language0:hyphenmin1,1)
+\hbox(0.0+0.0)x0.0
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.17 \showlists
+               
+
+
+### horizontal mode entered at line 15 (language0:hyphenmin1,1)
+\hbox(0.0+0.0)x0.0
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.18 \tracingonline=1 \showlists
+                                
+
+> !relax=!relax.
+l.19 \escapechar=`! \show\relax
+                                \escapechar=-1 \show\relax \escapecha...
+
+> relax=relax.
+l.19 ...w\relax \escapechar=-1 \show\relax
+                                           \escapechar=`\\
+
+! Custom error.
+l.20 ...me help.}\errmessage{Custom error}
+                                          
+Some help.
+
+! Second error.
+l.21 \errhelp{}\errmessage{Second error}
+                                        
+This error message was generated by an \errmessage
+command, so I can't give any explicit help.
+Pretend that you're Hercule Poirot: Examine all clues,
+and deduce the truth by order and method.
+
+[0] )
+Output written on show.dvi (1 page, 128 bytes).

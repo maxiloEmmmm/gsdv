@@ -1,0 +1,22 @@
+% \show, \showthe, \showbox, \showlists, \meaning and print_cmd_chr
+% (tex.web §296, §298, §1293-§1298).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+\show\relax \show\par \show\count \show\advance \show\catcode \show\def
+\show\hbox \show\vrule \show\end \show\ifx \show\fi \show\input
+\show\topmark \show\the \show\number \show\expandafter \show\csname
+\show\tolerance \show\hsize \show\baselineskip \show\everypar \show\toks
+\show\nullfont \show\mathcode \show\textfont \show\showlists
+\show\{ \show a \show\undefined \show\  \show\/
+\def\m#1#2{#2#1}\show\m
+\showthe\tolerance \showthe\hsize \showthe\baselineskip
+\showthe\catcode`\\ \showthe\mathcode`a \showthe\lccode`A \showthe\sfcode`Z
+\showthe\delcode`. \showthe\escapechar \showthe\endlinechar
+\showthe\inputlineno \showthe\lastskip \showthe\fontname\nullfont
+\showbox0
+\showlists
+\tracingonline=1 \showlists
+\escapechar=`! \show\relax \escapechar=-1 \show\relax \escapechar=`\\
+\errhelp{Some help.}\errmessage{Custom error}
+\errhelp{}\errmessage{Second error}
+\end

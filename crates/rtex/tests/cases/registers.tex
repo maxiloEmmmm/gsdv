@@ -1,0 +1,46 @@
+% Registers, scanning and arithmetic (tex.web §402-§463, §1222-§1240).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+% §440-§445 integer constants
+\count1='777 \count2="FF \count3=`\A \count4=- -+-12
+\message{[\the\count1,\the\count2,\the\count3,\the\count4]}
+% §448-§458 dimensions and units
+\dimen1=1in \dimen2=1pc \dimen3=1cm \dimen4=1mm \dimen5=1bp \dimen6=1dd
+\dimen7=1cc \dimen8=65536sp \dimen9=.5\dimen1 \dimen10=1,5pt
+\message{[\the\dimen1,\the\dimen2,\the\dimen3,\the\dimen4,\the\dimen5]}
+\message{[\the\dimen6,\the\dimen7,\the\dimen8,\the\dimen9,\the\dimen10]}
+% §457 true units with \mag
+\mag=2000 \dimen1=10truept \message{[\the\dimen1]}
+% §461-§462 glue
+\skip1=1pt plus 2fill minus 3fil \skip2=-\skip1
+\message{[\the\skip1][\the\skip2]}
+\muskip1=1mu plus 2mu \message{[\the\muskip1]}
+% §1238-§1240 \advance, \multiply, \divide
+\count5=10 \advance\count5 by -3 \multiply\count5 2 \divide\count5 by 4
+\message{[\the\count5]}
+\dimen11=10pt \divide\dimen11 3 \message{[\the\dimen11]}
+\skip3=1pt plus 1fil \advance\skip3 by 2pt plus 3fill minus 1pt
+\message{[\the\skip3]}
+\multiply\skip3 by 2 \message{[\the\skip3]}
+% §1236 overflow
+\count6=2147483647 \multiply\count6 by 2
+\count6=1 \divide\count6 by 0
+% §1224 shorthand definitions
+\countdef\cc=7 \cc=9 \dimendef\dd=7 \dd=2pt \skipdef\ss=7 \toksdef\tt=7
+\chardef\ch=65 \mathchardef\mc="7161
+\message{[\the\count7,\meaning\cc,\meaning\dd,\meaning\ss,\meaning\tt]}
+\message{[\meaning\ch,\meaning\mc,\number\ch]}
+% §445 Number too big, §460 Dimension too large, §446 Missing number
+\count8=2147483648
+\dimen8=16384pt
+\count8=x
+% §459 illegal unit, §454 too many l's
+\dimen8=3zz
+\skip8=0pt plus 1fillll
+% §433-§437 bad register / character codes
+\count256=1
+\catcode300=1
+\catcode`a=16
+% §1229 trap_zero_glue and \showthe of glue
+\skip9=0pt plus 0pt \showthe\skip9
+\end

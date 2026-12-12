@@ -1,0 +1,54 @@
+This is rtex, Version 3.141592653 (INITEX)
+(errors.tex
+! You can't use a prefix with `\message'.
+<to be read again> 
+                   \message 
+l.6 \global\message
+                   {x}
+x
+! You can't use `\long' or `\outer' with `\count'.
+l.8 \long\count
+               1=1
+! Missing control sequence inserted.
+<inserted text> 
+                \inaccessible 
+<to be read again> 
+                   x
+l.10 \def x
+           {y}
+! Missing { inserted.
+<to be read again> 
+                   x
+l.12 \toks0=\relax x
+                    }
+! You can't use `\message' after \the.
+l.14 \count2=\the\message
+                         
+! first.
+l.16 \errmessage{first}
+                       
+! second.
+l.17 \errmessage{second}
+                        
+Runaway definition?
+->
+! Forbidden control sequence found while scanning definition of \p.
+<inserted text> 
+                }
+<to be read again> 
+                   \o 
+l.20 \def\p{\o
+              }
+! Too many }'s.
+l.20 \def\p{\o}
+               
+
+! Undefined control sequence.
+l.24 \undefinedcontrolsequence
+                              
+? 
+! Emergency stop.
+l.24 \undefinedcontrolsequence
+                              
+No pages of output.
+Transcript written on errors.log.
