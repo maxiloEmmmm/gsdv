@@ -44,7 +44,7 @@ procedure in its chapter module, as everywhere in rtex.
 | Module | etex.web sections | Contents | Owner |
 |---|---|---|---|
 | `etex_mode` | §1379–§1391, §1394–§1405 | `eTeX_ex`, `eTeX_state`, `eTeX_enabled`, `Generate all e-TeX primitives`, item codes of `\currentgrouplevel` … `\parshapedimen` | S (done) |
-| `etex_trace` | §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512 | `print_group`, `group_trace`, `show_save_groups`, `print_if_line`, `group_warning`, `if_warning`, `file_warning` | E |
+| `etex_trace` | §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512 | `print_group`, `group_trace`, `show_save_groups`, `print_if_line`, `group_warning`, `if_warning`, `file_warning` | E (done) |
 | `etex_tokens` | §1413–§1419 | `scan_general_text`, `\showtokens`, `\unexpanded`, `\detokenize` | M (done) |
 | `etex_texxet` | §1428–§1481 | `\middle`, glue rounding, TeX--XeT: LR stack, `new_edge`, `reverse`, `just_copy`, `just_reverse`, `app_display` | B |
 | `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M (done) |
@@ -190,38 +190,38 @@ Pascal declaration group (no Rust code).
 | 624 | §268 | `save` |  | tracing | E | doc only |
 | 637 | §268 | `save` |  | basic | M | done (skeleton) |
 | 646 | §273 | `save` |  | tracing | E | doc only |
-| 652 | §273 | `save` | `check_full_save_stack` | tracing | E | todo |
-| 658 | §274 | `save` | `new_save_level` | tracing | E | todo |
-| 667 | §274 | `save` | `new_save_level` | tracing | E | todo |
+| 652 | §273 | `save` | `check_full_save_stack` | tracing | E | done |
+| 658 | §274 | `save` | `new_save_level` | tracing | E | done |
+| 667 | §274 | `save` | `new_save_level` | tracing | E | done |
 | 675 | §275 | `save` | `eq_destroy` | sparse arrays | A | done |
-| 682 | §277 | `save` |  | tracing | E | todo |
-| 691 | §277 | `save` | `eq_define` | tracing | E | todo |
+| 682 | §277 | `save` |  | tracing | E | done |
+| 691 | §277 | `save` | `eq_define` | tracing | E | done |
 | 703 | §277 | `save` | `eq_define` | tracing | E | doc only |
-| 710 | §278 | `save` | `eq_word_define` | tracing | E | todo |
+| 710 | §278 | `save` | `eq_word_define` | tracing | E | done |
 | 722 | §278 | `save` | `eq_word_define` | tracing | E | doc only |
-| 729 | §279 | `save` | `geq_define` | tracing | E | todo |
-| 740 | §279 | `save` | `geq_word_define` | tracing | E | todo |
+| 729 | §279 | `save` | `geq_define` | tracing | E | done |
+| 740 | §279 | `save` | `geq_word_define` | tracing | E | done |
 | 749 | §281 | `save` |  | tracing | E | placement only |
-| 755 | §281 | `save` | `unsave` | optimized \aftergroup | E | todo |
+| 755 | §281 | `save` | `unsave` | optimized \aftergroup | E | done |
 | 763 | §282 | `save` |  | sparse arrays | A | done |
-| 772 | §282 | `save` |  | tracing | E | todo |
+| 772 | §282 | `save` |  | tracing | E | done |
 | 782 | §284 | `save` |  | tracing | E | placement only |
 | 788 | §289 | `tokens` |  | protected | M | done (skeleton) |
 | 795 | §294 | `tokens` |  | protected | M | done (M) |
 | 801 | §296 | `tokens` | `print_meaning` | marks | A | done |
 | 807 | §298 | `syntax` | `print_cmd_chr` | protected | M | done (skeleton) |
-| 814 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | todo |
-| 823 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | todo |
+| 814 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | done |
+| 823 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | done |
 | 845 | §303 | `input_stack` | `show_context` | scan_tokens | M | doc only |
 | 853 | §307 | `input_stack` |  | basic, every_eof | M | doc only |
 | 864 | §307 | `input_stack` |  | basic | M | done (skeleton) |
 | 875 | §311 | `input_stack` | `show_context` | scan_tokens | M | done (M) |
 | 881 | §313 | `input_stack` |  | scan_tokens | M | done (M) |
 | 889 | §314 | `input_stack` |  | basic | M | done (skeleton) |
-| 896 | §326 | `input_maint` |  | optimized \aftergroup | E | todo |
+| 896 | §326 | `input_maint` |  | optimized \aftergroup | E | done |
 | 911 | §328 | `input_maint` | `begin_file_reading` | every_eof, tracing_nesting | M | done (M) |
 | 919 | §329 | `input_maint` | `end_file_reading` | scan_tokens | M | done (M) |
-| 926 | §331 | `input_maint` |  | tracing_nesting | E | todo |
+| 926 | §331 | `input_maint` |  | tracing_nesting | E | done |
 | 933 | §362 | `scanner` |  | scan_tokens, every_eof | M | done (M) |
 | 949 | §362 | `scanner` |  | every_eof | M | done (M) |
 | 959 | §362 | `scanner` |  | scan_tokens | M | done (M) |
@@ -275,16 +275,16 @@ Pascal declaration group (no Rust code).
 | 1414 | §487 | `conditional` |  | cond | M | done (skeleton) |
 | 1422 | §488 | `conditional` |  | cond | M | done (skeleton) |
 | 1429 | §488 | `conditional` |  | cond | M | done (skeleton) |
-| 1439 | §494 | `conditional` | `pass_text` | tracing | E | todo |
-| 1446 | §496 | `conditional` |  | tracing_nesting | E | todo |
+| 1439 | §494 | `conditional` | `pass_text` | tracing | E | done |
+| 1446 | §496 | `conditional` |  | tracing_nesting | E | done |
 | 1454 | §498 | `conditional` | `conditional` | cond | M | done (M) |
 | 1466 | §501 | `conditional` |  | cond | M | done (M) |
 | 1473 | §505 | `conditional` |  | sparse arrays | A | done |
 | 1479 | §510 | `conditional` |  | cond | M | done (M) |
 | 1486 | §510 | `conditional` |  | cond | M | doc only |
 | 1493 | §536 | `files` |  | basic | M | done (skeleton) |
-| 1502 | §581 | `tfm` | `char_warning` | tracing | E | todo |
-| 1511 | §581 | `tfm` | `char_warning` | tracing | E | todo |
+| 1502 | §581 | `tfm` | `char_warning` | tracing | E | done |
+| 1511 | §581 | `tfm` | `char_warning` | tracing | E | done |
 | 1519 | §616 | `shipout` |  | TeXXeT | B | doc only |
 | 1542 | §616 | `shipout` |  | TeXXeT | B | done (skeleton) |
 | 1558 | §619 | `shipout` | `hlist_out` | TeXXeT | B | todo |
@@ -423,7 +423,7 @@ Pascal declaration group (no Rust code).
 | 2716 | §1206 | `build_math` |  | TeXXeT | B | doc only |
 | 2723 | §1208 | `mode_indep` |  | protected | M | doc only |
 | 2732 | §1209 | `mode_indep` |  | protected | M | done (skeleton) |
-| 2739 | §1211 | `mode_indep` | `prefixed_command` | tracing | E | todo |
+| 2739 | §1211 | `mode_indep` | `prefixed_command` | tracing | E | done |
 | 2746 | §1212 | `mode_indep` |  | protected | M | done (M) |
 | 2754 | §1213 | `mode_indep` |  | protected | M | done (M) |
 | 2775 | §1213 | `mode_indep` |  | protected | M | doc only |
@@ -448,10 +448,10 @@ Pascal declaration group (no Rust code).
 | 2982 | §1247 | `mode_indep` | `alter_box_dimen` | sparse arrays | A | done |
 | 2994 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |
 | 3010 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |
-| 3016 | §1257 | `mode_indep` | `new_font` | tracing | E | todo |
+| 3016 | §1257 | `mode_indep` | `new_font` | tracing | E | done |
 | 3022 | §1292 | `mode_indep` |  | show_groups | E | done (skeleton) |
-| 3029 | §1293 | `mode_indep` | `show_whatever` | show_ifs | E | todo |
-| 3039 | §1293 | `mode_indep` | `show_whatever` | show_groups | E | todo |
+| 3029 | §1293 | `mode_indep` | `show_whatever` | show_ifs | E | done |
+| 3039 | §1293 | `mode_indep` | `show_whatever` | show_groups | E | done |
 | 3046 | §1295 | `mode_indep` |  | protected | M | done (skeleton) |
 | 3061 | §1296 | `mode_indep` |  | sparse arrays | A | done |
 | 3072 | §1307 | `dump` |  | basic | M | done (skeleton) |
@@ -460,7 +460,7 @@ Pascal declaration group (no Rust code).
 | 3093 | §1312 | `dump` |  | sparse arrays | A | done (skeleton) |
 | 3101 | §1324 | `dump` |  | hyph_codes | C | done (skeleton) |
 | 3108 | §1325 | `dump` |  | hyph_codes | C | done (skeleton) |
-| 3115 | §1335 | `main_program` | `final_cleanup` | tracing | E | todo |
+| 3115 | §1335 | `main_program` | `final_cleanup` | tracing | E | done |
 | 3122 | §1335 | `main_program` | `final_cleanup` | marks, saved_items | A | done |
 | 3131 | §1336 | `main_program` | `init_prim` | basic | M | done (skeleton) |
 | 3138 | §1337 | `main_program` |  | basic | M | done (skeleton) |

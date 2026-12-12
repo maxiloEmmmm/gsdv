@@ -759,8 +759,14 @@ impl Globals {
     /// §581 `char_warning`: reports a missing character `c` of font `f`
     /// in the log when `\tracinglostchars>0`.
     /// Example: `char_warning(f, 200)` -> `Missing character: There is no ^^c8 in font cmr10!`.
+    /// (etex.ch) In extended mode `\tracinglostchars>1` also shows it on
+    /// the terminal.
     pub fn char_warning(&mut self, f: i32, c: i32) {
         if self.tracing_lost_chars() > 0 {
+            let old_setting = self.tracing_online(); // saved value of tracing_online
+            if self.etex_ex() && self.tracing_lost_chars() > 1 {
+                self.set_tracing_online(1);
+            }
             self.begin_diagnostic();
             self.print_nl("Missing character: There is no ");
             self.print(c); // `print_ASCII == print` (§68)
@@ -768,6 +774,7 @@ impl Globals {
             self.slow_print(self.font_name[f]);
             self.print_char(b'!' as i32);
             self.end_diagnostic(false);
+            self.set_tracing_online(old_setting);
         }
     }
 

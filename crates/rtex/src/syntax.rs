@@ -714,6 +714,8 @@ impl Globals {
 
     /// §299 `show_cur_cmd_chr`: displays the current command (for
     /// `\tracingcommands`). Example: `{vertical mode: \relax}`.
+    /// (etex.ch) With `\tracingifs>0` conditionals also show their level
+    /// and line: `{\fi: \ifx (level 1) entered on line 3}`.
     pub fn show_cur_cmd_chr(&mut self) {
         self.begin_diagnostic();
         self.print_nl("{");
@@ -723,6 +725,29 @@ impl Globals {
             self.shown_mode = self.cur_list.mode_field;
         }
         self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        if self.tracing_ifs() > 0 && self.cur_cmd >= IF_TEST && self.cur_cmd <= FI_OR_ELSE {
+            self.print(": ");
+            let mut n; // level of \if...\fi nesting
+            let l; // line where \if started
+            if self.cur_cmd == FI_OR_ELSE {
+                self.print_cmd_chr(IF_TEST, self.cur_if);
+                self.print_char(b' ' as i32);
+                n = 0;
+                l = self.if_line;
+            } else {
+                n = 1;
+                l = self.line;
+            }
+            let mut p = self.cond_ptr;
+            while p != NULL {
+                n += 1;
+                p = self.link(p);
+            }
+            self.print("(level ");
+            self.print_int(n);
+            self.print_char(b')' as i32);
+            self.print_if_line(l);
+        }
         self.print_char(b'}' as i32);
         self.end_diagnostic(false);
     }

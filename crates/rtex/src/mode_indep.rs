@@ -55,6 +55,9 @@ impl Globals {
                 self.back_error();
                 return;
             }
+            if self.tracing_commands() > 2 && self.etex_ex() {
+                self.show_cur_cmd_chr(); // etex.ch
+            }
         }
         // §1213 Discard the prefixes \long and \outer if they are irrelevant
         let j; // etex.ch: protected_token or 0
@@ -858,7 +861,7 @@ impl Globals {
             f = self.read_font_info(u, self.cur_name, self.cur_area, s);
         }
         // common_ending:
-        self.set_equiv(u, f);
+        self.define(a, u, SET_FONT, f); // etex.ch: traced by \tracingassigns
         self.eqtb[FONT_ID_BASE + f] = self.eqtb[u];
         self.set_font_id_text(f, t);
     }
@@ -989,7 +992,8 @@ impl Globals {
         self.free_avail(self.def_ref); // omit reference count
     }
 
-    /// §1293 `show_whatever`: `\show`, `\showbox`, `\showthe`, `\showlists`.
+    /// §1293 `show_whatever`: `\show`, `\showbox`, `\showthe`, `\showlists`
+    /// (etex.ch: also `\showgroups`, `\showifs`).
     /// Example: `\showthe\count0` -> `> 0.`
     pub fn show_whatever(&mut self) {
         'common_ending: {
@@ -997,6 +1001,53 @@ impl Globals {
                 SHOW_LISTS_CODE => {
                     self.begin_diagnostic();
                     self.show_activities();
+                }
+                // §1408 Cases for show_whatever (etex.ch)
+                SHOW_GROUPS => {
+                    self.begin_diagnostic();
+                    self.show_save_groups();
+                }
+                // §1422 Cases for show_whatever (etex.ch)
+                SHOW_IFS => {
+                    self.begin_diagnostic();
+                    self.print_nl("");
+                    self.print_ln();
+                    if self.cond_ptr == NULL {
+                        self.print_nl("### ");
+                        self.print("no active conditionals");
+                    } else {
+                        let mut p = self.cond_ptr;
+                        let mut n = 0; // level of \if...\fi nesting
+                        loop {
+                            n += 1;
+                            p = self.link(p);
+                            if p == NULL {
+                                break;
+                            }
+                        }
+                        p = self.cond_ptr;
+                        let mut t = self.cur_if; // type of conditional being shown
+                        let mut l = self.if_line; // line where that conditional began
+                        let mut m = self.if_limit; // upper bound on fi_or_else codes
+                        loop {
+                            self.print_nl("### level ");
+                            self.print_int(n);
+                            self.print(": ");
+                            self.print_cmd_chr(IF_TEST, t);
+                            if m == FI_CODE {
+                                self.print_esc("else");
+                            }
+                            self.print_if_line(l);
+                            n -= 1;
+                            t = self.subtype(p);
+                            l = self.if_line_field(p);
+                            m = self.type_(p);
+                            p = self.link(p);
+                            if p == NULL {
+                                break;
+                            }
+                        }
+                    }
                 }
                 SHOW_BOX_CODE => {
                     // §1296 (etex.ch) Show the current contents of a box

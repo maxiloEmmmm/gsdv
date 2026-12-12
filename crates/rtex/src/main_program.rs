@@ -170,6 +170,8 @@ impl Globals {
         self.in_open = 0;
         self.open_parens = 0;
         self.max_buf_stack = 0;
+        self.grp_stack[0] = 0; // etex.ch
+        self.if_stack[0] = NULL;
         self.param_ptr = 0;
         self.max_param_stack = 0;
         self.first = BUF_SIZE;
@@ -422,6 +424,9 @@ impl Globals {
             self.print("inside a group at level ");
             self.print_int(self.cur_level - LEVEL_ONE);
             self.print_char(b')' as i32);
+            if self.etex_ex() {
+                self.show_save_groups(); // etex.ch
+            }
         }
         while self.cond_ptr != NULL {
             self.print_nl("(");

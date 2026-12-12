@@ -78,6 +78,9 @@ impl Globals {
             }
         }
         self.scanner_status = save_scanner_status;
+        if self.tracing_ifs() > 0 {
+            self.show_cur_cmd_chr(); // etex.ch
+        }
     }
 
     /// §497 `change_if_limit`: sets the `if_limit` of conditional `p` to `l`.
@@ -386,6 +389,9 @@ impl Globals {
 
     /// §496 Pop the condition stack.
     pub fn pop_condition_stack(&mut self) {
+        if self.if_stack[self.in_open] == self.cond_ptr {
+            self.if_warning(); // etex.ch: conditionals possibly not properly nested with files
+        }
         let p = self.cond_ptr;
         self.if_line = self.if_line_field(p);
         self.cur_if = self.subtype(p);
