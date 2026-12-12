@@ -286,41 +286,6 @@ impl WorkspaceRuntime {
             .collect()
     }
 
-    /// The Ns above `n`: tree parents, and the coordination nodes that list it (or one of
-    /// those) in their References, walked up to the top; `n` itself is not included.
-    /// Example: step ea1429 of task bftc (bftc lists it and 3538f0) -> {bftc, cmyr, orbit-api}.
-    fn nmk_upper_nodes(&self, index: usize, n: &str) -> std::collections::BTreeSet<String> {
-        let requirements = self.nmk_requirements(index);
-        let facts = self.nmk_facts(index);
-        let graph = &facts.graph;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut stack = vec![n.to_owned()];
-        while let Some(id) = stack.pop() {
-            let Some(node) = requirements.iter().find(|node| node.id == id) else {
-                continue;
-            };
-            let referrers = graph
-                .find(&node.spec_id)
-                .filter(|_| !node.spec_id.is_empty())
-                .map(|at| graph.referrers(at))
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|&at| {
-                    let spec_id = &graph.nodes[at].id;
-                    requirements
-                        .iter()
-                        .find(|req| &req.spec_id == spec_id)
-                        .map(|req| req.id.clone())
-                });
-            for above in node.parent.clone().into_iter().chain(referrers) {
-                if above != n && seen.insert(above.clone()) {
-                    stack.push(above);
-                }
-            }
-        }
-        seen
-    }
-
     /// Workspace N: the repositories with their progress, coordination nodes, unresolved
     /// references, name collisions and the handoffs still waiting (2.12). No document nodes:
     /// `gsdv spec graph` shows the whole graph.

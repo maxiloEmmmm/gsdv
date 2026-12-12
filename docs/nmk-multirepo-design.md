@@ -783,4 +783,18 @@ func render(profiles)
 | O-56 | 树上 task 标题被截成「task-」「versi」 | 行内标记（交接、已阻塞、协同…）只给标题留 4 格 | 标题至少留 10 格（短标题按自身宽度），标记先退到短形式（⇢、×、⋈）再让位；未就绪的 ⚠ 仍只要求 4 格 |
 | O-56 | versi（6zrr）第三轮的交接一直没人打开，树上只有「交接」一个词 | 全局视图不含交接 | 全局视图加「待打开的交接」表（需求路径、说明首行、交接于）。交接本身是正常状态，不改 |
 
-- 已知限制：用户在某个 N 输入 `done`（为发出别的待发出项）时，这个 N 待确认区里等决策 / 变更的阻塞项也会被一起继续（K 不等结论继续）。通知已写明后果；是否让 `done` 跳过 `waits_for` 的阻塞项待定。
+- 已知限制：用户在某个 N 输入 `done`（为发出别的待发出项）时，这个 N 待确认区里等决策 / 变更的阻塞项也会被一起继续（K 不等结论继续）。通知已写明后果；是否让 `done` 跳过 `waits_for` 的阻塞项待定（已定：跳过，见第 20 节）。
+
+## 20. 第七轮架构改动（2026-12-12，用户确认 O-58 / O-59 都取 A）
+
+原则不变：只用现有事件与台账，不加监视、轮询；事件处理路径不做 git IO（快照提交取已加载的 `spec_heads`，同 O-54）。
+
+| # | 问题 | 修订 |
+|---|---|---|
+| O-58 | c34 plan 0 快照 4034262 写「格式待定」；00:28:49 bftc task N 写定契约，note 说「改动不会到 K」；00:29:33 用户 done 发出 d28，放行通知带答复正文到 k3，k3 照做；api N 随后提议 amend 重开 plan 0 | 决策答复算 plan 的规格来源：plan 依据 = 快照 + 已发 amend + 该 K 被放行时收到的决策答复。台账 `NmkChange::plan_answers[plan] = [{decision, from, worker, answer}]`，唯一写者 `NmkState::record_plan_answer`，唯一调用点是放行路径 `nmk_release_decision_waiters`（答复时，在 `nmk_auto_continue` 之前；按被放行 K 的 `dispatch_rounds` 记；M 自己的 hold 不记；撤回不记）。依据对之后的 plan 累计（`NmkChange::plan_basis_answers(plan)` 取不晚于该 plan 的，之后的 amend 覆盖它们）。读者：`show` 的 `spec.decisions`、派工与 K 恢复摘要的 `Spec of plan P` 行、交付说明（`answers_note`：「plan 依据包含放行时 K 收到的决策答复…不要为 K 已收到的答复再发 amend」）、O-48 过时草稿说明的对照口径。放行通知加一句「这条答复从此是本 plan 的规格依据之一」。spec edit 的 note 对在途变更写明「dX 的答复已经到 K（plan P 的规格依据）」/「dX 的答复将随放行到 K」与「文档里除这些答复之外的改动不会到 K」。k.md / n.md / m.md 同步 |
+| O-59 | 3538f0（orbit-common）写「格式见 task-due 协同契约」，契约在 orbit-api 的 bftc；c32 的 `show` 只给 orbit-common 一个提交；bftc 的 note 只点了同仓库的 c34 | 快照覆盖引用链：`NmkSpecSnapshot::references = [{node, commit, repo, document}]`，记录沿 References 逐层向上到达的每个协同节点（含其父级再被引用的）在其仓库的已加载提交。走查复用 O-57 的上层走查，抽到 `workspace/nmk/upper.rs`：`nmk_upper_walk` 返回（节点，Parent / Reference），`nmk_upper_nodes` 是它的集合；seen-guard 防环。所在仓库没有规格检出的协同节点不记。`show` 的 `spec.references` 每条给 `read`（`git -C 仓库 show 提交:文档`）与 `files`；派工 / 恢复摘要的 spec 行同样列出。spec edit 的 note 覆盖所有仓库里引用链下游的在途 plan：变更的 step 就是被改节点，或被改节点在它的上层走查里；每条写「cN（仓库）正由 kX 按 plan P…」；变更不是改动方自己的时，写明由它的 N（路径）经 `notify` 得知后和用户决定 amend |
+| 补充 | 用户在 N 输入 `done`（为发出别的待发出项）时，等 dX / 等 cN 的阻塞项也被继续，K 不等结论继续 | `done` 只继续 `waits_for` 为空的阻塞项（回车时取候选与执行时都过滤）；等待型阻塞项由自动放行负责，单条 [Continue] 仍可让 K 不等直接继续。阻塞通知（`nmk_hold_settles`）改为「在这里输入 done 不会动它；不要让用户点 [Continue]」，n.md 同步 |
+
+- 取舍：答复按被放行 K 当时被派的 plan 记，而不是变更的 `plan_round()`：K 放行后继续做的是它被派的那个 plan；amend 已开新 plan 时，旧 plan 的答复照样进入新 plan 的依据（累计）。
+- 取舍：快照的 `references` 只记经 References 到达的节点；它们的父级（project / 仓库根）和 step 自己的父级都在同一提交里，由该仓库的 `files` 覆盖，不逐个列出。
+- 已知限制：回复区 / 待确认区阻塞项的标题仍是「点继续或输入 done 重试」；全部是等待型时这句话对 `done` 不准确，等待型的行本身以「等 dX / 等 cN」开头。
