@@ -40,7 +40,8 @@ impl uiloop::Handler<AppEvent> for AppEventHandler<'_> {
         // The route may have changed while Alt stayed held during this batch.
         self.app.enqueue_workspace_action_visibility(self.ctx);
         // 切换标签页 / 视图是检查时机：路由变了就检查新路由的可见文件。
-        self.app.ctl.queue_route_file_check();
+        // The NMK canvas keeps its view in core (the key there covers it): no frontend key.
+        self.app.ctl.queue_route_file_check(0);
         if let Some(delay) = self.app.ctl.next_update_delay() {
             loop_ctx.wake_after(delay);
         }

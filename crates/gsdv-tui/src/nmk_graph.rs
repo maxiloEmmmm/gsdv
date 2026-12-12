@@ -215,6 +215,17 @@ fn move_cursor(key: KeyCode, cursor: &mut usize, count: usize, page: usize) -> b
 }
 
 impl NmkGraph {
+    /// The selected Workflow path as node IDs, e.g. ["orbit-web", "n-…-cmyr"] after picking
+    /// orbit-web in the top bar; a different path is a view switch (O-71).
+    pub fn selection(&self) -> Vec<&str> {
+        self.columns
+            .path()
+            .iter()
+            .filter_map(|&index| self.nodes.get(index))
+            .map(|node| node.id.as_str())
+            .collect()
+    }
+
     /// Update navigation before the next input, e.g. Right followed immediately by Down.
     pub fn sync(&mut self, graph: &gsdv_core::nmk_canvas::Graph, active: &str) {
         let nodes = &graph.nodes;

@@ -14,8 +14,38 @@ mod workspace_n;
 pub use input::NmkInput;
 pub use terminal::{UNDELIVERED, worktree_wait_status};
 
-/// Note re-sent to an agent whose turn a save of the NMK settings cut off (O-63).
-const SETTINGS_STOP_NOTE: &str = "上一轮因 NMK 设置变更被结束（gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。";
+/// Which settings change restarted a node (O-63 / O-70); written as the `scope` of its `stop`
+/// row and named in the note a cut-off turn gets back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workspace::nmk) enum SettingsChange {
+    /// The NMK settings (shared models, efforts, providers) were saved.
+    Workspace,
+    /// The node's own model, model provider or CLI was set from its menu.
+    Node,
+}
+
+impl SettingsChange {
+    /// The journal's `scope`, e.g. Node -> "node".
+    pub(in crate::workspace::nmk) fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Node => "node",
+        }
+    }
+
+    /// The note re-sent first to an agent whose turn this change cut off.
+    /// Example: Node -> 「上一轮因这个节点的设置变更被结束…」.
+    pub(in crate::workspace::nmk) fn note(self) -> &'static str {
+        match self {
+            Self::Workspace => {
+                "上一轮因 NMK 设置变更被结束（gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。"
+            }
+            Self::Node => {
+                "上一轮因这个节点的设置变更被结束（用户改了它的模型 / provider，gsdv 按新设置重启了进程）：接着做被打断的事；先看台账与工作区现状，已经成功的命令不要重复。"
+            }
+        }
+    }
+}
 
 /// Runtime state for one workspace. Example: closing a drawer keeps its process alive.
 #[derive(Default)]
@@ -494,26 +524,13 @@ impl WorkspaceRuntime {
         });
         // Stopping for the new settings is a stop like any other (O-63): journaled with its
         // reason, and a turn it cuts off is handled like an interrupted one (batch re-sent).
-        for (id, node) in &view.live {
-            if node.host.as_ref().is_none_or(|host| host.has_exited()) {
-                continue;
-            }
-            crate::nmk_journal::record(
-                path,
-                crate::nmk_journal::NmkEvent::Stop,
-                serde_json::json!({"agent": id, "reason": crate::nmk_journal::STOP_SETTINGS,
-                    "busy": node.busy}),
-            );
-            let mailbox = view.mailboxes.entry(id.clone()).or_default();
-            // Only a turn still running is cut off; an ended one already consumed its batch.
-            let batch = std::mem::take(&mut mailbox.unconfirmed);
-            if node.busy {
-                let note = crate::nmk_mailbox::MailEntry::recovery(SETTINGS_STOP_NOTE.to_owned());
-                let mut again = vec![note];
-                again.extend(batch);
-                mailbox.requeue(again);
+        let live: Vec<String> = view.live.keys().cloned().collect();
+        for id in live {
+            if self.nmk_host_running(index, &id) {
+                self.stop_nmk_node_for_settings(index, &id, SettingsChange::Workspace);
             }
         }
+        let view = self.slots[index].nmk.get_or_insert_default();
         // Invalidate old capabilities and pending launches before issuing any recovery turns.
         view.live.clear();
         view.statuses.clear();
@@ -1638,5 +1655,26 @@ impl WorkspaceRuntime {
                 host.set_event_repaint_enabled(false);
             }
         }
+    }
+
+    /// A key of what the NMK canvas of a workspace shows: the open node, the previewed step,
+    /// the workflow node, the manager tab and the expanded branches; 0 without a canvas. A
+    /// different key is a view switch, a moment for the file check (O-71).
+    /// Example: opening n-…-e4f699 and closing it again (F7) give two different keys.
+    pub fn nmk_view_key(&self, path: &Path) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let Some(view) = self.nmk_view(path) else {
+            return 0;
+        };
+        let mut hasher = std::hash::DefaultHasher::new();
+        (
+            &view.selected,
+            &view.preview_step,
+            &view.workflow_node,
+            &view.active_manager,
+            &view.expanded,
+        )
+            .hash(&mut hasher);
+        hasher.finish()
     }
 }

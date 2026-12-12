@@ -1480,8 +1480,8 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
         tui.sync_spotlight_rank_target(app);
         tui.sync_image_gallery_layer(app);
-        // 切换工作区 / 视图是检查时机：路由变了就检查新路由的可见文件。
-        app.ctl.queue_route_file_check();
+        // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
+        app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
         tui.sync_layout_and_terminals(app, ctx);
         tui.sync_markdown_workbenches(app);
