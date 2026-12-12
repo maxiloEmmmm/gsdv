@@ -214,9 +214,29 @@ pub const fn ho(x: i32) -> i32 {
 }
 
 impl Globals {
-    /// §114 `print_word` — `procedure print_word(w:memory_word);`
+    /// §114 `print_word` (debug): prints `w` in all ways.
+    /// Example: `print_word(MemoryWord(5))` -> `5 0.00008 …`.
     pub fn print_word(&mut self, w: MemoryWord) {
-        let _ = (w,);
-        self.unported(114)
+        self.print_int(w.int());
+        self.print_char(b' ' as i32);
+        self.print_scaled(w.sc());
+        self.print_char(b' ' as i32);
+        self.print_scaled(round(UNITY as f64 * float(w.gr())));
+        self.print_ln();
+        self.print_int(w.lh());
+        self.print_char(b'=' as i32);
+        self.print_int(w.b0());
+        self.print_char(b':' as i32);
+        self.print_int(w.b1());
+        self.print_char(b';' as i32);
+        self.print_int(w.rh());
+        self.print_char(b' ' as i32);
+        self.print_int(w.b0());
+        self.print_char(b':' as i32);
+        self.print_int(w.b1());
+        self.print_char(b':' as i32);
+        self.print_int(w.b2());
+        self.print_char(b':' as i32);
+        self.print_int(w.b3());
     }
 }

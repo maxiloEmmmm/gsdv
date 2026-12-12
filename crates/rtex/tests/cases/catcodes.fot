@@ -1,0 +1,10 @@
+This is rtex, Version 3.141592653 (INITEX)
+(catcodes.tex
+[AZz] [\foo] [AB] [XX\ X] [a b c] \par [ab] [T]
+! Text line contains an invalid character.
+l.24 \message{^^?
+                 }
+[ok] [undefined] )
+(see the transcript file for additional information)
+No pages of output.
+Transcript written on catcodes.log.

@@ -1,0 +1,28 @@
+% get_next and the catcode state machine (tex.web §332-§365).
+% INITEX catcodes (§232): only \ % space ^^M letters ^^@ ^^? are set.
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \catcode`\^=7
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+% §352: ^^ followed by two lowercase hex digits, or by one character.
+\message{[^^41^^5a^^7a]}
+\message{[\string^^5cfoo]}
+% §355: ^^ inside a control word is reduced before the hash lookup.
+\def\ab{AB}\message{[\a^^62]}
+% §354: a control word puts the state into skip_blanks, a control symbol
+% into mid_line (only a space after it survives).
+\def\x{X}\message{[\x   \x\ \x]}
+% §347/§348: mid_line+spacer emits one space; car_ret emits a space.
+\def\y#1{[#1]}\message{\y{a  b
+c}}
+% §351: an empty line becomes \par.
+\long\def\z#1{\message{\meaning#1}}\z
+
+% §345: ignored character (^^@ has catcode 9) vanishes.
+\message{[a^^@b]}
+% §353: an active character.
+\catcode`\~=13 \def~{T}\message{[~]}
+% §346: an invalid character (^^? has catcode 15).
+\message{^^?}
+% §356: control sequence names stop at a nonletter.
+\catcode`\@=11 \def\a@b{ok}\message{[\a@b]}\catcode`\@=12
+\message{[\meaning\a]}
+\end

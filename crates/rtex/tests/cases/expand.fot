@@ -1,0 +1,23 @@
+This is rtex, Version 3.141592653 (INITEX)
+(expand.tex
+[A] [[]A] macro:->\a A A
+> \zz=\relax.
+<recently read> \zz 
+                    
+l.12 \expandafter\show\csname zz\endcsname
+                                          
+\relax
+! Missing \endcsname inserted.
+<to be read again> 
+                   \relax 
+l.15 \message{\csname x\relax
+                              y\endcsname}
+\x \relax y\endcsname  \a~ \ 42-511 mmmcmxcixiv 21474836479797
+-17,-1.25pt,1.0pt plus -2.0fil x##y \uppercase {abcA} \lowercase {XyZ}
+! Undefined control sequence.
+l.27 \message{\undefined
+                        }
+ )
+(see the transcript file for additional information)
+No pages of output.
+Transcript written on expand.log.

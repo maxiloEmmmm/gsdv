@@ -1,0 +1,38 @@
+% Macro definition and parameter matching (tex.web §389-§401, §473-§479,
+% §1218, §1221).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+\count0=1 % plain.tex starts with \pageno=1; keeps [1] comparable with Tectonic
+% §391-§394 undelimited and delimited parameters; §400 braces stripped.
+\def\a#1#2.#3;{[#1|#2|#3]}
+\message{\a x{yz}w.{q};}
+% §393 blank spaces are skipped before undelimited arguments.
+\message{\a  p q .r;}
+% §397 a partial delimiter match is fed back into the argument.
+\def\b#1ab{[#1]}\message{\b aaab}
+% §476 #{ makes the brace a delimiter that is put back.
+\def\c#1#{[#1]}\message{\c xy{z}}
+% §479 ## gives a macro parameter character in the body.
+\def\d{\def\e##1{(##1)}}\d\message{\e5 \meaning\e}
+% §1218 \edef expands; \noexpand keeps a token.
+\def\f{F}\edef\g{\f\noexpand\f}\message{\meaning\g}
+% §1221 \let and \futurelet.
+\let\h=\f \message{\meaning\h}
+\futurelet\i\message{\meaning\i}
+% §1218 \long, \outer, \global prefixes in \meaning.
+\long\outer\def\j{}\message{\expandafter\meaning\noexpand\j}
+{\gdef\k{K}}\message{\k}
+% §395 an extra right brace in an argument.
+\message{\a x}.;}
+% §396 a \par ends a non-long argument.
+\def\l#1{}\l{a
+
+b}
+% §398 a macro that doesn't match its definition.
+\def\m.{}\m x
+% §476 nine parameters at most, numbered consecutively.
+\def\n#1#3{}
+% §479 an illegal parameter number in the body.
+\def\o#1{#2}
+\message{\meaning\o}
+\end

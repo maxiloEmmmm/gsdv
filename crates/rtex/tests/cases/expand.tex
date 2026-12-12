@@ -1,0 +1,28 @@
+% Expansion primitives (tex.web §366-§386, §464-§472, §1288-§1289).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1 \showboxdepth=1 \showboxbreadth=5
+% §368 \expandafter
+\def\a{A}\def\b#1{[#1]}
+\message{\expandafter\b\a}
+\message{\expandafter\expandafter\expandafter\b\expandafter\b\a}
+% §369 \noexpand in an \edef, and \meaning of a \noexpand'ed token (§358).
+\edef\c{\noexpand\a\a}\message{\meaning\c}
+% §372-§374 \csname, including an undefined name that becomes \relax.
+\message{\csname a\endcsname}
+\expandafter\show\csname zz\endcsname
+\message{\expandafter\meaning\csname\endcsname}
+% §373 a nonexpandable token inside \csname.
+\message{\csname x\relax y\endcsname}
+% §472 \string, \number, \romannumeral, \meaning
+\message{\string\a \string~ \string\  \number 0042 \number-'777}
+\message{\romannumeral 3999 \romannumeral 0 \romannumeral-5 \romannumeral 4}
+\message{\number"7FFFFFFF \number`\a \number`a}
+% §465 \the
+\count3=-17 \dimen2=-1.25pt \skip4=1pt plus-2fil
+\message{\the\count3,\the\dimen2,\the\skip4}
+\toks0={x#y}\message{\the\toks0}
+% §1288 \uppercase and \lowercase
+\message{\uppercase{abc\a} \lowercase{XyZ}}
+% §370 undefined control sequence
+\message{\undefined}
+\end

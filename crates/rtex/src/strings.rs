@@ -39,7 +39,6 @@ impl From<&'static str> for PStr {
 /// values (`self.s("...")`); `get_strings_started` preloads them (§51).
 pub(crate) const POOL: &[&str] = &[
     "",
-    "???",
     ".tex",
     ".log",
     ".dvi",
@@ -54,7 +53,6 @@ pub(crate) const POOL: &[&str] = &[
     "TeXinputs/",
     "TeXfonts/",
     ".tfm",
-    "write",
     "endtemplate",
 ];
 

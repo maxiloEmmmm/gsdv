@@ -56,10 +56,16 @@ procedures and state transitions as they are, section by section.
 - **Strings.** A WEB string constant passed where tex.web expects a
   `str_number` is a Rust `&'static str`; `strings::PStr` carries either kind
   (`print("=")` takes the one-character path of §59 just as TANGLE's output
-  does). Help lines are `[&'static str; 6]`. Constants that tex.web stores
-  as pool strings (primitive names, `".tex"`, `"nullfont"`, …) are entered
-  into `str_pool` by `get_strings_started` (§47/§51 stand-in for
-  `TEX.POOL`), so they lie below `init_str_ptr`.
+  does). Help lines are `[&'static str; 6]`, set with `self.help(&[..])` in
+  WEB order (§79). Constants that tex.web stores as pool strings
+  (`".tex"`, `"nullfont"`, `" (INITEX)"`, …) are listed in the `POOL`
+  table of the module that uses them; `strings::POOL_STRINGS` joins all
+  tables in chapter order, `self.s("…")` returns the compile-time number
+  (`256+k`, as TANGLE would), and `get_strings_started` enters them in that
+  order (§47/§51 stand-in for `TEX.POOL`), so they lie below
+  `init_str_ptr`. Primitive names enter the pool through `primitive`
+  (§264), which keeps `id_lookup`'s copy instead of the identical TANGLE
+  constant; frozen copies (`text(frozen_relax):="relax"`) share it.
 - **Non-local `goto`.** `goto end_of_TEX` / `goto final_end` (§6, §81)
   unwind with `std::panic::panic_any(errors::JumpOut(label))`;
   `Globals::tex_main` (§1332) catches it and continues at the label. Local
@@ -69,6 +75,16 @@ procedures and state transitions as they are, section by section.
   `io::InFile` (`TermIn`, `Input(i)`, `Read(i)`).
 - **Not yet ported code** calls `self.unported(N)` with the tex.web section
   number: a fatal stop that names the section, never silent output.
+- **Integer overflow.** Pascal `integer` overflow (e.g. `\advance` past
+  2^31-1, negating -2^31) wraps as in the 32-bit C implementations of TeX
+  (`wrapping_*` in `arith.rs` and the scanner); tex.web's own overflow
+  checks (`arith_error`, `Number too big`, …) are kept unchanged.
+- **System-dependent choices** (each marked in its section): file areas
+  use `/` (§516) and the standard areas are `TeXinputs/`, `TeXfonts/`,
+  `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
+  system clock in UTC (§241); the first line may come from the command line
+  (§37); `xchr`/`xord` are exactly §21–§24 (bytes outside 32..126 read as
+  `invalid_code`, as tex.web specifies); the terminal is stdout/stdin.
 - **`init`/`stat`/`debug`.** rtex is INITEX with statistics (`init…tini`
   and `stat…tats` compiled in, as tripman requires); `debug…gubed` code is
   behind the cargo feature `debug`.
@@ -134,7 +150,48 @@ procedures and state transitions as they are, section by section.
 
 ## Progress
 
-Skeleton: all global variables, the core data structures, every numeric
-`@d` constant, the field accessors of §118–§159, §221–§247, §256, §268,
-§200/§203, §214, §489, and a stub (`unported(N)`) for every tex.web
-procedure.
+Every procedure of tex.web §1–§1379 is ported (no `unported(N)` stub is
+left). The chapters were ported in parallel and merged; this phase covered
+§1–§538 (except the font, DVI and typesetting chapters), §1029–§1054
+(`main_control` with the whole §1045 dispatch and the inner loop),
+§1208–§1298 (`prefixed_command`, assignments, `\message`, `\show…`) and
+§1330–§1337 (`initialize`, `init_prim` with all 325 primitives in WEB
+order, `final_cleanup`, `close_files_and_terminate`), plus every fragment
+that WEB splices into those procedures from later chapters (`print_cmd_chr`
+cases, special list heads, `Set initial values`, …).
+
+### Tests
+
+`cargo test` (in `crates/rtex`) runs `tests/compare.rs`: each
+`tests/cases/NAME.tex` is an INITEX-level input using primitives only; its
+terminal output and transcript (after the banner line) must equal
+`NAME.fot` and `NAME.log`. The cases cite the tex.web sections they
+exercise (`catcodes`, `macros`, `expand`, `conditionals`, `groups`,
+`registers`, `show`, `errors`). `RTEX_BLESS=1 cargo test` rewrites the
+expected files.
+
+`tests/e2e/third_party/rtex_tectonic.sh` reruns the cases with Tectonic
+(XeTeX, plain format, `-Z continue-on-errors`): `catcodes`, `conditionals`,
+`expand` and `macros` agree line for line; the other cases differ only
+where XeTeX/e-TeX/plain.tex differ from tex.web INITEX (listed in the
+script).
+
+### Towards the trip test
+
+The trip test (tripman.tex) is not run yet. Missing pieces:
+
+1. `trip.tfm`: tripman builds it from `trip.pl` with PLtoTF (TeXware, not
+   tex.web); rtex has no PLtoTF, so the TFM must be produced elsewhere or
+   PLtoTF ported.
+2. A trip driver: build with `--features trip`, run the two INITEX passes
+   (`tripin.log`: `\input trip` after an empty `**` line, ending in
+   `\dump`; then `&trip  trip`) and compare `tripin.log`, `trip.log`,
+   `trip.fot` with the masters; compare `trip.dvi` through DVItype
+   (`trip.typ`), which is also TeXware.
+3. End-to-end checks of the chapters ported in parallel, which so far
+   only have their own E2E checks: format dumping and loading (§1299–§1329),
+   hyphenation patterns and exceptions (§919–§966), alignment, math and the
+   page builder against `trip.log`.
+4. Allowed trip differences (tripman step 5): dates, glue set ratios,
+   string counts (rtex's pool holds only the constants used as
+   `str_number`, not TANGLE's ~1000 strings) and capacity values.

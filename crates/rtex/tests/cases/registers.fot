@@ -1,0 +1,53 @@
+This is rtex, Version 3.141592653 (INITEX)
+(registers.tex
+[511,255,65,-12] [72.26999pt,12.0pt,28.45274pt,2.84526pt,1.00374pt]
+[1.07pt,12.8401pt,1.0pt,36.135pt,1.5pt] [5.0pt]
+[1.0pt plus 2.0fill minus 3.0fil][-1.0pt plus -2.0fill minus -3.0fil]
+[1.0mu plus 2.0mu] [3] [3.33333pt] [3.0pt plus 3.0fill minus 1.0pt]
+[6.0pt plus 6.0fill minus 2.0pt]
+! Arithmetic overflow.
+l.26 ...6=2147483647 \multiply\count6 by 2
+                                          
+! Arithmetic overflow.
+l.27 \count6=1 \divide\count6 by 0
+                                  
+[9,\count7,\dimen7,\skip7,\toks7] [\char"41,\mathchar"7161,65]
+! Number too big.
+l.34 \count8=2147483648
+                       
+! Dimension too large.
+l.35 \dimen8=16384pt
+                    
+! Missing number, treated as zero.
+<to be read again> 
+                   x
+l.36 \count8=x
+              
+! Illegal unit of measure (pt inserted).
+<to be read again> 
+                   z
+l.38 \dimen8=3z
+               z
+! Illegal unit of measure (replaced by filll).
+l.39 \skip8=0pt plus 1fillll
+                            
+! Bad register code (256).
+<to be read again> 
+                   =
+l.41 \count256=
+               1
+! Bad character code (300).
+<to be read again> 
+                   =
+l.42 \catcode300=
+                 1
+! Invalid code (16), should be in the range 0..15.
+l.43 \catcode`a=16
+                  
+> 0.0pt.
+l.45 \skip9=0pt plus 0pt \showthe\skip9
+                                       
+[1.511.255.65.-12.3.1.9] )
+(see the transcript file for additional information)
+Output written on registers.dvi (1 page, 128 bytes).
+Transcript written on registers.log.

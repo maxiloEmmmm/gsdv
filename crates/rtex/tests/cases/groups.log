@@ -1,0 +1,48 @@
+**groups
+(groups.tex
+[2] [1] [3] [3] [5] [5] A B B [7]{restoring \c=undefined}
+{restoring \count1=5}
+! Too many }'s.
+l.20 }
+      
+You've closed more groups than you opened.
+Such booboos are generally harmless, so keep going.
+
+! Extra }, or forgotten \endgroup.
+l.21 \begingroup }
+                  
+I've deleted a group-closing symbol because it seems to be
+spurious, as in `$x}$'. But perhaps the } is legitimate and
+you forgot something else, as in `\hbox{$x}'. In such cases
+the way to recover is to insert both the forgotten and the
+deleted material, e.g., by typing `I$}'.
+
+! Missing } inserted.
+<inserted text> 
+                }
+<to be read again> 
+                   \endgroup 
+l.23 {\endgroup
+               }
+I've inserted something that you may have forgotten.
+(See the <inserted text> above.)
+With luck, this will get me unwedged. But if you
+really didn't forget anything, try typing `2' now; then
+my insertion and my current dilemma will both disappear.
+
+! Extra \endgroup.
+<recently read> \endgroup 
+                          
+l.23 {\endgroup
+               }
+Things are pretty mixed up, but I think the worst is over.
+
+! Too many }'s.
+l.23 {\endgroup}
+                
+You've closed more groups than you opened.
+Such booboos are generally harmless, so keep going.
+
+ )
+(\end occurred inside a group at level 2)
+No pages of output.
