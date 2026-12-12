@@ -94,73 +94,144 @@ pub const PENALTY_NODE: i32 = 12;
 pub const UNSET_NODE: i32 = 13;
 
 impl Globals {
-    /// §136 `new_null_box` — `function new_null_box:pointer;`
+    /// §136 `new_null_box`: creates a new box node (an empty `hlist_node`).
+    /// Example: `new_null_box()` -> width/depth/height 0, `list_ptr=null`.
     pub fn new_null_box(&mut self) -> i32 {
-        self.unported(136)
+        let p = self.get_node(BOX_NODE_SIZE);
+        self.set_type(p, HLIST_NODE);
+        self.set_subtype(p, MIN_QUARTERWORD);
+        self.set_width(p, 0);
+        self.set_depth(p, 0);
+        self.set_height(p, 0);
+        self.set_shift_amount(p, 0);
+        self.set_list_ptr(p, NULL);
+        self.set_glue_sign(p, NORMAL);
+        self.set_glue_order(p, NORMAL);
+        self.set_glue_set(p, 0.0); // set_glue_ratio_zero
+        p
     }
 
-    /// §139 `new_rule` — `function new_rule:pointer;`
+    /// §139 `new_rule`: a rule node with running dimensions.
+    /// Example: `new_rule()` -> width/depth/height `null_flag`.
     pub fn new_rule(&mut self) -> i32 {
-        self.unported(139)
+        let p = self.get_node(RULE_NODE_SIZE);
+        self.set_type(p, RULE_NODE);
+        self.set_subtype(p, 0); // the subtype is not used
+        self.set_width(p, NULL_FLAG);
+        self.set_depth(p, NULL_FLAG);
+        self.set_height(p, NULL_FLAG);
+        p
     }
 
-    /// §144 `new_ligature` — `function new_ligature(f,c:quarterword; q:pointer):pointer;`
+    /// §144 `new_ligature`: a ligature node for font `f`, character `c`
+    /// and original characters `q`. Example: `fi` ligature over `f`,`i`.
     pub fn new_ligature(&mut self, f: i32, c: i32, q: i32) -> i32 {
-        let _ = (f, c, q);
-        self.unported(144)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, LIGATURE_NODE);
+        self.set_font(self.lig_char(p), f);
+        self.set_character(self.lig_char(p), c);
+        self.set_lig_ptr(p, q);
+        self.set_subtype(p, 0);
+        p
     }
 
-    /// §144 `new_lig_item` — `function new_lig_item(c:quarterword):pointer;`
+    /// §144 `new_lig_item`: an item of the `lig_stack`.
+    /// Example: `new_lig_item(c)` -> `character=c`, `lig_ptr=null`.
     pub fn new_lig_item(&mut self, c: i32) -> i32 {
-        let _ = (c,);
-        self.unported(144)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_character(p, c);
+        self.set_lig_ptr(p, NULL);
+        p
     }
 
-    /// §145 `new_disc` — `function new_disc:pointer;`
+    /// §145 `new_disc`: creates an empty `disc_node`.
+    /// Example: `new_disc()` -> `replace_count=0`, empty pre/post break.
     pub fn new_disc(&mut self) -> i32 {
-        self.unported(145)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, DISC_NODE);
+        self.set_replace_count(p, 0);
+        self.set_pre_break(p, NULL);
+        self.set_post_break(p, NULL);
+        p
     }
 
-    /// §147 `new_math` — `function new_math(w:scaled;s:small_number):pointer;`
+    /// §147 `new_math`: a math node of width `w` and subtype `s`.
+    /// Example: `new_math(0, before)`.
     pub fn new_math(&mut self, w: i32, s: i32) -> i32 {
-        let _ = (w, s);
-        self.unported(147)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, MATH_NODE);
+        self.set_subtype(p, s);
+        self.set_width(p, w);
+        p
     }
 
-    /// §151 `new_spec` — `function new_spec(p:pointer):pointer;`
+    /// §151 `new_spec`: duplicates a glue specification.
+    /// Example: `new_spec(zero_glue)` -> a fresh `0pt` spec, ref count null.
     pub fn new_spec(&mut self, p: i32) -> i32 {
-        let _ = (p,);
-        self.unported(151)
+        let q = self.get_node(GLUE_SPEC_SIZE);
+        self.mem[q] = self.mem[p];
+        self.set_glue_ref_count(q, NULL);
+        self.set_width(q, self.width(p));
+        self.set_stretch(q, self.stretch(p));
+        self.set_shrink(q, self.shrink(p));
+        q
     }
 
-    /// §152 `new_param_glue` — `function new_param_glue(n:small_number):pointer;`
+    /// §152 `new_param_glue`: a glue node for glue parameter number `n`.
+    /// Example: `new_param_glue(baseline_skip_code)`.
     pub fn new_param_glue(&mut self, n: i32) -> i32 {
-        let _ = (n,);
-        self.unported(152)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, GLUE_NODE);
+        self.set_subtype(p, n + 1);
+        self.set_leader_ptr(p, NULL);
+        let q = self.glue_par(n); // §224 Current mem equivalent of glue parameter number n
+        self.set_glue_ptr(p, q);
+        self.add_glue_ref(q);
+        p
     }
 
-    /// §153 `new_glue` — `function new_glue(q:pointer):pointer;`
+    /// §153 `new_glue`: an anonymous glue node pointing to spec `q`.
+    /// Example: `new_glue(fil_glue)`.
     pub fn new_glue(&mut self, q: i32) -> i32 {
-        let _ = (q,);
-        self.unported(153)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, GLUE_NODE);
+        self.set_subtype(p, NORMAL);
+        self.set_leader_ptr(p, NULL);
+        self.set_glue_ptr(p, q);
+        self.add_glue_ref(q);
+        p
     }
 
-    /// §154 `new_skip_param` — `function new_skip_param(n:small_number):pointer;`
+    /// §154 `new_skip_param`: a glue node with a fresh copy of glue
+    /// parameter `n`; `temp_ptr` points to the new spec.
+    /// Example: `new_skip_param(split_top_skip_code)`.
     pub fn new_skip_param(&mut self, n: i32) -> i32 {
-        let _ = (n,);
-        self.unported(154)
+        let g = self.glue_par(n);
+        self.temp_ptr = self.new_spec(g);
+        let p = self.new_glue(self.temp_ptr);
+        self.set_glue_ref_count(self.temp_ptr, NULL);
+        self.set_subtype(p, n + 1);
+        p
     }
 
-    /// §156 `new_kern` — `function new_kern(w:scaled):pointer;`
+    /// §156 `new_kern`: a kern node having width `w`.
+    /// Example: `new_kern(-65536)`.
     pub fn new_kern(&mut self, w: i32) -> i32 {
-        let _ = (w,);
-        self.unported(156)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, KERN_NODE);
+        self.set_subtype(p, NORMAL);
+        self.set_width(p, w);
+        p
     }
 
-    /// §158 `new_penalty` — `function new_penalty(m:integer):pointer;`
+    /// §158 `new_penalty`: a penalty node of penalty `m`.
+    /// Example: `new_penalty(inf_penalty)`.
     pub fn new_penalty(&mut self, m: i32) -> i32 {
-        let _ = (m,);
-        self.unported(158)
+        let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_type(p, PENALTY_NODE);
+        self.set_subtype(p, 0); // the subtype is not used
+        self.set_penalty(p, m);
+        p
     }
 }
 

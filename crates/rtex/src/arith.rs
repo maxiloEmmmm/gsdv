@@ -57,6 +57,19 @@ pub fn round(r: f64) -> i32 {
     r.round() as i32
 }
 
+/// Pascal `odd(x)`: is `x` odd (also for negative `x`)?
+/// Example: `odd(3) -> true`, `odd(-3) -> true`, `odd(0) -> false`.
+#[inline]
+pub const fn odd(x: i32) -> bool {
+    x % 2 != 0
+}
+/// Pascal `trunc(r)`: the integer part of `r`, truncated toward zero.
+/// Example: `trunc(2.7) -> 2`, `trunc(-2.7) -> -2`.
+#[inline]
+pub fn trunc(r: f64) -> i32 {
+    r.trunc() as i32
+}
+
 impl Globals {
     /// §100 `half`: half of an integer, rounding odd values up.
     /// Example: `half(3) -> 2`, `half(-3) -> -1`.
