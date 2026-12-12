@@ -6,8 +6,6 @@
 //! their index ranges through [`PArray`]. The single owner of all TeX
 //! state is the one `Globals` value created by [`Globals::new`].
 
-use std::collections::HashMap;
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -84,10 +82,6 @@ pub struct Globals {
     pub init_pool_ptr: i32,
     /// §39 `init_str_ptr`: the starting value of `str_ptr`.
     pub init_str_ptr: i32,
-    /// §50 stand-in: TANGLE assigns pool numbers to WEB string constants at
-    /// compile time; rtex records the number given to each literal when
-    /// `get_strings_started` preloads it (see `strings.rs`).
-    pub str_literals: HashMap<&'static str, i32>,
     /// §54 `log_file`: transcript of TeX session.
     pub log_file: AlphaFile,
     /// §54 `selector`: where to print a message.
@@ -731,7 +725,6 @@ impl Globals {
             str_ptr: 0,
             init_pool_ptr: 0,
             init_str_ptr: 0,
-            str_literals: HashMap::new(),
             log_file: AlphaFile::Closed,
             selector: 0,
             dig: [0; 23],
@@ -1039,9 +1032,375 @@ impl Globals {
 
     /// §8 `initialize`: "this procedure gets things started properly";
     /// runs every `Set initial values of key variables` fragment and, as
-    /// INITEX, every `Initialize table entries` fragment.
+    /// INITEX, every `Initialize table entries` fragment, in section order.
     /// Example: `g.initialize(); g.interaction -> error_stop_mode`.
     pub fn initialize(&mut self) {
-        self.unported(8)
+        // ---- Set initial values of key variables ----
+        // §21 xchr for the printable ASCII characters
+        for i in 0o40..=0o176 {
+            self.xchr[i] = i as u8;
+        }
+        // §23
+        for i in 0..=0o37 {
+            self.xchr[i] = b' ';
+        }
+        for i in 0o177..=0o377 {
+            self.xchr[i] = b' ';
+        }
+        // §24
+        for i in FIRST_TEXT_CHAR..=LAST_TEXT_CHAR {
+            self.xord[i] = INVALID_CODE;
+        }
+        for i in 0o200..=0o377 {
+            let c = self.xchr[i] as i32;
+            self.xord[c] = i;
+        }
+        for i in 0..=0o176 {
+            let c = self.xchr[i] as i32;
+            self.xord[c] = i;
+        }
+        // §74
+        self.interaction = ERROR_STOP_MODE;
+        // §77
+        self.deletions_allowed = true;
+        self.set_box_allowed = true;
+        self.error_count = 0; // history is initialized elsewhere
+        // §80
+        self.help_ptr = 0;
+        self.use_err_help = false;
+        // §97
+        self.interrupt = 0;
+        self.ok_to_interrupt = true;
+        // §166 (debug)
+        self.was_mem_end = MEM_MIN; // indicate that everything was previously free
+        self.was_lo_max = MEM_MIN;
+        self.was_hi_min = MEM_MAX;
+        self.panicking = false;
+        // §215
+        self.nest_ptr = 0;
+        self.max_nest_stack = 0;
+        self.cur_list.mode_field = VMODE;
+        self.cur_list.head_field = CONTRIB_HEAD;
+        self.cur_list.tail_field = CONTRIB_HEAD;
+        self.cur_list.aux_field.set_sc(IGNORE_DEPTH); // prev_depth
+        self.cur_list.ml_field = 0;
+        self.cur_list.pg_field = 0;
+        self.shown_mode = 0;
+        // §991 Start a new current page
+        self.page_contents = EMPTY;
+        self.page_tail = PAGE_HEAD;
+        self.set_link(PAGE_HEAD, NULL);
+        self.last_glue = MAX_HALFWORD;
+        self.last_penalty = 0;
+        self.last_kern = 0;
+        self.page_so_far[7] = 0; // page_depth
+        self.page_max_depth = 0;
+        // §254
+        for k in INT_BASE..=EQTB_SIZE {
+            self.xeq_level[k] = LEVEL_ONE;
+        }
+        // §257
+        self.no_new_control_sequence = true; // new identifiers are usually forbidden
+        self.set_next(HASH_BASE, 0);
+        self.set_text(HASH_BASE, 0);
+        for k in HASH_BASE + 1..UNDEFINED_CONTROL_SEQUENCE {
+            self.hash[k] = self.hash[HASH_BASE];
+        }
+        // §272
+        self.save_ptr = 0;
+        self.cur_level = LEVEL_ONE;
+        self.cur_group = BOTTOM_LEVEL;
+        self.cur_boundary = 0;
+        self.max_save_stack = 0;
+        // §287
+        self.mag_set = 0;
+        // §383
+        self.cur_mark = [NULL; 5];
+        // §439
+        self.cur_val = 0;
+        self.cur_val_level = INT_VAL;
+        self.radix = 0;
+        self.cur_order = NORMAL;
+        // §481
+        for k in 0..=16 {
+            self.read_open[k] = CLOSED;
+        }
+        // §490
+        self.cond_ptr = NULL;
+        self.if_limit = NORMAL;
+        self.cur_if = 0;
+        self.if_line = 0;
+        // §521
+        for (k, &b) in TEX_FORMAT_DEFAULT.iter().enumerate() {
+            self.tex_format_default[k as i32 + 1] = b;
+        }
+        // §551
+        for k in FONT_BASE..=FONT_MAX {
+            self.font_used[k] = false;
+        }
+        // §556
+        self.null_character = MemoryWord::qqqq(
+            MIN_QUARTERWORD,
+            MIN_QUARTERWORD,
+            MIN_QUARTERWORD,
+            MIN_QUARTERWORD,
+        );
+        // §593
+        self.total_pages = 0;
+        self.max_v = 0;
+        self.max_h = 0;
+        self.max_push = 0;
+        self.last_bop = -1;
+        self.doing_leaders = false;
+        self.dead_cycles = 0;
+        self.cur_s = -1;
+        // §596
+        self.half_buf = DVI_BUF_SIZE / 2;
+        self.dvi_limit = DVI_BUF_SIZE;
+        self.dvi_ptr = 0;
+        self.dvi_offset = 0;
+        self.dvi_gone = 0;
+        // §606
+        self.down_ptr = NULL;
+        self.right_ptr = NULL;
+        // §648
+        self.adjust_tail = NULL;
+        self.last_badness = 0;
+        // §662
+        self.pack_begin_line = 0;
+        // §685
+        self.empty_field.set_rh(EMPTY);
+        self.empty_field.set_lh(NULL);
+        self.null_delimiter = MemoryWord::qqqq(0, MIN_QUARTERWORD, 0, MIN_QUARTERWORD);
+        // §771
+        self.align_ptr = NULL;
+        self.cur_align = NULL;
+        self.cur_span = NULL;
+        self.cur_loop = NULL;
+        self.cur_head = NULL;
+        self.cur_tail = NULL;
+        // §928
+        for z in 0..=HYPH_SIZE {
+            self.hyph_word[z] = 0;
+            self.hyph_list[z] = NULL;
+        }
+        self.hyph_count = 0;
+        // §990
+        self.output_active = false;
+        self.insert_penalties = 0;
+        // §1033
+        self.ligature_present = false;
+        self.cancel_boundary = false;
+        self.lft_hit = false;
+        self.rt_hit = false;
+        self.ins_disc = false;
+        // §1267
+        self.after_token = 0;
+        // §1282
+        self.long_help_seen = false;
+        // §1300
+        self.format_ident = 0;
+        // §1343
+        self.write_open = [false; 18];
+
+        // ---- Initialize table entries (done by INITEX only) ----
+        // §164
+        for k in MEM_BOT + 1..=LO_MEM_STAT_MAX {
+            self.mem[k].set_sc(0); // all glue dimensions are zeroed
+        }
+        let mut k = MEM_BOT;
+        while k <= LO_MEM_STAT_MAX {
+            // set first words of glue specifications
+            self.set_glue_ref_count(k, NULL + 1);
+            self.set_stretch_order(k, NORMAL);
+            self.set_shrink_order(k, NORMAL);
+            k += GLUE_SPEC_SIZE;
+        }
+        self.set_stretch(FIL_GLUE, UNITY);
+        self.set_stretch_order(FIL_GLUE, FIL);
+        self.set_stretch(FILL_GLUE, UNITY);
+        self.set_stretch_order(FILL_GLUE, FILL);
+        self.set_stretch(SS_GLUE, UNITY);
+        self.set_stretch_order(SS_GLUE, FIL);
+        self.set_shrink(SS_GLUE, UNITY);
+        self.set_shrink_order(SS_GLUE, FIL);
+        self.set_stretch(FIL_NEG_GLUE, -UNITY);
+        self.set_stretch_order(FIL_NEG_GLUE, FIL);
+        self.rover = LO_MEM_STAT_MAX + 1;
+        self.set_link(self.rover, EMPTY_FLAG); // now initialize the dynamic memory
+        self.set_node_size(self.rover, 1000); // which is a 1000-word available node
+        self.set_llink(self.rover, self.rover);
+        self.set_rlink(self.rover, self.rover);
+        self.lo_mem_max = self.rover + 1000;
+        self.set_link(self.lo_mem_max, NULL);
+        self.set_info(self.lo_mem_max, NULL);
+        for k in HI_MEM_STAT_MIN..=MEM_TOP {
+            self.mem[k] = self.mem[self.lo_mem_max]; // clear list heads
+        }
+        // Initialize the special list heads and constant nodes
+        // §790
+        self.set_info(OMIT_TEMPLATE, END_TEMPLATE_TOKEN); // link(omit_template)=null
+        // §797
+        self.set_link(END_SPAN, MAX_QUARTERWORD + 1);
+        self.set_info(END_SPAN, NULL);
+        // §820
+        self.set_type(LAST_ACTIVE, HYPHENATED);
+        self.set_info(LAST_ACTIVE + 1, MAX_HALFWORD); // §819 line_number(last_active)
+        self.set_subtype(LAST_ACTIVE, 0); // the subtype is never examined by the algorithm
+        // §981
+        self.set_subtype(PAGE_INS_HEAD, qi(255));
+        self.set_type(PAGE_INS_HEAD, SPLIT_UP);
+        self.set_link(PAGE_INS_HEAD, PAGE_INS_HEAD);
+        // §988
+        self.set_type(PAGE_HEAD, GLUE_NODE);
+        self.set_subtype(PAGE_HEAD, NORMAL);
+        // end of special list heads
+        self.avail = NULL;
+        self.mem_end = MEM_TOP;
+        self.hi_mem_min = HI_MEM_STAT_MIN; // initialize the one-word memory
+        self.var_used = LO_MEM_STAT_MAX + 1 - MEM_BOT;
+        self.dyn_used = HI_MEM_STAT_USAGE; // initialize statistics
+        // §222
+        self.set_eq_type(UNDEFINED_CONTROL_SEQUENCE, UNDEFINED_CS);
+        self.set_equiv(UNDEFINED_CONTROL_SEQUENCE, NULL);
+        self.set_eq_level(UNDEFINED_CONTROL_SEQUENCE, LEVEL_ZERO);
+        for k in ACTIVE_BASE..UNDEFINED_CONTROL_SEQUENCE {
+            self.eqtb[k] = self.eqtb[UNDEFINED_CONTROL_SEQUENCE];
+        }
+        // §228
+        self.set_equiv(GLUE_BASE, ZERO_GLUE);
+        self.set_eq_level(GLUE_BASE, LEVEL_ONE);
+        self.set_eq_type(GLUE_BASE, GLUE_REF);
+        for k in GLUE_BASE + 1..LOCAL_BASE {
+            self.eqtb[k] = self.eqtb[GLUE_BASE];
+        }
+        self.set_glue_ref_count(
+            ZERO_GLUE,
+            self.glue_ref_count(ZERO_GLUE) + LOCAL_BASE - GLUE_BASE,
+        );
+        // §232
+        self.set_equiv(PAR_SHAPE_LOC, NULL); // par_shape_ptr:=null
+        self.set_eq_type(PAR_SHAPE_LOC, SHAPE_REF);
+        self.set_eq_level(PAR_SHAPE_LOC, LEVEL_ONE);
+        for k in OUTPUT_ROUTINE_LOC..=TOKS_BASE + 255 {
+            self.eqtb[k] = self.eqtb[UNDEFINED_CONTROL_SEQUENCE];
+        }
+        self.set_box(0, NULL);
+        self.set_eq_type(BOX_BASE, BOX_REF);
+        self.set_eq_level(BOX_BASE, LEVEL_ONE);
+        for k in BOX_BASE + 1..=BOX_BASE + 255 {
+            self.eqtb[k] = self.eqtb[BOX_BASE];
+        }
+        self.set_equiv(CUR_FONT_LOC, NULL_FONT); // cur_font:=null_font
+        self.set_eq_type(CUR_FONT_LOC, DATA);
+        self.set_eq_level(CUR_FONT_LOC, LEVEL_ONE);
+        for k in MATH_FONT_BASE..=MATH_FONT_BASE + 47 {
+            self.eqtb[k] = self.eqtb[CUR_FONT_LOC];
+        }
+        self.set_equiv(CAT_CODE_BASE, 0);
+        self.set_eq_type(CAT_CODE_BASE, DATA);
+        self.set_eq_level(CAT_CODE_BASE, LEVEL_ONE);
+        for k in CAT_CODE_BASE + 1..INT_BASE {
+            self.eqtb[k] = self.eqtb[CAT_CODE_BASE];
+        }
+        for k in 0..=255 {
+            self.set_equiv(CAT_CODE_BASE + k, OTHER_CHAR);
+            self.set_equiv(MATH_CODE_BASE + k, hi(k));
+            self.set_equiv(SF_CODE_BASE + k, 1000);
+        }
+        self.set_equiv(CAT_CODE_BASE + CARRIAGE_RETURN, CAR_RET);
+        self.set_equiv(CAT_CODE_BASE + b' ' as i32, SPACER);
+        self.set_equiv(CAT_CODE_BASE + b'\\' as i32, ESCAPE);
+        self.set_equiv(CAT_CODE_BASE + b'%' as i32, COMMENT);
+        self.set_equiv(CAT_CODE_BASE + INVALID_CODE, INVALID_CHAR);
+        self.set_equiv(CAT_CODE_BASE + NULL_CODE, IGNORE);
+        for k in b'0' as i32..=b'9' as i32 {
+            self.set_equiv(MATH_CODE_BASE + k, hi(k + VAR_CODE));
+        }
+        for k in b'A' as i32..=b'Z' as i32 {
+            let l = k + b'a' as i32 - b'A' as i32;
+            self.set_equiv(CAT_CODE_BASE + k, LETTER);
+            self.set_equiv(CAT_CODE_BASE + l, LETTER);
+            self.set_equiv(MATH_CODE_BASE + k, hi(k + VAR_CODE + 0x100));
+            self.set_equiv(MATH_CODE_BASE + l, hi(l + VAR_CODE + 0x100));
+            self.set_equiv(LC_CODE_BASE + k, l);
+            self.set_equiv(LC_CODE_BASE + l, l);
+            self.set_equiv(UC_CODE_BASE + k, k);
+            self.set_equiv(UC_CODE_BASE + l, k);
+            self.set_equiv(SF_CODE_BASE + k, 999);
+        }
+        // §240
+        for k in INT_BASE..DEL_CODE_BASE {
+            self.eqtb[k].set_int(0);
+        }
+        self.set_mag(1000);
+        self.set_tolerance(10000);
+        self.set_hang_after(1);
+        self.set_max_dead_cycles(25);
+        self.set_escape_char(b'\\' as i32);
+        self.set_end_line_char(CARRIAGE_RETURN);
+        for k in 0..=255 {
+            self.eqtb[DEL_CODE_BASE + k].set_int(-1);
+        }
+        self.eqtb[DEL_CODE_BASE + b'.' as i32].set_int(0); // this null delimiter is used in error recovery
+        // §250
+        for k in DIMEN_BASE..=EQTB_SIZE {
+            self.eqtb[k].set_sc(0);
+        }
+        // §258
+        self.hash_used = FROZEN_CONTROL_SEQUENCE; // nothing is used
+        self.cs_count = 0;
+        self.set_eq_type(FROZEN_DONT_EXPAND, DONT_EXPAND);
+        self.set_text(FROZEN_DONT_EXPAND, self.s("notexpanded:"));
+        // §552
+        self.font_ptr = NULL_FONT;
+        self.fmem_ptr = 7;
+        self.font_name[NULL_FONT] = self.s("nullfont");
+        self.font_area[NULL_FONT] = self.s("");
+        self.hyphen_char[NULL_FONT] = b'-' as i32;
+        self.skew_char[NULL_FONT] = -1;
+        self.bchar_label[NULL_FONT] = NON_ADDRESS;
+        self.font_bchar[NULL_FONT] = NON_CHAR;
+        self.font_false_bchar[NULL_FONT] = NON_CHAR;
+        self.font_bc[NULL_FONT] = 1;
+        self.font_ec[NULL_FONT] = 0;
+        self.font_size[NULL_FONT] = 0;
+        self.font_dsize[NULL_FONT] = 0;
+        self.char_base[NULL_FONT] = 0;
+        self.width_base[NULL_FONT] = 0;
+        self.height_base[NULL_FONT] = 0;
+        self.depth_base[NULL_FONT] = 0;
+        self.italic_base[NULL_FONT] = 0;
+        self.lig_kern_base[NULL_FONT] = 0;
+        self.kern_base[NULL_FONT] = 0;
+        self.exten_base[NULL_FONT] = 0;
+        self.font_glue[NULL_FONT] = NULL;
+        self.font_params[NULL_FONT] = 7;
+        self.param_base[NULL_FONT] = -1;
+        for k in 0..=6 {
+            self.font_info[k].set_sc(0);
+        }
+        // §946
+        for k in -TRIE_OP_SIZE..=TRIE_OP_SIZE {
+            self.trie_op_hash[k] = 0;
+        }
+        for k in 0..=255 {
+            self.trie_used[k] = MIN_QUARTERWORD;
+        }
+        self.trie_op_ptr = 0;
+        // §951
+        self.trie_not_ready = true;
+        self.trie_l[0] = 0; // trie_root
+        self.trie_c[0] = si(0);
+        self.trie_ptr = 0;
+        // §1216
+        self.set_text(FROZEN_PROTECTION, self.s("inaccessible"));
+        // §1301
+        self.format_ident = self.s(" (INITEX)");
+        // §1369
+        self.set_text(END_WRITE, self.s("endwrite"));
+        self.set_eq_level(END_WRITE, LEVEL_ONE);
+        self.set_eq_type(END_WRITE, OUTER_CALL);
+        self.set_equiv(END_WRITE, NULL);
     }
 }

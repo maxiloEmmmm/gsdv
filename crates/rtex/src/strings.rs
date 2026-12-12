@@ -120,6 +120,37 @@ pub const POOL_STRINGS: &[&[&str]] = &[
     crate::extensions::POOL,
 ];
 
+/// The preloaded constants of [`POOL_STRINGS`] in order, duplicates removed.
+/// Example: `pool_order()[0] == ""`.
+fn pool_order() -> &'static [&'static str] {
+    static ORDER: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    ORDER.get_or_init(|| {
+        let mut v: Vec<&'static str> = Vec::new();
+        for lit in POOL_STRINGS.iter().flat_map(|p| p.iter()) {
+            if !v.contains(lit) {
+                v.push(lit);
+            }
+        }
+        v
+    })
+}
+
+/// TANGLE's compile-time numbering of the preloaded constants: the k-th
+/// entry of [`pool_order`] is string number `256+k`, the number that
+/// `get_strings_started` gives it, so `s()` works before the pool exists
+/// (as WEB constants do). Example: `pool_literals()[""] == 256`.
+fn pool_literals() -> &'static std::collections::HashMap<&'static str, i32> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, i32>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        pool_order()
+            .iter()
+            .enumerate()
+            .map(|(k, &lit)| (lit, 256 + k as i32))
+            .collect()
+    })
+}
+
 /// §40 `length(#)==(str_start[#+1]-str_start[#])`, as a method below.
 /// §38 `si(#) == #`: convert from `ASCII_code` to `packed_ASCII_code`.
 /// Example: `si(65) -> 65`.
@@ -247,12 +278,9 @@ impl Globals {
             }
             self.make_string();
         }
-        // §51 Read the other strings (here: the preloaded WEB constants)
-        self.str_literals.clear();
-        for lit in POOL_STRINGS.iter().flat_map(|p| p.iter()) {
-            if self.str_literals.contains_key(lit) {
-                continue;
-            }
+        // §51 Read the other strings (here: the preloaded WEB constants, in
+        // the order that `pool_literals` numbers them)
+        for &lit in pool_order() {
             let l = lit.len() as i32;
             if self.pool_ptr + l + STRING_VACANCIES > POOL_SIZE {
                 self.term_out.write(b"! You have to increase POOLSIZE.");
@@ -263,7 +291,7 @@ impl Globals {
                 self.append_char(self.xord[b as i32]);
             }
             let g = self.make_string();
-            self.str_literals.insert(lit, g);
+            debug_assert_eq!(g, self.s(lit));
         }
         true
     }
@@ -284,7 +312,7 @@ impl Globals {
         if lit.len() == 1 {
             return lit.as_bytes()[0] as i32;
         }
-        match self.str_literals.get(lit) {
+        match pool_literals().get(lit) {
             Some(&n) => n,
             None => panic!("rtex: WEB string {lit:?} is missing from POOL_STRINGS"),
         }
