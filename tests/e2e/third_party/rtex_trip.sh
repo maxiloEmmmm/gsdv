@@ -34,8 +34,8 @@
 #      TRIP_REF        directory with trip.tex and the masters
 #                      (default ~/.cache/gsdv-work/tex-ref/knuth);
 #      RTEX_TRIP_BIN   a prebuilt `--features trip` rtex;
-#      RTEX_DVITYPE    a DVItype binary taking `dvitype [options] file.dvi`
-#                      (step 6 is skipped without it);
+#      RTEX_DVITYPE    DVItype command line set to the step 6 options; the
+#                      script appends `trip.dvi` (step 6 is skipped without it);
 #      KEEP=1          keep the work directory (diffs in *.diff).
 set -eu
 
@@ -149,8 +149,10 @@ compare trip.fot
 
 # Step 6.
 if [ -n "${RTEX_DVITYPE:-}" ] && [ -f "$ref/trip.typ" ]; then
-  (cd "$work" && "$RTEX_DVITYPE" --output-level=2 --start-page='*.*.*.*.*.*.*.*.*.*' \
-    --dpi=72.27 --magnification=0 trip.dvi >trip.typ 2>&1) || true
+  # $RTEX_DVITYPE is a command line with the step 6 options; it gets the
+  # DVI file name appended and writes the typ text to stdout.
+  # shellcheck disable=SC2086
+  (cd "$work" && $RTEX_DVITYPE trip.dvi >trip.typ 2>&1) || true
   compare trip.typ
 else
   echo "skip trip.typ (no RTEX_DVITYPE)"
