@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §221 `level_one`: outermost level for defined quantities
 pub const LEVEL_ONE: i32 = LEVEL_ZERO + 1;
 /// §221 `level_zero`: level for undefined quantities

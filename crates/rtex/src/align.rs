@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §770 `align_stack_node_size`: number of `mem` words to save alignment states
 pub const ALIGN_STACK_NODE_SIZE: i32 = 5;
 /// §780 `cr_code`: distinct from `span_code` and from any character

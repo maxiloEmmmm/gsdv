@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 impl Globals {
     /// §200 `delete_token_ref` — `procedure delete_token_ref(p:pointer);`
     pub fn delete_token_ref(&mut self, p: i32) {

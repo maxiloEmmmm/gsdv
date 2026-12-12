@@ -6,6 +6,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// Installs a panic hook that keeps the [`JumpOut`] unwinding (tex.web's
 /// `goto end_of_TEX` / `goto final_end`) silent and reports anything else
 /// as usual. Example: called once by `bin/rtex.rs` before `tex_main`.

@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §162 `active`: head of active list in `line_break`, needs two words
 pub const ACTIVE: i32 = MEM_TOP - 7;
 /// §162 `adjust_head`: head of adjustment list returned by `hpack`

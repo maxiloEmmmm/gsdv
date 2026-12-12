@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §382 `bot_mark_code`: the mark in effect at the current page break
 pub const BOT_MARK_CODE: i32 = 2;
 /// §382 `first_mark_code`: the first mark between `top_mark` and `bot_mark`

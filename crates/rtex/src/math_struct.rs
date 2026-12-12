@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §681 `math_char`: `math_type` when the attribute is simple
 pub const MATH_CHAR: i32 = 1;
 /// §681 `math_text_char`: `math_type` when italic correction is dubious

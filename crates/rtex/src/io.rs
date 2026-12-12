@@ -13,6 +13,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §25 `alpha_file`: a file that contains textual data.
 #[derive(Default)]
 pub enum AlphaFile {

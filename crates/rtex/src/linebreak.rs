@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §817 `decent_fit`: fitness classification for all other lines
 pub const DECENT_FIT: i32 = 2;
 /// §817 `loose_fit`: fitness classification for lines stretching 0.5 to 1.0 of their

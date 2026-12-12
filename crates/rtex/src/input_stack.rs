@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §303 `mid_line`: `state` code when scanning a line of characters
 pub const MID_LINE: i32 = 1;
 /// §303 `new_line`: `state` code at start of line

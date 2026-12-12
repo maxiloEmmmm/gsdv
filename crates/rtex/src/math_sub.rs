@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §699 `script_script_size`: size code for the smallest size in a family
 pub const SCRIPT_SCRIPT_SIZE: i32 = 32;
 /// §699 `script_size`: size code for the medium size in a family

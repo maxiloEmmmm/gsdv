@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §135 `box_node_size`: number of words to allocate for a box node
 pub const BOX_NODE_SIZE: i32 = 7;
 /// §135 `depth_offset`: position of `depth` field in a box node

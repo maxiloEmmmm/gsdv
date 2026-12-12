@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 impl Globals {
     /// §1302 `store_fmt_file` — `procedure store_fmt_file;`
     pub fn store_fmt_file(&mut self) {

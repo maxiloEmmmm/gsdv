@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §101 `two`: 2^{17}, represents 2.00000
 pub const TWO: i32 = 0o400000;
 /// §101 `unity`: 2^{16}, represents 1.00000

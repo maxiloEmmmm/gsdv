@@ -3,6 +3,10 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §19 `first_text_char`: ordinal number of the smallest element of `text_char`
 pub const FIRST_TEXT_CHAR: i32 = 0;
 /// §19 `last_text_char`: ordinal number of the largest element of `text_char`

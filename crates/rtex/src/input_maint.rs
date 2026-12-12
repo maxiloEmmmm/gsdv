@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 impl Globals {
     /// §323 `begin_token_list` — `procedure begin_token_list(p:pointer;t:quarterword);`
     pub fn begin_token_list(&mut self, p: i32, t: i32) {

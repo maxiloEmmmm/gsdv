@@ -23,6 +23,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §110 `max_halfword`: largest allowable value in a `halfword`
 pub const MAX_HALFWORD: i32 = 65535;
 /// §110 `max_quarterword`: largest allowable value in a `quarterword`

@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §544 `ext_tag`: character is extensible
 pub const EXT_TAG: i32 = 3;
 /// §544 `lig_tag`: character has a ligature/kerning program

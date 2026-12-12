@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §289 `cs_token_flag`: amount added to the `eqtb` location in a
 pub const CS_TOKEN_FLAG: i32 = 0o7777;
 /// §289 `end_match_token`: 2^8cdot`end_match`

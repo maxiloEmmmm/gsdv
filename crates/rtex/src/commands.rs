@@ -3,6 +3,10 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §207 `active_char`: characters that invoke macros ( .{char`~} )
 pub const ACTIVE_CHAR: i32 = 13;
 /// §207 `car_ret`: end of line ( `carriage_return`, .{cr}, .{crcr} )

@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 impl Globals {
     /// §944 `new_trie_op` — `function new_trie_op(d,n:small_number;v:quarterword):quarterword;`
     pub fn new_trie_op(&mut self, d: i32, n: i32, v: i32) -> i32 {

@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 /// §73 `batch_mode`: omits all stops and omits terminal output
 pub const BATCH_MODE: i32 = 0;
 /// §73 `error_stop_mode`: stops at every opportunity to interact

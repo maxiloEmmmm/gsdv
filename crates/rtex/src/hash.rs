@@ -4,6 +4,10 @@ use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// WEB string constants of this module that are used as `str_number`
+/// values (`self.s("...")`); `get_strings_started` preloads them (§51).
+pub(crate) const POOL: &[&str] = &[];
+
 impl Globals {
     /// §259 `id_lookup` — `function id_lookup(j,l:integer):pointer;`
     pub fn id_lookup(&mut self, j: i32, l: i32) -> i32 {
