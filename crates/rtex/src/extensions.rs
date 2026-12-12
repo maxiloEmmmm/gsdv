@@ -257,7 +257,7 @@ impl Globals {
             self.dvi_four(self.cur_length());
         }
         for k in self.str_start[self.str_ptr]..self.pool_ptr {
-            dvi_out(self, self.str_pool[k] as i32);
+            dvi_out(self, so(self.str_pool[k] as i32));
         }
         self.pool_ptr = self.str_start[self.str_ptr]; // erase the string
     }
