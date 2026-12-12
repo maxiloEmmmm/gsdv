@@ -4,7 +4,9 @@
 //! the branch has new content outside `gsdv-spec/` (a pull brought a teammate's commits).
 //! gsdv does not undo or chase it; it records the fact and tells who it concerns:
 //! - rewritten: each K still developing on that lane merges the branch into its own before
-//!   delivering (its plan snapshot stays readable through the keep-alive refs);
+//!   delivering (its plan snapshot stays readable through the keep-alive refs); a K whose
+//!   delivery is in only gets a quiet note that nothing is needed (O-69: merges take the
+//!   trunk's documents when old copies of them conflict);
 //! - new content under a trial worktree built on the old head: the N of each delivery waiting
 //!   for a verdict there, and the lane's trial is rebuilt on the new head (one rebuild check,
 //!   the lane job's own; a delivery that no longer merges goes back to its K as before).
@@ -42,50 +44,72 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The rewritten half (O-66): journal and tell each K with an open assignment on the lane,
-    /// except one whose delivery is in its gate (its result is in).
-    /// Example: c39 / k2 on orbit-api main -> k2 told to `git merge main` before `result`.
+    /// The rewritten half (O-66 / O-69): journal and tell each K on the lane. One still
+    /// developing merges the branch before `result`; one whose delivery is in (its gate, the
+    /// verdict, or the landing) needs to do nothing and gets a note that does not wake it: gsdv
+    /// takes the trunk's documents when old copies of them conflict, and only a code conflict
+    /// sends the delivery back.
+    /// Example: c39 / k2 developing on orbit-api main -> k2 told to `git merge main` before
+    /// `result`; c40 / k2 awaiting the verdict -> 「…c40 的交付照常等待验收…」 with k2's next digest.
     fn nmk_tell_rewritten(&mut self, index: usize, path: &Path, lane: &LaneKey, moved: &SpecMove) {
         let state = &self.slots[index].data.nmk;
-        let affected: Vec<(String, String, u64, String)> = state
+        let affected: Vec<(String, String, u64, String, Stage)> = state
             .changes
             .iter()
-            .filter(|(_, change)| change.base.as_ref() == Some(lane))
+            .filter(|(_, change)| change.base.as_ref() == Some(lane) && change.landed_at.is_none())
             .flat_map(|(id, change)| {
                 let plan = change.plan_round();
-                change
-                    .workers
-                    .iter()
-                    .filter(move |worker| {
-                        change.worker_has_open_assignment(worker)
-                            && !change.suite.as_ref().is_some_and(|run| {
-                                run.purpose == Purpose::Gate
-                                    && run.worker == **worker
-                                    && run.plan == plan
-                            })
-                    })
-                    .map(move |worker| {
-                        let branch = change.branches.get(worker).cloned().unwrap_or_default();
-                        (id.clone(), worker.clone(), plan, branch)
-                    })
+                change.workers.iter().filter_map(move |worker| {
+                    let in_gate = change.suite.as_ref().is_some_and(|run| {
+                        run.purpose == Purpose::Gate && run.worker == *worker && run.plan == plan
+                    });
+                    let open = change.worker_has_open_assignment(worker);
+                    let delivered = change.results.contains_key(worker)
+                        && change
+                            .dispatch_rounds
+                            .get(worker)
+                            .copied()
+                            .unwrap_or_default()
+                            == plan;
+                    let stage = match (open, in_gate) {
+                        (true, false) => Stage::Developing,
+                        (true, true) => Stage::Delivered,
+                        (false, _) if delivered => Stage::Delivered,
+                        (false, _) => return None,
+                    };
+                    let branch = change.branches.get(worker).cloned().unwrap_or_default();
+                    Some((id.clone(), worker.clone(), plan, branch, stage))
+                })
             })
             .collect();
         let repo = self.nmk_repo_path(index, &moved.repo);
+        let named = |stage: Stage| {
+            affected
+                .iter()
+                .filter(|(_, _, _, _, at)| *at == stage)
+                .map(|(_, worker, _, _, _)| worker.clone())
+                .collect::<Vec<_>>()
+        };
         nmk_journal::record(
             path,
             NmkEvent::TrunkRewritten,
             json!({"repo": moved.repo, "branch": moved.branch, "old": moved.old,
-                "new": moved.new,
-                "told": affected.iter().map(|(_, worker, _, _)| worker).collect::<Vec<_>>()}),
+                "new": moved.new, "told": named(Stage::Developing),
+                "delivered": named(Stage::Delivered)}),
         );
-        for (change, worker, plan, branch) in affected {
-            let text = rewrite_note(&repo, moved, &change, &branch);
-            self.nmk_notify(
-                index,
-                &worker,
-                None,
-                MailEntry::new(Some((&change, plan)), text),
-            );
+        for (change, worker, plan, branch, stage) in affected {
+            let entry = match stage {
+                Stage::Developing => MailEntry::new(
+                    Some((&change, plan)),
+                    rewrite_note(&repo, moved, &change, &branch),
+                ),
+                // Nothing to do: read with the K's next message, dropped once the plan moves on.
+                Stage::Delivered => MailEntry {
+                    wake: false,
+                    ..MailEntry::new(Some((&change, plan)), delivered_note(&repo, moved, &change))
+                },
+            };
+            self.nmk_notify(index, &worker, None, entry);
         }
     }
 
@@ -140,6 +164,28 @@ impl WorkspaceRuntime {
         }
         self.nmk_run_merge(index);
     }
+}
+
+/// Where a K's work on a rewritten lane stands, which decides what it is told (O-66 / O-69).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Open assignment, no delivery in its gate: it merges the branch before `result`.
+    Developing,
+    /// Its delivery is in (gate, verdict or landing): nothing to do.
+    Delivered,
+}
+
+/// What a K whose delivery is in is told when its lane was rewritten (O-69): nothing to do.
+/// Example: (orbit-api, main 7374385 -> 928198a, c40) -> 「[目标分支被改写] …c40 的交付照常等待验收，
+/// 你不需要做什么…」.
+fn delivered_note(repo: &Path, moved: &SpecMove, change: &str) -> String {
+    let target = &moved.branch;
+    format!(
+        "[目标分支被改写] {} 的 {target} 历史被改写（例如用户 `git pull --rebase`）：gsdv 之前看到的 {} 已不在 {target} 上，现在是 {}。{change} 的交付照常等待验收，你不需要做什么：gsdv 把它并进试用目录和合入 {target} 时，gsdv-spec/ 下的冲突取 {target} 的版本（规格文件取目标分支版本，K 不改需求文档）；只有代码冲突才会撤回这一轮、派回给你。",
+        repo.display(),
+        short(&moved.old),
+        short(&moved.new),
+    )
 }
 
 /// The first characters of a commit ID for a message, e.g. "2fec66c1d0e2…" -> "2fec66c1d0e2".
