@@ -54,20 +54,276 @@ pub const IF_NODE_SIZE: i32 = 2;
 pub const OR_CODE: i32 = 4;
 
 impl Globals {
-    /// §494 `pass_text` — `procedure pass_text;`
+    /// §494 `pass_text`: skips text until an `\or`, `\else` or `\fi` at
+    /// this nesting level (the `\fi` etc. is left in `cur_chr`).
+    /// Example: `\iffalse a\if b\fi c\else` stops at `\else`.
     pub fn pass_text(&mut self) {
-        self.unported(494)
+        let save_scanner_status = self.scanner_status;
+        self.scanner_status = SKIPPING;
+        let mut l = 0;
+        self.skip_line = self.line;
+        loop {
+            self.get_next();
+            if self.cur_cmd == FI_OR_ELSE {
+                if l == 0 {
+                    break;
+                }
+                if self.cur_chr == FI_CODE {
+                    l -= 1;
+                }
+            } else if self.cur_cmd == IF_TEST {
+                l += 1;
+            }
+        }
+        self.scanner_status = save_scanner_status;
     }
 
-    /// §497 `change_if_limit` — `procedure change_if_limit(l:small_number;p:pointer);`
+    /// §497 `change_if_limit`: sets the `if_limit` of conditional `p` to `l`.
+    /// Example: a true `\ifnum` waits for `else_code`.
     pub fn change_if_limit(&mut self, l: i32, p: i32) {
-        let _ = (l, p);
-        self.unported(497)
+        if p == self.cond_ptr {
+            self.if_limit = l; // that's the easy case
+        } else {
+            let mut q = self.cond_ptr;
+            loop {
+                if q == NULL {
+                    self.confusion("if");
+                }
+                if self.link(q) == p {
+                    self.set_type(q, l);
+                    return;
+                }
+                q = self.link(q);
+            }
+        }
     }
 
-    /// §498 `conditional` — `procedure conditional;`
+    /// §498 `conditional`: begins a conditional (`\if…`), evaluates it and
+    /// skips the false branch.
+    /// Example: `\ifnum1<2 a\else b\fi` -> `a`.
     pub fn conditional(&mut self) {
-        self.unported(498)
+        // §495 Push the condition stack
+        let p = self.get_node(IF_NODE_SIZE);
+        self.set_link(p, self.cond_ptr);
+        self.set_type(p, self.if_limit);
+        self.set_subtype(p, self.cur_if);
+        self.set_if_line_field(p, self.if_line);
+        self.cond_ptr = p;
+        self.cur_if = self.cur_chr;
+        self.if_limit = IF_CODE;
+        self.if_line = self.line;
+        let save_cond_ptr = self.cond_ptr;
+        let this_if = self.cur_chr;
+        // §501 Either process \ifcase or set b to the value of a boolean condition
+        let b: bool;
+        'common_ending: {
+            match this_if {
+                IF_CHAR_CODE | IF_CAT_CODE => {
+                    // §506 Test if two characters match
+                    let (m, n);
+                    self.get_x_token_or_active_char();
+                    if self.cur_cmd > ACTIVE_CHAR || self.cur_chr > 255 {
+                        // not a character
+                        m = RELAX;
+                        n = 256;
+                    } else {
+                        m = self.cur_cmd;
+                        n = self.cur_chr;
+                    }
+                    self.get_x_token_or_active_char();
+                    if self.cur_cmd > ACTIVE_CHAR || self.cur_chr > 255 {
+                        self.cur_cmd = RELAX;
+                        self.cur_chr = 256;
+                    }
+                    if this_if == IF_CHAR_CODE {
+                        b = n == self.cur_chr;
+                    } else {
+                        b = m == self.cur_cmd;
+                    }
+                }
+                IF_INT_CODE | IF_DIM_CODE => {
+                    // §503 Test relation between integers or dimensions
+                    if this_if == IF_INT_CODE {
+                        self.scan_int();
+                    } else {
+                        self.scan_normal_dimen();
+                    }
+                    let n = self.cur_val;
+                    // §406 Get the next non-blank non-call token
+                    loop {
+                        self.get_x_token();
+                        if self.cur_cmd != SPACER {
+                            break;
+                        }
+                    }
+                    let r;
+                    if self.cur_tok >= OTHER_TOKEN + b'<' as i32
+                        && self.cur_tok <= OTHER_TOKEN + b'>' as i32
+                    {
+                        r = self.cur_tok - OTHER_TOKEN;
+                    } else {
+                        self.print_err("Missing = inserted for ");
+                        self.print_cmd_chr(IF_TEST, this_if);
+                        self.help(&["I was expecting to see `<', `=', or `>'. Didn't."]);
+                        self.back_error();
+                        r = b'=' as i32;
+                    }
+                    if this_if == IF_INT_CODE {
+                        self.scan_int();
+                    } else {
+                        self.scan_normal_dimen();
+                    }
+                    b = match r as u8 {
+                        b'<' => n < self.cur_val,
+                        b'=' => n == self.cur_val,
+                        _ => n > self.cur_val,
+                    };
+                }
+                IF_ODD_CODE => {
+                    // §504 Test if an integer is odd
+                    self.scan_int();
+                    b = odd(self.cur_val);
+                }
+                IF_VMODE_CODE => b = self.cur_list.mode_field.abs() == VMODE,
+                IF_HMODE_CODE => b = self.cur_list.mode_field.abs() == HMODE,
+                IF_MMODE_CODE => b = self.cur_list.mode_field.abs() == MMODE,
+                IF_INNER_CODE => b = self.cur_list.mode_field < 0,
+                IF_VOID_CODE | IF_HBOX_CODE | IF_VBOX_CODE => {
+                    // §505 Test box register status
+                    self.scan_eight_bit_int();
+                    let p = self.box_(self.cur_val);
+                    b = if this_if == IF_VOID_CODE {
+                        p == NULL
+                    } else if p == NULL {
+                        false
+                    } else if this_if == IF_HBOX_CODE {
+                        self.type_(p) == HLIST_NODE
+                    } else {
+                        self.type_(p) == VLIST_NODE
+                    };
+                }
+                IFX_CODE => {
+                    // §507 Test if two tokens match
+                    let save_scanner_status = self.scanner_status;
+                    self.scanner_status = NORMAL;
+                    self.get_next();
+                    let n = self.cur_cs;
+                    let p = self.cur_cmd;
+                    let q = self.cur_chr;
+                    self.get_next();
+                    if self.cur_cmd != p {
+                        b = false;
+                    } else if self.cur_cmd < CALL {
+                        b = self.cur_chr == q;
+                    } else {
+                        // §508 Test if two macro texts match
+                        let mut p = self.link(self.cur_chr);
+                        let mut q = self.link(self.equiv(n)); // omit reference counts
+                        if p == q {
+                            b = true;
+                        } else {
+                            while p != NULL && q != NULL {
+                                if self.info(p) != self.info(q) {
+                                    p = NULL;
+                                } else {
+                                    p = self.link(p);
+                                    q = self.link(q);
+                                }
+                            }
+                            b = p == NULL && q == NULL;
+                        }
+                    }
+                    self.scanner_status = save_scanner_status;
+                }
+                IF_EOF_CODE => {
+                    self.scan_four_bit_int();
+                    b = self.read_open[self.cur_val as usize] == CLOSED;
+                }
+                IF_TRUE_CODE => b = true,
+                IF_FALSE_CODE => b = false,
+                _ => {
+                    // if_case_code: §509 Select the appropriate case and return or
+                    // goto common_ending
+                    self.scan_int();
+                    let mut n = self.cur_val; // n is the number of cases to pass
+                    if self.tracing_commands() > 1 {
+                        self.begin_diagnostic();
+                        self.print("{case ");
+                        self.print_int(n);
+                        self.print_char(b'}' as i32);
+                        self.end_diagnostic(false);
+                    }
+                    while n != 0 {
+                        self.pass_text();
+                        if self.cond_ptr == save_cond_ptr {
+                            if self.cur_chr == OR_CODE {
+                                n -= 1;
+                            } else {
+                                break 'common_ending;
+                            }
+                        } else if self.cur_chr == FI_CODE {
+                            self.pop_condition_stack();
+                        }
+                    }
+                    self.change_if_limit(OR_CODE, save_cond_ptr);
+                    return; // wait for \or, \else, or \fi
+                }
+            } // there are no other cases
+            if self.tracing_commands() > 1 {
+                // §502 Display the value of b
+                self.begin_diagnostic();
+                if b {
+                    self.print("{true}");
+                } else {
+                    self.print("{false}");
+                }
+                self.end_diagnostic(false);
+            }
+            if b {
+                self.change_if_limit(ELSE_CODE, save_cond_ptr);
+                return; // wait for \else or \fi
+            }
+            // §500 Skip to \else or \fi, then goto common_ending
+            loop {
+                self.pass_text();
+                if self.cond_ptr == save_cond_ptr {
+                    if self.cur_chr != OR_CODE {
+                        break 'common_ending;
+                    }
+                    self.print_err("Extra ");
+                    self.print_esc("or");
+                    self.help(&["I'm ignoring this; it doesn't match any \\if."]);
+                    self.error();
+                } else if self.cur_chr == FI_CODE {
+                    self.pop_condition_stack();
+                }
+            }
+        }
+        // common_ending:
+        if self.cur_chr == FI_CODE {
+            self.pop_condition_stack();
+        } else {
+            self.if_limit = FI_CODE; // wait for \fi
+        }
+    }
+
+    /// §496 Pop the condition stack.
+    pub fn pop_condition_stack(&mut self) {
+        let p = self.cond_ptr;
+        self.if_line = self.if_line_field(p);
+        self.cur_if = self.subtype(p);
+        self.if_limit = self.type_(p);
+        self.cond_ptr = self.link(p);
+        self.free_node(p, IF_NODE_SIZE);
+    }
+
+    /// §506 `get_x_token_or_active_char`.
+    fn get_x_token_or_active_char(&mut self) {
+        self.get_x_token();
+        if self.cur_cmd == RELAX && self.cur_chr == NO_EXPAND_FLAG {
+            self.cur_cmd = ACTIVE_CHAR;
+            self.cur_chr = self.cur_tok - CS_TOKEN_FLAG - ACTIVE_BASE;
+        }
     }
 }
 

@@ -48,77 +48,885 @@ pub const ZERO_TOKEN: i32 = OTHER_TOKEN + (b'0' as i32);
 pub const DEFAULT_RULE: i32 = 26214;
 
 impl Globals {
-    /// §403 `scan_left_brace` — `procedure scan_left_brace;`
+    /// §403 `scan_left_brace`: reads a mandatory `left_brace`.
+    /// Example: `\hbox x` -> `! Missing { inserted.`
     pub fn scan_left_brace(&mut self) {
-        self.unported(403)
+        self.get_next_nonblank_nonrelax_noncall();
+        if self.cur_cmd != LEFT_BRACE {
+            self.print_err("Missing { inserted");
+            self.help(&[
+                "A left brace was mandatory here, so I've put one in.",
+                "You might want to delete and/or insert some corrections",
+                "so that I will find a matching right brace soon.",
+                "(If you're confused by all this, try typing `I}' now.)",
+            ]);
+            self.back_error();
+            self.cur_tok = LEFT_BRACE_TOKEN + b'{' as i32;
+            self.cur_cmd = LEFT_BRACE;
+            self.cur_chr = b'{' as i32;
+            self.align_state += 1;
+        }
     }
 
-    /// §405 `scan_optional_equals` — `procedure scan_optional_equals;`
+    /// §405 `scan_optional_equals`: looks for an optional `=` sign.
+    /// Example: `\count0 = 5` and `\count0 5` both work.
     pub fn scan_optional_equals(&mut self) {
-        self.unported(405)
+        self.get_next_nonblank_noncall();
+        if self.cur_tok != OTHER_TOKEN + b'=' as i32 {
+            self.back_input();
+        }
     }
 
-    /// §407 `scan_keyword` — `function scan_keyword(s:str_number):boolean;`
+    /// §407 `scan_keyword`: looks for the given string (case-insensitive
+    /// in its letters), backing up if it is not present.
+    /// Example: input `PT` -> `scan_keyword("pt") = true`.
     pub fn scan_keyword(&mut self, s: impl Into<PStr>) -> bool {
-        let _ = (s,);
-        self.unported(407)
+        let chars: Vec<i32> = match s.into() {
+            PStr::Lit(t) => t.bytes().map(|b| b as i32).collect(),
+            PStr::Num(s) if s < 256 => vec![s],
+            PStr::Num(s) => (self.str_start[s]..self.str_start[s + 1])
+                .map(|k| self.str_pool[k] as i32)
+                .collect(),
+        };
+        let mut p = BACKUP_HEAD;
+        self.set_link(p, NULL);
+        let mut k = 0;
+        while k < chars.len() {
+            self.get_x_token(); // recursion is possible here
+            let c = chars[k];
+            if self.cur_cs == 0
+                && (self.cur_chr == c || self.cur_chr == c - b'a' as i32 + b'A' as i32)
+            {
+                p = self.store_new_token(p, self.cur_tok);
+                k += 1;
+            } else if self.cur_cmd != SPACER || p != BACKUP_HEAD {
+                self.back_input();
+                if p != BACKUP_HEAD {
+                    self.back_list(self.link(BACKUP_HEAD));
+                }
+                return false;
+            }
+        }
+        self.flush_list(self.link(BACKUP_HEAD));
+        true
     }
 
-    /// §408 `mu_error` — `procedure mu_error;`
+    /// §408 `mu_error`: mu and non-mu units were mixed.
     pub fn mu_error(&mut self) {
-        self.unported(408)
+        self.print_err("Incompatible glue units");
+        self.help(&["I'm going to assume that 1mu=1pt when they're mixed."]);
+        self.error();
     }
 
-    /// §413 `scan_something_internal` — `procedure scan_something_internal(level:small_number;negative:boolean);`
+    /// §413 `scan_something_internal`: fetches an internal quantity of at
+    /// most `level`, negated if `negative`.
+    /// Example: `\count0` -> `cur_val=count(0)`, `int_val`.
     pub fn scan_something_internal(&mut self, level: i32, negative: bool) {
-        let _ = (level, negative);
-        self.unported(413)
+        let mut m = self.cur_chr;
+        match self.cur_cmd {
+            DEF_CODE => {
+                // §414 Fetch a character code from some table
+                self.scan_char_num();
+                if m == MATH_CODE_BASE {
+                    self.scanned_result(ho(self.math_code(self.cur_val)), INT_VAL);
+                } else if m < MATH_CODE_BASE {
+                    self.scanned_result(self.equiv(m + self.cur_val), INT_VAL);
+                } else {
+                    self.scanned_result(self.eqtb[m + self.cur_val].int(), INT_VAL);
+                }
+            }
+            TOKS_REGISTER | ASSIGN_TOKS | DEF_FAMILY | SET_FONT | DEF_FONT => {
+                // §415 Fetch a token list or font identifier, provided that level=tok_val
+                if level != TOK_VAL {
+                    self.print_err("Missing number, treated as zero");
+                    self.help(&[
+                        "A number should have been here; I inserted `0'.",
+                        "(If you can't figure out why I needed to see a number,",
+                        "look up `weird error' in the index to The TeXbook.)",
+                    ]);
+                    self.back_error();
+                    self.scanned_result(0, DIMEN_VAL);
+                } else if self.cur_cmd <= ASSIGN_TOKS {
+                    if self.cur_cmd < ASSIGN_TOKS {
+                        // cur_cmd=toks_register
+                        self.scan_eight_bit_int();
+                        m = TOKS_BASE + self.cur_val;
+                    }
+                    self.scanned_result(self.equiv(m), TOK_VAL);
+                } else {
+                    self.back_input();
+                    self.scan_font_ident();
+                    self.scanned_result(FONT_ID_BASE + self.cur_val, IDENT_VAL);
+                }
+            }
+            ASSIGN_INT => self.scanned_result(self.eqtb[m].int(), INT_VAL),
+            ASSIGN_DIMEN => self.scanned_result(self.eqtb[m].sc(), DIMEN_VAL),
+            ASSIGN_GLUE => self.scanned_result(self.equiv(m), GLUE_VAL),
+            ASSIGN_MU_GLUE => self.scanned_result(self.equiv(m), MU_VAL),
+            SET_AUX => {
+                // §418 Fetch the space_factor or the prev_depth
+                if self.cur_list.mode_field.abs() != m {
+                    self.print_err("Improper ");
+                    self.print_cmd_chr(SET_AUX, m);
+                    self.help(&[
+                        "You can refer to \\spacefactor only in horizontal mode;",
+                        "you can refer to \\prevdepth only in vertical mode; and",
+                        "neither of these is meaningful inside \\write. So",
+                        "I'm forgetting what you said and using zero instead.",
+                    ]);
+                    self.error();
+                    if level != TOK_VAL {
+                        self.scanned_result(0, DIMEN_VAL);
+                    } else {
+                        self.scanned_result(0, INT_VAL);
+                    }
+                } else if m == VMODE {
+                    self.scanned_result(self.cur_list.aux_field.sc(), DIMEN_VAL); // prev_depth
+                } else {
+                    self.scanned_result(self.cur_list.aux_field.lh(), INT_VAL); // space_factor
+                }
+            }
+            SET_PREV_GRAF => {
+                // §422 Fetch the prev_graf
+                if self.cur_list.mode_field == 0 {
+                    self.scanned_result(0, INT_VAL); // prev_graf=0 within \write
+                } else {
+                    self.nest[self.nest_ptr] = self.cur_list;
+                    let mut p = self.nest_ptr;
+                    while self.nest[p].mode_field.abs() != VMODE {
+                        p -= 1;
+                    }
+                    self.scanned_result(self.nest[p].pg_field, INT_VAL);
+                }
+            }
+            SET_PAGE_INT => {
+                // §419 Fetch the dead_cycles or the insert_penalties
+                if m == 0 {
+                    self.cur_val = self.dead_cycles;
+                } else {
+                    self.cur_val = self.insert_penalties;
+                }
+                self.cur_val_level = INT_VAL;
+            }
+            SET_PAGE_DIMEN => {
+                // §421 Fetch something on the page_so_far
+                if self.page_contents == EMPTY && !self.output_active {
+                    if m == 0 {
+                        self.cur_val = MAX_DIMEN;
+                    } else {
+                        self.cur_val = 0;
+                    }
+                } else {
+                    self.cur_val = self.page_so_far[m as usize];
+                }
+                self.cur_val_level = DIMEN_VAL;
+            }
+            SET_SHAPE => {
+                // §423 Fetch the par_shape size
+                if self.par_shape_ptr() == NULL {
+                    self.cur_val = 0;
+                } else {
+                    self.cur_val = self.info(self.par_shape_ptr());
+                }
+                self.cur_val_level = INT_VAL;
+            }
+            SET_BOX_DIMEN => {
+                // §420 Fetch a box dimension
+                self.scan_eight_bit_int();
+                if self.box_(self.cur_val) == NULL {
+                    self.cur_val = 0;
+                } else {
+                    self.cur_val = self.mem[self.box_(self.cur_val) + m].sc();
+                }
+                self.cur_val_level = DIMEN_VAL;
+            }
+            CHAR_GIVEN | MATH_GIVEN => self.scanned_result(self.cur_chr, INT_VAL),
+            ASSIGN_FONT_DIMEN => {
+                // §425 Fetch a font dimension
+                self.find_font_dimen(false);
+                self.font_info[self.fmem_ptr].set_sc(0);
+                self.scanned_result(self.font_info[self.cur_val].sc(), DIMEN_VAL);
+            }
+            ASSIGN_FONT_INT => {
+                // §426 Fetch a font integer
+                self.scan_font_ident();
+                if m == 0 {
+                    self.scanned_result(self.hyphen_char[self.cur_val], INT_VAL);
+                } else {
+                    self.scanned_result(self.skew_char[self.cur_val], INT_VAL);
+                }
+            }
+            REGISTER => {
+                // §427 Fetch a register
+                self.scan_eight_bit_int();
+                match m {
+                    INT_VAL => self.cur_val = self.count(self.cur_val),
+                    DIMEN_VAL => self.cur_val = self.dimen(self.cur_val),
+                    GLUE_VAL => self.cur_val = self.skip(self.cur_val),
+                    _ => self.cur_val = self.mu_skip(self.cur_val),
+                } // there are no other cases
+                self.cur_val_level = m;
+            }
+            LAST_ITEM => {
+                // §424 Fetch an item in the current node, if appropriate
+                if self.cur_chr > GLUE_VAL {
+                    if self.cur_chr == INPUT_LINE_NO_CODE {
+                        self.cur_val = self.line;
+                    } else {
+                        self.cur_val = self.last_badness; // cur_chr=badness_code
+                    }
+                    self.cur_val_level = INT_VAL;
+                } else {
+                    if self.cur_chr == GLUE_VAL {
+                        self.cur_val = ZERO_GLUE;
+                    } else {
+                        self.cur_val = 0;
+                    }
+                    self.cur_val_level = self.cur_chr;
+                    let tail = self.cur_list.tail_field;
+                    if !self.is_char_node(tail) && self.cur_list.mode_field != 0 {
+                        match self.cur_chr {
+                            INT_VAL => {
+                                if self.type_(tail) == PENALTY_NODE {
+                                    self.cur_val = self.penalty(tail);
+                                }
+                            }
+                            DIMEN_VAL => {
+                                if self.type_(tail) == KERN_NODE {
+                                    self.cur_val = self.width(tail);
+                                }
+                            }
+                            _ => {
+                                if self.type_(tail) == GLUE_NODE {
+                                    self.cur_val = self.glue_ptr(tail);
+                                    if self.subtype(tail) == MU_GLUE {
+                                        self.cur_val_level = MU_VAL;
+                                    }
+                                }
+                            }
+                        } // there are no other cases
+                    } else if self.cur_list.mode_field == VMODE && tail == self.cur_list.head_field
+                    {
+                        match self.cur_chr {
+                            INT_VAL => self.cur_val = self.last_penalty,
+                            DIMEN_VAL => self.cur_val = self.last_kern,
+                            _ => {
+                                if self.last_glue != MAX_HALFWORD {
+                                    self.cur_val = self.last_glue;
+                                }
+                            }
+                        } // there are no other cases
+                    }
+                }
+            }
+            _ => {
+                // §428 Complain that \the can't do this; give zero result
+                self.print_err("You can't use `");
+                self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+                self.print("' after ");
+                self.print_esc("the");
+                self.help(&["I'm forgetting what you said and using zero instead."]);
+                self.error();
+                if level != TOK_VAL {
+                    self.scanned_result(0, DIMEN_VAL);
+                } else {
+                    self.scanned_result(0, INT_VAL);
+                }
+            }
+        }
+        while self.cur_val_level > level {
+            // §429 Convert cur_val to a lower level
+            if self.cur_val_level == GLUE_VAL {
+                self.cur_val = self.width(self.cur_val);
+            } else if self.cur_val_level == MU_VAL {
+                self.mu_error();
+            }
+            self.cur_val_level -= 1;
+        }
+        // §430 Fix the reference count, if any, and negate cur_val if negative
+        if negative {
+            if self.cur_val_level >= GLUE_VAL {
+                self.cur_val = self.new_spec(self.cur_val);
+                // §431 Negate all three glue components of cur_val
+                self.set_width(self.cur_val, -self.width(self.cur_val));
+                self.set_stretch(self.cur_val, -self.stretch(self.cur_val));
+                self.set_shrink(self.cur_val, -self.shrink(self.cur_val));
+            } else {
+                self.cur_val = -self.cur_val;
+            }
+        } else if self.cur_val_level >= GLUE_VAL && self.cur_val_level <= MU_VAL {
+            self.add_glue_ref(self.cur_val);
+        }
     }
 
-    /// §433 `scan_eight_bit_int` — `procedure scan_eight_bit_int;`
+    /// §433 `scan_eight_bit_int`: a register number `0..255`.
     pub fn scan_eight_bit_int(&mut self) {
-        self.unported(433)
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > 255 {
+            self.print_err("Bad register code");
+            self.help(&[
+                "A register number must be between 0 and 255.",
+                "I changed this one to zero.",
+            ]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
+        }
     }
 
-    /// §434 `scan_char_num` — `procedure scan_char_num;`
+    /// §434 `scan_char_num`: a character code `0..255`.
     pub fn scan_char_num(&mut self) {
-        self.unported(434)
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > 255 {
+            self.print_err("Bad character code");
+            self.help(&[
+                "A character number must be between 0 and 255.",
+                "I changed this one to zero.",
+            ]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
+        }
     }
 
-    /// §435 `scan_four_bit_int` — `procedure scan_four_bit_int;`
+    /// §435 `scan_four_bit_int`: a number `0..15`.
     pub fn scan_four_bit_int(&mut self) {
-        self.unported(435)
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > 15 {
+            self.print_err("Bad number");
+            self.help(&[
+                "Since I expected to read a number between 0 and 15,",
+                "I changed this one to zero.",
+            ]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
+        }
     }
 
-    /// §436 `scan_fifteen_bit_int` — `procedure scan_fifteen_bit_int;`
+    /// §436 `scan_fifteen_bit_int`: a mathchar `0..32767`.
     pub fn scan_fifteen_bit_int(&mut self) {
-        self.unported(436)
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > 0o77777 {
+            self.print_err("Bad mathchar");
+            self.help(&[
+                "A mathchar number must be between 0 and 32767.",
+                "I changed this one to zero.",
+            ]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
+        }
     }
 
-    /// §437 `scan_twenty_seven_bit_int` — `procedure scan_twenty_seven_bit_int;`
+    /// §437 `scan_twenty_seven_bit_int`: a delimiter code `0..2^27-1`.
     pub fn scan_twenty_seven_bit_int(&mut self) {
-        self.unported(437)
+        self.scan_int();
+        if self.cur_val < 0 || self.cur_val > 0o777777777 {
+            self.print_err("Bad delimiter code");
+            self.help(&[
+                "A numeric delimiter code must be between 0 and 2^{27}-1.",
+                "I changed this one to zero.",
+            ]);
+            self.int_error(self.cur_val);
+            self.cur_val = 0;
+        }
     }
 
-    /// §440 `scan_int` — `procedure scan_int;`
+    /// §440 `scan_int`: sets `cur_val` to an integer.
+    /// Example: `"7FF ` -> `2047`, `` `A `` -> `65`, `'17` -> `15`.
     pub fn scan_int(&mut self) {
-        self.unported(440)
+        self.radix = 0;
+        let mut ok_so_far = true;
+        let negative = self.get_next_nonblank_nonsign();
+        if self.cur_tok == ALPHA_TOKEN {
+            // §442 Scan an alphabetic character code into cur_val
+            self.get_token(); // suppress macro expansion
+            if self.cur_tok < CS_TOKEN_FLAG {
+                self.cur_val = self.cur_chr;
+                if self.cur_cmd <= RIGHT_BRACE {
+                    if self.cur_cmd == RIGHT_BRACE {
+                        self.align_state += 1;
+                    } else {
+                        self.align_state -= 1;
+                    }
+                }
+            } else if self.cur_tok < CS_TOKEN_FLAG + SINGLE_BASE {
+                self.cur_val = self.cur_tok - CS_TOKEN_FLAG - ACTIVE_BASE;
+            } else {
+                self.cur_val = self.cur_tok - CS_TOKEN_FLAG - SINGLE_BASE;
+            }
+            if self.cur_val > 255 {
+                self.print_err("Improper alphabetic constant");
+                self.help(&[
+                    "A one-character control sequence belongs after a ` mark.",
+                    "So I'm essentially inserting \\0 here.",
+                ]);
+                self.cur_val = b'0' as i32;
+                self.back_error();
+            } else {
+                self.scan_optional_space();
+            }
+        } else if self.cur_cmd >= MIN_INTERNAL && self.cur_cmd <= MAX_INTERNAL {
+            self.scan_something_internal(INT_VAL, false);
+        } else {
+            // §444 Scan a numeric constant
+            self.radix = 10;
+            let mut m = 214748364;
+            if self.cur_tok == OCTAL_TOKEN {
+                self.radix = 8;
+                m = 0o2000000000;
+                self.get_x_token();
+            } else if self.cur_tok == HEX_TOKEN {
+                self.radix = 16;
+                m = 0o1000000000;
+                self.get_x_token();
+            }
+            let mut vacuous = true;
+            self.cur_val = 0;
+            // §445 Accumulate the constant until cur_tok is not a suitable digit
+            loop {
+                let d;
+                if self.cur_tok < ZERO_TOKEN + self.radix
+                    && self.cur_tok >= ZERO_TOKEN
+                    && self.cur_tok <= ZERO_TOKEN + 9
+                {
+                    d = self.cur_tok - ZERO_TOKEN;
+                } else if self.radix == 16 {
+                    if self.cur_tok <= A_TOKEN + 5 && self.cur_tok >= A_TOKEN {
+                        d = self.cur_tok - A_TOKEN + 10;
+                    } else if self.cur_tok <= OTHER_A_TOKEN + 5 && self.cur_tok >= OTHER_A_TOKEN {
+                        d = self.cur_tok - OTHER_A_TOKEN + 10;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                vacuous = false;
+                if self.cur_val >= m && (self.cur_val > m || d > 7 || self.radix != 10) {
+                    if ok_so_far {
+                        self.print_err("Number too big");
+                        self.help(&[
+                            "I can only go up to 2147483647='17777777777=\"7FFFFFFF,",
+                            "so I'm using that number instead of yours.",
+                        ]);
+                        self.error();
+                        self.cur_val = INFINITY;
+                        ok_so_far = false;
+                    }
+                } else {
+                    self.cur_val = self.cur_val * self.radix + d;
+                }
+                self.get_x_token();
+            }
+            // done:
+            if vacuous {
+                // §446 Express astonishment that no number was here
+                self.print_err("Missing number, treated as zero");
+                self.help(&[
+                    "A number should have been here; I inserted `0'.",
+                    "(If you can't figure out why I needed to see a number,",
+                    "look up `weird error' in the index to The TeXbook.)",
+                ]);
+                self.back_error();
+            } else if self.cur_cmd != SPACER {
+                self.back_input();
+            }
+        }
+        if negative {
+            self.cur_val = -self.cur_val;
+        }
     }
 
-    /// §448 `scan_dimen` — `procedure scan_dimen(mu,inf,shortcut:boolean);`
+    /// §448 `scan_dimen`: sets `cur_val` to a dimension; `mu` for math
+    /// units, `inf` to allow `fil` units, `shortcut` if `cur_val` already
+    /// holds the integer part.
+    /// Example: `3.5pt` -> `229376`; `1in` -> `4736286`.
     pub fn scan_dimen(&mut self, mu: bool, inf: bool, shortcut: bool) {
-        let _ = (mu, inf, shortcut);
-        self.unported(448)
+        let mut f: i32 = 0;
+        self.arith_error = false;
+        self.cur_order = NORMAL;
+        let mut negative = false;
+        'attach_sign: {
+            if !shortcut {
+                negative = self.get_next_nonblank_nonsign();
+                if self.cur_cmd >= MIN_INTERNAL && self.cur_cmd <= MAX_INTERNAL {
+                    // §449 Fetch an internal dimension and goto attach_sign, or
+                    // fetch an internal integer
+                    if mu {
+                        self.scan_something_internal(MU_VAL, false);
+                        self.coerce_glue();
+                        if self.cur_val_level == MU_VAL {
+                            break 'attach_sign;
+                        }
+                        if self.cur_val_level != INT_VAL {
+                            self.mu_error();
+                        }
+                    } else {
+                        self.scan_something_internal(DIMEN_VAL, false);
+                        if self.cur_val_level == DIMEN_VAL {
+                            break 'attach_sign;
+                        }
+                    }
+                } else {
+                    self.back_input();
+                    if self.cur_tok == CONTINENTAL_POINT_TOKEN {
+                        self.cur_tok = POINT_TOKEN;
+                    }
+                    if self.cur_tok != POINT_TOKEN {
+                        self.scan_int();
+                    } else {
+                        self.radix = 10;
+                        self.cur_val = 0;
+                    }
+                    if self.cur_tok == CONTINENTAL_POINT_TOKEN {
+                        self.cur_tok = POINT_TOKEN;
+                    }
+                    if self.radix == 10 && self.cur_tok == POINT_TOKEN {
+                        // §452 Scan decimal fraction
+                        let mut k: i32 = 0;
+                        let mut p = NULL;
+                        self.get_token(); // point_token is being re-scanned
+                        loop {
+                            self.get_x_token();
+                            if self.cur_tok > ZERO_TOKEN + 9 || self.cur_tok < ZERO_TOKEN {
+                                break;
+                            }
+                            if k < 17 {
+                                // digits for k>=17 cannot affect the result
+                                let q = self.get_avail();
+                                self.set_link(q, p);
+                                self.set_info(q, self.cur_tok - ZERO_TOKEN);
+                                p = q;
+                                k += 1;
+                            }
+                        }
+                        // done1:
+                        let mut kk = k;
+                        while kk >= 1 {
+                            self.dig[kk as usize - 1] = self.info(p);
+                            let q = p;
+                            p = self.link(p);
+                            self.free_avail(q);
+                            kk -= 1;
+                        }
+                        f = self.round_decimals(k);
+                        if self.cur_cmd != SPACER {
+                            self.back_input();
+                        }
+                    }
+                }
+            }
+            if self.cur_val < 0 {
+                // in this case f=0
+                negative = !negative;
+                self.cur_val = -self.cur_val;
+            }
+            // §453 Scan units and set cur_val to x*(cur_val+f/2^16), where there
+            // are x sp per unit; goto attach_sign if the units are internal
+            'done: {
+                'attach_fraction: {
+                    if inf {
+                        // §454 Scan for fil units; goto attach_fraction if found
+                        if self.scan_keyword("fil") {
+                            self.cur_order = FIL;
+                            while self.scan_keyword("l") {
+                                if self.cur_order == FILLL {
+                                    self.print_err("Illegal unit of measure (");
+                                    self.print("replaced by filll)");
+                                    self.help(&["I dddon't go any higher than filll."]);
+                                    self.error();
+                                } else {
+                                    self.cur_order += 1;
+                                }
+                            }
+                            break 'attach_fraction;
+                        }
+                    }
+                    // §455 Scan for units that are internal dimensions; goto
+                    // attach_sign with cur_val set if found
+                    let save_cur_val = self.cur_val;
+                    self.get_next_nonblank_noncall();
+                    let v;
+                    'not_found: {
+                        'found: {
+                            if self.cur_cmd < MIN_INTERNAL || self.cur_cmd > MAX_INTERNAL {
+                                self.back_input();
+                            } else {
+                                if mu {
+                                    self.scan_something_internal(MU_VAL, false);
+                                    self.coerce_glue();
+                                    if self.cur_val_level != MU_VAL {
+                                        self.mu_error();
+                                    }
+                                } else {
+                                    self.scan_something_internal(DIMEN_VAL, false);
+                                }
+                                v = self.cur_val;
+                                break 'found;
+                            }
+                            if mu {
+                                break 'not_found;
+                            }
+                            if self.scan_keyword("em") {
+                                v = self.quad(self.cur_font()); // §558 The em width for cur_font
+                                self.get_x_token(); // §443 Scan an optional space
+                                if self.cur_cmd != SPACER {
+                                    self.back_input();
+                                }
+                            } else if self.scan_keyword("ex") {
+                                v = self.x_height(self.cur_font()); // §559 The x-height for cur_font
+                                self.get_x_token(); // §443 Scan an optional space
+                                if self.cur_cmd != SPACER {
+                                    self.back_input();
+                                }
+                            } else {
+                                break 'not_found;
+                            }
+                        }
+                        // found:
+                        let x = self.xn_over_d(v, f, 0o200000);
+                        self.cur_val = self.nx_plus_y(save_cur_val, v, x);
+                        break 'attach_sign;
+                    }
+                    // not_found:
+                    if mu {
+                        // §456 Scan for mu units and goto attach_fraction
+                        if !self.scan_keyword("mu") {
+                            self.print_err("Illegal unit of measure (");
+                            self.print("mu inserted)");
+                            self.help(&[
+                                "The unit of measurement in math glue must be mu.",
+                                "To recover gracefully from this error, it's best to",
+                                "delete the erroneous units; e.g., type `2' to delete",
+                                "two letters. (See Chapter 27 of The TeXbook.)",
+                            ]);
+                            self.error();
+                        }
+                        break 'attach_fraction;
+                    }
+                    if self.scan_keyword("true") {
+                        // §457 Adjust for the magnification ratio
+                        self.prepare_mag();
+                        if self.mag() != 1000 {
+                            self.cur_val = self.xn_over_d(self.cur_val, 1000, self.mag());
+                            f = (1000 * f + 0o200000 * self.remainder) / self.mag();
+                            self.cur_val += f / 0o200000;
+                            f %= 0o200000;
+                        }
+                    }
+                    if self.scan_keyword("pt") {
+                        break 'attach_fraction; // the easy case
+                    }
+                    // §458 Scan for all other units and adjust cur_val and f
+                    // accordingly; goto done in the case of scaled points
+                    let (num, denom);
+                    'done2: {
+                        if self.scan_keyword("in") {
+                            (num, denom) = (7227, 100);
+                        } else if self.scan_keyword("pc") {
+                            (num, denom) = (12, 1);
+                        } else if self.scan_keyword("cm") {
+                            (num, denom) = (7227, 254);
+                        } else if self.scan_keyword("mm") {
+                            (num, denom) = (7227, 2540);
+                        } else if self.scan_keyword("bp") {
+                            (num, denom) = (7227, 7200);
+                        } else if self.scan_keyword("dd") {
+                            (num, denom) = (1238, 1157);
+                        } else if self.scan_keyword("cc") {
+                            (num, denom) = (14856, 1157);
+                        } else if self.scan_keyword("sp") {
+                            break 'done;
+                        } else {
+                            // §459 Complain about unknown unit and goto done2
+                            self.print_err("Illegal unit of measure (");
+                            self.print("pt inserted)");
+                            self.help(&[
+                                "Dimensions can be in units of em, ex, in, pt, pc,",
+                                "cm, mm, dd, cc, bp, or sp; but yours is a new one!",
+                                "I'll assume that you meant to say pt, for printer's points.",
+                                "To recover gracefully from this error, it's best to",
+                                "delete the erroneous units; e.g., type `2' to delete",
+                                "two letters. (See Chapter 27 of The TeXbook.)",
+                            ]);
+                            self.error();
+                            break 'done2;
+                        }
+                        self.cur_val = self.xn_over_d(self.cur_val, num, denom);
+                        f = (num * f + 0o200000 * self.remainder) / denom;
+                        self.cur_val += f / 0o200000;
+                        f %= 0o200000;
+                    }
+                    // done2:
+                }
+                // attach_fraction:
+                if self.cur_val >= 0o40000 {
+                    self.arith_error = true;
+                } else {
+                    self.cur_val = self.cur_val * UNITY + f;
+                }
+            }
+            // done:
+            self.scan_optional_space();
+        }
+        // attach_sign:
+        if self.arith_error || self.cur_val.abs() >= 0o10000000000 {
+            // §460 Report that this dimension is out of range
+            self.print_err("Dimension too large");
+            self.help(&[
+                "I can't work with sizes bigger than about 19 feet.",
+                "Continue and I'll use the largest value I can.",
+            ]);
+            self.error();
+            self.cur_val = MAX_DIMEN;
+            self.arith_error = false;
+        }
+        if negative {
+            self.cur_val = -self.cur_val;
+        }
     }
 
-    /// §461 `scan_glue` — `procedure scan_glue(level:small_number);`
+    /// §461 `scan_glue`: sets `cur_val` to a glue spec pointer of `level`
+    /// (`glue_val` or `mu_val`).
+    /// Example: `3pt plus 1fil minus 2pt`.
     pub fn scan_glue(&mut self, level: i32) {
-        let _ = (level,);
-        self.unported(461)
+        let mu = level == MU_VAL;
+        let negative = self.get_next_nonblank_nonsign();
+        if self.cur_cmd >= MIN_INTERNAL && self.cur_cmd <= MAX_INTERNAL {
+            self.scan_something_internal(level, negative);
+            if self.cur_val_level >= GLUE_VAL {
+                if self.cur_val_level != level {
+                    self.mu_error();
+                }
+                return;
+            }
+            if self.cur_val_level == INT_VAL {
+                self.scan_dimen(mu, false, true);
+            } else if level == MU_VAL {
+                self.mu_error();
+            }
+        } else {
+            self.back_input();
+            self.scan_dimen(mu, false, false);
+            if negative {
+                self.cur_val = -self.cur_val;
+            }
+        }
+        // §462 Create a new glue specification whose width is cur_val; scan for
+        // its stretch and shrink components
+        let q = self.new_spec(ZERO_GLUE);
+        self.set_width(q, self.cur_val);
+        if self.scan_keyword("plus") {
+            self.scan_dimen(mu, true, false);
+            self.set_stretch(q, self.cur_val);
+            self.set_stretch_order(q, self.cur_order);
+        }
+        if self.scan_keyword("minus") {
+            self.scan_dimen(mu, true, false);
+            self.set_shrink(q, self.cur_val);
+            self.set_shrink_order(q, self.cur_order);
+        }
+        self.cur_val = q;
     }
 
-    /// §463 `scan_rule_spec` — `function scan_rule_spec:pointer;`
+    /// §463 `scan_rule_spec`: returns a rule node with the scanned
+    /// `width`/`height`/`depth` keywords.
+    /// Example: `\vrule width 2pt` -> width 2pt, running height/depth.
     pub fn scan_rule_spec(&mut self) -> i32 {
-        self.unported(463)
+        let q = self.new_rule(); // width, depth, and height all equal null_flag now
+        if self.cur_cmd == VRULE {
+            self.set_width(q, DEFAULT_RULE);
+        } else {
+            self.set_height(q, DEFAULT_RULE);
+            self.set_depth(q, 0);
+        }
+        loop {
+            // reswitch:
+            if self.scan_keyword("width") {
+                self.scan_normal_dimen();
+                self.set_width(q, self.cur_val);
+                continue;
+            }
+            if self.scan_keyword("height") {
+                self.scan_normal_dimen();
+                self.set_height(q, self.cur_val);
+                continue;
+            }
+            if self.scan_keyword("depth") {
+                self.scan_normal_dimen();
+                self.set_depth(q, self.cur_val);
+                continue;
+            }
+            break;
+        }
+        q
+    }
+
+    /// §404 Get the next non-blank non-relax non-call token.
+    #[inline]
+    pub fn get_next_nonblank_nonrelax_noncall(&mut self) {
+        loop {
+            self.get_x_token();
+            if self.cur_cmd != SPACER && self.cur_cmd != RELAX {
+                break;
+            }
+        }
+    }
+
+    /// §406 Get the next non-blank non-call token.
+    #[inline]
+    pub fn get_next_nonblank_noncall(&mut self) {
+        loop {
+            self.get_x_token();
+            if self.cur_cmd != SPACER {
+                break;
+            }
+        }
+    }
+
+    /// §443 Scan an optional space.
+    #[inline]
+    pub fn scan_optional_space(&mut self) {
+        self.get_x_token();
+        if self.cur_cmd != SPACER {
+            self.back_input();
+        }
+    }
+
+    /// §413 `scanned_result(v)(l)`: `cur_val:=v; cur_val_level:=l`.
+    #[inline]
+    fn scanned_result(&mut self, v: i32, l: i32) {
+        self.cur_val = v;
+        self.cur_val_level = l;
+    }
+
+    /// §441 Get the next non-blank non-sign token; returns `negative`.
+    fn get_next_nonblank_nonsign(&mut self) -> bool {
+        let mut negative = false;
+        loop {
+            self.get_next_nonblank_noncall();
+            if self.cur_tok == OTHER_TOKEN + b'-' as i32 {
+                negative = !negative;
+                self.cur_tok = OTHER_TOKEN + b'+' as i32;
+            }
+            if self.cur_tok != OTHER_TOKEN + b'+' as i32 {
+                break;
+            }
+        }
+        negative
+    }
+
+    /// §448 `scan_normal_dimen==scan_dimen(false,false,false)`.
+    #[inline]
+    pub fn scan_normal_dimen(&mut self) {
+        self.scan_dimen(false, false, false);
+    }
+
+    /// §451 Coerce glue to a dimension.
+    #[inline]
+    fn coerce_glue(&mut self) {
+        if self.cur_val_level >= GLUE_VAL {
+            let v = self.width(self.cur_val);
+            self.delete_glue_ref(self.cur_val);
+            self.cur_val = v;
+        }
     }
 }
