@@ -121,6 +121,19 @@ pub const POOL_STRINGS: &[&[&str]] = &[
 ];
 
 /// §40 `length(#)==(str_start[#+1]-str_start[#])`, as a method below.
+/// §38 `si(#) == #`: convert from `ASCII_code` to `packed_ASCII_code`.
+/// Example: `si(65) -> 65`.
+#[inline]
+pub const fn si(x: i32) -> i32 {
+    x
+}
+/// §38 `so(#) == #`: convert from `packed_ASCII_code` to `ASCII_code`.
+/// Example: `so(65) -> 65`.
+#[inline]
+pub const fn so(x: i32) -> i32 {
+    x
+}
+
 impl Globals {
     /// §40 `length`: the number of characters in string number `s`.
     /// Example: `length(s(".tex")) -> 4`.
