@@ -654,6 +654,9 @@ impl Globals {
                     if self.cur_list.mode_field == -VMODE {
                         self.set_type(q, HLIST_NODE);
                         self.set_width(q, self.width(p));
+                        if self.nest[self.nest_ptr - 1].mode_field == MMODE {
+                            self.set_box_lr(q, DLIST); // for `ship_out` (etex.ch)
+                        }
                     } else {
                         self.set_type(q, VLIST_NODE);
                         self.set_height(q, self.height(p));
@@ -670,6 +673,7 @@ impl Globals {
                         t = self.width(s);
                         w = t;
                         u = HOLD_HEAD;
+                        self.set_box_lr(r, 0); // for `ship_out` (etex.ch)
                         while n > MIN_QUARTERWORD {
                             n -= 1;
                             // §809 Append tabskip glue and an empty box to list u,
@@ -855,6 +859,7 @@ impl Globals {
                     self.back_error();
                 }
             }
+            self.flush_node_list(self.cur_list.etex_aux_field); // etex.ch: LR_box
             self.pop_nest();
             let g = self.new_penalty(self.pre_display_penalty());
             self.tail_append(g);

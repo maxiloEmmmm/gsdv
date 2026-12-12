@@ -31,6 +31,7 @@ impl Globals {
         let mut t: i32; // used for replacement counts in discretionary nodes
         let mut pen: i32; // use when calculating penalties between lines
         let mut cur_line: i32; // the current line number being justified
+        let mut lr_ptr: i32 = self.cur_list.etex_aux_field; // etex.ch: local stack of LR codes, LR_ptr:=LR_save
 
         // §878 Reverse the links of the relevant passive nodes, setting
         // cur_p to the first breakpoint
@@ -50,6 +51,31 @@ impl Globals {
             // §880 Justify the line ending at breakpoint cur_p, and append
             // it to the current vertical list, together with associated
             // penalties and other insertions
+            if self.texxet_en() {
+                // §1438 Insert LR nodes at the beginning of the current line and
+                // adjust the LR stack based on LR nodes in this line
+                q = self.link(TEMP_HEAD);
+                if lr_ptr != NULL {
+                    self.temp_ptr = lr_ptr;
+                    r = q;
+                    loop {
+                        s = self.new_math(0, begin_lr_type(self.info(self.temp_ptr)));
+                        self.set_link(s, r);
+                        r = s;
+                        self.temp_ptr = self.link(self.temp_ptr);
+                        if self.temp_ptr == NULL {
+                            break;
+                        }
+                    }
+                    self.set_link(TEMP_HEAD, r);
+                }
+                while q != self.cur_break(self.cur_p) {
+                    if !self.is_char_node(q) && self.type_(q) == MATH_NODE {
+                        self.adjust_lr_post_line_break(&mut lr_ptr, q); // §1439
+                    }
+                    q = self.link(q);
+                }
+            }
 
             // §881 Modify the end of the line to reflect the nature of the
             // break and to include \rightskip; also set the proper value of
@@ -110,8 +136,13 @@ impl Globals {
                         }
                         self.set_link(q, r);
                         disc_break = true;
-                    } else if self.type_(q) == MATH_NODE || self.type_(q) == KERN_NODE {
+                    } else if self.type_(q) == KERN_NODE {
                         self.set_width(q, 0);
+                    } else if self.type_(q) == MATH_NODE {
+                        self.set_width(q, 0);
+                        if self.texxet_en() {
+                            self.adjust_lr_post_line_break(&mut lr_ptr, q); // §1439
+                        }
                     }
                 } else {
                     q = TEMP_HEAD;
@@ -126,6 +157,26 @@ impl Globals {
                 q = r;
             }
             // done:
+            if self.texxet_en() {
+                // §1440 Insert LR nodes at the end of the current line
+                // (`q` now points to the node with \rightskip glue)
+                if lr_ptr != NULL {
+                    s = TEMP_HEAD;
+                    r = self.link(s);
+                    while r != q {
+                        s = r;
+                        r = self.link(s);
+                    }
+                    r = lr_ptr;
+                    while r != NULL {
+                        self.temp_ptr = self.new_math(0, self.info(r));
+                        self.set_link(s, self.temp_ptr);
+                        s = self.temp_ptr;
+                        r = self.link(r);
+                    }
+                    self.set_link(s, q);
+                }
+            }
 
             // §887 Put the \leftskip glue at the left and detach this line
             r = self.link(q);
@@ -238,6 +289,9 @@ impl Globals {
                         break;
                     }
                     r = q; // now type(q)=glue_node, kern_node, math_node, or penalty_node
+                    if self.type_(q) == MATH_NODE && self.texxet_en() {
+                        self.adjust_lr_post_line_break(&mut lr_ptr, q); // §1439
+                    }
                 }
                 // done1:
                 if r != TEMP_HEAD {
@@ -254,5 +308,28 @@ impl Globals {
             self.confusion("line breaking");
         }
         self.cur_list.pg_field = self.best_line - 1;
+        self.cur_list.etex_aux_field = lr_ptr; // etex.ch: LR_save:=LR_ptr
+    }
+
+    /// §1439 `Adjust the LR stack for the post_line_break routine`: math
+    /// node `q` pops its begin code from, or pushes its end code onto, the
+    /// local stack `lr_ptr` of `post_line_break` (which shadows the global
+    /// `LR_ptr` there).
+    /// Example: `\beginR` node -> `info(lr_ptr)=end_R_code`.
+    fn adjust_lr_post_line_break(&mut self, lr_ptr: &mut i32, q: i32) {
+        if self.end_lr(q) {
+            if *lr_ptr != NULL && self.info(*lr_ptr) == self.end_lr_type(q) {
+                // pop_LR
+                self.temp_ptr = *lr_ptr;
+                *lr_ptr = self.link(self.temp_ptr);
+                self.free_avail(self.temp_ptr);
+            }
+        } else {
+            // push_LR(q)
+            self.temp_ptr = self.get_avail();
+            self.set_info(self.temp_ptr, self.end_lr_type(q));
+            self.set_link(self.temp_ptr, *lr_ptr);
+            *lr_ptr = self.temp_ptr;
+        }
     }
 }

@@ -348,6 +348,10 @@ impl Globals {
                                                     && self.subtype(s) == NORMAL
                                                 {
                                                     break 'continue_;
+                                                } else if self.type_(s) == MATH_NODE
+                                                    && self.subtype(s) >= L_CODE
+                                                {
+                                                    break 'continue_; // etex.ch
                                                 } else if self.type_(s) == WHATSIT_NODE {
                                                     // §1363 Advance past a whatsit node in
                                                     // the pre-hyphenation loop
@@ -466,6 +470,14 @@ impl Globals {
                                                     | INS_NODE | ADJUST_NODE | MARK_NODE => {
                                                         break 'done4;
                                                     }
+                                                    MATH_NODE => {
+                                                        // etex.ch
+                                                        if self.subtype(s) >= L_CODE {
+                                                            break 'done4;
+                                                        } else {
+                                                            break 'done1;
+                                                        }
+                                                    }
                                                     _ => break 'done1,
                                                 }
                                             }
@@ -522,7 +534,10 @@ impl Globals {
                             break 'done5;
                         }
                         MATH_NODE => {
-                            auto_breaking = self.subtype(cur_p) == AFTER;
+                            // etex.ch: text direction nodes keep `auto_breaking`
+                            if self.subtype(cur_p) < L_CODE {
+                                auto_breaking = (self.subtype(cur_p) & 1) == 1; // odd
+                            }
                             self.kern_break(auto_breaking);
                         }
                         PENALTY_NODE => {

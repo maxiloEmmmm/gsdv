@@ -1,0 +1,469 @@
+entering extended mode
+***etex_texxet
+(etex_texxet.tex
+! Improper \beginL.
+l.18 \setbox0\hbox{\beginL
+                          \endR}
+Sorry, this optional e-TeX feature has been disabled.
+
+! Improper \endR.
+l.18 \setbox0\hbox{\beginL\endR
+                               }
+Sorry, this optional e-TeX feature has been disabled.
+
+
+\endL or \endR problem (2 missing, 0 extra) detected at line 21
+[][]|[][]
+
+\hbox(0.0+0.0)x3.0
+.\beginR
+.\kern 1.0
+.\beginL
+.\rule(*+*)x2.0
+.\endL
+.\endR
+
+> \box1=
+\hbox(0.0+0.0)x3.0
+.\beginR
+.\kern 1.0
+.\beginL
+.\rule(*+*)x2.0
+.\endL
+.\endR
+
+! OK.
+l.21 ...pt\beginL\vrule width2pt}\showbox1
+                                          
+
+
+\endL or \endR problem (0 missing, 1 extra) detected at line 22
+
+
+\hbox(0.0+0.0)x3.0
+.\kern 1.0
+.\kern 0.0
+.\kern 2.0
+
+
+\endL or \endR problem (0 missing, 2 extra) detected at line 23
+[][]
+
+\hbox(0.0+0.0)x1.0
+.\beginR
+.\kern 1.0
+.\endR
+.\kern 0.0
+.\kern 0.0
+
+
+### restricted horizontal mode entered at line 25
+\beginR
+\kern 1.0
+\hbox(0.0+0.0)x0.0
+\endR
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.25 ...ginR\kern1pt\hbox{}\endR\showlists
+                                          
+
+> \box2=void
+
+! OK.
+l.26   \setbox2\lastbox\showbox2 
+                                 \unkern\showlists}
+
+
+### restricted horizontal mode entered at line 25
+\beginR
+\kern 1.0
+\hbox(0.0+0.0)x0.0
+\endR
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.26 ...lastbox\showbox2 \unkern\showlists
+                                          }
+
+
+Overfull \hbox (10.0pt too wide) in paragraph at lines 28--29
+ [][]|[] 
+
+\hbox(0.0+0.0)x10.0
+.\glue(\leftskip) 3.0
+.\hbox(0.0+0.0)x5.0
+.\beginR
+.\rule(*+*)x8.0
+.\endR
+.\glue(\rightskip) 4.0
+
+
+Overfull \hbox (5.0pt too wide) in paragraph at lines 28--29
+ [][]|[][] 
+
+\hbox(0.0+0.0)x10.0
+.\glue(\leftskip) 3.0
+.\beginR
+.\beginL
+.\rule(*+*)x8.0
+.\endL
+.\endR
+.\glue(\rightskip) 4.0
+
+
+Overfull \hbox (5.0pt too wide) in paragraph at lines 28--29
+ [][]|[][] 
+
+\hbox(0.0+0.0)x10.0
+.\glue(\leftskip) 3.0
+.\beginR
+.\beginL
+.\rule(*+*)x8.0
+.\endL
+.\endR
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\glue(\rightskip) 4.0
+
+> \box0=
+\vbox(0.0+0.0)x10.0
+.\hbox(0.0+0.0)x10.0
+..\glue(\leftskip) 3.0
+..\hbox(0.0+0.0)x5.0
+..\beginR
+..\rule(*+*)x8.0
+..\endR
+..\glue(\rightskip) 4.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x10.0
+..\glue(\leftskip) 3.0
+..\beginR
+..\beginL
+..\rule(*+*)x8.0
+..\endL
+..\endR
+..\glue(\rightskip) 4.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x10.0
+..\glue(\leftskip) 3.0
+..\beginR
+..\beginL
+..\rule(*+*)x8.0
+..\endL
+..\endR
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\glue(\rightskip) 4.0
+
+! OK.
+l.30 \showbox0
+              
+
+
+Underfull \hbox (badness 10000) in paragraph at lines 32--32
+ [][]|[] 
+
+\hbox(0.0+0.0)x100.0
+.\glue(\leftskip) 3.0
+.\hbox(0.0+0.0)x5.0
+.\beginR
+.\rule(*+*)x7.0
+.\kern 2.0
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\endR
+.\glue(\rightskip) 4.0
+
+> -1.
+l.32 ...n2pt$$\showthe\predisplaydirection
+                                          
+
+> -82.0pt.
+l.33   \showthe\predisplaysize
+                               \vrule width3pt\eqno\vrule width4pt$$
+
+
+Underfull \hbox (badness 10000) in paragraph at lines 33--34
+ []|[] 
+
+\hbox(0.0+0.0)x100.0
+.\glue(\leftskip) 3.0
+.\beginR
+.\rule(*+*)x1.0
+.\endR
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\glue(\rightskip) 4.0
+
+> \box0=
+\vbox(0.0+0.0)x100.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\hbox(0.0+0.0)x5.0
+..\beginR
+..\rule(*+*)x7.0
+..\kern 2.0
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\endR
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\abovedisplayshortskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\beginM
+..\glue(\leftskip) -3.0
+..\hbox(0.0+0.0)x4.0, display
+...\rule(*+*)x4.0
+..\kern44.5
+..\hbox(0.0+0.0)x3.0, display
+...\rule(*+*)x3.0
+..\glue(\rightskip) 44.5
+..\endM
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\belowdisplayshortskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\beginR
+..\rule(*+*)x1.0
+..\endR
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\glue(\rightskip) 4.0
+
+! OK.
+l.35 \showbox0
+              
+
+
+Underfull \hbox (badness 10000) in paragraph at lines 36--36
+ [][]|[]|[][] 
+
+\hbox(0.0+0.0)x100.0
+.\glue(\leftskip) 3.0
+.\hbox(0.0+0.0)x5.0
+.\beginL
+.\rule(*+*)x7.0
+.\beginR
+.\rule(*+*)x2.0
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\endR
+.\endL
+.\glue(\rightskip) 4.0
+
+> -1.
+l.37   \predisplaydirection
+                            \showthe\predisplaysize\vrule width3pt
+
+> -82.0pt.
+l.37 ...ydirection \showthe\predisplaysize
+                                          \vrule width3pt
+
+
+Underfull \hbox (badness 10000) in paragraph at lines 38--38
+ [][][][] 
+
+\hbox(0.0+0.0)x100.0
+.\glue(\leftskip) 3.0
+.\beginL
+.\beginR
+.\endR
+.\endL
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\glue(\rightskip) 4.0
+
+> \box0=
+\vbox(0.0+0.0)x100.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\hbox(0.0+0.0)x5.0
+..\beginL
+..\rule(*+*)x7.0
+..\beginR
+..\rule(*+*)x2.0
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\endR
+..\endL
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\abovedisplayskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\beginM
+..\glue(\leftskip) 45.5
+..\hbox(0.0+0.0)x3.0, display
+...\rule(*+*)x3.0
+..\kern44.5
+..\hbox(0.0+0.0)x4.0, display
+...\rule(*+*)x4.0
+..\glue(\rightskip) -4.0
+..\endM
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\belowdisplayskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\beginL
+..\beginR
+..\endR
+..\endL
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\glue(\rightskip) 4.0
+
+! OK.
+l.39 \showbox0
+              
+
+
+Underfull \hbox (badness 10000) in paragraph at lines 40--40
+ [][]|[] 
+
+\hbox(0.0+0.0)x100.0
+.\glue(\leftskip) 3.0
+.\hbox(0.0+0.0)x5.0
+.\beginR
+.\rule(*+*)x7.0
+.\penalty 10000
+.\glue(\parfillskip) 0.0
+.\endR
+.\glue(\rightskip) 4.0
+
+> -1.
+l.41   \predisplaydirection
+                           \vrule width5pt$$\par}
+
+> \box0=
+\vbox(0.0+0.0)x100.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\hbox(0.0+0.0)x5.0
+..\beginR
+..\rule(*+*)x7.0
+..\penalty 10000
+..\glue(\parfillskip) 0.0
+..\endR
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\abovedisplayshortskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\glue(\leftskip) 3.0
+..\beginM
+..\glue(\leftskip) 45.5
+..\hbox(0.0+0.0)x3.0, display
+...\rule(*+*)x3.0
+..\glue(\rightskip) 44.5
+..\endM
+..\glue(\rightskip) 4.0
+.\penalty 0
+.\glue(\belowdisplayshortskip) 0.0
+.\penalty 0
+.\glue(\abovedisplayshortskip) 0.0
+.\glue(\baselineskip) 0.0
+.\hbox(0.0+0.0)x100.0
+..\beginM
+..\kern47.5
+..\hbox(0.0+0.0)x5.0, display
+...\rule(*+*)x5.0
+..\kern47.5
+..\endM
+.\penalty 0
+.\glue(\belowdisplayshortskip) 0.0
+
+! OK.
+l.42 \showbox0
+              
+
+> \box5=
+\hbox(0.0+0.0)x5.0, display
+.\rule(*+*)x5.0
+
+! OK.
+l.46 ... \unkern\setbox5\lastbox\showbox5 
+                                          \unkern\showlists}
+
+
+### restricted horizontal mode entered at line 46
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.46 ...lastbox\showbox5 \unkern\showlists
+                                          }
+
+> 0.
+l.47 ...dent$$\showthe\predisplaydirection
+                                          \halign{#\cr
+
+> \box0=
+\vbox(0.0+0.0)x3.0
+.\penalty 0
+.\glue(\abovedisplayskip) 0.0
+.\hbox(0.0+0.0)x3.0, display
+..\glue(\tabskip) 0.0
+..\hbox(0.0+0.0)x3.0
+...\rule(*+*)x3.0
+..\glue(\tabskip) 0.0
+.\penalty 0
+.\glue(\belowdisplayskip) 0.0
+
+! OK.
+l.49 \showbox0
+              
+
+! Extra \middle.
+l.51 \setbox0\hbox{$\middle.
+                            $}
+I'm ignoring a \middle that had no matching \left.
+
+
+### math mode entered at line 52
+\mathinner
+.\left"0
+.\rule(5.0+*)x0.4
+.\middle"0
+.\rule(*+5.0)x0.4
+.\middle"0
+.\right"0
+### restricted horizontal mode entered at line 52
+spacefactor 1000
+### vertical mode entered at line 0
+prevdepth ignored
+
+! OK.
+l.53   \showlists
+                 $}
+
+> \box0=
+\hbox(5.0+5.0)x6.79999
+.\mathon
+.\hbox(5.0+5.0)x6.79999
+..\hbox(0.0+0.0)x1.5
+..\rule(5.0+*)x0.4
+..\hbox(0.0+0.0)x1.5
+..\rule(*+5.0)x0.4
+..\hbox(0.0+0.0)x1.5
+..\hbox(0.0+0.0)x1.5
+.\mathoff
+
+! OK.
+l.54 \showbox0
+              
+
+ )
+No pages of output.

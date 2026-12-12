@@ -78,6 +78,9 @@ impl Globals {
         let mut d: i32 = 0;
         let mut x: i32 = 0;
         self.clear_dimensions_to_zero();
+        if self.texxet_en() {
+            self.put_lr(BEFORE); // §1441 Initialize the LR stack (etex.ch)
+        }
         let mut s: i32;
         let mut g: i32;
         let mut o: i32;
@@ -165,8 +168,25 @@ impl Globals {
                                 }
                             }
                         }
-                        KERN_NODE | MATH_NODE => {
+                        KERN_NODE => {
                             x = x + self.width(p);
+                        }
+                        MATH_NODE => {
+                            x = x + self.width(p);
+                            if self.texxet_en() {
+                                // §1442 Adjust the LR stack for the `hpack` routine
+                                if self.end_lr(p) {
+                                    if self.info(self.lr_ptr) == self.end_lr_type(p) {
+                                        self.pop_lr();
+                                    } else {
+                                        self.lr_problems += 1;
+                                        self.set_type(p, KERN_NODE);
+                                        self.set_subtype(p, EXPLICIT);
+                                    }
+                                } else {
+                                    self.push_lr(p);
+                                }
+                            }
                         }
                         LIGATURE_NODE => {
                             // §652 Make node p look like a char_node and
@@ -190,133 +210,174 @@ impl Globals {
         self.set_depth(r, d);
         // §657 Determine the value of width(r) and the appropriate glue
         // setting; then return or goto common_ending
-        'common_ending: {
-            if m == ADDITIONAL {
-                w = x + w;
-            }
-            self.set_width(r, w);
-            x = w - x; // now x is the excess to be made up
-            if x == 0 {
-                self.set_glue_sign(r, NORMAL);
-                self.set_glue_order(r, NORMAL);
-                self.glue_set_zero(r);
-                return r;
-            } else if x > 0 {
-                // §658 Determine horizontal glue stretch setting, then
-                // return or goto common_ending
-                o = self.stretch_order_of_totals();
-                self.set_glue_order(r, o);
-                self.set_glue_sign(r, STRETCHING);
-                if self.total_stretch[o as usize] != 0 {
-                    self.set_glue_set(r, unfloat(x as f64 / self.total_stretch[o as usize] as f64));
-                } else {
-                    self.set_glue_sign(r, NORMAL);
-                    self.glue_set_zero(r); // there's nothing to stretch
+        // (`return` becomes `goto exit`, since etex.ch's §1443 at `exit`
+        // may in turn `goto common_ending`)
+        let mut goto_common_ending = 'exit: {
+            'common_ending: {
+                if m == ADDITIONAL {
+                    w = x + w;
                 }
-                if o == NORMAL {
-                    if self.list_ptr(r) != NULL {
-                        // §660 Report an underfull hbox and goto
-                        // common_ending, if this box is sufficiently bad
-                        self.last_badness = self.badness(x, self.total_stretch[NORMAL as usize]);
-                        if self.last_badness > self.hbadness() {
-                            self.print_ln();
-                            if self.last_badness > 100 {
-                                self.print_nl("Underfull");
-                            } else {
-                                self.print_nl("Loose");
+                self.set_width(r, w);
+                x = w - x; // now x is the excess to be made up
+                if x == 0 {
+                    self.set_glue_sign(r, NORMAL);
+                    self.set_glue_order(r, NORMAL);
+                    self.glue_set_zero(r);
+                    break 'exit false;
+                } else if x > 0 {
+                    // §658 Determine horizontal glue stretch setting, then
+                    // return or goto common_ending
+                    o = self.stretch_order_of_totals();
+                    self.set_glue_order(r, o);
+                    self.set_glue_sign(r, STRETCHING);
+                    if self.total_stretch[o as usize] != 0 {
+                        self.set_glue_set(
+                            r,
+                            unfloat(x as f64 / self.total_stretch[o as usize] as f64),
+                        );
+                    } else {
+                        self.set_glue_sign(r, NORMAL);
+                        self.glue_set_zero(r); // there's nothing to stretch
+                    }
+                    if o == NORMAL {
+                        if self.list_ptr(r) != NULL {
+                            // §660 Report an underfull hbox and goto
+                            // common_ending, if this box is sufficiently bad
+                            self.last_badness =
+                                self.badness(x, self.total_stretch[NORMAL as usize]);
+                            if self.last_badness > self.hbadness() {
+                                self.print_ln();
+                                if self.last_badness > 100 {
+                                    self.print_nl("Underfull");
+                                } else {
+                                    self.print_nl("Loose");
+                                }
+                                self.print(" \\hbox (badness ");
+                                self.print_int(self.last_badness);
+                                break 'common_ending;
                             }
-                            self.print(" \\hbox (badness ");
-                            self.print_int(self.last_badness);
-                            break 'common_ending;
                         }
                     }
-                }
-                return r;
-            } else {
-                // §664 Determine horizontal glue shrink setting, then
-                // return or goto common_ending
-                o = self.shrink_order_of_totals();
-                self.set_glue_order(r, o);
-                self.set_glue_sign(r, SHRINKING);
-                if self.total_shrink[o as usize] != 0 {
-                    self.set_glue_set(
-                        r,
-                        unfloat((-x) as f64 / self.total_shrink[o as usize] as f64),
-                    );
+                    break 'exit false;
                 } else {
-                    self.set_glue_sign(r, NORMAL);
-                    self.glue_set_zero(r); // there's nothing to shrink
-                }
-                if (self.total_shrink[o as usize] < -x)
-                    && (o == NORMAL)
-                    && (self.list_ptr(r) != NULL)
-                {
-                    self.last_badness = 1000000;
-                    self.glue_set_one(r); // use the maximum shrinkage
-                    // §666 Report an overfull hbox and goto common_ending,
-                    // if this box is sufficiently bad
-                    if (-x - self.total_shrink[NORMAL as usize] > self.hfuzz())
-                        || (self.hbadness() < 100)
+                    // §664 Determine horizontal glue shrink setting, then
+                    // return or goto common_ending
+                    o = self.shrink_order_of_totals();
+                    self.set_glue_order(r, o);
+                    self.set_glue_sign(r, SHRINKING);
+                    if self.total_shrink[o as usize] != 0 {
+                        self.set_glue_set(
+                            r,
+                            unfloat((-x) as f64 / self.total_shrink[o as usize] as f64),
+                        );
+                    } else {
+                        self.set_glue_sign(r, NORMAL);
+                        self.glue_set_zero(r); // there's nothing to shrink
+                    }
+                    if (self.total_shrink[o as usize] < -x)
+                        && (o == NORMAL)
+                        && (self.list_ptr(r) != NULL)
                     {
-                        if (self.overfull_rule() > 0)
-                            && (-x - self.total_shrink[NORMAL as usize] > self.hfuzz())
-                        {
-                            while self.link(q) != NULL {
-                                q = self.link(q);
-                            }
-                            let nr = self.new_rule();
-                            self.set_link(q, nr);
-                            self.set_width(self.link(q), self.overfull_rule());
-                        }
-                        self.print_ln();
-                        self.print_nl("Overfull \\hbox (");
-                        self.print_scaled(-x - self.total_shrink[NORMAL as usize]);
-                        self.print("pt too wide");
-                        break 'common_ending;
-                    }
-                } else if o == NORMAL {
-                    if self.list_ptr(r) != NULL {
-                        // §667 Report a tight hbox and goto common_ending,
+                        self.last_badness = 1000000;
+                        self.glue_set_one(r); // use the maximum shrinkage
+                        // §666 Report an overfull hbox and goto common_ending,
                         // if this box is sufficiently bad
-                        self.last_badness = self.badness(-x, self.total_shrink[NORMAL as usize]);
-                        if self.last_badness > self.hbadness() {
+                        if (-x - self.total_shrink[NORMAL as usize] > self.hfuzz())
+                            || (self.hbadness() < 100)
+                        {
+                            if (self.overfull_rule() > 0)
+                                && (-x - self.total_shrink[NORMAL as usize] > self.hfuzz())
+                            {
+                                while self.link(q) != NULL {
+                                    q = self.link(q);
+                                }
+                                let nr = self.new_rule();
+                                self.set_link(q, nr);
+                                self.set_width(self.link(q), self.overfull_rule());
+                            }
                             self.print_ln();
-                            self.print_nl("Tight \\hbox (badness ");
-                            self.print_int(self.last_badness);
+                            self.print_nl("Overfull \\hbox (");
+                            self.print_scaled(-x - self.total_shrink[NORMAL as usize]);
+                            self.print("pt too wide");
                             break 'common_ending;
                         }
+                    } else if o == NORMAL {
+                        if self.list_ptr(r) != NULL {
+                            // §667 Report a tight hbox and goto common_ending,
+                            // if this box is sufficiently bad
+                            self.last_badness =
+                                self.badness(-x, self.total_shrink[NORMAL as usize]);
+                            if self.last_badness > self.hbadness() {
+                                self.print_ln();
+                                self.print_nl("Tight \\hbox (badness ");
+                                self.print_int(self.last_badness);
+                                break 'common_ending;
+                            }
+                        }
+                    }
+                    break 'exit false;
+                }
+            }
+            true
+        };
+        loop {
+            if goto_common_ending {
+                // common_ending: §663 Finish issuing a diagnostic message for an
+                // overfull or underfull hbox
+                if self.output_active {
+                    self.print(") has occurred while \\output is active");
+                } else {
+                    if self.pack_begin_line != 0 {
+                        if self.pack_begin_line > 0 {
+                            self.print(") in paragraph at lines ");
+                        } else {
+                            self.print(") in alignment at lines ");
+                        }
+                        self.print_int(self.pack_begin_line.abs());
+                        self.print("--");
+                    } else {
+                        self.print(") detected at line ");
+                    }
+                    self.print_int(self.line);
+                }
+                self.print_ln();
+                self.font_in_short_display = NULL_FONT;
+                self.short_display(self.list_ptr(r));
+                self.print_ln();
+                self.begin_diagnostic();
+                self.show_box(r);
+                self.end_diagnostic(true);
+            }
+            // exit:
+            if self.texxet_en() {
+                // §1443 Check for LR anomalies at the end of `hpack`
+                if self.info(self.lr_ptr) != BEFORE {
+                    while self.link(q) != NULL {
+                        q = self.link(q);
+                    }
+                    loop {
+                        self.temp_ptr = q;
+                        q = self.new_math(0, self.info(self.lr_ptr));
+                        self.set_link(self.temp_ptr, q);
+                        self.lr_problems += 10000;
+                        self.pop_lr();
+                        if self.info(self.lr_ptr) == BEFORE {
+                            break;
+                        }
                     }
                 }
-                return r;
-            }
-        }
-        // common_ending: §663 Finish issuing a diagnostic message for an
-        // overfull or underfull hbox
-        if self.output_active {
-            self.print(") has occurred while \\output is active");
-        } else {
-            if self.pack_begin_line != 0 {
-                if self.pack_begin_line > 0 {
-                    self.print(") in paragraph at lines ");
-                } else {
-                    self.print(") in alignment at lines ");
+                if self.lr_problems > 0 {
+                    self.report_lr_problems();
+                    goto_common_ending = true;
+                    continue;
                 }
-                self.print_int(self.pack_begin_line.abs());
-                self.print("--");
-            } else {
-                self.print(") detected at line ");
+                self.pop_lr();
+                if self.lr_ptr != NULL {
+                    self.confusion("LR1");
+                }
             }
-            self.print_int(self.line);
+            return r;
         }
-        self.print_ln();
-        self.font_in_short_display = NULL_FONT;
-        self.short_display(self.list_ptr(r));
-        self.print_ln();
-        self.begin_diagnostic();
-        self.show_box(r);
-        self.end_diagnostic(true);
-        // exit:
-        r
     }
 
     /// §668 `vpack(#)==vpackage(#,max_dimen)`: `vpackage` with

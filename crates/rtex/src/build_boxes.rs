@@ -496,11 +496,13 @@ impl Globals {
     ///
     /// Example: `\box3` -> `cur_box:=box(3)`, `box(3):=null`, `box_end`.
     pub fn begin_box(&mut self, box_context: i32) {
-        // p, q: run through the current list
-        let mut p: i32;
-        let mut q: i32;
+        // p, r, fm (etex.ch): in `fetch_effective_tail` (§1080)
+        // q: the box register's box for `\copy` (etex.ch `fetch_box(q)`)
+        let q: i32;
         // k: 0 or vmode or hmode
         let mut k: i32;
+        // tx: effective tail node (etex.ch)
+        let tx: i32;
         // n: a box number (etex.ch: halfword)
         let n: i32;
         match self.cur_chr {
@@ -535,34 +537,14 @@ impl Globals {
                     ]);
                     self.error();
                 } else {
-                    let tail = self.cur_list.tail_field;
-                    if !self.is_char_node(tail) {
-                        if (self.type_(tail) == HLIST_NODE) || (self.type_(tail) == VLIST_NODE) {
-                            // §1081 Remove the last box, unless it's part
+                    tx = self.find_effective_tail(); // check_effective_tail (etex.ch)
+                    if !self.is_char_node(tx) {
+                        if (self.type_(tx) == HLIST_NODE) || (self.type_(tx) == VLIST_NODE) {
+                            // §1081 (etex.ch) Remove the last box, unless it's part
                             // of a discretionary
-                            'done: {
-                                q = self.cur_list.head_field;
-                                loop {
-                                    p = q;
-                                    if !self.is_char_node(q) {
-                                        if self.type_(q) == DISC_NODE {
-                                            for _m in 1..=self.replace_count(q) {
-                                                p = self.link(p);
-                                            }
-                                            if p == self.cur_list.tail_field {
-                                                break 'done;
-                                            }
-                                        }
-                                    }
-                                    q = self.link(p);
-                                    if q == self.cur_list.tail_field {
-                                        break;
-                                    }
-                                }
-                                self.cur_box = self.cur_list.tail_field;
+                            if self.fetch_effective_tail(tx) {
+                                self.cur_box = tx;
                                 self.set_shift_amount(self.cur_box, 0);
-                                self.cur_list.tail_field = p;
-                                self.set_link(p, NULL);
                             }
                         }
                     }
@@ -888,9 +870,7 @@ impl Globals {
     ///
     /// Example: `\unskip` after glue -> the glue node is flushed.
     pub fn delete_last(&mut self) {
-        // p, q: run through the current list
-        let mut p: i32;
-        let mut q: i32;
+        // p, q, r, fm (etex.ch): in `fetch_effective_tail` (§1080)
         if (self.cur_list.mode_field == VMODE)
             && (self.cur_list.tail_field == self.cur_list.head_field)
         {
@@ -910,33 +890,66 @@ impl Globals {
                 self.error();
             }
         } else {
-            let tail = self.cur_list.tail_field;
-            if !self.is_char_node(tail) {
-                if self.type_(tail) == self.cur_chr {
-                    q = self.cur_list.head_field;
-                    loop {
-                        p = q;
-                        if !self.is_char_node(q) {
-                            if self.type_(q) == DISC_NODE {
-                                for _m in 1..=self.replace_count(q) {
-                                    p = self.link(p);
-                                }
-                                if p == self.cur_list.tail_field {
-                                    return;
-                                }
-                            }
-                        }
-                        q = self.link(p);
-                        if q == self.cur_list.tail_field {
-                            break;
-                        }
+            let tx = self.find_effective_tail(); // check_effective_tail (etex.ch)
+            if !self.is_char_node(tx) {
+                if self.type_(tx) == self.cur_chr {
+                    if !self.fetch_effective_tail(tx) {
+                        return;
                     }
-                    self.set_link(p, NULL);
-                    self.flush_node_list(self.cur_list.tail_field);
-                    self.cur_list.tail_field = p;
+                    self.flush_node_list(tx);
                 }
             }
         }
+    }
+
+    /// §1080 (etex.ch) `fetch_effective_tail_eTeX`: detaches the effective
+    /// tail node `tx` (found by `find_effective_tail`) from the current
+    /// list, dropping a final `\beginM` `\endM` pair around it. Returns
+    /// `false` (the macro's `#` exit, `goto done`/`return`) when `tx` is
+    /// part of a discretionary, leaving the list unchanged.
+    /// Example: list `a, box, \endM` -> `true`, list `a, \endM`.
+    pub fn fetch_effective_tail(&mut self, tx: i32) -> bool {
+        let mut p: i32 = NULL; // runs through the current list
+        let mut q: i32 = self.cur_list.head_field; // runs ahead of `p`
+        let mut r: i32; // running behind `p`
+        let mut fm: bool; // a final `\beginM` `\endM` node pair?
+        loop {
+            r = p;
+            p = q;
+            fm = false;
+            if !self.is_char_node(q) {
+                if self.type_(q) == DISC_NODE {
+                    for _m in 1..=self.replace_count(q) {
+                        p = self.link(p);
+                    }
+                    if p == tx {
+                        return false;
+                    }
+                } else if (self.type_(q) == MATH_NODE) && (self.subtype(q) == BEGIN_M_CODE) {
+                    fm = true;
+                }
+            }
+            q = self.link(p);
+            if q == tx {
+                break; // found r->p->q=tx
+            }
+        }
+        q = self.link(tx);
+        self.set_link(p, q);
+        self.set_link(tx, NULL);
+        if q == NULL {
+            if fm {
+                self.confusion("tail1");
+            } else {
+                self.cur_list.tail_field = p;
+            }
+        } else if fm {
+            // r->p=begin_M->q=end_M
+            self.cur_list.tail_field = r;
+            self.set_link(r, NULL);
+            self.flush_node_list(p);
+        }
+        true
     }
 
     /// §1110 (etex.ch) `unpackage`: `\unhbox`, `\unhcopy`, `\unvbox`,

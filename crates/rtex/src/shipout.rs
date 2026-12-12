@@ -69,6 +69,38 @@ impl Globals {
         1 - self.cur_dir
     }
 
+    /// §625 (etex.ch) `round_glue`: computes the effective width `rule_wd`
+    /// of glue node `p` inside box `this_box` and updates the glue rounding
+    /// state `cur_g`/`cur_glue` (sets `g:=glue_ptr(p)`). Shared by
+    /// `hlist_out` and `reverse` (§1461).
+    /// Example: `\hskip 3pt` in a box with `glue_sign=normal` -> `rule_wd=3pt`.
+    pub fn round_glue(
+        &mut self,
+        p: i32,
+        this_box: i32,
+        g_order: i32,
+        g_sign: i32,
+        cur_g: &mut i32,
+        cur_glue: &mut f64,
+    ) {
+        self.g = self.glue_ptr(p);
+        self.rule_wd = self.width(self.g) - *cur_g;
+        if g_sign != NORMAL {
+            if g_sign == STRETCHING {
+                if self.stretch_order(self.g) == g_order {
+                    *cur_glue += self.stretch(self.g) as f64;
+                    let glue_temp = vet_glue(float(self.glue_set(this_box)) * *cur_glue);
+                    *cur_g = round(glue_temp);
+                }
+            } else if self.shrink_order(self.g) == g_order {
+                *cur_glue -= self.shrink(self.g) as f64;
+                let glue_temp = vet_glue(float(self.glue_set(this_box)) * *cur_glue);
+                *cur_g = round(glue_temp);
+            }
+        }
+        self.rule_wd += *cur_g;
+    }
+
     crate::mem_field!(
         /// §605 `location(#)==mem[#+2].int`: DVI byte number for a movement command.
         location, set_location, int, set_int, 2
@@ -342,9 +374,10 @@ impl Globals {
         }
     }
 
-    /// §619 `hlist_out`: output the `hlist_node` box `temp_ptr` whose
-    /// reference point is `(cur_h,cur_v)`. Includes §620–§628 and the
-    /// whatsit case of §1367; recursive with `vlist_out`.
+    /// §619 (etex.ch) `hlist_out`: output the `hlist_node` box `temp_ptr`
+    /// whose reference point is `(cur_h,cur_v)`. Includes §620–§628, the
+    /// whatsit case of §1367 and TeX--XeT's §1445–§1453 (R-text segments
+    /// are reversed in place); recursive with `vlist_out`.
     /// Example: box `\hbox{A}` at `(0,h)` -> `fnt_def1`, `fnt_num_0`, `A`.
     pub fn hlist_out(&mut self) {
         let mut cur_g: i32 = 0; // rounded equivalent of `cur_glue` times the glue ratio
@@ -362,7 +395,33 @@ impl Globals {
         }
         let save_loc = self.dvi_offset + self.dvi_ptr; // DVI byte location upon entry
         let base_line = self.cur_v; // the baseline coordinate for this box
-        let left_edge = self.cur_h; // the left coordinate for this box
+        let mut prev_p = this_box + LIST_OFFSET; // one step behind `p` (etex.ch)
+        if self.etex_ex() {
+            // §1445 Initialize `hlist_out` for mixed direction typesetting
+            self.put_lr(BEFORE); // §1441 Initialize the LR stack
+            if self.box_lr(this_box) == DLIST {
+                if self.cur_dir == RIGHT_TO_LEFT {
+                    self.cur_dir = LEFT_TO_RIGHT;
+                    self.cur_h -= self.width(this_box);
+                } else {
+                    self.set_box_lr(this_box, 0);
+                }
+            }
+            if (self.cur_dir == RIGHT_TO_LEFT) && (self.box_lr(this_box) != REVERSED) {
+                // §1452 Reverse the complete hlist and set the subtype to `reversed`
+                let save_h = self.cur_h;
+                self.temp_ptr = p;
+                p = self.new_kern(0);
+                self.set_link(prev_p, p);
+                self.cur_h = 0;
+                let l = self.reverse(this_box, NULL, &mut cur_g, &mut cur_glue);
+                self.set_link(p, l);
+                self.set_width(p, -self.cur_h);
+                self.cur_h = save_h;
+                self.set_box_lr(this_box, REVERSED);
+            }
+        }
+        let mut left_edge = self.cur_h; // the left coordinate for this box
         while p != NULL {
             // §620 Output node `p` for `hlist_out` and move to the next node,
             // maintaining the condition `cur_v=base_line`
@@ -392,6 +451,8 @@ impl Globals {
                         }
                         self.dvi_out(qo(self.c));
                         self.cur_h += self.char_width(self.f, self.char_info(self.f, self.c));
+                        // etex.ch N.B.: not `prev_p:=p`, `p` might be `lig_trick`
+                        prev_p = self.link(prev_p);
                         p = self.link(p);
                         if !self.is_char_node(p) {
                             break;
@@ -412,7 +473,10 @@ impl Globals {
                             let save_v = self.dvi_v;
                             self.cur_v = base_line + self.shift_amount(p); // shift the box down
                             self.temp_ptr = p;
-                            let edge = self.cur_h;
+                            let edge = self.cur_h + self.width(p); // right edge of sub-box (etex.ch)
+                            if self.cur_dir == RIGHT_TO_LEFT {
+                                self.cur_h = edge;
+                            }
                             if self.type_(p) == VLIST_NODE {
                                 self.vlist_out();
                             } else {
@@ -420,7 +484,7 @@ impl Globals {
                             }
                             self.dvi_h = save_h;
                             self.dvi_v = save_v;
-                            self.cur_h = edge + self.width(p);
+                            self.cur_h = edge;
                             self.cur_v = base_line;
                         }
                     }
@@ -435,24 +499,11 @@ impl Globals {
                         self.out_what(p);
                     }
                     GLUE_NODE => {
-                        // §625 Move right or output leaders
-                        self.g = self.glue_ptr(p);
-                        self.rule_wd = self.width(self.g) - cur_g;
-                        if g_sign != NORMAL {
-                            if g_sign == STRETCHING {
-                                if self.stretch_order(self.g) == g_order {
-                                    cur_glue += self.stretch(self.g) as f64;
-                                    let glue_temp =
-                                        vet_glue(float(self.glue_set(this_box)) * cur_glue);
-                                    cur_g = round(glue_temp);
-                                }
-                            } else if self.shrink_order(self.g) == g_order {
-                                cur_glue -= self.shrink(self.g) as f64;
-                                let glue_temp = vet_glue(float(self.glue_set(this_box)) * cur_glue);
-                                cur_g = round(glue_temp);
-                            }
+                        // §625 (etex.ch) Move right or output leaders
+                        self.round_glue(p, this_box, g_order, g_sign, &mut cur_g, &mut cur_glue);
+                        if self.etex_ex() {
+                            self.handle_glue_mixed(p, g_order, g_sign);
                         }
-                        self.rule_wd += cur_g;
                         goto_ = MOVE_PAST;
                         if self.subtype(p) >= A_LEADERS {
                             // §626 Output leaders in an hlist, `goto fin_rule` if a rule
@@ -466,6 +517,9 @@ impl Globals {
                                 let leader_wd = self.width(leader_box); // width of leader box being replicated
                                 if (leader_wd > 0) && (self.rule_wd > 0) {
                                     self.rule_wd += 10; // compensate for floating-point rounding
+                                    if self.cur_dir == RIGHT_TO_LEFT {
+                                        self.cur_h -= 10; // etex.ch
+                                    }
                                     let edge = self.cur_h + self.rule_wd; // right edge of leader space
                                     let mut lx = 0; // extra space between leader boxes
                                     // §627 Let `cur_h` be the position of the first box, and set
@@ -496,6 +550,9 @@ impl Globals {
                                         self.synch_h();
                                         let save_h = self.dvi_h;
                                         self.temp_ptr = leader_box;
+                                        if self.cur_dir == RIGHT_TO_LEFT {
+                                            self.cur_h += leader_wd; // etex.ch
+                                        }
                                         let outer_doing_leaders = self.doing_leaders;
                                         self.doing_leaders = true;
                                         if self.type_(leader_box) == VLIST_NODE {
@@ -509,13 +566,59 @@ impl Globals {
                                         self.cur_v = base_line;
                                         self.cur_h = save_h + leader_wd + lx;
                                     }
-                                    self.cur_h = edge - 10;
+                                    if self.cur_dir == RIGHT_TO_LEFT {
+                                        self.cur_h = edge; // etex.ch
+                                    } else {
+                                        self.cur_h = edge - 10;
+                                    }
                                     goto_ = NEXT_P;
                                 }
                             }
                         }
                     }
-                    KERN_NODE | MATH_NODE => self.cur_h += self.width(p),
+                    KERN_NODE => self.cur_h += self.width(p),
+                    MATH_NODE => {
+                        // §1447 Handle a math node in `hlist_out`
+                        if self.etex_ex() {
+                            // §1448 Adjust the LR stack for the `hlist_out` routine; if
+                            // necessary reverse an hlist segment and `goto reswitch`
+                            if self.end_lr(p) {
+                                if self.info(self.lr_ptr) == self.end_lr_type(p) {
+                                    self.pop_lr();
+                                } else if self.subtype(p) > L_CODE {
+                                    self.lr_problems += 1;
+                                }
+                            } else {
+                                self.push_lr(p);
+                                if self.lr_dir(p) != self.cur_dir {
+                                    // §1453 Reverse an hlist segment and `goto reswitch`
+                                    let save_h = self.cur_h;
+                                    self.temp_ptr = self.link(p);
+                                    self.rule_wd = self.width(p);
+                                    self.free_node(p, SMALL_NODE_SIZE);
+                                    self.cur_dir = self.reflected();
+                                    p = self.new_edge(self.cur_dir, self.rule_wd);
+                                    self.set_link(prev_p, p);
+                                    self.cur_h = self.cur_h - left_edge + self.rule_wd;
+                                    let t = self.new_edge(self.reflected(), 0);
+                                    let l = self.reverse(this_box, t, &mut cur_g, &mut cur_glue);
+                                    self.set_link(p, l);
+                                    self.set_edge_dist(p, self.cur_h);
+                                    self.cur_dir = self.reflected();
+                                    self.cur_h = save_h;
+                                    continue 'reswitch;
+                                }
+                            }
+                            self.set_type(p, KERN_NODE);
+                        }
+                        self.cur_h += self.width(p);
+                    }
+                    EDGE_NODE => {
+                        // §1451 Cases of `hlist_out` that arise in mixed direction text only
+                        self.cur_h += self.width(p);
+                        left_edge = self.cur_h + self.edge_dist(p);
+                        self.cur_dir = self.subtype(p);
+                    }
                     LIGATURE_NODE => {
                         // §652 Make node `p` look like a `char_node` and `goto reswitch`
                         self.mem[LIG_TRICK] = self.mem[self.lig_char(p)];
@@ -552,8 +655,23 @@ impl Globals {
                     self.cur_h += self.rule_wd;
                 }
                 // next_p:
+                prev_p = p;
                 p = self.link(p);
                 break 'reswitch;
+            }
+        }
+        if self.etex_ex() {
+            // §1446 Finish `hlist_out` for mixed direction typesetting
+            // §1449 Check for LR anomalies at the end of `hlist_out`
+            while self.info(self.lr_ptr) != BEFORE {
+                if self.info(self.lr_ptr) > L_CODE {
+                    self.lr_problems += 10000;
+                }
+                self.pop_lr();
+            }
+            self.pop_lr();
+            if self.box_lr(this_box) == DLIST {
+                self.cur_dir = RIGHT_TO_LEFT;
             }
         }
         self.prune_movements(save_loc);
@@ -603,7 +721,11 @@ impl Globals {
                             self.synch_v();
                             let save_h = self.dvi_h;
                             let save_v = self.dvi_v;
-                            self.cur_h = left_edge + self.shift_amount(p); // shift the box right
+                            if self.cur_dir == RIGHT_TO_LEFT {
+                                self.cur_h = left_edge - self.shift_amount(p); // etex.ch
+                            } else {
+                                self.cur_h = left_edge + self.shift_amount(p); // shift the box right
+                            }
                             self.temp_ptr = p;
                             if self.type_(p) == VLIST_NODE {
                                 self.vlist_out();
@@ -683,7 +805,11 @@ impl Globals {
                                     while self.cur_v + leader_ht <= edge {
                                         // §637 Output a leader box at `cur_v`, then advance
                                         // `cur_v` by `leader_ht+lx`
-                                        self.cur_h = left_edge + self.shift_amount(leader_box);
+                                        if self.cur_dir == RIGHT_TO_LEFT {
+                                            self.cur_h = left_edge - self.shift_amount(leader_box);
+                                        } else {
+                                            self.cur_h = left_edge + self.shift_amount(leader_box);
+                                        }
                                         self.synch_h();
                                         let save_h = self.dvi_h;
                                         self.cur_v += self.height(leader_box);
@@ -722,11 +848,15 @@ impl Globals {
                     self.cur_v += self.rule_ht;
                     if (self.rule_ht > 0) && (self.rule_wd > 0) {
                         // we don't output empty rules
+                        if self.cur_dir == RIGHT_TO_LEFT {
+                            self.cur_h -= self.rule_wd; // etex.ch
+                        }
                         self.synch_h();
                         self.synch_v();
                         self.dvi_out(PUT_RULE);
                         self.dvi_four(self.rule_ht);
                         self.dvi_four(self.rule_wd);
+                        self.cur_h = left_edge; // etex.ch
                     }
                 } else if goto_ == MOVE_PAST {
                     // move_past:
@@ -855,6 +985,17 @@ impl Globals {
             self.cur_s = -1;
         }
         // done:
+        if self.etex_ex() {
+            // §1465 Check for LR anomalies at the end of `ship_out`
+            if self.lr_problems > 0 {
+                self.report_lr_problems();
+                self.print_char(b')' as i32);
+                self.print_ln();
+            }
+            if (self.lr_ptr != NULL) || (self.cur_dir != LEFT_TO_RIGHT) {
+                self.confusion("LR3");
+            }
+        }
         if self.tracing_output() <= 0 {
             self.print_char(b']' as i32);
         }

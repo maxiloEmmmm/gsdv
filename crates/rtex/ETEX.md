@@ -46,7 +46,7 @@ procedure in its chapter module, as everywhere in rtex.
 | `etex_mode` | §1379–§1391, §1394–§1405 | `eTeX_ex`, `eTeX_state`, `eTeX_enabled`, `Generate all e-TeX primitives`, item codes of `\currentgrouplevel` … `\parshapedimen` | S (done) |
 | `etex_trace` | §1392–§1393, §1406–§1412, §1420–§1422, §1508–§1512 | `print_group`, `group_trace`, `show_save_groups`, `print_if_line`, `group_warning`, `if_warning`, `file_warning` | E (done) |
 | `etex_tokens` | §1413–§1419 | `scan_general_text`, `\showtokens`, `\unexpanded`, `\detokenize` | M (done) |
-| `etex_texxet` | §1428–§1481 | `\middle`, glue rounding, TeX--XeT: LR stack, `new_edge`, `reverse`, `just_copy`, `just_reverse`, `app_display` | B |
+| `etex_texxet` | §1428–§1481 | `\middle`, glue rounding, TeX--XeT: LR stack, `new_edge`, `reverse`, `just_copy`, `just_reverse`, `app_display` | B (done) |
 | `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M (done) |
 | `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M (done) |
 | `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D (done) |
@@ -151,9 +151,9 @@ Pascal declaration group (no Rust code).
 | 252 | §142 | `nodes` |  | marks | A | done |
 | 259 | §147 | `nodes` |  | TeXXeT | B | doc only |
 | 270 | §147 | `nodes` |  | TeXXeT | B | done (skeleton) |
-| 290 | §175 | `display` |  | TeXXeT | B | todo |
-| 297 | §184 | `display` |  | TeXXeT | B | todo |
-| 306 | §192 | `display` |  | TeXXeT | B | todo |
+| 290 | §175 | `display` |  | TeXXeT | B | done |
+| 297 | §184 | `display` |  | TeXXeT | B | done |
+| 306 | §192 | `display` |  | TeXXeT | B | done |
 | 319 | §196 | `display` |  | marks | A | done |
 | 329 | §208 | `commands` |  | saved_items | C | doc only |
 | 336 | §208 | `commands` |  | TeXXeT | B | doc only |
@@ -289,37 +289,37 @@ Pascal declaration group (no Rust code).
 | 1511 | §581 | `tfm` | `char_warning` | tracing | E | done |
 | 1519 | §616 | `shipout` |  | TeXXeT | B | doc only |
 | 1542 | §616 | `shipout` |  | TeXXeT | B | done (skeleton) |
-| 1558 | §619 | `shipout` | `hlist_out` | TeXXeT | B | todo |
-| 1565 | §619 | `shipout` | `hlist_out` | TeXXeT | B | todo |
-| 1574 | §619 | `shipout` | `hlist_out` | TeXXeT | B | todo |
-| 1581 | §620 | `shipout` |  | TeXXeT | B | todo |
-| 1588 | §622 | `shipout` |  | TeXXeT | B | todo |
-| 1595 | §622 | `shipout` |  | TeXXeT | B | todo |
-| 1602 | §622 | `shipout` |  | TeXXeT | B | todo |
-| 1608 | §623 | `shipout` |  | TeXXeT | B | todo |
-| 1615 | §623 | `shipout` |  | TeXXeT | B | todo |
-| 1621 | §625 | `shipout` |  | TeXXeT | B | todo |
-| 1632 | §625 | `shipout` |  | TeXXeT | B | todo |
-| 1642 | §626 | `shipout` |  | TeXXeT | B | todo |
-| 1649 | §626 | `shipout` |  | TeXXeT | B | todo |
-| 1657 | §628 | `shipout` |  | TeXXeT | B | todo |
-| 1664 | §632 | `shipout` |  | TeXXeT | B | todo |
-| 1671 | §633 | `shipout` |  | TeXXeT | B | todo |
-| 1681 | §637 | `shipout` |  | TeXXeT | B | todo |
-| 1690 | §638 | `shipout` | `ship_out` | TeXXeT | B | todo |
-| 1697 | §649 | `pack` | `hpack` | TeXXeT | B | todo |
-| 1704 | §649 | `pack` | `hpack` | TeXXeT | B | todo |
-| 1711 | §651 | `pack` |  | TeXXeT | B | todo |
+| 1558 | §619 | `shipout` | `hlist_out` | TeXXeT | B | done |
+| 1565 | §619 | `shipout` | `hlist_out` | TeXXeT | B | done |
+| 1574 | §619 | `shipout` | `hlist_out` | TeXXeT | B | done |
+| 1581 | §620 | `shipout` |  | TeXXeT | B | done |
+| 1588 | §622 | `shipout` |  | TeXXeT | B | done |
+| 1595 | §622 | `shipout` |  | TeXXeT | B | done |
+| 1602 | §622 | `shipout` |  | TeXXeT | B | done |
+| 1608 | §623 | `shipout` |  | TeXXeT | B | done |
+| 1615 | §623 | `shipout` |  | TeXXeT | B | done |
+| 1621 | §625 | `shipout` |  | TeXXeT | B | done |
+| 1632 | §625 | `shipout` |  | TeXXeT | B | done |
+| 1642 | §626 | `shipout` |  | TeXXeT | B | done |
+| 1649 | §626 | `shipout` |  | TeXXeT | B | done |
+| 1657 | §628 | `shipout` |  | TeXXeT | B | done |
+| 1664 | §632 | `shipout` |  | TeXXeT | B | done |
+| 1671 | §633 | `shipout` |  | TeXXeT | B | done |
+| 1681 | §637 | `shipout` |  | TeXXeT | B | done |
+| 1690 | §638 | `shipout` | `ship_out` | TeXXeT | B | done |
+| 1697 | §649 | `pack` | `hpack` | TeXXeT | B | done |
+| 1704 | §649 | `pack` | `hpack` | TeXXeT | B | done |
+| 1711 | §651 | `pack` |  | TeXXeT | B | done |
 | 1720 | §687 | `math_struct` |  | middle | B | doc only |
 | 1727 | §687 | `math_struct` |  | middle | B | done (skeleton) |
-| 1734 | §696 | `math_struct` |  | middle | B | todo |
-| 1756 | §727 | `mlist` |  | middle | B | todo |
-| 1765 | §760 | `mlist` |  | middle | B | todo |
-| 1772 | §762 | `mlist` | `make_left_right` | middle | B | todo |
+| 1734 | §696 | `math_struct` |  | middle | B | done |
+| 1756 | §727 | `mlist` |  | middle | B | done |
+| 1765 | §760 | `mlist` |  | middle | B | done |
+| 1772 | §762 | `mlist` | `make_left_right` | middle | B | done |
 | 1779 | §785 | `align` | `align_peek` | protected | M | done (M) |
 | 1787 | §791 | `align` | `fin_col` | protected | M | done (M) |
-| 1795 | §807 | `align` |  | TeXXeT | B | todo |
-| 1802 | §808 | `align` |  | TeXXeT | B | todo |
+| 1795 | §807 | `align` |  | TeXXeT | B | done |
+| 1802 | §808 | `align` |  | TeXXeT | B | done |
 | 1809 | §814 | `linebreak` |  | penalties | C | done (skeleton) |
 | 1819 | §815 | `linebreak` | `line_break` | penalties | C | done (skeleton) |
 | 1825 | §815 | `linebreak` |  | basic | M | placement only |
@@ -334,22 +334,22 @@ Pascal declaration group (no Rust code).
 | 1893 | §855 | `linebreak` |  | last_line_fit | C | done |
 | 1901 | §863 | `linebreak_post` |  | last_line_fit | C | done |
 | 1908 | §864 | `linebreak_post` |  | last_line_fit | C | done |
-| 1916 | §866 | `linebreak_post` |  | TeXXeT | B | todo |
+| 1916 | §866 | `linebreak_post` |  | TeXXeT | B | done |
 | 1923 | §876 | `linebreak_post` |  | penalties | C | done (skeleton) |
 | 1929 | §877 | `linebreak_post` | `post_line_break` | penalties | C | done (skeleton) |
-| 1935 | §877 | `linebreak_post` | `post_line_break` | TeXXeT | B | todo |
-| 1943 | §877 | `linebreak_post` | `post_line_break` | TeXXeT | B | todo |
-| 1950 | §879 | `linebreak_post` |  | TeXXeT | B | todo |
-| 1958 | §880 | `linebreak_post` |  | TeXXeT | B | todo |
-| 1970 | §881 | `linebreak_post` |  | TeXXeT | B | todo |
+| 1935 | §877 | `linebreak_post` | `post_line_break` | TeXXeT | B | done |
+| 1943 | §877 | `linebreak_post` | `post_line_break` | TeXXeT | B | done |
+| 1950 | §879 | `linebreak_post` |  | TeXXeT | B | done |
+| 1958 | §880 | `linebreak_post` |  | TeXXeT | B | done |
+| 1970 | §881 | `linebreak_post` |  | TeXXeT | B | done |
 | 1980 | §890 | `linebreak_post` |  | penalties | C | done (skeleton) |
 | 2011 | §891 | `prehyph` |  | TeXXeT | B | doc only |
 | 2018 | §891 | `prehyph` |  | hyph_codes | C | done |
-| 2025 | §896 | `prehyph` |  | TeXXeT | B | todo |
+| 2025 | §896 | `prehyph` |  | TeXXeT | B | done |
 | 2032 | §896 | `prehyph` |  | hyph_codes | C | done |
 | 2041 | §897 | `prehyph` |  | hyph_codes | C | done |
 | 2052 | §898 | `prehyph` |  | hyph_codes | C | done |
-| 2063 | §899 | `prehyph` |  | TeXXeT | B | todo |
+| 2063 | §899 | `prehyph` |  | TeXXeT | B | done |
 | 2070 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | done |
 | 2076 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | done |
 | 2088 | §937 | `hyphen` |  | hyph_codes | C | done |
@@ -384,45 +384,45 @@ Pascal declaration group (no Rust code).
 | 2316 | §1071 | `build_boxes` |  | sparse arrays | A | done |
 | 2325 | §1075 | `build_boxes` | `box_end` | sparse arrays | A | done |
 | 2332 | §1077 | `build_boxes` |  | sparse arrays | A | done |
-| 2347 | §1079 | `build_boxes` | `begin_box` | TeXXeT | B | todo |
+| 2347 | §1079 | `build_boxes` | `begin_box` | TeXXeT | B | done |
 | 2356 | §1079 | `build_boxes` | `begin_box` | sparse arrays | A | done |
-| 2372 | §1080 | `build_boxes` |  | TeXXeT | B | todo |
-| 2400 | §1080 | `build_boxes` |  | TeXXeT | B | todo |
-| 2413 | §1081 | `build_boxes` |  | TeXXeT | B | todo |
+| 2372 | §1080 | `build_boxes` |  | TeXXeT | B | done |
+| 2400 | §1080 | `build_boxes` |  | TeXXeT | B | done |
+| 2413 | §1081 | `build_boxes` |  | TeXXeT | B | done |
 | 2431 | §1082 | `build_boxes` |  | sparse arrays | A | done |
 | 2437 | §1096 | `build_boxes` |  | penalties, TeXXeT | C | done (skeleton) |
 | 2446 | §1101 | `build_boxes` | `make_mark` | marks | A | done |
-| 2457 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
-| 2466 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
+| 2457 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | done |
+| 2466 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | done |
 | 2484 | §1108 | `build_boxes` |  | saved_items | C | done (skeleton) |
 | 2491 | §1110 | `build_boxes` | `unpackage` | saved_items | C | done |
 | 2497 | §1110 | `build_boxes` | `unpackage` | saved_items, sparse arrays | A | done (fetch_box part; `Handle saved items` is C's) |
 | 2504 | §1110 | `build_boxes` | `unpackage` | sparse arrays | A | done |
 | 2510 | §1110 | `build_boxes` | `unpackage` | saved_items | C | done |
-| 2517 | §1130 | `build_boxes` |  | TeXXeT | B | todo |
-| 2524 | §1138 | `build_math` | `init_math` | TeXXeT | B | todo |
-| 2537 | §1145 | `build_math` |  | TeXXeT, penalties | B | todo |
-| 2549 | §1145 | `build_math` |  | TeXXeT | B | todo |
-| 2557 | §1146 | `build_math` |  | TeXXeT | B | todo |
-| 2564 | §1146 | `build_math` |  | TeXXeT | B | todo |
-| 2571 | §1147 | `build_math` |  | TeXXeT | B | todo |
-| 2578 | §1185 | `build_math` |  | middle | B | todo |
+| 2517 | §1130 | `build_boxes` |  | TeXXeT | B | done |
+| 2524 | §1138 | `build_math` | `init_math` | TeXXeT | B | done |
+| 2537 | §1145 | `build_math` |  | TeXXeT, penalties | B | done |
+| 2549 | §1145 | `build_math` |  | TeXXeT | B | done |
+| 2557 | §1146 | `build_math` |  | TeXXeT | B | done |
+| 2564 | §1146 | `build_math` |  | TeXXeT | B | done |
+| 2571 | §1147 | `build_math` |  | TeXXeT | B | done |
+| 2578 | §1185 | `build_math` |  | middle | B | done |
 | 2590 | §1189 | `build_math` |  | middle | B | done (skeleton) |
-| 2597 | §1191 | `build_math` | `math_left_right` | middle | B | todo |
-| 2606 | §1191 | `build_math` | `math_left_right` | middle | B | todo |
-| 2625 | §1191 | `build_math` | `math_left_right` | middle | B | todo |
-| 2631 | §1192 | `build_math` |  | middle | B | todo |
-| 2648 | §1194 | `build_math` | `after_math` | TeXXeT | B | todo |
-| 2655 | §1194 | `build_math` | `after_math` | TeXXeT | B | todo |
-| 2662 | §1194 | `build_math` | `after_math` | TeXXeT | B | todo |
-| 2669 | §1194 | `build_math` | `after_math` | TeXXeT | B | todo |
-| 2676 | §1199 | `build_math` |  | TeXXeT | B | todo |
-| 2683 | §1199 | `build_math` |  | TeXXeT | B | todo |
-| 2690 | §1202 | `build_math` |  | TeXXeT | B | todo |
-| 2697 | §1203 | `build_math` |  | TeXXeT | B | todo |
-| 2703 | §1204 | `build_math` |  | TeXXeT | B | doc only |
-| 2709 | §1205 | `build_math` |  | TeXXeT | B | doc only |
-| 2716 | §1206 | `build_math` |  | TeXXeT | B | doc only |
+| 2597 | §1191 | `build_math` | `math_left_right` | middle | B | done |
+| 2606 | §1191 | `build_math` | `math_left_right` | middle | B | done |
+| 2625 | §1191 | `build_math` | `math_left_right` | middle | B | done |
+| 2631 | §1192 | `build_math` |  | middle | B | done |
+| 2648 | §1194 | `build_math` | `after_math` | TeXXeT | B | done |
+| 2655 | §1194 | `build_math` | `after_math` | TeXXeT | B | done |
+| 2662 | §1194 | `build_math` | `after_math` | TeXXeT | B | done |
+| 2669 | §1194 | `build_math` | `after_math` | TeXXeT | B | done |
+| 2676 | §1199 | `build_math` |  | TeXXeT | B | done |
+| 2683 | §1199 | `build_math` |  | TeXXeT | B | done |
+| 2690 | §1202 | `build_math` |  | TeXXeT | B | done |
+| 2697 | §1203 | `build_math` |  | TeXXeT | B | done |
+| 2703 | §1204 | `build_math` |  | TeXXeT | B | done |
+| 2709 | §1205 | `build_math` |  | TeXXeT | B | done |
+| 2716 | §1206 | `build_math` |  | TeXXeT | B | done |
 | 2723 | §1208 | `mode_indep` |  | protected | M | doc only |
 | 2732 | §1209 | `mode_indep` |  | protected | M | done (skeleton) |
 | 2739 | §1211 | `mode_indep` | `prefixed_command` | tracing | E | done |
