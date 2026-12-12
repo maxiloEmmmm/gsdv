@@ -36,20 +36,91 @@ pub const SPACE_TOKEN: i32 = 0o5040;
 pub const TAB_TOKEN: i32 = 0o2000;
 
 impl Globals {
-    /// §292 `show_token_list` — `procedure show_token_list(p,q:integer;l:integer);`
-    pub fn show_token_list(&mut self, p: i32, q: i32, l: i32) {
-        let _ = (p, q, l);
-        self.unported(292)
+    /// §292 `show_token_list`: prints a symbolic form of the token list
+    /// that starts at `p`, at most about `l` characters; `q` marks the
+    /// place for `show_context`'s "magic computation".
+    /// Example: list `a#1` -> `a#1`, with `#` learned from `match` tokens.
+    pub fn show_token_list(&mut self, mut p: i32, q: i32, l: i32) {
+        let mut match_chr = b'#' as i32; // character used in a `match'
+        let mut n = b'0' as i32; // the highest parameter number, as an ASCII digit
+        self.tally = 0;
+        while p != NULL && self.tally < l {
+            if p == q {
+                // §320 Do magic computation
+                self.set_trick_count();
+            }
+            // §293 Display token p, and return if there are problems
+            if p < self.hi_mem_min || p > self.mem_end {
+                self.print_esc("CLOBBERED.");
+                return;
+            }
+            if self.info(p) >= CS_TOKEN_FLAG {
+                self.print_cs(self.info(p) - CS_TOKEN_FLAG);
+            } else {
+                let m = self.info(p) / 0o400;
+                let c = self.info(p) % 0o400;
+                if self.info(p) < 0 {
+                    self.print_esc("BAD.");
+                } else {
+                    // §294 Display the token (m,c)
+                    match m {
+                        LEFT_BRACE | RIGHT_BRACE | MATH_SHIFT | TAB_MARK | SUP_MARK | SUB_MARK
+                        | SPACER | LETTER | OTHER_CHAR => self.print(c),
+                        MAC_PARAM => {
+                            self.print(c);
+                            self.print(c);
+                        }
+                        OUT_PARAM => {
+                            self.print(match_chr);
+                            if c <= 9 {
+                                self.print_char(c + b'0' as i32);
+                            } else {
+                                self.print_char(b'!' as i32);
+                                return;
+                            }
+                        }
+                        MATCH => {
+                            match_chr = c;
+                            self.print(c);
+                            n += 1;
+                            self.print_char(n);
+                            if n > b'9' as i32 {
+                                return;
+                            }
+                        }
+                        END_MATCH => self.print("->"),
+                        _ => self.print_esc("BAD."),
+                    }
+                }
+            }
+            p = self.link(p);
+        }
+        if p != NULL {
+            self.print_esc("ETC.");
+        }
     }
 
-    /// §295 `token_show` — `procedure token_show(p:pointer);`
+    /// §295 `token_show`: displays a token list given a pointer to its
+    /// reference count. Example: a macro body -> `#1->x#1`.
     pub fn token_show(&mut self, p: i32) {
-        let _ = (p,);
-        self.unported(295)
+        if p != NULL {
+            self.show_token_list(self.link(p), NULL, 10000000);
+        }
     }
 
-    /// §296 `print_meaning` — `procedure print_meaning;`
+    /// §296 `print_meaning`: displays `cur_cmd` and `cur_chr` symbolically,
+    /// with the token list of a macro or mark.
+    /// Example: `\def\a#1{x#1}` -> `macro:#1->x#1`.
     pub fn print_meaning(&mut self) {
-        self.unported(296)
+        self.print_cmd_chr(self.cur_cmd, self.cur_chr);
+        if self.cur_cmd >= CALL {
+            self.print_char(b':' as i32);
+            self.print_ln();
+            self.token_show(self.cur_chr);
+        } else if self.cur_cmd == TOP_BOT_MARK {
+            self.print_char(b':' as i32);
+            self.print_ln();
+            self.token_show(self.cur_mark[self.cur_chr as usize]);
+        }
     }
 }

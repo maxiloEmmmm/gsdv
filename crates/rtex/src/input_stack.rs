@@ -60,13 +60,218 @@ pub const V_TEMPLATE: i32 = 2;
 pub const WRITE_TEXT: i32 = 15;
 
 impl Globals {
-    /// §306 `runaway` — `procedure runaway;`
+    /// §306 `runaway`: warns about an unfinished definition, argument,
+    /// preamble or text, showing its tokens.
+    /// Example: `! File ended while scanning definition` is preceded by
+    /// `Runaway definition?` and the tokens so far.
     pub fn runaway(&mut self) {
-        self.unported(306)
+        if self.scanner_status > SKIPPING {
+            self.print_nl("Runaway ");
+            let p = match self.scanner_status {
+                DEFINING => {
+                    self.print("definition");
+                    self.def_ref
+                }
+                MATCHING => {
+                    self.print("argument");
+                    TEMP_HEAD
+                }
+                ALIGNING => {
+                    self.print("preamble");
+                    HOLD_HEAD
+                }
+                _ => {
+                    // absorbing
+                    self.print("text");
+                    self.def_ref
+                }
+            }; // there are no other cases
+            self.print_char(b'?' as i32);
+            self.print_ln();
+            self.show_token_list(self.link(p), NULL, ERROR_LINE - 10);
+        }
     }
 
-    /// §311 `show_context` — `procedure show_context;`
+    /// §311 `show_context`: prints where the scanner is, one two-line
+    /// context per input level.
+    /// Example: `l.3 \foo` / `            bar` after an error.
     pub fn show_context(&mut self) {
-        self.unported(311)
+        self.base_ptr = self.input_ptr;
+        self.input_stack[self.base_ptr] = self.cur_input; // store current state
+        let mut nn: i32 = -1;
+        let mut bottom_line = false;
+        loop {
+            self.cur_input = self.input_stack[self.base_ptr]; // enter into the context
+            if self.cur_input.state_field != TOKEN_LIST
+                && (self.cur_input.name_field > 17 || self.base_ptr == 0)
+            {
+                bottom_line = true;
+            }
+            if self.base_ptr == self.input_ptr || bottom_line || nn < self.error_context_lines() {
+                // §312 Display the current context
+                if self.base_ptr == self.input_ptr
+                    || self.cur_input.state_field != TOKEN_LIST
+                    || self.cur_input.index_field != BACKED_UP
+                    || self.cur_input.loc_field != NULL
+                {
+                    // we omit backed-up token lists that have already been read
+                    self.tally = 0; // get ready to count characters
+                    let old_setting = self.selector;
+                    let l;
+                    if self.cur_input.state_field != TOKEN_LIST {
+                        // §313 Print location of current line
+                        if self.cur_input.name_field <= 17 {
+                            if self.terminal_input() {
+                                if self.base_ptr == 0 {
+                                    self.print_nl("<*>");
+                                } else {
+                                    self.print_nl("<insert> ");
+                                }
+                            } else {
+                                self.print_nl("<read ");
+                                if self.cur_input.name_field == 17 {
+                                    self.print_char(b'*' as i32);
+                                } else {
+                                    self.print_int(self.cur_input.name_field - 1);
+                                }
+                                self.print_char(b'>' as i32);
+                            }
+                        } else {
+                            self.print_nl("l.");
+                            self.print_int(self.line);
+                        }
+                        self.print_char(b' ' as i32);
+                        // §318 Pseudoprint the line
+                        l = self.begin_pseudoprint();
+                        let j = if self.buffer[self.cur_input.limit_field] == self.end_line_char() {
+                            self.cur_input.limit_field
+                        } else {
+                            self.cur_input.limit_field + 1
+                        }; // determine the effective end of the line
+                        if j > 0 {
+                            for i in self.cur_input.start_field..j {
+                                if i == self.cur_input.loc_field {
+                                    self.set_trick_count();
+                                }
+                                self.print(self.buffer[i]);
+                            }
+                        }
+                    } else {
+                        // §314 Print type of token list
+                        match self.cur_input.index_field {
+                            PARAMETER => self.print_nl("<argument> "),
+                            U_TEMPLATE | V_TEMPLATE => self.print_nl("<template> "),
+                            BACKED_UP => {
+                                if self.cur_input.loc_field == NULL {
+                                    self.print_nl("<recently read> ");
+                                } else {
+                                    self.print_nl("<to be read again> ");
+                                }
+                            }
+                            INSERTED => self.print_nl("<inserted text> "),
+                            MACRO => {
+                                self.print_ln();
+                                self.print_cs(self.cur_input.name_field);
+                            }
+                            OUTPUT_TEXT => self.print_nl("<output> "),
+                            EVERY_PAR_TEXT => self.print_nl("<everypar> "),
+                            EVERY_MATH_TEXT => self.print_nl("<everymath> "),
+                            EVERY_DISPLAY_TEXT => self.print_nl("<everydisplay> "),
+                            EVERY_HBOX_TEXT => self.print_nl("<everyhbox> "),
+                            EVERY_VBOX_TEXT => self.print_nl("<everyvbox> "),
+                            EVERY_JOB_TEXT => self.print_nl("<everyjob> "),
+                            EVERY_CR_TEXT => self.print_nl("<everycr> "),
+                            MARK_TEXT => self.print_nl("<mark> "),
+                            WRITE_TEXT => self.print_nl("<write> "),
+                            _ => self.print_nl("?"), // this should never happen
+                        }
+                        // §319 Pseudoprint the token list
+                        l = self.begin_pseudoprint();
+                        if self.cur_input.index_field < MACRO {
+                            self.show_token_list(
+                                self.cur_input.start_field,
+                                self.cur_input.loc_field,
+                                100000,
+                            );
+                        } else {
+                            self.show_token_list(
+                                self.link(self.cur_input.start_field),
+                                self.cur_input.loc_field,
+                                100000,
+                            ); // avoid reference count
+                        }
+                    }
+                    self.selector = old_setting; // stop pseudoprinting
+                    // §317 Print two lines using the tricky pseudoprinted information
+                    if self.trick_count == 1000000 {
+                        self.set_trick_count(); // set_trick_count must be performed
+                    }
+                    let m = if self.tally < self.trick_count {
+                        self.tally - self.first_count
+                    } else {
+                        self.trick_count - self.first_count
+                    }; // context on line 2
+                    let (p, n) = if l + self.first_count <= HALF_ERROR_LINE {
+                        (0, l + self.first_count)
+                    } else {
+                        self.print("...");
+                        (l + self.first_count - HALF_ERROR_LINE + 3, HALF_ERROR_LINE)
+                    };
+                    for q in p..self.first_count {
+                        self.print_char(self.trick_buf[q % ERROR_LINE]);
+                    }
+                    self.print_ln();
+                    for _ in 1..=n {
+                        self.print_char(b' ' as i32); // print n spaces to begin line 2
+                    }
+                    let p = if m + n <= ERROR_LINE {
+                        self.first_count + m
+                    } else {
+                        self.first_count + (ERROR_LINE - n - 3)
+                    };
+                    for q in self.first_count..p {
+                        self.print_char(self.trick_buf[q % ERROR_LINE]);
+                    }
+                    if m + n > ERROR_LINE {
+                        self.print("...");
+                    }
+                    nn += 1;
+                }
+            } else if nn == self.error_context_lines() {
+                self.print_nl("...");
+                nn += 1; // omitted if error_context_lines<0
+            }
+            if bottom_line {
+                break;
+            }
+            self.base_ptr -= 1;
+        }
+        self.cur_input = self.input_stack[self.input_ptr]; // restore original state
+    }
+
+    /// §304 `terminal_input==(name=0)`: are we reading from the terminal?
+    #[inline]
+    pub fn terminal_input(&self) -> bool {
+        self.cur_input.name_field == 0
+    }
+
+    /// §316 `set_trick_count`: remember where line 2 of a context starts.
+    #[inline]
+    pub fn set_trick_count(&mut self) {
+        self.first_count = self.tally;
+        self.trick_count = self.tally + 1 + ERROR_LINE - HALF_ERROR_LINE;
+        if self.trick_count < ERROR_LINE {
+            self.trick_count = ERROR_LINE;
+        }
+    }
+
+    /// §316 `begin_pseudoprint`: returns `l`, the length of line 1 so far.
+    #[inline]
+    fn begin_pseudoprint(&mut self) -> i32 {
+        let l = self.tally;
+        self.tally = 0;
+        self.selector = PSEUDO;
+        self.trick_count = 1000000;
+        l
     }
 }
