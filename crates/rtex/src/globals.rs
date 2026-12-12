@@ -767,6 +767,11 @@ pub struct Globals {
     /// pdftex.web §708 `last_tokens_string`: the number of the most
     /// recently string created by `tokens_to_string`.
     pub last_tokens_string: i32,
+    /// pdftex.web §680 `epochseconds`: seconds part of the time
+    /// `\pdfelapsedtime` counts from.
+    pub epochseconds: i32,
+    /// pdftex.web §680 `microseconds`: microseconds part of that time.
+    pub microseconds: i32,
 }
 
 impl Globals {
@@ -1126,6 +1131,8 @@ impl Globals {
             hyph_index: 0,
             disc_ptr: PArray::new(COPY_CODE, VSPLIT_CODE, 0),
             last_tokens_string: 0,
+            epochseconds: 0,
+            microseconds: 0,
         })
     }
 
@@ -1319,6 +1326,8 @@ impl Globals {
         // §1595
         self.disc_ptr[LAST_BOX_CODE] = NULL; // page_disc:=null
         self.disc_ptr[VSPLIT_CODE] = NULL; // split_disc:=null
+        // pdftex.web §1584 (the timer of \pdfelapsedtime)
+        (self.epochseconds, self.microseconds) = seconds_and_micros();
 
         // ---- Initialize table entries (done by INITEX only) ----
         // §164

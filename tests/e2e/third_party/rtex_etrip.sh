@@ -48,7 +48,7 @@
 #   - multiletter control sequences: TeX Live has `\synctex` (one more,
 #     also in compatibility mode), rtex's extended mode has the
 #     `pdftex_prims` pdfTeX primitives of pdftex.rs (`\expanded`,
-#     `\pdfstrcmp`, `\pdffilesize`),
+#     `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`),
 #     so rtex's count is the master's plus `pdftex_prims-1` (plus
 #     `pdftex_prims` against etrip.diffs' deltas).
 #
@@ -91,8 +91,8 @@ tw="$root/target/release"
 fail=0
 
 # rtex's pdfTeX primitives in extended mode (pdftex.rs): \expanded,
-# \pdfstrcmp, \pdffilesize.
-pdftex_prims=3
+# \pdfstrcmp, \pdffilesize, \pdfelapsedtime.
+pdftex_prims=4
 
 # Steps 1-3: compatibility mode is Knuth's TRIP test.
 if RTEX_TRIP_BIN="$bin" RTEX_TRIP_TFM="$tfm" TRIP_REF="$tref" \

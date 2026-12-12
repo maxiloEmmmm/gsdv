@@ -216,5 +216,6 @@ impl Globals {
         self.primitive("expanded", CONVERT, EXPANDED_CODE);
         self.primitive("pdfstrcmp", CONVERT, PDF_STRCMP_CODE);
         self.primitive("pdffilesize", CONVERT, PDF_FILE_SIZE_CODE);
+        self.primitive("pdfelapsedtime", LAST_ITEM, ELAPSED_TIME_CODE);
     }
 }

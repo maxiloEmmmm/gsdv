@@ -32,7 +32,46 @@ pub const PDF_FILE_SIZE_CODE: i32 = PDFTEX_FIRST_EXPAND_CODE + 17;
 /// of pdfTeX's command codes (`job_name_code` follows them).
 pub const PDFTEX_CONVERT_CODES: i32 = PDFTEX_FIRST_EXPAND_CODE + 26;
 
+/// pdftex.web §442 `pdftex_first_rint_code=badness_code+1`: base for
+/// pdfTeX's `last_item` codes.
+pub const PDFTEX_FIRST_RINT_CODE: i32 = BADNESS_CODE + 1;
+/// pdftex.web §442 `elapsed_time_code=pdftex_first_rint_code+10`: code
+/// for `\pdfelapsedtime`.
+pub const ELAPSED_TIME_CODE: i32 = PDFTEX_FIRST_RINT_CODE + 10;
+/// pdftex.web §442 `pdftex_last_item_codes=pdftex_first_rint_code+13`:
+/// end of pdfTeX's `last_item` codes (`eTeX_int` follows them).
+pub const PDFTEX_LAST_ITEM_CODES: i32 = PDFTEX_FIRST_RINT_CODE + 13;
+
+/// pdftex.web §687 `max_integer=@"7FFFFFFF`: 2^31-1.
+pub const MAX_INTEGER: i32 = 0x7FFF_FFFF;
+
+/// pdfTeX's `seconds_and_micros(s,m)` (texmfmp.c): the system time as
+/// whole seconds since the epoch and the microseconds past them.
+/// Example: at 1700000000.25 s -> `(1700000000, 250000)`.
+pub fn seconds_and_micros() -> (i32, i32) {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (d.as_secs() as i32, d.subsec_micros() as i32)
+}
+
 impl Globals {
+    /// pdftex.web §1555 `get_microinterval`: time since `epochseconds`/
+    /// `microseconds` in scaled seconds (1/65536 s), `max_integer` after
+    /// 32767 s; the value of `\pdfelapsedtime`.
+    /// Example: 1.5 s after the start -> `98304`.
+    pub fn get_microinterval(&mut self) -> i32 {
+        let (s, m) = seconds_and_micros();
+        if s - self.epochseconds > 32767 {
+            MAX_INTEGER
+        } else if self.microseconds > m {
+            ((s - 1 - self.epochseconds) * 65536)
+                + (((m + 1000000 - self.microseconds) / 100) * 65536) / 10000
+        } else {
+            ((s - self.epochseconds) * 65536) + (((m - self.microseconds) / 100) * 65536) / 10000
+        }
+    }
+
     /// pdftex.web §497 `pdf_file_size_code` case of `Scan the argument for
     /// command c` in `conv_toks`: scans `{name}` with expansion and inserts
     /// the size of that file in bytes (nothing if it does not exist).
