@@ -5,10 +5,6 @@
 //! whose body is made of §923–§932 (hyphen locations) and §902–§918
 //! (reconstitution of the hyphenated word).
 
-// Locals are declared up front as in the WEB `var` section and assigned
-// later in the WEB order.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;

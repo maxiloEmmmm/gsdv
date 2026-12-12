@@ -57,7 +57,7 @@ pub mod dvi; // [31] §583–§591
 pub mod eqtb; // [17] §220–§255
 pub mod errors; // [6] §72–§98
 pub mod expand; // [25] §366–§401
-pub mod extensions;
+pub mod extensions; // [53] §1340–§1378
 pub mod files; // [29] §511–§538
 pub mod hash; // [18] §256–§267
 pub mod hyphen; // [42] §919–§941
@@ -91,7 +91,7 @@ pub mod syntax; // [21] §297–§299
 pub mod tfm; // [30] §539–§582
 pub mod tokens; // [20] §289–§296
 pub mod trie_init; // [43] §942–§966
-pub mod vsplit; // [44] §967–§979 // [53] §1340–§1378
+pub mod vsplit; // [44] §967–§979
 
 /// Everything a chapter module needs: all WEB constants of all chapters,
 /// the packed types and the file types. Each module says

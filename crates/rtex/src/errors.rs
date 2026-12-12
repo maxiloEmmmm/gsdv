@@ -290,7 +290,9 @@ impl Globals {
         }
     }
 
-    /// §93 `succumb`: prints TeX's last words before dying.
+    /// §93 `succumb`: prints TeX's last words before dying; used by
+    /// `fatal_error`, `overflow`, `confusion` and §1304.
+    /// Example: `\dump` inside a group -> error, `history=fatal_error_stop`.
     pub fn succumb(&mut self) -> ! {
         if self.interaction == ERROR_STOP_MODE {
             self.interaction = SCROLL_MODE; // no more interaction

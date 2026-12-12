@@ -3,10 +3,6 @@
 //! All of this is INITEX code (`init…tini`). §946 and §951 belong to
 //! `initialize` (§8); §945, §952 and §958 are fragments of `init_trie`.
 
-// Locals are declared up front as in the WEB `var` section and assigned
-// later in the WEB order.
-#![allow(clippy::needless_late_init)]
-
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
