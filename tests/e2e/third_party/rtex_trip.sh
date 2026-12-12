@@ -124,10 +124,30 @@ glue_tolerance() {
       print }' "$2"
 }
 
+# Step 6: DVI movement amounts (down/y/z, right/w/x) may be "a little off due
+# to floating-point rounding discrepancies" (tripman step 6). A got line that
+# differs from the want line at the same position only in the amount of such
+# a command, by at most 1e-6*|amount|, is replaced by the want line.
+move_tolerance() {
+  awk -v want="$1" '
+    function abs(x) { return x < 0 ? -x : x }
+    { w = ""; if ((getline w < want) <= 0) w = ""
+      if ($0 != w && match(w, /(down|y|z|right|w|x)[0-4] -?[0-9]+/)) {
+        n = split(w, a, " "); m = split($0, b, " ")
+        if (n == m && n >= 3) {
+          same = 1
+          for (i = 1; i < n; i++) if (a[i] != b[i]) same = 0
+          if (same && abs(a[n] - b[n]) <= 0.000001 * abs(a[n])) { print w; next } } }
+      print }' "$2"
+}
+
 fail=0
 compare() {
   normalize "$ref/$1" >"$work/$1.want"
-  normalize "$work/$1" | glue_tolerance "$work/$1.want" - >"$work/$1.got"
+  case "$1" in
+    *.typ) normalize "$work/$1" | move_tolerance "$work/$1.want" - >"$work/$1.got" ;;
+    *) normalize "$work/$1" | glue_tolerance "$work/$1.want" - >"$work/$1.got" ;;
+  esac
   if diff "$work/$1.want" "$work/$1.got" >"$work/$1.diff"; then
     echo "ok   $1"
   else
@@ -147,7 +167,18 @@ compare trip.fot
 [ -f "$work/8terminal.tex" ] && [ ! -s "$work/8terminal.tex" ] ||
   { echo "DIFF 8terminal.tex"; fail=1; }
 
-# Step 6.
+# Step 6. Without RTEX_DVITYPE the driver builds texware's DVItype and answers
+# its dialog with the step 6 options (level 2, all pages, 7227/100, mag 0).
+if [ -z "${RTEX_DVITYPE:-}" ] && [ -f "$root/crates/texware/Cargo.toml" ]; then
+  /usr/bin/lockf -k "$HOME/.cache/gsdv-work/cargo-slot.lock" \
+    cargo build -q --release --manifest-path "$root/crates/texware/Cargo.toml" --bin dvitype
+  cat >"$work/dvitype-trip.sh" <<EOF
+#!/bin/sh
+printf '2\n*.*.*.*.*.*.*.*.*.*\n\n7227/100\n\n' | "$root/target/release/dvitype" "\$1" 2>/dev/null
+EOF
+  chmod +x "$work/dvitype-trip.sh"
+  RTEX_DVITYPE="$work/dvitype-trip.sh"
+fi
 if [ -n "${RTEX_DVITYPE:-}" ] && [ -f "$ref/trip.typ" ]; then
   # $RTEX_DVITYPE is a command line with the step 6 options; it gets the
   # DVI file name appended and writes the typ text to stdout.
