@@ -256,6 +256,7 @@ impl Globals {
                 GLUE_VAL => self.print_esc("lastskip"),
                 INPUT_LINE_NO_CODE => self.print_esc("inputlineno"),
                 ELAPSED_TIME_CODE => self.print_esc("pdfelapsedtime"), // pdftex.web §443
+                PDF_SHELL_ESCAPE_CODE => self.print_esc("pdfshellescape"), // pdftex.web §443
                 // Cases of last_item for print_cmd_chr: §1381
                 LAST_NODE_TYPE_CODE => self.print_esc("lastnodetype"),
                 ETEX_VERSION_CODE => self.print_esc("eTeXversion"),

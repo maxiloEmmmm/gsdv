@@ -451,6 +451,9 @@ impl Globals {
                             BADNESS_CODE => self.cur_val = self.last_badness,
                             // pdftex.web §450
                             ELAPSED_TIME_CODE => self.cur_val = self.get_microinterval(),
+                            // pdftex.web §450: `shellenabledp` is false in
+                            // rtex (`\write18` is never executed)
+                            PDF_SHELL_ESCAPE_CODE => self.cur_val = 0,
                             // §1382 Cases for fetching an integer value
                             ETEX_VERSION_CODE => self.cur_val = ETEX_VERSION,
                             // §1396

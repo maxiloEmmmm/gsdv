@@ -38,6 +38,9 @@ pub const PDFTEX_FIRST_RINT_CODE: i32 = BADNESS_CODE + 1;
 /// pdftex.web §442 `elapsed_time_code=pdftex_first_rint_code+10`: code
 /// for `\pdfelapsedtime`.
 pub const ELAPSED_TIME_CODE: i32 = PDFTEX_FIRST_RINT_CODE + 10;
+/// pdftex.web §442 `pdf_shell_escape_code=pdftex_first_rint_code+11`:
+/// code for `\pdfshellescape`.
+pub const PDF_SHELL_ESCAPE_CODE: i32 = PDFTEX_FIRST_RINT_CODE + 11;
 /// pdftex.web §442 `pdftex_last_item_codes=pdftex_first_rint_code+13`:
 /// end of pdfTeX's `last_item` codes (`eTeX_int` follows them).
 pub const PDFTEX_LAST_ITEM_CODES: i32 = PDFTEX_FIRST_RINT_CODE + 13;
