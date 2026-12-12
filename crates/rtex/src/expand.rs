@@ -41,9 +41,30 @@ impl Globals {
                 }
                 match self.cur_cmd {
                     TOP_BOT_MARK => {
-                        // §386 Insert the appropriate mark text into the scanner
-                        if self.cur_mark[self.cur_chr as usize] != NULL {
-                            self.begin_token_list(self.cur_mark[self.cur_chr as usize], MARK_TEXT);
+                        // §386 (etex.ch) Insert the appropriate mark text into
+                        // the scanner
+                        let t = self.cur_chr % MARKS_CODE;
+                        if self.cur_chr >= MARKS_CODE {
+                            self.scan_register_num();
+                        } else {
+                            self.cur_val = 0;
+                        }
+                        if self.cur_val == 0 {
+                            self.cur_ptr = self.cur_mark[t as usize];
+                        } else {
+                            // §1559 Compute the mark pointer for mark type t
+                            // and class cur_val
+                            self.find_sa_element(MARK_VAL, self.cur_val, false);
+                            if self.cur_ptr != NULL {
+                                self.cur_ptr = if t % 2 == 1 {
+                                    self.link(self.cur_ptr + (t / 2) + 1)
+                                } else {
+                                    self.info(self.cur_ptr + (t / 2) + 1)
+                                };
+                            }
+                        }
+                        if self.cur_ptr != NULL {
+                            self.begin_token_list(self.cur_ptr, MARK_TEXT);
                         }
                     }
                     EXPAND_AFTER if self.cur_chr != 0 => {

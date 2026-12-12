@@ -372,16 +372,16 @@ impl Globals {
                 }
                 REGISTER | ADVANCE | MULTIPLY | DIVIDE => self.do_register_command(a), // §1235
                 SET_BOX => {
-                    // §1241
-                    self.scan_eight_bit_int();
+                    // §1241 (etex.ch)
+                    self.scan_register_num();
                     let n = if a >= 4 {
-                        256 + self.cur_val
+                        GLOBAL_BOX_FLAG + self.cur_val
                     } else {
-                        self.cur_val
+                        BOX_FLAG + self.cur_val
                     };
                     self.scan_optional_equals();
                     if self.set_box_allowed {
-                        self.scan_box(BOX_FLAG + n);
+                        self.scan_box(n);
                     } else {
                         self.print_err("Improper ");
                         self.print_esc("setbox");
@@ -757,16 +757,17 @@ impl Globals {
         }
     }
 
-    /// §1247 `alter_box_dimen`: `\wd`, `\ht`, `\dp` assignment.
+    /// §1247 (etex.ch) `alter_box_dimen`: `\wd`, `\ht`, `\dp` assignment.
+    /// Example: `\wd300=5pt` changes the width of box 300 if not void.
     pub fn alter_box_dimen(&mut self) {
         let c = self.cur_chr;
-        self.scan_eight_bit_int();
-        let b = self.cur_val;
+        // etex.ch: b is the box register itself
+        self.scan_register_num();
+        let b = self.fetch_box();
         self.scan_optional_equals();
         self.scan_normal_dimen();
-        if self.box_(b) != NULL {
-            let q = self.box_(b) + c;
-            self.mem[q].set_sc(self.cur_val);
+        if b != NULL {
+            self.mem[b + c].set_sc(self.cur_val);
         }
     }
 
@@ -998,16 +999,17 @@ impl Globals {
                     self.show_activities();
                 }
                 SHOW_BOX_CODE => {
-                    // §1296 Show the current contents of a box
-                    self.scan_eight_bit_int();
+                    // §1296 (etex.ch) Show the current contents of a box
+                    self.scan_register_num();
+                    let p = self.fetch_box();
                     self.begin_diagnostic();
                     self.print_nl("> \\box");
                     self.print_int(self.cur_val);
                     self.print_char(b'=' as i32);
-                    if self.box_(self.cur_val) == NULL {
+                    if p == NULL {
                         self.print("void");
                     } else {
-                        self.show_box(self.box_(self.cur_val));
+                        self.show_box(p);
                     }
                 }
                 SHOW_CODE => {

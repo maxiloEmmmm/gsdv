@@ -73,8 +73,9 @@ impl Globals {
         self.cur_group = c;
     }
 
-    /// §275 `eq_destroy`: gets ready to forget `w`.
-    /// Example: a macro's old meaning loses one token-list reference.
+    /// §275 (etex.ch) `eq_destroy`: gets ready to forget `w`.
+    /// Example: a macro's old meaning loses one token-list reference;
+    /// an old `\countdef` to `\count300` releases its sparse element.
     pub fn eq_destroy(&mut self, w: MemoryWord) {
         match eq_type_field(w) {
             CALL | LONG_CALL | OUTER_CALL | LONG_OUTER_CALL => {
@@ -88,6 +89,12 @@ impl Globals {
                 }
             } // such a block is 2n+1 words long, where n=info(q)
             BOX_REF => self.flush_node_list(equiv_field(w)),
+            // §1569 Cases for eq_destroy
+            TOKS_REGISTER | REGISTER => {
+                if (equiv_field(w) < MEM_BOT) || (equiv_field(w) > LO_MEM_STAT_MAX) {
+                    self.delete_sa_ref(equiv_field(w));
+                }
+            }
             _ => {}
         }
     }
@@ -178,6 +185,11 @@ impl Globals {
                     self.cur_tok = p;
                     self.back_input();
                     self.cur_tok = t;
+                } else if self.save_type(self.save_ptr) == RESTORE_SA {
+                    // etex.ch
+                    self.sa_restore();
+                    self.sa_chain = p;
+                    self.sa_level = self.save_level(self.save_ptr);
                 } else {
                     if self.save_type(self.save_ptr) == RESTORE_OLD_VALUE {
                         l = self.save_level(self.save_ptr);

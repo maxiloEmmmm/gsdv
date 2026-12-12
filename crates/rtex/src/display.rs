@@ -287,8 +287,12 @@ impl Globals {
                         self.flush_char(); // recursive call
                     }
                     MARK_NODE => {
-                        // §196 Display mark p
+                        // §196 (etex.ch) Display mark p
                         self.print_esc("mark");
+                        if self.mark_class(p) != 0 {
+                            self.print_char(b's' as i32);
+                            self.print_int(self.mark_class(p));
+                        }
                         self.print_mark(self.mark_ptr(p));
                     }
                     ADJUST_NODE => {

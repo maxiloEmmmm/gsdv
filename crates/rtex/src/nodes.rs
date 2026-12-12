@@ -340,11 +340,17 @@ impl Globals {
         split_top_ptr, set_split_top_ptr, rh, set_rh, 4
     );
     crate::mem_field!(
-        /// §141 `mark_ptr(#) == mem[#+1].int`: head of the token list for a mark.
-        mark_ptr, set_mark_ptr, int, set_int, 1
+        /// §141 (etex.ch) `mark_ptr(#) == link(#+1)`: head of the token list
+        /// for a mark.
+        mark_ptr, set_mark_ptr, rh, set_rh, 1
     );
     crate::mem_field!(
-        /// §142 `adjust_ptr == mark_ptr`: vertical list moved out of horizontal list.
+        /// §141 (etex.ch) `mark_class(#) == info(#+1)`: the mark class.
+        mark_class, set_mark_class, lh, set_lh, 1
+    );
+    crate::mem_field!(
+        /// §142 (etex.ch) `adjust_ptr(#) == mem[#+1].int`: vertical list moved
+        /// out of horizontal list.
         adjust_ptr, set_adjust_ptr, int, set_int, 1
     );
 

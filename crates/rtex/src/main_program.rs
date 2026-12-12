@@ -456,6 +456,13 @@ impl Globals {
                 }
                 c += 1;
             }
+            // etex.ch
+            if self.sa_mark() != NULL && self.do_marks(DESTROY_MARKS, 0, self.sa_mark()) {
+                self.set_sa_mark(NULL);
+            }
+            for c in LAST_BOX_CODE..=VSPLIT_CODE {
+                self.flush_node_list(self.disc_ptr[c]);
+            }
             if self.last_glue != MAX_HALFWORD {
                 self.delete_glue_ref(self.last_glue);
             }

@@ -1,0 +1,93 @@
+This is rtex, Version 3.141592653-2.6 (INITEX)
+entering extended mode
+(etex_sparse.tex
+[7,2.0pt,1.0pt plus 1.0fil,3.0mu,abc] [0,0.0pt,0.0pt,]
+[5,\count1234,x,\toks4097] [\skip999=4.0pt,\muskip999=1.0mu,\dimen65]
+[10,4.0pt,0.5pt plus 0.5fil] [5,x]{restoring \count300=1}
+[1,ghi]{restoring \box302=void}
+{restoring \skip300=0.0pt}
+{restoring \dimen4000=4.0pt}
+{retaining \toks500=ghi}
+{restoring \count300=10}
+[10,2,ghi,4.0pt,0.0pt]
+> \box300=
+\hbox(2.0+0.0)x5.0
+.\rule(2.0+*)x1.0
+
+! OK.
+l.28 \wd300=5pt \showbox300
+                           
+[full,h,]
+> \box4096=
+\hbox(2.0+0.0)x5.0
+.\rule(2.0+*)x1.0
+
+! OK.
+l.30 ...l\setbox4096=\copy300}\showbox4096
+                                          
+> \box300=void
+
+! OK.
+l.31 ...x301=\hbox{\unhbox300}\showbox300 
+                                          \showbox301
+> \box301=
+\hbox(2.0+0.0)x1.0
+.\rule(2.0+*)x1.0
+
+! OK.
+l.31 ...\unhbox300}\showbox300 \showbox301
+                                          
+[void,void]
+> \box4096=void
+
+! OK.
+l.33 ...box302=\hbox{\box4096}\showbox4096
+                                          
+! Bad register code (32768).
+<to be read again> 
+                   =
+l.35 \count32768=
+                 1 \message{[\the\count0]}
+[1] [\topmarks,\marks,\splitbotmarks]
+> \box6=
+\vbox(0.0+0.0)x0.0
+.\marks7{u}
+.\mark{v}
+.\mark{w}
+
+! OK.
+l.38 ...ks7{u}\mark{v}\marks0{w}}\showbox6
+                                          
+[top:||][first:a|x|m][bot:b|x|m] [top:b|x|m][first:b|y|m][bot:b|y|m]
+[top:b|y|m][first:b||m][bot:b||m] [top:b||m][first:b||m][bot:b||m] [p|q||]
+> \box5000=
+\vbox(10.0+0.0)x0.0
+.\glue(\splittopskip) 0.0
+.\rule(10.0+0.0)x*
+.\marks3{r}
+
+! OK.
+l.58 \showbox5000 
+                  \showbox2
+> \box2=
+\vbox(20.0+0.0)x0.0
+.\rule(10.0+0.0)x*
+.\marks3{p}
+.\rule(10.0+0.0)x*
+.\marks3{q}
+
+! OK.
+l.58 \showbox5000 \showbox2
+                           
+
+Underfull \vbox (badness 10000) detected at line 59
+
+\vbox(20.0+0.0)x0.0
+.\glue(\splittopskip) 0.0
+.\rule(10.0+0.0)x*
+.\marks3{r}
+
+[r|r] [void] [|] )
+(see the transcript file for additional information)
+No pages of output.
+Transcript written on etex_sparse.log.

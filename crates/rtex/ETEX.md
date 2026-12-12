@@ -50,7 +50,7 @@ procedure in its chapter module, as everywhere in rtex.
 | `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M (done) |
 | `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M (done) |
 | `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D (done) |
-| `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A |
+| `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A (done) |
 | `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C |
 | `pdftex` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M (done) |
 
@@ -145,14 +145,14 @@ Pascal declaration group (no Rust code).
 | 220 | §15 | `constants` |  | basic | M | done (skeleton) |
 | 230 | §135 | `nodes` |  | TeXXeT | B | doc only |
 | 237 | §141 | `nodes` |  | marks | A | doc only |
-| 245 | §141 | `nodes` |  | marks | A | todo |
-| 252 | §142 | `nodes` |  | marks | A | todo |
+| 245 | §141 | `nodes` |  | marks | A | done |
+| 252 | §142 | `nodes` |  | marks | A | done |
 | 259 | §147 | `nodes` |  | TeXXeT | B | doc only |
 | 270 | §147 | `nodes` |  | TeXXeT | B | done (skeleton) |
 | 290 | §175 | `display` |  | TeXXeT | B | todo |
 | 297 | §184 | `display` |  | TeXXeT | B | todo |
 | 306 | §192 | `display` |  | TeXXeT | B | todo |
-| 319 | §196 | `display` |  | marks | A | todo |
+| 319 | §196 | `display` |  | marks | A | done |
 | 329 | §208 | `commands` |  | saved_items | C | doc only |
 | 336 | §208 | `commands` |  | TeXXeT | B | doc only |
 | 343 | §208 | `commands` |  | middle | B | doc only |
@@ -193,7 +193,7 @@ Pascal declaration group (no Rust code).
 | 652 | §273 | `save` | `check_full_save_stack` | tracing | E | todo |
 | 658 | §274 | `save` | `new_save_level` | tracing | E | todo |
 | 667 | §274 | `save` | `new_save_level` | tracing | E | todo |
-| 675 | §275 | `save` | `eq_destroy` | sparse arrays | A | todo |
+| 675 | §275 | `save` | `eq_destroy` | sparse arrays | A | done |
 | 682 | §277 | `save` |  | tracing | E | todo |
 | 691 | §277 | `save` | `eq_define` | tracing | E | todo |
 | 703 | §277 | `save` | `eq_define` | tracing | E | doc only |
@@ -203,12 +203,12 @@ Pascal declaration group (no Rust code).
 | 740 | §279 | `save` | `geq_word_define` | tracing | E | todo |
 | 749 | §281 | `save` |  | tracing | E | placement only |
 | 755 | §281 | `save` | `unsave` | optimized \aftergroup | E | todo |
-| 763 | §282 | `save` |  | sparse arrays | A | todo |
+| 763 | §282 | `save` |  | sparse arrays | A | done |
 | 772 | §282 | `save` |  | tracing | E | todo |
 | 782 | §284 | `save` |  | tracing | E | placement only |
 | 788 | §289 | `tokens` |  | protected | M | done (skeleton) |
 | 795 | §294 | `tokens` |  | protected | M | done (M) |
-| 801 | §296 | `tokens` | `print_meaning` | marks | A | todo |
+| 801 | §296 | `tokens` | `print_meaning` | marks | A | done |
 | 807 | §298 | `syntax` | `print_cmd_chr` | protected | M | done (skeleton) |
 | 814 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | todo |
 | 823 | §299 | `syntax` | `show_cur_cmd_chr` | tracing | E | todo |
@@ -234,7 +234,7 @@ Pascal declaration group (no Rust code).
 | 1016 | §382 | `expand` |  | marks | A | done (skeleton) |
 | 1024 | §385 | `expand` |  | marks | A | done (skeleton) |
 | 1030 | §385 | `expand` |  | marks | A | done (skeleton) |
-| 1038 | §386 | `expand` |  | marks | A | todo |
+| 1038 | §386 | `expand` |  | marks | A | done |
 | 1049 | §389 | `expand` | `macro_call` | protected | M | done (M) |
 | 1056 | §409 | `scan` |  | basic | M | placement only |
 | 1063 | §411 | `scan` |  | sparse arrays | A | doc only |
@@ -279,7 +279,7 @@ Pascal declaration group (no Rust code).
 | 1446 | §496 | `conditional` |  | tracing_nesting | E | todo |
 | 1454 | §498 | `conditional` | `conditional` | cond | M | done (M) |
 | 1466 | §501 | `conditional` |  | cond | M | done (M) |
-| 1473 | §505 | `conditional` |  | sparse arrays | A | todo |
+| 1473 | §505 | `conditional` |  | sparse arrays | A | done |
 | 1479 | §510 | `conditional` |  | cond | M | done (M) |
 | 1486 | §510 | `conditional` |  | cond | M | doc only |
 | 1493 | §536 | `files` |  | basic | M | done (skeleton) |
@@ -360,42 +360,42 @@ Pascal declaration group (no Rust code).
 | 2136 | §968 | `vsplit` |  | saved_items | C | doc only |
 | 2145 | §968 | `vsplit` | `prune_page_top` | saved_items | C | todo |
 | 2156 | §968 | `vsplit` | `prune_page_top` | saved_items | C | todo |
-| 2167 | §977 | `vsplit` | `vsplit` | marks, sparse arrays | A | todo |
-| 2174 | §977 | `vsplit` | `vsplit` | sparse arrays | A | todo |
-| 2180 | §977 | `vsplit` | `vsplit` | marks, saved_items | A | todo |
+| 2167 | §977 | `vsplit` | `vsplit` | marks, sparse arrays | A | done |
+| 2174 | §977 | `vsplit` | `vsplit` | sparse arrays | A | done |
+| 2180 | §977 | `vsplit` | `vsplit` | marks, saved_items | A | done |
 | 2189 | §977 | `vsplit` | `vsplit` | saved_items | C | todo |
-| 2196 | §977 | `vsplit` | `vsplit` | sparse arrays | A | todo |
-| 2204 | §979 | `vsplit` |  | marks | A | todo |
+| 2196 | §977 | `vsplit` | `vsplit` | sparse arrays | A | done |
+| 2204 | §979 | `vsplit` |  | marks | A | done |
 | 2211 | §982 | `page` |  | last_node_type | C | done (skeleton) |
 | 2218 | §982 | `page` |  | last_node_type | C | done (skeleton) |
 | 2225 | §991 | `page` |  | last_node_type | C | done (skeleton) |
 | 2232 | §996 | `page` |  | last_node_type | C | done (skeleton) |
 | 2239 | §999 | `page` |  | saved_items | C | todo |
-| 2250 | §1012 | `page` | `fire_up` | marks | A | todo |
-| 2258 | §1012 | `page` | `fire_up` | marks | A | todo |
-| 2266 | §1014 | `page` |  | marks | A | todo |
+| 2250 | §1012 | `page` | `fire_up` | marks | A | done |
+| 2258 | §1012 | `page` | `fire_up` | marks | A | done |
+| 2266 | §1014 | `page` |  | marks | A | done |
 | 2274 | §1021 | `page` |  | saved_items | C | todo |
 | 2280 | §1023 | `page` |  | saved_items | C | todo |
 | 2287 | §1026 | `page` |  | saved_items | C | todo |
 | 2294 | §1070 | `build_boxes` | `normal_paragraph` | penalties | C | done (skeleton) |
 | 2302 | §1071 | `build_boxes` |  | sparse arrays | A | doc only |
-| 2316 | §1071 | `build_boxes` |  | sparse arrays | A | todo |
-| 2325 | §1075 | `build_boxes` | `box_end` | sparse arrays | A | todo |
-| 2332 | §1077 | `build_boxes` |  | sparse arrays | A | todo |
+| 2316 | §1071 | `build_boxes` |  | sparse arrays | A | done |
+| 2325 | §1075 | `build_boxes` | `box_end` | sparse arrays | A | done |
+| 2332 | §1077 | `build_boxes` |  | sparse arrays | A | done |
 | 2347 | §1079 | `build_boxes` | `begin_box` | TeXXeT | B | todo |
-| 2356 | §1079 | `build_boxes` | `begin_box` | sparse arrays | A | todo |
+| 2356 | §1079 | `build_boxes` | `begin_box` | sparse arrays | A | done |
 | 2372 | §1080 | `build_boxes` |  | TeXXeT | B | todo |
 | 2400 | §1080 | `build_boxes` |  | TeXXeT | B | todo |
 | 2413 | §1081 | `build_boxes` |  | TeXXeT | B | todo |
-| 2431 | §1082 | `build_boxes` |  | sparse arrays | A | todo |
+| 2431 | §1082 | `build_boxes` |  | sparse arrays | A | done |
 | 2437 | §1096 | `build_boxes` |  | penalties, TeXXeT | C | done (skeleton) |
-| 2446 | §1101 | `build_boxes` | `make_mark` | marks | A | todo |
+| 2446 | §1101 | `build_boxes` | `make_mark` | marks | A | done |
 | 2457 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
 | 2466 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
 | 2484 | §1108 | `build_boxes` |  | saved_items | C | todo |
 | 2491 | §1110 | `build_boxes` | `unpackage` | saved_items | C | todo |
-| 2497 | §1110 | `build_boxes` | `unpackage` | saved_items, sparse arrays | A | todo |
-| 2504 | §1110 | `build_boxes` | `unpackage` | sparse arrays | A | todo |
+| 2497 | §1110 | `build_boxes` | `unpackage` | saved_items, sparse arrays | A | done (fetch_box part; `Handle saved items` is C's) |
+| 2504 | §1110 | `build_boxes` | `unpackage` | sparse arrays | A | done |
 | 2510 | §1110 | `build_boxes` | `unpackage` | saved_items | C | todo |
 | 2517 | §1130 | `build_boxes` |  | TeXXeT | B | todo |
 | 2524 | §1138 | `build_math` | `init_math` | TeXXeT | B | todo |
@@ -443,9 +443,9 @@ Pascal declaration group (no Rust code).
 | 2934 | §1238 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2940 | §1239 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
 | 2946 | §1240 | `mode_indep` |  | sparse arrays | A | done (skeleton) |
-| 2958 | §1241 | `mode_indep` |  | sparse arrays | A | todo |
+| 2958 | §1241 | `mode_indep` |  | sparse arrays | A | done |
 | 2970 | §1246 | `mode_indep` | `alter_integer` | interaction_mode | M | done (M) |
-| 2982 | §1247 | `mode_indep` | `alter_box_dimen` | sparse arrays | A | todo |
+| 2982 | §1247 | `mode_indep` | `alter_box_dimen` | sparse arrays | A | done |
 | 2994 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |
 | 3010 | §1248 | `mode_indep` |  | penalties | C | done (skeleton) |
 | 3016 | §1257 | `mode_indep` | `new_font` | tracing | E | todo |
@@ -453,7 +453,7 @@ Pascal declaration group (no Rust code).
 | 3029 | §1293 | `mode_indep` | `show_whatever` | show_ifs | E | todo |
 | 3039 | §1293 | `mode_indep` | `show_whatever` | show_groups | E | todo |
 | 3046 | §1295 | `mode_indep` |  | protected | M | done (skeleton) |
-| 3061 | §1296 | `mode_indep` |  | sparse arrays | A | todo |
+| 3061 | §1296 | `mode_indep` |  | sparse arrays | A | done |
 | 3072 | §1307 | `dump` |  | basic | M | done (skeleton) |
 | 3079 | §1308 | `dump` |  | basic | M | done (skeleton) |
 | 3086 | §1311 | `dump` |  | sparse arrays | A | done (skeleton) |
@@ -461,7 +461,7 @@ Pascal declaration group (no Rust code).
 | 3101 | §1324 | `dump` |  | hyph_codes | C | done (skeleton) |
 | 3108 | §1325 | `dump` |  | hyph_codes | C | done (skeleton) |
 | 3115 | §1335 | `main_program` | `final_cleanup` | tracing | E | todo |
-| 3122 | §1335 | `main_program` | `final_cleanup` | marks, saved_items | A | todo |
+| 3122 | §1335 | `main_program` | `final_cleanup` | marks, saved_items | A | done |
 | 3131 | §1336 | `main_program` | `init_prim` | basic | M | done (skeleton) |
 | 3138 | §1337 | `main_program` |  | basic | M | done (skeleton) |
 | 3145 | §1337 | `main_program` |  | basic | M | done (skeleton) |

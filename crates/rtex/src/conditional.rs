@@ -195,9 +195,9 @@ impl Globals {
                 IF_MMODE_CODE => b = self.cur_list.mode_field.abs() == MMODE,
                 IF_INNER_CODE => b = self.cur_list.mode_field < 0,
                 IF_VOID_CODE | IF_HBOX_CODE | IF_VBOX_CODE => {
-                    // §505 Test box register status
-                    self.scan_eight_bit_int();
-                    let p = self.box_(self.cur_val);
+                    // §505 (etex.ch) Test box register status
+                    self.scan_register_num();
+                    let p = self.fetch_box();
                     b = if this_if == IF_VOID_CODE {
                         p == NULL
                     } else if p == NULL {

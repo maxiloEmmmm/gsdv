@@ -36,10 +36,13 @@ pub const BOX_FLAG: i32 = 0o10000000000;
 pub const COPY_CODE: i32 = 1;
 /// §1071 `last_box_code`: `chr_code` for `.{lastbox}'
 pub const LAST_BOX_CODE: i32 = 2;
-/// §1071 `leader_flag`: context code for `.{leaders}'
-pub const LEADER_FLAG: i32 = BOX_FLAG + 513;
-/// §1071 `ship_out_flag`: context code for `.{shipout}'
-pub const SHIP_OUT_FLAG: i32 = BOX_FLAG + 512;
+/// §1071 (etex.ch) `global_box_flag`: context code for
+/// `.{global.setbox0}'
+pub const GLOBAL_BOX_FLAG: i32 = 0o10000100000;
+/// §1071 (etex.ch) `leader_flag`: context code for `.{leaders}'
+pub const LEADER_FLAG: i32 = 0o10000200001;
+/// §1071 (etex.ch) `ship_out_flag`: context code for `.{shipout}'
+pub const SHIP_OUT_FLAG: i32 = 0o10000200000;
 /// §1071 `vsplit_code`: `chr_code` for `.{vsplit}'
 pub const VSPLIT_CODE: i32 = 3;
 /// §1071 `vtop_code`: `chr_code` for `.{vtop}'
@@ -404,6 +407,7 @@ impl Globals {
     pub fn box_end(&mut self, box_context: i32) {
         // p: ord_noad for new box in math mode
         let p: i32;
+        let a: i32; // global prefix (etex.ch)
         if box_context < BOX_FLAG {
             // §1076 Append box cur_box to the current list, shifted by
             // box_context
@@ -435,15 +439,18 @@ impl Globals {
                 }
             }
         } else if box_context < SHIP_OUT_FLAG {
-            // §1077 Store cur_box in a box register
-            if box_context < BOX_FLAG + 256 {
-                self.eq_define(BOX_BASE - BOX_FLAG + box_context, BOX_REF, self.cur_box);
+            // §1077 (etex.ch) Store cur_box in a box register
+            if box_context < GLOBAL_BOX_FLAG {
+                self.cur_val = box_context - BOX_FLAG;
+                a = 0;
             } else {
-                self.geq_define(
-                    BOX_BASE - BOX_FLAG - 256 + box_context,
-                    BOX_REF,
-                    self.cur_box,
-                );
+                self.cur_val = box_context - GLOBAL_BOX_FLAG;
+                a = 4;
+            }
+            if self.cur_val < 256 {
+                self.define(a, BOX_BASE + self.cur_val, BOX_REF, self.cur_box);
+            } else {
+                self.sa_def_box(a);
             }
         } else if self.cur_box != NULL {
             if box_context > SHIP_OUT_FLAG {
@@ -492,17 +499,20 @@ impl Globals {
         let mut q: i32;
         // k: 0 or vmode or hmode
         let mut k: i32;
-        // n: a box number
+        // n: a box number (etex.ch: halfword)
         let n: i32;
         match self.cur_chr {
             BOX_CODE => {
-                self.scan_eight_bit_int();
-                self.cur_box = self.box_(self.cur_val);
-                self.set_box(self.cur_val, NULL); // the box becomes void, at the same level
+                // etex.ch
+                self.scan_register_num();
+                self.cur_box = self.fetch_box();
+                self.change_box(NULL); // the box becomes void, at the same level
             }
             COPY_CODE => {
-                self.scan_eight_bit_int();
-                self.cur_box = self.copy_node_list(self.box_(self.cur_val));
+                // etex.ch
+                self.scan_register_num();
+                q = self.fetch_box();
+                self.cur_box = self.copy_node_list(q);
             }
             LAST_BOX_CODE => {
                 // §1080 If the current list ends with a box node, delete
@@ -559,7 +569,7 @@ impl Globals {
             VSPLIT_CODE => {
                 // §1082 Split off part of a vertical box, make cur_box
                 // point to it
-                self.scan_eight_bit_int();
+                self.scan_register_num(); // etex.ch
                 n = self.cur_val;
                 if !self.scan_keyword("to") {
                     self.print_err("Missing `to' inserted");
@@ -833,15 +843,25 @@ impl Globals {
         self.cur_list.aux_field.set_sc(IGNORE_DEPTH);
     }
 
-    /// §1101 `make_mark`: appends a mark node with the expanded token list.
+    /// §1101 (etex.ch) `make_mark`: appends a mark node with the expanded
+    /// token list; `\marks n` (`cur_chr<>0`) scans the mark class `n`.
     ///
-    /// Example: `\mark{x}` -> mark node with `mark_ptr=def_ref`.
+    /// Example: `\mark{x}` -> mark node with `mark_ptr=def_ref`, class 0;
+    /// `\marks3{x}` -> class 3.
     pub fn make_mark(&mut self) {
         // p: new node
+        let c; // the mark class
+        if self.cur_chr == 0 {
+            c = 0;
+        } else {
+            self.scan_register_num();
+            c = self.cur_val;
+        }
         // tex.web: `p:=scan_toks(false,true)`; the value is overwritten at
         // once (the list is in `def_ref`)
         let _ = self.scan_toks(false, true);
         let p = self.get_node(SMALL_NODE_SIZE);
+        self.set_mark_class(p, c);
         self.set_type(p, MARK_NODE);
         self.set_subtype(p, 0); // the subtype is not used
         self.set_mark_ptr(p, self.def_ref);
@@ -917,15 +937,15 @@ impl Globals {
         }
     }
 
-    /// §1110 `unpackage`: `\unhbox`, `\unhcopy`, `\unvbox`, `\unvcopy`
-    /// append the contents of a box register to the current list.
+    /// §1110 (etex.ch) `unpackage`: `\unhbox`, `\unhcopy`, `\unvbox`,
+    /// `\unvcopy` append the contents of a box register to the current list.
     ///
     /// Example: `\unhbox0` in hmode -> list of box 0 appended, box 0 void.
     pub fn unpackage(&mut self) {
         // p: the box; c: should we copy?
         let c = self.cur_chr;
-        self.scan_eight_bit_int();
-        let p = self.box_(self.cur_val);
+        self.scan_register_num(); // etex.ch
+        let p = self.fetch_box();
         if p == NULL {
             return;
         }
@@ -948,7 +968,7 @@ impl Globals {
             self.set_link(self.cur_list.tail_field, l);
         } else {
             self.set_link(self.cur_list.tail_field, self.list_ptr(p));
-            self.set_box(self.cur_val, NULL);
+            self.change_box(NULL); // etex.ch
             self.free_node(p, BOX_NODE_SIZE);
         }
         while self.link(self.cur_list.tail_field) != NULL {
