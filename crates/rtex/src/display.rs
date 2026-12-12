@@ -389,7 +389,13 @@ impl Globals {
                 if self.glue_sign(p) == SHRINKING {
                     self.print("- ");
                 }
-                if self.mem[p + GLUE_OFFSET].int().abs() < 0o4000000 {
+                // System dependent (§186 "dirty Pascal"): tex.web flags a
+                // `glue_set` that is no properly formed real by reading it as
+                // an integer (`abs(mem[p+glue_offset].int)<@'4000000`). Here
+                // `glue_ratio` is an f64 whose `int` view is its low half,
+                // which is 0 for ordinary ratios such as 1952.0; the only
+                // malformed f64 that could upset the arithmetic below is NaN.
+                if g.is_nan() {
                     self.print("?.?");
                 } else if g.abs() > float_constant(20000) {
                     if g > float_constant(0) {
