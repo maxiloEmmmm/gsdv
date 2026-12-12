@@ -827,3 +827,22 @@ func render(profiles)
 - 取舍（O-64）：「落后」提示用最近一次 fetch 的结果（派工、accept 的回复不等这次 fetch），本次 fetch 的结果回来后才更新，并在落后时通知待验交付的 N：事件处理不等网络。
 - 不做（O-64）：NMK 推到共享 main 的规格小提交不压缩（不改写已经在本地主干上的历史）。
 - 已知限制（O-64）：分支变化与远端都只按仓库的规格分支看（规格检出跟随的分支）；目标分支是发版线（`目标分支：release/x`）的车道只在派工、交付、accept 时 fetch，不做「已变化」判断。
+
+## 22. orbit 体验第九轮修订（2026-12-12，O-69 取 C）
+
+原则不变：只用现有事件与台账，不加监视、轮询；事件处理路径不做 git IO（合并、fetch、stat 都在后台任务里，结果回事件）。单一所有权：K 从不拥有 `gsdv-spec/`（交付检查本来就拒收 K 改规格），所以 gsdv 合并 K 的分支时，`gsdv-spec/` 的冲突由 gsdv 按目标分支的版本解决。
+
+| # | 问题 | 根因 | 修订 |
+|---|---|---|---|
+| O-69 | 16:36:15 c40（k2，只改测试）交付；16:37:16 用户 `git pull --rebase` 把 4 个规格提交改写成新 ID；17:02:29 xsls task N add-step 再改文档，17:02:32 重建试用目录时 c40 与 main 在 `gsdv-spec/ps/cmyr.api/xsls…md` 冲突 → gsdv 撤回第 1 轮、派回 k2，用户多验收一轮；k2 收到的冲突通知没有「规格文件取目标分支版本」 | 改写后 merge-base 早于文档的创建提交，三方合并把交付分支上的旧规格副本与主干之后的写入当成冲突；冲突处理不区分「全在 `gsdv-spec/`」 | `nmk_trunk::merge_tree`（试用目录、合入 squash、Suite 候选、`result` 候选树四处共用，`ours` 恒为目标分支一侧、`theirs` 为 K 的分支）：冲突全部在 `gsdv-spec/` 时，用 `mktree` 把合并树的 `gsdv-spec` 顶层项换成 `ours` 的，返回 `Merged::TrunkSpec(tree, 文档)`，调用方当作合并成功；还有别的冲突时照旧 `Conflict`，走现有撤回 / 派回路径。journal `integration` 加 `spec_taken`（["c40/k2"]）。改写通知（`nmk_tell_rewritten`）也写给已交付的 K（门槛中、等验收、合入中）：「…c40 的交付照常等待验收，你不需要做什么…gsdv-spec/ 下的冲突取 main 的版本」，不唤醒它（随它下一条消息读到，plan 变了就丢弃），journal `trunk_rewritten` 加 `delivered`。gsdv 把目标分支合入 K 的 worktree 留下冲突标记时（`nmk_worktree_ready`）与 `result` 冲突一样，标记里有 `gsdv-spec/` 时补「For files under gsdv-spec/ take main's version」（`nmk_branch::spec_conflict_note`） |
+| O-68 | 16:32:36 打开 xsls task N 时 fetch 得 main behind 1；16:36:15 c40 交付投给 e4f699 N，交付说明没有落后提示，之后的 fetch 结果没变化，N 也没收到「[目标分支落后远端]」 | 「落后」只在 fetch 结果变化时发给当时待验的交付；新交付发布时状态没变就早退，交付说明不带 `remote` | 交付呈现给 N 时（`nmk_publish_review`）读车道最近一次 fetch 的状态（`WorkspaceNodes::remotes`，唯一写者仍是 `nmk_remote_fetched`），落后时交付正文末尾直接带「[目标分支落后远端] …c40 第 1 轮交付的试用目录基于本地的 main…」（`nmk_review_remote_note`，与 fetch 通知同一句话；放在哈希之外，离线补投的同一交付不重复）。不为此多 fetch：交付本来就触发一次 fetch，结果没变就不再说，变了照旧通知所有待验交付 |
+| O-70 | 18:01:40 k2 开始处理放行通知 ba43989（busy），18:01:45 右键 Set model 重启：`stop {}`，ba43989 没有重投，也没有说明 | 「设置变更导致的中断」只接在 `apply_nmk_workspace_models`；节点级 Model / ModelProvider / Switch 走 `stop_nmk_node + start_nmk_node` | 两条路径共用 `stop_nmk_node_for_settings(index, id, SettingsChange)`：记 `stop {reason: "settings", scope: "workspace" / "node", busy}`；正在一轮中的节点把这一轮的批次（`unconfirmed`）连同一条说明放回信箱最前面，重启后投递。说明按来源：「上一轮因 NMK 设置变更被结束…」/「上一轮因这个节点的设置变更被结束（用户改了它的模型 / provider…）…」。节点级 Set model、Set model provider（Codex / Claude）与切换 CLI 都走它 |
+| O-71 | 16:40:29 orbit-web `pull --rebase`，之后 F7 切视图（16:46:43）、切换仓库树（16:47:15）都没有识别，16:48:05 FocusGained 后 1 秒内 `trunk_rewritten`（等了 7.5 分钟） | 文件检查（它 stat 规格分支的 ref 文件，变了就重新加载规格树，加载比较分支头）只在路由变化时算「切视图」；TUI 的 F7、顶栏换仓库、开关回复区，NMK 画布上打开 / 关闭节点都不是路由变化 | 不新增时机，把「切视图」补全：`queue_route_file_check(frontend_view)` 比较（路由，键），键 = 前端自己的视图键 + 该工作区 NMK 画布的视图键（`nmk_view_key`：打开的节点、预览的 step、workflow 节点、M 标签、展开的分支）。TUI 传 `NmkTui::view_key`（Workflow 选择路径（顶栏仓库在内）、焦点、回复区的 N、上方终端的节点），GUI 的画布状态都在 core，传 0。每批事件结束算一次键（哈希，不做 IO），变了排一次 `CheckFiles`；stat 在后台，结果回 `FilesChecked`，分支 ref 变了才重新加载规格树、比较分支头 |
+| O-72 | 17:13 节点级 `gpt-nope-9` 被拒，状态说「在 NMK 设置里换模型」；回复区「1 items wait…」；17:58:57 config task N 在 c43 生成前起草 d40 答复；16:34:58 M 把 xsls 协同 task 文档里的待定 escalate 给 web step N | — | 未就绪文案按来源：节点有自己的模型 / provider 覆盖时「右键它 → Set model（或 Set model provider）改掉或清空覆盖」，否则仍指 NMK 设置。回复区标题单复数（`BlocksHeading::source(count)`、`nmk_replies::pending_heading`，GUI / TUI 共用）。`answer` 草稿校验：正文里独立出现的变更号（`c` 加不以 0 开头的数字，不算 `#c001` 这类 case 锚点、路径片段）都要在台账里，否则拒绝并说明「变更号在 step 提交时才有」；n.md 同步。m.md：待定写在哪个文档就问那个文档的 N（上层 / 协同 task 的用 `report 仓库#pppp/tttt`） |
+
+- 取舍（O-69）：取 `ours` 的整个 `gsdv-spec/`，而不是逐个冲突文件：K 的分支对 `gsdv-spec/` 没有合法改动（交付检查按内容拒收），`ours` 的整棵就是对的；只换冲突文件反而可能留下旧副本里没冲突的那部分。只在冲突全部落在 `gsdv-spec/` 时这样做（协调者定的范围）；干净合并照旧，第 21 节「旧规格提交加的行被三方合并带回」的已知限制不变。
+- 取舍（O-69）：`result` 的候选树同样取目标分支的文档：K 只是带着旧副本（没合入改写后的主干）交付时不再被要求先合入。代价：K 故意改了一个同时冲突的规格文件时，改动被静默丢掉而不是被拒（K 本来就不能改规格，要改走 `ask`）。
+- 取舍（O-69）：给已交付 K 的改写说明不唤醒它：它不需要动作；之后真有代码冲突被派回时，派工会唤醒它，那时一起读到。
+- 取舍（O-71）：「gsdv 自己写文件」里，规格写入（spec 命令、编辑器保存规格文件、合入）本来就直接重新加载规格树，加载即比较分支头；编辑器保存非规格文件不排 stat（保存的文档会被当成外部改动重读），它也不会让分支头变化。
+- 已知限制（O-71）：用户在 gsdv 内置终端里 pull 之后，如果没有切视图、没有任何 agent 一轮结束，也没有回到 gsdv 的焦点事件，仍要等下一个时机（不加轮询的代价）。
+- E2E：`tests/e2e/third_party/nmk_multirepo.sh` 第九轮段（接在第八轮的 delta 仓库、本地 bare 远端与同事克隆之后，`NMK_MR_ONLY=r8` 时一起跑）。
