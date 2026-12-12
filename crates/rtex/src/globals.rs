@@ -297,6 +297,9 @@ pub struct Globals {
     pub area_delimiter: i32,
     /// §513 `ext_delimiter`: the relevant `.`, if any.
     pub ext_delimiter: i32,
+    /// §513 (web2c tex.ch) `quoted_filename`: the current file name is
+    /// inside `"…"` (system-dependent, see `more_name`).
+    pub quoted_filename: bool,
     /// §520 `TEX_format_default`.
     pub tex_format_default: PArray<u8>,
     /// §527 `name_in_progress`: is a file name being scanned?
@@ -899,6 +902,7 @@ impl Globals {
             cur_ext: 0,
             area_delimiter: 0,
             ext_delimiter: 0,
+            quoted_filename: false,
             tex_format_default: PArray::new(1, FORMAT_DEFAULT_LENGTH, b' '),
             name_in_progress: false,
             job_name: 0,
