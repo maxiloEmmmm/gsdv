@@ -334,6 +334,8 @@ impl WorkspaceController {
                 .map(str::to_owned);
             worker.waiting = self.workspace.nmk_wait_status(workspace, &worker.id);
         }
+        // 本地目标分支落后远端（O-64）同样是运行时状态（最近一次只读 fetch）。
+        ledger.remotes = self.workspace.nmk_remote_hints(workspace);
         Ok(Snapshot {
             workspace: workspace.to_path_buf(),
             ledger,

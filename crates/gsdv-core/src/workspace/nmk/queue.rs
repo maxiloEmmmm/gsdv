@@ -81,9 +81,15 @@ impl WorkspaceRuntime {
             .get(worker)
             .unwrap_or(&change.text)
             .clone();
+        // Signed by whoever sent it: M, or gsdv for its own re-dispatch (O-67).
+        let by = change
+            .dispatchers
+            .get(worker)
+            .cloned()
+            .unwrap_or_else(|| manager.to_owned());
         // `last_assignment` reads this header back from an old session's record (O-49).
         let header = format!(
-            "{}{change_id} plan {round} from {manager}; source_n={}; kind={}",
+            "{}{change_id} plan {round} from {by}; source_n={}; kind={}",
             crate::nmk_digest::ASSIGNMENT_HEADER,
             change.source_n,
             change.kind
@@ -157,6 +163,8 @@ impl WorkspaceRuntime {
                 "{header}\n{instructions}{spec}{conflict}{worktree}{queued}\nCheckpoint: `gsdv nmk progress {change_id} TEXT --plan {round}`. Deliver: `gsdv nmk result {change_id} TEXT --plan {round}`."
             ),
         );
-        self.nmk_notify(index, worker, Some(manager), entry);
+        // gsdv itself is no sender the repeat breaker could stop.
+        let from = (by != crate::nmk_model::GSDV_ACTOR).then_some(manager);
+        self.nmk_notify(index, worker, from, entry);
     }
 }

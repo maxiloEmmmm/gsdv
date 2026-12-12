@@ -346,15 +346,27 @@ impl WorkspaceRuntime {
                     },
                 )
             }
-            Command::Accept { change_id, round } => self.nmk_draft(
-                index,
-                actor,
-                Action::Review {
-                    change: change_id,
-                    round,
-                    feedback: None,
-                },
-            ),
+            Command::Accept { change_id, round } => {
+                let lane = self.nmk_lane_of(index, &change_id);
+                let mut reply = self.nmk_draft(
+                    index,
+                    actor,
+                    Action::Review {
+                        change: change_id,
+                        round,
+                        feedback: None,
+                    },
+                )?;
+                // O-64: before the user accepts, say when the local target branch is behind its
+                // remote (last fetch), and fetch again.
+                if let Some(lane) = lane {
+                    if let Some(hint) = self.nmk_remote_hint(index, &lane) {
+                        reply["remote"] = json!(hint);
+                    }
+                    self.nmk_fetch_lane(index, &lane);
+                }
+                Ok(reply)
+            }
             Command::Return {
                 change_id,
                 round,
@@ -400,7 +412,7 @@ impl WorkspaceRuntime {
             } => {
                 let worker = self
                     .nmk_resolve_worker(index, actor, &change_id, plan, to, new, label, provider)?;
-                self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan))
+                self.nmk_assign(index, actor, &change_id, &worker, text, Some(plan), actor)
             }
             Command::Review {
                 change_id,
@@ -707,8 +719,15 @@ impl WorkspaceRuntime {
                 source.path,
                 source.document.display()
             );
-            let mut response =
-                self.nmk_assign(index, &manager, &change_id, &worker, instructions, Some(0))?;
+            let mut response = self.nmk_assign(
+                index,
+                &manager,
+                &change_id,
+                &worker,
+                instructions,
+                Some(0),
+                &manager,
+            )?;
             response["source_n"] = json!(actor);
             response["manager"] = json!(manager);
             return Ok(response);
@@ -842,8 +861,11 @@ impl WorkspaceRuntime {
 
     /// Assign one K: ledger, then hand it over now when it is the K's active work (unpark,
     /// worktree, one mailbox entry), else leave it in the K's queue behind the active one.
-    /// Example: m1, c4, k2, "fix focus", plan 1 -> k2 wakes with the assignment; k2 busy on c3
-    /// -> {"queued_behind":"c3"}.
+    /// `by` sent it: the change's M, or gsdv for its own re-dispatch (O-67), which the
+    /// announcement signs and the journal records.
+    /// Example: m1, c4, k2, "fix focus", plan 1, by m1 -> k2 wakes with the assignment; k2 busy
+    /// on c3 -> {"queued_behind":"c3"}; c37 plan 1 by gsdv -> "assignment c37 plan 1 from gsdv".
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn nmk_assign(
         &mut self,
         index: usize,
@@ -852,6 +874,7 @@ impl WorkspaceRuntime {
         worker: &str,
         instructions: String,
         plan: Option<u64>,
+        by: &str,
     ) -> Reply {
         if instructions.trim().is_empty() {
             return Err("assignment instructions must contain text".into());
@@ -932,6 +955,11 @@ impl WorkspaceRuntime {
             change.dispatch_seq.insert(worker.to_owned(), seq);
         }
         change.instructions.insert(worker.to_owned(), instructions);
+        if by == manager {
+            change.dispatchers.remove(worker);
+        } else {
+            change.dispatchers.insert(worker.to_owned(), by.to_owned());
+        }
         change.results.remove(worker);
         change.merges.remove(worker);
         let development = change.kind == NmkTaskKind::Development;
@@ -944,6 +972,15 @@ impl WorkspaceRuntime {
             .map(|node| node.repo.clone())
             .unwrap_or_default();
         let branch = self.nmk_assign_branch(index, change_id, worker);
+        if by != manager {
+            // M's own dispatches are its `dispatch` command rows; this one is gsdv's (O-67).
+            crate::nmk_journal::record(
+                &self.slots[index].data.path,
+                crate::nmk_journal::NmkEvent::Redispatch,
+                json!({"agent": worker, "change": change_id, "plan": round, "by": by,
+                    "manager": manager}),
+            );
+        }
         let state = &mut self.slots[index].data.nmk;
         let next = state.active_marker(worker);
         let holding = state.workers[worker].active.clone();
@@ -951,6 +988,14 @@ impl WorkspaceRuntime {
             "queued":true, "branch":branch});
         if development && let Some(hint) = self.nmk_dirty_hint(index, &repo) {
             response["shared_uncommitted"] = json!(hint);
+        }
+        // O-64: the K's branch is cut from the local target branch; say when it is behind its
+        // remote (last fetch) and fetch again for the next look.
+        if let Some(lane) = self.nmk_lane_of(index, change_id) {
+            if let Some(hint) = self.nmk_remote_hint(index, &lane) {
+                response["remote"] = json!(hint);
+            }
+            self.nmk_fetch_lane(index, &lane);
         }
         let now = next.as_ref().is_some_and(|next| next.change == change_id)
             && (holding
@@ -1031,6 +1076,8 @@ impl WorkspaceRuntime {
         // Same text as N's catch-up digest, so a delivery reaches N exactly once.
         let entry = crate::nmk_digest::review_entry(state, change_id, round, from, summary);
         self.nmk_notify(index, &source, None, entry);
+        // O-64: a delivery shown to N is a moment to look at the remote (its N hears if behind).
+        self.nmk_fetch_change(index, change_id);
         self.mark_nmk_topology_dirty(index);
         source
     }
@@ -1301,6 +1348,7 @@ impl WorkspaceRuntime {
                 format!("Returned by the user (round {round}). Their feedback, verbatim:")
             };
             let instructions = format!("{by}\n{feedback}\n\nOriginal assignment:\n{previous}");
+            // gsdv re-dispatches by itself (O-67): the K reads it from gsdv, not from its M.
             if self
                 .nmk_assign(
                     index,
@@ -1309,6 +1357,7 @@ impl WorkspaceRuntime {
                     &worker,
                     instructions,
                     Some(plan),
+                    crate::nmk_model::GSDV_ACTOR,
                 )
                 .is_ok()
             {

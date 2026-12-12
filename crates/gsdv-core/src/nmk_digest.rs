@@ -520,12 +520,21 @@ pub fn requirement_backlog(state: &NmkState, requirement: &str) -> Vec<MailEntry
 }
 
 /// The event an N receives for a handoff, the same text online and in the catch-up digest so
-/// it is delivered once. Example: from n-ws "背景…" -> "[交接 from n-ws] 背景…".
+/// it is delivered once. Example: from n-ws "背景…" -> "[交接 from n-ws] 背景…"; from the task
+/// N that added the step (O-65) -> "[交接 from n-…-gy4g] … The N above you created your node…".
 pub fn handoff_entry(handoff: &crate::nmk_model::NmkHandoff) -> MailEntry {
-    let what = if handoff.created {
-        "The workspace N created your node and hands it over. Read your document, then continue with the user from this note."
-    } else {
-        "The workspace N hands your existing node over with this note (usually a change it may not make itself). Read your document, check whether the note still applies, then take it up with the user."
+    let by_workspace_n = handoff.from == crate::nmk_model::WORKSPACE_N;
+    let what = match (by_workspace_n, handoff.created) {
+        (true, true) => {
+            "The workspace N created your node and hands it over. Read your document, then continue with the user from this note."
+        }
+        (true, false) => {
+            "The workspace N hands your existing node over with this note (usually a change it may not make itself). Read your document, check whether the note still applies, then take it up with the user."
+        }
+        // Only a creator other than the workspace N may hand a node over (O-65).
+        (false, _) => {
+            "The N above you created your node and hands it over; from now on it is yours. Read your document, then continue with the user from this note. This is a handoff, not a decision: there is nothing to answer."
+        }
     };
     MailEntry::new(
         None,

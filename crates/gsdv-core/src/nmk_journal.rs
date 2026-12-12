@@ -82,8 +82,21 @@ pub enum NmkEvent {
     ManagerDeleted,
     /// The trunk moved to a new commit (squash of a change), with old and new heads.
     TrunkAdvance,
+    /// A spec load found the branch rewritten by the user (`git pull --rebase`, reset): the head
+    /// gsdv saw before is no longer on it (O-66), e.g. {"repo","branch","old","new","told":["k2"]}.
+    TrunkRewritten,
+    /// A spec load found the branch's content outside `gsdv-spec/` changed under a trial
+    /// worktree built on the old head (O-64): the Ns of the deliveries waiting there were told to
+    /// have them tried again, e.g. {"repo","branch","old","new","rewritten":false,"told":[…]}.
+    TrunkMoved,
+    /// A read-only fetch of a lane's remote (O-64): the new comparison, or a failure (shown to
+    /// nobody), e.g. {"lane":"orbit-api · main","ok":true,"tracking":"origin/main","behind":1}.
+    RemoteFetch,
     /// Questions withdrawn in the same batch were dropped with their withdrawal.
     Cancelled,
+    /// gsdv re-dispatched a change to its K by itself (after a return or a delivery it
+    /// withdrew, O-67), e.g. {"agent":"k3","change":"c37","plan":1,"by":"gsdv","manager":"m1"}.
+    Redispatch,
     /// A change's action became held, or its reason changed (change, action, reason, new).
     Block,
     /// A held action went through and its block item is gone.
@@ -108,6 +121,9 @@ pub enum NmkEvent {
     AutoContinue,
     /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
     ProviderRetry,
+    /// A provider failed an N's own turn (nothing of gsdv's in it): nothing is re-sent, the
+    /// node shows the reason and what the user typed (O-63).
+    ProviderFailed,
     /// The provider's record was read to tell whether the user opened a turn (O-22 / O-24).
     TurnCheck,
     /// A K portrait for a development change was built (change, ms, rows).
@@ -171,7 +187,11 @@ impl NmkEvent {
             Self::SessionProvider => "session_provider",
             Self::ManagerDeleted => "manager_deleted",
             Self::TrunkAdvance => "trunk_advance",
+            Self::TrunkRewritten => "trunk_rewritten",
+            Self::TrunkMoved => "trunk_moved",
+            Self::RemoteFetch => "remote_fetch",
             Self::Cancelled => "cancelled",
+            Self::Redispatch => "redispatch",
             Self::Block => "block",
             Self::Unblock => "unblock",
             Self::Continue => "continue",
@@ -184,6 +204,7 @@ impl NmkEvent {
             Self::Request => "request",
             Self::AutoContinue => "auto_continue",
             Self::ProviderRetry => "provider_retry",
+            Self::ProviderFailed => "provider_failed",
             Self::TurnCheck => "turn_check",
             Self::Profile => "profile",
             Self::Spec => "spec",
@@ -197,6 +218,9 @@ impl NmkEvent {
         }
     }
 }
+
+/// `reason` of a `stop` row: a save of the NMK settings stopped every running agent (O-63).
+pub const STOP_SETTINGS: &str = "settings";
 
 /// Longest string kept per field, e.g. a result body is cut to 240 chars.
 const FIELD_CHARS: usize = 240;

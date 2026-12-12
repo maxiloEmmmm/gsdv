@@ -148,7 +148,8 @@ pub struct Facts {
     pub changes: Vec<ChangeRow>,
     /// 车道，按名字排序。
     pub lanes: Vec<LaneRow>,
-    /// 需要关注的条目，一个变更一行：有阻塞项的在前，其次未就绪，再次 K 未交付 / 等 worktree。
+    /// 需要关注的条目，一个变更一行：有阻塞项的在前，其次未就绪，再次 K 未交付 / 等 worktree；
+    /// 最后是本地目标分支落后远端的车道（O-64）。
     pub attention: Vec<AttentionRow>,
 }
 
@@ -265,7 +266,21 @@ impl Facts {
                 });
             }
         }
-        let attention = one_row_per_change(attention);
+        let mut attention = one_row_per_change(attention);
+        // 本地目标分支落后远端（O-64）：一条车道一行，排在变更之后。
+        attention.extend(
+            snapshot
+                .ledger
+                .remotes
+                .iter()
+                .map(|(lane, hint)| AttentionRow {
+                    change: "—".to_owned(),
+                    path: lane.clone(),
+                    action: "pull".to_owned(),
+                    reason: hint.clone(),
+                    since: None,
+                }),
+        );
         let nodes = (0..graph.nodes.len())
             .map(|at| node_fact(graph, &own, at))
             .collect();

@@ -144,6 +144,12 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Blocked · Continue or type done to retry {count} items" => {
             "已阻塞 · 点继续或输入 done 重试 {count} 项"
         }
+        "Blocked · {count} items wait and continue by themselves when what they wait for is done" => {
+            "已阻塞 · {count} 项在等待，等的事完成时自动放行"
+        }
+        "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves" => {
+            "已阻塞 · {count} 项：点继续或输入 done 重试不在等待的项，等待中的会自动放行"
+        }
         "Continue" => "继续",
         "Retry the blocked action once" => "重做一次被挡的动作",
         "Pomodoro Settings" => "番茄钟设置",
@@ -890,6 +896,12 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "Blocked · Continue or type done to retry {count} items" => {
             "ブロック中 · 続行か done で {count} 件を再試行"
+        }
+        "Blocked · {count} items wait and continue by themselves when what they wait for is done" => {
+            "ブロック中 · {count} 件は待機中、待ち対象が完了すると自動で再開"
+        }
+        "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves" => {
+            "ブロック中 · {count} 件：待機していない項目は続行か done で再試行、待機中の項目は自動で再開"
         }
         "Continue" => "続行",
         "Retry the blocked action once" => "ブロックされた操作を一度やり直す",

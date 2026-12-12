@@ -70,8 +70,9 @@ pub struct SpecCreated {
     pub(super) workspace: PathBuf,
     /// Graph ID of the new node, e.g. `orbit-api#cmyr/bftc`.
     spec_id: String,
-    /// The workspace N made it (G14=b: it may still edit it until the handoff).
-    by_workspace_n: bool,
+    /// The N that made it, e.g. "n-ws" or a task N adding a step (G14=b, O-65: it may hand the
+    /// node over until it does or a change is submitted); None for an ordinary agent.
+    creator: Option<String>,
     /// The commit's reply to its caller.
     value: serde_json::Value,
     /// The caller waiting for that reply.
@@ -601,9 +602,13 @@ impl WorkspaceRuntime {
         let workspace = job.workspace.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let result = commit(job).await.map_err(|error| format!("{error:#}"));
-            let by_workspace_n = journal
+            // Only an N owns what it creates (an ordinary agent's step is its N's at once).
+            let creator = journal
                 .as_ref()
-                .is_some_and(|(_, agent, _)| agent == WORKSPACE_N);
+                .map(|(_, agent, _)| agent.clone())
+                .filter(|agent| {
+                    crate::nmk_model::NmkRole::of(agent) == Some(crate::nmk_model::NmkRole::N)
+                });
             if let Some((path, agent, command)) = journal {
                 record(
                     &path,
@@ -630,7 +635,7 @@ impl WorkspaceRuntime {
                     (tx)(RuntimeEvent::SpecCreated(Box::new(SpecCreated {
                         workspace,
                         spec_id,
-                        by_workspace_n,
+                        creator,
                         value,
                         reply,
                     })));
@@ -642,16 +647,17 @@ impl WorkspaceRuntime {
         });
     }
 
-    /// A creating spec edit committed (O-56): record what the workspace N made (G14=b), then
-    /// answer at once when the latest load already shows the node, else hold the reply until
-    /// a load does ([`Self::nmk_release_spec_replies`]). No polling: loads are what wakes it.
+    /// A creating spec edit committed (O-56): record which N made the node (G14=b, O-65: the
+    /// only writer of `NmkState::created`), then answer at once when the latest load already
+    /// shows the node, else hold the reply until a load does
+    /// ([`Self::nmk_release_spec_replies`]). No polling: loads are what wakes it.
     /// Example: n-ws add-task bftc at 00:17:11 -> reply sent with the reload that has bftc, so
     /// its add-step at 00:17:13 resolves `orbit-api#cmyr/bftc`.
     pub(super) fn nmk_spec_created(&mut self, created: SpecCreated) {
         let SpecCreated {
             workspace,
             spec_id,
-            by_workspace_n,
+            creator,
             value,
             reply,
         } = created;
@@ -659,12 +665,12 @@ impl WorkspaceRuntime {
             let _ = reply.send(Ok(value));
             return;
         };
-        if by_workspace_n {
+        if let Some(creator) = creator {
             self.slots[index]
                 .data
                 .nmk
-                .ws_created
-                .insert(spec_id.clone());
+                .created
+                .insert(spec_id.clone(), creator);
             self.mark_workspace_store_dirty();
         }
         let Some(view) = self.nmk_view_entry(&workspace) else {

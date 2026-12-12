@@ -54,18 +54,68 @@ impl WorkspaceRuntime {
     }
 
     /// Record the plan's snapshot at its first dispatch (O-54); a later dispatch of the same
-    /// plan keeps the first one. Example: c31 plan 0 dispatched at spec 3f2a -> plan_specs {0: 3f2a}.
+    /// plan keeps the first one. A new record also gets its keep-alive refs (O-66), written in
+    /// the background: the only writer of `refs/nmk/snap/<change>/<plan>/…`.
+    /// Example: c31 plan 0 dispatched at spec 3f2a -> plan_specs {0: 3f2a} and
+    /// refs/nmk/snap/c31/0/<repo-key> -> 3f2a.
     pub(super) fn nmk_record_plan_spec(&mut self, index: usize, change_id: &str, plan: u64) {
         let Some(spec) = self.nmk_spec_snapshot(index, change_id) else {
             return;
         };
-        if self.slots[index]
+        // One commit per repository: the step and the coordination nodes it reaches.
+        let mut keeps: Vec<(PathBuf, String, String)> = Vec::new();
+        for (repo, commit) in std::iter::once((&spec.repo, &spec.commit)).chain(
+            spec.references
+                .iter()
+                .map(|reference| (&reference.repo, &reference.commit)),
+        ) {
+            let key = self.nmk_repo_key(index, repo);
+            if keeps.iter().all(|(_, _, seen)| *seen != key) {
+                keeps.push((self.nmk_repo_path(index, repo), commit.clone(), key));
+            }
+        }
+        if !self.slots[index]
             .data
             .nmk
             .record_plan_spec(change_id, plan, spec)
         {
-            self.mark_workspace_store_dirty();
+            return;
         }
+        self.mark_workspace_store_dirty();
+        let change = change_id.to_owned();
+        crate::task::spawn_on(&self.background_runtime, async move {
+            for (repo, commit, key) in keeps {
+                if let Err(error) =
+                    crate::nmk_snapshot_ref::keep(&repo, &change, plan, &key, &commit).await
+                {
+                    log::warn!(
+                        "NMK could not keep the spec snapshot {commit} of {change} plan {plan} in {}: {error:#}",
+                        repo.display()
+                    );
+                }
+            }
+        });
+    }
+
+    /// Repositories holding the snapshot refs of a change (O-66): the step's and those of its
+    /// coordination nodes, over every plan, as absolute paths.
+    /// Example: c36 (orbit-common, reference in orbit-api) -> [/w/libs/orbit-common, /w/core/orbit-api].
+    pub(super) fn nmk_snapshot_repos(&self, index: usize, change_id: &str) -> Vec<PathBuf> {
+        let Some(change) = self.slots[index].data.nmk.changes.get(change_id) else {
+            return Vec::new();
+        };
+        let mut repos: Vec<PathBuf> = Vec::new();
+        for spec in change.plan_specs.values() {
+            for repo in std::iter::once(&spec.repo)
+                .chain(spec.references.iter().map(|reference| &reference.repo))
+            {
+                let path = self.nmk_repo_path(index, repo);
+                if !repos.contains(&path) {
+                    repos.push(path);
+                }
+            }
+        }
+        repos
     }
 
     /// The shell command that prints `document` of `repo` at `commit`, e.g. ("core/orbit-api",

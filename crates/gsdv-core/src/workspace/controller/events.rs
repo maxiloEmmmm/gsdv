@@ -69,6 +69,8 @@ pub enum AppEvent {
         spec_branches: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
         /// 读自规格检出的仓库：检出这次加载时所在的提交（plan 的规格快照，O-54）。
         spec_heads: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+        /// 这次加载发现的规格分支变化（改写 O-66、外来内容 O-64）：NMK 记 journal、通知在途的 K / N。
+        moves: Vec<crate::workflow_load::SpecMove>,
         /// 树里每个仓库的规格来源（仓库目录或规格检出）。
         sources:
             std::sync::Arc<std::collections::BTreeMap<PathBuf, crate::workflow_load::SpecSource>>,

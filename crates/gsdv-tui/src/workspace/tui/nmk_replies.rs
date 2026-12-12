@@ -54,12 +54,9 @@ pub(super) fn draw_blocks(
     draw_text(
         frame,
         TuiRect::new(area.x, area.y, area.width, 1),
-        &gsdv_core::i18n::text_with_arg(
-            language,
-            "Blocked · Continue or type done to retry {count} items",
-            "{count}",
-            blocks.len().to_string(),
-        ),
+        // The heading says what `done` / [Continue] do for these items (waiting ones continue
+        // by themselves).
+        &gsdv_core::nmk_replies::BlocksHeading::text(blocks, language),
         GOLD,
         SURFACE,
     );

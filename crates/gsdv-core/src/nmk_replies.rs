@@ -144,6 +144,60 @@ pub fn blocks_for<'a>(state: &'a NmkState, id: &str) -> Vec<(&'a str, &'a NmkBlo
         .collect()
 }
 
+/// What the heading of an N's block list says, by what its items wait for: `done` and
+/// [Continue] retry an item that waits for nothing, while one that waits for a decision or a
+/// change (`waits_for`) continues by itself when that is done (orbit round 7 leftover).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlocksHeading {
+    /// No item waits: Continue or `done` retries them.
+    Retry,
+    /// Every item waits for a decision or a change: they continue by themselves.
+    Waiting,
+    /// Some wait, some do not.
+    Mixed,
+}
+
+impl BlocksHeading {
+    /// The heading for these items. Example: [c37 等 c36, c39 等 d37] -> Waiting.
+    pub fn of(blocks: &[(&str, &NmkBlock)]) -> Self {
+        let waiting = blocks
+            .iter()
+            .filter(|(_, block)| block.waits_for.is_some())
+            .count();
+        match waiting {
+            0 => Self::Retry,
+            all if all == blocks.len() => Self::Waiting,
+            _ => Self::Mixed,
+        }
+    }
+
+    /// The i18n source text, with `{count}` for the number of items.
+    /// Example: Waiting -> "Blocked · {count} items wait and continue by themselves when what
+    /// they wait for is done".
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Retry => "Blocked · Continue or type done to retry {count} items",
+            Self::Waiting => {
+                "Blocked · {count} items wait and continue by themselves when what they wait for is done"
+            }
+            Self::Mixed => {
+                "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves"
+            }
+        }
+    }
+
+    /// The heading in `language` for these items.
+    /// Example: (Chinese, two waiting items) -> "已阻塞 · 2 项在等待，等的事完成时自动放行".
+    pub fn text(blocks: &[(&str, &NmkBlock)], language: AppLanguage) -> String {
+        crate::i18n::text_with_arg(
+            language,
+            Self::of(blocks).source(),
+            "{count}",
+            blocks.len().to_string(),
+        )
+    }
+}
+
 /// Block items of a workspace, for its rail entry, e.g. two held landings -> 2.
 pub fn block_count(state: &NmkState) -> usize {
     state.blocks().count()

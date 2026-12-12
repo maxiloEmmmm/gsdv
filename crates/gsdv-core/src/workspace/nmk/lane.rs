@@ -121,6 +121,9 @@ struct LandInput {
     message: String,
     /// Development only: the step tested and checked off.
     spec: Option<StepSpec>,
+    /// Repositories holding the change's spec snapshot refs, dropped once it landed (O-66),
+    /// e.g. [/w/core/orbit-api].
+    snapshots: Vec<PathBuf>,
     /// The lane's branch is the repository's spec branch: the check-off goes in with the
     /// squash; otherwise it follows on the spec branch's own lane.
     tick_here: bool,
@@ -317,6 +320,16 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
             log::warn!("NMK could not archive {archived}: {error:#}");
         }
     }
+    // The change is in its branch: its plan snapshots need no keeping any more (O-66).
+    for snapshot in &input.snapshots {
+        if let Err(error) = crate::nmk_snapshot_ref::drop_change(snapshot, &input.change).await {
+            log::warn!(
+                "NMK could not drop the spec snapshot refs of {} in {}: {error:#}",
+                input.change,
+                snapshot.display()
+            );
+        }
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -439,6 +452,7 @@ impl WorkspaceRuntime {
                 .unwrap_or_default(),
             message: self.nmk_squash_message(index, change_id),
             spec: self.nmk_step_spec(index, change_id),
+            snapshots: self.nmk_snapshot_repos(index, change_id),
             tick_here,
             // One delivery is one tested candidate; several Ks (older stores) always re-run.
             tested_tree: match tested.as_slice() {

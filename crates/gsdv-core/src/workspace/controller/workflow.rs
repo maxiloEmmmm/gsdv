@@ -657,10 +657,27 @@ impl WorkspaceController {
             .as_ref()
             .map(crate::workspace::nmk::WorkspaceNodes::engine)
             == Some(crate::workspace::nmk_entry::EngineStage::Ready);
+        // What the last installed load saw, so this one can tell a rewritten branch (O-66).
+        let known_heads = slot
+            .nmk
+            .as_ref()
+            .filter(|view| view.facts.loaded)
+            .map(|view| {
+                view.facts
+                    .spec_heads
+                    .iter()
+                    .filter_map(|(rel, head)| {
+                        let branch = view.facts.spec_branches.get(rel)?;
+                        Some((rel.clone(), (branch.clone(), head.clone())))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let nmk = Some(crate::workflow_load::NmkLoad {
             engaged,
             dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
             legacy: slot.data.nmk.legacy_defaults(),
+            known_heads,
         });
         let request = crate::workflow_load::LoadRequest {
             workspace: slot.data.path.clone(),
@@ -704,6 +721,7 @@ impl WorkspaceController {
                 origin_heads: std::sync::Arc::new(loaded.origin_heads),
                 spec_branches: std::sync::Arc::new(loaded.spec_branches),
                 spec_heads: std::sync::Arc::new(loaded.spec_heads),
+                moves: loaded.moves,
                 sources: std::sync::Arc::new(loaded.sources),
                 notices: loaded.notices,
                 ws,

@@ -61,6 +61,48 @@ pub async fn current_branch(repo: &Path) -> Result<Option<String>> {
     Ok(ok.then(|| out.trim().to_owned()).filter(|b| !b.is_empty()))
 }
 
+/// Whether `old`, a head gsdv saw earlier, is no longer in the history of `new` (the branch was
+/// rewritten: `git pull --rebase`, reset, amend; O-66). A commit gc removed counts as gone; a
+/// git failure that says nothing is not reported as a rewrite.
+/// Example: (orbit-api, 2fec66c, 5415228 after `pull --rebase`) -> true; (a, a's child) -> false.
+pub async fn left_branch(repo: &Path, old: &str, new: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", old, new];
+    match git_exit(repo, &args, &[]).await {
+        Ok((true, _, _)) => false,
+        // Exit 1, nothing printed: not an ancestor.
+        Ok((false, _, err)) if err.trim().is_empty() => true,
+        // Exit 128: the old commit may be gone (gc); then it is not on the branch either.
+        Ok((false, _, _)) => {
+            let object = format!("{old}^{{commit}}");
+            matches!(
+                git_exit(repo, &["cat-file", "-e", &object], &[]).await,
+                Ok((false, _, _))
+            )
+        }
+        Err(error) => {
+            log::warn!("git merge-base --is-ancestor {old} {new}: {error:#}");
+            false
+        }
+    }
+}
+
+/// Whether two heads of a branch differ outside `gsdv-spec/` (O-64): the code a trial worktree
+/// was built on changed (a pull brought others' commits, a rewrite, a landing), not only N's
+/// documents. An unreadable old commit counts as changed.
+/// Example: (main before, main after `git pull` of a teammate's main.go) -> true; an N's spec
+/// commit -> false.
+pub async fn code_moved(repo: &Path, old: &str, new: &str) -> bool {
+    let outside = format!(":(exclude){}", crate::workflow::GSDV_SPEC_DIR);
+    let args = ["diff", "--quiet", old, new, "--", ".", outside.as_str()];
+    match git_exit(repo, &args, &[]).await {
+        Ok((same, _, _)) => !same,
+        Err(error) => {
+            log::warn!("git diff --quiet {old} {new}: {error:#}");
+            true
+        }
+    }
+}
+
 /// Commit a branch points at, e.g. ("main") -> "1b42a4e…"; None when it does not exist.
 pub async fn branch_head(repo: &Path, branch: &str) -> Result<Option<String>> {
     let name = format!("{HEADS}{branch}");
