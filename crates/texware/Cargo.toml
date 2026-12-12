@@ -1,0 +1,15 @@
+[package]
+name = "texware"
+version = "0.1.0"
+edition = "2024"
+description = "Faithful pure-Rust ports of Knuth's TeXware (PLtoTF, DVItype) for rtex's trip test"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pltotf"
+path = "src/bin/pltotf.rs"
+
+[dependencies]
