@@ -19,6 +19,7 @@
     clippy::precedence
 )]
 
+pub mod dvitype;
 pub mod parray;
 pub mod pascal_io;
 pub mod pltotf;

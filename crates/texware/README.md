@@ -21,6 +21,23 @@ target/debug/pltotf trip.pl trip.tfm
 characters and any error messages on standard output (WEB's `output`), and
 writes the TFM file when it has finished.
 
+```sh
+cargo build --manifest-path crates/texware/Cargo.toml --bin dvitype
+printf '2\n*.*.*.*.*.*.*.*.*.*\n\n7227/100\n\n' | target/debug/dvitype trip.dvi > trip.typ
+```
+
+`dvitype FILE.dvi` keeps the WEB dialog (§50–§55): it asks for the output
+level, starting page, maximum number of pages, resolution and new
+magnification, reading one answer per line from standard input (an empty
+line takes the default, invalid answers are asked again). The prompts go
+to standard error (`term_out`), the listing to standard output (`output`).
+The line above gives tripman.tex step 6: output level 2, starting page
+`*.*.*.*.*.*.*.*.*.*`, the default 1000000 pages, resolution 7227/100 (one
+point per pixel) and new magnification 0. Fonts are read from
+`TeXfonts/NAME.tfm` (relative to the current directory) when the DVI file
+gives no area. The exit status is 1 when DVItype stops at `final_end`
+through `jump_out` (`Bad DVI file`), else 0.
+
 ## Porting principles
 
 These follow rtex's conventions (see `crates/rtex/README.md`):
@@ -45,8 +62,15 @@ These follow rtex's conventions (see `crates/rtex/README.md`):
   `skip_error`, `backup`, `check_existence`, `out_size`, `bchar_label`);
   the `load3`…`load20` keyword macros of §46 become `load(b"NAME", code)`,
   which fills the tail of `cur_name` exactly as the macros do.
-- **Control flow.** The only `goto` (`hash_input`'s `goto 30`) is an early
-  `return`; `repeat … until` is `loop { …; if cond { break } }`.
+- **Control flow.** `repeat … until` is `loop { …; if cond { break } }`.
+  Local `goto`s become early `return`s (`hash_input`'s `goto 30`),
+  `Result` (`in_TFM`'s 9997/9998), labeled `loop`s that ask again
+  (`dialog`'s labels 1..5), or, in DVItype's interpreter, a `Label` enum:
+  each piece of `do_page`/`special_cases` returns the label it would
+  `goto`, and the code at that label runs next in WEB order. The one
+  non-local `goto` (DVItype's `jump_out` to `final_end`, §7) unwinds with
+  `std::panic::panic_any(JumpOut)`; the `dvitype` binary catches it (as
+  rtex does for `end_of_TEX`).
 - **Integer arithmetic.** Pascal `div`/`mod` are Rust `/`/`%` (truncating,
   as in the C implementations). Where 32-bit `integer` arithmetic can
   overflow on unusual input (`min_cover`'s `l+d`, `memory[p]-l` against the
@@ -59,6 +83,13 @@ These follow rtex's conventions (see `crates/rtex/README.md`):
   `write(x:w)` and `write(r:w:d)` are `int`/`real`; Pascal `round` rounds
   halves away from zero. PLtoTF takes its file names from the command line
   (§148) and writes the TFM bytes collected by `out` at the end of the run.
+  DVItype reads binary files with `set_pos`/`cur_pos` (`random_reading` is
+  true), reads 0 past the end of a file, takes `term_in`/`term_out` as
+  standard input/error, uses the font area `TeXfonts/` (Unix form of
+  `TeXfonts:`, same length) and keeps the case of font names with suffix
+  `.tfm` (§66; Unix names are case-sensitive). Where DVItype's 32-bit
+  arithmetic can overflow before its own checks (`h+p` in pixel rounding,
+  `-h`, `abs(h)`), it wraps.
 
 ## Module map
 
@@ -79,6 +110,28 @@ These follow rtex's conventions (see `crates/rtex/README.md`):
 | `main_program` | [11] The main program, [12] System-dependent changes | §146–§148 |
 | `globals` | all globals, `initialize` (§2) | — |
 
+### DVItype (`src/dvitype/`)
+
+| Module | dvitype.web part | Sections |
+|---|---|---|
+| `intro` | [1] Introduction | §1–§7 |
+| `chars` | [2] The character set | §8–§12 |
+| `dvi_format` | [3] Device-independent file format | §13–§20 |
+| `binary_input` | [4] Input from binary files | §21–§28 |
+| `font_info` | [5] Reading the font information | §29–§40 |
+| `options` | [6] Optional modes of output | §41–§56 |
+| `fonts` | [7] Defining fonts | §57–§66 |
+| `low_output` | [8] Low level output routines | §67–§70 |
+| `translate` | [9] Translation to symbolic form | §71–§94 |
+| `skip` | [10] Skipping pages | §95–§99 |
+| `backpointers` | [11] Using the backpointers | §100–§102 |
+| `postamble` | [12] Reading the postamble | §103–§106 |
+| `main_program` | [13] The main program, [14] System-dependent changes | §107–§112 |
+| `globals` | all globals, `initialize` (§3) | — |
+
+Shared: `parray` (Pascal arrays), `pascal_io` (text, byte and terminal
+files, `output`, number formatting).
+
 ## Tests
 
 E2E only (`tests/e2e/third_party/`):
@@ -89,3 +142,12 @@ E2E only (`tests/e2e/third_party/`):
   every `\fontdimen`, each character's width/height/depth/italic correction
   and every pair's kern or ligature width (with and without word
   boundaries); the two transcripts must agree line for line.
+- `texware_dvitype.sh`: (1) rtex typesets a two-page cmr10 sample
+  (ligatures, kerns, rules, `\special`, `\raise`); DVItype lists it at
+  levels 4 and 2 without any error or warning; (2) Tectonic's XDV of the
+  same sample lists at level 2 with exactly the two "identification … should
+  be 2" lines (XDV's id byte is 7; Tectonic cannot write plain DVI);
+  (3) `examples/typ2dvi.rs` reassembles trip.dvi from Knuth's master
+  `trip.typ` (every command must land on the byte address the listing
+  shows; font check sum and design size from pltotf's trip.tfm), and
+  DVItype with the tripman options must reproduce `trip.typ` byte for byte.
