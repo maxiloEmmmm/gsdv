@@ -1,0 +1,64 @@
+% e-TeX expressions, run in extended mode (etex.web §1513-§1543).
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\scrollmode \errorcontextlines=5 \newlinechar=-1
+% §1517-§1527 precedence, spaces, nested parentheses
+\message{[\the\numexpr 1 + 2 * 3 \relax,\the\numexpr (1+2)*3\relax,%
+\the\numexpr ((1+2)*(3-(4-5)))/2\relax,\the\numexpr 7*(3+4)/2\relax]}
+% §1532 quotient: rounding halves away from zero, signs
+\message{[\the\numexpr 5/2\relax,\the\numexpr -5/2\relax,\the\numexpr 5/-2\relax,%
+\the\numexpr -5/-2\relax,\the\numexpr 7/2\relax,\the\numexpr -7/2\relax,%
+\the\numexpr 1/3\relax,\the\numexpr -1/3\relax,\the\numexpr 2/3\relax,%
+\the\numexpr -2/3\relax,\the\numexpr -2147483647/2\relax]}
+% §1530/§1533-§1535 multiplication, scaling with fract
+\message{[\the\numexpr 3*4/5\relax,\the\numexpr 3*5/2\relax,\the\numexpr -3*5/2\relax,%
+\the\numexpr 3*-5/2\relax,\the\numexpr 2147483647*2/2\relax,%
+\the\numexpr 2147483647*1000/2147483647\relax,\the\numexpr 100000*100000/300000\relax,%
+\the\numexpr 6*7/8/9\relax,\the\numexpr 0*5/3\relax]}
+% §1528 add_or_sub at the limits
+\message{[\the\numexpr 2147483646+1\relax,\the\numexpr -2147483646-1\relax,%
+\the\numexpr 2147483647-2147483647\relax]}
+% §1517 Arithmetic overflow: sum, product, division by zero, fract
+\message{[\the\numexpr 2147483647+1\relax]}
+\message{[\the\numexpr -2147483647-2\relax]}
+\message{[\the\numexpr 65536*32768\relax]}
+\message{[\the\numexpr 1/0\relax]}
+\message{[\the\numexpr 2147483647*3/2\relax]}
+\message{[\the\numexpr 5*2/0\relax]}
+% §1519 Missing ) inserted
+\message{[\the\numexpr (1+2\relax]}
+% §1517 dimension expressions, units, rounding
+\dimen1=1pt
+\message{[\the\dimexpr 1pt*3/4\relax,\the\dimexpr 1pt/3\relax,\the\dimexpr -1pt/3\relax,%
+\the\dimexpr (1pt+2pt)*(3+4)\relax,\the\dimexpr 1in-72.27pt\relax,%
+\the\dimexpr \dimen1*7/3+1sp\relax,\the\dimexpr 1pt*(1/2)\relax,%
+\the\dimexpr 16383pt+0.99998pt\relax]}
+\message{[\the\dimexpr 16383pt+1pt\relax]}
+\message{[\the\dimexpr 8192pt*2\relax]}
+% §1525 range check of a factor that came from a register
+\count1=2147483647 \advance\count1 by 1
+\message{[\the\numexpr\count1\relax]}
+% §1515 coercion and negation of expressions
+\skip1=1pt plus 2fil minus 3fill
+\message{[\the\numexpr\dimexpr 1pt\relax\relax,\the\dimexpr\skip1\relax,%
+\the\numexpr\skip1\relax,\the\dimexpr -\dimexpr 1pt+2pt\relax\relax]}
+\count2=-\numexpr 3*4\relax \dimen2=2\dimexpr 1pt+1pt\relax
+\message{[\the\count2,\the\dimen2]}
+% §1526-§1531 glue expressions
+\message{[\the\glueexpr 1pt plus 2fil minus 3pt*2+1pt plus 1fill\relax]}
+\message{[\the\glueexpr 1pt plus 1fil-1pt plus 1fil\relax]}
+\message{[\the\glueexpr (1pt plus 2pt minus 3pt)/2\relax]}
+\message{[\the\glueexpr -\skip1*3/2\relax,\the\glueexpr\skip1\relax]}
+\message{[\the\glueexpr 1pt plus 1fil + 2pt plus 3pt minus 1filll\relax]}
+\message{[\the\glueexpr 16000pt plus 1pt + 1000pt\relax]}
+% §1517-§1543 mu expressions and conversions
+\muskip1=3mu plus 1fill
+\message{[\the\muexpr 3mu*2+1mu plus 1fill\relax,\the\muexpr\muskip1/2\relax,%
+\the\mutoglue\muexpr 3mu minus 1mu\relax,\the\gluetomu\skip1]}
+% §1536-§1539 glue components and orders
+\message{[\the\gluestretch\skip1,\the\glueshrink\skip1,%
+\the\gluestretchorder\skip1,\the\glueshrinkorder\skip1,%
+\the\gluestretchorder 1pt plus 1filll,\the\gluestretch\mutoglue\muskip1,%
+\the\glueshrink 1pt]}
+\showthe\glueexpr\skip1*2\relax
+\showthe\numexpr\gluestretchorder\skip1*10\relax
+\end

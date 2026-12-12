@@ -49,7 +49,7 @@ procedure in its chapter module, as everywhere in rtex.
 | `etex_texxet` | §1428–§1481 | `\middle`, glue rounding, TeX--XeT: LR stack, `new_edge`, `reverse`, `just_copy`, `just_reverse`, `app_display` | B |
 | `etex_pseudo` | §1482–§1496 | `\scantokens` (`pseudo_start`, `pseudo_input`, `pseudo_close`), `\readline` | M (done) |
 | `etex_cond` | §1497–§1507 | `\unless`, `\ifdefined`, `\ifcsname`, `\iffontchar`, `\protected`, `get_x_or_protected` | M (done) |
-| `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D |
+| `etex_expr` | §1513–§1543 | `scan_expr`, `scan_normal_glue`, `scan_mu_glue`, `add_or_sub`, `quotient`, `fract`, glue item codes | D (done) |
 | `etex_sparse` | §1544–§1576 | registers 256…32767 and mark classes: `find_sa_element`, `new_index`, `delete_sa_ref`, `print_sa_num`, `show_sa`, `do_marks`, `sa_save`, `sa_destroy`, `sa_def`, `sa_w_def`, `gsa_def`, `gsa_w_def`, `sa_restore`; `fetch_box`, `change_box`, `sa_define`, `sa_word_define` | A |
 | `etex_para` | §1577–§1601 | `\lastlinefit`, `\savinghyphcodes` (`set_hyph_index`, `set_lc_code`), `\savingvdiscards` (`page_disc`, `split_disc`), penalties arrays | C |
 | `pdftex` | pdftex.web §494–§498, §673, §686, §708, §1537, §1555 | `\expanded`, `\pdfstrcmp` (`scan_pdf_ext_toks`, `compare_strings`) | M (done) |
@@ -94,7 +94,9 @@ version must give the same results there.
   (§424, §982, §991, §996) are done.
 - **D — expressions** (`etex_expr`): the procedures of §1517–§1534 and
   their macros. The calls from `scan_something_internal` (§1515, §1538,
-  §1539, §1542, §1543) are done.
+  §1539, §1542, §1543) are done. Status: done. etex.ch's
+  `expand_depth_count`/`expand_depth` check in `scan_expr` is left out:
+  both are web2c tex.ch variables that tex.web and etex.ch never declare.
 - **E — tracing** (`etex_trace`, 23 blocks): `\tracingassigns`
   (`assign_trace`, `restore_trace` §277–§284), `\tracinggroups`
   (`new_save_level`, `unsave`: in extended mode `save_stack` gets an

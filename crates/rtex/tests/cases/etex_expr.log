@@ -1,0 +1,123 @@
+entering extended mode
+***etex_expr
+(etex_expr.tex
+[7,9,6,25] [3,-3,-3,3,4,-4,0,0,1,-1,-1073741824]
+[2,8,-8,-8,2147483647,1000,33333,1,0] [2147483647,-2147483647,0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.21 ...e{[\the\numexpr 2147483647+1\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.22 ...{[\the\numexpr -2147483647-2\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.23 ...ge{[\the\numexpr 65536*32768\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.24 \message{[\the\numexpr 1/0\relax
+                                     ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.25 ...[\the\numexpr 2147483647*3/2\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.26 \message{[\the\numexpr 5*2/0\relax
+                                       ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0]
+! Missing ) inserted for expression.
+<to be read again> 
+                   \relax 
+l.28 \message{[\the\numexpr (1+2\relax
+                                      ]}
+I was expecting to see `+', `-', `*', `/', or `)'. Didn't.
+
+[3]
+[0.75pt,0.33333pt,-0.33333pt,21.0pt,-0.00002pt,2.33334pt,1.0pt,16383.99998pt]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.35 ...ge{[\the\dimexpr 16383pt+1pt\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0.0pt]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.36 \message{[\the\dimexpr 8192pt*2\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0.0pt]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.39 \message{[\the\numexpr\count1\relax
+                                        ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0] [65536,1.0pt,65536,-3.0pt] [-12,4.0pt] [3.0pt plus 1.0fill minus 6.0pt]
+[0.0pt] [0.5pt plus 1.0pt minus 1.5pt]
+[-1.5pt plus -3.0fil minus -4.5fill,1.0pt plus 2.0fil minus 3.0fill]
+[3.0pt plus 1.0fil minus 1.0filll]
+! Arithmetic overflow.
+<recently read> \relax 
+                       
+l.52 ...pr 16000pt plus 1pt + 1000pt\relax
+                                          ]}
+I can't evaluate this expression,
+since the result is out of range.
+
+[0.0pt]
+[7.0mu plus 1.0fill,1.5mu plus 0.5fill,3.0pt minus 1.0pt,1.0mu plus 2.0fil minu
+s 3.0fill] [2.0pt,3.0pt,1,2,3,1.0pt,0.0pt]
+> 2.0pt plus 4.0fil minus 6.0fill.
+<recently read> \relax 
+                       
+l.62 \showthe\glueexpr\skip1*2\relax
+                                    
+
+> 10.
+<recently read> \relax 
+                       
+l.63 ...pr\gluestretchorder\skip1*10\relax
+                                          
+
+ )
+No pages of output.
