@@ -140,11 +140,14 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Off" => "关",
         "On" => "开",
         "Open" => "打开",
-        "Pending · type done to send {count} items" => "待发出 · 输入 done 发出 {count} 项",
-        "Blocked · Continue or type done to retry {count} items" => {
+        "Pending · type done to send {count} items"
+        | "Pending · type done to send {count} item" => "待发出 · 输入 done 发出 {count} 项",
+        "Blocked · Continue or type done to retry {count} items"
+        | "Blocked · Continue or type done to retry {count} item" => {
             "已阻塞 · 点继续或输入 done 重试 {count} 项"
         }
-        "Blocked · {count} items wait and continue by themselves when what they wait for is done" => {
+        "Blocked · {count} items wait and continue by themselves when what they wait for is done"
+        | "Blocked · {count} item waits and continues by itself when what it waits for is done" => {
             "已阻塞 · {count} 项在等待，等的事完成时自动放行"
         }
         "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves" => {
@@ -891,13 +894,16 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Off" => "オフ",
         "On" => "オン",
         "Open" => "開く",
-        "Pending · type done to send {count} items" => {
+        "Pending · type done to send {count} items"
+        | "Pending · type done to send {count} item" => {
             "送信待ち · done を入力して {count} 件を送信"
         }
-        "Blocked · Continue or type done to retry {count} items" => {
+        "Blocked · Continue or type done to retry {count} items"
+        | "Blocked · Continue or type done to retry {count} item" => {
             "ブロック中 · 続行か done で {count} 件を再試行"
         }
-        "Blocked · {count} items wait and continue by themselves when what they wait for is done" => {
+        "Blocked · {count} items wait and continue by themselves when what they wait for is done"
+        | "Blocked · {count} item waits and continues by itself when what it waits for is done" => {
             "ブロック中 · {count} 件は待機中、待ち対象が完了すると自動で再開"
         }
         "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves" => {

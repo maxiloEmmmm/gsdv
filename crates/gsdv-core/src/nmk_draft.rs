@@ -160,8 +160,51 @@ impl Action {
                 {
                     return Err("Answer requires your pending decision".into());
                 }
+                // O-72: an answer drafted before the change it promises has its ID (the step's
+                // submit still queued) would reach M and K naming a change that is not there.
+                let missing: Vec<&str> = change_refs(text)
+                    .into_iter()
+                    .filter(|id| !state.changes.contains_key(*id))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "the answer names {}, which does not exist yet: a change gets its ID when its step is submitted (`gsdv nmk show` lists the changes). Draft the answer once the submit has its ID, or leave the ID out",
+                        missing.join(", ")
+                    ));
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Change IDs a text names: `c` and a serial without leading zero, standing alone (not inside
+/// a word, a path or a `#c001` case anchor), each once in order.
+/// Example: "见 c43（配套），c43 合入后放行；case #c001" -> ["c43"].
+fn change_refs(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut found: Vec<&str> = Vec::new();
+    for (at, _) in text.match_indices('c') {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        if before.is_some_and(|b| b.is_ascii_alphanumeric() || b"#/_-.".contains(&b)) {
+            continue;
+        }
+        let digits = bytes[at + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let end = at + 1 + digits;
+        let after = bytes.get(end);
+        if digits == 0
+            || bytes[at + 1] == b'0'
+            || after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            continue;
+        }
+        let id = &text[at..end];
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
 }

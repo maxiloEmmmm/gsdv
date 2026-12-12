@@ -20,12 +20,7 @@ impl GsdvGuiApp {
             .filter(|(_, rows)| !rows.is_empty())
         {
             ui.collapsing(
-                i18n::text_with_arg(
-                    language,
-                    "Pending · type done to send {count} items",
-                    "{count}",
-                    rows.len().to_string(),
-                ),
+                gsdv_core::nmk_replies::pending_heading(rows.len(), language),
                 |ui| {
                     for draft in rows {
                         ui.horizontal(|ui| {

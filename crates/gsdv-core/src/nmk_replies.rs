@@ -171,16 +171,22 @@ impl BlocksHeading {
         }
     }
 
-    /// The i18n source text, with `{count}` for the number of items.
-    /// Example: Waiting -> "Blocked · {count} items wait and continue by themselves when what
-    /// they wait for is done".
-    pub fn source(self) -> &'static str {
-        match self {
-            Self::Retry => "Blocked · Continue or type done to retry {count} items",
-            Self::Waiting => {
+    /// The i18n source text for `count` items, with `{count}` for the number; one item reads
+    /// in the singular (O-72: 「1 items wait…」). A mixed list has at least two items.
+    /// Example: (Waiting, 2) -> "Blocked · {count} items wait and continue by themselves when
+    /// what they wait for is done"; (Waiting, 1) -> "Blocked · {count} item waits and continues
+    /// by itself when what it waits for is done".
+    pub fn source(self, count: usize) -> &'static str {
+        match (self, count == 1) {
+            (Self::Retry, false) => "Blocked · Continue or type done to retry {count} items",
+            (Self::Retry, true) => "Blocked · Continue or type done to retry {count} item",
+            (Self::Waiting, false) => {
                 "Blocked · {count} items wait and continue by themselves when what they wait for is done"
             }
-            Self::Mixed => {
+            (Self::Waiting, true) => {
+                "Blocked · {count} item waits and continues by itself when what it waits for is done"
+            }
+            (Self::Mixed, _) => {
                 "Blocked · {count} items: Continue or type done retries those not waiting; waiting ones continue by themselves"
             }
         }
@@ -191,11 +197,23 @@ impl BlocksHeading {
     pub fn text(blocks: &[(&str, &NmkBlock)], language: AppLanguage) -> String {
         crate::i18n::text_with_arg(
             language,
-            Self::of(blocks).source(),
+            Self::of(blocks).source(blocks.len()),
             "{count}",
             blocks.len().to_string(),
         )
     }
+}
+
+/// The heading of an N's pending (draft) list for `count` items, singular for one (O-72).
+/// Example: (English, 1) -> "Pending · type done to send 1 item"; (Chinese, 3) -> "待发出 · 输入
+/// done 发出 3 项".
+pub fn pending_heading(count: usize, language: AppLanguage) -> String {
+    let source = if count == 1 {
+        "Pending · type done to send {count} item"
+    } else {
+        "Pending · type done to send {count} items"
+    };
+    crate::i18n::text_with_arg(language, source, "{count}", count.to_string())
 }
 
 /// Block items of a workspace, for its rail entry, e.g. two held landings -> 2.
