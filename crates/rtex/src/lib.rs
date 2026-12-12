@@ -12,6 +12,7 @@
 #![allow(
     clippy::too_many_arguments,
     clippy::collapsible_if,
+    clippy::collapsible_match,
     clippy::collapsible_else_if,
     clippy::needless_range_loop,
     clippy::new_ret_no_self,

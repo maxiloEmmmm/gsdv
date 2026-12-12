@@ -314,13 +314,92 @@ pub fn w_close(f: &mut WordFile) {
 
 impl Globals {
     /// §31 `input_ln` — `function input_ln(var f:alpha_file;bypass_eoln:boolean):boolean;`
+    /// Inputs the next line of `f` into `buffer[first..last)` with trailing
+    /// blanks removed, or returns `false` at end of file. `bypass_eoln` is
+    /// implicit: `read_line` always consumes the previous end-of-line.
+    /// Example: line `"ab  "` -> `buffer[first..last]="ab"`, `true`.
     pub fn input_ln(&mut self, f: InFile, bypass_eoln: bool) -> bool {
-        let _ = (f, bypass_eoln);
-        self.unported(31)
+        let _ = bypass_eoln;
+        let line = match f {
+            InFile::TermIn => self.term_in.read_line(),
+            InFile::Input(i) => self.input_file[i].read_line(),
+            InFile::Read(i) => self.read_file[i].read_line(),
+        };
+        self.last = self.first; // cf. Matthew 19:30
+        let Some(line) = line else {
+            return false;
+        };
+        self.buffer_line(line);
+        true
     }
 
-    /// §37 `init_terminal` — `function init_terminal:boolean;`
+    /// §31 the `while not eoln(f)` loop of `input_ln`: moves one line into
+    /// `buffer[first..last)`, removing trailing blanks, with the §35
+    /// overflow check. Example: `b"ab "` -> `last=first+2`.
+    fn buffer_line(&mut self, line: Vec<u8>) {
+        self.last = self.first;
+        let mut last_nonblank = self.first;
+        for b in line {
+            if self.last >= self.max_buf_stack {
+                self.max_buf_stack = self.last + 1;
+                if self.max_buf_stack == BUF_SIZE {
+                    // §35 Report overflow of the input buffer, and abort
+                    if self.format_ident == 0 {
+                        self.wterm_ln(b"Buffer size exceeded!");
+                        std::panic::panic_any(JumpOut(FINAL_END));
+                    } else {
+                        self.cur_input.loc_field = self.first;
+                        self.cur_input.limit_field = self.last - 1;
+                        self.overflow("buffer size", BUF_SIZE);
+                    }
+                }
+            }
+            self.buffer[self.last] = self.xord[b as i32];
+            self.last += 1;
+            if self.buffer[self.last - 1] != b' ' as i32 {
+                last_nonblank = self.last;
+            }
+        }
+        self.last = last_nonblank;
+    }
+
+    /// §37 `init_terminal`: gets the terminal input started. As §37
+    /// permits, a command line (`Globals::command_line`) is used as the
+    /// first line before prompting with `**`.
+    /// Example: `rtex story` -> `buffer[loc..last]="story"`, `true`.
     pub fn init_terminal(&mut self) -> bool {
-        self.unported(37)
+        self.term_in = AlphaFile::TermIn; // t_open_in
+        if let Some(cmd) = self.command_line.take() {
+            self.buffer_line(cmd);
+            self.cur_input.loc_field = self.first;
+            while self.cur_input.loc_field < self.last
+                && self.buffer[self.cur_input.loc_field] == b' ' as i32
+            {
+                self.cur_input.loc_field += 1;
+            }
+            if self.cur_input.loc_field < self.last {
+                return true;
+            }
+        }
+        loop {
+            self.wterm(b"**");
+            self.update_terminal();
+            if !self.input_ln(InFile::TermIn, true) {
+                // this shouldn't happen
+                self.wterm_cr();
+                self.wterm(b"! End of file on the terminal... why?");
+                return false;
+            }
+            self.cur_input.loc_field = self.first;
+            while self.cur_input.loc_field < self.last
+                && self.buffer[self.cur_input.loc_field] == b' ' as i32
+            {
+                self.cur_input.loc_field += 1;
+            }
+            if self.cur_input.loc_field < self.last {
+                return true; // return unless the line was all blank
+            }
+            self.wterm_ln(b"Please type the name of your input file.");
+        }
     }
 }
