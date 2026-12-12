@@ -352,7 +352,7 @@ impl Globals {
                 self.set_stretch(self.cur_val, -self.stretch(self.cur_val));
                 self.set_shrink(self.cur_val, -self.shrink(self.cur_val));
             } else {
-                self.cur_val = -self.cur_val;
+                self.cur_val = self.cur_val.wrapping_neg();
             }
         } else if self.cur_val_level >= GLUE_VAL && self.cur_val_level <= MU_VAL {
             self.add_glue_ref(self.cur_val);
@@ -531,7 +531,7 @@ impl Globals {
             }
         }
         if negative {
-            self.cur_val = -self.cur_val;
+            self.cur_val = self.cur_val.wrapping_neg();
         }
     }
 
@@ -617,7 +617,7 @@ impl Globals {
             if self.cur_val < 0 {
                 // in this case f=0
                 negative = !negative;
-                self.cur_val = -self.cur_val;
+                self.cur_val = self.cur_val.wrapping_neg();
             }
             // §453 Scan units and set cur_val to x*(cur_val+f/2^16), where there
             // are x sp per unit; goto attach_sign if the units are internal
@@ -780,7 +780,7 @@ impl Globals {
             self.arith_error = false;
         }
         if negative {
-            self.cur_val = -self.cur_val;
+            self.cur_val = self.cur_val.wrapping_neg();
         }
     }
 
@@ -807,7 +807,7 @@ impl Globals {
             self.back_input();
             self.scan_dimen(mu, false, false);
             if negative {
-                self.cur_val = -self.cur_val;
+                self.cur_val = self.cur_val.wrapping_neg();
             }
         }
         // §462 Create a new glue specification whose width is cur_val; scan for

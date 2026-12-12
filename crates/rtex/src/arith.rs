@@ -115,14 +115,17 @@ impl Globals {
     /// §105 `mult_and_add`: `n*x+y` with overflow check against `max_answer`.
     /// Example: `mult_and_add(2, 3, 1, NX_PLUS_Y_MAX) -> 7`.
     pub fn mult_and_add(&mut self, mut n: i32, mut x: i32, y: i32, max_answer: i32) -> i32 {
+        // Pascal integer overflow wraps as in TeX's 32-bit implementations
         if n < 0 {
-            x = -x;
-            n = -n;
+            x = x.wrapping_neg();
+            n = n.wrapping_neg();
         }
         if n == 0 {
             y
-        } else if x <= (max_answer - y) / n && -x <= (max_answer + y) / n {
-            n * x + y
+        } else if x <= max_answer.wrapping_sub(y) / n
+            && x.wrapping_neg() <= max_answer.wrapping_add(y) / n
+        {
+            n.wrapping_mul(x).wrapping_add(y)
         } else {
             self.arith_error = true;
             0
@@ -152,20 +155,20 @@ impl Globals {
             self.remainder = x;
         } else {
             if n < 0 {
-                x = -x;
-                n = -n;
+                x = x.wrapping_neg();
+                n = n.wrapping_neg();
                 negative = true;
             }
             if x >= 0 {
-                result = x / n;
-                self.remainder = x % n;
+                result = x.wrapping_div(n);
+                self.remainder = x.wrapping_rem(n);
             } else {
-                result = -((-x) / n);
-                self.remainder = -((-x) % n);
+                result = (x.wrapping_neg().wrapping_div(n)).wrapping_neg();
+                self.remainder = (x.wrapping_neg().wrapping_rem(n)).wrapping_neg();
             }
         }
         if negative {
-            self.remainder = -self.remainder;
+            self.remainder = self.remainder.wrapping_neg();
         }
         result
     }
@@ -176,7 +179,7 @@ impl Globals {
         let positive = if x >= 0 {
             true
         } else {
-            x = -x;
+            x = x.wrapping_neg();
             false
         };
         let t = (x % 0o100000) * n;
