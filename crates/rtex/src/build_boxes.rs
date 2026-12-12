@@ -273,6 +273,8 @@ impl Globals {
                     self.set_link(PAGE_HEAD, NULL);
                     self.page_tail = PAGE_HEAD;
                 }
+                self.flush_node_list(self.page_disc()); // etex.ch
+                self.set_page_disc(NULL);
                 self.pop_nest();
                 self.build_page();
             }
@@ -941,36 +943,48 @@ impl Globals {
     /// `\unvcopy` append the contents of a box register to the current list.
     ///
     /// Example: `\unhbox0` in hmode -> list of box 0 appended, box 0 void.
+    /// etex.ch: `\pagediscards` / `\splitdiscards` (`cur_chr>copy_code`)
+    /// append the saved list `disc_ptr[cur_chr]` and empty it (§1598).
     pub fn unpackage(&mut self) {
         // p: the box; c: should we copy?
-        let c = self.cur_chr;
-        self.scan_register_num(); // etex.ch
-        let p = self.fetch_box();
-        if p == NULL {
-            return;
+        'done: {
+            if self.cur_chr > COPY_CODE {
+                // §1598 Handle saved items and goto done (etex.ch)
+                let tail = self.cur_list.tail_field;
+                self.set_link(tail, self.disc_ptr[self.cur_chr]);
+                self.disc_ptr[self.cur_chr] = NULL;
+                break 'done;
+            }
+            let c = self.cur_chr;
+            self.scan_register_num(); // etex.ch
+            let p = self.fetch_box(); // etex.ch
+            if p == NULL {
+                return;
+            }
+            let m = self.cur_list.mode_field.abs();
+            if (m == MMODE)
+                || ((m == VMODE) && (self.type_(p) != VLIST_NODE))
+                || ((m == HMODE) && (self.type_(p) != HLIST_NODE))
+            {
+                self.print_err("Incompatible list can't be unboxed");
+                self.help(&[
+                    "Sorry, Pandora. (You sneaky devil.)",
+                    "I refuse to unbox an \\hbox in vertical mode or vice versa.",
+                    "And I can't open any boxes in math mode.",
+                ]);
+                self.error();
+                return;
+            }
+            if c == COPY_CODE {
+                let l = self.copy_node_list(self.list_ptr(p));
+                self.set_link(self.cur_list.tail_field, l);
+            } else {
+                self.set_link(self.cur_list.tail_field, self.list_ptr(p));
+                self.change_box(NULL); // etex.ch
+                self.free_node(p, BOX_NODE_SIZE);
+            }
         }
-        let m = self.cur_list.mode_field.abs();
-        if (m == MMODE)
-            || ((m == VMODE) && (self.type_(p) != VLIST_NODE))
-            || ((m == HMODE) && (self.type_(p) != HLIST_NODE))
-        {
-            self.print_err("Incompatible list can't be unboxed");
-            self.help(&[
-                "Sorry, Pandora. (You sneaky devil.)",
-                "I refuse to unbox an \\hbox in vertical mode or vice versa.",
-                "And I can't open any boxes in math mode.",
-            ]);
-            self.error();
-            return;
-        }
-        if c == COPY_CODE {
-            let l = self.copy_node_list(self.list_ptr(p));
-            self.set_link(self.cur_list.tail_field, l);
-        } else {
-            self.set_link(self.cur_list.tail_field, self.list_ptr(p));
-            self.change_box(NULL); // etex.ch
-            self.free_node(p, BOX_NODE_SIZE);
-        }
+        // done: (etex.ch)
         while self.link(self.cur_list.tail_field) != NULL {
             self.cur_list.tail_field = self.link(self.cur_list.tail_field);
         }

@@ -960,19 +960,19 @@ impl Globals {
         every_eof, set_every_eof, EVERY_EOF_LOC
     );
     crate::eqtb_param!(
-        /// §1601 `inter_line_penalties_ptr==equiv(inter_line_penalties_loc)`
+        /// §1599 `inter_line_penalties_ptr==equiv(inter_line_penalties_loc)`
         inter_line_penalties_ptr, set_inter_line_penalties_ptr, INTER_LINE_PENALTIES_LOC
     );
     crate::eqtb_param!(
-        /// §1601 `club_penalties_ptr==equiv(club_penalties_loc)`
+        /// §1599 `club_penalties_ptr==equiv(club_penalties_loc)`
         club_penalties_ptr, set_club_penalties_ptr, CLUB_PENALTIES_LOC
     );
     crate::eqtb_param!(
-        /// §1601 `widow_penalties_ptr==equiv(widow_penalties_loc)`
+        /// §1599 `widow_penalties_ptr==equiv(widow_penalties_loc)`
         widow_penalties_ptr, set_widow_penalties_ptr, WIDOW_PENALTIES_LOC
     );
     crate::eqtb_param!(
-        /// §1601 `display_widow_penalties_ptr==equiv(display_widow_penalties_loc)`
+        /// §1599 `display_widow_penalties_ptr==equiv(display_widow_penalties_loc)`
         display_widow_penalties_ptr, set_display_widow_penalties_ptr, DISPLAY_WIDOW_PENALTIES_LOC
     );
     crate::eqtb_param!(

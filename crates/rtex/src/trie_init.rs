@@ -381,6 +381,75 @@ impl Globals {
                 }
             }
             // done:
+            if self.saving_hyph_codes() > 0 {
+                // §1590 Store hyphenation codes for current language
+                // (etex.ch)
+                c = self.cur_lang;
+                first_child = false;
+                p = 0;
+                loop {
+                    q = p;
+                    p = self.trie_r[q];
+                    if p == 0 || c <= so(self.trie_c[p]) {
+                        break;
+                    }
+                }
+                if p == 0 || c < so(self.trie_c[p]) {
+                    // §964 Insert a new trie node between q and p, and make
+                    // p point to it
+                    if self.trie_ptr == TRIE_SIZE {
+                        self.overflow("pattern memory", TRIE_SIZE);
+                    }
+                    self.trie_ptr += 1;
+                    self.trie_r[self.trie_ptr] = p;
+                    p = self.trie_ptr;
+                    self.trie_l[p] = 0;
+                    if first_child {
+                        self.trie_l[q] = p;
+                    } else {
+                        self.trie_r[q] = p;
+                    }
+                    self.trie_c[p] = si(c);
+                    self.trie_o[p] = MIN_QUARTERWORD;
+                }
+                q = p; // now node q represents cur_lang
+                // §1591 Store all current lc_code values
+                p = self.trie_l[q];
+                first_child = true;
+                for c in 0..=255 {
+                    if self.lc_code(c) > 0 || (c == 255 && first_child) {
+                        if p == 0 {
+                            // §964 Insert a new trie node between q and p,
+                            // and make p point to it
+                            if self.trie_ptr == TRIE_SIZE {
+                                self.overflow("pattern memory", TRIE_SIZE);
+                            }
+                            self.trie_ptr += 1;
+                            self.trie_r[self.trie_ptr] = p;
+                            p = self.trie_ptr;
+                            self.trie_l[p] = 0;
+                            if first_child {
+                                self.trie_l[q] = p;
+                            } else {
+                                self.trie_r[q] = p;
+                            }
+                            self.trie_c[p] = si(c);
+                            self.trie_o[p] = MIN_QUARTERWORD;
+                        } else {
+                            self.trie_c[p] = si(c);
+                        }
+                        self.trie_o[p] = qi(self.lc_code(c));
+                        q = p;
+                        p = self.trie_r[q];
+                        first_child = false;
+                    }
+                }
+                if first_child {
+                    self.trie_l[q] = 0;
+                } else {
+                    self.trie_r[q] = 0;
+                }
+            }
         } else {
             self.print_err("Too late for ");
             self.print_esc("patterns");
@@ -435,6 +504,8 @@ impl Globals {
         for p in 0..=TRIE_SIZE {
             self.trie_hash[p] = 0;
         }
+        let hroot = self.compress_trie(self.hyph_root()); // etex.ch
+        self.set_hyph_root(hroot);
         let root = self.compress_trie(self.trie_l[0]); // identify equivalent subtries
         self.trie_l[0] = root; // trie_root
         for p in 0..=self.trie_ptr {
@@ -450,19 +521,36 @@ impl Globals {
             self.first_fit(self.trie_l[0]);
             self.trie_pack(self.trie_l[0]);
         }
+        if self.hyph_root() != 0 {
+            // §1592 Pack all stored hyph_codes (etex.ch)
+            if self.trie_l[0] == 0 {
+                for p in 0..=255 {
+                    self.trie_min[p] = p + 2;
+                }
+            }
+            self.first_fit(self.hyph_root());
+            self.trie_pack(self.hyph_root());
+            self.hyph_start = self.trie_hash[self.hyph_root()]; // trie_ref[hyph_root]
+        }
 
         // §958 Move the data into trie
         h.set_rh(0);
         h.set_b0(MIN_QUARTERWORD);
         h.set_b1(MIN_QUARTERWORD); // trie_link:=0, trie_op:=min_quarterword, trie_char:=qi(0)
-        if self.trie_l[0] == 0 {
-            // no patterns were given
+        if self.trie_max == 0 {
+            // no patterns were given (etex.ch)
             for r in 0..=256 {
                 self.trie[r] = h;
             }
             self.trie_max = 256;
         } else {
-            self.trie_fix(self.trie_l[0]); // this fixes the non-holes in trie
+            // etex.ch
+            if self.hyph_root() > 0 {
+                self.trie_fix(self.hyph_root());
+            }
+            if self.trie_l[0] > 0 {
+                self.trie_fix(self.trie_l[0]); // this fixes the non-holes in trie
+            }
             r = 0; // now we will zero out all the holes
             loop {
                 s = self.trie_link(r);

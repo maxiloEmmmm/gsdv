@@ -78,6 +78,13 @@ impl Globals {
 
         self.scan_left_brace(); // a left brace must follow \hyphenation
         self.set_cur_lang();
+        // etex.ch: init ... tini
+        if self.trie_not_ready {
+            self.hyph_index = 0; // goto not_found1
+        } else {
+            self.set_hyph_index();
+        }
+        // not_found1:
         // §935 Enter as many hyphenation exceptions as are listed, until
         // coming to a right brace; then return
         n = 0;
@@ -96,16 +103,19 @@ impl Globals {
                                 self.set_info(q, n);
                                 p = q;
                             }
-                        } else if self.lc_code(self.cur_chr) == 0 {
-                            self.print_err("Not a letter");
-                            self.help(&[
-                                "Letters in \\hyphenation words must have \\lccode>0.",
-                                "Proceed; I'll ignore the character I just read.",
-                            ]);
-                            self.error();
-                        } else if n < 63 {
-                            n += 1;
-                            self.hc[n as usize] = self.lc_code(self.cur_chr);
+                        } else {
+                            self.set_lc_code(self.cur_chr); // etex.ch
+                            if self.hc[0] == 0 {
+                                self.print_err("Not a letter");
+                                self.help(&[
+                                    "Letters in \\hyphenation words must have \\lccode>0.",
+                                    "Proceed; I'll ignore the character I just read.",
+                                ]);
+                                self.error();
+                            } else if n < 63 {
+                                n += 1;
+                                self.hc[n as usize] = self.hc[0]; // etex.ch
+                            }
                         }
                     }
                     CHAR_NUM => {

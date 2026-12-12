@@ -87,11 +87,13 @@ version must give the same results there.
   `fetch_effective_tail` macro. §1454 is the compiled `reverse` (the
   "NEW VERSION" §1455–§1458 is inside a WEB meta-comment `@{…@}`).
 - **C — paragraph and page** (`etex_para`, 35 blocks): `\lastlinefit`
-  (`active_node_size` becomes the global of §1578, constant
+  (`active_node_size` becomes the global of §1577, constant
   `active_node_size_normal`), `\savinghyphcodes` (dump of `hyph_start`
   done), `\savingvdiscards` / `\pagediscards` / `\splitdiscards`.
   Penalties arrays (§233, §423, §890, §1070, §1248) and `last_node_type`
-  (§424, §982, §991, §996) are done.
+  (§424, §982, §991, §996) are done. Status: all blocks done; §1581
+  calls D's `fract` (§1534), so `\lastlinefit` with an adjusted last
+  line needs package D. `tests/cases/etex_para.tex` covers the rest.
 - **D — expressions** (`etex_expr`): the procedures of §1517–§1534 and
   their macros. The calls from `scan_something_internal` (§1515, §1538,
   §1539, §1542, §1543) are done. Status: done. etex.ch's
@@ -321,17 +323,17 @@ Pascal declaration group (no Rust code).
 | 1809 | §814 | `linebreak` |  | penalties | C | done (skeleton) |
 | 1819 | §815 | `linebreak` | `line_break` | penalties | C | done (skeleton) |
 | 1825 | §815 | `linebreak` |  | basic | M | placement only |
-| 1833 | §816 | `linebreak` |  | last_line_fit | C | todo |
-| 1840 | §819 | `linebreak` |  | last_line_fit | C | todo |
-| 1846 | §827 | `linebreak` |  | last_line_fit | C | todo |
-| 1853 | §829 | `linebreak` | `try_break` | last_line_fit | C | todo |
-| 1859 | §845 | `linebreak` |  | last_line_fit | C | todo |
-| 1867 | §846 | `linebreak` |  | last_line_fit | C | todo |
-| 1874 | §851 | `linebreak` |  | last_line_fit | C | todo |
-| 1882 | §852 | `linebreak` |  | last_line_fit | C | todo |
-| 1893 | §855 | `linebreak` |  | last_line_fit | C | todo |
-| 1901 | §863 | `linebreak_post` |  | last_line_fit | C | todo |
-| 1908 | §864 | `linebreak_post` |  | last_line_fit | C | todo |
+| 1833 | §816 | `linebreak` |  | last_line_fit | C | done |
+| 1840 | §819 | `linebreak` |  | last_line_fit | C | done |
+| 1846 | §827 | `linebreak` |  | last_line_fit | C | done |
+| 1853 | §829 | `linebreak` | `try_break` | last_line_fit | C | done |
+| 1859 | §845 | `linebreak` |  | last_line_fit | C | done |
+| 1867 | §846 | `linebreak` |  | last_line_fit | C | done |
+| 1874 | §851 | `linebreak` |  | last_line_fit | C | done |
+| 1882 | §852 | `linebreak` |  | last_line_fit | C | done |
+| 1893 | §855 | `linebreak` |  | last_line_fit | C | done |
+| 1901 | §863 | `linebreak_post` |  | last_line_fit | C | done |
+| 1908 | §864 | `linebreak_post` |  | last_line_fit | C | done |
 | 1916 | §866 | `linebreak_post` |  | TeXXeT | B | todo |
 | 1923 | §876 | `linebreak_post` |  | penalties | C | done (skeleton) |
 | 1929 | §877 | `linebreak_post` | `post_line_break` | penalties | C | done (skeleton) |
@@ -342,41 +344,41 @@ Pascal declaration group (no Rust code).
 | 1970 | §881 | `linebreak_post` |  | TeXXeT | B | todo |
 | 1980 | §890 | `linebreak_post` |  | penalties | C | done (skeleton) |
 | 2011 | §891 | `prehyph` |  | TeXXeT | B | doc only |
-| 2018 | §891 | `prehyph` |  | hyph_codes | C | todo |
+| 2018 | §891 | `prehyph` |  | hyph_codes | C | done |
 | 2025 | §896 | `prehyph` |  | TeXXeT | B | todo |
-| 2032 | §896 | `prehyph` |  | hyph_codes | C | todo |
-| 2041 | §897 | `prehyph` |  | hyph_codes | C | todo |
-| 2052 | §898 | `prehyph` |  | hyph_codes | C | todo |
+| 2032 | §896 | `prehyph` |  | hyph_codes | C | done |
+| 2041 | §897 | `prehyph` |  | hyph_codes | C | done |
+| 2052 | §898 | `prehyph` |  | hyph_codes | C | done |
 | 2063 | §899 | `prehyph` |  | TeXXeT | B | todo |
-| 2070 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | todo |
-| 2076 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | todo |
-| 2088 | §937 | `hyphen` |  | hyph_codes | C | todo |
-| 2095 | §937 | `hyphen` |  | hyph_codes | C | todo |
-| 2101 | §952 | `trie_init` |  | hyph_codes | C | todo |
-| 2108 | §958 | `trie_init` |  | hyph_codes | C | todo |
-| 2114 | §958 | `trie_init` |  | hyph_codes | C | todo |
-| 2121 | §960 | `trie_init` | `new_patterns` | hyph_codes | C | todo |
-| 2129 | §966 | `trie_init` | `init_trie` | hyph_codes | C | todo |
+| 2070 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | done |
+| 2076 | §934 | `hyphen` | `new_hyph_exceptions` | hyph_codes | C | done |
+| 2088 | §937 | `hyphen` |  | hyph_codes | C | done |
+| 2095 | §937 | `hyphen` |  | hyph_codes | C | done |
+| 2101 | §952 | `trie_init` |  | hyph_codes | C | done |
+| 2108 | §958 | `trie_init` |  | hyph_codes | C | done |
+| 2114 | §958 | `trie_init` |  | hyph_codes | C | done |
+| 2121 | §960 | `trie_init` | `new_patterns` | hyph_codes | C | done |
+| 2129 | §966 | `trie_init` | `init_trie` | hyph_codes | C | done |
 | 2136 | §968 | `vsplit` |  | saved_items | C | doc only |
-| 2145 | §968 | `vsplit` | `prune_page_top` | saved_items | C | todo |
-| 2156 | §968 | `vsplit` | `prune_page_top` | saved_items | C | todo |
+| 2145 | §968 | `vsplit` | `prune_page_top` | saved_items | C | done |
+| 2156 | §968 | `vsplit` | `prune_page_top` | saved_items | C | done |
 | 2167 | §977 | `vsplit` | `vsplit` | marks, sparse arrays | A | done |
 | 2174 | §977 | `vsplit` | `vsplit` | sparse arrays | A | done |
 | 2180 | §977 | `vsplit` | `vsplit` | marks, saved_items | A | done |
-| 2189 | §977 | `vsplit` | `vsplit` | saved_items | C | todo |
+| 2189 | §977 | `vsplit` | `vsplit` | saved_items | C | done |
 | 2196 | §977 | `vsplit` | `vsplit` | sparse arrays | A | done |
 | 2204 | §979 | `vsplit` |  | marks | A | done |
 | 2211 | §982 | `page` |  | last_node_type | C | done (skeleton) |
 | 2218 | §982 | `page` |  | last_node_type | C | done (skeleton) |
 | 2225 | §991 | `page` |  | last_node_type | C | done (skeleton) |
 | 2232 | §996 | `page` |  | last_node_type | C | done (skeleton) |
-| 2239 | §999 | `page` |  | saved_items | C | todo |
+| 2239 | §999 | `page` |  | saved_items | C | done |
 | 2250 | §1012 | `page` | `fire_up` | marks | A | done |
 | 2258 | §1012 | `page` | `fire_up` | marks | A | done |
 | 2266 | §1014 | `page` |  | marks | A | done |
-| 2274 | §1021 | `page` |  | saved_items | C | todo |
-| 2280 | §1023 | `page` |  | saved_items | C | todo |
-| 2287 | §1026 | `page` |  | saved_items | C | todo |
+| 2274 | §1021 | `page` |  | saved_items | C | done |
+| 2280 | §1023 | `page` |  | saved_items | C | done |
+| 2287 | §1026 | `page` |  | saved_items | C | done |
 | 2294 | §1070 | `build_boxes` | `normal_paragraph` | penalties | C | done (skeleton) |
 | 2302 | §1071 | `build_boxes` |  | sparse arrays | A | doc only |
 | 2316 | §1071 | `build_boxes` |  | sparse arrays | A | done |
@@ -392,11 +394,11 @@ Pascal declaration group (no Rust code).
 | 2446 | §1101 | `build_boxes` | `make_mark` | marks | A | done |
 | 2457 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
 | 2466 | §1105 | `build_boxes` | `delete_last` | TeXXeT | B | todo |
-| 2484 | §1108 | `build_boxes` |  | saved_items | C | todo |
-| 2491 | §1110 | `build_boxes` | `unpackage` | saved_items | C | todo |
+| 2484 | §1108 | `build_boxes` |  | saved_items | C | done (skeleton) |
+| 2491 | §1110 | `build_boxes` | `unpackage` | saved_items | C | done |
 | 2497 | §1110 | `build_boxes` | `unpackage` | saved_items, sparse arrays | A | done (fetch_box part; `Handle saved items` is C's) |
 | 2504 | §1110 | `build_boxes` | `unpackage` | sparse arrays | A | done |
-| 2510 | §1110 | `build_boxes` | `unpackage` | saved_items | C | todo |
+| 2510 | §1110 | `build_boxes` | `unpackage` | saved_items | C | done |
 | 2517 | §1130 | `build_boxes` |  | TeXXeT | B | todo |
 | 2524 | §1138 | `build_math` | `init_math` | TeXXeT | B | todo |
 | 2537 | §1145 | `build_math` |  | TeXXeT, penalties | B | todo |
@@ -465,4 +467,4 @@ Pascal declaration group (no Rust code).
 | 3131 | §1336 | `main_program` | `init_prim` | basic | M | done (skeleton) |
 | 3138 | §1337 | `main_program` |  | basic | M | done (skeleton) |
 | 3145 | §1337 | `main_program` |  | basic | M | done (skeleton) |
-| 3152 | §1362 | `extensions` | `adv_past` | hyph_codes | C | todo |
+| 3152 | §1362 | `extensions` | `adv_past` | hyph_codes | C | done |

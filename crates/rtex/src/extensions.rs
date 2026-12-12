@@ -73,6 +73,7 @@ impl Globals {
             self.cur_lang = self.what_lang(p);
             self.l_hyf = self.what_lhm(p);
             self.r_hyf = self.what_rhm(p);
+            self.set_hyph_index(); // etex.ch
         }
     }
 

@@ -737,21 +737,21 @@ pub struct Globals {
     pub sa_chain: i32,
     /// §1571 `sa_level`: group level for `sa_chain`.
     pub sa_level: i32,
-    /// §1578 `last_line_fill`: the `par_fill_skip` glue node of the new
+    /// §1577 `last_line_fill`: the `par_fill_skip` glue node of the new
     /// paragraph.
     pub last_line_fill: i32,
-    /// §1578 `do_last_line_fit`: special algorithm for last line of
+    /// §1577 `do_last_line_fit`: special algorithm for last line of
     /// paragraph?
     pub do_last_line_fit: bool,
-    /// §1578 `active_node_size`: number of words in active nodes.
+    /// §1577 `active_node_size`: number of words in active nodes.
     pub active_node_size: i32,
-    /// §1578 `fill_width`: `array[0..2] of scaled`, infinite stretch
+    /// §1577 `fill_width`: `array[0..2] of scaled`, infinite stretch
     /// components of `par_fill_skip`.
     pub fill_width: [i32; 3],
-    /// §1578 `best_pl_short`: `array[very_loose_fit..tight_fit] of scaled`,
+    /// §1577 `best_pl_short`: `array[very_loose_fit..tight_fit] of scaled`,
     /// `shortfall` corresponding to `minimal_demerits`.
     pub best_pl_short: [i32; 4],
-    /// §1578 `best_pl_glue`: `array[very_loose_fit..tight_fit] of scaled`,
+    /// §1577 `best_pl_glue`: `array[very_loose_fit..tight_fit] of scaled`,
     /// corresponding glue stretch or shrink.
     pub best_pl_glue: [i32; 4],
     /// §1593 `hyph_start`: root of the packed trie for `hyph_codes`.
@@ -1526,7 +1526,7 @@ impl Globals {
         for i in INT_VAL..=TOK_VAL {
             self.sa_root[i as usize] = NULL;
         }
-        // §1592
+        // §1589
         self.trie_r[0] = 0; // hyph_root:=0
         self.hyph_start = 0;
     }

@@ -613,7 +613,17 @@ impl Globals {
                     // done1: §999 Recycle node `p`
                     self.set_link(CONTRIB_HEAD, self.link(p));
                     self.set_link(p, NULL);
-                    self.flush_node_list(p);
+                    // etex.ch
+                    if self.saving_vdiscards() > 0 {
+                        if self.page_disc() == NULL {
+                            self.set_page_disc(p);
+                        } else {
+                            self.set_link(self.tail_page_disc(), p);
+                        }
+                        self.set_tail_page_disc(p);
+                    } else {
+                        self.flush_node_list(p);
+                    }
                 }
                 // done:
                 break 'continue_;
@@ -744,7 +754,7 @@ impl Globals {
                                     }
                                     self.set_link(s, NULL);
                                     self.set_split_top_skip(self.split_top_ptr(p));
-                                    let t = self.prune_page_top(self.broken_ptr(r));
+                                    let t = self.prune_page_top(self.broken_ptr(r), false); // etex.ch
                                     self.set_ins_ptr(p, t);
                                     if self.ins_ptr(p) != NULL {
                                         // vpack(ins_ptr(p), natural)
@@ -922,6 +932,8 @@ impl Globals {
             self.set_link(PAGE_HEAD, NULL);
             self.page_tail = PAGE_HEAD;
         }
+        self.flush_node_list(self.page_disc()); // etex.ch
+        self.set_page_disc(NULL);
         self.ship_out(self.box_(255));
         self.set_box(255, NULL);
     }

@@ -28,11 +28,14 @@ impl Globals {
     /// before the first box or rule of vlist `p` and puts a
     /// `split_top_skip` glue node in front of that box (§969).
     /// Used after a page break or `\vsplit` to adjust the top of the rest.
+    /// etex.ch: when `s` is false the deleted nodes are destroyed,
+    /// otherwise they are collected in a list starting at `split_disc`.
     /// Example: `glue, penalty, hbox(h=8pt)` with `split_top_skip=10pt`
-    /// -> `glue(2pt), hbox`.
-    pub fn prune_page_top(&mut self, mut p: i32) -> i32 {
+    /// -> `glue(2pt), hbox`; with `s=true` `split_disc` gets `glue, penalty`.
+    pub fn prune_page_top(&mut self, mut p: i32, s: bool) -> i32 {
         let mut prev_p = TEMP_HEAD; // lags one step behind `p`
-        let mut q: i32; // temporary variable for list manipulation
+        let mut q: i32; // temporary variables for list manipulation
+        let mut r: i32 = NULL; // etex.ch: tail of the `split_disc` list
         self.set_link(TEMP_HEAD, p);
         while p != NULL {
             match self.type_(p) {
@@ -58,7 +61,17 @@ impl Globals {
                     p = self.link(q);
                     self.set_link(q, NULL);
                     self.set_link(prev_p, p);
-                    self.flush_node_list(q);
+                    // etex.ch
+                    if s {
+                        if self.split_disc() == NULL {
+                            self.set_split_disc(q);
+                        } else {
+                            self.set_link(r, q);
+                        }
+                        r = q;
+                    } else {
+                        self.flush_node_list(q);
+                    }
                 }
                 _ => self.confusion("pruning"),
             }
@@ -302,7 +315,7 @@ impl Globals {
             }
         }
         // done:
-        q = self.prune_page_top(q);
+        q = self.prune_page_top(q, self.saving_vdiscards() > 0); // etex.ch
         p = self.list_ptr(v);
         self.free_node(v, BOX_NODE_SIZE);
         if q != NULL {
