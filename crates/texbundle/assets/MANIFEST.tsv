@@ -1,6 +1,6 @@
 # texbundle assets: every file unmodified, under its original name. Paths are relative to assets/.
 # tex/: LaTeX sources and TFMs as TeX opens them (keys of texbundle::mem_files); fonts/: Type 1 fonts (texbundle::pfb).
-# Sources: TeX Live 2022 svn r62885 (Tectonic default bundle v33), via `tectonic -X bundle cat` (see ~/.cache/gsdv-work/tex-ref/latex/MANIFEST.tsv);
+# Sources: TeX Live 2022 svn r62885 (Tectonic default bundle v33), via `tectonic -X bundle cat`;
 #   the upstream column names the CTAN package (current versions there are newer; sha256 is of the bundled bytes).
 # TFMs and pfbs: sha256-identical to the CTAN archive in the upstream column (downloaded 2026-12-13).
 # Selection: crates/texbundle/examples/prune.rs (greedy elimination; INITEX format bytes, snapshot, 818 corpus

@@ -27,6 +27,41 @@ one, and keeps a removal only while the format bytes, the snapshot, the
 818 corpus formulas and every declared font shape at 12 sizes stay
 identical. Run it again when the LaTeX sources are updated.
 
+## Regenerating the assets
+
+Do this when the LaTeX sources, texmath's `DEFAULT_PREAMBLE` or the fonts
+change. Two inputs come from outside the repository:
+
+- `TREE`: a LaTeX source tree, with the sources at the top and
+  `TeXfonts/*.tfm` below, laid out as `rtex_latex_format.sh` expects it
+  (e.g. `~/.cache/gsdv-work/tex-ref/latex`, collected from TeX Live).
+- `CORPUS`: the formula corpus (`corpus.jsonl`), e.g.
+  `~/.cache/gsdv-work/tex-ref/corpus`.
+
+`DL` and `KEEP` below are any scratch paths. No step runs anything that
+was downloaded, and there is no Node.js.
+
+```sh
+# 1. Upstream fonts and license texts (CTAN, tlnet), one directory per archive.
+crates/texbundle/tools/fetch.sh DL                    # env CTAN= picks a mirror
+# 2. Which files of TREE are needed (≈ 2 min, release).
+cargo run --release --manifest-path crates/texbundle/Cargo.toml --example prune -- \
+  --tree TREE --corpus CORPUS > KEEP
+# 3. Copy the kept files, one pfb per TFM and the license texts into assets/.
+crates/texbundle/tools/populate.sh TREE DL KEEP crates/texbundle/assets
+# 4. MANIFEST.tsv. Every TFM must match a CTAN copy in DL; a new source
+#    file needs a row in tools/manifest.py's PKG table.
+python3 -I crates/texbundle/tools/manifest.py crates/texbundle/assets DL
+# 5. Check.
+cargo test --manifest-path crates/texbundle/Cargo.toml
+tests/e2e/third_party/texbundle_corpus.sh
+```
+
+`LICENSES/Knuth.txt` and `LICENSES/AMS-macro-files.txt` are written by
+hand; `populate.sh` leaves them alone. Update `THIRD_PARTY.md` whenever a
+package or license changes. With the current inputs, steps 1–4 reproduce
+`assets/` byte for byte.
+
 ## Embedding
 
 - `build.rs` deflates `tex/` into one stream (miniz_oxide, level 6;
