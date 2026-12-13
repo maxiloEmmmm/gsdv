@@ -145,17 +145,20 @@ pub fn render_picture<G: GlyphSource + ?Sized>(
 /// Example: a layer with one opaque pixel -> a 1×1 image.
 fn crop(page: &Layer, unsupported: Vec<String>, missing_glyphs: usize) -> PictureImage {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    // Alpha that rounds to at least 1 of 255.
+    let inked = |p: &canvas::Px| p[3] >= 0.5 / 255.0;
     let [x0, y0, x1, _] = page.rect;
-    let w = (x1 - x0) as usize;
-    let mut ink: Option<[i32; 4]> = None;
-    for (k, p) in page.px.iter().enumerate() {
-        if q(p[3]) > 0 {
-            let (x, y) = (x0 + (k % w) as i32, y0 + (k / w) as i32);
-            ink = Some(match ink {
-                Some(b) => [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)],
-                None => [x, y, x + 1, y + 1],
-            });
-        }
+    let w = (x1 - x0).max(1) as usize;
+    let mut ink: Option<[usize; 4]> = None;
+    for (j, row) in page.px.chunks_exact(w).enumerate() {
+        let Some(first) = row.iter().position(inked) else {
+            continue;
+        };
+        let last = row.iter().rposition(inked).unwrap_or(first) + 1;
+        ink = Some(match ink {
+            Some(b) => [b[0].min(first), b[1], b[2].max(last), j + 1],
+            None => [first, j, last, j + 1],
+        });
     }
     let Some([ix0, iy0, ix1, iy1]) = ink else {
         return PictureImage {
@@ -167,17 +170,22 @@ fn crop(page: &Layer, unsupported: Vec<String>, missing_glyphs: usize) -> Pictur
             missing_glyphs,
         };
     };
-    let (iw, ih) = ((ix1 - ix0) as usize, (iy1 - iy0) as usize);
-    let mut rgba = Vec::with_capacity(iw * ih * 4);
-    for y in iy0..iy1 {
-        let row = (y - y0) as usize * w;
-        for x in ix0..ix1 {
-            let p = page.px[row + (x - x0) as usize];
+    let (iw, ih) = (ix1 - ix0, iy1 - iy0);
+    let mut rgba = vec![0u8; iw * ih * 4];
+    for (out, row) in rgba
+        .chunks_exact_mut(iw * 4)
+        .zip(page.px.chunks_exact(w).skip(iy0))
+    {
+        for (o, p) in out.chunks_exact_mut(4).zip(&row[ix0..ix1]) {
+            if !inked(p) {
+                continue; // Stays transparent (zeros).
+            }
             let a = q(p[3]);
             // Premultiplied channels never exceed alpha.
-            rgba.extend([q(p[0]).min(a), q(p[1]).min(a), q(p[2]).min(a), a]);
+            o.copy_from_slice(&[q(p[0]).min(a), q(p[1]).min(a), q(p[2]).min(a), a]);
         }
     }
+    let (ix0, iy0) = (x0 + ix0 as i32, y0 + iy0 as i32);
     PictureImage {
         width: iw as u32,
         height: ih as u32,

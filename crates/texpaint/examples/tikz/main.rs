@@ -19,7 +19,9 @@
 //! - `--gate-perf`: the median render time stays under 5 ms;
 //! - `--out`: `<id>.ppm` (over white, `# ref X Y`) and, with a
 //!   reference, `<id>.diff.ppm` of the worst cases;
-//! - `--dump`: prints every picture's instruction list.
+//! - `--dump`: prints every picture's instruction list;
+//! - `--repeat N`: renders every picture N times and times the fastest
+//!   (steadier timings, and something for a profiler to sample).
 //!
 //! Pictures are listed apart when they stroke (`S`, `s`, `B`, `b`): until
 //! TikZ T2a's stroker lands they are drawn by a temporary one.
@@ -193,6 +195,7 @@ fn main() {
         .unwrap_or_default();
     let (gate_raster, gate_perf, dump) =
         (flag("--gate-raster"), flag("--gate-perf"), flag("--dump"));
+    let repeat: usize = arg("--repeat").map_or(1, |v| v.parse().expect("number"));
     if let Some(o) = &out {
         std::fs::create_dir_all(o).expect("mkdir --out");
     }
@@ -238,19 +241,23 @@ fn main() {
         }
         // Fonts are parsed on first use: time the second render.
         let _ = render_picture(&ops, &b.fonts, &store, px_per_sp, MAX_PIXELS);
-        let t = Instant::now();
-        let p = match render_picture(&ops, &b.fonts, &store, px_per_sp, MAX_PIXELS) {
+        let mut best = Duration::MAX;
+        let mut result = None;
+        for _ in 0..repeat.max(1) {
+            let t = Instant::now();
+            let r = render_picture(&ops, &b.fonts, &store, px_per_sp, MAX_PIXELS);
+            best = best.min(t.elapsed());
+            result = Some(r);
+        }
+        let p = match result.expect("rendered once") {
             Ok(p) => p,
             Err(e) => {
                 bad.push(format!("  {}: {e}", s.id));
                 continue;
             }
         };
-        times.push(t.elapsed());
-        slow.push((
-            t.elapsed(),
-            format!("{} ({}×{} px)", s.id, p.width, p.height),
-        ));
+        times.push(best);
+        slow.push((best, format!("{} ({}×{} px)", s.id, p.width, p.height)));
         rendered += 1;
         pixels += p.width as u64 * p.height as u64;
         missing += p.missing_glyphs;

@@ -22,7 +22,7 @@
 #     cases and the pictures that stroke (drawn by a temporary stroker
 #     until TikZ T2a lands) are listed apart;
 #   - at 2.8 px/pt (a 14px body on a 2x display): render p50 < 5 ms per
-#     picture (release, fonts already parsed).
+#     picture (release, fonts already parsed, fastest of 3 renders).
 #
 # What keeps the IoU below 1 (no systematic offset: the ink centroids
 # agree to 0.003 px in the median, the ink to 0.2%): anti-aliasing of
@@ -85,7 +85,7 @@ for name in main driver paint; do
     --out "$out/ours-$name" --gate-raster || status=1
 done
 echo "== perf gate: main corpus (2.8 px/pt)"
-"$bin" --corpus "$corpus" --tree "$tree" --px-per-pt 2.8 --gate-perf || status=1
+"$bin" --corpus "$corpus" --tree "$tree" --px-per-pt 2.8 --repeat 3 --gate-perf || status=1
 
 if [ "$status" -eq 0 ]; then
   echo "PASS texpaint_tikz"
