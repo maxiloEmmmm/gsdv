@@ -7,6 +7,7 @@
 //! 抖动用 d3 的固定种子 LCG。`alphaTarget ≥ alphaMin` 时 d3 会一直跑（浏览器里的动画），这里按默认的
 //! 冷却步数封顶。
 
+use super::d3_many_body::{ManyBodyParams, ManyBodyTree};
 use super::{ClusterPull, Param, finish, iteration_cap, node_sizes};
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
@@ -190,16 +191,23 @@ impl D3ForceLayout {
     }
 }
 
-impl Layout for D3ForceLayout {
-    /// d3-force 模拟。示例：两个节点一条边 -> 两点相距约 30，均值在视口中心。
-    fn layout(&self, graph: &Graph) -> Result<Positions, LayoutError> {
+impl D3ForceLayout {
+    /// `center` 力的中心（没给时是视口中心）。示例：默认 300×300 -> `(150, 150)`。
+    fn center_point(&self) -> Point {
+        let (w, h) = (pos_or(self.width, 300.0), pos_or(self.height, 300.0));
+        self.center
+            .map(|p| Point::new(finite(p.x), finite(p.y)))
+            .unwrap_or(Point::new(w / 2.0, h / 2.0))
+    }
+
+    /// 跑 `ticks` 步模拟，返回每个节点中心的原始坐标（不收尾、不平移）。[`Layout::layout`] 按图的大小封顶
+    /// 步数后调它；G2 `forceGraph`（termchart）照 d3 跑满 [`D3ForceLayout::ticks`] 步，坐标原样用。
+    ///
+    /// 示例：两个节点一条边、`ticks()` 步 -> 两点相距约 30，均值在 `center`。
+    pub fn simulate(&self, graph: &Graph, ticks: usize) -> Result<Vec<Point>, LayoutError> {
         graph.validate()?;
         let n = graph.nodes.len();
-        let (w, h) = (pos_or(self.width, 300.0), pos_or(self.height, 300.0));
-        let c = self
-            .center
-            .map(|p| Point::new(finite(p.x), finite(p.y)))
-            .unwrap_or(Point::new(w / 2.0, h / 2.0));
+        let c = self.center_point();
         let sizes = node_sizes(graph, &Param::Default, 0.0);
         // 叶序初值（d3 `initializeNodes`），以原点为中心；有初值的节点原样。
         let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
@@ -214,7 +222,7 @@ impl Layout for D3ForceLayout {
             })
             .collect();
         if n == 0 {
-            return Ok(finish(graph, pos, &sizes, false, 0.0, c));
+            return Ok(pos);
         }
         let mut vel = vec![Point::default(); n];
         let mut rng = Lcg::new(self.seed);
@@ -246,7 +254,6 @@ impl Layout for D3ForceLayout {
         let fr = axis_vals(&self.radial, 100.0);
         let mut pull = ClusterPull::new(graph);
         let natural = self.ticks();
-        let ticks = iteration_cap(natural, n);
         let mut alpha = finite(self.alpha);
         let target = finite(self.alpha_target);
         let mut decay = finite(self.alpha_decay).clamp(0.0, 1.0);
@@ -264,7 +271,7 @@ impl Layout for D3ForceLayout {
                 }
             }
             if let Some(m) = &self.many_body {
-                many_body(m, &charge, &pos, &mut vel, alpha, tick);
+                many_body(m, &charge, &pos, &mut vel, alpha, (tick, &mut rng));
             }
             if let Some(s) = self.center_strength {
                 // d3 forceCenter：整体平移，使平均位置落在中心（直接改位置，不改速度）。
@@ -327,13 +334,23 @@ impl Layout for D3ForceLayout {
                 pos[i].y += vel[i].y;
             }
         }
-        let prevent = self.collide.is_some();
-        let sep: Vec<f64> = if prevent {
-            collide_r.iter().map(|r| r * 2.0).collect()
-        } else {
-            sizes.clone()
+        Ok(pos)
+    }
+}
+
+impl Layout for D3ForceLayout {
+    /// d3-force 模拟（步数按图的大小封顶，[`iteration_cap`]），再收尾成节点框。示例：两个节点一条边 ->
+    /// 两点相距约 30，均值在视口中心。
+    fn layout(&self, graph: &Graph) -> Result<Positions, LayoutError> {
+        let pos = self.simulate(graph, iteration_cap(self.ticks(), graph.nodes.len()))?;
+        let sizes = node_sizes(graph, &Param::Default, 0.0);
+        let sep: Vec<f64> = match &self.collide {
+            Some(col) => (0..pos.len())
+                .map(|i| col.radius.get(i, sizes[i] / 2.0).max(0.0) * 2.0)
+                .collect(),
+            None => sizes,
         };
-        Ok(finish(graph, pos, &sep, false, 0.0, c))
+        Ok(finish(graph, pos, &sep, false, 0.0, self.center_point()))
     }
 }
 
@@ -352,11 +369,11 @@ impl LinkState {
             count[e.source] += 1;
             count[e.target] += 1;
         }
+        // 自环与 d3 一样保留（两端是同一个点，抖动后的推拉互相抵消，但会消耗抖动序列）。
         let edges = graph
             .edges
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.source != e.target)
             .map(|(k, e)| {
                 let (cs, ct) = (count[e.source] as f64, count[e.target] as f64);
                 let strength = l.strength.get(k, 1.0 / cs.min(ct).max(1.0));
@@ -395,8 +412,12 @@ impl LinkState {
     }
 }
 
-/// manyBody 力（d3 `forceManyBody`，Barnes–Hut）：`v += Δ × 强度 × alpha / d²`，`d² < distanceMin²` 时按
-/// `sqrt(distanceMin² × d²)`，超过 `distanceMax` 的不算。
+/// manyBody 力（d3 `forceManyBody`，Barnes–Hut，[`ManyBodyTree`] 与 d3 的树逐句相同）：`v += Δ × 强度 × alpha / d²`，
+/// `d² < distanceMin²` 时按 `sqrt(distanceMin² × d²)`，超过 `distanceMax` 的不算。
+///
+/// 小图（< [`super::PARALLEL_MIN`]）与 d3 一样逐个节点算，重合时的抖动取模拟共用的 LCG（`rng`，与 link 力同一个
+/// 序列），结果与 d3 逐点相同；大图每个节点分到线程上算（树只读，每个节点从自己的速度开始逐项累加，浮点顺序
+/// 不变），抖动换成确定的散列（[`super::jiggle`]）——只在两点坐标恰好重合时才用得到。
 ///
 /// 示例：两个强度 -30 的节点相距 10 -> 各自向外 `10 × 30 × alpha / 100`。
 fn many_body(
@@ -405,54 +426,49 @@ fn many_body(
     pos: &[Point],
     vel: &mut [Point],
     alpha: f64,
-    tick: usize,
+    (tick, rng): (usize, &mut Lcg),
 ) {
     let n = pos.len();
-    let dmin2 = finite(m.distance_min).powi(2).max(0.0);
-    let dmax2 = if m.distance_max.is_finite() {
-        m.distance_max.powi(2)
-    } else {
-        f64::INFINITY
-    };
     let theta = if m.theta.is_finite() && m.theta > 0.0 {
         m.theta
     } else {
         0.9
     };
+    let params = ManyBodyParams {
+        alpha,
+        theta2: theta * theta,
+        distance_min2: finite(m.distance_min).powi(2).max(0.0),
+        distance_max2: if m.distance_max.is_finite() {
+            m.distance_max.powi(2)
+        } else {
+            f64::INFINITY
+        },
+    };
     let xs: Vec<f64> = pos.iter().map(|p| p.x).collect();
     let ys: Vec<f64> = pos.iter().map(|p| p.y).collect();
-    let tree = QuadTree::build(&xs, &ys, charge, &[]);
-    // 每个节点的合力只取决于它自己（树只读），可以分到多个线程上算；重合时的抖动用确定的散列。
-    let acc = super::par_map(n, |i| {
-        let (mut ax, mut ay, mut k) = (0.0, 0.0, 0usize);
-        tree.far_field(i, pos[i].x, pos[i].y, theta, |mut dx, mut dy, q| {
-            let mut l = dx * dx + dy * dy;
-            if l >= dmax2 {
-                return;
-            }
-            if dx == 0.0 {
-                k += 1;
-                dx = super::jiggle(i, tick, k);
-                l += dx * dx;
-            }
-            if dy == 0.0 {
-                k += 1;
-                dy = super::jiggle(i, tick, k);
-                l += dy * dy;
-            }
-            if l < dmin2 {
-                l = (dmin2 * l).sqrt();
-            }
-            let s = q * alpha / l;
-            ax += dx * s;
-            ay += dy * s;
-        });
-        Point::new(ax, ay)
-    });
-    for (v, a) in vel.iter_mut().zip(acc) {
-        v.x += a.x;
-        v.y += a.y;
+    let tree = ManyBodyTree::build(&xs, &ys, charge);
+    if n < super::PARALLEL_MIN {
+        for (i, v) in vel.iter_mut().enumerate() {
+            let mut acc = (v.x, v.y);
+            tree.apply(i, (&xs, &ys), charge, params, &mut acc, &mut || {
+                rng.jiggle()
+            });
+            *v = Point::new(acc.0, acc.1);
+        }
+        return;
     }
+    let start: Vec<Point> = vel.to_vec();
+    let out = super::par_map(n, |i| {
+        let mut acc = (start[i].x, start[i].y);
+        let mut k = 0usize;
+        let mut jiggle = || {
+            k += 1;
+            super::jiggle(i, tick, k)
+        };
+        tree.apply(i, (&xs, &ys), charge, params, &mut acc, &mut jiggle);
+        Point::new(acc.0, acc.1)
+    });
+    vel.copy_from_slice(&out);
 }
 
 /// collide 力（d3 `forceCollide`）：按"位置 + 速度"预测的位置找重叠的对，按半径平方的比例推开；不乘 alpha。

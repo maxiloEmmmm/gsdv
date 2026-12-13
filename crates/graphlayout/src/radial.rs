@@ -10,7 +10,7 @@
 //!   外面的圈跟着外移：读得清比与 G6 叠在一起更重要。
 
 use crate::geom::Point;
-use crate::graph::{Graph, Layout, LayoutError, Positions};
+use crate::graph::{Graph, Layout, LayoutError, Positions, bfs};
 use crate::grid::pos_or;
 use crate::order::SortKey;
 use crate::place::{finite, from_centers};
@@ -86,36 +86,6 @@ impl Default for RadialLayout {
             sort_strength: 10.0,
         }
     }
-}
-
-/// 无向邻接表（去掉自环与越界的边）。示例：边 `0 → 1` -> `[[1], [0]]`。
-fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
-    let n = graph.nodes.len();
-    let mut adj = vec![Vec::new(); n];
-    for e in &graph.edges {
-        if e.source < n && e.target < n && e.source != e.target {
-            adj[e.source].push(e.target);
-            adj[e.target].push(e.source);
-        }
-    }
-    adj
-}
-
-/// 从 `src` 出发的 BFS 距离（不可达为 `usize::MAX`）。示例：链 `0-1-2`，`src = 0` -> `[0, 1, 2]`。
-fn bfs(adj: &[Vec<usize>], src: usize) -> Vec<usize> {
-    let mut d = vec![usize::MAX; adj.len()];
-    let mut q = VecDeque::new();
-    d[src] = 0;
-    q.push_back(src);
-    while let Some(v) = q.pop_front() {
-        for &u in &adj[v] {
-            if d[u] == usize::MAX {
-                d[u] = d[v] + 1;
-                q.push_back(u);
-            }
-        }
-    }
-    d
 }
 
 /// 到焦点的距离与 BFS 树的父节点。不可达的连通分量按 G6 的 `handleInfinity` 接到焦点上：
@@ -247,7 +217,9 @@ impl RadialLayout {
             let row = if i == self.focus {
                 None
             } else {
-                Some(bfs(adj, i))
+                let mut d = vec![0; n];
+                bfs(adj, i, &mut d, &mut VecDeque::new());
+                Some(d)
             };
             let ri_scale = if radii[i] / unit == 0.0 || !(radii[i] / unit).is_finite() {
                 1.0
@@ -421,7 +393,7 @@ impl Layout for RadialLayout {
             focus,
             ..self.clone()
         };
-        let adj = adjacency(graph);
+        let adj = graph.adjacency();
         let (dist, parent) = focus_tree(&adj, focus);
         let max_d = dist.iter().fold(0.0f64, |a, &b| a.max(b));
         let max_radius = w.min(h) / 2.0;

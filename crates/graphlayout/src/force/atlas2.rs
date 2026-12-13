@@ -6,7 +6,7 @@
 //! `preventOverlap` 时引力与斥力按"减去两端尺寸"的距离算，压在一起的节点用强斥力 `100 (deg+1)(deg'+1)`。
 //! 有意的差别：剪枝后的精调也用 Barnes–Hut（G6 退回 O(n²)），步数按图的大小封顶。
 
-use super::{ClusterPull, Param, degrees, finish, initial_positions, iteration_cap, node_sizes};
+use super::{ClusterPull, Param, finish, initial_positions, iteration_cap, node_sizes};
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
 use crate::grid::pos_or;
@@ -296,7 +296,7 @@ impl Layout for ForceAtlas2Layout {
         let mut sim = Sim {
             p: self,
             graph,
-            deg: degrees(graph),
+            deg: graph.degrees(),
             sizes: sizes.clone(),
             center: c,
             pull: ClusterPull::new(graph),

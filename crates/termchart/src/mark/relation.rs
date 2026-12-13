@@ -10,7 +10,7 @@ use super::hierarchy::{
 };
 use super::*;
 use crate::canvas::Resolution;
-use crate::graph::{arc, force, sankey};
+use crate::graph::{arc, sankey};
 use crate::opt;
 
 /// 图数据：数组视为边（G2 `normalizeGraphData`），对象取 `links` / `nodes`。
@@ -492,13 +492,7 @@ impl Mark for ForceGraph {
                 ))
             })
             .collect();
-        let options = force::ForceOptions {
-            joint: layout.get("joint").bool().unwrap_or(true),
-            node_strength: layout.get("nodeStrength").num().unwrap_or(-30.0),
-            link_strength: layout.get("linkStrength").num(),
-            link_distance: layout.get("linkDistance").num().unwrap_or(30.0),
-        };
-        let pos = force::simulate(ids.len(), &pairs, options);
+        let pos = force_positions(ids.len(), &pairs, layout);
         let node_rows: Vec<RowVec> = (0..ids.len())
             .map(|i| {
                 let mut row = RowVec::new();
@@ -653,6 +647,48 @@ pub fn ribbon_polygon(
         cubic(p[3], (m31, p[3].1), (m31, p[1].1), p[1], &mut out);
     }
     out
+}
+
+/// G2 `forceGraph` 的布局：d3-force（graphlayout 的移植，与 d3 逐点一致）的 `forceLink` + `forceManyBody` +
+/// `forceCenter(0, 0)`（`joint: false` 时换成强度 0.1 的 `forceX(0)` / `forceY(0)`），与 G2 一样停掉计时器后同步跑满
+/// `ceil(log(alphaMin) / log(1 − alphaDecay))` = 300 步。`links` 是节点下标对；返回每个节点的原始坐标。
+///
+/// 示例：`force_positions(2, &[(0, 1)], &{})` -> 两点相距约 30、均值在原点。
+fn force_positions(n: usize, links: &[(usize, usize)], layout: &Opt) -> Vec<(f64, f64)> {
+    use graphlayout::force::d3::{Axis, D3ForceLayout, Link, ManyBody};
+    use graphlayout::{Edge, Graph, Node, Param, Point};
+    let joint = layout.get("joint").bool().unwrap_or(true);
+    let graph = Graph {
+        nodes: vec![Node::default(); n],
+        edges: links.iter().map(|&(s, t)| Edge::new(s, t)).collect(),
+        clusters: Vec::new(),
+    };
+    let toward_origin = || Axis {
+        target: Param::Const(0.0),
+        strength: Param::Const(0.1),
+    };
+    let sim = D3ForceLayout {
+        center: Some(Point::new(0.0, 0.0)),
+        center_strength: joint.then_some(1.0),
+        link: Some(Link {
+            distance: Param::Const(layout.get("linkDistance").num().unwrap_or(30.0)),
+            strength: layout
+                .get("linkStrength")
+                .num()
+                .map_or(Param::Default, Param::Const),
+            iterations: 1,
+        }),
+        many_body: Some(ManyBody {
+            strength: Param::Const(layout.get("nodeStrength").num().unwrap_or(-30.0)),
+            ..ManyBody::default()
+        }),
+        x: (!joint).then(toward_origin),
+        y: (!joint).then(toward_origin),
+        ..D3ForceLayout::default()
+    };
+    sim.simulate(&graph, sim.ticks())
+        .map(|pos| pos.into_iter().map(|p| (p.x, p.y)).collect())
+        .unwrap_or_else(|_| vec![(0.0, 0.0); n])
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 //! 结果不随实现而翻转（G6 的翻转取决于 SVD 库）。
 
 use crate::geom::Point;
-use crate::graph::{Graph, Layout, LayoutError, Positions};
+use crate::graph::{Graph, Layout, LayoutError, Positions, bfs};
 use crate::grid::pos_or;
 use crate::place::finite;
 use std::collections::VecDeque;
@@ -44,35 +44,6 @@ impl Default for MdsLayout {
             height: 300.0,
             center: None,
             link_distance: 50.0,
-        }
-    }
-}
-
-/// 无向邻接表（去掉自环）。示例：边 `0 → 1` -> `[[1], [0]]`。
-fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
-    let n = graph.nodes.len();
-    let mut adj = vec![Vec::new(); n];
-    for e in &graph.edges {
-        if e.source < n && e.target < n && e.source != e.target {
-            adj[e.source].push(e.target);
-            adj[e.target].push(e.source);
-        }
-    }
-    adj
-}
-
-/// 从 `src` 出发的跳数（不可达为无穷）。示例：链 `0-1-2`、`src = 0` -> `[0, 1, 2]`。
-fn bfs(adj: &[Vec<usize>], src: usize, out: &mut [f64], q: &mut VecDeque<usize>) {
-    out.iter_mut().for_each(|d| *d = f64::INFINITY);
-    out[src] = 0.0;
-    q.clear();
-    q.push_back(src);
-    while let Some(v) = q.pop_front() {
-        for &u in &adj[v] {
-            if out[u].is_infinite() {
-                out[u] = out[v] + 1.0;
-                q.push_back(u);
-            }
         }
     }
 }
@@ -161,7 +132,7 @@ impl MdsLayout {
     /// 相对坐标（未加中心）。示例：链 `0-1`、linkDistance 50 -> 两点相距 50。
     fn coords(&self, graph: &Graph) -> Vec<Point> {
         let n = graph.nodes.len();
-        let adj = adjacency(graph);
+        let adj = graph.adjacency();
         let ld = finite(self.link_distance);
         let mut q = VecDeque::new();
         let full = n <= FULL_MAX;
@@ -170,6 +141,7 @@ impl MdsLayout {
         let mut pivots = Vec::with_capacity(k);
         let mut d = vec![0.0; n * k]; // d[i * k + p]：节点 i 到第 p 个枢纽
         let mut row = vec![0.0; n];
+        let mut hops = vec![0usize; n];
         let mut nearest = vec![f64::INFINITY; n];
         for p in 0..k {
             let src = if full {
@@ -183,7 +155,14 @@ impl MdsLayout {
                     .unwrap_or(0)
             };
             pivots.push(src);
-            bfs(&adj, src, &mut row, &mut q);
+            bfs(&adj, src, &mut hops, &mut q);
+            for (r, &h) in row.iter_mut().zip(&hops) {
+                *r = if h == usize::MAX {
+                    f64::INFINITY
+                } else {
+                    h as f64
+                };
+            }
             for i in 0..n {
                 d[i * k + p] = row[i];
                 nearest[i] = nearest[i].min(row[i]);

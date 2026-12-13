@@ -9,6 +9,7 @@
 
 pub mod atlas2;
 pub mod d3;
+pub mod d3_many_body;
 pub mod fruchterman;
 pub mod g6force;
 
@@ -137,21 +138,6 @@ pub fn initial_positions(
             }
         })
         .collect()
-}
-
-/// 每个节点的无向度数（自环不算，与 graphlib 的 `degree` 对多重边一样计数）。
-///
-/// 示例：边 `0-1`、`0-2` -> `[2, 1, 1]`。
-pub fn degrees(graph: &Graph) -> Vec<usize> {
-    let n = graph.nodes.len();
-    let mut d = vec![0; n];
-    for e in &graph.edges {
-        if e.source < n && e.target < n && e.source != e.target {
-            d[e.source] += 1;
-            d[e.target] += 1;
-        }
-    }
-    d
 }
 
 /// 每个节点的"尺寸"（直径，px）：`size` 给出时用它，否则用节点框的长边，再加 `spacing`。

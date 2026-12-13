@@ -48,20 +48,6 @@ pub enum Order {
     },
 }
 
-/// 每个节点的度数（入 + 出；自环算 2，与 graphlib 一致）。
-///
-/// 示例：边 `0 → 1`、`0 → 2` -> `[2, 1, 1]`。
-pub fn degrees(graph: &Graph) -> Vec<usize> {
-    let mut d = vec![0; graph.nodes.len()];
-    for e in &graph.edges {
-        if e.source < d.len() && e.target < d.len() {
-            d[e.source] += 1;
-            d[e.target] += 1;
-        }
-    }
-    d
-}
-
 /// 按 `order` 排出的节点下标序列（一个排列）。
 ///
 /// 示例：度数 `[1, 3, 2]`，`Order::Degree` -> `[1, 2, 0]`；`Order::Input` -> `[0, 1, 2]`。
@@ -71,11 +57,11 @@ pub fn arrange(graph: &Graph, order: &Order) -> Vec<usize> {
     match order {
         Order::Input => {}
         Order::Degree => {
-            let d = degrees(graph);
+            let d = graph.degrees();
             idx.sort_by(|&a, &b| d[b].cmp(&d[a]));
         }
         Order::DegreeAsc => {
-            let d = degrees(graph);
+            let d = graph.degrees();
             idx.sort_by(|&a, &b| d[a].cmp(&d[b]));
         }
         Order::Keys(keys) if keys.len() == n => {
@@ -99,7 +85,7 @@ fn topology(graph: &Graph, directed: bool) -> Vec<usize> {
     if n == 0 {
         return Vec::new();
     }
-    let deg = degrees(graph);
+    let deg = graph.degrees();
     let mut both: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for e in &graph.edges {

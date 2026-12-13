@@ -1,8 +1,8 @@
 //! 层级布局：移植 d3-hierarchy v3（hierarchy、stratify、sum/count/sort、treemap 各切分方法、
 //! pack、tree、cluster）。版权归 Mike Bostock（ISC 许可）；G2 通过 `@antv/vendor/d3-hierarchy` 使用同一实现。
 
-use super::Lcg;
 use crate::opts::Opt;
+use graphlayout::rng::{Lcg, SEED};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -912,7 +912,7 @@ fn pack_enclose(mut circles: Vec<Circle>, random: &mut Lcg) -> Circle {
 impl Tree {
     /// d3 `pack()`：叶子半径为 `sqrt(value)`，逐层紧密排列后整体缩放到 `size`（圆心在中心）。
     pub fn pack(&mut self, size: (f64, f64), padding: f64) {
-        let mut random = Lcg::default();
+        let mut random = Lcg::new(SEED);
         let root = self.root;
         self.nodes[root].x = size.0 / 2.0;
         self.nodes[root].y = size.1 / 2.0;

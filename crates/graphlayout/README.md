@@ -18,7 +18,7 @@ let p = LayeredLayout::default().layout(&g)?;   // p.nodes / p.edges / p.labels 
 | `direction` | `TB` / `BT` / `LR` / `RL` 与层坐标 ↔ 屏幕坐标 |
 | `geom` | `Point`、`Rect` |
 | `grid` `circular` `concentric` `radial` | 只算中心的布局（`place::from_centers` 收尾）；radial 总在圆上去重叠，放不下的圈放大 |
-| `force` | 力导向族：`ForceLayout`（G6 force）、`D3ForceLayout`（d3-force 的 link / manyBody / center / collide / x / y / radial）、`FruchtermanLayout`、`ForceAtlas2Layout`；逐元素参数 `Param`；combo 拉力 `ClusterPull`；`par_map`（作用域线程，结果与线程数无关） |
+| `force` | 力导向族：`ForceLayout`（G6 force）、`D3ForceLayout`（d3-force 的 link / manyBody / center / collide / x / y / radial；manyBody 用逐句移植的 d3-quadtree（`d3_many_body`），与 d3 逐点一致，termchart 的 G2 `forceGraph` 用 `D3ForceLayout::simulate`）、`FruchtermanLayout`、`ForceAtlas2Layout`；逐元素参数 `Param`；combo 拉力 `ClusterPull`；`par_map`（作用域线程，结果与线程数无关） |
 | `mds` | 经典 MDS（≤ 300 节点）/ pivot MDS |
 | `combined` | `ComboCombinedLayout`：子图由内向外各自排（`Part` 选内外层布局），再累加成全局坐标 |
 | `quadtree` | Barnes–Hut 四叉树：远场合成（`far_field`）、按半径剪枝的近邻（`near`） |
