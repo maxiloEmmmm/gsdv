@@ -98,11 +98,6 @@ pub fn active_anchor(
         .map(|(index, _)| index)
 }
 
-/// Scroll a rendered heading into view. Example: `scroll_to_anchor(&heading)`.
-pub fn scroll_to_anchor(target: &Response) {
-    target.scroll_to_me(Some(Align::Min));
-}
-
 /// Draw links to ancestors and the current page. Example: `breadcrumb(ui, &["Home", "Projects"])`.
 pub fn breadcrumb(ui: &mut Ui, trail: &[&str]) -> Option<usize> {
     ui.horizontal_wrapped(|ui| {

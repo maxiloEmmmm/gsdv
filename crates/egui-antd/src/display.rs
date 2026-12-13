@@ -1352,18 +1352,6 @@ pub fn badge_ribbon<R>(
     badge_ribbon_styled(ui, label, color, placement, RibbonStyle::default(), content)
 }
 
-/// Overlay a ribbon using an official named color. Example: a Gold ribbon follows the active theme.
-pub fn badge_ribbon_preset<R>(
-    ui: &mut Ui,
-    label: &str,
-    preset: PresetColor,
-    placement: RibbonPlacement,
-    content: impl FnOnce(&mut Ui) -> R,
-) -> InnerResponse<R> {
-    let fill = preset.shades(Theme::current(ui))[2];
-    badge_ribbon(ui, label, Some(fill), placement, content)
-}
-
 /// Optional typography and shadow applied to the ribbon indicator.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RibbonStyle {

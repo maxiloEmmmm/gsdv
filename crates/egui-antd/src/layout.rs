@@ -154,21 +154,6 @@ pub fn affix_in_scroll<R>(
     }
 }
 
-/// Draw a viewport-anchored action. Example: `float_button(ctx, id, "Help").clicked()`.
-pub fn float_button(ctx: &Context, id: Id, label: &str) -> Response {
-    float_button_with(
-        ctx,
-        id,
-        label,
-        FloatButtonOptions {
-            icon: OfficialIcon::find("file-text", IconStyle::Outlined),
-            tooltip: Some(label),
-            primary: true,
-            ..Default::default()
-        },
-    )
-}
-
 /// Draw a horizontal rule with an optional centered title. Example: `divider(ui, Some("Details"))`.
 pub fn divider(ui: &mut Ui, label: Option<&str>) {
     if let Some(label) = label {

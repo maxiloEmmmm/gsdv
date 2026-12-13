@@ -222,20 +222,6 @@ impl Upload<'_> {
         )
     }
 
-    /// Draw the drop target and emit completed-file downloads to the host. Example: save by the file ID.
-    pub fn show_with_download(
-        &self,
-        ui: &mut Ui,
-        mut download: impl FnMut(Id),
-    ) -> Option<UploadAction> {
-        self.show_dragger(
-            ui,
-            Some(&mut download),
-            &mut |_| UploadFilePresentation::default(),
-            self.default_accept(),
-        )
-    }
-
     /// Lay out the drop target and process native input. Example: dropping files yields an intake action.
     fn show_dragger(
         &self,

@@ -73,20 +73,6 @@ impl Upload<'_> {
         })
     }
 
-    /// Render pictures and enable completed-file downloads. Example: use the file ID to select a save path.
-    pub fn show_pictures_with_download(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        layout: UploadPictureLayout,
-        picture: impl Fn(Id) -> Option<UploadPicture>,
-        mut download: impl FnMut(Id),
-    ) -> Option<UploadAction> {
-        self.show_picture_list(ui, label, layout, picture, Some(&mut download), &mut |_| {
-            UploadFilePresentation::default()
-        })
-    }
-
     /// Draw the selected picture geometry and dispatch its actions.
     pub(super) fn show_picture_list(
         &self,
