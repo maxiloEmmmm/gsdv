@@ -33,7 +33,9 @@ pub fn chart_sources(markdown: &str) -> Vec<ChartSource> {
     use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
     let mut out = Vec::new();
     let mut current: Option<ChartSource> = None;
-    for (event, range) in Parser::new(markdown).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(markdown, termframe::markdown::parse_options()).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if chart_block::is_chart_fence(&info) =>

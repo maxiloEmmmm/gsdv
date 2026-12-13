@@ -11,7 +11,9 @@ use crate::geom::Rect;
 use crate::md_layout;
 use crate::style::{Rgb, Style};
 use crate::text::clip_text_to;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 use unicode_width::UnicodeWidthChar;
 
 /// 行类型。
@@ -185,11 +187,20 @@ impl Occurrences {
     }
 }
 
-fn parse_options() -> Options {
-    let mut options = Options::empty();
-    options
-        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
-    options
+/// gsdv 全部 Markdown 解析共用的 pulldown-cmark 选项（唯一来源）：GUI 预览、TUI 排版、
+/// Live Panel 测量、图片路径收集与 chart 检查都调用它，保证同一段文字在各处解析一致。
+///
+/// CJK 友好强调让全角标点旁的 `**` 能闭合。
+/// 示例：`**TFM（TeX Font Metric）**是一个文件` -> 粗体 `TFM（TeX Font Metric）` + 文本 `是一个文件`。
+pub fn parse_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_SMART_PUNCTUATION
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_CJK_FRIENDLY_EMPHASIS
 }
 
 /// 列出文档中所有带 info 的围栏代码块（与解析时的标识一致）。
@@ -286,7 +297,6 @@ fn flow_lines(
     occurrences: &mut Occurrences,
     blocks: &mut Vec<FencedBlock>,
 ) -> Vec<MarkdownLine> {
-    let options = parse_options();
     let mut out = Builder {
         lines: Vec::new(),
         current: String::new(),
@@ -303,9 +313,9 @@ fn flow_lines(
     // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut header_rows = 0_usize;
-    for event in
-        keep_field_line_breaks(fix_task_items(Parser::new_ext(markdown, options).collect()))
-    {
+    for event in keep_field_line_breaks(fix_task_items(
+        Parser::new_ext(markdown, parse_options()).collect(),
+    )) {
         if let Some((_, source)) = &mut fenced {
             match event {
                 Event::Text(text) => {
@@ -381,7 +391,16 @@ fn flow_lines(
                     LineKind::Body
                 };
             }
-            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::Start(Tag::BlockQuote(quote)) => {
+                quote_depth += 1;
+                // GFM 提示块（`> [!NOTE]`）：标记被解析器吃掉，补一行类型标签。
+                if let Some(quote) = quote {
+                    out.flush(kind);
+                    out.current.push_str(&"│ ".repeat(quote_depth));
+                    out.current.push_str(quote_label(quote));
+                    out.flush(LineKind::Quote);
+                }
+            }
             Event::End(TagEnd::BlockQuote(_)) => quote_depth = quote_depth.saturating_sub(1),
             Event::Start(Tag::CodeBlock(_)) => {
                 out.flush(kind);
@@ -502,6 +521,13 @@ fn flow_lines(
                 out.current.push_str("[^");
                 out.current.push_str(&label);
                 out.current.push(']');
+            }
+            // 脚注定义：标签作为行首前缀，正文随后的段落接在同一行。
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                out.flush(kind);
+                out.current.push_str("[^");
+                out.current.push_str(&label);
+                out.current.push_str("]: ");
             }
             Event::Html(text) | Event::InlineHtml(text) => out.current.push_str(&text),
             Event::Start(_) | Event::End(_) => {}
@@ -631,6 +657,17 @@ fn fit_cell(text: &str, width: usize) -> String {
     used += 1;
     out.push_str(&" ".repeat(width.saturating_sub(used)));
     out
+}
+
+/// GFM 提示块类型的显示标签。示例：`BlockQuoteKind::Warning` -> `"Warning"`。
+fn quote_label(kind: BlockQuoteKind) -> &'static str {
+    match kind {
+        BlockQuoteKind::Note => "Note",
+        BlockQuoteKind::Tip => "Tip",
+        BlockQuoteKind::Important => "Important",
+        BlockQuoteKind::Warning => "Warning",
+        BlockQuoteKind::Caution => "Caution",
+    }
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

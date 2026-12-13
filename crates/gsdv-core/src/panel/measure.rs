@@ -8,7 +8,7 @@
 use super::model::PanelBlock;
 use super::protocol::BlockKind;
 use super::sync::markdown_text;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use termframe::text::{ansi_display_width, display_width};
 
 /// 一列文字对应的 px。
@@ -226,7 +226,7 @@ pub fn markdown_natural(text: &str) -> u32 {
     let mut code: Option<(String, String)> = None;
     let mut table: Option<Vec<usize>> = None;
     let mut cell: Option<(usize, usize)> = None;
-    for event in Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+    for event in Parser::new_ext(text, termframe::markdown::parse_options()) {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = match kind {
@@ -270,6 +270,12 @@ pub fn markdown_natural(text: &str) -> u32 {
                 Some((_, width)) => *width += display_width(&text),
                 None => inline += display_width(&text),
             },
+            // 脚注引用按渲染出的 `[^label]` 计宽，脚注定义按行首前缀 `[^label]: ` 计宽。
+            Event::FootnoteReference(label) => match cell.as_mut() {
+                Some((_, width)) => *width += display_width(&label) + 3,
+                None => inline += display_width(&label) + 3,
+            },
+            Event::Start(Tag::FootnoteDefinition(label)) => inline += display_width(&label) + 5,
             Event::SoftBreak => inline += 1,
             Event::HardBreak
             | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => {

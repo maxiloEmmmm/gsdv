@@ -2,6 +2,12 @@
 default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
 members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit", "crates/rtex", "crates/texware"]
 
+[workspace.dependencies]
+# CJK-friendly emphasis (Options::ENABLE_CJK_FRIENDLY_EMPHASIS, upstream PR #1059) is unreleased:
+# crates.io stops at 0.13.x. When pulldown-cmark 0.14 is published on crates.io, switch to
+# `version = "0.14"` and drop git/rev. Only the parser is used: no html renderer, no CLI (getopts).
+pulldown-cmark = { git = "https://github.com/pulldown-cmark/pulldown-cmark", rev = "a9dc6d93641238c5256e6e7a6a6ed072483c6e5e", default-features = false, features = ["std"] }
+
 [package]
 name = "gsdv"
 version = "0.1.0"

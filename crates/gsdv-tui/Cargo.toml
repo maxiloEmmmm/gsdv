@@ -21,7 +21,7 @@ anyhow = "1.0.100"
 arboard = "3.6"
 crossterm = "0.29"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-pulldown-cmark = "0.12"
+pulldown-cmark = { workspace = true }
 tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
