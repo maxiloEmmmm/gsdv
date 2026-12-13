@@ -11,18 +11,15 @@ use crate::terminal_launch::{
 use alacritty_terminal::event::{Event as PtyEvent, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color as terminal_color_table;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{
-    Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
-};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb, StdSyncHandler};
 use anyhow::Result;
 use crossterm::event::{KeyModifiers, MouseEventKind};
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,8 +61,6 @@ pub struct WorkspaceTerminalHost {
     pub remote_output_tx: watch::Sender<u64>,
     /// Provider/session metadata shared with the lightweight Web session stream.
     pub session_metadata: Arc<Mutex<TerminalSessionMetadata>>,
-    /// Agent terminal 被 remote WebSocket 独占时的连接状态。
-    remote_session: Option<TerminalRemoteSession>,
     /// Drop 时是否把 shell 历史写回 sidecar；关闭 workspace 时置 false。
     persist_history: bool,
 }
@@ -338,7 +333,6 @@ impl WorkspaceTerminalHost {
             tui_output_tx,
             remote_output_tx,
             session_metadata,
-            remote_session: None,
             startup_input: Vec::new(),
             persist_history: true,
         })
@@ -414,7 +408,6 @@ impl WorkspaceTerminalHost {
             tui_output_tx,
             remote_output_tx,
             session_metadata,
-            remote_session: None,
             startup_input: Vec::new(),
             persist_history: true,
         })
@@ -423,13 +416,10 @@ impl WorkspaceTerminalHost {
 
 static TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 
-static TERMINAL_REMOTE_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 const TERMINAL_SCROLLBACK_HISTORY_LINES: usize = 2_000;
 
 pub const TERMINAL_BELL_FLASH_DURATION: Duration = Duration::from_millis(180);
-
-const TERMINAL_REMOTE_EXPORT_LINES: i32 = 500;
 
 const TERMINAL_FOREGROUND_COLOR_INDEX: usize = 256;
 
@@ -548,17 +538,6 @@ pub enum TerminalRuntimeEventKind {
 /// Terminal runtime 向外投递轻量通知的函数。
 pub type TerminalRuntimeEventSink = Arc<dyn Fn(TerminalRuntimeEvent) + Send + Sync + 'static>;
 
-/// Remote WebSocket 可订阅的 terminal 只读输出源。
-#[derive(Clone)]
-pub struct TerminalRemoteOutputSource {
-    /// alacritty terminal grid 共享状态。
-    term: Arc<FairMutex<Term<TerminalEventProxy>>>,
-    /// 最新 UI 主题，用于把 ANSI 颜色解析成稳定 RGB。
-    theme_mode: Arc<Mutex<ThemeMode>>,
-    /// terminal 输出变化序号接收端。
-    output_rx: watch::Receiver<u64>,
-}
-
 /// 本机字符界面直接消费的 terminal 输出源。
 ///
 /// 适用场景：`gsdv tui` 读取 emulator damage，不创建 Web 输出数据。
@@ -605,14 +584,6 @@ impl termframe::term::Palette for TuiTermPalette {
     }
 }
 
-/// Remote WebSocket 对一个 Agent terminal 的独占控制句柄。
-pub struct TerminalRemoteSessionControl {
-    /// 本次 remote 连接的递增 id，用于忽略旧连接退出事件。
-    pub session_id: u64,
-    /// egui 抢占 terminal 时通知 WebSocket 退出。
-    pub disconnect_rx: watch::Receiver<bool>,
-}
-
 /// Whitelisted terminal keys accepted from the remote Web composer.
 #[derive(Debug, Clone, Copy)]
 pub enum TerminalRemoteKey {
@@ -628,183 +599,6 @@ pub enum TerminalRemoteKey {
     Enter,
     /// Escape from the current terminal interaction.
     Escape,
-}
-
-/// Agent terminal 当前被 remote WebSocket 占用的状态。
-struct TerminalRemoteSession {
-    /// 本次 remote 连接的递增 id。
-    session_id: u64,
-    /// egui 抢占 terminal 时写入的断开信号。
-    disconnect_tx: watch::Sender<bool>,
-}
-
-/// Remote 输出订阅端保存的行比较状态。
-#[derive(Debug, Clone)]
-pub struct TerminalRemoteOutputState {
-    /// 上次已检查的 terminal 输出变化序号。
-    output_sequence: u64,
-    /// 上次已发送的 terminal 行签名。
-    row_signatures: Vec<TerminalRemoteRowSignature>,
-    /// 上次告知 Web 的终端滚轮转发状态。
-    terminal_scroll: bool,
-    /// 上次告知 Web 的 terminal 列数。
-    cols: usize,
-    /// 上次告知 Web 的 terminal 可见网格行数。
-    screen_rows: usize,
-}
-
-/// Remote terminal 当前完整输出快照。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemoteSnapshot {
-    /// 当前 terminal 列数。
-    pub cols: usize,
-    /// 当前 terminal 可见网格行数，不含 scrollback。
-    pub screen_rows: usize,
-    /// 当前 terminal buffer 行。
-    pub rows: Vec<TerminalRemoteRow>,
-    /// 当前 terminal 光标。
-    pub cursor: TerminalRemoteCursor,
-    /// 当前主题下 remote Web 应使用的 terminal 调色板。
-    pub palette: TerminalRemotePalette,
-    /// 当前 TUI 是否要求 Web 将滚轮交给 PTY。
-    pub terminal_scroll: bool,
-}
-
-/// Remote terminal append-only 增量输出。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemoteAppend {
-    /// 自上次发送后新增的底部行。
-    pub rows: Vec<TerminalRemoteRow>,
-}
-
-/// Remote terminal 中一个原地变化的行。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemoteRowPatch {
-    /// 行在上一份 snapshot 中的数组下标。
-    pub index: usize,
-    /// 该下标对应的最新 terminal 行。
-    pub row: TerminalRemoteRow,
-}
-
-/// Remote terminal 原屏改写的最小增量。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemotePatch {
-    /// 本帧内容发生变化的 terminal 行。
-    pub rows: Vec<TerminalRemoteRowPatch>,
-    /// 本帧最新 terminal 光标。
-    pub cursor: TerminalRemoteCursor,
-}
-
-/// Remote terminal 输出变化分类。
-#[derive(Debug, Clone, Serialize)]
-pub enum TerminalRemoteUpdate {
-    /// 当前 terminal buffer 与上次发送内容一致。
-    Unchanged,
-    /// 当前变化可以用 append-only 增量表达。
-    Append(TerminalRemoteAppend),
-    /// 全屏 TUI 保持网格形状，只原地改写部分行。
-    Patch(TerminalRemotePatch),
-    /// 当前变化需要完整 snapshot 才能表达。
-    Snapshot(TerminalRemoteSnapshot),
-}
-
-/// Remote terminal 单行结构化输出。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemoteRow {
-    /// alacritty grid 逻辑行号，scrollback 为负数。
-    pub line_index: i32,
-    /// 本行是否由终端自动换行产生。
-    pub wrapped: bool,
-    /// 本行按样式合并后的文本 run。
-    pub runs: Vec<TerminalRemoteRun>,
-}
-
-/// Remote terminal 一个连续同样式文本 run。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TerminalRemoteRun {
-    /// run 文本，包含普通空格和零宽组合字符。
-    pub text: String,
-    /// 前景色，格式为 #RRGGBB。
-    pub fg: String,
-    /// 背景色，格式为 #RRGGBB。
-    pub bg: String,
-    /// 是否粗体。
-    pub bold: bool,
-    /// 是否斜体。
-    pub italic: bool,
-    /// 是否弱化。
-    pub dim: bool,
-    /// 是否隐藏。
-    pub hidden: bool,
-    /// 是否反显。
-    pub inverse: bool,
-    /// 下划线样式。
-    pub underline: &'static str,
-    /// 是否删除线。
-    pub strikeout: bool,
-}
-
-/// Remote terminal 光标位置和形状。
-#[derive(Debug, Clone, Serialize)]
-pub struct TerminalRemoteCursor {
-    /// 光标所在逻辑行号。
-    pub line_index: i32,
-    /// 光标所在列号。
-    pub col_index: usize,
-    /// 光标形状。
-    pub shape: &'static str,
-}
-
-/// Remote Web 复刻 terminal 颜色时使用的主题调色板。
-///
-/// Example: dark mode -> background `#0b1016` and foreground `#b8c2cc`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TerminalRemotePalette {
-    /// 默认前景色，格式为 #RRGGBB。
-    pub foreground: String,
-    /// 默认背景色，格式为 #RRGGBB。
-    pub background: String,
-    /// 光标色，格式为 #RRGGBB。
-    pub cursor: String,
-    /// 弱化文字色，格式为 #RRGGBB。
-    pub muted: String,
-    /// 交互强调色，格式为 #RRGGBB。
-    pub primary: String,
-}
-
-/// Remote append 比较使用的行签名。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TerminalRemoteRowSignature {
-    /// 本行是否由终端自动换行产生。
-    wrapped: bool,
-    /// 本行不含逻辑行号的 run 内容。
-    runs: Vec<TerminalRemoteRun>,
-}
-
-/// Remote terminal 合并相邻 cell 时使用的无分配样式键。
-///
-/// 适用场景：构建快照时先比较样式，避免为每个 cell 创建 RGB 字符串。
-/// 示例：两个默认色普通字符 -> 同一个 run。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TerminalRemoteRunStyle {
-    /// 已解析的前景色。
-    fg: Rgba,
-    /// 已解析的背景色。
-    bg: Rgba,
-    /// 是否粗体。
-    bold: bool,
-    /// 是否斜体。
-    italic: bool,
-    /// 是否弱化。
-    dim: bool,
-    /// 是否隐藏。
-    hidden: bool,
-    /// 是否反显。
-    inverse: bool,
-    /// 下划线样式。
-    underline: &'static str,
-    /// 是否删除线。
-    strikeout: bool,
 }
 
 /// Ordered native keystrokes and literal paste received before the interactive CLI is ready.
@@ -1386,84 +1180,6 @@ fn terminal_agent_composer_ready(backend: &TerminalBackend) -> bool {
     !terminal_prompt_belongs_to_transient_view(&lines, prompt_line)
 }
 
-/// 导出 remote WebSocket 使用的完整 terminal buffer 快照。
-fn terminal_remote_snapshot(source: &TerminalRemoteOutputSource) -> TerminalRemoteSnapshot {
-    let term = source.term.lock();
-    let mode = source
-        .theme_mode
-        .lock()
-        .map(|mode| *mode)
-        .unwrap_or(ThemeMode::Dark);
-    let content = term.renderable_content();
-    let grid = term.grid();
-    let cols = grid.columns();
-    let mut rows = Vec::with_capacity(grid.total_lines());
-    let mut current_line = None;
-    let mut current_runs = Vec::new();
-    let mut current_style = None;
-    let mut current_wrapped = false;
-    // 触发条件：Remote Web 端订阅具体 Agent terminal 输出。
-    // 不能导出完整 scrollback：每行每 cell 都要序列化并进入浏览器。
-    // 防止回归：Web 连接因大 JSON 和海量 DOM 占满 CPU。
-    let top_line = grid.topmost_line();
-    let bottom_line = grid.bottommost_line();
-    let export_top = Line(
-        bottom_line
-            .0
-            .saturating_sub(TERMINAL_REMOTE_EXPORT_LINES.saturating_sub(1))
-            .max(top_line.0),
-    );
-    // iter_from 会先前进再返回 cell；从上一行末尾开始才包含首行。
-    let start = Point::new(Line(export_top.0.saturating_sub(1)), grid.last_column());
-
-    for indexed in grid.iter_from(start) {
-        let line = indexed.point.line.0;
-        if current_line.is_some_and(|current| current != line) {
-            rows.push(TerminalRemoteRow {
-                line_index: current_line.unwrap_or(line),
-                wrapped: current_wrapped,
-                runs: std::mem::take(&mut current_runs),
-            });
-            current_wrapped = false;
-            current_style = None;
-        }
-        current_line = Some(line);
-        let cell = indexed.cell;
-        current_wrapped |= cell.flags.contains(Flags::WRAPLINE);
-        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-            continue;
-        }
-        terminal_remote_push_cell(
-            &mut current_runs,
-            &mut current_style,
-            cell,
-            content.colors,
-            mode,
-        );
-    }
-
-    if let Some(line_index) = current_line {
-        rows.push(TerminalRemoteRow {
-            line_index,
-            wrapped: current_wrapped,
-            runs: current_runs,
-        });
-    }
-
-    TerminalRemoteSnapshot {
-        cols,
-        screen_rows: grid.screen_lines(),
-        rows,
-        cursor: TerminalRemoteCursor {
-            line_index: content.cursor.point.line.0,
-            col_index: content.cursor.point.column.0,
-            shape: terminal_remote_cursor_shape(content.cursor.shape),
-        },
-        palette: terminal_remote_palette(mode),
-        terminal_scroll: termframe::term::owns_scroll(&term),
-    }
-}
-
 /// 返回本机字符界面生成 ANSI 时使用的主题。
 ///
 /// 适用场景：theme mutex 被 poisoned 时回退。示例：lock error -> dark。
@@ -1472,153 +1188,6 @@ fn terminal_tui_theme_mode(theme_mode: &Arc<Mutex<ThemeMode>>) -> ThemeMode {
         .lock()
         .map(|mode| *mode)
         .unwrap_or(ThemeMode::Dark)
-}
-
-/// 把 cell 追加到当前行，相邻同样式内容只复用已有 run。
-///
-/// 适用场景：terminal 快照热路径。示例：连续默认色文本 -> 单个 run、两次 RGB 格式化。
-fn terminal_remote_push_cell(
-    runs: &mut Vec<TerminalRemoteRun>,
-    current_style: &mut Option<TerminalRemoteRunStyle>,
-    cell: &Cell,
-    colors: &alacritty_terminal::term::color::Colors,
-    mode: ThemeMode,
-) {
-    let style = terminal_remote_run_style(cell, colors, mode);
-    if current_style.as_ref() == Some(&style)
-        && let Some(last) = runs.last_mut()
-    {
-        terminal_remote_append_cell_text(&mut last.text, cell);
-        return;
-    }
-    let mut text = String::new();
-    terminal_remote_append_cell_text(&mut text, cell);
-    runs.push(TerminalRemoteRun {
-        text,
-        fg: terminal_remote_color(style.fg),
-        bg: terminal_remote_color(style.bg),
-        bold: style.bold,
-        italic: style.italic,
-        dim: style.dim,
-        hidden: style.hidden,
-        inverse: style.inverse,
-        underline: style.underline,
-        strikeout: style.strikeout,
-    });
-    *current_style = Some(style);
-}
-
-/// 构造不分配字符串的 remote run 样式键。
-///
-/// 适用场景：高频快照中的相邻 cell 比较。示例：ANSI red -> 已解析红色键。
-fn terminal_remote_run_style(
-    cell: &Cell,
-    colors: &alacritty_terminal::term::color::Colors,
-    mode: ThemeMode,
-) -> TerminalRemoteRunStyle {
-    let (fg, bg) = terminal_cell_colors(cell, false, colors, mode);
-    TerminalRemoteRunStyle {
-        fg,
-        bg,
-        bold: cell.flags.intersects(Flags::BOLD | Flags::DIM_BOLD),
-        italic: cell.flags.contains(Flags::ITALIC),
-        dim: cell.flags.intersects(Flags::DIM | Flags::DIM_BOLD),
-        hidden: cell.flags.contains(Flags::HIDDEN),
-        inverse: cell.flags.contains(Flags::INVERSE),
-        underline: terminal_remote_underline(cell.flags),
-        strikeout: cell.flags.contains(Flags::STRIKEOUT),
-    }
-}
-
-/// 把一个 cell 的可见字符和组合字符追加到 run 文本。
-///
-/// 适用场景：新建或复用 remote run。示例：隐藏字符 -> 空格。
-fn terminal_remote_append_cell_text(text: &mut String, cell: &Cell) {
-    if cell.flags.contains(Flags::HIDDEN) {
-        text.push(' ');
-    } else {
-        text.push(cell.c);
-    }
-    for mark in cell.zerowidth().unwrap_or_default() {
-        text.push(*mark);
-    }
-}
-
-/// 把 egui 颜色序列化成 remote API 约定的 RGB 字符串。
-fn terminal_remote_color(color: Rgba) -> String {
-    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
-}
-
-/// 构造 remote Web 可直接使用的 terminal 调色板。
-///
-/// Example: `Dark` -> palette uses the same default colors as OSC 10/11/12.
-fn terminal_remote_palette(mode: ThemeMode) -> TerminalRemotePalette {
-    TerminalRemotePalette {
-        foreground: terminal_remote_color(palette::terminal_text_for(mode)),
-        background: terminal_remote_color(palette::bg_for(mode)),
-        cursor: terminal_remote_color(palette::terminal_text_for(mode)),
-        muted: terminal_remote_color(palette::muted_for(mode)),
-        primary: terminal_remote_color(palette::primary_for(mode)),
-    }
-}
-
-/// 返回 remote API 使用的下划线名称。
-fn terminal_remote_underline(flags: Flags) -> &'static str {
-    if flags.contains(Flags::DOUBLE_UNDERLINE) {
-        "double"
-    } else if flags.contains(Flags::UNDERCURL) {
-        "curly"
-    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
-        "dotted"
-    } else if flags.contains(Flags::DASHED_UNDERLINE) {
-        "dashed"
-    } else if flags.contains(Flags::UNDERLINE) {
-        "single"
-    } else {
-        "none"
-    }
-}
-
-/// 返回 remote API 使用的光标形状名称。
-fn terminal_remote_cursor_shape(shape: CursorShape) -> &'static str {
-    match shape {
-        CursorShape::Block => "block",
-        CursorShape::HollowBlock => "hollow_block",
-        CursorShape::Underline => "underline",
-        CursorShape::Beam => "beam",
-        CursorShape::Hidden => "hidden",
-    }
-}
-
-/// 为 append-only 比较构造不含逻辑行号的行签名。
-fn terminal_remote_row_signatures(rows: &[TerminalRemoteRow]) -> Vec<TerminalRemoteRowSignature> {
-    rows.iter()
-        .map(|row| TerminalRemoteRowSignature {
-            wrapped: row.wrapped,
-            runs: row.runs.clone(),
-        })
-        .collect()
-}
-
-/// 找到当前 buffer 中从哪一行开始属于新增 append。
-fn terminal_remote_append_start(
-    previous: &[TerminalRemoteRowSignature],
-    current: &[TerminalRemoteRowSignature],
-) -> Option<usize> {
-    if current.starts_with(previous) {
-        return Some(previous.len());
-    }
-    let max_overlap = previous.len().min(current.len());
-    for overlap in (1..=max_overlap).rev() {
-        let previous_start = previous.len() - overlap;
-        if previous[previous_start..] == current[..overlap] {
-            return Some(overlap);
-        }
-    }
-    // 触发条件：原地改写、清屏、全屏 TUI 重绘会破坏 append 前缀。
-    // 不能发 patch：remote 协议明确只做 append-only。
-    // 防止回归：Web 端把 spinner 或重绘误当成新增 transcript。
-    None
 }
 
 /// Detects Agent composer submit bytes sent through normal or kitty keyboard mode.
@@ -2199,91 +1768,6 @@ fn terminal_color(index: usize, mode: ThemeMode) -> Option<Rgba> {
         _ => None,
     }
 }
-impl TerminalRemoteOutputSource {
-    /// 等待 terminal 输出变化，适用于 remote WebSocket 订阅循环。
-    pub async fn changed(&mut self) -> bool {
-        self.output_rx.changed().await.is_ok()
-    }
-
-    /// 导出当前完整 terminal buffer 快照和后续 append 对比状态。
-    pub fn snapshot(&self) -> (TerminalRemoteSnapshot, TerminalRemoteOutputState) {
-        let snapshot = terminal_remote_snapshot(self);
-        let state = TerminalRemoteOutputState {
-            output_sequence: *self.output_rx.borrow(),
-            row_signatures: terminal_remote_row_signatures(&snapshot.rows),
-            terminal_scroll: snapshot.terminal_scroll,
-            cols: snapshot.cols,
-            screen_rows: snapshot.screen_rows,
-        };
-        (snapshot, state)
-    }
-
-    /// 导出自上次状态后的最小远端更新。
-    pub fn update_since(&self, state: &mut TerminalRemoteOutputState) -> TerminalRemoteUpdate {
-        let output_sequence = *self.output_rx.borrow();
-        if output_sequence == state.output_sequence {
-            return TerminalRemoteUpdate::Unchanged;
-        }
-        state.output_sequence = output_sequence;
-
-        let snapshot = terminal_remote_snapshot(self);
-        let next_signatures = terminal_remote_row_signatures(&snapshot.rows);
-        let mode_changed = snapshot.terminal_scroll != state.terminal_scroll;
-        let grid_changed = snapshot.cols != state.cols || snapshot.screen_rows != state.screen_rows;
-        if next_signatures == state.row_signatures && !mode_changed && !grid_changed {
-            // 空格只移动光标，terminal 行签名不会变化；仍需通知前端刷新光标，
-            // 否则空格要等到下一个可见字符改变网格后才会表现出来。
-            return TerminalRemoteUpdate::Patch(TerminalRemotePatch {
-                rows: Vec::new(),
-                cursor: snapshot.cursor,
-            });
-        }
-
-        let can_patch = snapshot.terminal_scroll
-            && !mode_changed
-            && !grid_changed
-            && next_signatures.len() == state.row_signatures.len();
-        let patch_rows = can_patch.then(|| {
-            next_signatures
-                .iter()
-                .zip(&state.row_signatures)
-                .enumerate()
-                .filter(|(_, (next, previous))| next != previous)
-                .map(|(index, _)| TerminalRemoteRowPatch {
-                    index,
-                    row: snapshot.rows[index].clone(),
-                })
-                .collect::<Vec<_>>()
-        });
-
-        // 全屏 TUI 滚动的是应用内部视图，不能把新画面追加成浏览器历史。
-        // 网格稳定时只发变化行；模式或尺寸切换必须发完整 snapshot。
-        let start = if snapshot.terminal_scroll || mode_changed {
-            None
-        } else {
-            terminal_remote_append_start(&state.row_signatures, &next_signatures)
-        };
-        state.row_signatures = next_signatures;
-        state.terminal_scroll = snapshot.terminal_scroll;
-        state.cols = snapshot.cols;
-        state.screen_rows = snapshot.screen_rows;
-        if let Some(rows) = patch_rows {
-            return TerminalRemoteUpdate::Patch(TerminalRemotePatch {
-                rows,
-                cursor: snapshot.cursor,
-            });
-        }
-        if let Some(start) = start
-            && start < snapshot.rows.len()
-        {
-            return TerminalRemoteUpdate::Append(TerminalRemoteAppend {
-                rows: snapshot.rows[start..].to_vec(),
-            });
-        }
-
-        TerminalRemoteUpdate::Snapshot(snapshot)
-    }
-}
 impl TerminalTuiOutputSource {
     /// 读取本机字符界面首次显示的 viewport，并建立 damage 消费游标。
     ///
@@ -2673,15 +2157,6 @@ impl WorkspaceTerminalHost {
         self.backend.id
     }
 
-    /// 返回 remote agent 输出订阅使用的只读输出源。
-    pub fn remote_output_source(&self) -> TerminalRemoteOutputSource {
-        TerminalRemoteOutputSource {
-            term: self.backend.term.clone(),
-            theme_mode: self.runtime_theme_mode.clone(),
-            output_rx: self.remote_output_tx.subscribe(),
-        }
-    }
-
     /// Read keyboard flags directly for a native key, e.g. Up on a DECCKM screen uses SS3.
     pub fn tui_key_modes(&self) -> termframe::input::KeyModes {
         termframe::input::KeyModes::from_term_mode(*self.backend.term.lock().mode())
@@ -2708,38 +2183,6 @@ impl WorkspaceTerminalHost {
         )
     }
 
-    /// 开始 remote 独占输出订阅。
-    ///
-    /// 适用场景：WebSocket 首次连接某个 Agent terminal。例：空闲 -> Some。
-    pub fn begin_remote_output_session(&mut self) -> Option<TerminalRemoteSessionControl> {
-        if self.remote_session.is_some() {
-            return None;
-        }
-        let session_id = TERMINAL_REMOTE_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        let (disconnect_tx, disconnect_rx) = watch::channel(false);
-        self.remote_session = Some(TerminalRemoteSession {
-            session_id,
-            disconnect_tx,
-        });
-        Some(TerminalRemoteSessionControl {
-            session_id,
-            disconnect_rx,
-        })
-    }
-
-    /// 清理已结束的 remote WebSocket 占用状态。
-    ///
-    /// 适用场景：WebSocket 自然断开后回到 AppEvent。例：同 id -> 清空。
-    pub fn finish_remote_output_session(&mut self, session_id: u64) {
-        if self
-            .remote_session
-            .as_ref()
-            .is_some_and(|session| session.session_id == session_id)
-        {
-            self.remote_session = None;
-        }
-    }
-
     /// 按 remote 浏览器视口同步 agent terminal grid。
     pub fn resize_remote_grid(&mut self, cols: u16, lines: u16) {
         self.backend.resize_cells(cols, lines);
@@ -2754,21 +2197,6 @@ impl WorkspaceTerminalHost {
             self.tui_output_tx
                 .send_modify(|sequence| *sequence = sequence.wrapping_add(1));
         }
-    }
-
-    /// 将当前 Web 会话的全屏滚轮交给现有终端输入路径。
-    /// 例：当前会话、delta=3、cell=(46,13) -> 在该 TUI pane 上滚三行。
-    pub fn scroll_remote(&mut self, session_id: u64, delta: i32, pointer_cell: Option<(u16, u16)>) {
-        if self
-            .remote_session
-            .as_ref()
-            .is_none_or(|session| session.session_id != session_id)
-        {
-            return;
-        }
-        // 请求排队期间可能退出 TUI 或被桌面抢占。
-        // backend 会重新读取 mode，按鼠标报告或 alternate scroll 编码。
-        self.backend.scroll_remote(delta, pointer_cell);
     }
 
     /// 在同进程 TUI 中滚动 terminal，不要求 WebSocket session 所有权。
@@ -2798,20 +2226,6 @@ impl WorkspaceTerminalHost {
         row: u16,
     ) {
         self.backend.send_tui_mouse(kind, modifiers, column, row);
-    }
-
-    /// Sends one whitelisted key from the currently owning Web session.
-    ///
-    /// Example: current session + `Up` -> terminal receives CSI A.
-    pub fn send_remote_key(&mut self, session_id: u64, key: TerminalRemoteKey) {
-        if self
-            .remote_session
-            .as_ref()
-            .is_none_or(|session| session.session_id != session_id)
-        {
-            return;
-        }
-        self.send_remote_key_direct(key);
     }
 
     /// Sends one whitelisted key without requiring ownership of terminal rendering.
@@ -3010,19 +2424,6 @@ impl WorkspaceTerminalHost {
     /// 适用场景：workspace 已关闭、历史 sidecar 已删除。例：关闭 `/repo` -> 不留 `terminal.txt`。
     pub fn discard_history(&mut self) {
         self.persist_history = false;
-    }
-
-    pub fn remote_output_connected(&self) -> bool {
-        self.remote_session.is_some()
-    }
-
-    /// 从 egui 抢占 remote WebSocket，并恢复本地 terminal 绘制。
-    ///
-    /// 适用场景：用户点击占位里的抢占按钮。例：占用 -> 发送断开并清空。
-    pub fn disconnect_remote_output_session(&mut self) {
-        if let Some(session) = self.remote_session.take() {
-            let _ = session.disconnect_tx.send(true);
-        }
     }
 
     pub fn take_abnormal_agent_exit(&mut self) -> Option<AgentProcessExit> {

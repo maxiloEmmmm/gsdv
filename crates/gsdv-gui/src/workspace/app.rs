@@ -70,8 +70,7 @@ use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
     AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute,
     TerminalFileLineClick, TerminalInputShortcutScope, TerminalOutputClick,
-    TerminalRemoteKey, TerminalRemoteOutputSource, TerminalRemoteOutputState,
-    TerminalRemoteSnapshot, TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind,
+    TerminalRemoteKey, TerminalRuntimeEvent, TerminalRuntimeEventKind,
     TerminalRuntimeEventSink, TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind,
     TerminalWorkspaceMetadata, agent_input_bytes_from_events_with_kitty_protocol,
     classify_terminal_output_path_click, classify_tui_terminal_output_path_click,

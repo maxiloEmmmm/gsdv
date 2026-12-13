@@ -54,23 +54,6 @@ pub(super) fn agent_stopped_panel(ui: &mut Ui, language: AppLanguage) -> bool {
     start_requested
 }
 
-/// 绘制 remote WebSocket 占用 Agent terminal 时的本地占位。
-fn terminal_remote_connected_panel(ui: &mut Ui) -> bool {
-    let mut reclaim = false;
-    ui.centered_and_justified(|ui| {
-        ui.vertical_centered(|ui| {
-            ant::typography(ui, ant::TextKind::Secondary, "web连线中...");
-            let icon = ant::OfficialIcon::find("rollback", ant::IconStyle::Outlined)
-                .expect("official rollback icon");
-            let response = ant::tooltip(ui.add(ant::Button::icon_only("抢占", icon)), "抢占");
-            if response.clicked() {
-                reclaim = true;
-            }
-        });
-    });
-    reclaim
-}
-
 /// 在终端右键菜单绘制快捷回复。示例：点击自定义回复 -> 返回原始文本。
 pub(super) fn agent_quick_reply_menu<'a>(ui: &mut Ui, custom: &'a str) -> Option<&'a str> {
     let mut selected = None;
@@ -296,7 +279,7 @@ impl GsdvGuiApp {
         let slot_accepts_input = force_input || focused_slot.as_ref() == Some(&agent_slot);
         let accept_input = slot_accepts_input && self.center_surface_accepts_keyboard_input();
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
-        // 面板里的 mermaid 图拿着键盘时不抢回焦点；终端没焦点也就不读按键（见 `TerminalHost::ui`）。
+        // 面板里的 mermaid 图拿着键盘时不抢回焦点；终端没焦点也就不读按键（见 `DesktopTerminal::ui`）。
         let request_focus = accept_input && !self.agent_terminal_yields_to_panel_diagram(ui.ctx());
         self.respawn_exited_agent_terminal_host(ui.ctx(), &agent_slot);
         let spawn_key = TerminalSpawnKey {
@@ -362,16 +345,6 @@ impl GsdvGuiApp {
             return;
         };
         let terminal_size = Vec2::new(ui.available_width(), ui.available_height().max(1.0));
-        if host.remote_output_connected() {
-            let reclaim = ui
-                .allocate_ui(terminal_size, terminal_remote_connected_panel)
-                .inner;
-            if reclaim {
-                host.disconnect_remote_output_session();
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
         let theme_mode = self.ctl.workspace.theme_mode;
         let terminal_font_size =
             terminal_font_size_for_kind(&self.font_settings, TerminalSurfaceKind::Agent);
