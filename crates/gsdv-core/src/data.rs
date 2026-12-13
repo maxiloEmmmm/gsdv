@@ -2435,7 +2435,8 @@ fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
 /// 直接 `fs::write` 会先截断再写：进程被杀、磁盘满或另一个 gsdv 进程同时读时会得到半截
 /// JSON，而 [`load_store`] 解析失败就回退默认值，下一次保存便把所有 workspace 与设置清空。
 /// 目标文件被设成只读时尊重它，返回 `PermissionDenied` 而不是用 rename 绕过。
-pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+/// 例：`(store, "{..}")` -> store 要么是旧内容、要么是完整新内容。
+pub fn write_file_atomic(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
     static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
@@ -2452,7 +2453,7 @@ pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
     let result = (|| {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(content.as_bytes())?;
+        file.write_all(content.as_ref())?;
         file.sync_all()?;
         fs::rename(&tmp, path)
     })();

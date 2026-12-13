@@ -284,7 +284,8 @@ fn migrate_project_tasks(project_dir: &Path) -> Result<(), String> {
             target
         };
         if next_content != content {
-            atomic_write(&final_path, next_content.as_bytes())?;
+            crate::data::write_file_atomic(&final_path, &next_content)
+                .map_err(|error| format!("failed to write {}: {error}", final_path.display()))?;
         }
     }
     Ok(())
@@ -344,34 +345,6 @@ pub fn migrate_legacy_step_content(content: &str) -> Result<String, String> {
     } else {
         Ok(content.to_string())
     }
-}
-
-/// 使用同目录临时文件原子覆盖业务 sidecar 或 Markdown。
-///
-/// 适用场景：迁移中断不能留下半份 JSON/Markdown。例：`bytes -> temp -> rename`。
-fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("path parent not found: {}", path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
-    let temp = parent.join(format!(
-        ".{}.gsdv-{:016x}",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("workflow"),
-        rand::random::<u64>()
-    ));
-    fs::write(&temp, content)
-        .map_err(|error| format!("failed to write {}: {error}", temp.display()))?;
-    fs::rename(&temp, path).map_err(|error| {
-        let _ = fs::remove_file(&temp);
-        format!(
-            "failed to replace {} with {}: {error}",
-            path.display(),
-            temp.display()
-        )
-    })
 }
 
 /// 判断路径是否属于 workspace 的 workflow 规范目录。
@@ -968,7 +941,8 @@ pub fn save_local_workflow_agent_sidecar(
             parent.display()
         ));
     }
-    atomic_write(&absolute, &content)
+    crate::data::write_file_atomic(&absolute, &content)
+        .map_err(|error| format!("failed to write {}: {error}", absolute.display()))
 }
 
 /// 序列化指定路径管理的 Workflow Agent；无记录返回 None。
