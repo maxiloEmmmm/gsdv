@@ -167,7 +167,8 @@ relative to its parent box's reference point, and `width`, `height`,
 (§619–§637): glue set with TeX's rounding of the running total
 (`cur_g`, `cur_glue`), `shift_amount`, running rule dimensions resolved;
 leaders are marked (`Leaders { kind, content }`, a box leader keeps its
-box as the glue's child) but not replicated. `x` grows to the right, `y`
+box, positioned for one copy, as the glue's child; the tree does not
+replicate it). `x` grows to the right, `y`
 downwards; a node occupies `[x, x+width] × [y-height, y+depth]` (vertical
 glue and kerns: their top, extending `depth` down). Fonts carry the TFM
 name, design size and size. A `\special` (a whatsit of subtype
@@ -182,7 +183,11 @@ exactly as §1368 `special_out` would write it to the DVI file
   (top-left) and `DrawItem::Special { x, y, special }` (the current point)
   in absolute sp, in drawing order. Rules TeX would not draw
   (non-positive width or total height) are left out; rule leaders are one
-  rule over their glue; box leaders are not replicated.
+  rule over their glue; box leaders repeat their box over the glue as
+  `hlist_out`/`vlist_out` ship them (§626–§628, §635–§637: aligned copies
+  start at a multiple of the box size from the enclosing box's edge,
+  centered and expanded ones share out the rest), e.g. the shaft of
+  amsmath's `\xrightarrow` and `\overrightarrow`.
 - `MathBox::hit(x, y)` returns the innermost box, glyph or rule whose
   rectangle contains the point (the one drawn last where siblings
   overlap), with its absolute reference point and depth.
@@ -321,4 +326,3 @@ reference ships out.
 - A formula that loops without using memory (`\def\a{\a}\a`) returns
   only when the host interrupts it (`Engine::interrupt_handle`); texmath
   sets no time limit itself.
-- Box leaders are not replicated in `draw_list`.

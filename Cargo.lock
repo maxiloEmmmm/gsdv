@@ -5083,6 +5083,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "texpaint"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "texbundle",
+ "texmath",
+ "type1",
+]
+
+[[package]]
 name = "texware"
 version = "0.1.0"
 

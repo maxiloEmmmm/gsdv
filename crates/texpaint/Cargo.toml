@@ -1,0 +1,15 @@
+[package]
+name = "texpaint"
+version = "0.1.0"
+edition = "2024"
+description = "Formula painting for texmath: glyph outlines and rules into an exact-area 8-bit coverage image"
+
+[dependencies]
+texmath = { path = "../texmath" }
+type1 = { path = "../type1" }
+
+[dev-dependencies]
+# examples/render: the formula corpus (corpus.jsonl) and the embedded TeX
+# runtime (snapshot, Type 1 fonts).
+serde_json = "1"
+texbundle = { path = "../texbundle" }

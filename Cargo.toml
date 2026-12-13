@@ -26,6 +26,7 @@ members = [
     "crates/texmath",
     "crates/type1",
     "crates/texbundle",
+    "crates/texpaint",
 ]
 
 [workspace.dependencies]
