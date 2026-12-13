@@ -1,0 +1,13 @@
+[package]
+name = "texbundle"
+version = "0.1.0"
+edition = "2024"
+description = "The TeX runtime shipped inside gsdv: LaTeX sources, TFMs and Type 1 fonts, unmodified, with in-memory INITEX"
+
+[dependencies]
+texmath = { path = "../texmath" }
+# Only inflate/deflate to and from Vec (`with-alloc`); no simd adler, no std feature needed.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[build-dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
