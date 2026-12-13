@@ -146,7 +146,7 @@ impl Globals {
             self.pseudo_close(); // etex.ch
         } else if self.cur_input.name_field > 17 {
             let i = self.cur_input.index_field;
-            a_close(&mut self.input_file[i]); // forget it
+            self.fs.a_close(&mut self.input_file[i]); // forget it
         }
         self.pop_input();
         self.in_open -= 1;

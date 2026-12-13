@@ -4,8 +4,13 @@
 //! - [`FileSystem`]: where §27's `a_open_in`/`b_open_in`/`w_open_in` and
 //!   the `*_open_out` routines find and put files — in-memory files of the
 //!   host (shared by every engine cloned from one snapshot, plus the
-//!   engine's own), an optional directory on disk, and disk or discarded
-//!   output. `\pdffilesize` (pdftex.web §497) looks files up the same way.
+//!   engine's own), an optional directory on disk, and output on disk, in
+//!   memory or discarded; §28's close routines hand a closed in-memory
+//!   output file to the engine's own files. `\pdffilesize` (pdftex.web
+//!   §497) looks files up the same way.
+//! - `interrupt_signal` (a `Globals` field): §96's `interrupt` raised by
+//!   another thread of the host, as an operating system's interrupt
+//!   handler would raise it; `check_interrupt` takes it over.
 //! - [`Terminal`]: what §33's `t_open_in`/`t_open_out` connect to.
 //! - [`ErrorRecord`]: every error that starts with `print_err` (§73) is
 //!   recorded with its message, its help (§79, or `\errhelp`, §1283) and
@@ -19,7 +24,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -40,6 +45,11 @@ pub enum OutputTarget {
     Disk,
     /// Every output file opens and its contents are dropped.
     Discard,
+    /// Every output file opens in memory; when it is closed (§28) it
+    /// becomes [`FileSystem::local`]`[name]` (replacing a file of that
+    /// name), where the input routines and the host find it. An INITEX
+    /// run dumps its format this way without touching the disk.
+    Memory,
 }
 
 /// System-dependent (§27): the files TeX can open.
@@ -48,12 +58,14 @@ pub enum OutputTarget {
 /// disk; output goes to `output`. The default is the working directory
 /// on disk for both, as tex.web has it.
 /// Example: `FileSystem { shared: Arc::new(files), dir: None, output: OutputTarget::Discard, .. }`
-/// runs without touching the disk.
+/// runs without touching the disk; with `OutputTarget::Memory` its output
+/// files end up in `local`.
 #[derive(Clone, Debug)]
 pub struct FileSystem {
     /// Read-only files shared by every engine cloned from one snapshot.
     pub shared: Arc<MemFiles>,
-    /// Files of this engine only, looked up before `shared`.
+    /// Files of this engine only, looked up before `shared`; closed
+    /// output files land here with [`OutputTarget::Memory`].
     pub local: MemFiles,
     /// Directory for disk input and disk output; `None` disables disk
     /// input. The default is the working directory (`""`).
@@ -75,6 +87,18 @@ impl Default for FileSystem {
     }
 }
 
+/// System-dependent (§516, host layer): the key of file `path` among the
+/// in-memory files, which lie in the working directory: a leading `./`
+/// names the same file, as on disk. latex.ltx probes `./texsys.aux`
+/// right after writing `texsys.aux` to find the directory syntax.
+/// Example: `"./texsys.aux"` -> `"texsys.aux"`; `"a/b.tex"` -> `"a/b.tex"`.
+fn mem_key(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path
+}
+
 /// Where an input name was found.
 enum Found {
     /// An in-memory file.
@@ -87,7 +111,8 @@ impl FileSystem {
     /// Finds input file `path`: memory first, then disk (a regular file).
     /// Example: `"a.tex"` in `local` -> `Some(Found::Mem(..))`.
     fn find(&self, path: &str) -> Option<Found> {
-        if let Some(d) = self.local.get(path).or_else(|| self.shared.get(path)) {
+        let key = mem_key(path);
+        if let Some(d) = self.local.get(key).or_else(|| self.shared.get(key)) {
             return Some(Found::Mem(d.clone()));
         }
         let f = File::open(self.dir.as_ref()?.join(path)).ok()?;
@@ -160,10 +185,11 @@ impl FileSystem {
     }
 
     /// §27 `a_open_out`: open a text file for output.
-    /// Example: writable `"a.log"` -> `true`; `Discard` -> always `true`.
+    /// Example: writable `"a.log"` -> `true`; `Discard`/`Memory` -> always `true`.
     pub fn a_open_out(&self, f: &mut AlphaFile, path: &str) -> bool {
         match self.output {
             OutputTarget::Discard => *f = AlphaFile::Discard,
+            OutputTarget::Memory => *f = AlphaFile::MemOut(MemOut::new(path)),
             OutputTarget::Disk => match File::create(self.out_path(path)) {
                 Ok(fl) => *f = AlphaFile::Out(BufWriter::new(fl)),
                 Err(_) => return false,
@@ -177,6 +203,7 @@ impl FileSystem {
     pub fn b_open_out(&self, f: &mut ByteFile, path: &str) -> bool {
         match self.output {
             OutputTarget::Discard => *f = ByteFile::Discard,
+            OutputTarget::Memory => *f = ByteFile::MemOut(MemOut::new(path)),
             OutputTarget::Disk => match File::create(self.out_path(path)) {
                 Ok(fl) => *f = ByteFile::Out(BufWriter::new(fl)),
                 Err(_) => return false,
@@ -190,12 +217,56 @@ impl FileSystem {
     pub fn w_open_out(&self, f: &mut WordFile, path: &str) -> bool {
         match self.output {
             OutputTarget::Discard => *f = WordFile::Discard,
+            OutputTarget::Memory => *f = WordFile::MemOut(MemOut::new(path)),
             OutputTarget::Disk => match File::create(self.out_path(path)) {
                 Ok(fl) => *f = WordFile::Out(BufWriter::new(fl)),
                 Err(_) => return false,
             },
         }
         true
+    }
+
+    /// Hands a closed in-memory output file to `local` (§28, host layer).
+    /// Example: `MemOut { path: "a.log", data: b"x" }` -> `local["a.log"] = "x"`.
+    fn keep(&mut self, m: MemOut) {
+        self.local
+            .insert(mem_key(&m.path).to_string(), Arc::from(m.data));
+    }
+
+    /// §28 `a_close`: close a text file (flushing output first); an
+    /// in-memory output file becomes `local[name]`.
+    /// Example: `a_close(&mut log_file)` -> `log_file` is `Closed`.
+    pub fn a_close(&mut self, f: &mut AlphaFile) {
+        f.flush();
+        if let AlphaFile::MemOut(m) = std::mem::take(f) {
+            self.keep(m);
+        }
+    }
+
+    /// §28 `b_close`: close a binary file (flushing output first); an
+    /// in-memory output file becomes `local[name]`.
+    /// Example: `b_close(&mut dvi_file)` -> `dvi_file` is `Closed`.
+    pub fn b_close(&mut self, f: &mut ByteFile) {
+        match std::mem::take(f) {
+            ByteFile::Out(mut w) => {
+                let _ = w.flush();
+            }
+            ByteFile::MemOut(m) => self.keep(m),
+            _ => {}
+        }
+    }
+
+    /// §28 `w_close`: close a word file (flushing output first); an
+    /// in-memory output file becomes `local[name]`.
+    /// Example: after `\dump` to memory, `w_close` -> `local["latex.fmt"]`.
+    pub fn w_close(&mut self, f: &mut WordFile) {
+        match std::mem::take(f) {
+            WordFile::Out(mut w) => {
+                let _ = w.flush();
+            }
+            WordFile::MemOut(m) => self.keep(m),
+            _ => {}
+        }
     }
 
     /// pdfTeX's `getfilesize` lookup (pdftex.web §497): the size in bytes

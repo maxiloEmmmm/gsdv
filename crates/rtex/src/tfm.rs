@@ -659,7 +659,7 @@ impl Globals {
         }
         // done:
         if file_opened {
-            b_close(&mut self.tfm_file);
+            self.fs.b_close(&mut self.tfm_file);
         }
         g
     }

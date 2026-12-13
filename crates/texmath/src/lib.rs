@@ -12,6 +12,8 @@
 //!   a point.
 //! - [`MathError`]: `Incomplete`, `Error` or `Fatal`, with TeX's message,
 //!   help and the position in the source.
+//! - [`build_format`]: INITEX in memory, dumping the format (`latex.fmt`)
+//!   that a snapshot loads, without touching the disk.
 //!
 //! See `README.md` for the lifecycle, memory use and the rules.
 
@@ -19,6 +21,7 @@ mod classify;
 mod draw;
 mod engine;
 mod extract;
+mod format;
 mod hit;
 mod mathbox;
 mod placement;
@@ -30,7 +33,8 @@ pub use classify::{
     incomplete_reason,
 };
 pub use draw::DrawItem;
-pub use engine::Engine;
+pub use engine::{Engine, INTERRUPTED};
+pub use format::{FormatError, build_format};
 pub use hit::Hit;
 pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
 pub use placement::Mode;

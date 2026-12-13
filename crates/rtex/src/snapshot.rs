@@ -54,6 +54,7 @@ impl Clone for Globals {
     /// `str_start` copied over their used ranges only (module comment);
     /// only those ranges' pages of the big arrays become resident.
     /// Panics if a file is open on disk (`io::AlphaFile`'s `clone`).
+    /// The clone has no `interrupt_signal` (the host attaches its own).
     /// Example: the LaTeX snapshot (333816 of 5000001 `mem` words in the
     /// two regions) -> an equal engine with 2.7 MB of `mem` resident.
     fn clone(&self) -> Globals {
@@ -95,6 +96,9 @@ impl Clone for Globals {
             use_err_help: self.use_err_help,
             interrupt: self.interrupt,
             ok_to_interrupt: self.ok_to_interrupt,
+            // host: a clone is another engine; a signal meant for this one
+            // must not stop it, so its host attaches a signal of its own
+            interrupt_signal: None,
             arith_error: self.arith_error,
             remainder: self.remainder,
             temp_ptr: self.temp_ptr,

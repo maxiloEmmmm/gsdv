@@ -175,7 +175,7 @@ fn setup_source(preamble: &str) -> String {
 
 /// Quiets the panic hook for rtex's `JumpOut` unwinding (§81), once per
 /// process. Example: two snapshots install it once.
-fn install_hook_once() {
+pub(crate) fn install_hook_once() {
     static HOOK: Once = Once::new();
     HOOK.call_once(install_jump_out_hook);
 }

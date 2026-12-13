@@ -23,6 +23,13 @@ match engine.typeset(r"\frac{a}{b}", Mode::Inline) {
 
 ## Lifecycle
 
+- **Format** (`build_format(&files, "latex.ltx")`): optional, once per
+  process when no prebuilt `latex.fmt` is at hand. rtex's INITEX in
+  extended mode (`*latex.ltx`, as `rtex_latex_format.sh` runs it on disk)
+  reads every file from `files` and dumps the format into memory (rtex's
+  `OutputTarget::Memory`); the bytes go to `Snapshot::new`. Nothing
+  touches the disk. The first error ends the run (`FormatError` with the
+  terminal output and the errors), since there is no terminal to ask.
 - **Snapshot** (`Snapshot::new(fmt, files, preamble)`): once per process.
   rtex loads the format (`latex.fmt` as dumped by rtex's INITEX, given as
   bytes) and reads the preamble and `\begin{document}` in batch mode. All
@@ -43,9 +50,20 @@ match engine.typeset(r"\frac{a}{b}", Mode::Inline) {
   can carry counters over with `Engine::counter`.
 - **Parallel documents**: one engine per document, each restored from the
   same snapshot once.
+- **Interrupt** (`Engine::interrupt_handle()`, an `Arc<AtomicBool>`):
+  another thread (a host's watchdog with a time limit) stores `true`
+  while `typeset` runs; rtex takes it at its next interrupt check (§96;
+  every macro expansion that ends checks), TeX reports `! Interruption`
+  (§98) and, with no terminal to ask, stops (§71, §93). The call returns
+  `MathError::Fatal` with the message `INTERRUPTED` (`Interruption (time
+  limit)`) located where TeX was reading, and the snapshot is restored as
+  for every fatal error. `typeset` lowers the signal when it starts, so a
+  watchdog that fires after a call has returned does not stop the next
+  one; the handle stays valid over restores (a restored engine gets the
+  same signal; rtex's clone itself never shares one).
 
-Measured by the corpus run (release build, one machine): snapshot
-(format + preamble) ≈ 60 ms; a new engine ≈ 7 ms; restoring an engine
+Measured by the corpus run (release build, one machine): the format in
+memory (`build_format`) ≈ 0.2 s; snapshot (format + preamble) ≈ 60 ms; a new engine ≈ 7 ms; restoring an engine
 ≈ 6 ms; **typesetting one formula with a reused engine ≈ 0.05 ms** on
 average (1073 calls on the 669 normal corpus samples, fonts already
 loaded). Timings are recorded by `texmath_corpus.sh`, not optimized.
@@ -202,8 +220,15 @@ lone `\` (which TeX reads as a control space); otherwise it typesets.
 ## Acceptance (`tests/e2e/third_party/texmath_corpus.sh`)
 
 The script builds `latex.fmt` with this tree's rtex (`rtex_latex_format.sh`)
-and runs `examples/corpus` on the formula corpus (818 samples):
+and runs `examples/corpus` on the formula corpus (818 samples). The
+example builds the format again in memory (`build_format`) and typesets
+with that one:
 
+- the in-memory format and the disk-built one give the same results on
+  all 818 samples (one engine each, box trees and errors); the summary
+  reports how many format words differ (none in the same minute: only
+  the time of the run, §241, which `\time` keeps in `eqtb`, and the date
+  in the format's name can differ) and the INITEX time (≈ 0.2 s);
 - 669/669 normal samples typeset, and 669/669 have the reference's
   wd/ht/dp to the sp (main box and, for displays, the `\displaystyle`
   hbox; the 7 displays whose hbox fails in the reference fail here too);
@@ -223,10 +248,15 @@ and runs `examples/corpus` on the formula corpus (818 samples):
   with LaTeX` (and likewise for `≤`, `°`, `温`);
 - `\def\a{\a\a}\a` (input stack overflow) and an `\end` inside a formula
   are Fatal, after which the engine typesets the next formula and the
-  document's definitions are gone.
+  document's definitions are gone;
+- `\def\a{\a}\a`, which loops without using memory, is stopped by a
+  watchdog thread through the interrupt handle after 200 ms: Fatal
+  `Interruption (time limit)` within 2 s, then `\frac{a}{b}` has the
+  reference's size, also after a stale signal raised between calls.
 
 ## Limits
 
-- A formula that loops without using memory (`\def\a{\a}\a`) never
-  returns; there is no time budget.
+- A formula that loops without using memory (`\def\a{\a}\a`) returns
+  only when the host interrupts it (`Engine::interrupt_handle`); texmath
+  sets no time limit itself.
 - Box leaders are not replicated in `draw_list`.
