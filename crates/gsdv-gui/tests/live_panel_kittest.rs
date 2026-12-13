@@ -5,14 +5,15 @@
 mod common;
 
 use common::*;
-use egui::Key;
+use egui::{Key, Modifiers};
 use serde_json::json;
 use std::sync::mpsc;
 
-/// Open a panel whose row of two fixed-width blocks is wider than the dock, scroll it with a
-/// horizontal wheel, then hide it with F3 and show it again.
+/// Open a panel whose row of two fixed-width blocks is wider than the dock, scroll it sideways
+/// with Shift+wheel and with a horizontal wheel, then hide it with F3 and show it again.
 ///
-/// Example: `Lemon` visible, `Walnut` off-screen -> wheel left -> `Walnut` visible, `Lemon` gone;
+/// Example: `Lemon` visible, `Walnut` off-screen -> Shift+wheel down -> `Walnut` visible, `Lemon`
+/// gone -> Shift+wheel up -> back; wheel left -> `Walnut` visible, `Lemon` gone;
 /// F3 -> no panel text; F3 -> panel back; the stub agent's PTY saw none of it.
 #[test]
 fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
@@ -61,6 +62,17 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
         find(&gui, "Walnut").is_none(),
         "east block visible before scrolling"
     );
+
+    // Shift+wheel down over the panel scrolls sideways (egui turns it horizontal); Shift+wheel up
+    // brings the west block back.
+    wheel_with(&mut gui, left.center(), 0.0, -1200.0, Modifiers::SHIFT);
+    wait_for(&mut gui, "east block after Shift+wheel", 20, |h| {
+        (find(h, "Walnut field").is_some() && find(h, "Lemon field").is_none()).then_some(())
+    });
+    wheel_with(&mut gui, left.center(), 0.0, 1200.0, Modifiers::SHIFT);
+    wait_for(&mut gui, "west block after Shift+wheel up", 20, |h| {
+        (find(h, "Lemon field").is_some() && find(h, "Walnut field").is_none()).then_some(())
+    });
 
     // A horizontal wheel over the panel moves the canvas left: the east block comes into view.
     wheel(&mut gui, left.center(), -1200.0, 0.0);

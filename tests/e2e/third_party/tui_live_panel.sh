@@ -126,7 +126,7 @@ wait_for 'failed · exit 5'
 snapshot 03-failed-tab
 
 # 3. Default panel for a plain command with --panel: elapsed time, output tail, final status.
-gsdv_client watch --panel --id slow --title 'slow job' -- sh -c 'echo step-one; sleep 2; echo done' >"$tmp_dir/slow.out" &
+gsdv_client watch --panel --id slow --title 'slow job' -- sh -c 'echo step-one; sleep 4; echo done' >"$tmp_dir/slow.out" &
 watch_pid=$!
 wait_for 'slow job'
 wait_for 'step-one'
@@ -236,15 +236,29 @@ wait_for 'westword'
 wait_for '↔ 1-'
 if capture | grep -F 'eastword' >/dev/null; then fail "east block visible before scrolling"; fi
 snapshot 10-canvas-left
-# Shift+wheel down (SGR button 64 + shift 4 + down 1) scrolls right, like the directory picker.
-for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
-wait_for 'eastword'
-if capture | grep -F 'westword' >/dev/null; then fail "west block visible after scrolling right"; fi
-snapshot 11-canvas-right
-# Horizontal wheel left (button 66) scrolls back.
-for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<66;150;20M'; done
-wait_for 'westword'
-wait_gone 'eastword'
+# Every way a terminal delivers sideways scrolling moves the canvas: `wheel_x <right> <left>` sends
+# eight SGR reports of each button over the panel and checks the east block comes into view, then
+# the west block comes back.
+wheel_x() {
+  for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$1"';150;20M'; done
+  wait_for 'eastword'
+  if capture | grep -F 'westword' >/dev/null; then fail "west block visible after button $1"; fi
+  for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$2"';150;20M'; done
+  wait_for 'westword'
+  wait_gone 'eastword'
+}
+# Shift+wheel down / up (64 + shift 4 + down 1 / up 0), like the directory picker.
+wheel_x 69 68
+snapshot 11-canvas-shift-wheel
+# Horizontal wheel (66 left / 67 right: tilt wheels, trackpads).
+wheel_x 67 66
+# Horizontal wheel with Shift held (70 / 71): macOS turns Shift+wheel into a horizontal wheel.
+wheel_x 71 70
+# A kitty-protocol terminal reports the Shift press itself first (output freezes for a native
+# selection); the wheel that follows still scrolls and repaints.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[57441;2u'
+wheel_x 69 68
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[57441;1:3u'
 snapshot 12-canvas-back
 # Without declared widths the row fits the visible width again (no horizontal indicator).
 gsdv_client panel set --id wide --block west --json '{"width":null}' >/dev/null
