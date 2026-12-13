@@ -429,6 +429,7 @@ impl GsdvGuiApp {
                     view.markdown_preview_max_scroll_y = 0.0;
                 }
                 self.sync_document_charts(index);
+                self.sync_document_math(index);
                 self.request_document_local_images(index);
             }
             AppEvent::MarkdownChartPrepared {
@@ -488,6 +489,16 @@ impl GsdvGuiApp {
             } => {
                 self.apply_diagram_relaid(owner, id, &job, result);
             }
+            AppEvent::MathTypeset {
+                target,
+                generation,
+                results,
+            } => self.apply_math_typeset(target, generation, results),
+            AppEvent::MathUnavailable {
+                target,
+                generation,
+                reason,
+            } => self.apply_math_unavailable(target, generation, reason),
 
             AppEvent::DocumentLoaded {
                 ws,
@@ -528,6 +539,8 @@ impl GsdvGuiApp {
                         view.editor = Default::default();
                         // 新文档的图不从上一篇的同序号图过渡。
                         view.markdown_charts.forget_diagrams();
+                        // 也不沿用上一篇同序号公式的旧结果。
+                        view.markdown_math = Default::default();
                         document.text = text;
                         true
                     }
@@ -545,6 +558,7 @@ impl GsdvGuiApp {
                     view.markdown_editor_max_scroll_y = 0.0;
                 }
                 self.sync_document_charts(index);
+                self.sync_document_math(index);
                 self.request_document_local_images(index);
             }
 

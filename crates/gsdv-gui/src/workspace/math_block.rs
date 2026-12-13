@@ -1,0 +1,183 @@
+//! 块公式（`$$…$$`、```` ```math ````）在预览里的显示：排好的居中画（比内容宽时可横向滚动），
+//! 排版中 / 未写完显示淡色源码，出错显示错误框（标题是 TeX 的消息，源码从出错位置起加下划线）。
+
+use crate::workspace::markdown_math::{MarkdownMath, MathView};
+use crate::workspace::markdown_preview::{MathBlock, error_note, render_code_block};
+use crate::workspace::math_paint::{self, Formula};
+use crate::workspace::theme;
+use eframe::egui::{
+    self, Color32, FontId, Frame, Label, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
+    TextFormat, Ui, Vec2, text::LayoutJob,
+};
+use texmath::MathError;
+
+/// 块公式上下各留的空白（point）。
+const DISPLAY_PADDING: f32 = 4.0;
+
+/// texmath 排块公式的行宽（TeX pt）：导言区 `article` 10pt 的 `\linewidth`。TeX 在这一行里居中公式、
+/// 把编号放到行的右端；盒子的宽只到公式（或编号）的右端，所以居中的是这一行而不是盒子。
+const DISPLAY_LINE_WIDTH_PT: f32 = 345.0;
+
+/// 画一个块公式；`size` 是正文字号（每 TeX pt = `size / 10` point），`math` 为 `None` 时按代码块显示源码。
+/// 示例：排好的 `\int_0^1 f` -> 在 `width` 内水平居中的公式。
+pub(crate) fn render_math_block(
+    ui: &mut Ui,
+    block: &MathBlock,
+    size: f32,
+    width: f32,
+    mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
+) {
+    let Some(math) = math else {
+        render_code_block(ui, Some("math"), &block.source, width, mode);
+        return;
+    };
+    match math.view(block.ordinal) {
+        MathView::Ready(formula) => render_display(ui, block.ordinal, formula, size, width, mode),
+        MathView::Pending => render_source(ui, &block.source, "", width, mode),
+        MathView::Failed(MathError::Incomplete(_)) => {
+            render_source(ui, &block.source, "…", width, mode)
+        }
+        MathView::Failed(error) => render_error(ui, &block.source, error, width, mode),
+        MathView::Unavailable(reason) => render_source(ui, &block.source, "", width, mode)
+            .on_hover_text(format!("formula rendering unavailable: {reason}")),
+    };
+}
+
+/// 排好的块公式：TeX 排它的那一行（[`DISPLAY_LINE_WIDTH_PT`]，公式已在行内居中）在 `width` 内居中；
+/// 比 `width` 宽时放进横向滚动区，左对齐。
+/// 示例：正文 15pt（行宽 517.5）、`width` 800 -> 行左端距左边 141.25。
+fn render_display(
+    ui: &mut Ui,
+    ordinal: usize,
+    formula: &Formula,
+    size: f32,
+    width: f32,
+    mode: theme::ThemeMode,
+) -> egui::Response {
+    let scale = size / 10.0;
+    let box_size = formula.size(scale);
+    let height = box_size.height + box_size.depth + 2.0 * DISPLAY_PADDING;
+    let line_width = (DISPLAY_LINE_WIDTH_PT * scale).max(box_size.width);
+    let color = theme::markdown_text_for(mode);
+    let paint = |ui: &mut Ui, area_width: f32| {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(area_width, height), Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let ppp = ui.pixels_per_point();
+            let left = rect.left() + ((area_width - line_width) * 0.5).max(0.0);
+            let baseline = rect.top() + DISPLAY_PADDING + box_size.height;
+            let origin = Pos2::new((left * ppp).round() / ppp, (baseline * ppp).round() / ppp);
+            math_paint::paint_formula(ui.painter(), formula, origin, scale, color);
+        }
+        response
+    };
+    if line_width <= width {
+        return paint(ui, width);
+    }
+    ScrollArea::horizontal()
+        .id_salt(("markdown-math-display", ordinal))
+        .max_width(width)
+        .show(ui, |ui| paint(ui, line_width))
+        .inner
+}
+
+/// 淡色等宽源码块（排版中、未写完、资源不可用），`suffix` 接在源码后面（未写完时是 `…`）。
+/// 示例：`render_source(ui, "\\frac{a}{", "…", 600, mode)` -> 一块淡色的 `\frac{a}{…`。
+fn render_source(
+    ui: &mut Ui,
+    source: &str,
+    suffix: &str,
+    width: f32,
+    mode: theme::ThemeMode,
+) -> egui::Response {
+    Frame::new()
+        .fill(ui.visuals().code.bg_color)
+        .stroke(Stroke::new(1.0, theme::muted_for(mode).gamma_multiply(0.45)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(80.0));
+            ui.add(
+                Label::new(
+                    RichText::new(format!("{}{suffix}", source.trim_end_matches('\n')))
+                        .font(FontId::new(13.0, theme::markdown_monospace_font_family()))
+                        .color(theme::muted_for(mode)),
+                )
+                .wrap(),
+            );
+        })
+        .response
+}
+
+/// 出错的块公式：错误框，标题 `formula error · 消息`，等宽源码从出错位置起加下划线；悬停显示帮助与列号。
+/// 示例：`\frac{a}{b}}` -> 标题 `formula error · Too many }'s`，最后的 `}` 带下划线。
+fn render_error(
+    ui: &mut Ui,
+    source: &str,
+    error: &MathError,
+    width: f32,
+    mode: theme::ThemeMode,
+) -> egui::Response {
+    let danger = theme::danger_for(mode);
+    let diagnostic = error.diagnostic();
+    Frame::new()
+        .fill(danger.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, danger.gamma_multiply(0.45)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width((width - 22.0).max(60.0));
+            ui.add(
+                Label::new(
+                    RichText::new(format!("formula error · {}", diagnostic.message))
+                        .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
+                        .color(danger.gamma_multiply(0.8)),
+                )
+                .truncate(),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(underlined_source(
+                    source,
+                    diagnostic.position,
+                    theme::text_for(mode),
+                    danger,
+                ))
+                .wrap(),
+            );
+        })
+        .response
+        .on_hover_text(error_note(error))
+}
+
+/// 源码排版：`position`（字符偏移，TeX 读到的位置）之后的部分加红色下划线；
+/// 位置在末尾时给最后一个字符加。
+/// 示例：`("a}b", 2)` -> `a}` 普通，`b` 下划线。
+fn underlined_source(source: &str, position: usize, color: Color32, danger: Color32) -> LayoutJob {
+    let source = source.trim_end_matches('\n');
+    let chars = source.chars().count();
+    let split = position.min(chars.saturating_sub(1));
+    let at = source
+        .char_indices()
+        .nth(split)
+        .map_or(source.len(), |(index, _)| index);
+    let font = FontId::new(13.0, theme::markdown_monospace_font_family());
+    let mut job = LayoutJob::default();
+    job.append(
+        &source[..at],
+        0.0,
+        TextFormat::simple(font.clone(), color),
+    );
+    job.append(
+        &source[at..],
+        0.0,
+        TextFormat {
+            font_id: font,
+            color: danger,
+            underline: Stroke::new(1.0, danger),
+            ..Default::default()
+        },
+    );
+    job
+}

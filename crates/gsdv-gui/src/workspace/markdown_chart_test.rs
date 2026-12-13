@@ -191,7 +191,10 @@ fn render_once(
                 blocks,
                 600.0,
                 theme::ThemeMode::Light,
-                Some(&mut chart_ctx),
+                &mut markdown_preview::PreviewRenderContext {
+                    charts: Some(&mut chart_ctx),
+                    math: None,
+                },
             );
             commands = chart_ctx.finish().0;
         });
@@ -373,7 +376,10 @@ fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<Markdow
                             &blocks,
                             600.0,
                             theme::ThemeMode::Light,
-                            Some(&mut chart_ctx),
+                            &mut markdown_preview::PreviewRenderContext {
+                                charts: Some(&mut chart_ctx),
+                                math: None,
+                            },
                         );
                         commands.extend(chart_ctx.finish().0.into_iter().map(|(_, c)| c));
                         let index = blocks

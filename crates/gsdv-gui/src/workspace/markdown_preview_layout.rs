@@ -4,7 +4,7 @@
 //! 列宽规则与 TUI 相同（`md_layout::allocate_widths`），`gap=` / `min=` 以单元格为单位，
 //! GUI 按 [`md_layout::GUI_PX_PER_CELL`] 换算成像素。
 
-use super::{ChartOccurrences, ChartRenderContext, MarkdownBlock, parse_flow, render_blocks};
+use super::{ChartOccurrences, MarkdownBlock, PreviewRenderContext, parse_flow, render_blocks};
 use crate::workspace::theme;
 use eframe::egui::{
     self, Align, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Stroke, Ui, UiBuilder, Vec2,
@@ -164,7 +164,7 @@ pub(super) fn render_layout(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     match block {
         LayoutBlock::Row(row) => render_row(
@@ -175,7 +175,7 @@ pub(super) fn render_layout(
             depth,
             heading_offsets,
             origin_y,
-            charts,
+            ctx,
         ),
         LayoutBlock::Plain(blocks) => {
             ui.vertical(|ui| {
@@ -188,7 +188,7 @@ pub(super) fn render_layout(
                     depth,
                     heading_offsets,
                     origin_y,
-                    charts,
+                    ctx,
                     None,
                 );
             });
@@ -220,7 +220,7 @@ pub(super) fn render_layout(
                         depth,
                         heading_offsets,
                         origin_y,
-                        charts,
+                        ctx,
                         None,
                     );
                 });
@@ -244,7 +244,7 @@ fn render_row(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     let Some(widths) = row_widths(row, width) else {
         // 太窄：按顺序纵向堆叠，每列占满整行。
@@ -262,7 +262,7 @@ fn render_row(
                     depth,
                     heading_offsets,
                     origin_y,
-                    charts.as_deref_mut(),
+                    ctx,
                     None,
                 );
             }
@@ -312,7 +312,7 @@ fn render_row(
             depth,
             heading_offsets,
             origin_y,
-            charts.as_deref_mut(),
+            ctx,
             None,
         );
         let content = child.min_rect();

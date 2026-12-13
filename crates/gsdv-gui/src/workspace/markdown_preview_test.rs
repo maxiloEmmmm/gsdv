@@ -132,6 +132,7 @@ fn inline_layout_uses_registered_strong_font_family_for_strong_spans() {
                     strong: true,
                     ..Default::default()
                 },
+                math: None,
             }];
 
             let job = inline_layout_job(
@@ -142,7 +143,9 @@ fn inline_layout_uses_registered_strong_font_family_for_strong_spans() {
                 Align::LEFT,
                 theme::ThemeMode::Dark,
                 ui,
-            );
+                None,
+            )
+            .0;
 
             assert_eq!(
                 job.sections[0].format.font_id.family,
@@ -168,6 +171,7 @@ fn inline_layout_makes_strong_and_code_visible_across_themes() {
                             strong: true,
                             ..Default::default()
                         },
+                        math: None,
                     },
                     InlineSpan {
                         text: "code".to_string(),
@@ -175,10 +179,12 @@ fn inline_layout_makes_strong_and_code_visible_across_themes() {
                             code: true,
                             ..Default::default()
                         },
+                        math: None,
                     },
                 ];
 
-                let job = inline_layout_job(&spans, 200.0, 14.0, false, Align::LEFT, mode, ui);
+                let (job, _) =
+                    inline_layout_job(&spans, 200.0, 14.0, false, Align::LEFT, mode, ui, None);
                 assert_ne!(job.sections[0].format.color, theme::markdown_text_for(mode));
                 assert_ne!(job.sections[1].format.color, theme::markdown_text_for(mode));
                 assert_ne!(
