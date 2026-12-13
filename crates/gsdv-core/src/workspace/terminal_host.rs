@@ -2665,15 +2665,27 @@ impl TerminalBackend {
             TerminalTuiMouseKind::Drag => MouseEventKind::Drag(MouseButton::Left),
             TerminalTuiMouseKind::Release => MouseEventKind::Up(MouseButton::Left),
         };
+        self.send_tui_mouse(kind, KeyModifiers::empty(), column, row);
+    }
+
+    /// 把本机 TUI 的一个鼠标事件按子程序请求的模式编码进 PTY（0 基格子，越界夹到最后一列 / 行）。
+    ///
+    /// 适用场景：主键动作、横向滚轮。示例：SGR 下 Shift+横向右滚在 (5, 2) -> `ESC[<71;6;3M`；
+    /// 子程序没开鼠标上报 -> 不发。
+    fn send_tui_mouse(
+        &mut self,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        column: u16,
+        row: u16,
+    ) {
         // 触发条件：crossterm 给出零基字符坐标，编码器同样收零基坐标。
         // 防止回归：点击越过 PTY grid 时夹到最后一列 / 行。
         let column = column.min(self.size.cols.saturating_sub(1));
         let row = row.min(self.size.lines.saturating_sub(1));
         let modes = termframe::input::MouseModes::from_term_mode(*self.term.lock().mode());
         // 模式没开、只开 1000 时的拖动、传统格式坐标放不下：编码器返回 None，不发。
-        if let Some(report) =
-            termframe::input::encode_mouse(kind, KeyModifiers::empty(), column, row, modes)
-        {
+        if let Some(report) = termframe::input::encode_mouse(kind, modifiers, column, row, modes) {
             self.write_bytes(report);
         }
     }
@@ -2864,8 +2876,12 @@ impl WorkspaceTerminalHost {
 
     /// 在同进程 TUI 中滚动 terminal，不要求 WebSocket session 所有权。
     ///
-    /// 适用场景：`gsdv tui` 鼠标滚轮。例：delta=3 -> 向上滚三行。
+    /// 适用场景：`gsdv tui` 鼠标滚轮。`pointer_cell` 是 TUI 给的 0 基格子（Web 路径是 1 基）。
+    /// 例：delta=3 -> 向上滚三行；鼠标模式下 cell (5, 2) -> 三个 `ESC[<64;6;3M`。
     pub fn scroll_direct(&mut self, delta: i32, pointer_cell: Option<(u16, u16)>) {
+        // backend 的滚轮坐标沿用 Web 客户端的 1 基约定；直接传 0 基会把报告报到左上一格。
+        let pointer_cell =
+            pointer_cell.map(|(col, row)| (col.saturating_add(1), row.saturating_add(1)));
         self.backend.scroll_remote(delta, pointer_cell);
         if self.tui_output_tx.receiver_count() > 0 {
             self.tui_output_tx
@@ -2883,6 +2899,20 @@ impl WorkspaceTerminalHost {
         row: u16,
     ) {
         self.backend.send_tui_primary_mouse(kind, column, row);
+    }
+
+    /// 在同进程 TUI 中把一个鼠标事件原样交给开着鼠标上报的子程序（0 基格子），不要求 WebSocket 所有权。
+    ///
+    /// 适用场景：横向滚轮（终端没有横向回滚，只有子程序能用）。示例：`ScrollRight, SHIFT, 5, 2` ->
+    /// SGR `ESC[<71;6;3M`；子程序没开鼠标上报 -> 不发。
+    pub fn send_tui_mouse_direct(
+        &mut self,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        column: u16,
+        row: u16,
+    ) {
+        self.backend.send_tui_mouse(kind, modifiers, column, row);
     }
 
     /// Sends one whitelisted key from the currently owning Web session.
