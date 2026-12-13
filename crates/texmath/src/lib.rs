@@ -1,0 +1,49 @@
+//! Formula typesetting sessions on rtex and real LaTeX: give a formula's
+//! LaTeX source, get the exact box tree TeX builds, or an error that says
+//! whether the input is unfinished (streaming), wrong, or fatal.
+//!
+//! - [`Snapshot`]: the LaTeX format loaded once, the preamble read and the
+//!   document begun; read-only, shared by every engine.
+//! - [`Engine`]: one document. Formulas are set one after the other in
+//!   the same document ([`Engine::typeset`]); [`Engine::begin_document`]
+//!   and fatal errors restore the snapshot.
+//! - [`MathBox`]: the box tree with positions in sp; [`MathBox::draw_list`]
+//!   flattens it into glyphs and rules, [`MathBox::hit`] finds the node at
+//!   a point.
+//! - [`MathError`]: `Incomplete`, `Error` or `Fatal`, with TeX's message,
+//!   help and the position in the source.
+//!
+//! See `README.md` for the lifecycle, memory use and the rules.
+
+mod classify;
+mod draw;
+mod engine;
+mod extract;
+mod hit;
+mod mathbox;
+mod placement;
+mod snapshot;
+mod source;
+
+pub use classify::{
+    Diagnostic, INCOMPLETE, IncompleteRule, LONE_ESCAPE, MathError, OPEN_CONTROL_WORD, OPEN_GROUP,
+    incomplete_reason,
+};
+pub use draw::DrawItem;
+pub use engine::Engine;
+pub use hit::Hit;
+pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
+pub use placement::Mode;
+pub use rtex::host::MemFiles;
+pub use snapshot::{DEFAULT_PREAMBLE, Snapshot, SnapshotError};
+
+/// Compile-time check of the threading contract: one snapshot is shared
+/// by engines on several threads, each engine is moved to one thread.
+const _: fn() = || {
+    /// Requires `Send + Sync`. Example: `shared::<Snapshot>()`.
+    fn shared<T: Send + Sync>() {}
+    /// Requires `Send`. Example: `movable::<Engine>()`.
+    fn movable<T: Send>() {}
+    shared::<Snapshot>();
+    movable::<Engine>();
+};
