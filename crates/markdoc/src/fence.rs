@@ -1,8 +1,7 @@
 //! 围栏代码块的稳定标识与收集：GUI 与 TUI 用同一套规则给块编号，宿主据此保留块的交互状态与后台结果。
 
 use crate::layout;
-use crate::options::parse_options;
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 
 /// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +70,7 @@ fn collect_fenced_sources(
     out: &mut Vec<FencedSource>,
 ) {
     let mut current: Option<(String, String)> = None;
-    for event in Parser::new_ext(markdown, parse_options()) {
+    for event in crate::parse::events(markdown) {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if !info.trim().is_empty() =>

@@ -1,6 +1,6 @@
 //! Markdown 转带类型的终端行（pulldown-cmark），带解析缓存。
 //!
-//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、数学、分隔线，
+//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、公式（粗体 `[公式@gui]` 占位）、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
 //!
 //! 自定义围栏块：实现 [`FencedBlockRenderer`] 可以接管指定语言的围栏代码块（例如 ```` ```chart ````），
@@ -13,8 +13,8 @@ use crate::text::clip_text_to;
 use markdoc::events::{fix_task_items, keep_field_line_breaks, task_marker};
 use markdoc::fence::Occurrences;
 use markdoc::layout;
-use markdoc::options::parse_options;
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
+use markdoc::math::MATH_PLACEHOLDER;
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 /// 行类型。
@@ -217,9 +217,7 @@ fn flow_lines(
     // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut header_rows = 0_usize;
-    for event in keep_field_line_breaks(fix_task_items(
-        Parser::new_ext(markdown, parse_options()).collect(),
-    )) {
+    for event in keep_field_line_breaks(fix_task_items(markdoc::parse::events(markdown))) {
         if let Some((_, source)) = &mut fenced {
             match event {
                 Event::Text(text) => {
@@ -393,15 +391,20 @@ fn flow_lines(
                 out.current.push_str(&text);
                 out.current.push('`');
             }
-            Event::InlineMath(text) => {
-                out.current.push('$');
-                out.current.push_str(&text);
-                out.current.push('$');
-            }
-            Event::DisplayMath(text) => {
-                out.flush(kind);
-                out.current.push_str(&text);
-                out.flush(LineKind::Code);
+            // 终端不绘制公式：行内公式在文字流里显示粗体占位（像一个词一样折行）。
+            Event::InlineMath(_) => push_math_placeholder(&mut out.current),
+            // 块公式独占一行（前文先成行、后文另起一行，同硬换行的悬挂缩进）；
+            // 表格单元格与标题里放不下独立行，按行内处理。
+            Event::DisplayMath(_) => {
+                if table.is_some() || matches!(kind, LineKind::Heading(_)) {
+                    push_math_placeholder(&mut out.current);
+                } else {
+                    out.flush(kind);
+                    out.current.push_str(&" ".repeat(out.hang));
+                    push_math_placeholder(&mut out.current);
+                    out.flush(kind);
+                    out.current.push_str(&" ".repeat(out.hang));
+                }
             }
             // CommonMark：软换行是一个空格（段落按宽度重新折行），硬换行才换行。
             Event::SoftBreak => out.current.push(' '),
@@ -606,6 +609,43 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
     lines
 }
 
+/// 行内粗体片段的起始标记：控制字符（显示宽度 0），只出现在 [`MarkdownLine::text`] / [`LinePart::text`]
+/// 里，[`draw_with`] 绘制时在标记处切段、片段内加粗，不会输出到终端。
+pub const BOLD_START: char = '\u{2}';
+
+/// 行内粗体片段的结束标记，见 [`BOLD_START`]。
+pub const BOLD_END: char = '\u{3}';
+
+/// 在文字流里追加一个粗体的公式占位（[`MATH_PLACEHOLDER`]）。
+///
+/// 示例：`"面积 "` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
+fn push_math_placeholder(current: &mut String) {
+    current.push(BOLD_START);
+    current.push_str(MATH_PLACEHOLDER);
+    current.push(BOLD_END);
+}
+
+/// 绘制一行文字：[`BOLD_START`]…[`BOLD_END`] 之间的片段加粗，标记本身不输出；`text` 已按宽度裁剪。
+///
+/// 示例：`"a \u{2}[公式@gui]\u{3} b"` -> overlay `"a "`、粗体 `"[公式@gui]"`、`" b"`。
+fn draw_marked_text(lines: &mut [Line], y: u16, x: u16, text: &str, style: Style) {
+    if !text.contains(BOLD_START) {
+        styled_text(lines, y, x, text, style);
+        return;
+    }
+    let bold = style.attr(Style::BOLD, true);
+    let mut x = x;
+    let mut in_bold = false;
+    for segment in text.split([BOLD_START, BOLD_END]) {
+        if !segment.is_empty() {
+            styled_text(lines, y, x, segment, if in_bold { bold } else { style });
+            x = x.saturating_add(display_width(segment) as u16);
+        }
+        // 切分点交替是起始 / 结束标记（裁剪可能截掉结束标记，此时粗体到行尾）。
+        in_bold = !in_bold;
+    }
+}
+
 fn display_width(text: &str) -> usize {
     text.chars()
         .map(|ch| UnicodeWidthChar::width(ch).unwrap_or(0))
@@ -627,8 +667,15 @@ pub fn wrap_words(text: &str, width: u16, hang: usize) -> Vec<String> {
     // 当前行最近的断点：(尾部起始字节, 断点前的显示宽度)。
     let mut brk: Option<(usize, usize)> = None;
     let mut seen_text = false;
+    // 处在粗体片段（[`BOLD_START`]…[`BOLD_END`]，例如公式占位）里：片段内不设断点，整体换到下一行。
+    let mut atomic = false;
     for ch in text.chars() {
         let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        match ch {
+            BOLD_START => atomic = true,
+            BOLD_END => atomic = false,
+            _ => {}
+        }
         if ch == ' ' {
             if used >= limit {
                 // 行满后的空格就是断行处。
@@ -647,7 +694,7 @@ pub fn wrap_words(text: &str, width: u16, hang: usize) -> Vec<String> {
             }
             continue;
         }
-        if char_width == 2 && seen_text {
+        if char_width == 2 && seen_text && !atomic {
             brk = Some((current.len(), used));
         }
         while used + char_width > limit && used > line_start {
@@ -667,7 +714,7 @@ pub fn wrap_words(text: &str, width: u16, hang: usize) -> Vec<String> {
         current.push(ch);
         used += char_width;
         seen_text = true;
-        if char_width == 2 {
+        if char_width == 2 && !atomic {
             brk = Some((current.len(), used));
         }
     }
@@ -786,7 +833,7 @@ pub fn draw_with(
         let y = rect.y + screen as u16;
         match line.kind {
             LineKind::Block { block, row } => note_block(block, y, row),
-            kind => styled_text(
+            kind => draw_marked_text(
                 lines,
                 y,
                 rect.x,
@@ -800,7 +847,7 @@ pub fn draw_with(
             }
             match part.kind {
                 LineKind::Block { block, row } => note_block(block, y, row),
-                kind => styled_text(
+                kind => draw_marked_text(
                     lines,
                     y,
                     rect.x + part.x,
