@@ -602,7 +602,7 @@ impl WorkspaceApp {
     /// 应用 TUI 动作，所有可见业务状态仍由 AppEvent drain 修改。
     ///
     /// 适用场景：TUI 菜单确认。示例：`StopAgent -> stop_agent_slot`。
-    pub(super) fn apply_tui_action(&mut self, ctx: &FrontendWake, action: TuiAppAction) {
+    pub(super) fn apply_tui_action(&mut self, action: TuiAppAction) {
         match action {
             TuiAppAction::Acknowledge => {}
             TuiAppAction::ManageNmk(path, id, action) => self
@@ -828,7 +828,7 @@ impl WorkspaceApp {
                 value,
             } => {
                 self.ctl.switch_workspace(index);
-                self.add_tui_workflow_agent(ctx, index, binding, value);
+                self.add_tui_workflow_agent(index, binding, value);
             }
             TuiAppAction::DestroyWorkflowAgent { index, target } => {
                 self.ctl.destroy_workflow_agent(index, &target);
@@ -892,14 +892,14 @@ impl WorkspaceApp {
                 index,
                 column_id,
                 value,
-            } => self.add_tui_agent(ctx, index, column_id, value),
+            } => self.add_tui_agent(index, column_id, value),
             TuiAppAction::AddRowWithAgent {
                 index,
                 after_row,
                 value,
             } => {
                 if let Some(column_id) = self.ctl.add_agent_row(index, after_row) {
-                    self.add_tui_agent(ctx, index, column_id, value);
+                    self.add_tui_agent(index, column_id, value);
                 }
             }
             TuiAppAction::AddColumnWithAgent {
@@ -908,7 +908,7 @@ impl WorkspaceApp {
                 value,
             } => {
                 if let Some(column_id) = self.ctl.add_agent_column(index, row_index) {
-                    self.add_tui_agent(ctx, index, column_id, value);
+                    self.add_tui_agent(index, column_id, value);
                 }
             }
             TuiAppAction::RemoveRow { index, row_index } => {
@@ -1277,13 +1277,7 @@ impl WorkspaceApp {
     /// 规范化 TUI 新 Agent 表单并复用现有新增逻辑。
     ///
     /// 适用场景：TUI 表单提交。示例：空 model -> None。
-    fn add_tui_agent(
-        &mut self,
-        ctx: &FrontendWake,
-        index: usize,
-        column_id: String,
-        value: TuiAgentFormValue,
-    ) {
+    fn add_tui_agent(&mut self, index: usize, column_id: String, value: TuiAgentFormValue) {
         let optional = |value: String| {
             let value = value.trim().to_string();
             (!value.is_empty()).then_some(value)
@@ -1322,7 +1316,6 @@ impl WorkspaceApp {
     /// 适用场景：Workflow 右键 Agent 后提交复用表单。例：Step -> task sidecar + terminal host。
     fn add_tui_workflow_agent(
         &mut self,
-        ctx: &FrontendWake,
         index: usize,
         binding: WorkflowAgentBinding,
         value: TuiAgentFormValue,
@@ -1441,11 +1434,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 origin: TerminalOutputClickOrigin::Tui,
             }) => {
                 if ws == self.app.ctl.active_workspace_id() {
-                    if let Some(path) = self.app.apply_classified_tui_terminal_output_click(
-                        self.ctx,
-                        click,
-                        helix_work_dir,
-                    ) {
+                    if let Some(path) = self
+                        .app
+                        .apply_classified_tui_terminal_output_click(click, helix_work_dir)
+                    {
                         let browser = &mut self.tui.directory_browser;
                         if browser.workspace != Some(ws) {
                             *browser = DirectoryBrowser::default();
@@ -1548,7 +1540,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                     &event,
                     AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Mode(..)))
                 ) && self.app.tui_nmk_active();
-                self.app.handle_app_event(self.ctx, event);
+                self.app.handle_app_event(event);
                 self.tui.dirty |= mode_checked
                     || leaving_nmk
                     || ((workflow_updated || selected_terminal_updated)
@@ -1556,7 +1548,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             }
         }
         // Core tails run before the next event or frame sees the new state.
-        self.app.apply_effects(self.ctx);
+        self.app.apply_effects();
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
@@ -1565,13 +1557,13 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
 
     /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
-        let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
+        let (tui, app) = (&mut *self.tui, &mut *self.app);
         tui.sync_spotlight_rank_target(app);
         tui.sync_image_gallery_layer(app);
         // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
         app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
-        tui.sync_layout_and_terminals(app, ctx);
+        tui.sync_layout_and_terminals(app);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
         tui.request_markdown_images(app);
@@ -1582,7 +1574,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_busy_animation(app);
         // Sync passes above may call ctl methods directly; their effects land before the frame.
-        app.apply_effects(ctx);
+        app.apply_effects();
         // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
         if std::mem::take(&mut app.ctl.render_dirty) {
             tui.terminal_output_pending = true;
@@ -1634,7 +1626,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             self.fail(error, loop_ctx);
         }
         // Drawing may call ctl methods directly; their effects must not outlive the frame.
-        self.app.apply_effects(self.ctx);
+        self.app.apply_effects();
         debug_assert!(
             !self.app.ctl.has_effects(),
             "core effects must not outlive the frame"
@@ -2458,7 +2450,7 @@ impl TuiState {
     /// 根据现有 workspace row/col 或专注列表生成 pane，并只启动可见 Agent。
     ///
     /// 适用场景：每轮轻量同步。示例：切 tab -> 新 target 建 source。
-    fn sync_layout_and_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    fn sync_layout_and_terminals(&mut self, app: &mut WorkspaceApp) {
         if app.tui_nmk_active() {
             // The graph owns its conversations. Remove old pane hit targets before an idle
             // tick can recreate an Agent terminal or deliver keystrokes to a hidden pane.
@@ -2545,7 +2537,7 @@ impl TuiState {
                 }
                 let fingerprint = workflow::state_fingerprint(state);
                 self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
-                self.sync_visible_agent_terminals(app, ctx);
+                self.sync_visible_agent_terminals(app);
                 if fingerprint != self.workflow_fingerprint {
                     self.workflow_fingerprint = fingerprint;
                     self.dirty = true;
@@ -2564,7 +2556,7 @@ impl TuiState {
                     self.visible_panes.clear();
                     self.dirty = true;
                 }
-                self.sync_workspace_terminal(app, ctx);
+                self.sync_workspace_terminal(app);
                 return;
             }
             Page::Helix => {
@@ -2593,13 +2585,13 @@ impl TuiState {
             self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
         }
 
-        self.sync_visible_agent_terminals(app, ctx);
+        self.sync_visible_agent_terminals(app);
     }
 
     /// 同步当前可见 Agent pane 的 host、尺寸与远程输出缓存。
     ///
     /// 适用场景：普通 Agent 网格与 Workflow 工作台共用。例：切换目标 -> 创建对应缓存。
-    fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp) {
         for pane in &self.visible_panes {
             app.ctl
                 .ensure_agent_terminal_host(pane.target.workspace_index, &pane.target.slot);
@@ -3072,7 +3064,7 @@ impl TuiState {
     /// 创建或同步当前 workspace terminal 的输出 cache 与字符尺寸。
     ///
     /// 适用场景：进入 Terminal、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
-    fn sync_workspace_terminal(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    fn sync_workspace_terminal(&mut self, app: &mut WorkspaceApp) {
         let index = app.ctl.active_workspace();
         app.ctl
             .spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
