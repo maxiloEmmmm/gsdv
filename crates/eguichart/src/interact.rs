@@ -481,7 +481,8 @@ fn current(state: &ChartState, vi: usize) -> ((f64, f64), (f64, f64)) {
     )
 }
 
-/// 图元外框中心（区域高亮的判据）。
+/// 图元外框中心（GPU 区域高亮的判据）。
+#[cfg(feature = "gpu")]
 pub(crate) fn element_center(el: &Element) -> (f32, f32) {
     (
         ((el.bbox.0 + el.bbox.2) / 2.0) as f32,
