@@ -941,17 +941,6 @@ pub fn load_workspace_memo(workspace_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Saves the workspace memo outside the JSON store so body text stays file-like.
-pub fn save_workspace_memo(workspace_path: &Path, memo: &str) -> Result<(), String> {
-    let Some(path) = workspace_memo_path(workspace_path) else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, memo).map_err(|error| error.to_string())
-}
-
 /// Deletes the standalone workspace memo file when a workspace is removed.
 pub fn delete_workspace_memo(workspace_path: &Path) -> Result<(), String> {
     let Some(path) = workspace_memo_path(workspace_path) else {
@@ -1265,18 +1254,6 @@ fn sanitize_agent_custom_quick_replies(value: &str) -> String {
         .join("\n")
 }
 
-pub fn refresh_workspace_outline(workspace: &mut WorkspaceViewData) {
-    let dir_states = outline_dir_states(&workspace.outline);
-    workspace.outline = build_outline_with_state(
-        &workspace.path,
-        &workspace.attached_outline_dirs,
-        dir_states,
-    );
-    if workspace.selected_file.is_none() {
-        workspace.selected_file = first_markdown_file(&workspace.outline);
-    }
-}
-
 /// Rebuilds outline data without cloning unrelated workspace UI state.
 ///
 /// Example: large Agent rows plus outline -> returns only path, outline, selected file.
@@ -1316,49 +1293,6 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
             attached_outline_dirs: Vec::new(),
         },
         agent_kind,
-    )
-}
-
-#[cfg(test)]
-pub fn save_workspace_store(
-    workspaces: &[WorkspaceViewData],
-    active: usize,
-    rail_collapsed: bool,
-    focus_filter_enabled: bool,
-    spotlight_agents: &BTreeMap<String, u8>,
-    spotlight_rank_mode: bool,
-) {
-    save_workspace_store_with_nmk(
-        workspaces,
-        active,
-        rail_collapsed,
-        focus_filter_enabled,
-        spotlight_agents,
-        spotlight_rank_mode,
-        &BTreeMap::new(),
-    )
-    .unwrap();
-}
-
-/// Atomically persist the rail and the latest closed workspace states, e.g. close A and reopen A after restart.
-pub fn save_workspace_store_with_nmk(
-    workspaces: &[WorkspaceViewData],
-    active: usize,
-    rail_collapsed: bool,
-    focus_filter_enabled: bool,
-    spotlight_agents: &BTreeMap<String, u8>,
-    spotlight_rank_mode: bool,
-    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
-) -> std::io::Result<()> {
-    save_workspace_store_and_defaults(
-        workspaces,
-        active,
-        rail_collapsed,
-        focus_filter_enabled,
-        spotlight_agents,
-        spotlight_rank_mode,
-        pending_closed_nmk,
-        None,
     )
 }
 

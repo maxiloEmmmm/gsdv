@@ -1228,14 +1228,6 @@ pub fn workflow_step_editor_from_node(
     }
 }
 
-/// 从 workspace 根目录加载 workflow tree（会惰性迁移根仓库的旧结构）。
-///
-/// 适用场景：单仓库测试与工具。例：`/w`（`gsdv-spec/a1b2.root.md`）-> id `a1b2` 的树。
-pub fn load_workflow_tree(workspace_root: &Path) -> Result<WorkflowTree, String> {
-    migrate_workflow_repo(workspace_root)?;
-    load_workflow_tree_at_repo(workspace_root, Path::new(""))
-}
-
 /// 一个仓库的规格从哪里读。
 ///
 /// 适用场景：`load_workspace_workflow` 的输入；读仓库目录或 gsdv 自管的规格检出。
@@ -1300,17 +1292,6 @@ pub fn workflow_root_content(root: &Path) -> Option<String> {
 /// 适用场景：加载计划决定读不读这个仓库（G6=b：没有规格的仓库不进树）。例：`/r/gsdv-spec/a1b2.root.md` -> true。
 pub fn has_workflow_spec(root: &Path) -> bool {
     workflow_repo_has_root(&root.join(GSDV_SPEC_DIR)).unwrap_or(false)
-}
-
-/// 从 workspace 内指定 repo 根加载一棵 workflow tree；只读，不做迁移。
-///
-/// 适用场景：主 repo 使用空路径，子 repo 使用 workspace 相对路径；`gsdv spec graph` 只读加载各仓库。
-/// 例：`services/api -> services/api/gsdv-spec/root.md`。
-pub fn load_workflow_tree_at_repo(
-    workspace_root: &Path,
-    repo_path: &Path,
-) -> Result<WorkflowTree, String> {
-    load_workflow_tree_from(workspace_root, repo_path, &workspace_root.join(repo_path))
 }
 
 /// 从任意含 `gsdv-spec/` 的目录加载一棵树，身份（`repo_path`）仍是仓库相对工作区的路径；只读。
@@ -1461,34 +1442,6 @@ fn file_name_string(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default()
-}
-
-/// 为指定叶子 step 构建片段编辑器状态。
-pub fn build_workflow_step_editor(
-    workspace_root: &Path,
-    task_path: &Path,
-    step_path: &[usize],
-) -> Result<WorkflowStepEditor, String> {
-    let absolute = workspace_root.join(task_path);
-    let content = fs::read_to_string(&absolute)
-        .map_err(|error| format!("failed to read {}: {error}", absolute.display()))?;
-    let records = parse_step_records(&content);
-    let Some(record) = records.iter().find(|record| record.path == step_path) else {
-        return Err("step not found".to_string());
-    };
-    let target = WorkflowSelectionTarget::Step {
-        task_path: task_path.to_path_buf(),
-        step_path: step_path.to_vec(),
-    };
-    Ok(WorkflowStepEditor {
-        target,
-        task_path: task_path.to_path_buf(),
-        step_path: step_path.to_vec(),
-        step_title: record.title.clone(),
-        step_text: record.desc.clone(),
-        saved_step_text: record.desc.clone(),
-        save_error: None,
-    })
 }
 
 /// 保存 workflow 片段到同一个 task Markdown 文件。
