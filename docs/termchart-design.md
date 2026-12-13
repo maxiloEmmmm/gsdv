@@ -1,6 +1,6 @@
-# termchart 设计草案
+# termchart 设计
 
-状态：草案，待确认（2026-11-21）。调研依据见 `docs/termchart-research.md`。
+状态：已实现（2026-11-21 定稿，之后随实现更新；下文的 M0～M5 阶段都已完成）。调研依据见 `docs/termchart-research.md`，与 G2 的差异见 `crates/termchart/docs/g2-differences.md`。
 crate 名称：`termchart`（crates.io 可用），位置 `crates/termchart/`。
 
 ## 1. 目标与边界
@@ -16,10 +16,10 @@ crate 名称：`termchart`（crates.io 可用），位置 `crates/termchart/`。
 **硬性约束**
 - 核心不依赖 termframe、crossterm 或任何终端 IO：核心只把 spec 变成"字符格画布 + 命中表"。接 termframe 是一个 feature 里的适配器。这和 G2 把流程与 `@antv/g` 渲染分开是同一个思路，以后接 egui 或像素后端也只换适配器。
 - 不引入 Ratatui（项目约束）。
-- 库不读输入、不接管循环、不开线程。交互状态归宿主所有，库只提供"输入 → 动作"的纯函数和"动作 → 新状态"的规约（第 9 节），符合 gsdv 的 `AppEvent` 规则和 uiloop 的处理函数规则。
+- 库不读输入、不做阻塞 IO、不接管循环。线程只有两处，都是可选的后台计算、结果由宿主取回：`data:` URI 图片在一个按需起、队列空了就退出的解码线程（`termchart-image-decode`，`image.rs`）里解码；`Chart::set_keyframe_prefetch(true)`（默认关）时，`timingKeyframe` 的后续关键帧在一个后台线程（`termchart-keyframes`）里 prepare，宿主下一帧换入。交互状态归宿主所有，库只提供"输入 → 动作"的纯函数和"动作 → 新状态"的规约（第 9 节），符合 gsdv 的 `AppEvent` 规则和 uiloop 的处理函数规则。
 - 慢工作可以放到后台：与尺寸无关的重计算（数据变换、统计、层级/关系布局）在 `prepare` 阶段完成，结果是 `Send` 的，宿主可以在后台线程算好再作为事件投递回来（第 5 节）。
-- 许可证 MIT OR Apache-2.0。移植自 G2（MIT）和 malevich（MIT OR Apache-2.0）的代码在文件头注明出处，crate 根目录加 `NOTICE`。
-- 依赖尽量少：核心只依赖 `unicode-width`；`serde` 是默认 feature；`termframe` 适配器、JSON Schema 导出是可选 feature。时间处理自己实现（UTC 加固定偏移，日历刻度参考 malevich `stat/calendar.rs`），不引入 chrono。
+- 许可证 MIT OR Apache-2.0。移植的代码在模块文档里注明出处与许可证（例如 `keyframe.rs`：AntV G2，MIT；`ticks.rs`：malevich（MIT OR Apache-2.0）、d3-array（ISC）与 @antv/scale（MIT）），没有单独的 `NOTICE` 文件。
+- 依赖尽量少：核心依赖 `unicode-width`、仓库内的 `vizcomp`（坐标轴、图例、tooltip、框选等组件的后端无关部分）、`vizshape`（几何、文字度量、缓动）、`graphlayout`（forceGraph 的 d3-force 移植），unix 上另有 `libc`（`source.rs` 非阻塞打开数据源）；默认 feature `json` 带 `serde` / `serde_json`（spec 的 JSON 解析）；feature `termframe` 带适配器（`termframe`、`crossterm`）。PNG / inflate / base64 自己实现，不引入 `image`。时间处理自己实现（UTC 加固定偏移，日历刻度参考 malevich `stat/calendar.rs`），不引入 chrono。
 
 **不做**
 - 只排除终端在物理上做不到的事：HTML / CSS 排版（G2 的 `render`/`innerHTML`，转换成可见文字）、字号与文字旋转、alpha 与模糊。动画、3D（`cartesian3D`、z 通道、3D 形状）、渐变与图案填充、图片都按终端的方式实现（见 `crates/termchart/docs/g2-differences.md`）。
@@ -116,7 +116,7 @@ Rust builder 也可以直接传闭包（`Encode::func(|row| ...)`），这种 sp
 
 ### 3.3 校验与错误
 
-`Spec::validate` 返回带 JSON 路径的错误，例如 `children[0].encode.y: 字段 "sold" 不在数据中，已有字段：genre, sales`，便于 agent 自行修正。开 `schema` feature 时导出 JSON Schema。
+spec 检查（`termchart::check`，prepare 时调用）返回带 JSON 路径的错误，例如 `children[0].encode.y: 字段 "sold" 不在数据中，已有字段：genre, sales`，便于 agent 自行修正。JSON Schema 是静态文件 `crates/termchart/schema/spec.schema.json`（没有导出 feature），`cargo test -p termchart --test schema --test authoring_guide` 保证它与 `termchart::check` 的名字表、写作指南一致。
 
 ## 4. 数据模型
 
@@ -177,7 +177,7 @@ impl Plan {
 | link / connector / vector / path / polygon / shape | M2 | 子像素线段与多边形填充；`shape` 是自定义绘制回调 |
 | density | M2 | 小提琴图；密度画布 |
 | gauge / liquid | M2 | 进度与数值场景；liquid 用子像素做波形 |
-| image | M4 | 复用 termframe 的半块图片算法，输出到同一画布 |
+| image | M4 | 按半块逐像素画进同一画布（库自带 PNG 解码）；终端支持图片协议时适配器在同一位置画原图 |
 | beeswarm / pack / partition / tree / treemap / sankey / chord / forceGraph / wordCloud | M4 | 需要移植布局算法（d3-hierarchy、d3-sankey、力导向、词云）；词云按格放置 |
 
 ### 6.2 标记变换
@@ -212,7 +212,7 @@ impl Plan {
 | view / spaceLayer / mark | M1 |
 | spaceFlex / facetRect / repeatMatrix / facetCircle | M2 |
 | geoView / geoPath（地图投影） | M4 |
-| timingKeyframe | 不做（动画） |
+| timingKeyframe | 已实现（`keyframe.rs`，见 9.5） |
 
 分面之间同步比例尺（G2 `syncFacetsScales`）。
 
@@ -295,7 +295,7 @@ pub struct HitMap { cells: Vec<ElementId> /* 每格最上层图元 */ }
 2. **交互控制器**（`Interaction` trait）：把抽象输入（指针移动、点击、拖动、滚轮、按键，不绑定 crossterm）翻译成 `ChartAction`。控制器是 `(input, &Plan, &ChartState) -> Vec<ChartAction>` 的纯函数。
 3. **宿主**：拥有 `ChartState`，在事件处理里调用 `state.apply(action)`（只改内存，开销小），再请求重绘。`ChartState` 是普通数据，可序列化，可以持久化或在多图之间同步。
 
-这样做完全符合 `AppEvent` 规则：库不碰线程、不碰 IO，状态变化都在宿主的事件处理函数里完成。
+这样做完全符合 `AppEvent` 规则：库不碰 IO，状态变化都在宿主的事件处理函数里完成（后台线程只做第 1 节列出的两种计算，不改状态）。
 
 ### 9.2 状态样式
 
@@ -343,7 +343,7 @@ G2 的图例过滤是插入一个 filter 变换，再整视图重新规划，并
 | enter / update / exit | 新增图元走 enter，消失的走 exit，其余走 update |
 | timingKeyframe | 组合：按顺序在多个视图之间做 update 过渡 |
 
-- 默认时长按终端调整（例如 400ms），缓动函数提供 linear、cubic、quad 等常用几种。
+- 默认时长按终端调整（400ms）；缓动名按 G 的 `EasingFunctions`（`ease`、`ease-in`、`in-out-cubic`、`out-bounce`、`cubic-bezier(…)`、`steps(n)` 等）解析，实现只有 vizshape `Ease` 一份，与 eguichart 共用。
 
 ## 10. 主题与调色板
 
@@ -366,37 +366,28 @@ G2 的图例过滤是插入一个 filter 变换，再整视图重新规划，并
 
 ## 12. crate 结构与 feature
 
+实际是平铺的模块文件（每个模块一个文件，复杂的用目录），不是最初草案里按阶段分的子目录：
+
 ```text
 crates/termchart/
   src/
-    lib.rs
-    spec/        serde 类型、builder、normalize、validate、expr（表达式）
-    data/        列式表、数据变换
-    encode/
-    transform/   mark 变换
-    scale/       比例尺、ticks、format、time
-    coordinate/
-    mark/
-    shape/       光栅化
-    raster/      子像素画布、字符集、颜色、合成、HitMap
-    layout/
-    component/   axis、legend、title、slider、scrollbar、tooltip、crosshair
-    label/       位置、标签变换
-    composition/
-    interaction/ 控制器、ChartState、ChartAction
-    theme/ palette/
-    runtime/     Registry、prepare、layout、render、缓存
-    preset/
-    adapter/termframe.rs   （feature = "termframe"）
-  tests/  snapshots/  perf_gates.rs
-  NOTICE
+    lib.rs  chart.rs（Chart：缓存、动画时钟、关键帧）  opts.rs / json.rs（spec 树与 JSON 解析）  check.rs（spec 检查）
+    data.rs  transform.rs  prepare.rs  stat.rs  expr.rs  format.rs  time.rs  source.rs（数据源）
+    scale.rs  ticks.rs  coord.rs  three.rs（3D）  geo/（投影、TopoJSON）  graph/（层级、桑基、力导向）
+    mark/（各 mark 的几何）  shape.rs  layout.rs  model.rs（Plan、Element、Columns）  render.rs
+    canvas.rs  raster.rs（子像素画布、字符集、合成）  color.rs  texture.rs（渐变、图案）  image.rs
+    animate.rs  keyframe.rs  interaction.rs  state.rs  guide.rs  theme.rs  palette.rs  metrics.rs
+    adapter.rs（feature = "termframe"）
+  schema/spec.schema.json
+  tests/  perf_gates.rs  scenarios.rs  schema.rs  authoring_guide.rs
+  examples/  gallery.rs（G2 示例验收）  validate.rs（spec 检查）  bench.rs  …
+  tools/g2-examples/（G2 官网示例 → spec 的转换工具，node）
 ```
 
 | feature | 默认 | 内容 |
 |---|---|---|
-| `serde` | 是 | spec 序列化 |
+| `json` | 是 | `serde` / `serde_json`：`Chart::from_json`、`json::parse` |
 | `termframe` | 否 | `Raster` → termframe `Line`，以及 termframe 输入 → 抽象输入 |
-| `schema` | 否 | 导出 JSON Schema |
 
 ## 13. 分阶段计划
 
@@ -419,16 +410,16 @@ crates/termchart/
 
 ## 14. 测试
 
-- **快照测试**：把 `Raster` 序列化成"字形网格 + 颜色/属性网格"两段文本，存在 `tests/snapshots/`，用环境变量更新；不引入额外依赖。
-- **G2 示例回归**：从 G2 官网示例里挑一批 spec，原样（或按差异文档调整后）跑快照，用来检验兼容性。
+- **画廊对照**（代替入库的快照目录）：G2 官网示例画廊（`examples/gallery.rs`，429 个，100×30，语料由 `tools/g2-examples/regen.sh` 生成到 `~/.cache/gsdv-work/g2`）的文本 / ANSI 输出与改动前逐字节比较；改了输出的提交逐个说明原因。
+- **场景验收**：`tests/scenarios.rs` 用示例程序同一份使用者代码跑 iperf3 多流折线、实时 Top 20。
 - **单元与性质测试**：比例尺与刻度（刻度单调、覆盖定义域、标签不重叠）、坐标变换的 map/invert 互逆、表达式解析、变换（堆叠和归一化守恒）。
 - **交互测试**：输入序列 → `ChartAction` → 状态，纯函数，容易覆盖。
-- **性能关卡**：第 1.1 节的目标。
-- **模拟器裁判**：termframe 适配器的输出喂给 alacritty 模拟器，与直接渲染 `Raster` 逐格比较（复用 termframe 现有的裁判测试设施）。
+- **性能关卡**：第 1.1 节的目标（`tests/perf_gates.rs`，release）。
+- **模拟器裁判**：没有单独做；termframe 自己的裁判测试覆盖适配器之下的差量渲染。
 
 ## 15. 已定事项（2026-11-21）
 
 1. 格子宽高比默认 0.5，宿主可设；以后需要时再让 termframe 查询格子像素尺寸。
 2. sextant/octant 默认关闭，由宿主显式打开；默认用 braille 和 halfblock。
 3. gsdv 优先集成为 Markdown 里的 ```` ```chart ```` 代码块（内容是 JSON spec），TUI 和 egui 预览都能显示。
-4. egui 端先把 `Raster` 按等宽文字画出来；像素后端以后再定。
+4. egui 端最初按等宽文字画 `Raster`；现在由像素后端 `crates/eguichart` 按 G2 的像素布局绘制（`docs/eguichart-design.md`）。
