@@ -267,3 +267,17 @@ fn keyframe_prepare_errors_are_cached_per_frame() {
     assert!(chart.error().is_some());
     assert_eq!(sync_prepares(), before, "失败的关键帧不重跑");
 }
+
+#[test]
+fn frames_inherit_g2_default_easing() {
+    // G2 `timingKeyframe` 的默认缓动是 `ease-in-out-sine`，原样下发给每一帧的 update 动画。
+    let spec = |json: &str| Opt::from_json(&serde_json::from_str(json).expect("json"));
+    let child = Timeline::frame_spec(&spec(THREE), 1).expect("frame");
+    assert_eq!(
+        child.at("animate.update.easing").str(),
+        Some("ease-in-out-sine")
+    );
+    let custom = spec(r#"{"type": "timingKeyframe", "easing": "linear", "children": [{}, {}]}"#);
+    let child = Timeline::frame_spec(&custom, 0).expect("frame");
+    assert_eq!(child.at("animate.update.easing").str(), Some("linear"));
+}

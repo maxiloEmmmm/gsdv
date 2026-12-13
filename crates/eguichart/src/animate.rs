@@ -12,7 +12,7 @@
 //!   不克隆图元列表。
 //!
 //! 时间参数与 termchart 相同（[`termchart::animate::timing`]：图元通道 > mark 的 `animate.<阶段>` >
-//! `animate`，默认缓动 `cubicInOut`）；离散轴的刻度标签跟着类别移动、连续轴不动（`interpolate_axes`）；
+//! `animate`，默认缓动 `termchart::animate::DEFAULT_EASING`）；离散轴的刻度标签跟着类别移动、连续轴不动（`interpolate_axes`）；
 //! 打断（新数据在过渡中到达）时从画面上此刻的样子出发（`snapshot` / `rebase`：直角坐标在屏幕空间插值）。
 
 use crate::canvas::LineStyle;
@@ -56,40 +56,6 @@ pub mod tag {
     }
 }
 
-/// CSS `cubic-bezier` 缓动。
-fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
-    let bx = |s: f64| 3.0 * (1.0 - s).powi(2) * s * x1 + 3.0 * (1.0 - s) * s * s * x2 + s.powi(3);
-    let by = |s: f64| 3.0 * (1.0 - s).powi(2) * s * y1 + 3.0 * (1.0 - s) * s * s * y2 + s.powi(3);
-    let (mut lo, mut hi) = (0.0, 1.0);
-    let mut s = t;
-    for _ in 0..30 {
-        let x = bx(s);
-        if (x - t).abs() < 1e-6 {
-            break;
-        }
-        if x < t {
-            lo = s;
-        } else {
-            hi = s;
-        }
-        s = (lo + hi) / 2.0;
-    }
-    by(s)
-}
-
-/// 缓动函数（G2 / CSS 名字与 d3 名字）。
-pub fn ease(name: &str, t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    match name {
-        "ease" => cubic_bezier(0.25, 0.1, 0.25, 1.0, t),
-        "ease-in" | "easeIn" => cubic_bezier(0.42, 0.0, 1.0, 1.0, t),
-        "ease-out" | "easeOut" => cubic_bezier(0.0, 0.0, 0.58, 1.0, t),
-        "ease-in-out" | "easeInOut" => cubic_bezier(0.42, 0.0, 0.58, 1.0, t),
-        "linear" => t,
-        other => termchart::animate::ease(other, t),
-    }
-}
-
 /// 缓动 LUT 的采样数（GPU 与 CPU 路径都查同一张表，两边进度逐位相同；须等于 `vizgpu::anim::LUT_SIZE`，
 /// `gpu::anim` 里有编译期断言）。
 pub const LUT_SIZE: usize = 256;
@@ -97,7 +63,7 @@ pub const LUT_SIZE: usize = 256;
 /// 一条缓动曲线采样成 [`LUT_SIZE`] 项。
 pub fn lut(name: &str) -> Vec<f32> {
     (0..LUT_SIZE)
-        .map(|i| ease(name, i as f64 / (LUT_SIZE - 1) as f64) as f32)
+        .map(|i| termchart::animate::ease(name, i as f64 / (LUT_SIZE - 1) as f64) as f32)
         .collect()
 }
 
@@ -2284,7 +2250,7 @@ fn axis_morph(
         .get(vi)
         .and_then(|m| m.first())
         .and_then(|(_, o, _)| o.at("animate.update.easing").str())
-        .unwrap_or("cubicInOut")
+        .unwrap_or(termchart::animate::DEFAULT_EASING)
         .to_string();
     let e = b.easing(&easing);
     let mut old_text: HashMap<String, Pos2> = HashMap::new();
@@ -2358,7 +2324,7 @@ fn exits(
         let tm = match &info {
             Some((e, o, _, _)) => b.timing_slot(e, o, Phase::Exit),
             None => {
-                let e = b.easing("cubicInOut");
+                let e = b.easing(termchart::animate::DEFAULT_EASING);
                 Some((Slot::new(0.0, b.base_ms, e), None))
             }
         };

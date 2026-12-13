@@ -1,9 +1,17 @@
-//! [`crate::motion::Ease`] 的实现：缓动名解析与求值，算法照 G（`@antv/g` 的 `EasingFunctions` 与
-//! `bezier`）逐式移植。
+//! [`crate::motion::Ease`] 的实现：缓动名解析与求值，照 G（`@antv/g` 6.x 的 `parseEasingFunction`、
+//! `EasingFunctions`、`bezier`、`step`）逐式移植。G2 与 G6 都把 `easing` 原样交给 G，所以这里就是两者的语义。
 //!
-//! G 的名字规范化：驼峰转连字符（`easeInSine` → `ease-in-sine`）、去掉开头的 `ease-`、去掉括号参数、小写；
-//! 再查表（`in-sine`、`out-cubic`、`in-out-back`……）。`ease-in` / `ease-out` / `ease-in-out` 是 G 的
-//! `in` / `out` / `in-out`（缓入是 `cubic-bezier(0.42, 0, 1, 1)`）。
+//! 解析顺序（同 G）：
+//! 1. 名字里有 `cubic-bezier(x1, y1, x2, y2)` → 贝塞尔（x 越界时 G 抛错，这里 `None`）；
+//! 2. 有 `steps(n)` / `steps(n, start|middle|end)` → 台阶；
+//! 3. 否则规范化后查表：驼峰转连字符（`easeInSine` → `ease-in-sine`）、去掉开头的 `ease-`、去掉括号参数、小写。
+//!    表里有 `linear`、`ease`、`steps`（10 级）、`step-start`、`step-end`、`in` / `out` / `in-out` / `out-in`
+//!    （以 `cubic-bezier(0.42, 0, 1, 1)` 为缓入拼出）、`{in,out,in-out,out-in}-{sine,quad,cubic,quart,quint,expo,
+//!    circ,back,elastic,bounce}`、`spring`、`spring-{in,out,in-out,out-in}`。表里没有的（d3 名 `cubicInOut`、
+//!    只写族的 `ease-cubic`、拼错的 `easing-out-bounce`）G 用 `linear`，这里返回 `None` 交给调用方。
+//!
+//! 与 G 的出入：名字先去掉首尾空白（G 遇到开头的空白会落到 `linear`）；括号参数（elastic 的振幅、spring 的
+//! 质量……）与 G 一样被忽略，用默认值。
 //!
 //! 示例：`parse("ease-in-out-cubic") -> Penner { Cubic, InOut }`；`at(Penner { Quad, In }, 0.5) -> 0.25`。
 
@@ -11,53 +19,84 @@ use crate::motion::{Ease, EaseMode, Penner};
 
 /// CSS / G `ease`。
 const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
-/// G `in`（`ease-in`）。
+/// G `in`（`ease-in`）的贝塞尔；`out` / `in-out` / `out-in` 由它按方向拼出（[`Penner::Css`]）。
 const EASE_IN: [f32; 4] = [0.42, 0.0, 1.0, 1.0];
-/// G `out`（`ease-out` = 1 − in(1 − t)，即 `cubic-bezier(0, 0, 0.58, 1)`）。
-const EASE_OUT: [f32; 4] = [0.0, 0.0, 0.58, 1.0];
-/// CSS `ease-in-out`（G 是缓入的对称拼接，与它差 < 0.03，见模块限制）。
-const EASE_IN_OUT: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
 
-/// 缓动名 → 缓动；不认识（含 G 的 `out-in-*`、`steps`、`spring`）返回 `None`。
+/// 缓动名 → 缓动；G 表里没有的名字（含越界的 `cubic-bezier`）返回 `None`。
 ///
 /// 示例：`"linear"` -> `Some(Linear)`；`"easeOutBounce"` -> `Some(Penner { Bounce, Out })`；
-/// `"cubic-bezier(0.25, 0.46, 0.45, 0.94)"` -> `Some(Bezier(..))`；`"ease-cubic"` -> `Some(Penner { Cubic, InOut })`；
-/// `"cubic-bezier(2, 0, 1, 1)"`（x 越界，G 抛错）-> `None`。
+/// `"ease-in-out"` -> `Some(Penner { Css, InOut })`；`"steps(4, start)"` -> `Some(Steps { 4, 1.0 })`；
+/// `"cubic-bezier(2, 0, 1, 1)"`（x 越界，G 抛错）-> `None`；`"ease-cubic"` -> `None`。
 pub(crate) fn parse(name: &str) -> Option<Ease> {
     let name = name.trim();
-    if let Some(args) = name
-        .strip_prefix("cubic-bezier(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        return bezier_args(args);
+    if let Some(e) = call_args(name, "cubic-bezier(").and_then(bezier_args) {
+        return Some(e);
+    }
+    if let Some(e) = call_args(name, "steps(").and_then(steps_args) {
+        return Some(e);
     }
     let key = normalize(name);
     let key = key.strip_prefix("ease-").unwrap_or(&key);
+    let css = |mode| Ease::Penner {
+        family: Penner::Css,
+        mode,
+    };
     Some(match key {
         "linear" => Ease::Linear,
         "ease" => Ease::Bezier(EASE),
-        "in" => Ease::Bezier(EASE_IN),
-        "out" => Ease::Bezier(EASE_OUT),
-        "in-out" => Ease::Bezier(EASE_IN_OUT),
+        "steps" => Ease::Steps {
+            count: 10,
+            jump: 0.0,
+        },
+        "step-start" => Ease::Steps {
+            count: 1,
+            jump: 1.0,
+        },
+        "step-end" => Ease::Steps {
+            count: 1,
+            jump: 0.0,
+        },
+        "in" => css(EaseMode::In),
+        "out" => css(EaseMode::Out),
+        "in-out" => css(EaseMode::InOut),
+        "out-in" => css(EaseMode::OutIn),
         _ => {
-            let (mode, family) = if let Some(f) = key.strip_prefix("in-out-") {
-                (Some(EaseMode::InOut), f)
-            } else if let Some(f) = key.strip_prefix("in-") {
-                (Some(EaseMode::In), f)
-            } else if let Some(f) = key.strip_prefix("out-") {
-                (Some(EaseMode::Out), f)
-            } else {
-                (None, key)
-            };
-            let family = penner_family(family)?;
-            // 只写曲线族（`ease-cubic`，d3 的别名习惯）：bounce / elastic 是缓出，其余缓入缓出。
-            let mode = mode.unwrap_or(match family {
-                Penner::Bounce | Penner::Elastic => EaseMode::Out,
-                _ => EaseMode::InOut,
-            });
-            Ease::Penner { family, mode }
+            // G 表里 spring 的方向写在族名后面（`spring-out`），其余族写在前面（`out-cubic`）。
+            if let Some(mode) = key.strip_prefix("spring") {
+                let mode = match mode {
+                    "" | "-in" => EaseMode::In,
+                    "-out" => EaseMode::Out,
+                    "-in-out" => EaseMode::InOut,
+                    "-out-in" => EaseMode::OutIn,
+                    _ => return None,
+                };
+                return Some(Ease::Penner {
+                    family: Penner::Spring,
+                    mode,
+                });
+            }
+            let (mode, family) = [
+                ("in-out-", EaseMode::InOut),
+                ("out-in-", EaseMode::OutIn),
+                ("in-", EaseMode::In),
+                ("out-", EaseMode::Out),
+            ]
+            .iter()
+            .find_map(|(p, m)| key.strip_prefix(p).map(|f| (*m, f)))?;
+            Ease::Penner {
+                family: penner_family(family)?,
+                mode,
+            }
         }
     })
+}
+
+/// 名字里第一个 `head`（含左括号）到其后第一个 `)` 之间的参数（G 的正则不锚定开头）。
+///
+/// 示例：`call_args("steps(4)", "steps(")` -> `Some("4")`；`call_args("ease", "steps(")` -> `None`。
+fn call_args<'a>(name: &'a str, head: &str) -> Option<&'a str> {
+    let rest = &name[name.find(head)? + head.len()..];
+    rest.find(')').map(|i| &rest[..i])
 }
 
 /// `cubic-bezier(...)` 的参数 → 缓动；四个数、x 在 [0, 1] 内才算（G 对越界的 x 抛错）。
@@ -75,6 +114,28 @@ fn bezier_args(args: &str) -> Option<Ease> {
     }
     let x_ok = |x: f32| (0.0..=1.0).contains(&x);
     (n == 4 && x_ok(v[0]) && x_ok(v[2])).then_some(Ease::Bezier(v))
+}
+
+/// `steps(...)` 的参数 → 台阶（G 的 `step1Re` / `step2Re`：非负整数级数，可选 `start` / `middle` / `end`）。
+///
+/// 示例：`"4"` -> `Some(Steps { 4, 0.0 })`；`"3, middle"` -> `Some(Steps { 3, 0.5 })`；`"x"` -> `None`。
+fn steps_args(args: &str) -> Option<Ease> {
+    let mut parts = args.split(',').map(str::trim);
+    let count = parts
+        .next()
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?
+        .parse::<u32>()
+        .ok()?;
+    let jump = match parts.next() {
+        None | Some("end") => 0.0,
+        Some("middle") => 0.5,
+        Some("start") => 1.0,
+        Some(_) => return None,
+    };
+    parts
+        .next()
+        .is_none()
+        .then_some(Ease::Steps { count, jump })
 }
 
 /// G 的 `complexEasingSyntax`（不含去 `ease-`）：驼峰转连字符、去掉括号参数、小写。
@@ -99,7 +160,7 @@ fn normalize(name: &str) -> String {
     out
 }
 
-/// 曲线族名 → 族。示例：`"sine"` -> `Some(Sine)`；`"spring"` -> `None`。
+/// 曲线族名 → 族（不含 `spring`，见 [`parse`]）。示例：`"sine"` -> `Some(Sine)`；`"x"` -> `None`。
 fn penner_family(name: &str) -> Option<Penner> {
     Some(match name {
         "sine" => Penner::Sine,
@@ -118,7 +179,8 @@ fn penner_family(name: &str) -> Option<Penner> {
 
 /// 缓动求值：`x` 先夹到 [0, 1]；端点精确（`at(0) == 0`、`at(1) == 1`）。
 ///
-/// 示例：`at(Linear, 0.3) -> 0.3`；`at(Penner { Back, In }, 0.5) -> -0.125`（回弹越出 [0, 1]）。
+/// 示例：`at(Linear, 0.3) -> 0.3`；`at(Penner { Back, In }, 0.5) -> -0.125`（回弹越出 [0, 1]）；
+/// `at(Steps { 4, 0.0 }, 0.3) -> 0.25`。
 pub(crate) fn at(ease: Ease, x: f32) -> f32 {
     if x.is_nan() || x <= 0.0 {
         return 0.0;
@@ -130,6 +192,12 @@ pub(crate) fn at(ease: Ease, x: f32) -> f32 {
     let y = match ease {
         Ease::Linear => t,
         Ease::Bezier(p) => bezier(p, t),
+        Ease::Steps { count, jump } => {
+            // G `step(count, pos)`：先前移 pos 级，再向下取到级（0 级在 G 里得 NaN，这里当 1 级）。
+            let size = 1.0 / f64::from(count.max(1));
+            let t = t + f64::from(jump) * size;
+            t - t % size
+        }
         Ease::Penner { family, mode } => {
             let f = |t: f64| penner_in(family, t);
             match mode {
@@ -141,6 +209,14 @@ pub(crate) fn at(ease: Ease, x: f32) -> f32 {
                         f(t * 2.0) / 2.0
                     } else {
                         1.0 - f(2.0 - t * 2.0) / 2.0
+                    }
+                }
+                // G `EaseOutIn`：前半段缓出压缩、后半段缓入压缩。
+                EaseMode::OutIn => {
+                    if t < 0.5 {
+                        (1.0 - f(1.0 - t * 2.0)) / 2.0
+                    } else {
+                        (f(t * 2.0 - 1.0) + 1.0) / 2.0
                     }
                 }
             }
@@ -155,6 +231,7 @@ pub(crate) fn at(ease: Ease, x: f32) -> f32 {
 fn penner_in(family: Penner, t: f64) -> f64 {
     use std::f64::consts::{PI, TAU};
     match family {
+        Penner::Css => bezier(EASE_IN, t),
         Penner::Quad => t * t,
         Penner::Cubic => t * t * t,
         Penner::Quart => t.powi(4),
@@ -184,6 +261,18 @@ fn penner_in(family: Penner, t: f64) -> f64 {
             let (a, p) = (1.0f64, 0.5f64);
             -a * 2f64.powf(10.0 * (t - 1.0))
                 * ((t - 1.0 - p / TAU * (1.0 / a).asin()) * TAU / p).sin()
+        }
+        Penner::Spring => {
+            // G `Spring`：质量 1、刚度 100、阻尼 10，初速 0 被夹到 0.1；没有时长参数时进度就是 t。
+            if t == 0.0 || t == 1.0 {
+                return t;
+            }
+            let (mass, stiffness, damping, velocity) = (1.0f64, 100.0f64, 10.0f64, 0.1f64);
+            let w0 = (stiffness / mass).sqrt();
+            let zeta = damping / (2.0 * (stiffness * mass).sqrt());
+            let wd = w0 * (1.0 - zeta * zeta).sqrt();
+            let b = (zeta * w0 - velocity) / wd;
+            1.0 - (-t * zeta * w0).exp() * ((wd * t).cos() + b * (wd * t).sin())
         }
     }
 }

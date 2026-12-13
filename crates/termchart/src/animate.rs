@@ -33,130 +33,14 @@ use crate::theme::Theme;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// 缓动：d3 / G2 的名字（`linear`、`cubicInOut`、`ease-in-out`、`easeOutBounce`、
-/// `ease-out-elastic`、`cubic-bezier(a, b, c, d)`、`steps(n)`…）。未知名字按三次缓出。
+/// 缓动（G2 的 `easing`：G2 原样交给 G，语义见 [`vizshape::motion::Ease::parse`]）。G 表里没有的名字
+/// （d3 名 `cubicInOut`、拼错的 `easing-out-bounce`）与 G 一样按 `linear`。
+///
+/// 示例：`ease("ease-in", 0.5) ≈ 0.3153`（cubic-bezier(0.42, 0, 1, 1)）；`ease("in-out-cubic", 0.25) -> 0.0625`；
+/// `ease("cubicInOut", 0.3) -> 0.3`。
 pub fn ease(name: &str, t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    let lower = name.trim().to_ascii_lowercase();
-    if let Some(args) = lower
-        .strip_prefix("cubic-bezier(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let v: Vec<f64> = args
-            .split(',')
-            .filter_map(|a| a.trim().parse().ok())
-            .collect();
-        if let [x1, y1, x2, y2] = v[..] {
-            return cubic_bezier(x1, y1, x2, y2, t);
-        }
-    }
-    if let Some(n) = lower
-        .strip_prefix("steps(")
-        .and_then(|s| s.split([',', ')']).next())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|n| *n >= 1.0)
-    {
-        return (t * n).floor().min(n) / n;
-    }
-    // 统一名字：去掉 `ease` / `easing` 前缀和连字符，`InOut` 之类的方向放在最后。
-    let key: String = lower
-        .replace("easing", "")
-        .replace("ease", "")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let (family, dir) = ["inout", "in", "out"]
-        .iter()
-        .find_map(|d| {
-            if let Some(f) = key.strip_suffix(d) {
-                Some((f.to_string(), *d))
-            } else {
-                key.strip_prefix(d).map(|f| (f.to_string(), *d))
-            }
-        })
-        .unwrap_or((key.clone(), ""));
-    let f_in = |t: f64| -> f64 {
-        match family.as_str() {
-            "linear" => t,
-            "quad" => t * t,
-            "cubic" | "" => t * t * t,
-            "quart" => t.powi(4),
-            "quint" => t.powi(5),
-            "sin" | "sine" => 1.0 - (t * std::f64::consts::FRAC_PI_2).cos(),
-            "exp" | "expo" => {
-                if t <= 0.0 {
-                    0.0
-                } else {
-                    2f64.powf(10.0 * t - 10.0)
-                }
-            }
-            "circ" | "circle" => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
-            "back" => {
-                let s = 1.70158;
-                t * t * ((s + 1.0) * t - s)
-            }
-            "elastic" => {
-                if t <= 0.0 || t >= 1.0 {
-                    t
-                } else {
-                    let c = std::f64::consts::TAU / 3.0;
-                    -(2f64.powf(10.0 * t - 10.0)) * ((t * 10.0 - 10.75) * c).sin()
-                }
-            }
-            "bounce" => 1.0 - bounce_out(1.0 - t),
-            _ => t * t * t,
-        }
-    };
-    match (family.as_str(), dir) {
-        ("linear", _) => t,
-        // 只有 `ease`（CSS 默认）。
-        ("", "") if key.is_empty() => cubic_bezier(0.25, 0.1, 0.25, 1.0, t),
-        (_, "in") => f_in(t),
-        (_, "inout") => {
-            if t < 0.5 {
-                f_in(2.0 * t) / 2.0
-            } else {
-                1.0 - f_in(2.0 - 2.0 * t) / 2.0
-            }
-        }
-        // 缓出与未写方向的名字（`bounce`、`elastic`）：反过来的缓入。
-        (_, "out") | ("bounce" | "elastic" | "back", "") => 1.0 - f_in(1.0 - t),
-        // 未知名字：三次缓出。
-        _ => 1.0 - (1.0 - t).powi(3),
-    }
-}
-
-fn bounce_out(t: f64) -> f64 {
-    let (n, d) = (7.5625, 2.75);
-    if t < 1.0 / d {
-        n * t * t
-    } else if t < 2.0 / d {
-        let t = t - 1.5 / d;
-        n * t * t + 0.75
-    } else if t < 2.5 / d {
-        let t = t - 2.25 / d;
-        n * t * t + 0.9375
-    } else {
-        let t = t - 2.625 / d;
-        n * t * t + 0.984375
-    }
-}
-
-/// CSS `cubic-bezier`：按 x 解出参数（二分），返回 y。
-fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
-    let b = |p1: f64, p2: f64, s: f64| {
-        3.0 * (1.0 - s) * (1.0 - s) * s * p1 + 3.0 * (1.0 - s) * s * s * p2 + s * s * s
-    };
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..40 {
-        let mid = (lo + hi) / 2.0;
-        if b(x1, x2, mid) < t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    b(y1, y2, (lo + hi) / 2.0)
+    let e = vizshape::motion::Ease::parse(name).unwrap_or(vizshape::motion::Ease::Linear);
+    f64::from(e.at(t as f32))
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -465,9 +349,10 @@ pub fn snapshot(target: &Plan, from: &Plan, clock: Clock) -> Plan {
     out
 }
 
-/// 默认 update 缓动：三次缓入缓出。终端里位置按格变化，缓出曲线会把大部分位移挤在前几帧，
-/// 看起来像直接跳过去；对称的缓入缓出让换位、伸缩都有可见的过程。
-const DEFAULT_EASING: &str = "cubicInOut";
+/// 默认缓动：三次缓入缓出（G2 不写 `easing` 时 G 用 `linear`，这里有意不同）。终端里位置按格变化，
+/// 缓出曲线会把大部分位移挤在前几帧，看起来像直接跳过去；对称的缓入缓出让换位、伸缩都有可见的过程。
+/// eguichart 用同一个默认值，两个后端的动画曲线一致。
+pub const DEFAULT_EASING: &str = "in-out-cubic";
 
 /// 视图的缓动后进度（取第一个 mark 的 `animate.update.easing`）。
 pub fn view_ease(plan: &Plan, view: usize, progress: f64) -> f64 {
