@@ -29,6 +29,7 @@ This app must stay free of tmux and legacy TUI dependencies. The architecture is
 - `GuiTerminalHost` 通过直接 `alacritty_terminal` 集成嵌入子进程；绘制路径只渲染，不消费 PTY runtime events。
 - Markdown editing 使用 egui native multiline text edit。
 - Markdown preview 使用自研 pulldown-cmark 渲染器（`crates/gsdv-gui/src/workspace/markdown_preview.rs`）；```` ```chart ```` 块的状态、事件与绘制接入点（`paint_chart`）在 `crates/gsdv-gui/src/workspace/markdown_chart.rs`。
+- Markdown 公式（`$…$`、`$$…$$`）：`math_service.rs` 的 `texmath` 线程拥有快照（`texbundle`）与引擎，结果经 `AppEvent::MathTypeset` 回到 `markdown_math.rs` 的文档状态；行内公式在排版里是 strut 字符 U+0091（`math_inline.rs`，Lowest 优先级 GlyphRasterizer 给宽度），块公式见 `math_block.rs`，绘制入口 `math_paint::paint_formula`。kittest 要像真实窗口一样装 `SystemFontProvider`（`launch_wgpu_system_fonts`）。
 - UI 事件循环、store writer、terminal PTY drain 的约束见 `docs/gui-event-architecture.md`。
 
 New UI work should follow the design assets in `docs/design/`: white/light surface system, `#2563EB` primary, shallow borders, 8px spacing rhythm, and dense-but-calm desktop layout.
