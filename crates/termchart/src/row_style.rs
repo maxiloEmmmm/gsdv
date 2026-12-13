@@ -28,23 +28,25 @@ impl ExprCache {
 /// 其余原样返回。字符串表达式求出空值时保留原字符串（可能本来就是普通文字）。
 /// 例：`{"expr": "d.dy"}`，行 `{dy: -14}` -> `-14`；`"center"` -> `"center"`。
 pub fn eval(v: &Opt, row: Row<'_>, cache: &mut ExprCache) -> Opt {
+    match (eval_expr(v, row, cache), v) {
+        (Some(Value::Null), Opt::Str(_)) => v.clone(),
+        (Some(r), _) => value_opt(r),
+        // `{expr}` 解析失败：没有值；其余不是表达式的原样返回。
+        (None, Opt::Obj(_)) if v.expr_src().is_some() => Opt::Null,
+        (None, _) => v.clone(),
+    }
+}
+
+/// 只求表达式：值按行变化（[`row_dependent`]）且能解析时返回这一行的结果，否则 `None`
+/// （调用方退回常量写法）。数据标签的 `position` / `fill` / `textAlign` 等按它逐行取值。
+/// 例：`{"expr": "d.dy"}`，行 `{dy: 14}` -> `Some(14)`；`"top"` -> `None`；`{"expr": "d.("}` -> `None`。
+pub fn eval_expr(v: &Opt, row: Row<'_>, cache: &mut ExprCache) -> Option<Value> {
+    let scope = RowScope { row, value: None };
     match v {
-        Opt::Func(f) => value_opt(f(row, None)),
-        Opt::Obj(_) => match v.expr_src() {
-            Some(src) => match cache.get(src) {
-                Some(e) => value_opt(e.eval(&RowScope { row, value: None })),
-                None => Opt::Null,
-            },
-            None => v.clone(),
-        },
-        Opt::Str(s) if looks_like_expr(s) => match cache.get(s) {
-            Some(e) => match e.eval(&RowScope { row, value: None }) {
-                Value::Null => v.clone(),
-                r => value_opt(r),
-            },
-            None => v.clone(),
-        },
-        other => other.clone(),
+        Opt::Func(f) => Some(f(row, None)),
+        Opt::Obj(_) => Some(cache.get(v.expr_src()?)?.eval(&scope)),
+        Opt::Str(s) if looks_like_expr(s) => Some(cache.get(s)?.eval(&scope)),
+        _ => None,
     }
 }
 

@@ -3398,6 +3398,7 @@ fn place_labels(
     out: &mut Vec<LabelPlan>,
 ) {
     let props = m.mark.props();
+    let mut exprs = crate::row_style::ExprCache::default();
     for spec in m.state.opts.get("labels").arr() {
         let position_expr = row_expr(spec.get("position"));
         let static_position = spec
@@ -3488,23 +3489,17 @@ fn place_labels(
                 let Some(text) = label_text(spec, st, formatter.as_ref(), row_index) else {
                     continue;
                 };
-                let eval_row = |e: &Expr| e.eval(&RowScope { row, value: None });
+                // 逐行表达式的标签选项按这一行求值（与 style 同一条路径，见 `row_style`）。
+                let mut eval_row =
+                    |o: Option<&Opt>| crate::row_style::eval_expr(o?, row, &mut exprs);
                 // fill 也可以是逐行表达式（例如大值白字、小值黑字）。
-                let fill = fill_expr
-                    .as_ref()
-                    .and_then(|e| Rgb::parse(&eval_row(e).to_string()))
+                let fill = eval_row(fill_expr)
+                    .and_then(|v| Rgb::parse(&v.to_string()))
                     .or(fill);
-                let position = position_expr
-                    .as_ref()
-                    .map_or_else(|| static_position.clone(), |e| eval_row(e).to_string());
-                let dx_px = dx_expr
-                    .as_ref()
-                    .and_then(|e| eval_row(e).as_f64())
-                    .unwrap_or(dx);
-                let dy_px = dy_expr
-                    .as_ref()
-                    .and_then(|e| eval_row(e).as_f64())
-                    .unwrap_or(dy);
+                let position = eval_row(position_expr)
+                    .map_or_else(|| static_position.clone(), |v| v.to_string());
+                let dx_px = eval_row(dx_expr).and_then(|v| v.as_f64()).unwrap_or(dx);
+                let dy_px = eval_row(dy_expr).and_then(|v| v.as_f64()).unwrap_or(dy);
                 let (dx, dy) = (px_offset_cells(dx_px, 8.0), px_offset_cells(dy_px, 16.0));
                 let (x0, y0, x1, y1) = anchor_points.iter().fold(
                     (
@@ -3639,14 +3634,12 @@ fn place_labels(
                     }
                 } else if let Some((ax, ay)) = label_offset(spec, (x0, y0, x1, y1)) {
                     // G2 标签的 x / y（px 或百分比）：相对图元包围盒左上角的锚点。
-                    let text_align = align_expr
-                        .as_ref()
-                        .and_then(|e| Align::parse(&eval_row(e).to_string()))
+                    let text_align = eval_row(align_expr)
+                        .and_then(|v| Align::parse(&v.to_string()))
                         .or(static_align)
                         .unwrap_or(Align::Start);
-                    let baseline = baseline_expr
-                        .as_ref()
-                        .map(|e| eval_row(e).to_string())
+                    let baseline = eval_row(baseline_expr)
+                        .map(|v| v.to_string())
                         .or_else(|| static_baseline.clone());
                     let ly = match baseline.as_deref() {
                         Some("top" | "hanging") => ay.floor(),
@@ -3687,9 +3680,8 @@ fn place_labels(
                     };
                     // textBaseline：middle 锚点上的标签按 G2 基线上下移动（bottom = 文字在锚点所在行的上方，
                     // top = 下方；锚点所在行留给图元本身，例如 lineY 的线）。
-                    let text_baseline = baseline_expr
-                        .as_ref()
-                        .map(|e| eval_row(e).to_string())
+                    let text_baseline = eval_row(baseline_expr)
+                        .map(|v| v.to_string())
                         .or_else(|| static_baseline.clone());
                     let ly = match (text_baseline.as_deref(), ly == middle) {
                         (Some("bottom" | "alphabetic"), true) => cy.floor() - block,
@@ -3699,9 +3691,8 @@ fn place_labels(
                     };
                     let background =
                         matches!(position.as_str(), "inside" | "center").then_some(el.color);
-                    let text_align = align_expr
-                        .as_ref()
-                        .and_then(|e| Align::parse(&eval_row(e).to_string()))
+                    let text_align = eval_row(align_expr)
+                        .and_then(|v| Align::parse(&v.to_string()))
                         .or(static_align);
                     // 单点锚点（折线上的点、散点）上显式左右对齐（或没写对齐、写了向右的 dx，
                     // G2 默认 start 对齐）：放在点旁边、与点同一行，不盖住点（G2 的文字紧贴点的一侧）。
@@ -4067,7 +4058,9 @@ pub fn label_text(
         },
         Opt::Func(f) => f(row, None),
         Opt::Num(n) => Value::Num(*n),
-        o @ Opt::Obj(_) => row_expr(o)?.eval(&RowScope { row, value: None }),
+        o @ Opt::Obj(_) => {
+            crate::row_style::eval_expr(o, row, &mut crate::row_style::ExprCache::default())?
+        }
         _ => return None,
     };
     let text = match formatter {
@@ -4089,12 +4082,10 @@ pub fn label_text(
     (!text.trim().is_empty()).then_some(text)
 }
 
-fn row_expr(o: &Opt) -> Option<Expr> {
-    match o {
-        Opt::Obj(_) => o.get("expr").str().and_then(|s| Expr::parse(s).ok()),
-        Opt::Str(s) if s.contains("d.") => Expr::parse(s).ok(),
-        _ => None,
-    }
+/// 标签选项里按行变化的值（`{expr}`、`d.` 表达式、闭包，见 [`crate::row_style::row_dependent`]），
+/// 常量返回 `None`（调用方用常量写法）。例：`{"expr": "d.dy"}` -> `Some(值)`；`"top"` -> `None`。
+fn row_expr(o: &Opt) -> Option<&Opt> {
+    crate::row_style::row_dependent(o).then_some(o)
 }
 
 /// 图元内部的标签位置（格）：返回（文字，x，y）。`clip` 时按可用宽度截断，放不下（少于 5 格）就不显示；
