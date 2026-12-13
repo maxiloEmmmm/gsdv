@@ -1,12 +1,17 @@
-//! GUI E2E: formulas in the Markdown preview are typeset by TeX (texmath) and drawn in place.
-//! Rendered through wgpu, with eframe's system font fallback installed as in the real window.
+//! GUI E2E: formulas in the Markdown preview are typeset by TeX (texmath), rasterized from the
+//! Computer Modern Type 1 outlines (texpaint) into textures and drawn in place. Rendered through
+//! wgpu, with eframe's system font fallback installed as in the real window.
 
 mod common;
 
 use common::*;
-use egui::{Color32, Event, Key, Modifiers, Pos2, Rect, Shape, epaint::text::Galley};
+use egui::{
+    Color32, Event, Key, Modifiers, OutputCommand, Pos2, Rect, Shape, TextureId, Vec2,
+    epaint::text::Galley,
+};
 use egui_kittest::Harness;
 use serde_json::json;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Window x band of the center view.
@@ -15,20 +20,23 @@ const CENTER: std::ops::Range<f32> = 340.0..1560.0;
 /// The strut character the preview puts in the text for a typeset inline formula.
 const STRUT: char = gsdv_gui::math_strut::STRUT_CHAR;
 
+/// Body text size of the preview; formulas scale by `size / 10` per TeX pt.
+const BODY_SIZE: f64 = 15.0;
+
 /// A document with an inline formula, a display formula, an unfinished and a wrong formula, text
-/// after them, and a long CJK paragraph with an inline fraction:
-/// - `a $x^2$ b`: the formula's glyph boxes lie inside the strut the text leaves for it, and the
-///   box of `x` stands on the text's baseline (±1 px);
+/// after them, a `\colorbox` block, and a long CJK paragraph with an inline fraction:
+/// - `a $x^2$ b`: the formula texture lies inside the strut the text leaves for it, its reference
+///   point sits on the text's baseline (±1 px), and its pixels equal texpaint's coverage of the
+///   same box at the same pixels-per-point, tinted with the text color (±1 per channel);
+/// - hovering `x^2` shows its source, clicking it copies `$x^2$`;
 /// - `$$\int_0^1 f$$`: its own block, centered in the preview (±2 px);
-/// - `$\frac{a}{$` is no formula (pulldown-cmark wants balanced braces inside `$…$`) and stays
-///   text; `$\left( x$` (unfinished: `\left` without `\right`) shows its source muted with `…`;
-///   `$x \undefinedcs y$` shows its source in the danger color with TeX's message on hover; the
-///   paragraph after them is still there;
-/// - the CJK paragraph wraps over several rows and its fraction (boxes and the fraction rule) is
-///   drawn inside its strut;
-/// - pixels: the strut rect and the display block hold ink.
+/// - `$\frac{a}{$` is no formula and stays text; `$\left( x$` (unfinished) shows its source muted
+///   with `…`; `$x \undefinedcs y$` shows its source in the danger color with TeX's message on
+///   hover; the paragraph after them is still there;
+/// - `\colorbox{yellow}{$a$}`: a yellow rectangle with a dark `a` (explicit colors as painted);
+/// - the CJK paragraph wraps over several rows and its fraction is drawn inside its strut.
 ///
-/// Example: `a $x^2$ b` -> `a`, two outlined glyph boxes, `b` on one baseline.
+/// Example: `a $x^2$ b` -> `a`, the `x²` texture, `b` on one baseline.
 #[test]
 fn preview_typesets_inline_and_display_formulas_in_place() {
     let sandbox = Sandbox::new("math");
@@ -39,6 +47,7 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
         format!(
             "# Formulas 7777\n\na $x^2$ b\n\n$$\\int_0^1 f$$\n\n$\\frac{{a}}{{$\n\nopen $\\left( x$ end\n\n\
              wrong $x \\undefinedcs y$ here\n\ntail after errors 8888\n\n\
+             ```math\n\\colorbox{{yellow}}{{$a$}}\n```\n\nafter the box 9999\n\n\
              {cjk}其中比值 $\\frac{{a}}{{b}}$ 出现在中间，{cjk}\n"
         ),
     )
@@ -60,47 +69,130 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
     if find_exact(&gui, "# Formulas 7777", CENTER).is_some() {
         chord(&mut gui, Modifiers::ALT, Key::E);
     }
-    // The first formula needs the LaTeX format built in memory from the embedded sources.
-    let inline = wait_for(&mut gui, "x^2 typeset", 240, |h| {
+    // The first formula needs the LaTeX format built in memory from the embedded sources; its
+    // texture follows a few frames later.
+    let inline = wait_for(&mut gui, "x^2 drawn", 240, |h| {
         let strut = struts(h).into_iter().find(|s| s.text.starts_with("a "))?;
-        (boxes_in(h, strut.rect).len() >= 2).then_some(strut)
+        (images_in(h, strut.rect).len() == 1).then_some(strut)
     });
+    let ppp = gui.ctx.pixels_per_point();
 
-    // 1. Inline: boxes inside the strut; `x` (the leftmost box) on the baseline of `a`.
-    let boxes = boxes_in(&gui, inline.rect);
-    let x_box = boxes
-        .iter()
-        .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .unwrap();
+    // 1. Inline: one texture inside the strut, its reference point on the baseline of `a`.
+    let x2 = images_in(&gui, inline.rect).remove(0);
+    let reference = reference_coverage("x^2", ppp);
     let a_baseline = inline.baseline_of('a').expect("glyph a");
+    let painted_origin =
+        x2.rect.min + Vec2::new(reference.origin.0 as f32, reference.origin.1 as f32) / ppp;
     assert!(
-        (x_box.bottom() - a_baseline).abs() <= 1.0,
-        "x box bottom {} vs text baseline {a_baseline}",
-        x_box.bottom()
+        (painted_origin.y - a_baseline).abs() <= 1.0,
+        "x^2 baseline {} vs text baseline {a_baseline}",
+        painted_origin.y
+    );
+    assert!(
+        (painted_origin.x - inline.rect.left()).abs() <= 1.0,
+        "x^2 starts at its strut: {} vs {}",
+        painted_origin.x,
+        inline.rect.left()
     );
     assert!(
         inline.baseline_of('b') == Some(a_baseline),
         "a and b share the row baseline"
     );
+    assert_eq!(
+        (
+            (x2.rect.width() * ppp).round() as u32,
+            (x2.rect.height() * ppp).round() as u32
+        ),
+        (reference.width, reference.height),
+        "texture is texpaint's image size"
+    );
 
-    // 2. Display: its own block between `a x^2 b` and the next paragraph, centered.
+    // 2. Pixels of x^2 = texpaint's coverage through egui's transfer function, tinted.
+    let image = gui.render().expect("wgpu frame");
+    let transfer = gui
+        .ctx
+        .global_style()
+        .visuals
+        .text_options
+        .color_transfer_function;
+    let left = (x2.rect.left() * ppp).round() as u32;
+    let top = (x2.rect.top() * ppp).round() as u32;
+    let blank = (0..reference.alpha.len())
+        .find(|&i| reference.alpha[i] == 0)
+        .expect("a blank pixel in the crop");
+    let bg_at = |i: usize| {
+        image
+            .get_pixel(
+                left + (i as u32 % reference.width),
+                top + (i as u32 / reference.width),
+            )
+            .0
+    };
+    let bg = bg_at(blank);
+    let mut worst = 0u8;
+    for (i, &coverage) in reference.alpha.iter().enumerate() {
+        let a = transfer
+            .to_atlas_color(Color32::from_white_alpha(coverage))
+            .a() as f32
+            / 255.0;
+        let got = bg_at(i);
+        for c in 0..3 {
+            let tint = x2.tint.to_array()[c] as f32;
+            let want = (tint * a + bg[c] as f32 * (1.0 - a)).round();
+            worst = worst.max((got[c] as f32 - want).abs() as u8);
+        }
+    }
+    eprintln!(
+        "math-pixels: x^2 {}x{} px at ppp {ppp}, max channel diff {worst}",
+        reference.width, reference.height
+    );
+    assert!(
+        worst <= 1,
+        "x^2 pixels differ from texpaint's by up to {worst}"
+    );
+
+    // 3. Hover shows the source; a click copies it with its delimiters.
+    gui.event(Event::PointerMoved(x2.rect.center()));
+    wait_for(&mut gui, "formula tooltip", 10, |h| {
+        find(h, "click to copy")
+    });
+    assert!(
+        find_exact(&gui, "x^2", 0.0..1560.0).is_some(),
+        "tooltip shows the source"
+    );
+    click(&mut gui, x2.rect.center());
+    let copied: Vec<&String> = gui
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, [&"$x^2$".to_string()], "click copies the formula");
+    gui.event(Event::PointerMoved(Pos2::new(5.0, 900.0)));
+    settle(&mut gui, 3);
+
+    // 4. Display: its own block between `a x^2 b` and the next paragraph, centered.
     let below = find(&gui, "$\\frac{a}{$").expect("unbalanced `$` text after the display");
-    let display: Vec<Rect> = formula_shapes(&gui)
+    let display: Vec<Rect> = formula_images(&gui)
         .into_iter()
+        .map(|i| i.rect)
         .filter(|r| r.top() > inline.rect.bottom() && r.bottom() < below.top())
         .collect();
-    assert!(!display.is_empty(), "display formula drawn");
-    let ink = display.iter().fold(Rect::NOTHING, |acc, r| acc.union(*r));
+    assert_eq!(display.len(), 1, "display formula drawn: {display:?}");
     let column_center = inline.origin.x + inline.wrap_width / 2.0;
     assert!(
-        (ink.center().x - column_center).abs() <= 2.0,
-        "display ink center {} vs column center {column_center}: {display:?}, column from {} wide {}",
-        ink.center().x,
+        (display[0].center().x - column_center).abs() <= 2.0,
+        "display ink center {} vs column center {column_center}: column from {} wide {}",
+        display[0].center().x,
         inline.origin.x,
         inline.wrap_width
     );
 
-    // 3. Unfinished: muted source with `…`; wrong: danger-colored source with TeX's message on
+    // 5. Unfinished: muted source with `…`; wrong: danger-colored source with TeX's message on
     // hover; the text after them is not lost.
     let sections = colored_sections(&gui);
     let color_of = |needle: &str| {
@@ -125,36 +217,79 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
     });
     gui.event(Event::PointerMoved(Pos2::new(5.0, 900.0)));
 
-    // 4. The CJK paragraph wraps; its fraction (two glyph boxes and the rule) sits in its strut.
-    let cjk_strut = wait_for(&mut gui, "CJK paragraph", 20, |h| {
-        struts(h).into_iter().find(|s| s.text.contains("其中比值"))
+    // 6. `\colorbox{yellow}{$a$}`: two explicit-color layers (yellow box, black `a`), untinted.
+    let (tail, after_box) = (
+        find(&gui, "tail after errors 8888").unwrap(),
+        find(&gui, "after the box 9999").expect("text after the colorbox"),
+    );
+    let boxed: Vec<FormulaImage> = wait_for(&mut gui, "colorbox drawn", 20, |h| {
+        let boxed: Vec<FormulaImage> = formula_images(h)
+            .into_iter()
+            .filter(|i| i.rect.top() > tail.bottom() && i.rect.bottom() < after_box.top())
+            .collect();
+        (boxed.len() == 2).then_some(boxed)
+    });
+    assert!(
+        boxed.iter().all(|i| i.tint == Color32::WHITE),
+        "explicit colors are not tinted"
+    );
+    let image = gui.render().expect("wgpu frame");
+    // Opt-in screenshot of the whole preview for reviews: `GSDV_MATH_SHOT=/tmp/math.png`.
+    if let Some(path) = std::env::var_os("GSDV_MATH_SHOT") {
+        image.save(path).expect("screenshot saved");
+    }
+    let area = boxed[0].rect.union(boxed[1].rect);
+    let (mut yellow, mut dark) = (0, 0);
+    for y in (area.top() * ppp) as u32..(area.bottom() * ppp) as u32 {
+        for x in (area.left() * ppp) as u32..(area.right() * ppp) as u32 {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            if r > 230 && g > 230 && b < 40 {
+                yellow += 1;
+            }
+            if u32::from(r) + u32::from(g) + u32::from(b) < 300 {
+                dark += 1;
+            }
+        }
+    }
+    assert!(yellow > 100, "yellow box: {yellow} px");
+    assert!(dark > 8, "dark glyph on it: {dark} px");
+
+    // 7. The CJK paragraph wraps; its fraction sits in its strut.
+    let cjk_strut = wait_for(&mut gui, "CJK fraction drawn", 20, |h| {
+        let strut = struts(h)
+            .into_iter()
+            .find(|s| s.text.contains("其中比值"))?;
+        (!images_in(h, strut.rect).is_empty()).then_some(strut)
     });
     assert!(
         cjk_strut.rows >= 2,
         "CJK paragraph wraps: {} rows",
         cjk_strut.rows
     );
-    let fraction = boxes_in(&gui, cjk_strut.rect);
-    assert!(fraction.len() >= 3, "a, b and the rule: {fraction:?}");
-
-    // 5. Pixels: the strut and the display block hold ink.
-    let image = gui.render().expect("wgpu frame");
-    let scale = image.width() as f32 / WINDOW.x;
-    let ink_pixels = |rect: Rect| {
-        let mut dark = 0;
-        for y in (rect.top() * scale) as u32..(rect.bottom() * scale).ceil() as u32 {
-            for x in (rect.left() * scale) as u32..(rect.right() * scale).ceil() as u32 {
-                let [r, g, b, _] = image.get_pixel(x, y).0;
-                if u32::from(r) + u32::from(g) + u32::from(b) < 3 * 160 {
-                    dark += 1;
-                }
-            }
-        }
-        dark
-    };
-    assert!(ink_pixels(inline.rect) > 0, "x^2 has ink");
-    assert!(ink_pixels(ink.expand(1.0)) > 0, "display formula has ink");
     close(gui);
+}
+
+/// texpaint's coverage of `source` (typeset alone, inline) at the preview's body scale and `ppp`:
+/// what the app's texture is made from.
+///
+/// Example: `reference_coverage("x^2", 1.0)` -> one ~17×11 px image.
+fn reference_coverage(source: &str, ppp: f32) -> texpaint::Coverage {
+    let snapshot = Arc::new(texbundle::snapshot().expect("embedded LaTeX"));
+    let mut engine = texmath::Engine::new(snapshot);
+    let mbox = engine
+        .typeset(source, texmath::Mode::Inline)
+        .expect("typeset");
+    let fonts = texpaint::FontStore::new(|tfm| texbundle::pfb(tfm).map(Cow::Borrowed));
+    let mut painting = texpaint::render(
+        &mbox.draw_list(),
+        &mbox,
+        &fonts,
+        BODY_SIZE / 10.0 * f64::from(ppp) / 65536.0,
+        1 << 24,
+    )
+    .expect("small formula");
+    assert_eq!(painting.layers.len(), 1, "one text-colored layer");
+    painting.layers.remove(0).coverage
 }
 
 /// One painted strut glyph: where the text left room for a typeset inline formula.
@@ -218,31 +353,49 @@ fn struts(h: &Harness<'static, Gui>) -> Vec<StrutAt> {
     out
 }
 
-/// The small rect shapes the formula painter draws (outlined glyph boxes and filled rules) in
-/// the center view.
+/// A formula texture painted in the center view.
+struct FormulaImage {
+    /// Screen rect of the texture.
+    rect: Rect,
+    /// Vertex color: the text color for text-colored layers, white for explicit colors.
+    tint: Color32,
+}
+
+/// The textured quads the formula painter draws (one per color layer) in the center view: meshes
+/// with a texture other than the font atlas.
 ///
-/// Example: `x^2` -> two outlined boxes.
-fn formula_shapes(h: &Harness<'static, Gui>) -> Vec<Rect> {
+/// Example: `x^2` -> one image.
+fn formula_images(h: &Harness<'static, Gui>) -> Vec<FormulaImage> {
     let mut out = Vec::new();
     for clipped in &h.output().shapes {
         visit(&clipped.shape, &mut |shape| {
-            if let Shape::Rect(rect) = shape {
-                let r = rect.rect;
-                let small = r.width() < 80.0 && r.height() < 80.0;
-                if small && CENTER.contains(&r.center().x) && r.top() > 40.0 {
-                    out.push(r);
-                }
+            let Shape::Mesh(mesh) = shape else {
+                return;
+            };
+            if mesh.texture_id == TextureId::default() || mesh.vertices.len() != 4 {
+                return;
+            }
+            let rect = mesh.vertices.iter().fold(Rect::NOTHING, |r, v| {
+                r.union(Rect::from_min_max(v.pos, v.pos))
+            });
+            if CENTER.contains(&rect.center().x) && rect.top() > 40.0 && rect.height() < 200.0 {
+                out.push(FormulaImage {
+                    rect,
+                    tint: mesh.vertices[0].color,
+                });
             }
         });
     }
     out
 }
 
-/// Formula shapes inside `strut` (1 px tolerance). Example: the strut of `x^2` -> two boxes.
-fn boxes_in(h: &Harness<'static, Gui>, strut: Rect) -> Vec<Rect> {
-    formula_shapes(h)
+/// Formula images inside `strut`, with 2 px tolerance: a texture covers the ink widened to whole
+/// pixels around a pixel-snapped baseline, so it may pass the box by up to 1.5 px.
+/// Example: the strut of `x^2` -> one image.
+fn images_in(h: &Harness<'static, Gui>, strut: Rect) -> Vec<FormulaImage> {
+    formula_images(h)
         .into_iter()
-        .filter(|r| strut.expand(1.0).contains_rect(*r))
+        .filter(|i| strut.expand(2.0).contains_rect(i.rect))
         .collect()
 }
 

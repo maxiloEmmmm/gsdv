@@ -1,5 +1,5 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
-use crate::workspace::markdown_math::MarkdownMath;
+use crate::workspace::math_paint::MathPaint;
 use crate::workspace::{chart_block, math_block, math_inline, theme};
 use crate::workspace::{local_image, local_image::LocalImageRef};
 use eframe::egui::{
@@ -98,8 +98,8 @@ pub(crate) enum MarkdownBlock {
 pub(crate) struct PreviewRenderContext<'a, 'c> {
     /// chart / 图表块的状态与命令收集。
     pub(crate) charts: Option<&'a mut ChartRenderContext<'c>>,
-    /// 文档的公式排版结果。
-    pub(crate) math: Option<&'a MarkdownMath>,
+    /// 文档的公式排版结果、公式纹理与光栅请求收集。
+    pub(crate) math: Option<&'a MathPaint<'c>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1152,7 +1152,7 @@ fn render_table(
     table: &MarkdownTable,
     width: f32,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) {
     let columns = table_column_count(table);
     if columns == 0 {
@@ -1280,7 +1280,7 @@ fn render_table_row(
     header: bool,
     padding: Vec2,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) {
     let mut x = row_rect.left();
     for (index, column_width) in column_widths.iter().enumerate() {
@@ -1310,7 +1310,7 @@ fn render_table_cell(
     alignment: Align,
     padding: Vec2,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) {
     let mut spans = spans.to_vec();
     if header {
@@ -1337,7 +1337,9 @@ fn render_table_cell(
         content_rect.center().y - galley.size().y * 0.5,
     );
     painter.galley(text_pos, galley.clone(), theme::text_for(mode));
-    math_inline::paint_struts(&painter, text_pos, &galley, &inline_math.struts);
+    if let Some(math) = math {
+        math_inline::paint_struts(ui, &painter, math, text_pos, &galley, &inline_math.struts);
+    }
 }
 
 fn table_column_count(table: &MarkdownTable) -> usize {
@@ -1365,7 +1367,7 @@ fn table_row_height(
     header: bool,
     padding: Vec2,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) -> f32 {
     let content_height = column_widths
         .iter()
@@ -1429,7 +1431,7 @@ fn render_inline(
     heading: bool,
     alignment: Align,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) {
     if spans.is_empty() {
         return;
@@ -1450,8 +1452,10 @@ fn render_inline(
         Align::Center => response.rect.center_top(),
         Align::RIGHT => response.rect.right_top(),
     };
-    if ui.is_rect_visible(response.rect) {
-        math_inline::paint_struts(ui.painter(), origin, &galley, &inline_math.struts);
+    if let Some(math) = math
+        && ui.is_rect_visible(response.rect)
+    {
+        math_inline::paint_struts(ui, ui.painter(), math, origin, &galley, &inline_math.struts);
     }
     if let Some(pointer) = response.hover_pos()
         && let Some(note) = inline_math.note_at(galley.cursor_from_pos(pointer - origin).index.0)
@@ -1462,23 +1466,23 @@ fn render_inline(
 
 /// 这串行内段要不要按公式排（有公式段，且有公式状态可查）。
 /// 示例：`a $x$`、有状态 -> `true`；没有状态（workflow 片段预览）-> `false`，公式显示源码。
-fn has_typeset_math(spans: &[InlineSpan], math: Option<&MarkdownMath>) -> bool {
+fn has_typeset_math(spans: &[InlineSpan], math: Option<&MathPaint<'_>>) -> bool {
     math.is_some() && spans.iter().any(|span| span.math.is_some())
 }
 
 /// 行内段 -> `LayoutJob`，外加公式的 strut 与说明（见 `markdown_preview_math::append_math_span`）。
 /// 含公式的段落里所有段 `valign = Center`、不 break_anywhere（strut 像一个词，不与后面的标点断开），
 /// 正文里偶然出现的 strut 字符换成 U+FFFD，保证 strut 字形与公式一一对应。
-fn inline_layout_job(
-    spans: &[InlineSpan],
+fn inline_layout_job<'s>(
+    spans: &'s [InlineSpan],
     width: f32,
     size: f32,
     heading: bool,
     alignment: Align,
     mode: theme::ThemeMode,
     ui: &Ui,
-    math: Option<&MarkdownMath>,
-) -> (LayoutJob, math::InlineMath) {
+    math: Option<&MathPaint<'_>>,
+) -> (LayoutJob, math::InlineMath<'s>) {
     let math_paragraph = has_typeset_math(spans, math);
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
@@ -1488,12 +1492,12 @@ fn inline_layout_job(
     let mut inline_math = math::InlineMath::default();
 
     for span in spans {
-        if let (Some(formula), Some(state)) = (span.math, math) {
+        if let (Some(formula), Some(paint)) = (span.math, math) {
             math::append_math_span(
                 &mut job,
                 span,
                 formula,
-                state,
+                paint,
                 size,
                 heading,
                 mode,
@@ -1827,7 +1831,7 @@ mod layout;
 #[path = "markdown_preview_math.rs"]
 mod math;
 pub(crate) use math::{
-    MathBlock, MathSource, MathSpan, collect_math, error_note, number_math_from,
+    MathBlock, MathSource, MathSpan, collect_math, error_note, number_math_from, too_large_note,
 };
 
 #[cfg(test)]

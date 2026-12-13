@@ -1,26 +1,36 @@
-//! 公式的绘制入口 [`paint_formula`]（行内与块公式共用）。
+//! 公式的绘制入口 [`paint_formula`]（行内与块公式共用）：按物理像素对齐画公式纹理
+//! （`math_raster`），纹理还没有时收集光栅请求、什么都不画；悬停显示源码，点击复制 `$源码$`。
 //!
-//! 临时画法（P4a）：每个字形画成它 TFM 尺寸的细线框，每条 rule 画成实心矩形，位置与 TeX 的盒子一致。
-//! 字体轮廓与光栅（`crates/type1` + `crates/texpaint`）完成后只替换本文件，调用方不变。
+//! 一次预览绘制用一个 [`MathPaint`]：文档的公式状态、app 的纹理缓存（只读），以及这次绘制收集的
+//! 光栅请求（调用方在 `!ctx.will_discard()` 时投递成 `AppEvent::MathRaster`）。
 
-use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use texmath::{DrawItem, MathBox, Node, NodeKind};
+use crate::workspace::markdown_math::MarkdownMath;
+use crate::workspace::math_raster::{MathRasters, Raster, RasterKey, RasterParams, RasterRequest};
+use eframe::egui::{
+    self, Color32, CursorIcon, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Ui, Vec2,
+    WidgetInfo, epaint::FontColorTransferFunction,
+};
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use texmath::MathBox;
 
 /// 每 pt 的 sp 数（TeX 的定点单位）。
 const SP_PER_PT: f32 = 65536.0;
 
-/// 相对公式参考点（基线左端）的矩形，单位 sp，`y` 向下：`[left, top, right, bottom]`。
-pub(crate) type SpRect = [i32; 4];
+/// 纹理的 UV：整张。
+const FULL_UV: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
-/// 一条排好的公式：TeX 的盒子，加上绘制用的扁平数据（在排版线程上算好，绘制路径只读）。
-#[derive(Debug, PartialEq)]
+/// 下一个公式 id（进程内唯一，纹理缓存按它归属）。
+static NEXT_FORMULA_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 一条排好的公式：TeX 的盒子，加一个进程内唯一的 id（纹理缓存的键）。
+#[derive(Debug)]
 pub(crate) struct Formula {
+    /// 唯一 id；盒子相同的新结果沿用旧 `Arc`（见 `MarkdownMath::apply_typeset`），纹理随之保留。
+    pub(crate) id: u64,
     /// texmath 的盒子树（尺寸、字体、字形）。
     pub(crate) mbox: MathBox,
-    /// 每个字形的 TFM 外框（宽 × 高 + 深）。
-    glyphs: Vec<SpRect>,
-    /// 每条要画的 rule（分数线、根号上横线……）。
-    rules: Vec<SpRect>,
 }
 
 /// 公式在某个缩放下的尺寸，单位 egui point。
@@ -35,28 +45,11 @@ pub(crate) struct FormulaSize {
 }
 
 impl Formula {
-    /// 从盒子算出绘制数据。示例：`$x$` -> 一个字形框 `[0, -h, w, 0]`，没有 rule。
+    /// 包装盒子并分配 id。示例：两次 `Formula::new(b.clone())` -> 两个不同 id。
     pub(crate) fn new(mbox: MathBox) -> Formula {
-        let mut glyphs = Vec::new();
-        glyph_rects(&mbox.root, 0, 0, &mut glyphs);
-        let rules = mbox
-            .draw_list()
-            .into_iter()
-            .filter_map(|item| match item {
-                DrawItem::Rule {
-                    x,
-                    y,
-                    width,
-                    height,
-                } => Some([x, y, x + width, y + height]),
-                // 字形另按 TFM 外框画（`glyph_rects`）；其余（TikZ 的 special）不属于公式。
-                _ => None,
-            })
-            .collect();
         Formula {
+            id: NEXT_FORMULA_ID.fetch_add(1, Ordering::Relaxed),
             mbox,
-            glyphs,
-            rules,
         }
     }
 
@@ -72,50 +65,175 @@ impl Formula {
     }
 }
 
-/// 收集 `node`（父盒参考点在 `(px, py)`）及其内容里每个字形的外框。
-/// 示例：`hbox{x}` -> `[[0, -h, w, d]]`。
-fn glyph_rects(node: &Node, px: i32, py: i32, out: &mut Vec<SpRect>) {
-    match node.kind {
-        NodeKind::Glyph { .. } => {
-            let (left, top, right, bottom) = node.rect(px, py);
-            out.push([left, top, right, bottom]);
+/// 一次预览绘制的公式上下文。
+pub(crate) struct MathPaint<'a> {
+    /// 文档的公式状态。
+    pub(crate) state: &'a MarkdownMath,
+    /// app 的公式纹理缓存（只读）。
+    rasters: &'a MathRasters,
+    /// egui 字形图集用的 transfer function（全局 style 的 `text_options`）。
+    transfer: FontColorTransferFunction,
+    /// 当前 egui pass 序号（记纹理最近使用）。
+    pass: u64,
+    /// GPU 纹理边长上限（物理像素）。
+    pub(crate) max_side: usize,
+    /// 这次绘制收集的光栅请求。
+    requests: RefCell<Vec<RasterRequest>>,
+}
+
+impl<'a> MathPaint<'a> {
+    /// 这一帧的公式上下文。示例：`MathPaint::new(&view.markdown_math, &app.math_rasters, ctx)`。
+    pub(crate) fn new(
+        state: &'a MarkdownMath,
+        rasters: &'a MathRasters,
+        ctx: &egui::Context,
+    ) -> MathPaint<'a> {
+        MathPaint {
+            state,
+            rasters,
+            transfer: ctx
+                .global_style()
+                .visuals
+                .text_options
+                .color_transfer_function,
+            pass: ctx.cumulative_pass_nr(),
+            max_side: ctx.input(|input| input.max_texture_side),
+            requests: RefCell::new(Vec::new()),
         }
-        NodeKind::HBox | NodeKind::VBox => {
-            for child in &node.children {
-                glyph_rects(child, px + node.x, py + node.y, out);
-            }
-        }
-        _ => {}
+    }
+
+    /// 绘制结束：交出收集的光栅请求。示例：两条可见公式还没纹理 -> 两条请求。
+    pub(crate) fn into_requests(self) -> Vec<RasterRequest> {
+        self.requests.into_inner()
     }
 }
 
-/// 在 `origin`（公式参考点 = 基线左端，屏幕坐标）画一条公式；`scale` 是每 TeX pt 的 egui point 数
-/// （正文字号 / 10）。字形框用一个物理像素宽的线，rule 实心。
-/// 示例：`paint_formula(&painter, &f, pos2(100, 40), 1.5, text_color)` -> 字形框底边在 y=40（无深度时）。
+/// 公式的来源（悬停与复制用）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FormulaSource<'s> {
+    /// 文档内公式序号（交互控件的 id）。
+    pub(crate) ordinal: usize,
+    /// Markdown 里的 LaTeX 源码（不含 `$`）。
+    pub(crate) source: &'s str,
+    /// 来自 `$$…$$` / ```` ```math ````。
+    pub(crate) display: bool,
+}
+
+impl FormulaSource<'_> {
+    /// 复制到剪贴板的文本。示例：行内 `x^2` -> `$x^2$`；块 `\int f` -> `$$\int f$$`。
+    pub(crate) fn copy_text(&self) -> String {
+        let source = self.source.trim_end_matches('\n');
+        if self.display {
+            format!("$${source}$$")
+        } else {
+            format!("${source}$")
+        }
+    }
+}
+
+/// 在 `origin`（公式参考点 = 基线左端，屏幕坐标，先取整到物理像素）画一条公式；`scale` 是每 TeX pt 的
+/// egui point 数（正文字号 / 10），`tint` 是所在文字颜色（正文颜色层用它着色）。
+/// 不可见时什么都不做；可见但纹理还没有时收集光栅请求（在途的不重复）。
+/// 悬停显示源码（缺字形、太大时附说明），点击复制 `$源码$` / `$$源码$$`。
+/// 示例：`x^2` 的纹理已就绪 -> 一个贴图矩形，左下对齐基线；刚排好 -> 一条请求，本帧不画。
 pub(crate) fn paint_formula(
+    ui: &Ui,
     painter: &Painter,
-    formula: &Formula,
+    math: &MathPaint<'_>,
+    formula: &Arc<Formula>,
     origin: Pos2,
     scale: f32,
-    color: Color32,
+    tint: Color32,
+    source: FormulaSource<'_>,
 ) {
-    let k = scale / SP_PER_PT;
-    let to_rect = |r: &SpRect| {
-        Rect::from_min_max(
-            origin + Vec2::new(r[0] as f32 * k, r[1] as f32 * k),
-            origin + Vec2::new(r[2] as f32 * k, r[3] as f32 * k),
-        )
-    };
-    let hairline = Stroke::new(1.0 / painter.pixels_per_point(), color);
-    for glyph in &formula.glyphs {
-        painter.rect_stroke(
-            to_rect(glyph),
-            CornerRadius::ZERO,
-            hairline,
-            StrokeKind::Inside,
-        );
+    let ppp = painter.pixels_per_point();
+    let origin = Pos2::new(
+        (origin.x * ppp).round() / ppp,
+        (origin.y * ppp).round() / ppp,
+    );
+    let size = formula.size(scale);
+    let box_rect = Rect::from_min_max(
+        origin - Vec2::new(0.0, size.height),
+        origin + Vec2::new(size.width, size.depth),
+    );
+    let clip = painter.clip_rect();
+    // 墨迹可能略出盒子（斜体悬垂）：可见性按放宽的盒子判断。
+    if !clip.intersects(box_rect.expand(4.0)) {
+        return;
     }
-    for rule in &formula.rules {
-        painter.rect_filled(to_rect(rule), CornerRadius::ZERO, color);
+    let params = RasterParams {
+        scale,
+        ppp,
+        transfer: math.transfer,
+    };
+    let key = RasterKey::new(formula.id, params);
+    let raster = math.rasters.get(&key, math.pass);
+    let mut hit = box_rect;
+    match raster {
+        Some(Raster::Ready { layers, .. }) => {
+            hit = Rect::NOTHING;
+            for layer in layers {
+                let min =
+                    origin + Vec2::new(layer.offset_px[0] as f32, layer.offset_px[1] as f32) / ppp;
+                let rect = Rect::from_min_size(
+                    min,
+                    Vec2::new(layer.size_px[0] as f32, layer.size_px[1] as f32) / ppp,
+                );
+                let color = if layer.follows_text {
+                    tint
+                } else {
+                    Color32::WHITE
+                };
+                painter.image(layer.texture.id(), rect, FULL_UV, color);
+                hit = hit.union(rect);
+            }
+        }
+        Some(Raster::TooLarge { .. } | Raster::Failed) => {}
+        None => {
+            if math.rasters.wants(&key) {
+                math.requests.borrow_mut().push(RasterRequest {
+                    key,
+                    params,
+                    formula: formula.clone(),
+                });
+            }
+        }
+    }
+    let hit = hit.intersect(clip);
+    if hit.width() <= 0.0 || hit.height() <= 0.0 {
+        return;
+    }
+    let response = ui
+        .interact(
+            hit,
+            ui.scope_id().with(("texmath-formula", source.ordinal)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Math, true, source.source));
+    if response.clicked() && !ui.ctx().will_discard() {
+        ui.ctx().copy_text(source.copy_text());
+    }
+    response.on_hover_ui(|ui| {
+        ui.label(RichText::new(source.source.trim_end_matches('\n')).font(FontId::monospace(13.0)));
+        if let Some(note) = raster.and_then(raster_note) {
+            ui.label(RichText::new(note).small().weak());
+        }
+        ui.label(RichText::new("click to copy").small().weak());
+    });
+}
+
+/// 光栅结果的附加说明。示例：缺 2 个字形 -> `"2 glyphs missing from the bundled fonts"`；正常 -> `None`。
+fn raster_note(raster: &Raster) -> Option<String> {
+    match raster {
+        Raster::Ready {
+            missing_glyphs: 0, ..
+        } => None,
+        Raster::Ready { missing_glyphs, .. } => Some(format!(
+            "{missing_glyphs} glyph{} missing from the bundled fonts",
+            if *missing_glyphs == 1 { "" } else { "s" }
+        )),
+        Raster::TooLarge { pixels } => Some(format!("formula too large ({pixels} px)")),
+        Raster::Failed => Some("formula could not be drawn".to_string()),
     }
 }

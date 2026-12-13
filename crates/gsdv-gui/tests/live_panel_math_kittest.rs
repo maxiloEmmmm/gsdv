@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use egui::{Color32, Rect, Shape};
+use egui::{Color32, Rect, Shape, TextureId};
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ const USES: &str = "f:\\R\\to\\R";
 /// Open a panel of three md blocks (block 1 defines `\R`, block 2 has its own formula, block 3
 /// uses `\R`) plus a streamed block, then edit, remove and stream over the panel protocol:
 /// - block 3 typesets: its paragraph holds a strut and its source is not painted in the danger
-///   color;
+///   color; the strut holds the formula texture, whose rendered pixels carry dark glyph ink;
 /// - `set` on block 1 (`\R` becomes `\mathbb{R}^2`) re-typesets block 3: its strut gets wider;
 /// - `remove` of block 1 makes block 3 an error: its source in the danger color, no strut;
 /// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula.
@@ -64,6 +64,25 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
     assert!(
         strut_in(&gui, "Middle 2222").is_some(),
         "block 2 typesets too"
+    );
+    let texture = wait_for(&mut gui, "block 3 formula texture", 30, |h| {
+        let strut = strut_in(h, "Uses 3333")?;
+        image_in(h, strut)
+    });
+    let image = gui.render().expect("wgpu frame");
+    let ppp = gui.ctx.pixels_per_point();
+    let mut ink = 0;
+    for y in (texture.top() * ppp) as u32..(texture.bottom() * ppp) as u32 {
+        for x in (texture.left() * ppp) as u32..(texture.right() * ppp) as u32 {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            if u32::from(r) + u32::from(g) + u32::from(b) < 3 * 100 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(
+        ink > 20,
+        "block 3 formula has glyph ink: {ink} dark px in {texture:?}"
     );
 
     // 2. A streamed formula: unfinished -> muted source with `…`; finished -> the formula.
@@ -155,6 +174,31 @@ fn strut_in(h: &Harness<'static, Gui>, needle: &str) -> Option<Rect> {
                     egui::vec2(glyph.advance_width, row.size.y),
                 ))
             });
+        });
+    }
+    out
+}
+
+/// Screen rect of the formula texture (a textured quad other than the font atlas) inside
+/// `strut` (2 px tolerance: ink widened to whole pixels around a snapped baseline).
+///
+/// Example: `image_in(&h, strut)` -> the rect of `f:\R\to\R`'s texture.
+fn image_in(h: &Harness<'static, Gui>, strut: Rect) -> Option<Rect> {
+    let mut out = None;
+    for clipped in &h.output().shapes {
+        visit(&clipped.shape, &mut |shape| {
+            let Shape::Mesh(mesh) = shape else {
+                return;
+            };
+            if mesh.texture_id == TextureId::default() || mesh.vertices.len() != 4 {
+                return;
+            }
+            let rect = mesh.vertices.iter().fold(Rect::NOTHING, |r, v| {
+                r.union(Rect::from_min_max(v.pos, v.pos))
+            });
+            if strut.expand(2.0).contains_rect(rect) {
+                out = Some(rect);
+            }
         });
     }
     out

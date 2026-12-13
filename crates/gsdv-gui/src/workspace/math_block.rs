@@ -1,14 +1,18 @@
 //! 块公式（`$$…$$`、```` ```math ````）在预览里的显示：排好的居中画（比内容宽时可横向滚动），
-//! 排版中 / 未写完显示淡色源码，出错显示错误框（标题是 TeX 的消息，源码从出错位置起加下划线）。
+//! 排版中 / 未写完显示淡色源码，出错或太大（像素超上限）显示错误框（标题是消息，源码从出错位置起加下划线）。
 
-use crate::workspace::markdown_math::{MarkdownMath, MathView};
-use crate::workspace::markdown_preview::{MathBlock, error_note, render_code_block};
-use crate::workspace::math_paint::{self, Formula};
+use crate::workspace::markdown_math::MathView;
+use crate::workspace::markdown_preview::{
+    MathBlock, error_note, render_code_block, too_large_note,
+};
+use crate::workspace::math_paint::{self, Formula, FormulaSource, MathPaint};
+use crate::workspace::math_raster;
 use crate::workspace::theme;
 use eframe::egui::{
     self, Color32, FontId, Frame, Label, Margin, Pos2, RichText, ScrollArea, Sense, Stroke,
     TextFormat, Ui, Vec2, text::LayoutJob,
 };
+use std::sync::Arc;
 use texmath::MathError;
 
 /// 块公式上下各留的空白（point）。
@@ -26,19 +30,45 @@ pub(crate) fn render_math_block(
     size: f32,
     width: f32,
     mode: theme::ThemeMode,
-    math: Option<&MarkdownMath>,
+    math: Option<&MathPaint<'_>>,
 ) {
     let Some(math) = math else {
         render_code_block(ui, Some("math"), &block.source, width, mode);
         return;
     };
-    match math.view(block.ordinal) {
-        MathView::Ready(formula) => render_display(ui, block.ordinal, formula, size, width, mode),
+    match math.state.view(block.ordinal) {
+        MathView::Ready(formula) => {
+            let scale = size / 10.0;
+            let ppp = ui.ctx().pixels_per_point();
+            match math_raster::too_large(formula.size(scale), ppp, math.max_side) {
+                Some(pixels) => render_error(
+                    ui,
+                    &block.source,
+                    &too_large_note(pixels),
+                    0,
+                    None,
+                    width,
+                    mode,
+                ),
+                None => render_display(ui, math, block, formula, scale, width, mode),
+            }
+        }
         MathView::Pending => render_source(ui, &block.source, "", width, mode),
         MathView::Failed(MathError::Incomplete(_)) => {
             render_source(ui, &block.source, "…", width, mode)
         }
-        MathView::Failed(error) => render_error(ui, &block.source, error, width, mode),
+        MathView::Failed(error) => {
+            let diagnostic = error.diagnostic();
+            render_error(
+                ui,
+                &block.source,
+                &diagnostic.message,
+                diagnostic.position,
+                Some(error_note(error)),
+                width,
+                mode,
+            )
+        }
         MathView::Unavailable(reason) => render_source(ui, &block.source, "", width, mode)
             .on_hover_text(format!("formula rendering unavailable: {reason}")),
     };
@@ -49,26 +79,38 @@ pub(crate) fn render_math_block(
 /// 示例：正文 15pt（行宽 517.5）、`width` 800 -> 行左端距左边 141.25。
 fn render_display(
     ui: &mut Ui,
-    ordinal: usize,
-    formula: &Formula,
-    size: f32,
+    math: &MathPaint<'_>,
+    block: &MathBlock,
+    formula: &Arc<Formula>,
+    scale: f32,
     width: f32,
     mode: theme::ThemeMode,
 ) -> egui::Response {
-    let scale = size / 10.0;
     let box_size = formula.size(scale);
     let height = box_size.height + box_size.depth + 2.0 * DISPLAY_PADDING;
     let line_width = (DISPLAY_LINE_WIDTH_PT * scale).max(box_size.width);
     let color = theme::markdown_text_for(mode);
+    let source = FormulaSource {
+        ordinal: block.ordinal,
+        source: &block.source,
+        display: true,
+    };
     let paint = |ui: &mut Ui, area_width: f32| {
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(area_width, height), Sense::hover());
         if ui.is_rect_visible(rect) {
-            let ppp = ui.pixels_per_point();
             let left = rect.left() + ((area_width - line_width) * 0.5).max(0.0);
             let baseline = rect.top() + DISPLAY_PADDING + box_size.height;
-            let origin = Pos2::new((left * ppp).round() / ppp, (baseline * ppp).round() / ppp);
-            math_paint::paint_formula(ui.painter(), formula, origin, scale, color);
+            math_paint::paint_formula(
+                ui,
+                ui.painter(),
+                math,
+                formula,
+                Pos2::new(left, baseline),
+                scale,
+                color,
+                source,
+            );
         }
         response
     };
@@ -76,7 +118,7 @@ fn render_display(
         return paint(ui, width);
     }
     ScrollArea::horizontal()
-        .id_salt(("markdown-math-display", ordinal))
+        .id_salt(("markdown-math-display", block.ordinal))
         .max_width(width)
         .show(ui, |ui| paint(ui, line_width))
         .inner
@@ -113,18 +155,20 @@ fn render_source(
         .response
 }
 
-/// 出错的块公式：错误框，标题 `formula error · 消息`，等宽源码从出错位置起加下划线；悬停显示帮助与列号。
+/// 出错（或太大）的块公式：错误框，标题 `formula error · 消息`，等宽源码从 `position` 起加下划线；
+/// 有 `note` 时悬停显示（帮助与列号）。
 /// 示例：`\frac{a}{b}}` -> 标题 `formula error · Too many }'s`，最后的 `}` 带下划线。
 fn render_error(
     ui: &mut Ui,
     source: &str,
-    error: &MathError,
+    message: &str,
+    position: usize,
+    note: Option<String>,
     width: f32,
     mode: theme::ThemeMode,
 ) -> egui::Response {
     let danger = theme::danger_for(mode);
-    let diagnostic = error.diagnostic();
-    Frame::new()
+    let response = Frame::new()
         .fill(danger.gamma_multiply(0.08))
         .stroke(Stroke::new(1.0, danger.gamma_multiply(0.45)))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
@@ -133,7 +177,7 @@ fn render_error(
             ui.set_width((width - 22.0).max(60.0));
             ui.add(
                 Label::new(
-                    RichText::new(format!("formula error · {}", diagnostic.message))
+                    RichText::new(format!("formula error · {message}"))
                         .font(FontId::new(11.0, theme::markdown_monospace_font_family()))
                         .color(danger.gamma_multiply(0.8)),
                 )
@@ -143,15 +187,18 @@ fn render_error(
             ui.add(
                 Label::new(underlined_source(
                     source,
-                    diagnostic.position,
+                    position,
                     theme::text_for(mode),
                     danger,
                 ))
                 .wrap(),
             );
         })
-        .response
-        .on_hover_text(error_note(error))
+        .response;
+    match note {
+        Some(note) => response.on_hover_text(note),
+        None => response,
+    }
 }
 
 /// 源码排版：`position`（字符偏移，TeX 读到的位置）之后的部分加红色下划线；
