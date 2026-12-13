@@ -3,6 +3,7 @@
 //! 这个模块是 `app.rs` 的子模块，专门承接 modal、settings、help、about
 //! 等界面业务；主 app 文件只负责状态拥有、事件调度和顶层渲染编排。
 
+use super::app_dialog_forms::*;
 use super::*;
 use egui_antd::{TextKind, typography};
 pub(super) use gsdv_core::workspace::model::dialog::{DialogAction, DialogCommand};
@@ -80,6 +81,7 @@ impl GsdvGuiApp {
             AppDialog::About => Vec2::new(560.0, 460.0),
             _ => Vec2::new(440.0, 250.0),
         };
+        let language = self.ctl.app_language;
         modal.show(ctx, title, size, app_overlay::AppModal::actions_only(), |ui| match dialog.clone() {
                 AppDialog::NmkWorkspaceModels { path, mut models, mut defaults, mut column_text } => {
                     let language = self.ctl.app_language;
@@ -206,460 +208,53 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::UnsavedSwitch { target } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "You have unsaved changes",
-                                ));
-                            typography(ui, TextKind::Secondary, i18n::text(
-                                self.ctl.app_language,
-                                "Save before switching files, discard edits, or stay on the current file.",
-                            ));
-                        });
-                    });
+                    confirm_header(ui, theme::warning(), i18n::text(language, "You have unsaved changes"), &[i18n::text(
+                        language,
+                        "Save before switching files, discard edits, or stay on the current file.",
+                    )]);
                     ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard")).clicked()
-                        {
-                            command = Some(DialogCommand::DiscardThenOpen(target.clone()));
-                            next_dialog = None;
-                        }
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
-                            command = Some(DialogCommand::SaveThenOpen(target.clone()));
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                        DialogButton::secondary(i18n::text(language, "Discard"), Some(DialogCommand::DiscardThenOpen(target.clone()))),
+                        DialogButton::primary(i18n::text(language, "Save"), Some(DialogCommand::SaveThenOpen(target))),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::WorkflowUnsavedSwitch { target, open_mode } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "You have unsaved workflow changes",
-                                ));
-                            typography(ui, TextKind::Secondary, i18n::text(
-                                self.ctl.app_language,
-                                "Save both panes before switching, discard edits, or stay here.",
-                            ));
-                        });
-                    });
-                    ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard")).clicked()
-                        {
-                            command = Some(DialogCommand::DiscardWorkflowThenSelect(target.clone(), open_mode));
-                            next_dialog = None;
-                        }
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
-                            command = Some(DialogCommand::SaveWorkflowThenSelect(target.clone(), open_mode));
-                            next_dialog = None;
-                        }
-                    });
-                }
-                AppDialog::WorkflowAddProject {
-                    spec_path,
-                    mut key,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow project"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("project-key")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::AddProject {
-                        spec_path: spec_path.clone(),
-                        project_key: key.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_create = error.is_none();
-                    let enter_create = can_create
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_create,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
-                            )
-                            .clicked()
-                            || enter_create
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowAddProject { spec_path, key });
+                    if let Some(choice) = workflow_unsaved_switch_body(ui, language, &target, open_mode) {
+                        command = choice;
+                        next_dialog = None;
                     }
                 }
-                AppDialog::WorkflowAddTask {
-                    spec_path,
-                    project_key,
-                    mut key,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow task"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "PROJECT"));
-                    typography(ui, TextKind::Body, &project_key);
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("task-key")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::AddTask {
-                        spec_path: spec_path.clone(),
-                        project_key: project_key.clone(),
-                        task_key: key.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_create = error.is_none();
-                    let enter_create = can_create
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
+                mut form @ (AppDialog::WorkflowAddProject { .. }
+                | AppDialog::WorkflowAddTask { .. }
+                | AppDialog::WorkflowAddStep { .. }
+                | AppDialog::WorkflowRenameProject { .. }
+                | AppDialog::WorkflowRenameTask { .. }
+                | AppDialog::WorkflowRenameStep { .. }
+                | AppDialog::WorkflowMergeSteps { .. }) => {
+                    match workflow_form_body(ui, language, &mut form, |request| {
+                        self.ctl.workflow_mutation_key_error(request)
+                    }) {
+                        None => next_dialog = Some(form),
+                        Some(request) => {
+                            command = request.map(DialogCommand::MutateWorkflow);
                             next_dialog = None;
                         }
-                        if ui
-                            .add_enabled(
-                                can_create,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
-                            )
-                            .clicked()
-                            || enter_create
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowAddTask {
-                            spec_path,
-                            project_key,
-                            key,
-                        });
-                    }
-                }
-                AppDialog::WorkflowAddStep {
-                    task_path,
-                    mut key,
-                    mut desc,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New workflow step"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
-                    typography(ui, TextKind::Body, display_path(&task_path));
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TITLE"));
-                    let key_response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("Step title")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&key_response);
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "DESC"));
-                    ui.add(egui_antd::Input::new(&mut desc).multiline(6).textarea_height(140.0).width(f32::INFINITY));
-                    let request = WorkflowMutationRequest::AddStep {
-                        task_path: task_path.clone(),
-                        key: key.clone(),
-                        desc: desc.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_create = error.is_none();
-                    let enter_create = can_create
-                        && key_response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_create,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
-                            )
-                            .clicked()
-                            || enter_create
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowAddStep {
-                            task_path,
-                            key,
-                            desc,
-                        });
-                    }
-                }
-                AppDialog::WorkflowRenameProject {
-                    project_path,
-                    mut key,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow project"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "CURRENT"));
-                    typography(ui, TextKind::Body, display_path(&project_path));
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("project-key")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::RenameProject {
-                        project_path: project_path.clone(),
-                        new_key: key.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_save = error.is_none();
-                    let enter_save = can_save
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_save,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
-                            )
-                            .clicked()
-                            || enter_save
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowRenameProject { project_path, key });
-                    }
-                }
-                AppDialog::WorkflowRenameTask {
-                    task_path,
-                    mut key,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow task"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
-                    typography(ui, TextKind::Body, display_path(&task_path));
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("task-key")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::RenameTask {
-                        task_path: task_path.clone(),
-                        new_key: key.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_save = error.is_none();
-                    let enter_save = can_save
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_save,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
-                            )
-                            .clicked()
-                            || enter_save
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowRenameTask { task_path, key });
-                    }
-                }
-                AppDialog::WorkflowRenameStep {
-                    task_path,
-                    step_path,
-                    mut key,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Rename workflow step"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
-                    typography(ui, TextKind::Body, display_path(&task_path));
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "KEY"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut key)
-                            .placeholder("step.key")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::RenameStep {
-                        task_path: task_path.clone(),
-                        step_path: step_path.clone(),
-                        new_key: key.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_save = error.is_none();
-                    let enter_save = can_save
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_save,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Save")),
-                            )
-                            .clicked()
-                            || enter_save
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowRenameStep {
-                            task_path,
-                            step_path,
-                            key,
-                        });
-                    }
-                }
-                AppDialog::WorkflowMergeSteps {
-                    task_path,
-                    step_paths,
-                    mut title,
-                } => {
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Merge workflow steps"));
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TASK"));
-                    typography(ui, TextKind::Body, display_path(&task_path));
-                    ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "TITLE"));
-                    let response = ui.add(
-                        egui_antd::Input::new(&mut title)
-                            .placeholder("Merged step title")
-                            .width(f32::INFINITY),
-                    );
-                    keep_focus(&response);
-                    let request = WorkflowMutationRequest::MergeSteps {
-                        task_path: task_path.clone(),
-                        step_paths: step_paths.clone(),
-                        title: title.clone(),
-                    };
-                    let error = self.ctl.workflow_mutation_key_error(&request);
-                    if let Some(error) = error.as_ref() {
-                        ui.add_space(6.0);
-                        typography(ui, TextKind::Warning, error);
-                    }
-                    ui.add_space(12.0);
-                    let can_merge = error.is_none();
-                    let enter_merge = can_merge
-                        && response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_merge,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Merge")),
-                            )
-                            .clicked()
-                            || enter_merge
-                        {
-                            command = Some(DialogCommand::MutateWorkflow(request.clone()));
-                            next_dialog = None;
-                        }
-                    });
-                    if next_dialog.is_some() {
-                        next_dialog = Some(AppDialog::WorkflowMergeSteps {
-                            task_path,
-                            step_paths,
-                            title,
-                        });
                     }
                 }
                 AppDialog::WorkflowDeleteConfirm { target } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "Delete workflow item?",
-                                ));
-                            typography(ui, TextKind::Secondary, &workflow_delete_target_label(&target));
-                        });
-                    });
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Delete workflow item?"), &[&workflow_delete_target_label(&target)]);
                     ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Delete")).clicked() {
-                            command = Some(DialogCommand::MutateWorkflow(workflow_delete_target_request(&target)));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Delete"), Some(DialogCommand::MutateWorkflow(workflow_delete_target_request(&target)))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::CreateMarkdown { dir, mut name } => {
                     typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Create New Markdown File"));
@@ -743,83 +338,48 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::DeletePath { path, is_dir } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    if is_dir {
-                                        "Delete folder?"
-                                    } else {
-                                        "Delete markdown file?"
-                                    },
-                                ));
-                            typography(ui, TextKind::Secondary, &display_path(&path));
-                        });
-                    });
+                    let title = if is_dir { "Delete folder?" } else { "Delete markdown file?" };
+                    confirm_header(ui, theme::danger(), i18n::text(language, title), &[&display_path(&path)]);
                     ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Delete")).clicked() {
-                            command = Some(DialogCommand::DeletePath(path.clone(), is_dir));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Delete"), Some(DialogCommand::DeletePath(path, is_dir))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::CloseWorkspace { index } => {
-                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "Close workspace?",
-                                ));
-                            if let Some(workspace) = workspace {
-                                typography(ui, TextKind::Secondary, &workspace.name);
-                                typography(ui, TextKind::Secondary, &display_path(&workspace.path));
-                            } else {
-                                typography(ui, TextKind::Secondary, i18n::text(
-                                    self.ctl.app_language,
-                                    "This workspace no longer exists.",
-                                ));
-                            }
-                        });
-                    });
+                    // core 关闭工作区时会移除指向它的弹窗（forget_workspace_overlays），这里只防御。
+                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                        next_dialog = None;
+                        return;
+                    };
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Close workspace?"), &[&workspace.name, &display_path(&workspace.path)]);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                            self.ctl.app_language,
-                            "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted.",
-                        ));
+                        language,
+                        "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted.",
+                    ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if workspace.is_some()
-                            && primary_action(
-                                ui,
-                                i18n::text(self.ctl.app_language, "Close Workspace"),
-                            )
-                            .clicked()
-                        {
-                            command = Some(DialogCommand::CloseWorkspace(index));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Close Workspace"), Some(DialogCommand::CloseWorkspace(index))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::CloseAgentColumn { index, column_id } => {
-                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
+                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                        next_dialog = None;
+                        return;
+                    };
                     let agent_count = workspace
-                        .and_then(|workspace| {
-                            workspace
-                                .agent_rows
-                                .iter()
-                                .flat_map(|row| row.columns.iter())
-                                .find(|column| column.id == column_id)
-                        })
+                        .agent_rows
+                        .iter()
+                        .flat_map(|row| row.columns.iter())
+                        .find(|column| column.id == column_id)
                         .map(|column| {
                             column
                                 .tabs
@@ -828,91 +388,49 @@ impl GsdvGuiApp {
                                 .count()
                         })
                         .unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "Close Agent column?",
-                                ));
-                            if let Some(workspace) = workspace {
-                                typography(ui, TextKind::Secondary, &workspace.name);
-                            } else {
-                                typography(ui, TextKind::Secondary, i18n::text(
-                                    self.ctl.app_language,
-                                    "This workspace no longer exists.",
-                                ));
-                            }
-                        });
-                    });
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Close Agent column?"), &[&workspace.name]);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text_with_arg(
-                            self.ctl.app_language,
-                            "This closes the column and deletes {count} agent(s) in it.",
-                            "{count}",
-                            agent_count.to_string(),
-                        ));
+                        language,
+                        "This closes the column and deletes {count} agent(s) in it.",
+                        "{count}",
+                        agent_count.to_string(),
+                    ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Column"))
-                                .clicked()
-                        {
-                            command = Some(DialogCommand::CloseAgentColumn(index, column_id.clone()));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Close Column"), Some(DialogCommand::CloseAgentColumn(index, column_id))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::CloseAgentSubagent { index, id } => {
-                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
+                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                        next_dialog = None;
+                        return;
+                    };
                     let subagent_name = workspace
-                        .and_then(|workspace| {
-                            workspace
-                                .subagents
-                                .iter()
-                                .find(|subagent| subagent.id == id)
-                        })
+                        .subagents
+                        .iter()
+                        .find(|subagent| subagent.id == id)
                         .map(|subagent| subagent.name.as_str());
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "Close subagent?",
-                                ));
-                            if let Some(name) = subagent_name {
-                                typography(ui, TextKind::Secondary, name);
-                            } else if let Some(workspace) = workspace {
-                                typography(ui, TextKind::Secondary, &workspace.name);
-                            } else {
-                                typography(ui, TextKind::Secondary, i18n::text(
-                                    self.ctl.app_language,
-                                    "This workspace no longer exists.",
-                                ));
-                            }
-                        });
-                    });
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Close subagent?"), &[subagent_name.unwrap_or(&workspace.name)]);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                            self.ctl.app_language,
-                            "This closes the subagent and deletes its session state.",
-                        ));
+                        language,
+                        "This closes the subagent and deletes its session state.",
+                    ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if subagent_name.is_some()
-                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Subagent"))
-                                .clicked()
-                        {
-                            command = Some(DialogCommand::CloseAgent(index, id.clone()));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    let mut buttons = Vec::new();
+                    if subagent_name.is_some() {
+                        buttons.push(DialogButton::primary(i18n::text(language, "Close Subagent"), Some(DialogCommand::CloseAgent(index, id))));
+                    }
+                    buttons.push(DialogButton::secondary(i18n::text(language, "Cancel"), None));
+                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::RenameSubagent {
                     index,
@@ -960,9 +478,13 @@ impl GsdvGuiApp {
                     }
                 }
                 AppDialog::CloseAgentRow { index, row_index } => {
-                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
+                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                        next_dialog = None;
+                        return;
+                    };
                     let agent_count = workspace
-                        .and_then(|workspace| workspace.agent_rows.get(row_index))
+                        .agent_rows
+                        .get(row_index)
                         .map(|row| {
                             row.columns
                                 .iter()
@@ -971,40 +493,22 @@ impl GsdvGuiApp {
                                 .count()
                         })
                         .unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Close Agent row?"));
-                            if let Some(workspace) = workspace {
-                                typography(ui, TextKind::Secondary, &workspace.name);
-                            } else {
-                                typography(ui, TextKind::Secondary, i18n::text(
-                                    self.ctl.app_language,
-                                    "This workspace no longer exists.",
-                                ));
-                            }
-                        });
-                    });
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Close Agent row?"), &[&workspace.name]);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text_with_arg(
-                            self.ctl.app_language,
-                            "This closes the row and deletes {count} agent(s) in it.",
-                            "{count}",
-                            agent_count.to_string(),
-                        ));
+                        language,
+                        "This closes the row and deletes {count} agent(s) in it.",
+                        "{count}",
+                        agent_count.to_string(),
+                    ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.ctl.app_language, "Close Row"))
-                                .clicked()
-                        {
-                            command = Some(DialogCommand::CloseAgentRow(index, row_index));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Close Row"), Some(DialogCommand::CloseAgentRow(index, row_index))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::AddSubagent {
                     index,
@@ -1021,49 +525,32 @@ impl GsdvGuiApp {
                     mut session_id,
                 } => {
                     egui_antd::AntScrollArea::vertical().id_salt("add-subagent-form").show(ui, |ui| {
-                    let workspace = self.ctl.workspace.slots.get(index).map(|slot| &slot.data);
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "New subagent"));
-                    if let Some(workspace) = workspace {
-                        typography(ui, TextKind::Secondary, &workspace.name);
-                    }
+                    let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
+                        next_dialog = None;
+                        return;
+                    };
+                    typography(ui, TextKind::Strong, i18n::text(language, "New subagent"));
+                    typography(ui, TextKind::Secondary, &workspace.name);
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "NAME"));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "NAME"));
                     let response = ui.add(
                         egui_antd::Input::new(&mut name)
                             .placeholder("reviewer, api-checker, ...")
                             .width(f32::INFINITY),
                     );
-                    if response.changed() {
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
-                    }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "AGENT TYPE"));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "AGENT TYPE"));
                     let kinds = AgentKind::all();
                     let labels = kinds.map(|kind| kind.title());
-                    let previous_agent_kind = agent_kind;
                     if let Some(choice) = dialog_choice(
                         ui,
                         ("add-subagent-agent-kind", index),
-                        i18n::text(self.ctl.app_language, "AGENT TYPE"),
+                        i18n::text(language, "AGENT TYPE"),
                         agent_kind.title(),
                         &labels,
-                    ) {
+                    ) && kinds[choice] != agent_kind
+                    {
                         agent_kind = kinds[choice];
-                    }
-                    if agent_kind != previous_agent_kind {
                         if !agent_kind.supports_effort(&agent_effort) {
                             agent_effort.clear();
                         }
@@ -1072,57 +559,20 @@ impl GsdvGuiApp {
                         }
                         // A provider name has meaning only within the selected Agent type.
                         agent_model_provider.clear();
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
                     }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "MODEL (OPTIONAL)",
-                    ));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "MODEL (OPTIONAL)"));
                     let model_response = ui.add(
                         egui_antd::Input::new(&mut agent_model)
                             .placeholder("gpt-5.5, sonnet, ...")
                             .width(f32::INFINITY),
                     );
-                    if model_response.changed() {
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
-                    }
                     if agent_kind.supports_model_provider() {
                         ui.add_space(10.0);
-                        typography(ui, TextKind::Secondary, i18n::text(
-                            self.ctl.app_language,
-                            "MODEL PROVIDER (OPTIONAL)",
-                        ));
-                        let provider_before = agent_model_provider.clone();
+                        typography(ui, TextKind::Secondary, i18n::text(language, "MODEL PROVIDER (OPTIONAL)"));
                         agent_model_provider_picker(
                             ui,
-                            self.ctl.app_language,
+                            language,
                             ("add-subagent-model-provider", index),
                             agent_kind,
                             &mut agent_model_provider,
@@ -1132,29 +582,10 @@ impl GsdvGuiApp {
                                 &model_providers
                             },
                         );
-                        if agent_model_provider != provider_before {
-                            next_dialog = Some(AppDialog::AddSubagent {
-                                index,
-                                column_id: column_id.clone(),
-                                name: name.clone(),
-                                agent_kind,
-                                agent_model: agent_model.clone(),
-                                agent_model_provider: agent_model_provider.clone(),
-                                model_providers: model_providers.clone(),
-                                agent_effort: agent_effort.clone(),
-                                agent_fast_mode,
-                                agent_work_dir: agent_work_dir.clone(),
-                                helix_work_dir: helix_work_dir.clone(),
-                                session_id: session_id.clone(),
-                            });
-                        }
                     }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "EFFORT (OPTIONAL)",
-                    ));
-                    let default_effort = i18n::text(self.ctl.app_language, "Default effort");
+                    typography(ui, TextKind::Secondary, i18n::text(language, "EFFORT (OPTIONAL)"));
+                    let default_effort = i18n::text(language, "Default effort");
                     let levels = agent_kind.effort_levels();
                     let labels: Vec<_> = std::iter::once(default_effort)
                         .chain(levels.iter().copied())
@@ -1162,33 +593,16 @@ impl GsdvGuiApp {
                     if let Some(choice) = dialog_choice(
                         ui,
                         ("add-subagent-agent-effort", index),
-                        i18n::text(self.ctl.app_language, "EFFORT (OPTIONAL)"),
+                        i18n::text(language, "EFFORT (OPTIONAL)"),
                         if agent_effort.is_empty() { default_effort } else { &agent_effort },
                         &labels,
                     ) {
                         agent_effort = choice.checked_sub(1).map_or("", |i| levels[i]).to_owned();
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
                     }
                     if agent_kind.supports_fast_mode() {
                         ui.add_space(10.0);
-                        typography(ui, TextKind::Secondary, i18n::text(
-                            self.ctl.app_language,
-                            "FAST MODE (OPTIONAL)",
-                        ));
-                        let labels = [i18n::text(self.ctl.app_language, "Default fast mode"), "On", "Off"];
+                        typography(ui, TextKind::Secondary, i18n::text(language, "FAST MODE (OPTIONAL)"));
+                        let labels = [i18n::text(language, "Default fast mode"), "On", "Off"];
                         let values = [None, Some(true), Some(false)];
                         let current = match agent_fast_mode {
                             None => labels[0],
@@ -1198,107 +612,36 @@ impl GsdvGuiApp {
                         if let Some(choice) = dialog_choice(
                             ui,
                             ("add-subagent-agent-fast-mode", index),
-                            i18n::text(self.ctl.app_language, "FAST MODE (OPTIONAL)"),
+                            i18n::text(language, "FAST MODE (OPTIONAL)"),
                             current,
                             &labels,
                         ) {
                             agent_fast_mode = values[choice];
-                            next_dialog = Some(AppDialog::AddSubagent {
-                                index,
-                                column_id: column_id.clone(),
-                                name: name.clone(),
-                                agent_kind,
-                                agent_model: agent_model.clone(),
-                                agent_model_provider: agent_model_provider.clone(),
-                                model_providers: model_providers.clone(),
-                                agent_effort: agent_effort.clone(),
-                                agent_fast_mode,
-                                agent_work_dir: agent_work_dir.clone(),
-                                helix_work_dir: helix_work_dir.clone(),
-                                session_id: session_id.clone(),
-                            });
                         }
                     }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "WORK-DIR (OPTIONAL)",
-                    ));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "WORK-DIR (OPTIONAL)"));
                     let work_dir_response = ui.add(
                         egui_antd::Input::new(&mut agent_work_dir)
-                            .placeholder(i18n::text(self.ctl.app_language, "empty uses workspace root"))
+                            .placeholder(i18n::text(language, "empty uses workspace root"))
                             .width(f32::INFINITY),
                     );
-                    if work_dir_response.changed() {
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
-                    }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "CODE WORK-DIR (OPTIONAL)",
-                    ));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "CODE WORK-DIR (OPTIONAL)"));
                     let helix_work_dir_response = ui.add(
                         egui_antd::Input::new(&mut helix_work_dir)
-                            .placeholder(i18n::text(self.ctl.app_language, "extra path lookup for Code"))
+                            .placeholder(i18n::text(language, "extra path lookup for Code"))
                             .width(f32::INFINITY),
                     );
-                    if helix_work_dir_response.changed() {
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
-                    }
                     ui.add_space(10.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "SESSION ID (OPTIONAL)",
-                    ));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "SESSION ID (OPTIONAL)"));
                     let session_response = ui.add(
                         egui_antd::Input::new(&mut session_id)
-                            .placeholder(i18n::text(self.ctl.app_language, "resume an existing session"))
+                            .placeholder(i18n::text(language, "resume an existing session"))
                             .width(f32::INFINITY),
                     );
-                    if session_response.changed() {
-                        next_dialog = Some(AppDialog::AddSubagent {
-                            index,
-                            column_id: column_id.clone(),
-                            name: name.clone(),
-                            agent_kind,
-                            agent_model: agent_model.clone(),
-                            agent_model_provider: agent_model_provider.clone(),
-                            model_providers: model_providers.clone(),
-                            agent_effort: agent_effort.clone(),
-                            agent_fast_mode,
-                            agent_work_dir: agent_work_dir.clone(),
-                            helix_work_dir: helix_work_dir.clone(),
-                            session_id: session_id.clone(),
-                        });
-                    }
                     ui.add_space(14.0);
-                    let can_create = workspace.is_some() && !name.trim().is_empty();
+                    let can_create = !name.trim().is_empty();
                     let enter_create = can_create
                         && (response.has_focus()
                             || model_response.has_focus()
@@ -1311,7 +654,7 @@ impl GsdvGuiApp {
                         if ui
                             .add_enabled(
                                 can_create,
-                                egui_antd::Button::primary(i18n::text(self.ctl.app_language, "Create")),
+                                egui_antd::Button::primary(i18n::text(language, "Create")),
                             )
                             .clicked()
                         {
@@ -1361,7 +704,7 @@ impl GsdvGuiApp {
                         };
                         command = Some(DialogCommand::AddAgent(
                             index,
-                            column_id.clone(),
+                            column_id,
                             name.trim().to_string(),
                             agent_kind,
                             agent_model,
@@ -1376,93 +719,75 @@ impl GsdvGuiApp {
                             session_id,
                         ));
                         next_dialog = None;
+                        return;
                     }
+                    // 草稿整体写回一次：没改动时与原弹窗相等，不产生事件。
+                    next_dialog = Some(AppDialog::AddSubagent {
+                        index,
+                        column_id,
+                        name,
+                        agent_kind,
+                        agent_model,
+                        agent_model_provider,
+                        model_providers,
+                        agent_effort,
+                        agent_fast_mode,
+                        agent_work_dir,
+                        helix_work_dir,
+                        session_id,
+                    });
                     });
                 }
                 AppDialog::RestartAgent { index, slot } => {
-                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Restart agent?"));
-                            if let Some(workspace) = workspace.as_ref() {
-                                typography(ui, TextKind::Secondary, &format!(
-                                    "{} in {}",
-                                    workspace.agent_kind.title(),
-                                    workspace.name
-                                ));
-                            }
-                        });
-                    });
+                    let agent = self.ctl.agent_metadata_for_slot(index, &slot);
+                    let detail = agent
+                        .as_ref()
+                        .map(|agent| format!("{} in {}", agent.agent_kind.title(), agent.name));
+                    let details: Vec<&str> = detail.iter().map(String::as_str).collect();
+                    confirm_header(ui, theme::warning(), i18n::text(language, "Restart agent?"), &details);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
+                        language,
                         "Resume keeps the stored session id. New clears the stored session and starts fresh.",
                     ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                        if workspace.is_some()
-                            && secondary_action(
-                                ui,
-                                i18n::text(self.ctl.app_language, "Restart New"),
-                            )
-                            .clicked()
-                        {
-                            command = Some(DialogCommand::RestartAgent(index, slot.clone(), false));
-                            next_dialog = None;
-                        }
-                        if workspace.is_some()
-                            && primary_action(
-                                ui,
-                                i18n::text(self.ctl.app_language, "Restart Resume"),
-                            )
-                            .clicked()
-                        {
-                            command = Some(DialogCommand::RestartAgent(index, slot.clone(), true));
-                            next_dialog = None;
-                        }
-                    });
+                    let mut buttons = vec![DialogButton::secondary(i18n::text(language, "Cancel"), None)];
+                    if agent.is_some() {
+                        buttons.push(DialogButton::secondary(i18n::text(language, "Restart New"), Some(DialogCommand::RestartAgent(index, slot.clone(), false))));
+                        buttons.push(DialogButton::primary(i18n::text(language, "Restart Resume"), Some(DialogCommand::RestartAgent(index, slot, true))));
+                    }
+                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::SwitchAgent {
                     index,
                     slot,
                     next_kind,
                 } => {
-                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::danger());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Switch agent?"));
-                            if let Some(workspace) = workspace.as_ref() {
-                                typography(ui, TextKind::Secondary, &format!(
-                                    "{} -> {}",
-                                    workspace.agent_kind.title(),
-                                    next_kind.title()
-                                ));
-                                typography(ui, TextKind::Secondary, &workspace.name);
-                            }
-                        });
-                    });
+                    let agent = self.ctl.agent_metadata_for_slot(index, &slot);
+                    let details = agent
+                        .as_ref()
+                        .map(|agent| vec![format!("{} -> {}", agent.agent_kind.title(), next_kind.title()), agent.name.clone()])
+                        .unwrap_or_default();
+                    let details: Vec<&str> = details.iter().map(String::as_str).collect();
+                    confirm_header(ui, theme::danger(), i18n::text(language, "Switch agent?"), &details);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Warning, i18n::text(
-                                self.ctl.app_language,
-                                "Switching agent type clears this workspace's stored session id and starts a new session.",
-                            ));
+                        language,
+                        "Switching agent type clears this workspace's stored session id and starts a new session.",
+                    ));
                     ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if workspace.is_some()
-                            && primary_action(ui, i18n::text(self.ctl.app_language, "Switch")).clicked()
-                        {
-                            command = Some(DialogCommand::SwitchAgent(index, slot.clone(), next_kind));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    let mut buttons = Vec::new();
+                    if agent.is_some() {
+                        buttons.push(DialogButton::primary(i18n::text(language, "Switch"), Some(DialogCommand::SwitchAgent(index, slot, next_kind))));
+                    }
+                    buttons.push(DialogButton::secondary(i18n::text(language, "Cancel"), None));
+                    if let Some(choice) = dialog_buttons(ui, buttons) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::SetAgentModel {
                     index,
@@ -1574,228 +899,72 @@ impl GsdvGuiApp {
                     index,
                     slot,
                     mut work_dir,
-                } => {
-                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Agent work-dir"));
-                    if let Some(workspace) = workspace.as_ref() {
-                        typography(ui, TextKind::Secondary, &format!(
-                            "{} · {}",
-                            workspace.agent_kind.title(),
-                            workspace.name
-                        ));
-                    }
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "WORK-DIR (OPTIONAL)",
-                    ));
-                    let mut picked_work_dir = None;
-                    let response = ui
-                        .horizontal(|ui| {
-                            let response = ui.add(
-                                egui_antd::Input::new(&mut work_dir)
-                                    .placeholder(i18n::text(
-                                        self.ctl.app_language,
-                                        "empty uses workspace root",
-                                    ))
-                                    .width((ui.available_width() - 96.0).max(160.0)),
-                            );
-                            if secondary_action(ui, i18n::text(self.ctl.app_language, "Choose..."))
-                                .clicked()
-                            {
-                                let start_dir = work_dir_dialog_start_dir(
-                                    &work_dir,
-                                    workspace.as_ref().map(|workspace| workspace.path.as_path()),
-                                );
-                                let mut dialog =
-                                    rfd::FileDialog::new().set_title("Agent work-dir");
-                                if let Some(start_dir) = start_dir {
-                                    dialog = dialog.set_directory(start_dir);
-                                }
-                                if let Some(path) = dialog.pick_folder() {
-                                    picked_work_dir = Some(path.to_string_lossy().to_string());
-                                }
-                            }
-                            response
-                        })
-                        .inner;
-                    if let Some(path) = picked_work_dir {
-                        work_dir = path;
-                        next_dialog = Some(AppDialog::SetAgentWorkDir {
-                            index,
-                            slot: slot.clone(),
-                            work_dir: work_dir.clone(),
-                        });
-                    }
-                    if response.changed() {
-                        next_dialog = Some(AppDialog::SetAgentWorkDir {
-                            index,
-                            slot: slot.clone(),
-                            work_dir: work_dir.clone(),
-                        });
-                    }
-                    ui.add_space(14.0);
-                    let enter_save = response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    let mut save_requested = enter_save;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
-                            save_requested = true;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
-                    if save_requested {
-                        command = Some(DialogCommand::SetAgentWorkDir(index, slot, work_dir));
-                        next_dialog = None;
-                    }
                 }
-                AppDialog::SetAgentHelixWorkDir {
+                | AppDialog::SetAgentHelixWorkDir {
                     index,
                     slot,
                     mut work_dir,
                 } => {
-                    let workspace = self.ctl.agent_metadata_for_slot(index, &slot);
-                    typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Code work-dir"));
-                    if let Some(workspace) = workspace.as_ref() {
-                        typography(ui, TextKind::Secondary, &format!(
-                            "{} · {}",
-                            workspace.agent_kind.title(),
-                            workspace.name
-                        ));
-                    }
-                    ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
-                        "CODE WORK-DIR (OPTIONAL)",
-                    ));
-                    let mut picked_work_dir = None;
-                    let response = ui
-                        .horizontal(|ui| {
-                            let response = ui.add(
-                                egui_antd::Input::new(&mut work_dir)
-                                    .placeholder(i18n::text(
-                                        self.ctl.app_language,
-                                        "extra path lookup for Code",
-                                    ))
-                                    .width((ui.available_width() - 96.0).max(160.0)),
-                            );
-                            if secondary_action(ui, i18n::text(self.ctl.app_language, "Choose..."))
-                                .clicked()
-                            {
-                                let start_dir = work_dir_dialog_start_dir(
-                                    &work_dir,
-                                    workspace.as_ref().map(|workspace| workspace.path.as_path()),
-                                );
-                                let mut dialog = rfd::FileDialog::new().set_title(i18n::text(
-                                    self.ctl.app_language,
-                                    "Code work-dir",
-                                ));
-                                if let Some(start_dir) = start_dir {
-                                    dialog = dialog.set_directory(start_dir);
-                                }
-                                if let Some(path) = dialog.pick_folder() {
-                                    picked_work_dir = Some(path.to_string_lossy().to_string());
-                                }
-                            }
-                            response
-                        })
-                        .inner;
-                    if let Some(path) = picked_work_dir {
-                        work_dir = path;
-                        next_dialog = Some(AppDialog::SetAgentHelixWorkDir {
-                            index,
-                            slot: slot.clone(),
-                            work_dir: work_dir.clone(),
-                        });
-                    }
-                    if response.changed() {
-                        next_dialog = Some(AppDialog::SetAgentHelixWorkDir {
-                            index,
-                            slot: slot.clone(),
-                            work_dir: work_dir.clone(),
-                        });
-                    }
-                    ui.add_space(14.0);
-                    let enter_save = response.has_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    let mut save_requested = enter_save;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
-                            save_requested = true;
+                    let kind = if matches!(dialog, AppDialog::SetAgentHelixWorkDir { .. }) {
+                        WorkDirKind::Helix
+                    } else {
+                        WorkDirKind::Agent
+                    };
+                    let agent = self.ctl.agent_metadata_for_slot(index, &slot);
+                    match work_dir_form_body(ui, language, kind, agent.as_ref(), &mut work_dir) {
+                        None => {
+                            next_dialog = Some(match kind {
+                                WorkDirKind::Agent => AppDialog::SetAgentWorkDir { index, slot, work_dir },
+                                WorkDirKind::Helix => AppDialog::SetAgentHelixWorkDir { index, slot, work_dir },
+                            });
                         }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
+                        Some(save) => {
+                            command = save.then(|| match kind {
+                                WorkDirKind::Agent => DialogCommand::SetAgentWorkDir(index, slot, work_dir),
+                                WorkDirKind::Helix => DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir),
+                            });
                             next_dialog = None;
                         }
-                    });
-                    if save_requested {
-                        command = Some(DialogCommand::SetAgentHelixWorkDir(index, slot, work_dir));
-                        next_dialog = None;
                     }
                 }
                 AppDialog::ConfirmThemeSwitch { next_mode } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(self.ctl.app_language, "Switch theme?"));
-                            typography(ui, TextKind::Secondary, &i18n::text_with_arg(
-                                self.ctl.app_language,
-                                "The active agent will gracefully exit, then resume so it can reload terminal colors for {mode} mode.",
-                                "{mode}",
-                                theme_mode_label(next_mode),
-                            ));
-                        });
-                    });
+                    confirm_header(ui, theme::warning(), i18n::text(language, "Switch theme?"), &[&i18n::text_with_arg(
+                        language,
+                        "The active agent will gracefully exit, then resume so it can reload terminal colors for {mode} mode.",
+                        "{mode}",
+                        theme_mode_label(next_mode),
+                    )]);
                     ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Switch")).clicked() {
-                            command = Some(DialogCommand::ConfirmThemeSwitch(next_mode));
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Switch"), Some(DialogCommand::ConfirmThemeSwitch(next_mode))),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::AgentExitedAbnormally { exit } => {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                            typography(ui, TextKind::Strong, i18n::text(
-                                    self.ctl.app_language,
-                                    "Agent exited abnormally",
-                                ));
-                            typography(ui, TextKind::Secondary, &i18n::text_with_arg(
-                                self.ctl.app_language,
-                                "The embedded agent process ended with {status}. You can try the same command outside gsdv to inspect the failure.",
-                                "{status}",
-                                &exit.status,
-                            ));
-                        });
-                    });
+                    confirm_header(ui, theme::warning(), i18n::text(language, "Agent exited abnormally"), &[&i18n::text_with_arg(
+                        language,
+                        "The embedded agent process ended with {status}. You can try the same command outside gsdv to inspect the failure.",
+                        "{status}",
+                        &exit.status,
+                    )]);
                     ui.add_space(12.0);
-                    typography(ui, TextKind::Secondary, i18n::text(self.ctl.app_language, "Command"));
+                    typography(ui, TextKind::Secondary, i18n::text(language, "Command"));
                     egui_antd::typography_block(ui, egui_antd::TypographyBlock::Preformatted, &exit.command);
                     ui.add_space(12.0);
                     typography(ui, TextKind::Secondary, i18n::text(
-                        self.ctl.app_language,
+                        language,
                         "If you confirm, gsdv will start this workspace's agent again without resume. Cancel leaves the terminal as-is.",
                     ));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_action(
-                            ui,
-                            i18n::text(self.ctl.app_language, "Start Without Resume"),
-                        )
-                        .clicked()
-                        {
-                            command = Some(DialogCommand::RestartWithoutResume);
-                            next_dialog = None;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel")).clicked() {
-                            next_dialog = None;
-                        }
-                    });
+                    if let Some(choice) = dialog_buttons(ui, vec![
+                        DialogButton::primary(i18n::text(language, "Start Without Resume"), Some(DialogCommand::RestartWithoutResume)),
+                        DialogButton::secondary(i18n::text(language, "Cancel"), None),
+                    ]) {
+                        command = choice;
+                        next_dialog = None;
+                    }
                 }
                 AppDialog::Help => {
                     help_dialog_content(
@@ -1972,43 +1141,12 @@ impl GsdvGuiApp {
                 Vec2::new(500.0, 260.0),
                 app_overlay::AppModal::actions_only(),
                 |ui| {
-                    ui.horizontal(|ui| {
-                        egui_antd::icon(ui, egui_antd::Icon::Warning, 24.0, theme::warning());
-                        ui.vertical(|ui| {
-                        typography(ui, TextKind::Strong, i18n::text(
-                                self.ctl.app_language,
-                                "You have unsaved workflow changes",
-                            ));
-                        typography(ui, TextKind::Secondary, i18n::text(
-                            self.ctl.app_language,
-                            "Save both panes before switching, discard edits, or stay here.",
-                        ));
-                    });
-                    });
-                    ui.add_space(18.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Cancel"))
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                        if secondary_action(ui, i18n::text(self.ctl.app_language, "Discard"))
-                            .clicked()
-                        {
-                            command = Some(DialogCommand::DiscardWorkflowThenSelect(
-                                target.clone(),
-                                open_mode,
-                            ));
-                            close = true;
-                        }
-                        if primary_action(ui, i18n::text(self.ctl.app_language, "Save")).clicked() {
-                            command = Some(DialogCommand::SaveWorkflowThenSelect(
-                                target.clone(),
-                                open_mode,
-                            ));
-                            close = true;
-                        }
-                    });
+                    if let Some(choice) =
+                        workflow_unsaved_switch_body(ui, self.ctl.app_language, &target, open_mode)
+                    {
+                        command = choice;
+                        close = true;
+                    }
                 },
             );
         }
@@ -2102,7 +1240,7 @@ impl GsdvGuiApp {
                 self.handle_outline_action(ctx, action);
             }
             DialogCommand::OpenRecentHelixTarget(target) => {
-                self.open_recent_agent_helix_target(ctx, target);
+                self.open_recent_agent_helix_target(target);
             }
             DialogCommand::SaveThenOpen(target) => {
                 self.ctl.save_active_document();
@@ -2231,7 +1369,7 @@ impl GsdvGuiApp {
                 self.restart_active_agent_after_theme_switch(ctx);
             }
             DialogCommand::RestartWithoutResume => {
-                self.restart_active_agent_without_resume(ctx);
+                self.restart_active_agent_without_resume();
             }
         }
     }
@@ -3846,18 +2984,6 @@ fn fallback_font_surface_label(settings: &data::FontSurfaceSettings) -> String {
         .fallback_system_name
         .clone()
         .unwrap_or_else(|| "Automatic".to_string())
-}
-
-/// Chooses the initial directory for the agent work-dir picker.
-fn work_dir_dialog_start_dir(input: &str, workspace_path: Option<&Path>) -> Option<PathBuf> {
-    let input = input.trim();
-    if !input.is_empty() {
-        let path = PathBuf::from(input);
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-    workspace_path.map(Path::to_path_buf)
 }
 
 fn font_surface_label(settings: &data::FontSurfaceSettings) -> String {

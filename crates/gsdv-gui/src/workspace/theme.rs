@@ -548,7 +548,7 @@ fn visuals(mode: ThemeMode) -> Visuals {
 #[path = "theme_test.rs"]
 mod theme_test;
 
-use gsdv_core::workspace::palette::{self as colors, DARK, LIGHT, palette, palette_for};
+use gsdv_core::workspace::palette::{self as colors, palette, palette_for};
 pub use gsdv_core::workspace::palette::{RADIUS_LG, RADIUS_MD, RADIUS_SM, current_mode};
 const MARKDOWN_STRONG_FAMILY: &str = "gsdv_markdown_strong";
 const MARKDOWN_STRONG_MONO_FAMILY: &str = "gsdv_markdown_strong_mono";

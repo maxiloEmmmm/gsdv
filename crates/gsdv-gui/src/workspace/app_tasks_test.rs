@@ -1,6 +1,8 @@
 use super::*;
 use crate::workspace::panel::client::PANEL_KEY;
 use crate::workspace::panel::host::PanelAppEvent;
+use gsdv_core::hook;
+use gsdv_core::workspace::controller::tasks::{pump_panel_frames, serve_panel_connection};
 
 fn frame(data: &str) -> Vec<u8> {
     hook::encode_hook_frame(PANEL_KEY, data).expect("frame")

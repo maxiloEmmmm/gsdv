@@ -40,23 +40,23 @@ Producer 可以在投递 `AppEvent` 前自行防抖、合并或丢弃高频信�
   文档。没有文件监听，也没有任何周期性 stat
 - 后台任务投递 `DocumentLoaded` 这类完成事件
 - 外置工具输出投递 `AppEvent::Notification`
-- input runtime 投递 `InputUiCommand`、`InputTerminalBytes`、`ScreenshotCaptured`
+- input runtime 投递 `InputUiCommand`、`InputTerminalBytes`；egui 截图回调投递 `ScreenshotCaptured`
 - frame-local 到期检查投递 `ProcessAgentBusyWatchdogs` 这类轻量事件
 
-producer 可以在投递事件后唤醒 egui，但 repaint 只表示“需要 update”，不表示业务状态。
+uiloop 的 `Sender::send` 投递时已经经同一个 `RepaintGate` 唤醒 egui，producer 不需要也不应该
+再调 `request_repaint`；repaint 只表示“需要再跑一帧”，不表示业务状态。
 
 ## Input 边界
 
-egui 原生输入快照不是 UI 状态事件。`GsdvGuiApp::update` 只能把
-`InputState` 快照交给 input runtime，不能在主 drain 里解析 keyboard、terminal
-bytes、截图完成或番茄钟输入。
+egui 原生输入快照不是 UI 状态事件。`App::ui` 第一遍（`process_update_events` ->
+`send_input_runtime_request`）只能把 `InputState` 快照交给 input runtime，不能在主 drain 里
+解析 keyboard、terminal bytes 或番茄钟输入。
 
 input runtime 负责独立消费原生输入，并只把需要修改 UI 状态或触发 UI 副作用的结果
 投回 `AppEvent`：
 
 - 快捷键解析成 `InputUiCommand`
 - terminal 输入解析成 `InputTerminalBytes`
-- 截图完成解析成 `ScreenshotCaptured`
 - 番茄钟相关输入解析成 `PomodoroInputDetected`
 
 没有产生 UI 状态变化的输入不需要投递事件。
@@ -135,11 +135,11 @@ terminal 绘制路径不能 drain PTY runtime events。绘制路径可以画已�
 
 ## 禁止模式
 
-- 在 `app_event_rx` 之外再加一条顶层 UI 状态 receiver
+- 在 uiloop `Runtime<AppEvent>` 队列（`app_event_tx` 是它的 `Sender`）之外再加一条顶层 UI 状态 receiver
 - 在 `process_update_events` 里直接 drain filesystem、notification、background 或 terminal 状态
 - 用 repaint 代替状态事件
 - 在绘制路径里修改业务状态（到期清理、计数器推进等必须走事件）
-- 在 `update` 里 `sleep` 等帧时间（用 `begin_frame` 一边等一边消费事件）
+- 在 `App::ui` 里 `sleep` 等帧时间（用 `EguiFrames::begin_ui` 一边等一边消费事件）
 - 从 `handle_app_event` 里写磁盘
 - 从 terminal runtime drainer 里扫 transcript、递归扫文件或解析大 JSON
 - 从 terminal render code 里消费 PTY events

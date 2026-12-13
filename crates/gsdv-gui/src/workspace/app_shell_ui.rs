@@ -198,7 +198,7 @@ impl GsdvGuiApp {
                     self.ctl.rail_collapsed = true;
                     self.ctl.persist_workspaces();
                 } else if primary_header_action {
-                    self.add_workspace_from_dialog(ui.ctx());
+                    self.add_workspace_from_dialog();
                 }
                 ui.add_space(4.0);
                 egui_antd::typography(
@@ -248,7 +248,7 @@ impl GsdvGuiApp {
                 )
                 .clicked()
                 {
-                    self.add_workspace_from_dialog(ui.ctx());
+                    self.add_workspace_from_dialog();
                 }
                 ui.add_space(2.0);
                 if rail_nav_row(ui, "setting", i18n::text(self.ctl.app_language, "Settings"))
@@ -313,7 +313,7 @@ impl GsdvGuiApp {
                 )
                 .clicked()
                 {
-                    self.add_workspace_from_dialog(ui.ctx());
+                    self.add_workspace_from_dialog();
                 }
                 ui.add_space(2.0);
                 if rail_header_icon_button(
@@ -523,7 +523,7 @@ impl GsdvGuiApp {
                 )
                 .clicked()
                 {
-                    self.set_outline_panel_tab(ui.ctx(), OutlinePanelTab::Outline);
+                    self.set_outline_panel_tab(OutlinePanelTab::Outline);
                 }
                 let workflow_root_missing = workflow_root_missing(
                     self.ctl
@@ -582,7 +582,7 @@ impl GsdvGuiApp {
                     }
                 });
                 if workflow_response.clicked() {
-                    self.set_outline_panel_tab(ui.ctx(), OutlinePanelTab::Workflow);
+                    self.set_outline_panel_tab(OutlinePanelTab::Workflow);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if outline_panel_collapse_button(ui, true).clicked() {
@@ -622,7 +622,7 @@ impl GsdvGuiApp {
                 self.ctl
                     .request_workflow_mutation(WorkflowMutationRequest::InitRoot);
             } else if scan_sub_workflows {
-                self.request_sub_workflow_scan(ui.ctx(), self.ctl.active_workspace());
+                self.request_sub_workflow_scan(self.ctl.active_workspace());
             }
             ui.add_space(2.0);
             match self
@@ -882,14 +882,14 @@ impl GsdvGuiApp {
                 }
             });
         if let (Some(action), Some(tree)) = (agent_action, tree.as_ref()) {
-            self.apply_workflow_agent_ui_action(ui.ctx(), tree, action);
+            self.apply_workflow_agent_ui_action(tree, action);
         } else if let Some(dialog) = context_dialog {
             self.ctl.set_active_app_dialog(Some(dialog));
         } else if init_workflow_root {
             self.ctl
                 .request_workflow_mutation(WorkflowMutationRequest::InitRoot);
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.ctl.active_workspace());
+            self.request_sub_workflow_scan(self.ctl.active_workspace());
         } else if let Some(path) = copy_path {
             ui.ctx().copy_text(path);
             self.ctl.push_toast(
@@ -910,7 +910,7 @@ impl GsdvGuiApp {
             }
             self.ctl.request_app_repaint();
         } else if let Some(target) = target {
-            self.request_workflow_target(ui.ctx(), target);
+            self.request_workflow_target(target);
         }
     }
 
@@ -2346,7 +2346,7 @@ impl GsdvGuiApp {
                 });
             });
         if let Some(action) = agent_action {
-            self.apply_workflow_agent_ui_action(ui.ctx(), &tree, action);
+            self.apply_workflow_agent_ui_action(&tree, action);
         } else if let Some(dialog) = context_dialog {
             self.ctl.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {
@@ -2364,7 +2364,7 @@ impl GsdvGuiApp {
                 ToastLevel::Success,
             );
         } else if let Some(target) = target {
-            self.request_workflow_target(ui.ctx(), target);
+            self.request_workflow_target(target);
         } else if let Some(step_select) = step_select {
             self.apply_workflow_step_selection(&task, step_select);
         }
@@ -2523,7 +2523,7 @@ impl GsdvGuiApp {
             });
 
         if let Some(action) = agent_action {
-            self.apply_workflow_agent_ui_action(ui.ctx(), &tree, action);
+            self.apply_workflow_agent_ui_action(&tree, action);
         } else if let Some(dialog) = context_dialog {
             self.ctl.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {
@@ -2543,7 +2543,7 @@ impl GsdvGuiApp {
                 ToastLevel::Success,
             );
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.ctl.active_workspace());
+            self.request_sub_workflow_scan(self.ctl.active_workspace());
         } else if let Some(key) = toggled_project_key {
             let active_index = self.ctl.active_workspace();
             if let Some(state) = self
@@ -2558,7 +2558,7 @@ impl GsdvGuiApp {
             }
             self.ctl.request_app_repaint();
         } else if let Some(target) = target {
-            self.request_workflow_quick_target(ui.ctx(), target);
+            self.request_workflow_quick_target(target);
         } else if let Some(step_select) = step_select
             && let Some((_, _, task)) = task_context.as_ref()
         {
@@ -3210,7 +3210,7 @@ impl GsdvGuiApp {
         content_ui.add_space(20.0);
         content_ui.horizontal(|ui| {
             if primary_action(ui, i18n::text(self.ctl.app_language, "Add workspace")).clicked() {
-                self.add_workspace_from_dialog(ui.ctx());
+                self.add_workspace_from_dialog();
             }
             if secondary_action(ui, i18n::text(self.ctl.app_language, "Help")).clicked() {
                 self.ctl.set_active_app_dialog(Some(AppDialog::Help));

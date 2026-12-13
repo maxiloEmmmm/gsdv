@@ -1,4 +1,7 @@
 use super::*;
+use alacritty_terminal::event::{Event as PtyEvent, WindowSize};
+use alacritty_terminal::term::color as terminal_color_table;
+use alacritty_terminal::vte::ansi::Rgb;
 use std::ffi::OsString;
 use std::time::{SystemTime, UNIX_EPOCH};
 

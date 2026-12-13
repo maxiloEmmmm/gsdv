@@ -79,12 +79,12 @@ impl GsdvGuiApp {
     }
 
     /// Restarts the active agent slot and forces it to create a new session.
-    pub(super) fn restart_active_agent_without_resume(&mut self, ctx: &egui::Context) {
-        self.restart_agent(ctx, self.ctl.active_workspace(), false);
+    pub(super) fn restart_active_agent_without_resume(&mut self) {
+        self.restart_agent(self.ctl.active_workspace(), false);
     }
 
     /// Restarts the selected workspace agent, optionally keeping its session id.
-    pub(super) fn restart_agent(&mut self, ctx: &egui::Context, index: usize, resume: bool) {
+    pub(super) fn restart_agent(&mut self, index: usize, resume: bool) {
         let slot = self
             .ctl
             .workspace
@@ -96,5 +96,3 @@ impl GsdvGuiApp {
         self.ctl.restart_agent_slot(index, slot, resume);
     }
 }
-
-pub(super) use shared::agent::*;
