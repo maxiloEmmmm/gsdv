@@ -48,6 +48,25 @@ printf '%s\n' \
   '' \
   'Smart "quoted" fixture -- dash and it'"'"'s done.' \
   '' \
+  'Inline math fixture $x^2$ ends.' \
+  '' \
+  '前文 $$\frac{a}{b}$$ 后文' \
+  '' \
+  'Price fixture costs $5 and $10 today.' \
+  '' \
+  '设 $x^2+1$ 的值' \
+  '' \
+  '面积是 $\pi r^2$。' \
+  '' \
+  '@$HOME/a.md' \
+  '@$HOME/b.md' \
+  '' \
+  'export A=$HOME/x; B=$PATH' \
+  '' \
+  'Code fixture `$HOME/x` stays code.' \
+  '' \
+  'Glued fixture $a$b stays text.' \
+  '' \
   '[^n]: Footnote body fixture.' >"$workspace/README.md"
 
 printf '%s\n' \
@@ -68,7 +87,7 @@ jq -n \
     }]
   }' >"$store"
 
-tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
+tmux -L "$socket_name" new-session -d -x 120 -y 60 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 60"
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
@@ -126,6 +145,16 @@ for expected in \
   'TFM（TeX Font Metric）是一个文件' \
   'Footnote anchor fixture[^n] ends here.' \
   'Smart “quoted” fixture – dash and it’s done.' \
+  'Inline math fixture [公式@gui] ends.' \
+  '前文' \
+  '后文' \
+  'Price fixture costs $5 and $10 today.' \
+  '设 [公式@gui] 的值' \
+  '面积是 [公式@gui]。' \
+  '@$HOME/a.md @$HOME/b.md' \
+  'export A=$HOME/x; B=$PATH' \
+  'Code fixture `$HOME/x` stays code.' \
+  'Glued fixture $a$b stays text.' \
   '[^n]: Footnote body fixture.'; do
   rg -F -- "$expected" <<<"$preview" >/dev/null || {
     printf '%s\n' "$preview" >&2
@@ -138,6 +167,22 @@ if rg -F -- '**' <<<"$preview" >/dev/null; then
   echo 'FAIL: bold beside CJK punctuation kept literal **' >&2
   exit 1
 fi
+# Formulas: the TUI shows a bold `[公式@gui]` (inline in the flow, display math on its own line)
+# and never the LaTeX source; prices, shell variables, code spans and `$a$b` are not math.
+rg -F -- '[公式@gui]' <<<"$preview" | rg -v -F -e 'Inline math' -e '前文' -e '后文' >/dev/null || {
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: display math is not on its own [公式@gui] line' >&2
+  exit 1
+}
+if rg -F -e '\frac' -e '\pi' -e '$x^2' -e '$$' <<<"$preview" >/dev/null; then
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: TUI shows formula source' >&2
+  exit 1
+fi
+LC_ALL=C rg -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[公式@gui]' "$raw_output" >/dev/null || {
+  echo 'FAIL: [公式@gui] is not bold' >&2
+  exit 1
+}
 
 LC_ALL=C rg -a -F $'\033[0;1;38;2;96;165;250;48;2;11;16;22mPalette heading' "$raw_output" >/dev/null
 LC_ALL=C rg -a -F $'\033[0;38;2;163;174;187;48;2;11;16;22mBody palette fixture.' "$raw_output" >/dev/null

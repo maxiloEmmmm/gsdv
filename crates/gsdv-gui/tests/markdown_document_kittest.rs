@@ -1,6 +1,6 @@
 //! GUI E2E: each workspace keeps its own Markdown document, the outline switches the previewed
-//! file, bold closes beside full-width CJK punctuation, and a reload of the open file keeps the
-//! editor cursor.
+//! file, bold closes beside full-width CJK punctuation, formulas show their source, and a reload
+//! of the open file keeps the editor cursor.
 
 mod common;
 
@@ -15,10 +15,11 @@ const SIDEBAR: std::ops::Range<f32> = 0.0..340.0;
 const CENTER: std::ops::Range<f32> = 340.0..1560.0;
 
 /// Two workspaces in the Markdown view: `**TFM（TeX Font Metric）**是一个文件` previews as bold
-/// `TFM（TeX Font Metric）` with no literal `**` (CJK-friendly emphasis); outline clicks swap the
-/// previewed file and back; switching
-/// workspaces shows each one's document; in the editor, a file changed on disk reloads when the
-/// window regains focus and typed text still lands where the cursor was.
+/// `TFM（TeX Font Metric）` with no literal `**` (CJK-friendly emphasis); `$x^2+1$` and a
+/// `$$\frac{a}{b}$$` inside one paragraph show their LaTeX source with the surrounding text,
+/// while prices, shell variables and `$a$b` stay text; outline clicks swap the previewed file
+/// and back; switching workspaces shows each one's document; in the editor, a file changed on
+/// disk reloads when the window regains focus and typed text still lands where the cursor was.
 ///
 /// Example: cursor at the end of `mark 5555`, file rewritten to `# Other 4444`, type `99` ->
 /// the editor shows `# Other 4444` and `mark 555599`.
@@ -29,7 +30,12 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     let beta = sandbox.dir("beta-ws");
     std::fs::write(
         alpha.join("README.md"),
-        "# Alpha 1111\n\n**TFM（TeX Font Metric）**是一个文件\n",
+        concat!(
+            "# Alpha 1111\n\n**TFM（TeX Font Metric）**是一个文件\n\n",
+            "前文 $$\\frac{a}{b}$$ 后文\n\n设 $x^2+1$ 的值\n\n面积是 $\\pi r^2$。\n\n",
+            "costs $5 and $10\n\n@$HOME/a.md\n@$HOME/b.md\n\nexport A=$HOME/x; B=$PATH\n\n",
+            "`$HOME/x`\n\n$a$b\n",
+        ),
     )
     .unwrap();
     let other = alpha.join("other.md");
@@ -63,6 +69,58 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     wait_for(&mut gui, "CJK bold closed", 20, |h| {
         strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
     });
+    // Formulas are not drawn yet: their LaTeX source shows in code style instead, and the text
+    // around a display formula inside one paragraph stays (the `$` delimiters do not). A closing
+    // `$` followed by an ASCII letter or digit is not math: shell variables and `$a$b` keep their
+    // source text; prices never were math.
+    let shown = [
+        "前文",
+        "\\frac{a}{b}",
+        "后文",
+        "x^2+1",
+        "的值",
+        "\\pi r^2",
+        "costs $5 and $10",
+        "@$HOME/a.md @$HOME/b.md",
+        "export A=$HOME/x; B=$PATH",
+        "$HOME/x",
+        "$a$b",
+    ];
+    wait_for(&mut gui, "math source shown", 20, |h| {
+        center_shows(h, &shown, &["$$", "$x^2", "$\\pi"])
+    });
+    // Font family of the painted run equal to (or containing) `needle`.
+    let family_of = |exact: bool, needle: &str| {
+        painted_sections(&gui)
+            .into_iter()
+            .find(|(run, _)| {
+                if exact {
+                    run == needle
+                } else {
+                    run.contains(needle)
+                }
+            })
+            .map(|(_, family)| family)
+    };
+    let plain = family_of(false, "costs $5 and $10").expect("price text painted");
+    assert_ne!(
+        family_of(true, "x^2+1"),
+        Some(plain.clone()),
+        "inline math is code-styled"
+    );
+    assert_ne!(
+        family_of(true, "$HOME/x"),
+        Some(plain.clone()),
+        "code span stays code"
+    );
+    // The spans markdoc turned back from math into their source text.
+    for text in ["$HOME/a.md", "$HOME/x; B=$", "$a$"] {
+        assert_eq!(
+            family_of(false, text),
+            Some(plain.clone()),
+            "{text} stays plain text"
+        );
+    }
     if in_editor {
         chord(&mut gui, Modifiers::ALT, Key::E);
         wait_for(&mut gui, "back in the editor", 20, |h| {
