@@ -30,7 +30,7 @@ use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
 
 use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
-    TerminalHost, TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind,
+    TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind,
     TerminalSurfaceKind, TerminalWorkspaceMetadata, WorkspaceTerminalHost,
 };
 use crate::workspace::theme;

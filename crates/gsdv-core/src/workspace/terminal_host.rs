@@ -531,13 +531,6 @@ pub struct AgentProcessExit {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct TerminalHostSummary {
-    pub title: String,
-    pub description: String,
-    pub footer: String,
-}
-
 /// Terminal runtime 发给 AppEvent 的轻量通知。
 ///
 /// 原始 PTY event 只能在 terminal runtime 内部消费；这里的事件只描述
@@ -591,9 +584,6 @@ pub struct TerminalTuiOutputSource {
 
 /// 本机字符界面当前可绘制的 terminal viewport。
 pub type TerminalTuiFrame = termframe::term::TermFrame;
-
-/// 本机字符界面使用的 terminal cursor 状态。
-pub type TerminalTuiCursor = termframe::term::TermCursor;
 
 /// 本机字符界面消费 terminal damage 的增量编码状态（每个 pane 一份）。
 pub type TerminalTuiOutputState = termframe::term::TermView;
@@ -824,12 +814,6 @@ struct TerminalRemoteRunStyle {
     underline: &'static str,
     /// 是否删除线。
     strikeout: bool,
-}
-
-pub trait TerminalHost {
-    fn kind(&self) -> TerminalSurfaceKind;
-    fn workspace_root(&self) -> &Path;
-    fn summary(&self) -> TerminalHostSummary;
 }
 
 /// Ordered native keystrokes and literal paste received before the interactive CLI is ready.
@@ -2150,58 +2134,6 @@ fn terminal_dim_cyan_for(mode: ThemeMode) -> Rgba {
     }
 }
 
-impl TerminalHost for WorkspaceTerminalHost {
-    fn kind(&self) -> TerminalSurfaceKind {
-        self.kind
-    }
-
-    fn workspace_root(&self) -> &Path {
-        &self.workspace_root
-    }
-
-    fn summary(&self) -> TerminalHostSummary {
-        let terminal_title = self
-            .runtime_state
-            .lock()
-            .ok()
-            .and_then(|state| state.terminal_title.clone());
-        match self.kind {
-            TerminalSurfaceKind::Agent => TerminalHostSummary {
-                title: terminal_title
-                    .as_ref()
-                    .filter(|title| !title.trim().is_empty())
-                    .map(|title| format!("Agent: {} · {title}", self.agent_title))
-                    .unwrap_or_else(|| format!("Agent: {}", self.agent_title)),
-                description: format!(
-                    "Terminal-hosted {} session for {}.",
-                    self.agent_title, self.workspace_name
-                ),
-                footer: match (&self.session_id, self.activity) {
-                    (Some(session), WorkspaceActivity::Busy) => format!("session {session} · busy"),
-                    (Some(session), WorkspaceActivity::Idle) => format!("session {session} · idle"),
-                    (Some(session), WorkspaceActivity::Error) => {
-                        format!("session {session} · request failed")
-                    }
-                    (Some(session), WorkspaceActivity::Unknown) => {
-                        format!("session {session} · status unknown")
-                    }
-                    (None, _) => "no known session yet".to_string(),
-                },
-            },
-            TerminalSurfaceKind::Workspace => TerminalHostSummary {
-                title: "Workspace Terminal".to_string(),
-                description: format!("Persistent shell for {}.", self.workspace_name),
-                footer: format!("cwd {}", self.workspace_root.display()),
-            },
-            TerminalSurfaceKind::Helix => TerminalHostSummary {
-                title: "Helix".to_string(),
-                description: format!("Helix editor for {}.", self.workspace_name),
-                footer: format!("cwd {}", self.workspace_root.display()),
-            },
-        }
-    }
-}
-
 /// Detect when the interactive CLI has entered character mode, e.g. Codex disables canonical input and echo.
 #[cfg(unix)]
 pub fn node_tty_ready(file: &std::fs::File) -> bool {
@@ -3119,21 +3051,6 @@ impl WorkspaceTerminalHost {
     }
 }
 
-impl TerminalRemoteOutputSource {
-    /// 导出自上次状态后追加到底部的行。
-    pub fn append_since(&self, state: &mut TerminalRemoteOutputState) -> TerminalRemoteAppend {
-        let snapshot = terminal_remote_snapshot(self);
-        let next_signatures = terminal_remote_row_signatures(&snapshot.rows);
-        let start = terminal_remote_append_start(&state.row_signatures, &next_signatures);
-        state.row_signatures = next_signatures;
-        TerminalRemoteAppend {
-            rows: start
-                .filter(|start| *start < snapshot.rows.len())
-                .map(|start| snapshot.rows[start..].to_vec())
-                .unwrap_or_default(),
-        }
-    }
-}
 impl WorkspaceTerminalHost {
     pub fn remote_output_connected(&self) -> bool {
         self.remote_session.is_some()

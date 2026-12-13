@@ -69,7 +69,7 @@ use crate::workspace::outline::{
 use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
     AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute,
-    TerminalFileLineClick, TerminalHost, TerminalInputShortcutScope, TerminalOutputClick,
+    TerminalFileLineClick, TerminalInputShortcutScope, TerminalOutputClick,
     TerminalRemoteKey, TerminalRemoteOutputSource, TerminalRemoteOutputState,
     TerminalRemoteSnapshot, TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind,
     TerminalRuntimeEventSink, TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind,
