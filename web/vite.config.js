@@ -1,10 +1,9 @@
-import vue from "@vitejs/plugin-vue";
 import vueJsx from "@vitejs/plugin-vue-jsx";
 import { defineConfig } from "vite";
 
-// Creates the browser bundle that later can be embedded by the Rust side.
+// Builds the browser bundle that crates/gsdv-core/build.rs embeds from web/dist.
 export default defineConfig({
-  plugins: [vue(), vueJsx()],
+  plugins: [vueJsx()],
   server: {
     proxy: {
       "/api": { target: "http://127.0.0.1:20050", ws: true },
