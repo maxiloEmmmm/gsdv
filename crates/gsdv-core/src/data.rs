@@ -2375,9 +2375,15 @@ fn subagent_agent_id(project_dir: &Path, subagent_id: &str) -> String {
     format!("{}-{subagent_id}", new_agent_id(project_dir))
 }
 
+/// 路径的持久哈希：canonical 路径文本 + `0xFF` 的 SipHash-1-3（key 0,0）。
+///
+/// 与 Rust 1.x 的 `DefaultHasher` 对 `str` 的结果逐位相同（已有 `~/.gsdv/workspaces/<h>`
+/// 目录名由它生成），但不随 std 版本变化。例：`/nonexistent/gsdv/ws` -> `0xe242cc1f8d488805`。
 fn stable_state_key(path: &Path) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    normalize_path(path).to_string_lossy().hash(&mut hasher);
+    let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
+    hasher.write(normalize_path(path).to_string_lossy().as_bytes());
+    // `str::hash` 的前缀无歧义终止字节。
+    hasher.write(&[0xFF]);
     hasher.finish()
 }
 

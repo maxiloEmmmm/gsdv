@@ -1159,3 +1159,22 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// 验证 workspace sidecar 目录名与改用固定 SipHash 前（std `DefaultHasher`）逐位一致。
+///
+/// 这些值由旧实现算出；变了就会找不到已有的 `~/.gsdv/workspaces/<h>`。
+#[test]
+fn stable_path_hash_keeps_existing_directory_names() {
+    for (path, name) in [
+        ("/nonexistent/gsdv/ws", "e242cc1f8d488805"),
+        ("/", "cf1d3eb93fcb5a7a"),
+        ("/nonexistent/gsdv pin/with space", "f622b987885e397f"),
+        ("/nonexistent/gsdv-pin/中文", "3f1cd84b2bf7a6bc"),
+    ] {
+        assert_eq!(stable_path_hash(Path::new(path)), name, "{path}");
+    }
+    assert_eq!(
+        new_agent_id(Path::new("/nonexistent/gsdv/ws")),
+        "gsdv-e242cc1f8d488805"
+    );
+}
