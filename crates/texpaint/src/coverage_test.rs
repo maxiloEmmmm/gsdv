@@ -49,6 +49,10 @@ fn exact_area(path: &Path) -> f64 {
                 a += line(cur, p);
                 cur = p;
             }
+            PathOp::Close => {
+                a += line(cur, start);
+                cur = start;
+            }
             PathOp::CubicTo(c1, c2, p) => {
                 let (p0, p1, p2, p3) = (cur, c1, c2, p);
                 for (t, w) in gl {

@@ -4,7 +4,9 @@
 //!
 //! Every `MoveTo` starts a contour; contours are closed implicitly (a
 //! straight edge from the last point back to the contour's start), as
-//! filling closes them in PostScript.
+//! filling closes them in PostScript. `Close` (PDF `h`) matters only to
+//! stroking: it joins the contour's end to its start instead of capping
+//! both; a segment after it starts a new contour at that start.
 
 /// A point in font units or pixels, depending on the space.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -31,6 +33,8 @@ pub enum PathOp {
     LineTo(Point),
     /// A cubic Bézier with two control points and the end point.
     CubicTo(Point, Point, Point),
+    /// Closes the contour (PDF `h`); the current point returns to its start.
+    Close,
 }
 
 /// An outline: its operations in drawing order. An operation before the
@@ -143,6 +147,11 @@ impl Path {
         ));
     }
 
+    /// Closes the current contour (PDF `h`). Example: `close()` -> `Close`.
+    pub fn close(&mut self) {
+        self.ops.push(PathOp::Close);
+    }
+
     /// A rectangle contour `(x0, y0)-(x1, y1)`, counterclockwise with y up.
     /// Example: `rect(0,0,2,1)` -> `MoveTo(0,0) LineTo(2,0) LineTo(2,1) LineTo(0,1)`.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -160,6 +169,7 @@ impl Path {
     pub fn bbox(&self) -> Option<Rect> {
         let mut bb: Option<Rect> = None;
         let mut cur = Point::default();
+        let mut start = cur;
         let add = |bb: &mut Option<Rect>, p: Point| {
             *bb = Some(match *bb {
                 Some(r) => r.include(p),
@@ -168,7 +178,11 @@ impl Path {
         };
         for op in &self.ops {
             match *op {
-                PathOp::MoveTo(p) => cur = p,
+                PathOp::MoveTo(p) => {
+                    cur = p;
+                    start = p;
+                }
+                PathOp::Close => cur = start,
                 PathOp::LineTo(p) => {
                     add(&mut bb, cur);
                     add(&mut bb, p);
