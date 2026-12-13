@@ -72,6 +72,7 @@ pub mod expand; // [25] §366–§401
 pub mod extensions; // [53] §1340–§1378
 pub mod files; // [29] §511–§538
 pub mod hash; // [18] §256–§267
+pub mod host; // host interface: §27 files, §33 terminal, §73/§82 error records
 pub mod hyphen; // [42] §919–§941
 pub mod input_maint; // [23] §321–§331
 pub mod input_stack; // [22] §300–§320
@@ -142,6 +143,7 @@ pub mod prelude {
     pub use crate::files::*;
     pub use crate::globals::{InStateRecord, ListStateRecord};
     pub use crate::hash::*;
+    pub use crate::host::*;
     pub use crate::hyphen::*;
     pub use crate::input_maint::*;
     pub use crate::input_stack::*;

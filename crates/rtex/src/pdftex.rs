@@ -111,7 +111,8 @@ impl Globals {
     /// nothing if the file is not found. `makecfilename` drops `"`
     /// characters; kpathsea's `kpse_find_tex` is replaced by rtex's input
     /// file lookup (§537: the name as given, then `TEX_area` when the name
-    /// has no area). Example: `s="latex.ltx"` -> appends `540518`.
+    /// has no area) in the host's file system (`host::FileSystem`).
+    /// Example: `s="latex.ltx"` -> appends `540518`.
     pub fn get_file_size(&mut self, s: i32) {
         let name: Vec<u8> = (self.str_start[s]..self.str_start[s + 1])
             .map(|k| self.str_pool[k])
@@ -122,11 +123,9 @@ impl Globals {
         if !name.contains('/') {
             paths.push(format!("{}{}", crate::files::TEX_AREA, name));
         }
-        let size = paths
-            .iter()
-            .find_map(|p| std::fs::metadata(p).ok().filter(|m| m.is_file()));
+        let size = paths.iter().find_map(|p| self.fs.file_size(p));
         if let Some(m) = size {
-            let digits = m.len().to_string();
+            let digits = m.to_string();
             self.str_room(digits.len() as i32);
             for c in digits.bytes() {
                 self.append_char(c as i32);

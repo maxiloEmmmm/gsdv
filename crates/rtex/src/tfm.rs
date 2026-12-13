@@ -336,7 +336,7 @@ impl Globals {
             } else {
                 self.pack_file_name(nom, aire, self.s(".tfm"));
             }
-            if !b_open_in(
+            if !self.fs.b_open_in(
                 &mut self.tfm_file,
                 &file_path(&self.name_of_file, self.name_length),
             ) {

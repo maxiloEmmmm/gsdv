@@ -156,7 +156,7 @@ impl Globals {
         self.pack_job_name(".fmt"); // format_extension (§520)
         loop {
             let path = file_path(&self.name_of_file, self.name_length);
-            if w_open_out(&mut self.fmt_file, &path) {
+            if self.fs.w_open_out(&mut self.fmt_file, &path) {
                 break;
             }
             self.prompt_file_name("format file name", ".fmt");

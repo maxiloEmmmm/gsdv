@@ -320,7 +320,7 @@ impl Globals {
                             self.pack_file_name(self.cur_name, self.cur_area, self.cur_ext);
                             loop {
                                 let path = file_path(&self.name_of_file, self.name_length);
-                                if a_open_out(&mut self.write_file[j], &path) {
+                                if self.fs.a_open_out(&mut self.write_file[j], &path) {
                                     break;
                                 }
                                 self.prompt_file_name("output file name", ".tex");
