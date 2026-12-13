@@ -1,0 +1,33 @@
+PGF/TikZ terms (CTAN package "pgf", https://ctan.org/pkg/pgf; catalogue
+licenses lppl1.3c, gpl2, fdl)
+
+Applies to: every file in tikz/ (124 TeX code files of PGF/TikZ 3.1.12,
+2026-08-01, copyright Till Tantau and the PGF/TikZ team).
+
+The files' own header:
+
+  % This file may be distributed and/or modified
+  %
+  % 1. under the LaTeX Project Public License and/or
+  % 2. under the GNU Public License.
+  %
+  % See the file doc/generic/pgf/licenses/LICENSE for more details.
+
+pgfmathparser.code.tex and pgf.revision.tex carry no header; the manual
+(doc/generic/pgf/pgfmanual-en-license.tex, "Which License Applies?")
+states that the code of the package is dual-licensed: GNU General Public
+License version 2, or LaTeX Project Public License version 1.3c.
+
+gsdv takes the code under the LaTeX Project Public License 1.3c
+(LPPL-1.3c.txt) and ships these files unmodified under their original
+names. They are a part of the Work, which LPPL clause 6 treats as a
+Derived Work:
+  a. no file is modified or replaced, so none identifies itself as
+     another;
+  b. the change is the selection alone: tikz/ holds exactly the files
+     that MANIFEST.tsv lists (with their sha256, equal to the CTAN
+     archive's); every other file of the Work is left out;
+  c. nothing here implies support by the authors of PGF/TikZ;
+  d. the complete, unmodified Work is on CTAN:
+     https://mirrors.ctan.org/install/graphics/pgf/base/pgf.tds.zip
+     (https://ctan.org/pkg/pgf).

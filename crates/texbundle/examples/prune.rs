@@ -15,6 +15,14 @@
 //! as a whole. Used to choose `assets/tex/` when the LaTeX sources are
 //! updated.
 //!
+//! `language.dat` is never a candidate: every set holds the head of the
+//! tree's (TeX Live's) `language.dat` up to the english block, as
+//! `rtex_latex_format.sh` and `populate.sh` cut it ([`language_head`]).
+//! hyphen.cfg then loads hyphen.tex as `\language0` with
+//! `\lefthyphenmin=2 \righthyphenmin=3`, as TeX Live's formats do;
+//! without it they stay 0 and paragraphs (TikZ nodes with `text width`)
+//! hyphenate differently from LaTeX.
+//!
 //! Usage: `prune --tree DIR --corpus DIR` (tree: LaTeX sources and
 //! `TeXfonts/*.tfm`, as `~/.cache/gsdv-work/tex-ref/latex`) -> `keep KEY` /
 //! `drop KEY` lines, then a summary.
@@ -31,8 +39,27 @@ use std::sync::Arc;
 use texmath::{DEFAULT_PREAMBLE, Engine, MathBox, MathError, MemFiles, Mode, Snapshot};
 
 /// Files of the source tree that are never candidates: the tree's own
-/// manifest, and TeX Live's full `language.dat` (rtex_latex_format.sh).
+/// manifest, and TeX Live's full `language.dat` (its head is loaded
+/// instead, see [`language_head`]).
 const NOT_TEX: &[&str] = &["MANIFEST.tsv", "language.dat"];
+
+/// The bundle's `language.dat`: never a candidate.
+const LANGUAGE_DAT: &str = "language.dat";
+
+/// TeX Live's `language.dat` up to and including the line `=american`
+/// (the english block: `english hyphen.tex` and its synonyms), as
+/// `sed -n '1,/^=american$/p'` in rtex_latex_format.sh cuts it.
+/// Example: `"% c\nenglish hyphen.tex\n=american\ngerman x\n"` -> `"% c\nenglish hyphen.tex\n=american\n"`.
+fn language_head(full: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in full.split_inclusive(|&b| b == b'\n') {
+        out.extend_from_slice(line);
+        if line.strip_suffix(b"\n").unwrap_or(line) == b"=american" {
+            break;
+        }
+    }
+    out
+}
 
 /// LaTeX's standard sizes (size10.clo and the `.fd` size ranges).
 const SIZES: &[&str] = &[
@@ -80,6 +107,8 @@ fn load_tree(tree: &Path) -> MemFiles {
             }
         }
     }
+    let full = std::fs::read(tree.join(LANGUAGE_DAT)).expect("the tree's language.dat");
+    files.insert(LANGUAGE_DAT.to_string(), Arc::from(language_head(&full)));
     files
 }
 
@@ -214,7 +243,11 @@ fn main() {
     }
 
     // Sources first, then fonts: a font is needed only through a source.
-    let mut keys: Vec<String> = files.keys().cloned().collect();
+    let mut keys: Vec<String> = files
+        .keys()
+        .filter(|k| *k != LANGUAGE_DAT)
+        .cloned()
+        .collect();
     keys.sort_by_key(|k| (k.starts_with("TeXfonts/"), k.clone()));
     // The format of the current set; refreshed when only its time words
     // (§241, the minute of the run) may have moved.

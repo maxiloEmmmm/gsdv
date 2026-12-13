@@ -1,11 +1,12 @@
 //! One call from nothing to a ready [`Snapshot`]: inflate the tree, build
-//! the format, load it with texmath's default preamble.
+//! the format, load it with texmath's default preamble ([`snapshot`]) or
+//! with PGF/TikZ ([`tikz_snapshot`]).
 
 use std::fmt;
 
-use texmath::{DEFAULT_PREAMBLE, FormatError, Snapshot, SnapshotError};
+use texmath::{DEFAULT_PREAMBLE, FormatError, Snapshot, SnapshotError, TIKZ_PREAMBLE};
 
-use crate::archive::mem_files;
+use crate::archive::{mem_files, tikz_files};
 use crate::format::latex_format;
 
 /// Why the bundle could not produce a snapshot.
@@ -38,6 +39,19 @@ pub fn snapshot() -> Result<Snapshot, BundleError> {
     let files = mem_files();
     let fmt = latex_format(&files).map_err(BundleError::Format)?;
     Snapshot::new(fmt, files, DEFAULT_PREAMBLE).map_err(BundleError::Snapshot)
+}
+
+/// The snapshot TikZ pictures start from, built only from the bundle:
+/// the same format as [`snapshot`] (INITEX reads no pgf file), then
+/// `Snapshot::new(fmt, tikz_files(), TIKZ_PREAMBLE)` (PGF/TikZ with
+/// gsdv's driver, which texmath supplies, and 37 libraries). Takes
+/// ≈ 0.5 s (release) and does not touch the formula snapshot; call it
+/// once and share the result with `Arc`. Typeset pictures with
+/// `Mode::Text`.
+/// Example: `Engine::new(Arc::new(tikz_snapshot()?)).typeset(r"\tikz\draw(0,0)--(1,1);", Mode::Text)` -> `Ok(..)`.
+pub fn tikz_snapshot() -> Result<Snapshot, BundleError> {
+    let fmt = latex_format(&mem_files()).map_err(BundleError::Format)?;
+    Snapshot::new(fmt, tikz_files(), TIKZ_PREAMBLE).map_err(BundleError::Snapshot)
 }
 
 #[cfg(test)]

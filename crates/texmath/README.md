@@ -307,9 +307,11 @@ instructions.
   37 204 multiletter control sequences (17 693).
 - Files: `tex/tikz-files.txt` lists the 124 pgf files (2.4 MB) that the
   preamble and the corpus pictures open (a load trace that
-  `rtex_tikz_corpus.sh` checks), for a later texbundle extension. pgf's
-  TeX code is LPPL 1.3c and/or GPL 2; a bundle would take it under LPPL
-  1.3c, unmodified. Not bundled yet.
+  `rtex_tikz_corpus.sh` checks). texbundle ships exactly these files
+  (`texbundle::tikz_files`, `texbundle::tikz_snapshot`; pgf's TeX code
+  is LPPL 1.3c and/or GPL 2, taken under LPPL 1.3c, unmodified), and
+  `texbundle_tikz.sh` checks that the corpora typeset from the bundle
+  equal this disk run.
 
 ## PGF driver (`tex/pgfsys-gsdv.def`, module `pgf`)
 

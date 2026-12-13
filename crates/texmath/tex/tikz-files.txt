@@ -8,10 +8,11 @@
 #
 # License: every pgf TeX file "may be distributed and/or modified 1. under
 # the LaTeX Project Public License and/or 2. under the GNU Public
-# License" (CTAN catalogue: lppl1.3c, gpl2). A gsdv bundle would take
-# them under LPPL 1.3c, unmodified (LPPL asks for another file name for
-# a modified file), with the LPPL text and pgf's notices. Not bundled
-# yet (texbundle).
+# License" (CTAN catalogue: lppl1.3c, gpl2). texbundle ships exactly
+# these files (crates/texbundle/assets/tikz, flat under their names),
+# taken under LPPL 1.3c, unmodified (LPPL asks for another file name for
+# a modified file), with the LPPL text and pgf's notice
+# (assets/LICENSES/pgf.txt); its tools read this list.
 tex/generic/pgf/basiclayer/pgfcore.code.tex
 tex/generic/pgf/basiclayer/pgfcorearrows.code.tex
 tex/generic/pgf/basiclayer/pgfcoreexternal.code.tex

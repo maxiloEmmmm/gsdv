@@ -6,6 +6,9 @@
 //!   path below `assets/tex/` with `/`, as TeX opens the file
 //!   (`amsmath.sty`, `TeXfonts/cmr10.tfm`). `OUT_DIR/tex_meta.rs` holds the
 //!   raw length and the entry count.
+//! - `assets/tikz/*` (PGF/TikZ, flat under the names TeX opens) becomes a
+//!   second stream of the same format, `OUT_DIR/tikz.deflate` with
+//!   `OUT_DIR/tikz_meta.rs`, so the formula snapshot never inflates it.
 //! - `assets/fonts/*.pfb` stay uncompressed: `OUT_DIR/pfb_table.rs` is a
 //!   table `(stem, include_bytes!(..))` sorted by stem.
 //!
@@ -43,10 +46,11 @@ fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Builds the TeX archive and its metadata in `out`.
-/// Example: 161 files, 4.3 MB -> `tex.deflate` (≈ 0.75 MB), `tex_meta.rs`.
-fn pack_tex(root: &Path, out: &Path) {
-    let files = walk(&root.join("assets/tex"));
+/// Builds the archive of `assets/<dir>` as `out/<dir>.deflate` and its
+/// metadata `out/<dir>_meta.rs` (constants `<prefix>RAW_LEN`, `<prefix>ENTRIES`).
+/// Example: `("tex", "")`: 161 files, 4.3 MB -> `tex.deflate` (≈ 0.75 MB), `tex_meta.rs`.
+fn pack_archive(root: &Path, out: &Path, dir: &str, prefix: &str) {
+    let files = walk(&root.join("assets").join(dir));
     let mut raw = Vec::new();
     for (key, path) in &files {
         let data = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -56,14 +60,14 @@ fn pack_tex(root: &Path, out: &Path) {
         raw.extend_from_slice(&data);
     }
     let packed = miniz_oxide::deflate::compress_to_vec(&raw, LEVEL);
-    fs::write(out.join("tex.deflate"), &packed).expect("write tex.deflate");
+    fs::write(out.join(format!("{dir}.deflate")), &packed).expect("write archive");
     let meta = format!(
-        "/// Bytes of the inflated archive.\npub(crate) const RAW_LEN: usize = {};\n\
-         /// Number of entries.\npub(crate) const ENTRIES: usize = {};\n",
+        "/// Bytes of the inflated archive.\npub(crate) const {prefix}RAW_LEN: usize = {};\n\
+         /// Number of entries.\npub(crate) const {prefix}ENTRIES: usize = {};\n",
         raw.len(),
         files.len()
     );
-    fs::write(out.join("tex_meta.rs"), meta).expect("write tex_meta.rs");
+    fs::write(out.join(format!("{dir}_meta.rs")), meta).expect("write archive metadata");
 }
 
 /// Writes the Type 1 font table to `out/pfb_table.rs`.
@@ -88,14 +92,16 @@ fn pack_fonts(root: &Path, out: &Path) {
     fs::write(out.join("pfb_table.rs"), table).expect("write pfb_table.rs");
 }
 
-/// Entry point: packs both asset kinds into `OUT_DIR`.
-/// Example: `cargo build -p texbundle` -> `OUT_DIR/{tex.deflate,tex_meta.rs,pfb_table.rs}`.
+/// Entry point: packs the asset kinds into `OUT_DIR`.
+/// Example: a build -> `OUT_DIR/{tex,tikz}.deflate`, `{tex,tikz}_meta.rs`, `pfb_table.rs`.
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     // A directory makes cargo rescan every file below it.
     println!("cargo::rerun-if-changed=assets/tex");
     println!("cargo::rerun-if-changed=assets/fonts");
-    pack_tex(&root, &out);
+    println!("cargo::rerun-if-changed=assets/tikz");
+    pack_archive(&root, &out, "tex", "");
+    pack_archive(&root, &out, "tikz", "TIKZ_");
     pack_fonts(&root, &out);
 }
