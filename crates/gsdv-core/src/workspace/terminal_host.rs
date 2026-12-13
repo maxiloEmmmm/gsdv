@@ -217,7 +217,7 @@ impl WorkspaceTerminalHost {
                     let exe = std::env::current_exe()?;
                     let hook = format!(
                         "{} agent-status-hook --nmk",
-                        crate::install::shell_quote(&crate::install::agent_hook_shell_path(&exe))
+                        crate::shell::shell_quote(&crate::install::agent_hook_shell_path(&exe))
                     );
 
                     let hook = serde_json::json!([{"hooks":[{"type":"command","command":hook}]}]);
@@ -2163,23 +2163,9 @@ fn spawn_backend_with_env(
 pub fn command_display(shell: &str, args: &[String]) -> String {
     std::iter::once(shell)
         .chain(args.iter().map(String::as_str))
-        .map(shell_quote)
+        .map(crate::shell::shell_quote)
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub fn shell_quote(value: &str) -> String {
-    if value.is_empty() {
-        return "''".to_string();
-    }
-    if value.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric()
-            || matches!(byte, b'_' | b'-' | b'.' | b'/' | b':' | b'=' | b'@')
-    }) {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
 }
 
 fn exit_status_label(code: i32) -> String {
