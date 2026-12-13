@@ -1,4 +1,5 @@
 use super::*;
+use markdoc::fence::fenced_sources;
 
 fn texts(lines: &[MarkdownLine]) -> Vec<(&str, LineKind)> {
     lines
@@ -349,8 +350,11 @@ fn task_list_items_use_single_cell_check_glyphs() {
     use unicode_width::UnicodeWidthStr;
     let lines = markdown_lines("- [x] done\n- [ ] todo\n", 40);
     assert_eq!(plain(&lines), vec!["• ☑ done", "• ☐ todo"]);
-    assert_eq!(UnicodeWidthStr::width(task_marker(true)), 2);
-    assert_eq!(UnicodeWidthStr::width(task_marker(false)), 2);
+    assert!(
+        lines
+            .iter()
+            .all(|line| UnicodeWidthStr::width(line.text.as_str()) == 8)
+    );
 }
 
 /// `- [x] 1. step` 是外层任务项、文字 `1. step`（GFM），不是空的 `•` 加嵌套的 `1. [x] step`。
@@ -386,16 +390,4 @@ fn consecutive_field_lines_keep_their_breaks() {
             .text
             .starts_with("Tail latency dropped in every region")
     );
-}
-
-#[test]
-fn field_line_detection() {
-    assert!(is_field_line("Phase: 3 of 5"));
-    assert!(is_field_line("**Last activity:** today"));
-    assert!(is_field_line("状态：进行中"));
-    assert!(is_field_line("Status:"));
-    assert!(!is_field_line("see https://example.com for details"));
-    assert!(!is_field_line("Tail latency dropped in every region: big"));
-    assert!(!is_field_line("10:30 meeting"));
-    assert!(!is_field_line("plain sentence"));
 }

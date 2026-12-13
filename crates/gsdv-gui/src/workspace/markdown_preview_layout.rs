@@ -1,4 +1,4 @@
-//! GUI 报告布局：把 `termframe::md_layout` 的布局树转成 [`MarkdownBlock::Layout`] 并绘制。
+//! GUI 报告布局：把 `markdoc::layout` 的布局树转成 [`MarkdownBlock::Layout`] 并绘制。
 //!
 //! 解析在 `markdown_preview::parse` 中完成（随 preview blocks 缓存）；绘制只做列宽分配与 egui 布局。
 //! 列宽规则与 TUI 相同（`md_layout::allocate_widths`），`gap=` / `min=` 以单元格为单位，
@@ -9,7 +9,9 @@ use crate::workspace::theme;
 use eframe::egui::{
     self, Align, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Stroke, Ui, UiBuilder, Vec2,
 };
-use termframe::md_layout::{self, ColumnSpec, Container, ContainerKind, LayoutNode, VAlign};
+use markdoc::layout::{
+    self as md_layout, ColumnSpec, Container, ContainerKind, LayoutNode, VAlign,
+};
 
 /// 堆叠的列之间、卡片标题与内容之间的垂直间距。
 const STACK_SPACING: f32 = 12.0;

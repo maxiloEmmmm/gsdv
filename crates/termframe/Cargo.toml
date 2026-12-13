@@ -9,28 +9,28 @@ categories = ["command-line-interface"]
 
 [features]
 default = ["widgets"]
-# 交互组件：PaneGrid、Menu、Form、TextArea 等。
-widgets = []
+# 交互组件：pane 网格布局（模型在 panegrid）、Menu、Form、TextArea 等。
+widgets = ["dep:panegrid"]
 # 嵌入子终端（alacritty_terminal）。
 term = ["dep:alacritty_terminal"]
 # Markdown 转带样式的终端行。
-markdown = ["dep:pulldown-cmark"]
+markdown = ["dep:pulldown-cmark", "dep:markdoc"]
 # 半块字符图片。
 image = []
-# 组件数据模型序列化。
-serde = ["dep:serde"]
+# 组件数据模型序列化（panegrid 的网格模型）。
+serde = ["panegrid?/serde"]
 
 [dependencies]
 crossterm = "0.29"
 unicode-width = "0.2"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 alacritty_terminal = { version = "0.25.1", optional = true }
-pulldown-cmark = { version = "0.12", optional = true }
-serde = { version = "1.0", features = ["derive"], optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+markdoc = { path = "../markdoc", optional = true }
+panegrid = { path = "../panegrid", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 alacritty_terminal = "0.25.1"
-serde_json = "1.0"

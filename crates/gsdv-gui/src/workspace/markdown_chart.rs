@@ -80,7 +80,7 @@ impl ChartSizeHint {
 /// 预览中的一个 chart 块。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChartBlock {
-    /// 稳定标识：与 TUI 相同（`termframe::markdown::fenced_block_id`）。只改其他段落时不变。
+    /// 稳定标识：与 TUI 相同（`markdoc::fence::fenced_block_id`）。只改其他段落时不变。
     pub id: u64,
     /// spec 原文。
     pub source: Arc<str>,
@@ -137,7 +137,7 @@ impl ChartOccurrences {
         let info = info.trim();
         let content = xxhash_rust::xxh3::xxh3_64(source.as_bytes());
         let count = self.0.entry((info.to_string(), content)).or_insert(0);
-        let id = termframe::markdown::fenced_block_id(info, source, *count);
+        let id = markdoc::fence::fenced_block_id(info, source, *count);
         *count += 1;
         id
     }

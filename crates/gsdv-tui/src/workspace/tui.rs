@@ -976,7 +976,7 @@ impl WorkspaceApp {
                     .get_mut(index)
                     .map(|slot| &mut slot.data)
                 {
-                    termframe::widgets::grid::expand_all(&mut workspace.agent_rows);
+                    panegrid::expand_all(&mut workspace.agent_rows);
                 }
                 self.ctl.normalize_agent_focus(index);
                 self.ctl.persist_workspaces();
@@ -1142,7 +1142,7 @@ impl WorkspaceApp {
         else {
             return;
         };
-        if termframe::widgets::grid::drag_columns(
+        if panegrid::drag_columns(
             row,
             left_index,
             right_index,
@@ -1173,7 +1173,7 @@ impl WorkspaceApp {
         else {
             return;
         };
-        if termframe::widgets::grid::drag_rows(
+        if panegrid::drag_rows(
             &mut workspace.agent_rows,
             top_index,
             bottom_index,

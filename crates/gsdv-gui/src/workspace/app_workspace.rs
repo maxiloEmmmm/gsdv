@@ -311,14 +311,14 @@ fn next_agent_focus(
     focus: data::AgentFocusViewData,
     direction: AgentFocusMove,
 ) -> Option<data::AgentFocusViewData> {
-    use termframe::widgets::Direction;
+    use panegrid::Direction;
     let direction = match direction {
         AgentFocusMove::Left => Direction::Left,
         AgentFocusMove::Right => Direction::Right,
         AgentFocusMove::Up => Direction::Up,
         AgentFocusMove::Down => Direction::Down,
     };
-    termframe::widgets::grid::move_focus(rows, focus.into(), direction).map(Into::into)
+    panegrid::move_focus(rows, focus.into(), direction).map(Into::into)
 }
 
 pub(super) use shared::workspaces::*;

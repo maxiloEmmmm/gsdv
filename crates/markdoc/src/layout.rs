@@ -550,5 +550,5 @@ fn tokens(text: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "md_layout_test.rs"]
+#[path = "layout_test.rs"]
 mod tests;

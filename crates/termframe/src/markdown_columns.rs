@@ -1,16 +1,17 @@
-//! 报告布局（[`crate::md_layout`]）的终端排版：每列按列宽独立排版，再逐行并排合成。
+//! 报告布局（[`markdoc::layout`]）的终端排版：每列按列宽独立排版，再逐行并排合成。
 //!
 //! 约定：每个函数返回的行里，本次调用新建的围栏块 `first_line` 相对返回的行、`x` 相对返回内容的左边；
 //! 调用方把子结果放到自己的坐标里时用 [`shift_blocks`] 平移。
 
 use super::{
-    FencedBlock, FencedBlockRenderer, LineKind, LinePart, MarkdownLine, Occurrences, flow_lines,
+    FencedBlock, FencedBlockRenderer, LineKind, LinePart, MarkdownLine, flow_lines,
     wrap_display_text,
 };
-use crate::md_layout::{self, Container, ContainerKind, LayoutNode, VAlign};
 use crate::text::display_width;
+use markdoc::fence::Occurrences;
+use markdoc::layout::{self, Container, ContainerKind, LayoutNode, VAlign};
 
-/// 排版上下文：块编号与块列表在整篇文档内共享，保证标识与 [`super::fenced_sources`] 一致。
+/// 排版上下文：块编号与块列表在整篇文档内共享，保证标识与 [`markdoc::fence::fenced_sources`] 一致。
 pub(super) struct Context<'a> {
     pub renderer: &'a dyn FencedBlockRenderer,
     pub occurrences: &'a mut Occurrences,
@@ -29,7 +30,7 @@ pub(super) fn nodes_lines(
     let mut out: Vec<MarkdownLine> = Vec::new();
     let mut previous_container = false;
     for node in nodes {
-        if md_layout::is_blank(node) {
+        if layout::is_blank(node) {
             continue;
         }
         let first_block = ctx.blocks.len();
@@ -81,10 +82,9 @@ fn row_lines(
     width: u16,
     ctx: &mut Context<'_>,
 ) -> Vec<MarkdownLine> {
-    let columns = md_layout::row_columns(row);
+    let columns = layout::row_columns(row);
     let specs: Vec<_> = columns.iter().map(|(spec, _)| *spec).collect();
-    let Some(widths) =
-        md_layout::allocate_cells(width, gap, &specs, md_layout::TUI_STACK_MIN_CELLS)
+    let Some(widths) = layout::allocate_cells(width, gap, &specs, layout::TUI_STACK_MIN_CELLS)
     else {
         // 太窄：按顺序纵向堆叠，每列占满整行。
         let mut out: Vec<MarkdownLine> = Vec::new();

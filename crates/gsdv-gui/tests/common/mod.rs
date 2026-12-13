@@ -237,6 +237,60 @@ pub fn find(harness: &Harness<'_, Gui>, needle: &str) -> Option<Rect> {
         .map(|(_, rect)| rect)
 }
 
+/// Painted text sections of the last frame with their font family (one entry per format run).
+///
+/// Example: a preview of `**a**b` -> `[("a", Name("gsdv_markdown_strong")), ("b", Proportional)]`.
+pub fn painted_sections(harness: &Harness<'_, Gui>) -> Vec<(String, egui::FontFamily)> {
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        collect_sections(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// Walk nested shapes and keep every text section with its font family.
+///
+/// Example: `Shape::Vec([Text(job "a")])` -> `[("a", Proportional)]`.
+fn collect_sections(shape: &Shape, out: &mut Vec<(String, egui::FontFamily)>) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_sections(shape, out);
+            }
+        }
+        Shape::Text(text) => {
+            let job = &text.galley.job;
+            for section in &job.sections {
+                let range = section.byte_range.start.0..section.byte_range.end.0;
+                let run = job.text[range].to_string();
+                out.push((run, section.format.font_id.family.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Font family of Markdown strong (bold) text in the preview and Live Panels.
+pub const STRONG_FAMILY: &str = "gsdv_markdown_strong";
+
+/// `Some(())` when `strong` is painted in the Markdown bold family, `plain` in another family,
+/// and no visible text keeps a literal `**` (the emphasis closed instead of staying source).
+///
+/// Example: `**TFM（TeX Font Metric）**是一个文件` ->
+/// `strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")` -> `Some(())`.
+pub fn strong_beside_plain(h: &Harness<'_, Gui>, strong: &str, plain: &str) -> Option<()> {
+    let bold = egui::FontFamily::Name(STRONG_FAMILY.into());
+    let sections = painted_sections(h);
+    let strong_bold = sections
+        .iter()
+        .any(|(run, family)| run.contains(strong) && *family == bold);
+    let plain_regular = sections
+        .iter()
+        .any(|(run, family)| run.contains(plain) && *family != bold);
+    let literal = texts(h).iter().any(|(text, _)| text.contains("**"));
+    (strong_bold && plain_regular && !literal).then_some(())
+}
+
 /// Step frames (real time passes between them, so PTYs and background tasks progress) until
 /// `done` holds; panic with the visible text after `seconds`.
 ///

@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
     Ui, Vec2, text::LayoutJob,
 };
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InlineStyle {
@@ -84,7 +84,7 @@ pub(crate) enum MarkdownBlock {
     Chart(ChartBlock),
     /// ```` ```mermaid ```` 围栏块（见 `markdown_diagram`）。
     Diagram(crate::workspace::markdown_diagram::DiagramBlock),
-    /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `termframe::md_layout`）。
+    /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `markdoc::layout`）。
     Layout(layout::LayoutBlock),
 }
 
@@ -358,7 +358,7 @@ fn render_width(width: f32) -> f32 {
 fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let (front_matter, markdown) = split_yaml_front_matter(markdown).unwrap_or((None, markdown));
     let mut chart_occurrences = ChartOccurrences::default();
-    let parsed_blocks = if termframe::md_layout::has_layout(markdown) {
+    let parsed_blocks = if markdoc::layout::has_layout(markdown) {
         layout::parse_layout(markdown, &mut chart_occurrences)
     } else {
         parse_flow(markdown, &mut chart_occurrences)
@@ -378,21 +378,12 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
 
 /// 解析不含布局标记的 Markdown 片段；`chart_occurrences` 在整篇文档内共享。
 fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<MarkdownBlock> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_SMART_PUNCTUATION);
-    options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
-    options.insert(Options::ENABLE_GFM);
-
     let mut stack = vec![BlockContext::Document(Vec::new())];
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
 
-    let events = termframe::markdown::keep_field_line_breaks(termframe::markdown::fix_task_items(
-        Parser::new_ext(markdown, options).collect(),
+    let events = markdoc::events::keep_field_line_breaks(markdoc::events::fix_task_items(
+        Parser::new_ext(markdown, markdoc::options::parse_options()).collect(),
     ));
     for event in events {
         match event {
@@ -533,7 +524,12 @@ fn start_tag(
         | Tag::DefinitionList
         | Tag::DefinitionListTitle
         | Tag::DefinitionListDefinition
-        | Tag::MetadataBlock(_) => {}
+        | Tag::MetadataBlock(_)
+        // 以下由 parse_options 未开启的扩展产生，不会出现。
+        | Tag::ContainerBlock(..)
+        | Tag::Highlight
+        | Tag::Superscript
+        | Tag::Subscript => {}
     }
 }
 
@@ -664,7 +660,12 @@ fn end_tag(
         | TagEnd::DefinitionList
         | TagEnd::DefinitionListTitle
         | TagEnd::DefinitionListDefinition
-        | TagEnd::MetadataBlock(_) => {}
+        | TagEnd::MetadataBlock(_)
+        // 以下由 parse_options 未开启的扩展产生，不会出现。
+        | TagEnd::ContainerBlock(_)
+        | TagEnd::Highlight
+        | TagEnd::Superscript
+        | TagEnd::Subscript => {}
     }
 }
 

@@ -68,7 +68,7 @@ fn chart_ids_match_tui_fenced_block_ids() {
         "```chart\n{BAR}\n```\n\n- item\n\n  ```chart\n  {BAR}\n  ```\n\n```json\n{{}}\n```\n"
     );
     let blocks = markdown_preview::parse(&markdown);
-    let tui_ids: Vec<u64> = termframe::markdown::fenced_sources(&markdown)
+    let tui_ids: Vec<u64> = markdoc::fence::fenced_sources(&markdown)
         .into_iter()
         .filter(|block| chart_block::is_chart_fence(&block.info))
         .map(|block| block.id)

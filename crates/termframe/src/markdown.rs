@@ -8,10 +8,13 @@
 
 use crate::frame::{Line, styled_text};
 use crate::geom::Rect;
-use crate::md_layout;
 use crate::style::{Rgb, Style};
 use crate::text::clip_text_to;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use markdoc::events::{fix_task_items, keep_field_line_breaks, task_marker};
+use markdoc::fence::Occurrences;
+use markdoc::layout;
+use markdoc::options::parse_options;
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
 /// 行类型。
@@ -46,7 +49,7 @@ pub struct MarkdownLine {
     pub text: String,
     /// 类型。
     pub kind: LineKind,
-    /// 报告布局（[`crate::md_layout`]）中同一屏幕行上其他位置的片段；普通文档为空。
+    /// 报告布局（[`markdoc::layout`]）中同一屏幕行上其他位置的片段；普通文档为空。
     pub parts: Vec<LinePart>,
 }
 
@@ -106,7 +109,7 @@ pub struct FencedBlock {
     pub info: String,
     /// 块内原文。
     pub source: String,
-    /// 稳定标识：见 [`fenced_block_id`]。
+    /// 稳定标识：见 [`markdoc::fence::fenced_block_id`]。
     pub id: u64,
     /// 预留行数（至少 1）。
     pub height: u16,
@@ -116,17 +119,6 @@ pub struct FencedBlock {
     pub x: u16,
     /// 块可用宽度（分栏布局中为列宽）。
     pub width: u16,
-}
-
-/// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FencedSource {
-    /// 围栏 info 字符串。
-    pub info: String,
-    /// 块内原文。
-    pub source: String,
-    /// 稳定标识：见 [`fenced_block_id`]。
-    pub id: u64,
 }
 
 /// 自定义围栏块渲染器。
@@ -159,83 +151,6 @@ impl FencedBlockRenderer for NoFencedBlocks {
     fn draw(&mut self, _: &mut [Line], _: &FencedBlock, _: Rect, _: u16) {}
 }
 
-/// 围栏块的稳定标识：由 info 与原文决定，同一文档中完全相同的块按出现次序区分。
-///
-/// 只改动其他段落时标识不变，宿主可以据此保留块的交互状态与后台结果。
-pub fn fenced_block_id(info: &str, source: &str, occurrence: usize) -> u64 {
-    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-    hasher.update(info.as_bytes());
-    hasher.update(&[0]);
-    hasher.update(source.as_bytes());
-    hasher.update(&(occurrence as u64).to_le_bytes());
-    hasher.digest()
-}
-
-/// 按出现次序给相同块编号。
-#[derive(Default)]
-struct Occurrences(std::collections::HashMap<(String, u64), usize>);
-
-impl Occurrences {
-    fn id(&mut self, info: &str, source: &str) -> u64 {
-        let content = xxhash_rust::xxh3::xxh3_64(source.as_bytes());
-        let count = self.0.entry((info.to_string(), content)).or_insert(0);
-        let id = fenced_block_id(info, source, *count);
-        *count += 1;
-        id
-    }
-}
-
-fn parse_options() -> Options {
-    let mut options = Options::empty();
-    options
-        .insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
-    options
-}
-
-/// 列出文档中所有带 info 的围栏代码块（与解析时的标识一致）。
-pub fn fenced_sources(markdown: &str) -> Vec<FencedSource> {
-    let mut out = Vec::new();
-    let mut occurrences = Occurrences::default();
-    if md_layout::has_layout(markdown) {
-        let nodes = md_layout::parse(markdown);
-        for leaf in md_layout::markdown_leaves(&nodes) {
-            collect_fenced_sources(leaf, &mut occurrences, &mut out);
-        }
-    } else {
-        collect_fenced_sources(markdown, &mut occurrences, &mut out);
-    }
-    out
-}
-
-fn collect_fenced_sources(
-    markdown: &str,
-    occurrences: &mut Occurrences,
-    out: &mut Vec<FencedSource>,
-) {
-    let mut current: Option<(String, String)> = None;
-    for event in Parser::new_ext(markdown, parse_options()) {
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
-                if !info.trim().is_empty() =>
-            {
-                current = Some((info.trim().to_string(), String::new()));
-            }
-            Event::Text(text) => {
-                if let Some((_, source)) = &mut current {
-                    source.push_str(&text);
-                }
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                if let Some((info, source)) = current.take() {
-                    let id = occurrences.id(&info, &source);
-                    out.push(FencedSource { info, source, id });
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 /// 解析结果：渲染行与自定义块。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MarkdownDocument {
@@ -252,7 +167,7 @@ pub fn markdown_lines(markdown: &str, width: u16) -> Vec<MarkdownLine> {
 
 /// 解析 Markdown 并按 `width` 折行；`renderer` 接管的围栏块预留占位行。
 ///
-/// 含报告布局（`:::: row` / `::: col` / `::: box`，见 [`crate::md_layout`]）时按列宽分别排版，
+/// 含报告布局（`:::: row` / `::: col` / `::: box`，见 [`markdoc::layout`]）时按列宽分别排版，
 /// 再并排合成到同一组行里（列片段见 [`MarkdownLine::parts`]）。
 pub fn markdown_document(
     markdown: &str,
@@ -261,8 +176,8 @@ pub fn markdown_document(
 ) -> MarkdownDocument {
     let mut blocks = Vec::new();
     let mut occurrences = Occurrences::default();
-    let lines = if md_layout::has_layout(markdown) {
-        let nodes = md_layout::parse(markdown);
+    let lines = if layout::has_layout(markdown) {
+        let nodes = layout::parse(markdown);
         columns::nodes_lines(
             &nodes,
             width,
@@ -286,7 +201,6 @@ fn flow_lines(
     occurrences: &mut Occurrences,
     blocks: &mut Vec<FencedBlock>,
 ) -> Vec<MarkdownLine> {
-    let options = parse_options();
     let mut out = Builder {
         lines: Vec::new(),
         current: String::new(),
@@ -303,9 +217,9 @@ fn flow_lines(
     // 表格：单元格文本先收进 `out.current`，单元格结束时移入当前行，表格结束时按列宽排版。
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut header_rows = 0_usize;
-    for event in
-        keep_field_line_breaks(fix_task_items(Parser::new_ext(markdown, options).collect()))
-    {
+    for event in keep_field_line_breaks(fix_task_items(
+        Parser::new_ext(markdown, parse_options()).collect(),
+    )) {
         if let Some((_, source)) = &mut fenced {
             match event {
                 Event::Text(text) => {
@@ -381,7 +295,16 @@ fn flow_lines(
                     LineKind::Body
                 };
             }
-            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::Start(Tag::BlockQuote(quote)) => {
+                quote_depth += 1;
+                // GFM 提示块（`> [!NOTE]`）：标记被解析器吃掉，补一行类型标签。
+                if let Some(quote) = quote {
+                    out.flush(kind);
+                    out.current.push_str(&"│ ".repeat(quote_depth));
+                    out.current.push_str(quote_label(quote));
+                    out.flush(LineKind::Quote);
+                }
+            }
             Event::End(TagEnd::BlockQuote(_)) => quote_depth = quote_depth.saturating_sub(1),
             Event::Start(Tag::CodeBlock(_)) => {
                 out.flush(kind);
@@ -502,6 +425,13 @@ fn flow_lines(
                 out.current.push_str("[^");
                 out.current.push_str(&label);
                 out.current.push(']');
+            }
+            // 脚注定义：标签作为行首前缀，正文随后的段落接在同一行。
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                out.flush(kind);
+                out.current.push_str("[^");
+                out.current.push_str(&label);
+                out.current.push_str("]: ");
             }
             Event::Html(text) | Event::InlineHtml(text) => out.current.push_str(&text),
             Event::Start(_) | Event::End(_) => {}
@@ -633,6 +563,17 @@ fn fit_cell(text: &str, width: usize) -> String {
     out
 }
 
+/// GFM 提示块类型的显示标签。示例：`BlockQuoteKind::Warning` -> `"Warning"`。
+fn quote_label(kind: BlockQuoteKind) -> &'static str {
+    match kind {
+        BlockQuoteKind::Note => "Note",
+        BlockQuoteKind::Tip => "Tip",
+        BlockQuoteKind::Important => "Important",
+        BlockQuoteKind::Warning => "Warning",
+        BlockQuoteKind::Caution => "Caution",
+    }
+}
+
 fn heading_level(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
@@ -663,149 +604,6 @@ pub fn wrap_display_text(text: &str, width: u16) -> Vec<String> {
         lines.push(current);
     }
     lines
-}
-
-/// 段落里连续的「键: 值」短行（如状态文件的 `Phase: …` / `Plan: …`）保持分行：把这两行之间的软换行
-/// 改成硬换行。其余软换行按 CommonMark 当作空格。前后两行都得像字段行才算，单独一行的冒号不受影响。
-pub fn keep_field_line_breaks(mut events: Vec<Event<'_>>) -> Vec<Event<'_>> {
-    // 每个软换行的位置，以及它前后两行的纯文本（同一段落内）。
-    let mut line = String::new();
-    let mut breaks: Vec<(usize, String)> = Vec::new();
-    let mut flips: Vec<usize> = Vec::new();
-    for (index, event) in events.iter().enumerate() {
-        match event {
-            Event::Text(text) | Event::Code(text) => line.push_str(text),
-            Event::SoftBreak => breaks.push((index, std::mem::take(&mut line))),
-            Event::HardBreak | Event::Start(Tag::Paragraph) => {
-                breaks.clear();
-                line.clear();
-            }
-            Event::End(TagEnd::Paragraph) => {
-                let lines: Vec<&str> = breaks
-                    .iter()
-                    .map(|(_, text)| text.as_str())
-                    .chain(std::iter::once(line.as_str()))
-                    .collect();
-                for (k, (at, _)) in breaks.iter().enumerate() {
-                    if is_field_line(lines[k]) && is_field_line(lines[k + 1]) {
-                        flips.push(*at);
-                    }
-                }
-                breaks.clear();
-                line.clear();
-            }
-            _ => {}
-        }
-    }
-    for at in flips {
-        events[at] = Event::HardBreak;
-    }
-    events
-}
-
-/// 「键: 值」形式的短行：键是 1～3 个词（≤ 24 个字符，不含 URL），后跟半角或全角冒号。
-pub fn is_field_line(line: &str) -> bool {
-    let line = line.trim();
-    let Some(colon) = line.find([':', '：']) else {
-        return false;
-    };
-    // 键可能带强调标记（`**Status:** done` 的原文形式），比较前去掉。
-    let key = line[..colon]
-        .trim()
-        .trim_matches(|c| matches!(c, '*' | '_' | '`'));
-    let rest = &line[colon..];
-    let after = rest.chars().skip(1).find(|c| !matches!(c, '*' | '_' | '`'));
-    !key.is_empty()
-        && key.chars().count() <= 24
-        && key.split_whitespace().count() <= 3
-        && key
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '/' | '.' | '(' | ')'))
-        && after.is_none_or(|c| c.is_whitespace() || rest.starts_with('：'))
-}
-
-/// 修正 pulldown-cmark 0.12 对 `- [x] 1. step` 的解析：它把 `1. step` 当成嵌套的有序列表，任务标记落在
-/// 内层项里（外层只剩一个空的 `•`）。GFM（GitHub）把它渲染成外层任务项、文字为 `1. step`。
-///
-/// 匹配 `Start(Item) Start(List) Start(Item) [Start(Paragraph)] TaskListMarker … End(Item) End(List) End(Item)`
-/// （内层列表只有这一项）时，去掉内层列表与内层项，把序号（`1. `，无序为 `- `）作为文字放回任务标记之后。
-///
-/// 示例：`- [x] 1. step` -> `Start(Item) TaskListMarker(true) Text("1. ") Text("step") End(Item)`。
-pub fn fix_task_items(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
-    let mut drop = vec![false; events.len()];
-    let mut insert: Vec<(usize, String)> = Vec::new();
-    for start in 0..events.len() {
-        let (
-            Some(Event::Start(Tag::Item)),
-            Some(Event::Start(Tag::List(first))),
-            Some(Event::Start(Tag::Item)),
-        ) = (
-            events.get(start),
-            events.get(start + 1),
-            events.get(start + 2),
-        )
-        else {
-            continue;
-        };
-        let marker = match (events.get(start + 3), events.get(start + 4)) {
-            (Some(Event::TaskListMarker(_)), _) => start + 3,
-            (Some(Event::Start(Tag::Paragraph)), Some(Event::TaskListMarker(_))) => start + 4,
-            _ => continue,
-        };
-        // 内层项的结束位置（按嵌套深度）。
-        let mut depth = 0_usize;
-        let mut inner_end = None;
-        for (index, event) in events.iter().enumerate().skip(start + 2) {
-            match event {
-                Event::Start(_) => depth += 1,
-                Event::End(_) => {
-                    depth -= 1;
-                    if depth == 0 {
-                        inner_end = Some(index);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some(inner_end) = inner_end else {
-            continue;
-        };
-        if !matches!(events.get(inner_end + 1), Some(Event::End(TagEnd::List(_))))
-            || !matches!(events.get(inner_end + 2), Some(Event::End(TagEnd::Item)))
-        {
-            continue;
-        }
-        for index in [start + 1, start + 2, inner_end, inner_end + 1] {
-            drop[index] = true;
-        }
-        let prefix = match first {
-            Some(number) => format!("{number}. "),
-            None => "- ".to_string(),
-        };
-        insert.push((marker, prefix));
-    }
-    if insert.is_empty() {
-        return events;
-    }
-    let mut out = Vec::with_capacity(events.len() + insert.len());
-    for (index, event) in events.into_iter().enumerate() {
-        if drop[index] {
-            continue;
-        }
-        out.push(event);
-        if let Some((_, prefix)) = insert.iter().find(|(at, _)| *at == index) {
-            out.push(Event::Text(prefix.clone().into()));
-        }
-    }
-    out
-}
-
-/// GFM 任务列表标记：单格宽的 ☑ / ☐（East Asian Width 为 Neutral，终端里占 1 列）后跟一个空格。
-///
-/// 示例：`- [x] done` -> `• ☑ done`。
-pub fn task_marker(checked: bool) -> &'static str {
-    if checked { "☑ " } else { "☐ " }
 }
 
 fn display_width(text: &str) -> usize {

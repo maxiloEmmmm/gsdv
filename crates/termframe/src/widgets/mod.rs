@@ -11,7 +11,7 @@ use crate::geom::Rect;
 use crossterm::event::{Event, KeyCode, KeyEventKind, ModifierKeyCode, MouseEventKind};
 
 pub use dialog::{Confirm, DialogEvent, Form, FormField, LayerStack};
-pub use grid::{Direction, GridLayout, GridMetrics, GridPos, PaneGrid};
+pub use grid::{GridLayout, GridMetrics};
 pub use menu::{Menu, MenuEntry, MenuKey, MenuTheme};
 pub use textarea::{TextArea, TextEvent, TextInput};
 
