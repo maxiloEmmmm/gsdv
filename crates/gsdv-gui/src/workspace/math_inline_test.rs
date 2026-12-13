@@ -58,6 +58,7 @@ fn formula(wd: f32, ht: f32, dp: f32) -> Arc<Formula> {
             children: Vec::new(),
         },
         fonts: Vec::new(),
+        specials: Vec::new(),
     }))
 }
 
