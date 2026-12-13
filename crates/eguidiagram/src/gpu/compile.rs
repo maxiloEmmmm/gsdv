@@ -796,7 +796,7 @@ impl Compiler {
                 self.data.point_ids.push(id);
             }
             Symbol::Rect | Symbol::Round | Symbol::Stadium => {
-                // 与 `outline::node_outline` 的圆角相同（屏幕单位）；矩形实例的描边在外框内侧：外扩半个描边。
+                // 与 `vizshape::outline::node_outline` 的圆角相同（屏幕单位）；矩形实例的描边在外框内侧：外扩半个描边。
                 let cr = match sym {
                     Symbol::Round => (r.height() * 0.2).min(8.0),
                     Symbol::Stadium => r.height() / 2.0,

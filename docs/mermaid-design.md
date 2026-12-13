@@ -486,7 +486,7 @@ eguidiagram   ← diagram, vizshape, egui, unicode-width
   `to_content` 把小地图上的点换回内容坐标（滚动条只换算它的方向）；`shapes(items)` 出 vizshape 图形。
   （r4：原来极端长宽比时把缩略图拉成 32px 宽、整个视口高的长条，放大浏览时盖住右侧的消息箭头。）
 - `eguidiagram::view`：`show(ui, geom, style, &mut Browse, &Options) -> Response`，或拆开用 `input` /
-  `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
+  `paint_view_with`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
   拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
   有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转（小地图半透明 0.7、指针在上面时不透明；自动隐藏：指针 32px 内或浏览后
   1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；点右上角
@@ -543,7 +543,7 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 
 | 宿主 | 做法 |
 |---|---|
-| GUI 预览 / Live Panel md 块 | `markdown_diagram::render_diagram_block` 用 `eguidiagram::view::show`：适应宽度（正文 ≥ 10pt），放不下时可读尺寸浏览；小地图、冻结表头、单击取焦点、有焦点时滚轮 / 方向键、Ctrl/Cmd + 滚轮 / 捏合缩放、双击切换。浏览状态 `diagram_view::DiagramViews` 归 `MarkdownCharts`（标识同 chart：`fenced_block_id`，同位置编辑沿用），绘制只读副本，变化经 `MarkdownChartCommand::DiagramView`（AppEvent）合并；缩放变化让预览重新测量。不可见的块只按 `eguidiagram::view::height` 占位，不处理输入、不画 |
+| GUI 预览 / Live Panel md 块 | `markdown_diagram::render_diagram_block` 用 `eguidiagram::view::show`（有 GPU 设备时 `gpu::show_response`，见 §19）：适应宽度（正文 ≥ 10pt），放不下时可读尺寸浏览；小地图、冻结表头、单击取焦点、有焦点时滚轮 / 方向键、Ctrl/Cmd + 滚轮 / 捏合缩放、双击切换。浏览状态 `diagram_view::DiagramViews` 归 `MarkdownCharts`（标识同 chart：`fenced_block_id`，同位置编辑沿用），绘制只读副本，变化经 `MarkdownChartCommand::DiagramView`（AppEvent）合并；缩放变化让预览重新测量。不可见的块只按 `eguidiagram::view::height` 占位，不处理输入、不画 |
 | TUI 预览 / Live Panel md 块 | `tui/diagram.rs` 用 `termdiagram::view`：块高 ≤ 预览可见行数的 3/4，放不下时多一行提示；焦点、拖动、Esc 复用 `ChartPointer`（`route_diagram` / `route_diagram_key`，宿主按目标块是不是 mermaid 选映射）。面板 md 块的图也走这条路由（面板先把指针 / 按键交给它） |
 | `file=` | `termchart::source::resolve_file_block`（与 chart `file=` 同一沙箱：工作区 / Markdown 目录内的普通文件、2 MiB、不读 URL；块内还写了内容时报错）；GUI 在 Markdown 后台解析里读，TUI 在后台构建里读；读过的文件交给 `chart_watch`，改动后 GUI 重新解析文档、TUI 重建该块。面板没有 Markdown 路径，报 chart 同样的错误。`chart-check` / `validate` 经 `mermaid::validate::check_markdown_with` 解析 `file=` |
 
@@ -561,7 +561,7 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 
 ## 19. GPU 画家（2026-12-02，G6 P5）
 
-GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show`（`docs/g6-design.md` §10.2 的对照通过）：同样的浏览、
+GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show_response`（`docs/g6-design.md` §10.2 的对照通过）：同样的浏览、
 输入与小地图，内容是后台编译的 GPU 场景；没有图表 GPU 后端（`ChartGpu`，软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）
 或场景还没编译好的那几帧走 CPU 形状。场景缓存（`GpuDiagram`）是块的绘制缓存（`DiagramViews`），主题 / 面板底色变了就
 重编译。```` ```g6 ```` 块与 mermaid 共用解析、`file=`、状态与错误框（`docs/g6-design.md` §11）；fence 扫描与检查移到

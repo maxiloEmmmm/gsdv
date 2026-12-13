@@ -1,9 +1,9 @@
-//! 边的曲线采样：把布局给的顶点按 [`Curve`] 展平成折线（`f64`，只依赖 std）。
+//! 边的曲线采样：把布局给的顶点按 [`Curve`] 展平成折线（`f64`，只依赖 std）。矢量后端的唯一实现：
+//! eguidiagram 画边（CPU 用 [`flatten`]，GPU 过渡编译用 [`flatten_stable`]）与过渡（[`crate::tween`] 在插值前
+//! 展平曲线边）都调这里。
 //!
-//! 逐算法移植自 eguidiagram `curve.rs`（d3-shape 同名曲线：`basis` 是均匀三次 B 样条、`step` 在 x 中点竖直
-//! 过渡、`Smooth` 是均匀 Catmull-Rom、`Rounded` 是正交折线的小圆角、`Bezier` 是三次贝塞尔链按控制多边形长度
-//! 自适应段数），常量与去重规则相同，所以与它的采样在 `f32` 精度内一致。过渡（[`crate::tween`]）用它在
-//! 插值前展平矢量后端的曲线边。
+//! 算法与 d3-shape 同名曲线一致（mermaid 用 d3 画边）：`basis` 是均匀三次 B 样条、`step` 在 x 中点竖直过渡、
+//! `Smooth` 是均匀 Catmull-Rom、`Rounded` 是正交折线的小圆角、`Bezier` 是三次贝塞尔链按控制多边形长度自适应段数。
 //!
 //! 示例：`flatten(&[(0,0), (0,10), (10,10)], Curve::Linear, 6.0)` -> 原样；`Basis` -> 从 (0,0) 平滑弯到 (10,10)。
 
@@ -17,8 +17,10 @@ pub const BEZIER_MAX_STEPS: usize = 64;
 pub const BEZIER_STEP_LEN: f64 = 6.0;
 /// 圆角近似圆弧的二次贝塞尔分段数（每个拐角出 `ROUND_STEPS + 1` 个点）。
 pub const ROUND_STEPS: usize = 6;
-/// 矢量后端 `Rounded` 曲线的拐角半径（内容单位；eguidiagram 画边时用 `6 × 缩放`）。
+/// 矢量后端 `Rounded` 曲线的拐角半径（内容单位；eguidiagram 画边时乘缩放）。
 pub const ROUNDED_RADIUS: f64 = 6.0;
+/// [`flatten_stable`] 里每段贝塞尔的固定段数（[`flatten`] 按长度自适应 8..=64 段）。
+pub const STABLE_BEZIER_STEPS: usize = 24;
 /// 相邻重复点的去重距离（`Bezier` 不去重）。
 const DEDUP: f64 = 0.01;
 /// 圆角半径小于它的拐角保持直角。
@@ -50,6 +52,44 @@ pub fn flatten(points: &[Point], curve: Curve, corner_radius: f64) -> Vec<Point>
         Curve::Smooth => catmull_rom(&p),
         // 上面已返回；这里只为穷尽匹配。
         Curve::Bezier => bezier(&p),
+    }
+}
+
+/// 结构稳定的展平（GPU 过渡编译：两端的实例要一一配对）：输出点数只取决于输入点数与曲线，不取决于坐标——
+/// 不去掉重合的点，`Bezier` 每段固定 [`STABLE_BEZIER_STEPS`] 段，`Rounded` 每个拐角总是 `ROUND_STEPS + 1` 个点
+/// （太短的拐角是重合的点）。
+///
+/// 示例：`[(0,0), (0,0), (10,0)]` + `Linear` -> 原样 3 个点（[`flatten`] 会去掉重合点）；
+/// `[(0,0), (0,0), (10,0)]` + `Rounded` -> 1 + 7 + 1 = 9 个点。
+pub fn flatten_stable(points: &[Point], curve: Curve, corner_radius: f64) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    match curve {
+        Curve::Linear => points.to_vec(),
+        Curve::Rounded => round_corners_stable(points, corner_radius),
+        Curve::Basis => basis(points),
+        Curve::Step => step(points),
+        Curve::Smooth => catmull_rom(points),
+        Curve::Bezier => {
+            if !(points.len() - 1).is_multiple_of(3) {
+                return points.to_vec();
+            }
+            let mut out = vec![points[0]];
+            for k in (0..points.len() - 1).step_by(3) {
+                for i in 1..=STABLE_BEZIER_STEPS {
+                    let t = i as f64 / STABLE_BEZIER_STEPS as f64;
+                    out.push(cubic_at(
+                        points[k],
+                        points[k + 1],
+                        points[k + 2],
+                        points[k + 3],
+                        t,
+                    ));
+                }
+            }
+            out
+        }
     }
 }
 
@@ -158,6 +198,46 @@ fn catmull_rom(p: &[Point]) -> Vec<Point> {
     out
 }
 
+/// 拐角 `a → b → c` 的圆角弧（二次贝塞尔近似，`ROUND_STEPS + 1` 个点，从 `b` 往 `a` 退 `r` 到往 `c` 进 `r`）。
+/// 退化的边（长度 0）方向取零，弧点落在 `b` 上。
+///
+/// 示例：`(0,0)`、`(0,50)`、`(80,50)`、`r = 6` -> 7 个点，从 `(0,44)` 到 `(6,50)`。
+fn corner_arc(out: &mut Vec<Point>, a: Point, b: Point, c: Point, r: f64) {
+    let unit = |from: Point, to: Point| {
+        let d = dist(from, to);
+        if d > 0.0 && d.is_finite() {
+            ((to.x - from.x) / d, (to.y - from.y) / d)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let (u1, u2) = (unit(b, a), unit(b, c));
+    let p1 = Point::new(b.x + u1.0 * r, b.y + u1.1 * r);
+    let p2 = Point::new(b.x + u2.0 * r, b.y + u2.1 * r);
+    for k in 0..=ROUND_STEPS {
+        let t = k as f64 / ROUND_STEPS as f64;
+        let (w0, w1, w2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        out.push(Point::new(
+            p1.x * w0 + b.x * w1 + p2.x * w2,
+            p1.y * w0 + b.y * w1 + p2.y * w2,
+        ));
+    }
+}
+
+/// [`flatten_stable`] 的圆角：每个拐角都出弧（半径按两边各一半截断、不小于 0），点数固定。
+///
+/// 示例：`[(0,0), (0,0), (10,0)]`、半径 6 -> `(0,0)`、7 个重合在 `(0,0)` 的点、`(10,0)`。
+fn round_corners_stable(pts: &[Point], radius: f64) -> Vec<Point> {
+    let mut out = vec![pts[0]];
+    for i in 1..pts.len() - 1 {
+        let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
+        let r = radius.min(dist(a, b) / 2.0).min(dist(b, c) / 2.0).max(0.0);
+        corner_arc(&mut out, a, b, c, r);
+    }
+    out.push(pts[pts.len() - 1]);
+    out
+}
+
 /// 正交折线的拐角画成小圆角（二次贝塞尔近似圆弧，每个拐角 7 个点）；半径不足 0.5 的拐角保持直角。
 ///
 /// 示例：`[(0,0), (0,50), (80,50)]`、半径 6 -> `(0,0)`、拐角 7 个点（从 (0,44) 到 (6,50)）、`(80,50)`。
@@ -168,22 +248,12 @@ fn round_corners(pts: &[Point], radius: f64) -> Vec<Point> {
     let mut out = vec![pts[0]];
     for i in 1..pts.len() - 1 {
         let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
-        let (d1, d2) = (dist(a, b), dist(b, c));
-        let r = radius.min(d1 / 2.0).min(d2 / 2.0);
+        let r = radius.min(dist(a, b) / 2.0).min(dist(b, c) / 2.0);
         if r < MIN_ROUND {
             out.push(b);
             continue;
         }
-        let p1 = Point::new(b.x + (a.x - b.x) / d1 * r, b.y + (a.y - b.y) / d1 * r);
-        let p2 = Point::new(b.x + (c.x - b.x) / d2 * r, b.y + (c.y - b.y) / d2 * r);
-        for k in 0..=ROUND_STEPS {
-            let t = k as f64 / ROUND_STEPS as f64;
-            let (w0, w1, w2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
-            out.push(Point::new(
-                p1.x * w0 + b.x * w1 + p2.x * w2,
-                p1.y * w0 + b.y * w1 + p2.y * w2,
-            ));
-        }
+        corner_arc(&mut out, a, b, c, r);
     }
     out.push(pts[pts.len() - 1]);
     out

@@ -4,8 +4,8 @@
 //! - app 状态（只经 `MarkdownChartCommand::DiagramView` / `AppEvent::DiagramRelaid` 修改，绘制只读副本）：
 //!   浏览（`eguidiagram::view::Browse`：缩放、位置、小地图唤醒时间）、g6 图的交互状态（`vizcomp::graph::State`：
 //!   选中、悬停、折叠、按下中的手势）、拖动 / 折叠后重排出的几何。
-//! - 绘制缓存（绘制路径就地维护，不影响可见状态的语义）：GPU 场景（`GpuDiagram`）与 g6 控件
-//!   （`GraphView`：命中索引、小地图贴图、GPU 元素状态）。
+//! - 绘制缓存（绘制路径就地维护，不影响可见状态的语义）：GPU 场景（`GpuDiagram`）、没有 GPU 时 mermaid 的
+//!   动画时间线（`CpuAnim`）与 g6 控件（`GraphView`：命中索引、小地图贴图、GPU 元素状态）。
 //!
 //! 标识与 chart 块相同（`markdoc::fence::fenced_block_id`）：只改其他段落时不变。块被改动（标识变了）时按
 //! [`inherit`] 认出"同一块"（两边都有的块作锚点，同一段里同语言的第 k 个消失 / 新出现的块）：沿用浏览状态
@@ -14,6 +14,7 @@
 use crate::workspace::diagram::{DiagramLang, DiagramLayout, RelayoutJob, RelayoutKind};
 use crate::workspace::markdown_diagram::{self, DiagramBlock};
 use crate::workspace::markdown_preview::MarkdownBlock;
+use eguidiagram::cpu_anim::CpuAnim;
 use eguidiagram::gpu::GpuDiagram;
 use eguidiagram::graph_view::GraphView;
 use eguidiagram::view::Browse;
@@ -33,6 +34,8 @@ pub(crate) struct DiagramView {
 pub(crate) enum DiagramCache {
     /// mermaid：GPU 场景缓存（外观键变了就作废）。
     Gpu(Box<GpuDiagram>, StyleKey),
+    /// mermaid、没有 GPU 设备：CPU 动画时间线（换几何时同样过渡）。
+    Cpu(Box<CpuAnim>),
     /// g6：控件（命中索引、贴图、GPU 场景、动画时间线）。
     Graph {
         /// 控件（跨源码变化保留：换几何时从旧几何过渡）。

@@ -18,13 +18,12 @@ Parsed ──layout(&dyn LayoutMetrics, &LayoutOptions)──▶ vizshape::geom:
 | `markdown` | Markdown 里某种语言的围栏块（`fenced_blocks(md, "mermaid" / "g6")`） |
 | `validate`（feature `term`） | 围栏块检查（解析 → 终端排版 → 自检），mermaid 与 g6 的 `validate` 共用 |
 | `term`（feature） | `TermDiagram`：按宽度依次尝试舒展 → 紧凑 → 标签折行 24 / 16 / 10 列，取第一个放得下的，`termdiagram` 画 |
-| `egui`（feature） | `layout`：egui 字形测量 + `PixelMetrics` 间距，边端点裁到形状轮廓（`eguidiagram::outline`） |
 
 `geom` / `style` 是 vizshape 的再导出。
 
 ```sh
 cd crates/diagram
-cargo test --features term,egui
+cargo test --features term
 cargo test --release --features term --test perf_gates -- --nocapture
 ```
 

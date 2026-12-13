@@ -1,7 +1,7 @@
 //! 性能关卡（只在 release 下运行）：
 //!
 //! ```sh
-//! cargo test -p termdiagram --release --test perf_gates -- --nocapture
+//! cargo test -p diagram --features term --release --test perf_gates -- --nocapture
 //! ```
 //!
 //! - 200 个节点（含子图、带标签的边、长边、回边）的 flowchart 布局 < 50ms。
