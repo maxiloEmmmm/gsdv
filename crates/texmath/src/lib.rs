@@ -39,7 +39,7 @@ pub use hit::Hit;
 pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
 pub use placement::Mode;
 pub use rtex::host::MemFiles;
-pub use snapshot::{DEFAULT_PREAMBLE, Snapshot, SnapshotError};
+pub use snapshot::{DEFAULT_PREAMBLE, Snapshot, SnapshotError, TIKZ_PREAMBLE};
 
 /// Compile-time check of the threading contract: one snapshot is shared
 /// by engines on several threads, each engine is moved to one thread.
