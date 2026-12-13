@@ -81,10 +81,10 @@ struct Placed {
 /// image when it would have more than `max_pixels` pixels.
 /// Example: `\hbox{$x$}` at 2 px/pt with box outlines -> an image as
 /// large as the `x` box, `origin` on its baseline.
-pub fn render(
+pub fn render<G: GlyphSource + ?Sized>(
     draw: &[DrawItem],
     fonts: &[Font],
-    glyphs: &impl GlyphSource,
+    glyphs: &G,
     px_per_sp: f64,
     max_pixels: usize,
 ) -> Result<Coverage, TooLarge> {

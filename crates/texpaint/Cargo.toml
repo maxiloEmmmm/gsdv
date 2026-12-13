@@ -6,6 +6,7 @@ description = "Formula painting for texmath: glyph outlines and rules into an ex
 
 [dependencies]
 texmath = { path = "../texmath" }
+type1 = { path = "../type1" }
 
 [dev-dependencies]
 # examples/render reads the formula corpus (corpus.jsonl).
