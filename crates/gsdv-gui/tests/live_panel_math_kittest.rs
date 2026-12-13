@@ -1,0 +1,192 @@
+//! GUI E2E: formulas in Live Panel md blocks are typeset by TeX as one document per panel (blocks
+//! in panel order), so a `\newcommand` in one block holds in a later block. Rendered through wgpu,
+//! with eframe's system font fallback installed as in the real window.
+
+mod common;
+
+use common::*;
+use egui::{Color32, Rect, Shape};
+use egui_kittest::Harness;
+use serde_json::{Value, json};
+
+/// The strut character the preview puts in the text for a typeset inline formula.
+const STRUT: char = gsdv_gui::math_strut::STRUT_CHAR;
+
+/// Source of the formula in block 3 that needs block 1's `\R`.
+const USES: &str = "f:\\R\\to\\R";
+
+/// Open a panel of three md blocks (block 1 defines `\R`, block 2 has its own formula, block 3
+/// uses `\R`) plus a streamed block, then edit, remove and stream over the panel protocol:
+/// - block 3 typesets: its paragraph holds a strut and its source is not painted in the danger
+///   color;
+/// - `set` on block 1 (`\R` becomes `\mathbb{R}^2`) re-typesets block 3: its strut gets wider;
+/// - `remove` of block 1 makes block 3 an error: its source in the danger color, no strut;
+/// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula.
+///
+/// Example: `$f:\R\to\R$` after `$\newcommand{\R}{\mathbb{R}}$` -> a strut in `Uses 3333 …`.
+#[test]
+fn live_panel_typesets_formulas_as_one_document_per_panel() {
+    let sandbox = Sandbox::new("panelmath");
+    let workspace = sandbox.dir("panelmath-ws");
+    let stub = "#!/bin/sh\nprintf 'MATH AGENT READY\\r\\n'\nexec cat >/dev/null\n";
+    sandbox.stub("codex", stub);
+    sandbox.stub("claude", stub);
+    sandbox.write_store(&json!({
+        "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
+        "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
+        "workspaces": [{"path": workspace, "agent_kind": "codex", "agent_id": "panel-math"}]
+    }));
+
+    let mut gui = sandbox.launch_wgpu_system_fonts();
+    wait_for(&mut gui, "stub agent ready", 30, |h| {
+        find(h, "MATH AGENT READY")
+    });
+    let endpoint = sandbox.hook_endpoint();
+    wait_for(&mut gui, "hook socket", 20, |_| {
+        endpoint.exists().then_some(())
+    });
+
+    let layout = json!({"op": "layout", "title": "Formulas", "layout": "right", "blocks": [
+        {"id": "defs", "type": "md", "text": "Definitions 1111 $\\newcommand{\\R}{\\mathbb{R}}$ done"},
+        {"id": "middle", "type": "md", "text": "Middle 2222 $a+b$ here"},
+        {"id": "uses", "type": "md", "text": format!("Uses 3333 ${USES}$ here")},
+        {"id": "stream", "type": "md", "text": "Streamed 4444 $\\left( x$ tail"}]});
+    send(&mut gui, &sandbox, layout);
+
+    // 1. Block 3 typesets with block 1's definition (the first formula builds the LaTeX format).
+    let before = wait_for(&mut gui, "block 3 typeset", 240, |h| {
+        strut_in(h, "Uses 3333")
+    });
+    assert!(
+        source_color(&gui, USES).is_none(),
+        "block 3 source still painted"
+    );
+    assert!(
+        strut_in(&gui, "Middle 2222").is_some(),
+        "block 2 typesets too"
+    );
+
+    // 2. A streamed formula: unfinished -> muted source with `…`; finished -> the formula.
+    let unfinished = wait_for(&mut gui, "unfinished streamed formula", 30, |h| {
+        source_color(h, "\\left( x…")
+    });
+    let body = source_color(&gui, "Streamed 4444 ").expect("body text of the streamed block");
+    assert_ne!(unfinished, body, "unfinished source is muted");
+    send(
+        &mut gui,
+        &sandbox,
+        json!({"op": "set", "id": "stream", "text": "Streamed 4444 $\\left( x \\right)$ tail"}),
+    );
+    wait_for(&mut gui, "streamed formula typeset", 30, |h| {
+        strut_in(h, "Streamed 4444")
+    });
+
+    // 3. `set` on block 1: `\R` now has a superscript, block 3 is typeset again and wider.
+    send(
+        &mut gui,
+        &sandbox,
+        json!({"op": "set", "id": "defs",
+               "text": "Definitions 1111 $\\newcommand{\\R}{\\mathbb{R}^2}$ done"}),
+    );
+    let after = wait_for(&mut gui, "block 3 re-typeset", 30, |h| {
+        strut_in(h, "Uses 3333").filter(|strut| strut.width() > before.width() + 1.0)
+    });
+    assert!(after.width() > before.width());
+
+    // 4. `remove` of block 1: `\R` is undefined in block 3.
+    send(&mut gui, &sandbox, json!({"op": "remove", "id": "defs"}));
+    let wrong = wait_for(&mut gui, "block 3 error", 30, |h| {
+        source_color(h, USES).filter(|_| find(h, "Definitions 1111").is_none())
+    });
+    assert!(
+        wrong.r() > wrong.g() + 60 && wrong.r() > wrong.b() + 60,
+        "block 3 source in the danger color: {wrong:?}"
+    );
+    assert!(
+        strut_in(&gui, "Uses 3333").is_none(),
+        "block 3 still has a strut"
+    );
+    assert!(
+        strut_in(&gui, "Middle 2222").is_some(),
+        "block 2 keeps its formula"
+    );
+    close(gui);
+}
+
+/// Send one panel event as `gsdv panel` does (the client blocks on acks, so it runs beside the
+/// frames) and wait for its outcome.
+///
+/// Example: `send(&mut gui, &sandbox, json!({"op": "remove", "id": "defs"}))`.
+fn send(gui: &mut Harness<'static, Gui>, sandbox: &Sandbox, event: Value) {
+    let socket = sandbox.hook_endpoint().display().to_string();
+    let sender = std::thread::spawn(move || {
+        gsdv_core::panel::client::send_oneshot(&socket, "math", &[event])
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
+    wait_for(gui, "panel event acknowledged", 30, |_| {
+        sender.is_finished().then_some(())
+    });
+    sender
+        .join()
+        .expect("panel client")
+        .expect("panel event sent");
+}
+
+/// Screen rect of the first strut in the painted paragraph containing `needle`.
+///
+/// Example: `strut_in(&h, "Uses 3333")` -> the room left for `f:\R\to\R`.
+fn strut_in(h: &Harness<'static, Gui>, needle: &str) -> Option<Rect> {
+    let mut out = None;
+    for clipped in &h.output().shapes {
+        visit(&clipped.shape, &mut |shape| {
+            let Shape::Text(text) = shape else {
+                return;
+            };
+            let galley = &text.galley;
+            if out.is_some() || !galley.job.text.contains(needle) {
+                return;
+            }
+            out = galley.rows.iter().find_map(|row| {
+                let glyph = row.glyphs.iter().find(|glyph| glyph.chr == STRUT)?;
+                let min = text.pos + row.pos.to_vec2() + egui::vec2(glyph.pos.x, 0.0);
+                Some(Rect::from_min_size(
+                    min,
+                    egui::vec2(glyph.advance_width, row.size.y),
+                ))
+            });
+        });
+    }
+    out
+}
+
+/// Color of the painted text run that is exactly `needle`. Example: `"\\left( x…"` -> muted.
+fn source_color(h: &Harness<'static, Gui>, needle: &str) -> Option<Color32> {
+    let mut out = None;
+    for clipped in &h.output().shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let Shape::Text(text) = shape {
+                let job = &text.galley.job;
+                for section in &job.sections {
+                    let range = section.byte_range.start.0..section.byte_range.end.0;
+                    if out.is_none() && job.text[range] == *needle {
+                        out = Some(section.format.color);
+                    }
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Visit every shape, nested ones included. Example: `Shape::Vec([a, b])` -> `a`, `b`.
+fn visit(shape: &Shape, f: &mut impl FnMut(&Shape)) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                visit(shape, f);
+            }
+        }
+        shape => f(shape),
+    }
+}

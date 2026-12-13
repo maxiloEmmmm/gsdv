@@ -6,7 +6,8 @@
 //! - 引擎池两台：文档预览一台、Live Panel 一台（[`MathTarget::engine`]）。引擎记着自上次恢复快照
 //!   以来排过的公式（`applied`）；新任务的键以它为前缀时只排后缀，否则恢复快照后从头重排。
 //!   公式键是链式哈希（见 `markdown_math`），所以同一个键的结果与在哪个文档里排无关，前缀结果直接复用。
-//! - 同一目标排队的多份任务只排最新的一份。
+//! - 同一目标排队的多份任务只排最新的一份；[`MathService::forget`] 丢掉一个目标排队的任务
+//!   （Live Panel 关闭 / 切走时）。服务里没有别的按目标的状态：引擎只记公式键，不记归属。
 //! - 看门狗：每条公式 2 秒，超时经 `Engine::interrupt_handle` 打断（texmath 回 `Fatal`，引擎已恢复快照）。
 //! - 结果经构造时给的 `deliver` 回调交给 app（app 包成 `AppEvent` 投递）；这里不碰 UI 状态。
 
@@ -39,9 +40,9 @@ pub(crate) enum MathTarget {
         /// workspace 根路径。
         workspace: PathBuf,
     },
-    /// Live Panel 的一份 Markdown（P5 接入）。
+    /// 一个 Live Panel 的全部 md 块（按面板顺序是一份文档，见 `live_panel_math`）。
     LivePanel {
-        /// 面板块的键。
+        /// 面板文档键（作用域 + 面板 id）。
         key: String,
     },
 }
@@ -104,12 +105,20 @@ pub(crate) enum MathOutput {
 /// 结果回调：在 `texmath` 线程上调用，只能投递事件。
 type Deliver = Box<dyn Fn(MathOutput) + Send>;
 
+/// app 发给 `texmath` 线程的请求。
+enum Request {
+    /// 排一份任务。
+    Typeset(MathJob),
+    /// 丢掉这个目标还在排队的任务。
+    Forget(MathTarget),
+}
+
 /// app 持有的服务句柄：第一份任务到达时才启动线程。
 pub(crate) struct MathService {
     /// 结果回调，启动线程时交给它。
     deliver: Option<Deliver>,
-    /// 任务通道（线程启动后才有）。
-    jobs: Option<Sender<MathJob>>,
+    /// 请求通道（线程启动后才有）。
+    jobs: Option<Sender<Request>>,
 }
 
 impl MathService {
@@ -136,7 +145,16 @@ impl MathService {
             }
         }
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(job);
+            let _ = jobs.send(Request::Typeset(job));
+        }
+    }
+
+    /// 目标不再显示（面板关闭 / 切走）：丢掉它还在排队的任务；线程没启动时什么都不做。
+    /// 已经在排的那份照常排完，结果由 app 按归属丢弃。
+    /// 示例：排队 `[A1, B1]` 后 `forget(A)` -> 只排 `B1`。
+    pub(crate) fn forget(&mut self, target: MathTarget) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Request::Forget(target));
         }
     }
 }
@@ -149,16 +167,16 @@ struct EngineSlot {
     applied: Vec<(FormulaKey, FormulaResult)>,
 }
 
-/// `texmath` 线程主循环：取出排队任务，每个目标只排最新一份。
+/// `texmath` 线程主循环：取出排队请求，每个目标只排最新一份任务，被 forget 的目标不排。
 /// 示例：队列 `[A1, B1, A2]` -> 排 `B1`、`A2`。
-fn run(rx: Receiver<MathJob>, deliver: Deliver) {
+fn run(rx: Receiver<Request>, deliver: Deliver) {
     let watchdog = Watchdog::start();
     let mut snapshot: Option<Result<Arc<Snapshot>, Arc<str>>> = None;
     let mut engines: [Option<EngineSlot>; ENGINES] = [None, None];
     while let Ok(first) = rx.recv() {
         let mut queued = vec![first];
         queued.extend(rx.try_iter());
-        for job in newest_per_target(queued) {
+        for job in pending_jobs(queued) {
             let snap = snapshot.get_or_insert_with(build_snapshot).clone();
             let output = match snap {
                 Ok(snap) => {
@@ -183,13 +201,19 @@ fn run(rx: Receiver<MathJob>, deliver: Deliver) {
     }
 }
 
-/// 每个目标只留最新一份任务，保持各目标最后一次出现的先后。
-/// 示例：`[A1, B1, A2]` -> `[B1, A2]`。
-fn newest_per_target(jobs: Vec<MathJob>) -> Vec<MathJob> {
-    let mut out: Vec<MathJob> = Vec::with_capacity(jobs.len());
-    for job in jobs {
-        out.retain(|queued| queued.target != job.target);
-        out.push(job);
+/// 排队请求 -> 要排的任务：每个目标只留最新一份（保持各目标最后一次出现的先后），
+/// `Forget` 丢掉它之前同一目标的任务。
+/// 示例：`[A1, B1, A2]` -> `[B1, A2]`；`[A1, B1, Forget(A)]` -> `[B1]`；`[Forget(A), A2]` -> `[A2]`。
+fn pending_jobs(requests: Vec<Request>) -> Vec<MathJob> {
+    let mut out: Vec<MathJob> = Vec::with_capacity(requests.len());
+    for request in requests {
+        match request {
+            Request::Typeset(job) => {
+                out.retain(|queued| queued.target != job.target);
+                out.push(job);
+            }
+            Request::Forget(target) => out.retain(|queued| queued.target != target),
+        }
     }
     out
 }

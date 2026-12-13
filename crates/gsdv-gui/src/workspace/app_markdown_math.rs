@@ -1,4 +1,5 @@
-//! 预览公式的 AppEvent 处理：解析结果到达时同步公式状态并提交排版，排版结果到达时合并。
+//! 预览公式的 AppEvent 处理：解析结果到达时同步公式状态并提交排版，排版结果到达时按归属合并
+//! （文档预览 -> 文档状态，Live Panel -> 面板公式文档，见 `live_panel_math`）。
 //!
 //! 状态在 `markdown_math`，排版在 `math_service` 的线程上；这里只合并状态、提交任务。
 
@@ -38,7 +39,12 @@ impl GsdvGuiApp {
         _generation: u64,
         results: Vec<(FormulaKey, FormulaResult)>,
     ) {
-        // Live Panel 的公式在 P5 接入；它现在不提交任务。
+        if let MathTarget::LivePanel { key } = &target {
+            if self.live_panel_view.apply_math_typeset(key, results) {
+                self.ctl.render_dirty = true;
+            }
+            return;
+        }
         let Some(view) = self.math_document_view(&target) else {
             return;
         };
@@ -57,6 +63,15 @@ impl GsdvGuiApp {
         reason: Arc<str>,
     ) {
         log::warn!("formula rendering unavailable: {reason}");
+        if let MathTarget::LivePanel { key } = &target {
+            if self
+                .live_panel_view
+                .apply_math_unavailable(key, generation, reason)
+            {
+                self.ctl.render_dirty = true;
+            }
+            return;
+        }
         let Some(view) = self.math_document_view(&target) else {
             return;
         };

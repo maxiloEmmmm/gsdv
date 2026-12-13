@@ -46,6 +46,19 @@ impl GsdvGuiApp {
         for request in requests {
             self.spawn_live_panel_request(request);
         }
+        self.submit_live_panel_math();
+    }
+
+    /// 把面板公式文档的工作交给排版服务：关掉 / 切走的面板 forget，新任务提交（Live Panel 引擎）。
+    /// 示例：md 块里 `$x$` 解析完 -> 提交 `LivePanel { 面板 }` 的 `[x]`。
+    fn submit_live_panel_math(&mut self) {
+        let work = self.live_panel_view.take_math_work();
+        for target in work.forget {
+            self.math.forget(target);
+        }
+        if let Some(job) = work.job {
+            self.math.submit(job);
+        }
     }
 
     fn spawn_live_panel_request(&self, request: LivePanelRequest) {
@@ -179,7 +192,11 @@ impl GsdvGuiApp {
             return;
         }
         let parsed = matches!(event, LivePanelViewEvent::MarkdownParsed { .. });
-        if self.live_panel_view.apply(event) {
+        let changed = self.live_panel_view.apply(event);
+        if parsed {
+            self.submit_live_panel_math();
+        }
+        if changed {
             self.ctl.render_dirty = true;
             if parsed {
                 // md 块里的图片走与文档预览相同的后台加载（已缓存的直接合并）。

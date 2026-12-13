@@ -9,11 +9,13 @@
 //!   在 pass 不会被丢弃时投递。
 
 use crate::workspace::chart_image::{self, ChartImages};
+use crate::workspace::live_panel_math::{PanelMath, PanelMathWork, panel_doc};
 use crate::workspace::local_image::LocalImages;
 use crate::workspace::markdown_chart::{
     ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
+use crate::workspace::math_service::{FormulaKey, FormulaResult};
 use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
 use crate::workspace::panel::host::PanelUiCommand;
 use crate::workspace::panel::model::{
@@ -24,7 +26,7 @@ use crate::workspace::panel::protocol::{
 };
 pub(crate) use crate::workspace::panel::sync::block_key;
 use crate::workspace::panel::sync::{
-    PanelChartInput, chart_row, hash_text, hash_value, markdown_text,
+    PanelChartInput, chart_row, hash_text, hash_value, markdown_text, walk_blocks,
 };
 use crate::workspace::theme;
 use eframe::egui::{
@@ -515,6 +517,12 @@ pub(crate) struct LivePanelView {
     /// 持有键盘焦点的图（块 key，md 块里的图块标识；`None` = 整个 chart 块）：只经 `DiagramFocus` 命令、
     /// [`LivePanelViewEvent::ChartFocus`] 与 [`LivePanelViewEvent::ReleaseDiagramFocus`] 修改；持有期间 Agent 终端让出键盘。
     diagram_focus: Option<(String, Option<u64>)>,
+    /// 当前面板的公式文档（全部 md 块按面板顺序一份，见 `live_panel_math`）；没有面板时为 `None`。
+    math: Option<PanelMath>,
+    /// 当前面板 md 块的键，按面板顺序（块树先序、去重）。
+    math_order: Vec<String>,
+    /// 待 app 取走的排版任务与 forget（[`Self::take_math_work`]）。
+    math_work: PanelMathWork,
 }
 
 impl std::fmt::Debug for LivePanelRequest {
@@ -629,21 +637,10 @@ impl LivePanelView {
         }
         let mut dirty = false;
         let mut live_logs = std::collections::HashSet::new();
+        let mut math_order: Vec<String> = Vec::new();
         if let Some(panel) = panel {
-            let mut stack = panel
-                .blocks
-                .iter()
-                .enumerate()
-                .map(|(index, block)| (index.to_string(), block))
-                .collect::<Vec<_>>();
-            while let Some((path, block)) = stack.pop() {
-                stack.extend(
-                    block
-                        .children
-                        .iter()
-                        .enumerate()
-                        .map(|(index, child)| (format!("{path}.{index}"), child)),
-                );
+            // 先序遍历：md 块的先后就是公式文档里的先后。
+            for (path, block) in walk_blocks(&panel.blocks) {
                 let key = block_key(scope, &panel.id, block, &path);
                 match (&block.kind, &block.buffer) {
                     (BlockKind::Chart(spec), BlockBuffer::Chart(rows)) => {
@@ -651,6 +648,9 @@ impl LivePanelView {
                         dirty |= self.sync_chart(key, spec, rows, base, requests);
                     }
                     (BlockKind::Md(md), _) => {
+                        if !math_order.contains(&key) {
+                            math_order.push(key.clone());
+                        }
                         let text = markdown_text(md, block);
                         let hash = hash_text(&text);
                         let entry = self.markdown.entry(key.clone()).or_default();
@@ -681,7 +681,90 @@ impl LivePanelView {
         self.charts.retain(|_, chart| chart.alive);
         self.markdown.retain(|_, markdown| markdown.alive);
         self.logs.retain(|key, _| live_logs.contains(key));
+        self.sync_math_document(panel.map(|panel| panel_doc(scope, &panel.id)), math_order);
         dirty
+    }
+
+    /// 面板换了 / 关了时换掉公式文档（旧文档交给服务 forget），md 块增删、换序时重新同步。
+    /// 示例：面板 `p` 关闭 -> forget `LivePanel { "/ws\u{1f}p" }`；块 1、3 换序 -> 重新编号并提交任务。
+    fn sync_math_document(&mut self, doc: Option<String>, order: Vec<String>) {
+        if self.math.as_ref().map(PanelMath::doc) != doc.as_deref() {
+            if let Some(old) = self.math.take() {
+                let target = old.target();
+                if self
+                    .math_work
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.target == target)
+                {
+                    self.math_work.job = None;
+                }
+                self.math_work.forget.push(target);
+            }
+            self.math = doc.map(PanelMath::new);
+            self.math_order.clear();
+        }
+        if self.math_order != order {
+            self.math_order = order;
+            self.resync_math();
+        }
+    }
+
+    /// 按面板顺序重新编号 md 块里的公式并同步公式文档；键列表变了时记下排版任务（覆盖未取走的旧任务）。
+    /// 示例：块 1 的 `\newcommand` 改了 -> 块 1 起的公式换键，任务等 app 取走。
+    fn resync_math(&mut self) {
+        let Some(math) = self.math.as_mut() else {
+            return;
+        };
+        let index: HashMap<&str, usize> = self
+            .math_order
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (key.as_str(), index))
+            .collect();
+        let mut parsed: Vec<Option<&mut Vec<MarkdownBlock>>> =
+            (0..self.math_order.len()).map(|_| None).collect();
+        for (key, entry) in self.markdown.iter_mut() {
+            if let Some(&at) = index.get(key.as_str()) {
+                parsed[at] = entry.blocks.as_mut();
+            }
+        }
+        if let Some(job) = math.sync(parsed) {
+            self.math_work.job = Some(job);
+        }
+    }
+
+    /// app 取走待交给排版服务的工作（同步面板、合并面板事件之后调用）。
+    /// 示例：md 块解析完、含 `$x$` -> `job = Some([x])`；再取一次 -> 空。
+    pub(crate) fn take_math_work(&mut self) -> PanelMathWork {
+        std::mem::take(&mut self.math_work)
+    }
+
+    /// `MathTypeset` 里属于面板文档 `doc` 的结果：文档还在时合并。返回是否有可见变化。
+    /// 示例：当前面板的 `x^2` 排好 -> `true`；面板已关 -> `false`。
+    pub(crate) fn apply_math_typeset(
+        &mut self,
+        doc: &str,
+        results: Vec<(FormulaKey, FormulaResult)>,
+    ) -> bool {
+        self.math
+            .as_mut()
+            .filter(|math| math.doc() == doc)
+            .is_some_and(|math| math.apply_typeset(results))
+    }
+
+    /// `MathUnavailable` 里属于面板文档 `doc` 的原因。返回是否有可见变化。
+    /// 示例：LaTeX 资源缺失 -> 面板公式显示源码。
+    pub(crate) fn apply_math_unavailable(
+        &mut self,
+        doc: &str,
+        generation: u64,
+        reason: Arc<str>,
+    ) -> bool {
+        self.math
+            .as_mut()
+            .filter(|math| math.doc() == doc)
+            .is_some_and(|math| math.apply_unavailable(generation, reason))
     }
 
     fn sync_chart(
@@ -897,6 +980,8 @@ impl LivePanelView {
                 }
                 entry.charts.sync(&blocks);
                 entry.blocks = Some(blocks);
+                // 新解析的块从 0 编号：立即按面板顺序重新编号（绘制前），公式变了时记下任务。
+                self.resync_math();
                 true
             }
             LivePanelViewEvent::MarkdownChart {
@@ -1735,6 +1820,7 @@ fn render_markdown(
 ) {
     let chart_gpu = view.chart_gpu.clone();
     let focused = view.diagram_focus_in(key);
+    let math = view.math.as_ref().map(PanelMath::math);
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1748,10 +1834,10 @@ fn render_markdown(
         .with_gpu(chart_gpu)
         .with_surface(surface)
         .with_diagram_focus(focused);
-    // 公式在 P5 接入：现在显示源码。
+    // 公式状态是整个面板一份（块里的序号已按面板顺序编好）。
     let mut preview_ctx = markdown_preview::PreviewRenderContext {
         charts: Some(&mut chart_ctx),
-        math: None,
+        math,
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
