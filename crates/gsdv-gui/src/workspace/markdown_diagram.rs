@@ -6,7 +6,7 @@
 //!   `MarkdownParsed` / `DocumentLoaded` / Live Panel 的 `MarkdownParsed` 事件回到 UI 线程。所以 UI
 //!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_deps`，
 //!   改动后重新解析文档。
-//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show` 浏览（GPU 场景，
+//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show_response` 浏览（GPU 场景，
 //!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；点右上角
 //!   `keys` 徽标才取得焦点（点 / 拖图本身不改焦点），有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
 //!   g6 用 `eguidiagram::graph_view::show_graph`：同样的浏览，加上 G6 `behaviors`（没写时：拖画布、缩放、

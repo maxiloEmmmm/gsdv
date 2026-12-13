@@ -479,7 +479,7 @@ eguidiagram   ← diagram, vizshape, egui, unicode-width
   `to_content` 把小地图上的点换回内容坐标（滚动条只换算它的方向）；`shapes(items)` 出 vizshape 图形。
   （r4：原来极端长宽比时把缩略图拉成 32px 宽、整个视口高的长条，放大浏览时盖住右侧的消息箭头。）
 - `eguidiagram::view`：`show(ui, geom, style, &mut Browse, &Options) -> Response`，或拆开用 `input` /
-  `paint_view`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
+  `paint_view_with`。默认适应宽度但正文不小于 10pt（16px 正文 → 缩放下限 0.625），否则按可读尺寸平移浏览；
   拖动平移；有焦点时滚轮 / 触控板平移（未聚焦交给外层滚动）；Ctrl/Cmd + 滚轮、捏合以指针为中心缩放；
   有焦点时方向键平移、`+` / `-` 缩放、`0` 适应宽度、`1` 原尺寸；双击切换；点 / 拖小地图跳转（小地图半透明 0.7、指针在上面时不透明；自动隐藏：指针 32px 内或浏览后
   1.2s 内显示，再 0.3s 淡出；滚动条离边 12px，避开外层 ScrollArea 的浮动滚动条）；点右上角
@@ -554,7 +554,7 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 
 ## 19. GPU 画家（2026-12-02，G6 P5）
 
-GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show`（`docs/g6-design.md` §10.2 的对照通过）：同样的浏览、
+GUI 预览与 Live Panel 里的 mermaid 块改用 `eguidiagram::gpu::show_response`（`docs/g6-design.md` §10.2 的对照通过）：同样的浏览、
 输入与小地图，内容是后台编译的 GPU 场景；没有图表 GPU 后端（`ChartGpu`，软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）
 或场景还没编译好的那几帧走 CPU 形状。场景缓存（`GpuDiagram`）是块的绘制缓存（`DiagramViews`），主题 / 面板底色变了就
 重编译。```` ```g6 ```` 块与 mermaid 共用解析、`file=`、状态与错误框（`docs/g6-design.md` §11）；fence 扫描与检查移到

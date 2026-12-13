@@ -1921,7 +1921,6 @@ dependencies = [
  "graphlayout",
  "serde_json",
  "termchart",
- "termdiagram",
  "vizcomp",
  "vizshape",
 ]

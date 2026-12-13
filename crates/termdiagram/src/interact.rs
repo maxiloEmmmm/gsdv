@@ -10,7 +10,7 @@
 //! `decorate(&mut out, gb.offset(), &geom, &gb.state)` 给它加粗、铺底色。
 
 use crate::grid::{Cell, Grid, attr};
-use crate::view::{self, Browse, Input, Key, Options};
+use crate::view::{self, Browse, Input, Options};
 use vizcomp::graph::{self, Action, Behaviors, Elem, Event, GraphKey, Mods, State};
 use vizcomp::graph_index::GraphIndex;
 use vizcomp::pan_zoom::{self, Nav};
@@ -180,18 +180,6 @@ impl GraphBrowse {
         }
         (redraw, out)
     }
-}
-
-/// 终端按键 → 图操作（其余交给浏览）。示例：`Key::Char('c')` -> `Some(Collapse)`；`Key::Left` -> `None`。
-pub fn graph_key(k: Key, shift: bool) -> Option<GraphKey> {
-    Some(match k {
-        Key::Char('\t') if shift => GraphKey::Prev,
-        Key::Char('\t') => GraphKey::Next,
-        Key::Char(' ') | Key::Char('\n') => GraphKey::Toggle,
-        Key::Char('c') => GraphKey::Collapse,
-        Key::Char('\u{1b}') => GraphKey::Clear,
-        _ => return None,
-    })
 }
 
 /// 选中的底色。

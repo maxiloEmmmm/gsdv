@@ -5,7 +5,7 @@
 //! 不压在内容上。这样放大浏览时它不会盖住内容。
 //!
 //! 分工（见 `docs/vizcomp-design.md`）：状态机在 `vizcomp::pan_zoom`（[`View`] 归宿主所有，`handle` 纯函数），
-//! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view`]），
+//! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view_with`]），
 //! [`show`] 把两者串成一个控件。
 //!
 //! 输入（[`input`]）：
@@ -35,9 +35,7 @@
 
 use crate::paint::{Transform, shapes};
 use crate::style::Style;
-use egui::{
-    Color32, Event, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
-};
+use egui::{Color32, Event, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, vec2};
 use egui_kit::helper::keys_badge;
 use vizcomp::minimap::{self, Minimap};
 use vizcomp::pan_zoom::{self, Action, Frame, Nav, View};
@@ -341,34 +339,6 @@ pub fn minimap_items(geom: &Geometry, pad: f64) -> Vec<g::Rect> {
     out
 }
 
-/// 按视图画图：内容、冻结表头、小地图、焦点框。`rect` 是视口，画家裁剪到它。
-///
-/// 为什么冻结表头要单独画一遍：参与者框是普通图元，跟着内容滚走；滚过表头后在视口顶部铺一条底色，
-/// 把同一批参与者图元下移 `frozen_offset` 再画一次（横向仍跟着平移），生命线就有名字了。
-///
-/// 小地图按 `minimap_alpha`（0..1，由 [`show`] 按自动隐藏算出）整体半透明地画；`0` 不画。
-/// 滚动条模式下内容只画在扣掉边槽（[`bar_gutters`]）的部分，滚动条在边槽里。
-///
-/// 示例：`view.y = 200`、表头 `0..65` -> 视口顶部出现参与者行（内容下移 200 画）。
-pub fn paint_view(
-    painter: &Painter,
-    rect: Rect,
-    geom: &Geometry,
-    style: &Style,
-    view: &View,
-    look: (&Options, bool, f32),
-) {
-    paint_view_with(
-        painter,
-        rect,
-        geom,
-        style,
-        view,
-        look,
-        &mut CpuContent { geom, style },
-    );
-}
-
 /// 浏览控件里"内容"的画法与额外输入：CPU 形状（[`CpuContent`]），或 GPU 回调与图交互（`gpu` feature 的
 /// `graph_view`）。浏览本身（视图迁移、小地图、焦点、冻结表头）不变。
 pub trait Content {
@@ -446,10 +416,16 @@ impl Content for CpuContent<'_> {
     }
 }
 
-/// 同 [`paint_view`]，内容由 `content` 画（CPU 形状或 GPU 回调）。
+/// 按视图画图：内容（由 `content` 画：CPU 形状或 GPU 回调）、冻结表头、小地图、焦点框。`rect` 是视口，
+/// 画家裁剪到它。
 ///
-/// 示例：`paint_view_with(p, rect, &geom, &style, &view, look, &mut CpuContent { geom: &geom, style: &style })`
-/// 与 `paint_view(p, rect, &geom, &style, &view, look)` 相同。
+/// 为什么冻结表头要单独画一遍：参与者框是普通图元，跟着内容滚走；滚过表头后在视口顶部铺一条底色，
+/// 把同一批参与者图元下移 `frozen_offset` 再画一次（横向仍跟着平移），生命线就有名字了。
+///
+/// 小地图按 `minimap_alpha`（0..1，由 [`show`] 按自动隐藏算出）整体半透明地画；`0` 不画。
+/// 滚动条模式下内容只画在扣掉边槽（[`bar_gutters`]）的部分，滚动条在边槽里。
+///
+/// 示例：`view.y = 200`、表头 `0..65` -> 视口顶部出现参与者行（内容下移 200 画）。
 pub fn paint_view_with(
     painter: &Painter,
     rect: Rect,
@@ -794,11 +770,4 @@ fn minimap_reveal(active_at: Option<f64>, now: f64, opts: &Options) -> f32 {
     };
     let over = now - t - f64::from(opts.minimap_hide_after);
     (1.0 - over.max(0.0) / FADE).clamp(0.0, 1.0) as f32
-}
-
-/// 视口内的一点（相对 `rect.min`）-> 屏幕坐标。
-///
-/// 示例：`rect.min = (10, 20)`、`(5, 5)` -> `(15, 25)`。
-pub fn screen_pos(rect: Rect, local: (f64, f64)) -> Pos2 {
-    pos2(rect.min.x + local.0 as f32, rect.min.y + local.1 as f32)
 }

@@ -1,7 +1,7 @@
 //! diagram：前端无关的图模型、几何 IR 与布局胶水。
 //!
 //! ```text
-//! 前端（mermaid，以后 G6）──▶ Parsed（模型 + 配置 + 警告）
+//! 前端（mermaid、G6）──▶ Parsed（模型 + 配置 + 警告）
 //!     ──layout(&dyn LayoutMetrics)──▶ Geometry（抽象单位）──▶ 后端（termdiagram 字符格 / eguidiagram 矢量）
 //! ```
 //!
@@ -11,7 +11,7 @@
 //!   序列图不是图布局，按列 / 按事件排，也在这里。
 //! - 动画：模型带前端解析好的过渡配置、边流动与节点循环动效，布局把它们与元素 id（`Geometry::keys`）
 //!   一起放进几何；字符格几何里的长度、速度按 [`motion`] 换算到格。
-//! - [`metrics::Metrics`] 决定单位：[`metrics::CellMetrics`] 按字符格排（终端），
+//! - [`metrics::Metrics`] 决定单位：`termdiagram::CellMetrics` 按字符格排（终端），
 //!   [`metrics::PixelMetrics`]（或 GUI 自己的实现）按像素排。
 //! - [`geom`]：后端只认识的几何 IR；[`style`] / [`config::Config`]：颜色、样式与解释过的配置；
 //!   [`diag`]：诊断与不可信输入上限；[`check`]：布局自检。

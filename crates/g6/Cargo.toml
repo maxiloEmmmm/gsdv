@@ -23,9 +23,8 @@ vizcomp = { path = "../vizcomp" }
 serde_json = "1"
 
 [dev-dependencies]
-# 示例与测试：终端排版（diagram::term）、离屏渲染。
+# 示例与测试：终端排版（diagram::term）。
 diagram = { path = "../diagram", features = ["term"] }
-termdiagram = { path = "../termdiagram" }
 
 [[example]]
 name = "render"

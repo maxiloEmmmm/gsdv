@@ -114,17 +114,4 @@ impl Flowchart {
     pub fn cluster(&self, id: &str) -> Option<&Cluster> {
         self.clusters.iter().find(|c| c.id == id)
     }
-
-    /// 子图嵌套深度（顶层子图为 1）。
-    pub fn cluster_depth(&self, mut c: usize) -> usize {
-        let mut d = 1;
-        while let Some(p) = self.clusters[c].parent {
-            d += 1;
-            c = p;
-            if d > self.clusters.len() {
-                break;
-            }
-        }
-        d
-    }
 }
