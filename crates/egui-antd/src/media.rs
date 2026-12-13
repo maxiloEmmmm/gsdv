@@ -885,13 +885,8 @@ fn image_thumbnail(
                 paint_image_cover(ui, response.id, rect, cover, opacity);
             }
         }
-        if keyboard_focus && ThemeMetrics::current(ui).focus_outline {
-            ui.painter().rect_stroke(
-                rect.expand(1.0),
-                0,
-                Stroke::new(3.0, Theme::current(ui).primary.background_active),
-                egui::StrokeKind::Outside,
-            );
+        if keyboard_focus {
+            crate::theme::focus_ring(ui, rect, 0);
         }
     }
     response
@@ -1639,13 +1634,8 @@ fn preview_button(
             Color32::from_black_alpha(if response.hovered() { 51 } else { 26 }),
         );
     }
-    if enabled && response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            rect,
-            6,
-            Stroke::new(2.0, Theme::current(ui).primary.border_hover),
-            egui::StrokeKind::Outside,
-        );
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 6);
     }
     let color = Color32::from_white_alpha(if !enabled {
         64

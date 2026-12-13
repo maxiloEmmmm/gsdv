@@ -966,13 +966,8 @@ impl Widget for Button<'_> {
         if animate_wave && matches!(wave_effect, ButtonWaveEffect::Paint(_)) {
             Self::paint_wave(ui, &response, rect, radius, &paint, &theme, wave_effect);
         }
-        if actionable && keyboard_focus && metrics.focus_outline {
-            painter.rect_stroke(
-                rect.expand(1.0),
-                radius + 1,
-                Stroke::new(3.0, theme.primary.background_active),
-                StrokeKind::Outside,
-            );
+        if actionable && keyboard_focus {
+            crate::theme::focus_ring(ui, rect, radius);
         }
 
         let text_width = label.width;

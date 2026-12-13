@@ -7,7 +7,7 @@ use egui::{Color32, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::{
     DropdownChanges, DropdownItem, DropdownMenuChanges, DropdownMenuOptions, DropdownOptions,
-    DropdownSelection, MenuEntry, dropdown_menu, paint_focus, show_dropdown,
+    DropdownSelection, MenuEntry, dropdown_menu, show_dropdown,
 };
 
 /// The behavior and content of one entry in a breadcrumb trail.
@@ -788,8 +788,8 @@ fn draw_page(
         ui.painter()
             .rect_filled(hit, metrics.radius(Size::Small), theme.hover_fill);
     }
-    if response.has_focus() && metrics.focus_outline {
-        paint_focus(ui, hit.shrink(2.0));
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, hit.shrink(2.0), metrics.radius(Size::Small));
     }
     if let Some(custom) = custom {
         let content_rect = Rect::from_min_max(rect.min, pos2(rect.left() + width, rect.bottom()));

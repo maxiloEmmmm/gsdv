@@ -1,9 +1,7 @@
 use egui::{Align, Id, Layout, Rect, Ui, UiBuilder, vec2};
 use std::collections::HashMap;
 
-use super::{
-    GridBreakpoint, MasonryItem, masonry_column_width, masonry_geometry, nonnegative,
-};
+use super::{GridBreakpoint, MasonryItem, masonry_column_width, masonry_geometry, nonnegative};
 
 /// One Masonry property that may vary by viewport breakpoint.
 #[derive(Clone, Copy, Debug)]

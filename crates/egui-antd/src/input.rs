@@ -876,14 +876,9 @@ impl Widget for Input<'_> {
                 }
             };
             paint_clear(ui, clear_rect.center(), &theme, ink, self.clear_icon);
-            if clear_focused && metrics.focus_outline {
+            if clear_focused {
                 let icon = Rect::from_center_size(clear_rect.center(), vec2(12.0, 12.0));
-                ui.painter().rect_stroke(
-                    icon.expand(1.0),
-                    metrics.radius(Size::Small),
-                    Stroke::new(1.0, theme.primary.background_active),
-                    StrokeKind::Outside,
-                );
+                crate::theme::focus_ring(ui, icon, metrics.radius(Size::Small));
             }
             if clear.clicked() {
                 self.value.clear();

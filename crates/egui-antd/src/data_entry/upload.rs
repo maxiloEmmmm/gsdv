@@ -593,13 +593,8 @@ impl Upload<'_> {
             if remove.hovered() && enabled {
                 ui.painter().rect_filled(remove_rect, 4, theme.hover_fill);
             }
-            if remove.has_focus() && !remove.hovered() && metrics.focus_outline {
-                ui.painter().rect_stroke(
-                    remove_rect.shrink(1.0),
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    egui::StrokeKind::Outside,
-                );
+            if remove.has_focus() && !remove.hovered() {
+                crate::theme::focus_ring(ui, remove_rect, 4);
             }
             paint_upload_glyph(
                 ui,
@@ -806,7 +801,13 @@ fn paint_download_action(
     size: f32,
 ) {
     if let Some(text) = text {
-        paint_action_focus(ui, response);
+        if response.has_focus() {
+            crate::theme::focus_ring(
+                ui,
+                response.rect,
+                ThemeMetrics::current(ui).radius(Size::Small),
+            );
+        }
         let pos = Align2::CENTER_CENTER
             .anchor_size(response.rect.center(), text.size())
             .min;
@@ -827,21 +828,14 @@ fn paint_upload_action(
     color: Color32,
     size: f32,
 ) {
-    paint_action_focus(ui, response);
-    paint_upload_glyph(ui, icon, fallback, response.rect.center(), size, color);
-}
-
-/// Draw the keyboard focus ring. Example: Tab onto Download to outline its hit region.
-fn paint_action_focus(ui: &Ui, response: &egui::Response) {
-    let theme = Theme::current(ui);
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            response.rect.shrink(1.0),
-            3,
-            Stroke::new(2.0, theme.primary.border_hover),
-            egui::StrokeKind::Outside,
+    if response.has_focus() {
+        crate::theme::focus_ring(
+            ui,
+            response.rect,
+            ThemeMetrics::current(ui).radius(Size::Small),
         );
     }
+    paint_upload_glyph(ui, icon, fallback, response.rect.center(), size, color);
 }
 
 /// Paint a glyph in existing bounds. Example: use `delete` if a file has no custom remove icon.

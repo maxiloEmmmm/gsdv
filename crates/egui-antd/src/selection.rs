@@ -5643,13 +5643,11 @@ fn paint_tree_focus(ui: &Ui, keyboard: Id, title: &Response, outline: bool) {
     ui.ctx().accesskit_node_builder(keyboard, |node| {
         node.set_active_descendant(title.id.accesskit_id());
     });
-    let metrics = ThemeMetrics::current(ui);
-    if outline && metrics.focus_outline {
-        ui.painter().rect_stroke(
-            title.rect.expand(1.0),
-            metrics.radius(Size::Small) + 1,
-            Stroke::new(3.0, Theme::current(ui).primary.background_active),
-            StrokeKind::Outside,
+    if outline {
+        crate::theme::focus_ring(
+            ui,
+            title.rect,
+            ThemeMetrics::current(ui).radius(Size::Small),
         );
     }
 }

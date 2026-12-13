@@ -667,3 +667,33 @@ impl Size {
         ThemeMetrics::NORMAL.height(self)
     }
 }
+
+/// Paint Ant's keyboard focus outline (`genFocusOutline`) around a focused element's box.
+/// The ring is `lineWidthFocus` (3pt) of `colorPrimaryBorder` at `outline-offset: 1`; nothing is
+/// drawn when `ThemeMetrics::focus_outline` is off (Ant's `focusOutline: false` sets the width to 0).
+/// Example: `focus_ring(ui, button_rect, 6)` → 3pt ring 1pt outside the button with 7pt corners.
+pub(crate) fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: impl Into<CornerRadius>) {
+    if !ThemeMetrics::current(ui).focus_outline {
+        return;
+    }
+    // CSS grows rounded corners by the outline offset and keeps square corners square.
+    let grow = |corner: u8| {
+        if corner == 0 {
+            0
+        } else {
+            corner.saturating_add(1)
+        }
+    };
+    let radius = radius.into();
+    ui.painter().rect_stroke(
+        rect.expand(1.0),
+        CornerRadius {
+            nw: grow(radius.nw),
+            ne: grow(radius.ne),
+            sw: grow(radius.sw),
+            se: grow(radius.se),
+        },
+        egui::Stroke::new(3.0, Theme::current(ui).primary.background_active),
+        egui::StrokeKind::Outside,
+    );
+}

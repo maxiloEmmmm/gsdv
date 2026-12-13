@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use egui::{CursorIcon, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
 
-use crate::{Theme, ThemeMetrics, checkbox};
+use crate::{Theme, checkbox};
 
 /// Selection style for a table's leading column.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -117,13 +117,14 @@ impl<Row> TableSelection<Row> {
                 ));
             }
         }
-        if enabled && response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-            painter.rect_stroke(
-                rect.expand(2.0),
-                9,
-                Stroke::new(3.0, theme.primary.background_active),
-                StrokeKind::Outside,
-            );
+        if enabled && response.has_focus() {
+            // Ant Table selection uses Checkbox and Radio, whose rings follow the indicator.
+            let radius = if self.mode == TableSelectionMode::Radio {
+                rect.width() * 0.5
+            } else {
+                4.0
+            };
+            crate::theme::focus_ring(ui, rect, radius);
         }
         response.on_hover_cursor(if enabled {
             CursorIcon::PointingHand

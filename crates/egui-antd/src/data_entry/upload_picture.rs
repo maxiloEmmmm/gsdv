@@ -543,23 +543,11 @@ impl Upload<'_> {
                 },
             );
         }
-        if metrics.focus_outline {
-            if preview_focused {
-                ui.painter().rect_stroke(
-                    eye_bounds,
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
-            }
-            if remove_focused {
-                ui.painter().rect_stroke(
-                    remove_bounds,
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
-            }
+        if preview_focused {
+            crate::theme::focus_ring(ui, eye_bounds, 3);
+        }
+        if remove_focused {
+            crate::theme::focus_ring(ui, remove_bounds, 3);
         }
         if remove.as_ref().is_some_and(Response::hovered) && enabled {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

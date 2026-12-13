@@ -1851,8 +1851,8 @@ fn draw_menubar_row(
             Stroke::new(2.0, theme.primary.normal),
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        paint_focus(ui, rect.shrink(2.0));
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, row.label));
     ui.ctx()
@@ -3357,8 +3357,8 @@ impl InlineMenuRow<'_> {
             } else if let Some(first) = self.label.chars().next() {
                 painter.text(rect.center(), Align2::CENTER_CENTER, first, font, color);
             }
-            if enabled && metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, rect.shrink(2.0));
+            if enabled && response.has_focus() {
+                crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
             }
             response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, self.label));
             ui.ctx()
@@ -3452,13 +3452,8 @@ impl InlineMenuRow<'_> {
                 );
             }
         }
-        if enabled && metrics.focus_outline && response.has_focus() {
-            ui.painter().rect_stroke(
-                rect.expand(1.0),
-                radius + 3,
-                Stroke::new(3.0, theme.primary.background_active),
-                StrokeKind::Outside,
-            );
+        if enabled && response.has_focus() {
+            crate::theme::focus_ring(ui, rect, row_radius);
         }
         response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, self.label));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -3587,8 +3582,8 @@ fn horizontal_menu_choice(ui: &mut Ui, labels: &[&str], selected: usize) -> Opti
                     },
                 );
             }
-            if trigger.has_focus() && metrics.focus_outline {
-                paint_focus(ui, rect.shrink(2.0));
+            if trigger.has_focus() {
+                crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
             }
             if active || trigger.hovered() {
                 ui.painter().hline(
@@ -3768,8 +3763,8 @@ fn vertical_menu_item(ui: &mut Ui, label: &str, selected: bool, width: f32) -> R
         metrics.font(Size::Middle),
         color,
     );
-    if response.has_focus() && metrics.focus_outline {
-        paint_focus(ui, rect.shrink(2.0));
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), selected, label));
     ui.ctx()
@@ -3838,18 +3833,6 @@ fn lock_navigation_arrows(ui: &Ui, response: &Response, vertical: bool) {
             },
         );
     });
-}
-
-/// Draw the Ant Design keyboard outline. Example: the focused menu row has a 2-point ring.
-fn paint_focus(ui: &Ui, rect: Rect) {
-    let theme = Theme::current(ui);
-    let radius = ThemeMetrics::current(ui).radius(Size::Small);
-    ui.painter().rect_stroke(
-        rect.expand(1.0),
-        radius,
-        Stroke::new(3.0, theme.primary.background_active),
-        StrokeKind::Outside,
-    );
 }
 
 /// Move inside a one-based page range. The stored page changes only on selection.
@@ -4837,13 +4820,8 @@ fn page_control(
             },
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(2.0, theme.primary.border_hover),
-            StrokeKind::Outside,
-        );
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect, radius);
     }
     if let PaginationItemRender::Paint { painter: paint, .. } = content {
         if ui.is_rect_visible(rect) {
@@ -5036,8 +5014,8 @@ pub fn steps(ui: &mut Ui, labels: &[&str], current: &mut usize) -> bool {
                 painter.hline(start..=start + rail_width, center.y, stroke);
             }
         }
-        if metrics.focus_outline && response.has_focus() {
-            paint_focus(ui, item);
+        if response.has_focus() {
+            crate::theme::focus_ring(ui, item, metrics.radius(Size::Small));
         }
         response.widget_info(|| {
             WidgetInfo::selected(
@@ -6613,7 +6591,6 @@ fn paint_tab(
     placement: TabPlacement,
 ) {
     let theme = Theme::current(ui);
-    let metrics = ThemeMetrics::current(ui);
     let tokens = ComponentTokens::current(ui).tabs.unwrap_or_default();
     let size = heading.galley.size();
     let enabled = response.enabled() && !item.disabled;
@@ -6648,17 +6625,13 @@ fn paint_tab(
     }
     ui.painter()
         .galley_with_override_text_color(text_at, heading.galley.clone(), color);
-    if response.has_focus() && metrics.focus_outline {
-        ui.painter().rect_stroke(
-            if card {
-                rect.shrink(3.0)
-            } else {
-                Rect::from_min_size(text_at, size).expand2(vec2(1.0, 2.0))
-            },
-            0,
-            Stroke::new(3.0, theme.primary.background_active),
-            StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        let target = if card {
+            rect.shrink(4.0)
+        } else {
+            Rect::from_min_size(text_at, size).expand2(vec2(0.0, 1.0))
+        };
+        crate::theme::focus_ring(ui, target, 0);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(if enabled {
@@ -6776,8 +6749,12 @@ fn tab_operation(
             },
         );
     }
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        paint_focus(ui, rect.shrink(3.0));
+    if response.has_focus() {
+        crate::theme::focus_ring(
+            ui,
+            rect.shrink(3.0),
+            ThemeMetrics::current(ui).radius(Size::Small),
+        );
     }
     response.clicked()
 }
@@ -6867,8 +6844,8 @@ fn tab_overflow(
             },
         );
     }
-    if metrics.focus_outline && button.has_focus() {
-        paint_focus(ui, rect.shrink(5.0));
+    if button.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(5.0), metrics.radius(Size::Small));
     }
     let mut state = ui
         .data(|data| data.get_temp::<TabsMoreState>(id))
@@ -7104,8 +7081,8 @@ fn tab_overflow_row(
                 },
             );
         }
-        if close.has_focus() && metrics.focus_outline {
-            paint_focus(ui, rect);
+        if close.has_focus() {
+            crate::theme::focus_ring(ui, rect, metrics.radius(Size::Small));
         }
         close.clicked()
     });
@@ -7176,8 +7153,8 @@ fn nav_label(
             Stroke::new(2.0, theme.primary.normal),
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        paint_focus(ui, rect.shrink(2.0));
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), active, label));
     if role == Role::Link {

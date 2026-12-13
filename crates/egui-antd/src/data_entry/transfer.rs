@@ -1565,13 +1565,8 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
             } else {
                 response.has_focus() && ui.data(|data| data.get_temp(focus_id).unwrap_or(false))
             };
-            if keyboard_focus && metrics.focus_outline {
-                ui.painter().rect_stroke(
-                    check.expand(2.0),
-                    5,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
+            if keyboard_focus {
+                crate::theme::focus_ring(ui, check, 4);
             }
             text_rect.min.x = check.right() + 8.0;
             response.clicked()
@@ -1654,13 +1649,8 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
                     secondary: theme.surface,
                 },
             );
-            if trigger.has_focus() && ThemeMetrics::current(ui).focus_outline {
-                ui.painter().rect_stroke(
-                    rect,
-                    2,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
+            if trigger.has_focus() {
+                crate::theme::focus_ring(ui, rect, 2);
             }
         }
         if !enabled {

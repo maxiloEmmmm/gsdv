@@ -573,13 +573,8 @@ fn paint_float_button(
             .with_clip_rect(rect)
             .galley(egui::pos2(rect.center().x, top), description, ink);
     }
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            corner + 2,
-            Stroke::new(2.0, theme.primary.border_hover),
-            StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, corner);
     }
     if let Some(content) = options.badge {
         let offset = if options.shape == FloatButtonShape::Circle {

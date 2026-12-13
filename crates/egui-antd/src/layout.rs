@@ -1262,13 +1262,8 @@ pub fn layout_sider_configured(
         } else {
             toggle.has_focus() && ui.data(|data| data.get_temp(focus_id).unwrap_or(false))
         };
-        if keyboard_focus && metrics.focus_outline {
-            ui.painter().rect_stroke(
-                toggle.rect,
-                radius,
-                Stroke::new(2.0, theme.primary.border_hover),
-                egui::StrokeKind::Inside,
-            );
+        if keyboard_focus {
+            crate::theme::focus_ring(ui, toggle.rect, radius);
         }
     }
     LayoutSiderOutput {
@@ -2668,13 +2663,8 @@ fn paint_collapse_button(ui: &Ui, button: &SplitterCollapseButton<'_>) {
             );
         }
     }
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            rect,
-            2,
-            Stroke::new(2.0, theme.primary.border_hover),
-            egui::StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 2);
     }
 }
 

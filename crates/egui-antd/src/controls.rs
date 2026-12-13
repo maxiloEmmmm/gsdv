@@ -146,7 +146,9 @@ fn checkbox_state(
             Stroke::new(1.6 * scale, mark),
         ));
     }
-    paint_choice_focus(ui, &response, indicator, radius);
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, indicator, radius);
+    }
     response
 }
 
@@ -319,7 +321,9 @@ pub fn radio(ui: &mut Ui, options: &[&str], selected: &mut usize) -> Response {
                         dot,
                     );
                 }
-                paint_choice_focus(ui, &option, indicator, (size * 0.5).round() as u8);
+                if option.has_focus() {
+                    crate::theme::focus_ring(ui, indicator, (size * 0.5).round() as u8);
+                }
             }
         })
         .response;
@@ -586,8 +590,8 @@ pub fn radio_group_with_styles(
         });
         if enabled(index) {
             option.clone().on_hover_cursor(CursorIcon::PointingHand);
-            if keyboard {
-                paint_choice_focus(ui, option, indicator, radius);
+            if keyboard && option.has_focus() {
+                crate::theme::focus_ring(ui, indicator, radius);
             }
         }
     }
@@ -809,13 +813,8 @@ pub fn radio_buttons(
                 text.clone(),
                 ink,
             );
-            if enabled && response.has_focus() && keyboard && metrics.focus_outline {
-                ui.painter().rect_stroke(
-                    response.rect.expand(1.0),
-                    corners + 1,
-                    Stroke::new(3.0, theme.primary.background_active),
-                    StrokeKind::Outside,
-                );
+            if enabled && response.has_focus() && keyboard {
+                crate::theme::focus_ring(ui, response.rect, corners);
             }
             response.widget_info(|| {
                 WidgetInfo::selected(Role::RadioButton, enabled, active, items[index].label)
@@ -1105,7 +1104,9 @@ pub fn switch_with(
     if options.loading {
         paint_switch_loading(ui, thumb.center(), theme, *value, metrics.motion, small);
     }
-    paint_choice_focus(ui, &response, rect, radius);
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, radius);
+    }
     if *value != before {
         response.mark_changed();
     }
@@ -1216,18 +1217,6 @@ fn choice_layout(
         response
     };
     (indicator, response)
-}
-
-/// Draw a focus ring around a keyboard-focused choice. Example: a focused checkbox gets a blue outline.
-fn paint_choice_focus(ui: &Ui, response: &Response, indicator: Rect, radius: u8) {
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            indicator.expand(1.0),
-            radius.saturating_add(1),
-            Stroke::new(3.0, Theme::current(ui).primary.background_active),
-            StrokeKind::Outside,
-        );
-    }
 }
 
 /// Rate display and interaction settings.
@@ -1941,13 +1930,8 @@ fn render_segmented<'a>(
                 color,
             );
         }
-        if enabled && keyboard_focus && target.has_focus() && metrics.focus_outline {
-            ui.painter().rect_stroke(
-                rect.expand(1.0),
-                item_radius.saturating_add(1),
-                Stroke::new(3.0, theme.primary.background_active),
-                StrokeKind::Outside,
-            );
+        if enabled && keyboard_focus && target.has_focus() {
+            crate::theme::focus_ring(ui, rect, item_radius);
         }
         target
             .widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, active, item.name()));
@@ -3386,7 +3370,9 @@ fn collapse_hit(
             .data(|data| data.get_temp::<bool>(focus_id))
             .unwrap_or(false)
         {
-            paint_choice_focus(ui, &response, rect, metrics.radius(Size::Large).nw);
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, rect, metrics.radius(Size::Large).nw);
+            }
         }
         response.on_hover_cursor(CursorIcon::PointingHand);
     }

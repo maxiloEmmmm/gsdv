@@ -1,7 +1,7 @@
 use crate::{AffixOptions, AffixOutput, Size, Theme, ThemeMetrics, affix_in_scroll};
 use egui::{Color32, Id, Pos2, Rect, Response, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2};
 
-use super::{move_navigation_focus, paint_focus};
+use super::move_navigation_focus;
 
 /// An Anchor link and its nested directory entries.
 #[derive(Clone, Copy, Debug)]
@@ -304,8 +304,8 @@ fn draw_anchor_items<'a>(
                 data.get_temp::<bool>(pointer_focus_id).unwrap_or(false)
             }
         });
-        if enabled && metrics.focus_outline && response.has_focus() && !pointer_focus {
-            paint_focus(ui, title_rect);
+        if enabled && response.has_focus() && !pointer_focus {
+            crate::theme::focus_ring(ui, title_rect, metrics.radius(Size::Small));
         }
         visit(
             item,
@@ -401,13 +401,14 @@ pub fn anchor_horizontal(ui: &mut Ui, sections: &[&str], active: Option<usize>) 
                         ui.ctx().accesskit_node_builder(response.id, |node| {
                             node.set_selected(selected)
                         });
-                        if enabled && response.has_focus() && metrics.focus_outline {
-                            paint_focus(
+                        if enabled && response.has_focus() {
+                            crate::theme::focus_ring(
                                 ui,
                                 Rect::from_min_max(
                                     Pos2::new(label_pos.x, rect.top() + 4.0),
                                     rect.right_bottom() - vec2(0.0, 4.0),
                                 ),
+                                ThemeMetrics::current(ui).radius(Size::Small),
                             );
                         }
                         if selected {

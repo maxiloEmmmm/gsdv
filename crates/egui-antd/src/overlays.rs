@@ -2903,13 +2903,8 @@ fn tour_close_button(
         };
         ui.painter().rect_filled(rect, 4, background);
     }
-    if response.has_focus() && crate::ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            4,
-            egui::Stroke::new(3.0, theme.primary.border_hover),
-            egui::StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 4);
     }
     if let Some(icon) = presentation
         .close_icon

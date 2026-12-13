@@ -5,7 +5,7 @@ use egui::{
     Align2, Color32, Galley, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 
-use super::{move_navigation_focus, paint_focus};
+use super::move_navigation_focus;
 
 /// Rendering state of an individual step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -604,8 +604,8 @@ fn show_steps(
         }
         describe_step(ui, &response, *item, number, active, can_click);
         if can_click {
-            if metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, item_rect);
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, item_rect, metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 choice = Some(index_value);
@@ -1017,11 +1017,8 @@ fn dot_steps(
             if !active {
                 response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if metrics.focus_outline
-                && (!inline || inline_step_keyboard_focus(ui, &response))
-                && response.has_focus()
-            {
-                paint_focus(ui, item_rect.shrink(2.0));
+            if (!inline || inline_step_keyboard_focus(ui, &response)) && response.has_focus() {
+                crate::theme::focus_ring(ui, item_rect.shrink(2.0), metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 next = Some(absolute);
@@ -1349,8 +1346,8 @@ fn panel_steps(
         describe_step(ui, &response, *item, number, active, enabled);
         if enabled {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, bounds.shrink(2.0));
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, bounds.shrink(2.0), metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 next = Some(absolute);

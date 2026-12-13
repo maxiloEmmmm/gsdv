@@ -313,13 +313,8 @@ pub fn typography_link(ui: &mut Ui, text: &str, href: &str, new_tab: bool) -> Re
     } else {
         theme.primary.normal
     };
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            2,
-            egui::Stroke::new(2.0, theme.primary.background_active),
-            egui::StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 1);
     }
     if ui.is_rect_visible(rect) {
         let galley = layout(ui, format);
@@ -546,13 +541,8 @@ pub fn avatar_group(
         let trigger = ui.interact(rect, id.with("overflow"), egui::Sense::click());
         trigger
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-        if trigger.has_focus() && ThemeMetrics::current(ui).focus_outline {
-            ui.painter().rect_stroke(
-                rect,
-                avatar_radius(diameter, options.avatar.shape),
-                egui::Stroke::new(2.0, Theme::current(ui).primary.border_hover),
-                egui::StrokeKind::Outside,
-            );
+        if trigger.has_focus() {
+            crate::theme::focus_ring(ui, rect, avatar_radius(diameter, options.avatar.shape));
         }
         crate::popover_on(ui, &trigger, options.popover, |ui| {
             ui.horizontal(|ui| {
@@ -1652,13 +1642,8 @@ pub fn tag_presented(
                     new_tab: presentation.new_tab,
                 });
             }
-            if link.has_focus() && ThemeMetrics::current(ui).focus_outline {
-                ui.painter().rect_stroke(
-                    link_rect,
-                    4,
-                    egui::Stroke::new(2.0, theme.primary.border_hover),
-                    egui::StrokeKind::Outside,
-                );
+            if link.has_focus() {
+                crate::theme::focus_ring(ui, link_rect, 4);
             }
             link.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
@@ -1896,13 +1881,8 @@ fn paint_checkable_tag(
     };
     let painter = ui.painter();
     painter.rect(rect, 4, fill, border, egui::StrokeKind::Inside);
-    if response.has_focus() && crate::ThemeMetrics::current(ui).focus_outline {
-        painter.rect_stroke(
-            rect.expand(1.0),
-            4,
-            egui::Stroke::new(2.0, theme.primary.outline),
-            egui::StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 4);
     }
     painter.galley(rect.center() - galley.size() * 0.5, galley, text);
     response
@@ -1934,20 +1914,16 @@ fn tag_close(
             egui::CursorIcon::NotAllowed
         });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    let outline = if enabled && response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        theme.primary.border_hover
-    } else {
-        Color32::TRANSPARENT
-    };
+    let glyph = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 5.0, rect.center().y),
+        vec2(10.0, 10.0),
+    );
     if let Some(icon) =
         icon.or_else(|| crate::OfficialIcon::find("close", crate::IconStyle::Outlined))
     {
         icon.paint(
             ui,
-            egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 5.0, rect.center().y),
-                vec2(10.0, 10.0),
-            ),
+            glyph,
             crate::IconColors {
                 primary: if !enabled {
                     theme.muted
@@ -1960,12 +1936,10 @@ fn tag_close(
             },
         );
     }
-    ui.painter().rect_stroke(
-        rect.shrink(1.0),
-        4,
-        egui::Stroke::new(1.0, outline),
-        egui::StrokeKind::Inside,
-    );
+    if enabled && response.has_focus() {
+        // Like Ant's clear icons, the ring hugs the glyph with `borderRadiusSM`.
+        crate::theme::focus_ring(ui, glyph, ThemeMetrics::current(ui).radius(Size::Small));
+    }
     enabled && response.clicked()
 }
 
@@ -2775,13 +2749,9 @@ fn paint_card_action(
             color,
         );
     }
-    if enabled && response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        painter.rect_stroke(
-            bounds.shrink(1.0),
-            4,
-            egui::Stroke::new(2.0, theme.primary.border_hover),
-            egui::StrokeKind::Inside,
-        );
+    if enabled && response.has_focus() {
+        // Keep the ring inside the action slot so neighbouring actions do not cover it.
+        crate::theme::focus_ring(ui, bounds.shrink(4.0), 3);
     }
     enabled
         && response
@@ -4363,13 +4333,8 @@ fn paint_list_actions(ui: &mut Ui, actions: &[ListAction<'_>], split: Color32) -
                 galley,
                 color,
             );
-            if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-                ui.painter().rect_stroke(
-                    rect.expand(2.0),
-                    4,
-                    egui::Stroke::new(2.0, theme.primary.border_hover),
-                    egui::StrokeKind::Outside,
-                );
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, rect, 4);
             }
             if enabled
                 && response
