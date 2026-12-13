@@ -124,6 +124,11 @@ impl GsdvGuiApp {
                                                             theme_mode,
                                                         )
                                                         .with_gpu(chart_gpu);
+                                                    let mut preview_ctx =
+                                                        markdown_preview::PreviewRenderContext {
+                                                            charts: Some(&mut chart_ctx),
+                                                            math: Some(&view.markdown_math),
+                                                        };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics
                                                         .as_ref()
@@ -145,7 +150,7 @@ impl GsdvGuiApp {
                                                                 &view.markdown_preview_blocks,
                                                                 preview_width,
                                                                 theme_mode,
-                                                                Some(&mut chart_ctx),
+                                                                &mut preview_ctx,
                                                             );
                                                         view.markdown_preview_heading_offsets =
                                                             metrics.heading_offsets.clone();
@@ -166,7 +171,7 @@ impl GsdvGuiApp {
                                                             &view.markdown_preview_blocks,
                                                             preview_width,
                                                             theme_mode,
-                                                            Some(&mut chart_ctx),
+                                                            &mut preview_ctx,
                                                             metrics,
                                                             viewport.min.y,
                                                             viewport.height(),

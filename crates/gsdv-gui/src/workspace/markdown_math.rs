@@ -1,0 +1,167 @@
+//! 一份 Markdown 文档（预览或 Live Panel）的公式状态：每条公式（按文档序号）的键与排版结果。
+//!
+//! - 公式键是链式哈希 `k_i = h(k_{i-1}, 源码_i, 模式_i)`：同一文档里前面的 `\newcommand`、
+//!   公式编号都影响后面的结果，键把这层上下文带上，所以同一个键的结果到哪儿都一样。
+//! - `MarkdownParsed` 后 [`MarkdownMath::sync`]：键没变的条目保留；变了的进入 `Pending`，
+//!   留着同一序号的旧结果（排完前照旧显示，不闪成源码）；键列表有变化时代数加一并返回排版任务。
+//! - 排版结果（`AppEvent::MathTypeset`）按键合并（[`MarkdownMath::apply_typeset`]）：
+//!   旧代数的结果只要键对得上也是对的；资源不可用（`AppEvent::MathUnavailable`）只收当前代数。
+//! - 绘制路径只读 [`MarkdownMath::view`]。
+
+use crate::workspace::markdown_preview::MathSource;
+use crate::workspace::math_paint::Formula;
+use crate::workspace::math_service::{FormulaKey, FormulaResult, MathFormula};
+use std::sync::Arc;
+use texmath::{MathError, Mode};
+use xxhash_rust::xxh3::Xxh3;
+
+/// 一条公式的状态。
+#[derive(Debug)]
+enum MathState {
+    /// 排版中；`stale` 是同一序号上一次的结果（排完前继续显示）。
+    Pending {
+        /// 旧结果。
+        stale: Option<Arc<Formula>>,
+    },
+    /// 排好了。
+    Ready(Arc<Formula>),
+    /// 排不出来（未写完 / 错误 / 致命）。
+    Failed(MathError),
+}
+
+/// 文档里一个序号上的公式。
+#[derive(Debug)]
+struct MathSlot {
+    /// 链式公式键。
+    key: FormulaKey,
+    /// 排版状态。
+    state: MathState,
+}
+
+/// 绘制路径看到的一条公式。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MathView<'a> {
+    /// 有盒子可画（排好的，或排版中沿用的旧结果）。
+    Ready(&'a Arc<Formula>),
+    /// 还没有结果：显示淡色源码。
+    Pending,
+    /// texmath 的错误：未写完显示淡色源码加 `…`，错误显示红色源码。
+    Failed(&'a MathError),
+    /// 排版资源不可用：显示源码，提示原因。
+    Unavailable(&'a str),
+}
+
+/// 一份文档的公式状态。
+#[derive(Debug, Default)]
+pub(crate) struct MarkdownMath {
+    /// 键列表每变一次加一。
+    generation: u64,
+    /// 按公式序号。
+    slots: Vec<MathSlot>,
+    /// 排版资源不可用的原因（当前代数收到 `MathUnavailable` 后）。
+    unavailable: Option<Arc<str>>,
+}
+
+/// 链式公式键。示例：`chain_key(0, "x^2", Mode::Inline)` 与 `chain_key(k1, "x^2", Mode::Inline)` 不同。
+pub(crate) fn chain_key(prev: FormulaKey, source: &str, mode: Mode) -> FormulaKey {
+    let mut hasher = Xxh3::with_seed(prev);
+    hasher.update(&[mode as u8]);
+    hasher.update(source.as_bytes());
+    hasher.digest()
+}
+
+impl MarkdownMath {
+    /// 按新解析出的公式（文档顺序）同步；键列表变了时返回 `(代数, 待排公式)`，否则 `None`。
+    /// 示例：第一次 `[x^2]` -> `Some((1, [x^2]))`；同样内容再来一次 -> `None`。
+    pub(crate) fn sync(&mut self, sources: &[MathSource]) -> Option<(u64, Vec<MathFormula>)> {
+        let mut prev = 0;
+        let formulas: Vec<MathFormula> = sources
+            .iter()
+            .map(|source| {
+                prev = chain_key(prev, &source.source, source.mode);
+                MathFormula {
+                    key: prev,
+                    source: Arc::from(source.source.as_str()),
+                    mode: source.mode,
+                }
+            })
+            .collect();
+        let same = formulas.len() == self.slots.len()
+            && formulas
+                .iter()
+                .zip(&self.slots)
+                .all(|(formula, slot)| formula.key == slot.key);
+        if same {
+            return None;
+        }
+        let mut old = std::mem::take(&mut self.slots).into_iter();
+        self.slots = formulas
+            .iter()
+            .map(|formula| {
+                let previous = old.next();
+                match previous {
+                    Some(slot) if slot.key == formula.key => slot,
+                    previous => MathSlot {
+                        key: formula.key,
+                        state: MathState::Pending {
+                            stale: previous.and_then(|slot| match slot.state {
+                                MathState::Ready(formula) => Some(formula),
+                                MathState::Pending { stale } => stale,
+                                MathState::Failed(_) => None,
+                            }),
+                        },
+                    },
+                }
+            })
+            .collect();
+        self.generation += 1;
+        self.unavailable = None;
+        if formulas.is_empty() {
+            return None;
+        }
+        Some((self.generation, formulas))
+    }
+
+    /// 合并排版结果：键与序号上的键相同且还在排版中的条目换成结果。返回是否有条目变化
+    /// （变化可能改变行高与块高，调用方让预览重新测量）。
+    /// 示例：`[(k1, Ok(f))]`，序号 0 的键是 k1 且 Pending -> Ready，返回 `true`。
+    pub(crate) fn apply_typeset(&mut self, results: Vec<(FormulaKey, FormulaResult)>) -> bool {
+        let mut changed = false;
+        for (slot, (key, result)) in self.slots.iter_mut().zip(results) {
+            if slot.key != key || !matches!(slot.state, MathState::Pending { .. }) {
+                continue;
+            }
+            slot.state = match result {
+                Ok(formula) => MathState::Ready(formula),
+                Err(error) => MathState::Failed(error),
+            };
+            changed = true;
+        }
+        changed
+    }
+
+    /// 当前代数的任务报告排版资源不可用：之后没有结果的公式显示源码。返回是否接收。
+    /// 示例：`apply_unavailable(1, "LaTeX sources: …")`，当前代数 1 -> `true`。
+    pub(crate) fn apply_unavailable(&mut self, generation: u64, reason: Arc<str>) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.unavailable = Some(reason);
+        true
+    }
+
+    /// 序号 `ordinal` 的公式怎么画。示例：排好的 -> `Ready`；没有这条（解析与状态不同步） -> `Pending`。
+    pub(crate) fn view(&self, ordinal: usize) -> MathView<'_> {
+        match self.slots.get(ordinal).map(|slot| &slot.state) {
+            Some(MathState::Ready(formula)) => MathView::Ready(formula),
+            Some(MathState::Pending {
+                stale: Some(formula),
+            }) => MathView::Ready(formula),
+            Some(MathState::Failed(error)) => MathView::Failed(error),
+            Some(MathState::Pending { stale: None }) | None => match &self.unavailable {
+                Some(reason) => MathView::Unavailable(reason),
+                None => MathView::Pending,
+            },
+        }
+    }
+}

@@ -1,5 +1,6 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
-use crate::workspace::{chart_block, theme};
+use crate::workspace::markdown_math::MarkdownMath;
+use crate::workspace::{chart_block, math_block, math_inline, theme};
 use crate::workspace::{local_image, local_image::LocalImageRef};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
@@ -21,6 +22,8 @@ pub(crate) struct InlineStyle {
 pub(crate) struct InlineSpan {
     text: String,
     style: InlineStyle,
+    /// 公式段（`text` 是 LaTeX 源码）。
+    math: Option<MathSpan>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +89,17 @@ pub(crate) enum MarkdownBlock {
     Diagram(crate::workspace::markdown_diagram::DiagramBlock),
     /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `markdoc::layout`）。
     Layout(layout::LayoutBlock),
+    /// 块公式（`$$…$$`、```` ```math ````，见 `markdown_preview_math`）。
+    Math(MathBlock),
+}
+
+/// 预览绘制用到的派生状态。都为 `None` 时 chart 块按代码块显示、公式显示源码（例如 workflow 片段预览）。
+#[derive(Default)]
+pub(crate) struct PreviewRenderContext<'a, 'c> {
+    /// chart / 图表块的状态与命令收集。
+    pub(crate) charts: Option<&'a mut ChartRenderContext<'c>>,
+    /// 文档的公式排版结果。
+    pub(crate) math: Option<&'a MarkdownMath>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -165,6 +179,7 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
+            | MarkdownBlock::Math(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -197,6 +212,7 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Image { .. }
             | MarkdownBlock::Diagram(_)
+            | MarkdownBlock::Math(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -243,6 +259,7 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
+            | MarkdownBlock::Math(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -255,18 +272,26 @@ pub(crate) fn render_blocks_with_heading_offsets(
     width: f32,
     mode: theme::ThemeMode,
 ) -> Vec<f32> {
-    render_blocks_with_metrics(ui, blocks, width, mode, None).heading_offsets
+    render_blocks_with_metrics(
+        ui,
+        blocks,
+        width,
+        mode,
+        &mut PreviewRenderContext::default(),
+    )
+    .heading_offsets
 }
 
 /// Renders pre-parsed Markdown blocks and records block positions.
 ///
-/// `charts` 为 `None` 时 chart 块按普通代码块显示（例如 workflow 片段预览）。
+/// `ctx.charts` 为 `None` 时 chart 块按普通代码块显示，`ctx.math` 为 `None` 时公式显示源码
+/// （例如 workflow 片段预览）。
 pub(crate) fn render_blocks_with_metrics(
     ui: &mut Ui,
     blocks: &[MarkdownBlock],
     width: f32,
     mode: theme::ThemeMode,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) -> MarkdownRenderMetrics {
     let width = render_width(width);
     let mut metrics = MarkdownRenderMetrics::default();
@@ -284,7 +309,7 @@ pub(crate) fn render_blocks_with_metrics(
             0,
             &mut heading_offsets,
             origin_y,
-            charts,
+            ctx,
             Some(&mut metrics),
         );
         metrics.heading_offsets = heading_offsets;
@@ -299,7 +324,7 @@ pub(crate) fn render_blocks_virtualized(
     blocks: &[MarkdownBlock],
     width: f32,
     mode: theme::ThemeMode,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
     metrics: &MarkdownRenderMetrics,
     viewport_top: f32,
     viewport_height: f32,
@@ -343,7 +368,7 @@ pub(crate) fn render_blocks_virtualized(
             0,
             &mut ignored_heading_offsets,
             origin_y,
-            charts,
+            ctx,
             None,
         );
         let consumed = (ui.cursor().top() - origin_y).max(0.0);
@@ -364,7 +389,7 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
         parse_flow(markdown, &mut chart_occurrences)
     };
 
-    if let Some(front_matter) = front_matter {
+    let mut blocks = if let Some(front_matter) = front_matter {
         let mut blocks = vec![MarkdownBlock::CodeBlock {
             language: Some("yaml".to_string()),
             text: front_matter,
@@ -373,7 +398,9 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
         blocks
     } else {
         parsed_blocks
-    }
+    };
+    math::number_math(&mut blocks);
+    blocks
 }
 
 /// 解析不含布局标记的 Markdown 片段；`chart_occurrences` 在整篇文档内共享。
@@ -406,10 +433,10 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
                 append_text(&mut stack, text.as_ref(), &style);
             }
             Event::InlineMath(text) => {
-                show_math_source(&mut stack, text.as_ref(), false, &inline_style)
+                math::append_math(&mut stack, text.as_ref(), false, &inline_style)
             }
             Event::DisplayMath(text) => {
-                show_math_source(&mut stack, text.as_ref(), true, &inline_style)
+                math::append_math(&mut stack, text.as_ref(), true, &inline_style)
             }
             // CommonMark：软换行是一个空格（由预览按宽度折行），硬换行才换行。
             Event::SoftBreak => append_text(&mut stack, " ", &inline_style),
@@ -576,6 +603,7 @@ fn end_tag(
                     Some(info) if chart_block::is_chart_fence(&info) => {
                         MarkdownBlock::Chart(chart_occurrences.block(&info, text))
                     }
+                    Some(info) if math::is_math_fence(&info) => math::math_block(text),
                     Some(info) if crate::workspace::markdown_diagram::is_diagram_fence(&info) => {
                         MarkdownBlock::Diagram(
                             crate::workspace::markdown_diagram::DiagramBlock::new(
@@ -711,11 +739,19 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
         return;
     }
 
-    let span = InlineSpan {
-        text: text.to_string(),
-        style: style.clone(),
-    };
+    append_span(
+        stack,
+        InlineSpan {
+            text: text.to_string(),
+            style: style.clone(),
+            math: None,
+        },
+    );
+}
 
+/// 把一个行内段加到当前上下文（段落、标题、单元格；紧凑列表项等块上下文里接到末尾段落）。
+/// 示例：紧凑列表项里的 `$x$` -> 列表项的段落里多一个公式段。
+fn append_span(stack: &mut [BlockContext], span: InlineSpan) {
     match stack.last_mut() {
         Some(BlockContext::Paragraph(spans)) | Some(BlockContext::Heading { spans, .. }) => {
             spans.push(span);
@@ -728,52 +764,6 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
             append_span_to_blocks(blocks, span)
         }
         _ => {}
-    }
-}
-
-/// 公式的临时显示（唯一接入点）：预览还不绘制公式，接入 texmath 时只替换本函数。现在原样显示
-/// LaTeX 源码，不丢文字：行内公式用行内代码样式；块公式是独立的代码样式块，出现在段落中间时
-/// 段落在此断开、后文另起段落；标题、表格单元格等放不下块的位置按行内代码样式。
-///
-/// 示例：`前文 $$\frac{a}{b}$$ 后文` -> 段落 `前文 ` + 代码块 `\frac{a}{b}` + 段落 ` 后文`；
-/// `面积 $x^2$` -> 段落 `面积 ` + 行内代码 `x^2`。
-fn show_math_source(
-    stack: &mut Vec<BlockContext>,
-    source: &str,
-    display: bool,
-    inline_style: &InlineStyle,
-) {
-    let block_parent = matches!(
-        stack.last(),
-        Some(
-            BlockContext::Paragraph(_)
-                | BlockContext::Document(_)
-                | BlockContext::Item(_)
-                | BlockContext::Quote(_)
-                | BlockContext::FootnoteDefinition { .. }
-        )
-    );
-    if !display || !block_parent {
-        let mut style = inline_style.clone();
-        style.code = true;
-        append_text(stack, source, &style);
-        return;
-    }
-    let block = MarkdownBlock::CodeBlock {
-        language: Some("math".to_string()),
-        text: source.to_string(),
-    };
-    // 段落里的块公式：先收起前文段落，块之后为后文开一个新段落（结束时为空则不输出）。
-    if let Some(BlockContext::Paragraph(_)) = stack.last() {
-        if let Some(BlockContext::Paragraph(spans)) = stack.pop()
-            && !spans.is_empty()
-        {
-            append_block(stack, paragraph_or_image(spans));
-        }
-        append_block(stack, block);
-        stack.push(BlockContext::Paragraph(Vec::new()));
-    } else {
-        append_block(stack, block);
     }
 }
 
@@ -813,7 +803,7 @@ fn render_blocks(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
     metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     render_blocks_range(
@@ -825,7 +815,7 @@ fn render_blocks(
         depth,
         heading_offsets,
         origin_y,
-        charts,
+        ctx,
         metrics,
     );
 }
@@ -839,7 +829,7 @@ fn render_blocks_range(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
     mut metrics: Option<&mut MarkdownRenderMetrics>,
 ) {
     if blocks.is_empty() {
@@ -852,7 +842,16 @@ fn render_blocks_range(
         let block_top = (ui.cursor().top() - origin_y).max(0.0);
         match block {
             MarkdownBlock::Paragraph(spans) => {
-                render_inline(ui, spans, width, 15.0, false, Align::LEFT, mode);
+                render_inline(
+                    ui,
+                    spans,
+                    width,
+                    BODY_SIZE,
+                    false,
+                    Align::LEFT,
+                    mode,
+                    ctx.math,
+                );
             }
             MarkdownBlock::Heading { level, spans } => {
                 ui.add_space(if *level == 1 { 4.0 } else { 2.0 });
@@ -865,25 +864,17 @@ fn render_blocks_range(
                     true,
                     Align::LEFT,
                     mode,
+                    ctx.math,
                 );
             }
             MarkdownBlock::List(list) => {
-                render_list(
-                    ui,
-                    list,
-                    width,
-                    mode,
-                    depth,
-                    heading_offsets,
-                    origin_y,
-                    charts.as_deref_mut(),
-                );
+                render_list(ui, list, width, mode, depth, heading_offsets, origin_y, ctx);
             }
             MarkdownBlock::CodeBlock { language, text } => {
                 render_code_block(ui, language.as_deref(), text, width, mode);
             }
             MarkdownBlock::Table(table) => {
-                render_table(ui, table, width, mode);
+                render_table(ui, table, width, mode, ctx.math);
             }
             MarkdownBlock::Quote(children) => {
                 render_quote(
@@ -894,7 +885,7 @@ fn render_blocks_range(
                     depth,
                     heading_offsets,
                     origin_y,
-                    charts.as_deref_mut(),
+                    ctx,
                 );
             }
             MarkdownBlock::FootnoteDefinition { label, blocks } => {
@@ -907,7 +898,7 @@ fn render_blocks_range(
                     depth,
                     heading_offsets,
                     origin_y,
-                    charts.as_deref_mut(),
+                    ctx,
                 );
             }
             MarkdownBlock::Rule => {
@@ -916,7 +907,7 @@ fn render_blocks_range(
             MarkdownBlock::Image {
                 source, alt, image, ..
             } => render_image(ui, source, alt, *image, width, mode),
-            MarkdownBlock::Chart(chart) => match charts.as_deref_mut() {
+            MarkdownBlock::Chart(chart) => match ctx.charts.as_deref_mut() {
                 Some(charts) => markdown_chart::render_chart_block(ui, chart, width, mode, charts),
                 None => render_code_block(ui, Some("chart"), &chart.source, width, mode),
             },
@@ -927,7 +918,7 @@ fn render_blocks_range(
                         diagram,
                         width,
                         mode,
-                        charts.as_deref_mut(),
+                        ctx.charts.as_deref_mut(),
                     );
                 });
             }
@@ -939,8 +930,11 @@ fn render_blocks_range(
                 depth,
                 heading_offsets,
                 origin_y,
-                charts.as_deref_mut(),
+                ctx,
             ),
+            MarkdownBlock::Math(block) => {
+                math_block::render_math_block(ui, block, BODY_SIZE, width, mode, ctx.math);
+            }
         }
 
         let mut block_bottom = (ui.cursor().top() - origin_y).max(block_top);
@@ -955,12 +949,15 @@ fn render_blocks_range(
     }
 }
 
+/// 正文字号（point）；公式按它缩放（每 TeX pt = 字号 / 10 point）。
+const BODY_SIZE: f32 = 15.0;
+
 fn block_spacing(block: &MarkdownBlock) -> f32 {
     match block {
         MarkdownBlock::Paragraph(_) => 8.0,
         MarkdownBlock::Heading { .. } => 10.0,
         MarkdownBlock::List(_) => 6.0,
-        MarkdownBlock::CodeBlock { .. } => 10.0,
+        MarkdownBlock::CodeBlock { .. } | MarkdownBlock::Math(_) => 10.0,
         MarkdownBlock::Table(_) => 12.0,
         MarkdownBlock::Image { .. }
         | MarkdownBlock::Chart(_)
@@ -1022,7 +1019,7 @@ fn render_list(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    mut charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     let has_tasks = list.items.iter().any(|item| item.checked.is_some());
     let marker_width = if has_tasks && list.start.is_some() {
@@ -1059,7 +1056,7 @@ fn render_list(
                     depth + 1,
                     heading_offsets,
                     origin_y,
-                    charts.as_deref_mut(),
+                    ctx,
                     None,
                 );
             });
@@ -1150,7 +1147,13 @@ fn draw_list_marker(
     }
 }
 
-fn render_table(ui: &mut Ui, table: &MarkdownTable, width: f32, mode: theme::ThemeMode) {
+fn render_table(
+    ui: &mut Ui,
+    table: &MarkdownTable,
+    width: f32,
+    mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
+) {
     let columns = table_column_count(table);
     if columns == 0 {
         return;
@@ -1162,11 +1165,19 @@ fn render_table(ui: &mut Ui, table: &MarkdownTable, width: f32, mode: theme::The
     let border = theme::muted_for(mode).gamma_multiply(0.45);
     let header_fill = theme::bg_for(mode).gamma_multiply(1.35);
 
-    let header_height = table_row_height(ui, &table.headers, &column_widths, true, padding, mode);
+    let header_height = table_row_height(
+        ui,
+        &table.headers,
+        &column_widths,
+        true,
+        padding,
+        mode,
+        math,
+    );
     let body_heights = table
         .rows
         .iter()
-        .map(|row| table_row_height(ui, row, &column_widths, false, padding, mode))
+        .map(|row| table_row_height(ui, row, &column_widths, false, padding, mode, math))
         .collect::<Vec<_>>();
     let total_height = header_height + body_heights.iter().sum::<f32>();
 
@@ -1205,6 +1216,7 @@ fn render_table(ui: &mut Ui, table: &MarkdownTable, width: f32, mode: theme::The
         true,
         padding,
         mode,
+        math,
     );
     y += header_height;
 
@@ -1221,6 +1233,7 @@ fn render_table(ui: &mut Ui, table: &MarkdownTable, width: f32, mode: theme::The
             false,
             padding,
             mode,
+            math,
         );
         y += row_height;
     }
@@ -1267,6 +1280,7 @@ fn render_table_row(
     header: bool,
     padding: Vec2,
     mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
 ) {
     let mut x = row_rect.left();
     for (index, column_width) in column_widths.iter().enumerate() {
@@ -1282,6 +1296,7 @@ fn render_table_row(
             table_alignment(table, index),
             padding,
             mode,
+            math,
         );
         x += column_width;
     }
@@ -1295,6 +1310,7 @@ fn render_table_cell(
     alignment: Align,
     padding: Vec2,
     mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
 ) {
     let mut spans = spans.to_vec();
     if header {
@@ -1304,7 +1320,7 @@ fn render_table_cell(
     }
 
     let content_rect = rect.shrink2(padding);
-    let job = inline_layout_job(
+    let (job, inline_math) = inline_layout_job(
         &spans,
         content_rect.width(),
         14.0,
@@ -1312,6 +1328,7 @@ fn render_table_cell(
         alignment,
         mode,
         ui,
+        math,
     );
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let painter = ui.painter().with_clip_rect(rect);
@@ -1319,7 +1336,8 @@ fn render_table_cell(
         content_rect.left(),
         content_rect.center().y - galley.size().y * 0.5,
     );
-    painter.galley(text_pos, galley, theme::text_for(mode));
+    painter.galley(text_pos, galley.clone(), theme::text_for(mode));
+    math_inline::paint_struts(&painter, text_pos, &galley, &inline_math.struts);
 }
 
 fn table_column_count(table: &MarkdownTable) -> usize {
@@ -1347,6 +1365,7 @@ fn table_row_height(
     header: bool,
     padding: Vec2,
     mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
 ) -> f32 {
     let content_height = column_widths
         .iter()
@@ -1359,7 +1378,16 @@ fn table_row_height(
                 }
             }
             let inner_width = (*column_width - padding.x * 2.0).max(48.0);
-            let job = inline_layout_job(&spans, inner_width, 14.0, false, Align::LEFT, mode, ui);
+            let (job, _) = inline_layout_job(
+                &spans,
+                inner_width,
+                14.0,
+                false,
+                Align::LEFT,
+                mode,
+                ui,
+                math,
+            );
             ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y
         })
         .fold(0.0, f32::max);
@@ -1389,6 +1417,10 @@ fn table_alignment_from_pulldown(alignment: Alignment) -> TableAlignment {
     }
 }
 
+/// 段落 / 标题的行内排版。含公式且有公式状态时先自己排出 galley（交给 `Label` 原样显示），
+/// 再按 strut 位置叠画公式、给出错的公式源码挂悬停说明；否则照旧交给 `Label` 排版。
+///
+/// 示例：`a $x^2$ b` -> 一个 Label，`a ` 与 ` b` 之间画 `x^2`。
 fn render_inline(
     ui: &mut Ui,
     spans: &[InlineSpan],
@@ -1397,15 +1429,46 @@ fn render_inline(
     heading: bool,
     alignment: Align,
     mode: theme::ThemeMode,
+    math: Option<&MarkdownMath>,
 ) {
     if spans.is_empty() {
         return;
     }
 
-    let job = inline_layout_job(spans, width, size, heading, alignment, mode, ui);
-    ui.add(Label::new(job).wrap());
+    let (mut job, inline_math) =
+        inline_layout_job(spans, width, size, heading, alignment, mode, ui, math);
+    if !has_typeset_math(spans, math) {
+        ui.add(Label::new(job).wrap());
+        return;
+    }
+    // 与 `Label::new(job).wrap()` 在纵向布局里的排法相同：按可用宽度折行。
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let response = ui.add(Label::new(galley.clone()));
+    let origin = match galley.job.halign {
+        Align::LEFT => response.rect.left_top(),
+        Align::Center => response.rect.center_top(),
+        Align::RIGHT => response.rect.right_top(),
+    };
+    if ui.is_rect_visible(response.rect) {
+        math_inline::paint_struts(ui.painter(), origin, &galley, &inline_math.struts);
+    }
+    if let Some(pointer) = response.hover_pos()
+        && let Some(note) = inline_math.note_at(galley.cursor_from_pos(pointer - origin).index.0)
+    {
+        response.on_hover_text_at_pointer(note.to_string());
+    }
 }
 
+/// 这串行内段要不要按公式排（有公式段，且有公式状态可查）。
+/// 示例：`a $x$`、有状态 -> `true`；没有状态（workflow 片段预览）-> `false`，公式显示源码。
+fn has_typeset_math(spans: &[InlineSpan], math: Option<&MarkdownMath>) -> bool {
+    math.is_some() && spans.iter().any(|span| span.math.is_some())
+}
+
+/// 行内段 -> `LayoutJob`，外加公式的 strut 与说明（见 `markdown_preview_math::append_math_span`）。
+/// 含公式的段落里所有段 `valign = Center`、不 break_anywhere（strut 像一个词，不与后面的标点断开），
+/// 正文里偶然出现的 strut 字符换成 U+FFFD，保证 strut 字形与公式一一对应。
 fn inline_layout_job(
     spans: &[InlineSpan],
     width: f32,
@@ -1414,46 +1477,52 @@ fn inline_layout_job(
     alignment: Align,
     mode: theme::ThemeMode,
     ui: &Ui,
-) -> LayoutJob {
+    math: Option<&MarkdownMath>,
+) -> (LayoutJob, math::InlineMath) {
+    let math_paragraph = has_typeset_math(spans, math);
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    job.wrap.break_anywhere = should_break_anywhere(spans);
+    job.wrap.break_anywhere = !math_paragraph && should_break_anywhere(spans);
     job.break_on_newline = true;
     job.halign = alignment;
+    let mut inline_math = math::InlineMath::default();
 
     for span in spans {
-        let font_family = match (span.style.code, span.style.strong || heading) {
-            (true, true) => theme::markdown_strong_monospace_font_family(),
-            (true, false) => theme::markdown_monospace_font_family(),
-            (false, true) => theme::markdown_strong_font_family(),
-            (false, false) => theme::markdown_body_font_family(),
-        };
-        let font_family = available_font_family(
-            ui,
-            font_family,
-            if span.style.code {
-                egui::FontFamily::Monospace
-            } else {
-                egui::FontFamily::Proportional
-            },
-        );
+        if let (Some(formula), Some(state)) = (span.math, math) {
+            math::append_math_span(
+                &mut job,
+                span,
+                formula,
+                state,
+                size,
+                heading,
+                mode,
+                ui,
+                &mut inline_math,
+            );
+            continue;
+        }
+        // 没有公式状态时公式段按行内代码显示源码。
+        let code = span.style.code || span.math.is_some();
         let mut format = TextFormat {
-            font_id: if span.style.code {
-                FontId::new((size - 1.0).max(11.0), font_family)
+            font_id: if code {
+                FontId::new(
+                    (size - 1.0).max(11.0),
+                    span_font_family(ui, true, span.style.strong || heading),
+                )
             } else {
-                FontId::new(size, font_family)
+                FontId::new(
+                    size,
+                    span_font_family(ui, false, span.style.strong || heading),
+                )
             },
-            color: if heading || span.style.link.is_some() {
-                theme::primary_for(mode)
-            } else if span.style.code {
+            color: if code && !(heading || span.style.link.is_some()) {
                 inline_code_text_color(mode)
-            } else if span.style.strong {
-                strong_text_color(mode)
             } else {
-                theme::markdown_text_for(mode)
+                span_color(span, heading, mode)
             },
             italics: span.style.emphasis,
-            background: if span.style.code {
+            background: if code {
                 inline_code_background(mode, ui.visuals().code.bg_color)
             } else {
                 Color32::TRANSPARENT
@@ -1467,10 +1536,51 @@ fn inline_layout_job(
         if span.style.strikethrough {
             format.strikethrough = Stroke::new(1.0, theme::muted_for(mode));
         }
-        job.append(&span.text, 0.0, format);
+        if math_paragraph {
+            format.valign = Align::Center;
+            job.append(
+                &span.text.replace(math_inline::STRUT_CHAR, "\u{FFFD}"),
+                0.0,
+                format,
+            );
+        } else {
+            job.append(&span.text, 0.0, format);
+        }
     }
 
-    job
+    (job, inline_math)
+}
+
+/// 行内段的字体族：代码用等宽，粗体 / 标题用粗体族；Markdown 字体族没装时退回 egui 内置族。
+/// 示例：`(code: false, strong: true)` -> Markdown 粗体族。
+fn span_font_family(ui: &Ui, code: bool, strong: bool) -> egui::FontFamily {
+    let preferred = match (code, strong) {
+        (true, true) => theme::markdown_strong_monospace_font_family(),
+        (true, false) => theme::markdown_monospace_font_family(),
+        (false, true) => theme::markdown_strong_font_family(),
+        (false, false) => theme::markdown_body_font_family(),
+    };
+    available_font_family(
+        ui,
+        preferred,
+        if code {
+            egui::FontFamily::Monospace
+        } else {
+            egui::FontFamily::Proportional
+        },
+    )
+}
+
+/// 非代码行内段的文字颜色（公式也用它）：标题与链接主色，粗体偏主色，其余正文色。
+/// 示例：标题里的段 -> `theme::primary_for(mode)`。
+fn span_color(span: &InlineSpan, heading: bool, mode: theme::ThemeMode) -> Color32 {
+    if heading || span.style.link.is_some() {
+        theme::primary_for(mode)
+    } else if span.style.strong {
+        strong_text_color(mode)
+    } else {
+        theme::markdown_text_for(mode)
+    }
 }
 
 fn strong_text_color(mode: theme::ThemeMode) -> Color32 {
@@ -1603,7 +1713,7 @@ fn render_quote(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     ui.horizontal_top(|ui| {
         let marker_left = ui.cursor().left();
@@ -1620,7 +1730,7 @@ fn render_quote(
                 depth,
                 heading_offsets,
                 origin_y,
-                charts,
+                ctx,
                 None,
             );
         });
@@ -1649,7 +1759,7 @@ fn render_footnote_definition(
     depth: usize,
     heading_offsets: &mut Vec<f32>,
     origin_y: f32,
-    charts: Option<&mut ChartRenderContext<'_>>,
+    ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     ui.horizontal_top(|ui| {
         ui.add_sized(
@@ -1673,7 +1783,7 @@ fn render_footnote_definition(
                 depth + 1,
                 heading_offsets,
                 origin_y,
-                charts,
+                ctx,
                 None,
             );
         });
@@ -1713,6 +1823,10 @@ fn code_block_language(kind: CodeBlockKind<'_>) -> Option<String> {
 
 #[path = "markdown_preview_layout.rs"]
 mod layout;
+
+#[path = "markdown_preview_math.rs"]
+mod math;
+pub(crate) use math::{MathBlock, MathSource, MathSpan, collect_math, error_note};
 
 #[cfg(test)]
 #[path = "markdown_preview_test.rs"]

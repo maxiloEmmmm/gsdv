@@ -48,7 +48,7 @@ fn render_height(ctx: &egui::Context, blocks: &[MarkdownBlock], width: f32) -> f
                 blocks,
                 width,
                 theme::ThemeMode::Light,
-                None,
+                &mut markdown_preview::PreviewRenderContext::default(),
             );
             height = metrics.content_height;
         });
@@ -145,7 +145,10 @@ fn render_wake(
                 blocks,
                 600.0,
                 theme::ThemeMode::Light,
-                Some(&mut chart_ctx),
+                &mut markdown_preview::PreviewRenderContext {
+                    charts: Some(&mut chart_ctx),
+                    math: None,
+                },
             );
             wake = chart_ctx.finish().1;
         });

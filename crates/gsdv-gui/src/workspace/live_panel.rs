@@ -1748,7 +1748,12 @@ fn render_markdown(
         .with_gpu(chart_gpu)
         .with_surface(surface)
         .with_diagram_focus(focused);
-    markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, Some(&mut chart_ctx));
+    // 公式在 P5 接入：现在显示源码。
+    let mut preview_ctx = markdown_preview::PreviewRenderContext {
+        charts: Some(&mut chart_ctx),
+        math: None,
+    };
+    markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
     for (id, command) in commands {
         out.events.push(LivePanelViewEvent::MarkdownChart {

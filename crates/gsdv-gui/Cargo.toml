@@ -23,6 +23,10 @@ termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] 
 # Only the event types that `termframe::input::encode_mouse` takes (same version and features as termframe).
 crossterm = "0.29"
 markdoc = { path = "../markdoc" }
+# Formula typesetting (LaTeX box trees) for `$…$` / `$$…$$` in the Markdown preview.
+texmath = { path = "../texmath" }
+# The TeX runtime (LaTeX sources, TFMs) embedded in the binary: the snapshot formulas start from.
+texbundle = { path = "../texbundle" }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"
@@ -52,3 +56,6 @@ egui_extras = "0.38"
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "x11"] }
 naga = { version = "30", features = ["wgsl-in"] }
 libc = "0.2"
+# The system font fallback eframe installs on native (same version as eframe's), for tests and the
+# strut probe that must lay out text as the real app does.
+egui_system_font_provider = "0.38"

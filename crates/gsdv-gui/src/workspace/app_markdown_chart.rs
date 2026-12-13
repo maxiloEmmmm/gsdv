@@ -560,10 +560,10 @@ impl GsdvGuiApp {
     }
 }
 
-/// chart 块高度可能变化：下一帧重新测量预览。
+/// chart 块或公式的高度可能变化：下一帧重新测量预览。
 ///
 /// Example: a chart grew from 200 to 320 px -> metrics cleared, re-measured next frame.
-fn invalidate_preview_metrics(view: &mut DesktopDocument) {
+pub(super) fn invalidate_preview_metrics(view: &mut DesktopDocument) {
     view.markdown_preview_metrics = None;
     view.markdown_preview_metrics_width = 0.0;
 }

@@ -125,6 +125,22 @@ impl Sandbox {
         harness.step();
         harness
     }
+
+    /// Like [`Sandbox::launch_wgpu`], with eframe's system font fallback installed first, as the
+    /// native app has it (`NativeOptions::system_font_fallback`); text layout then resolves
+    /// characters missing from the bundled fonts the way the real window does.
+    ///
+    /// Example: `sandbox.launch_wgpu_system_fonts()` -> `中` laid out with a system CJK font.
+    pub fn launch_wgpu_system_fonts(&self) -> Harness<'static, Gui> {
+        let mut harness = builder().wgpu().build_eframe(|cc| {
+            cc.egui_ctx.add_font_provider(std::sync::Arc::new(
+                egui_system_font_provider::SystemFontProvider::new(),
+            ));
+            Gui(gsdv_gui::new_app(cc, 0))
+        });
+        harness.step();
+        harness
+    }
 }
 
 /// Harness settings shared by every launch: the default window size; kittest's accessibility

@@ -28,6 +28,8 @@ struct DesktopDocument {
     markdown_preview_metrics: Option<markdown_preview::MarkdownRenderMetrics>,
     /// Live chart and diagram blocks of the preview.
     markdown_charts: markdown_chart::MarkdownCharts,
+    /// Typeset formulas of the preview (by formula ordinal).
+    markdown_math: markdown_math::MarkdownMath,
     /// Shared scroll offset of the editor and preview.
     markdown_scroll_y: f32,
     /// Width used to compute the cached preview block positions.
@@ -51,7 +53,9 @@ use crate::workspace::i18n;
 use crate::workspace::local_image;
 use crate::workspace::markdown_chart;
 use crate::workspace::markdown_diagram;
+use crate::workspace::markdown_math;
 use crate::workspace::markdown_preview;
+use crate::workspace::math_service;
 #[cfg(test)]
 use crate::workspace::outline::tree_row_content_width_from_label_width;
 use crate::workspace::outline::{
@@ -161,6 +165,9 @@ mod app_local_image;
 #[path = "app_markdown_chart.rs"]
 mod app_markdown_chart;
 
+#[path = "app_markdown_math.rs"]
+mod app_markdown_math;
+
 use app_markdown::*;
 use gsdv_core::workspace::chart_deps;
 
@@ -257,6 +264,9 @@ pub fn new_app(cc: &eframe::CreationContext<'_>, samples: u32) -> Box<dyn eframe
         data::save_font_settings(&font_settings);
     }
     theme::configure(&cc.egui_ctx);
+    // 行内公式的占位字符（strut）由它出字形；Lowest 优先级，只认自己的字体族。
+    cc.egui_ctx
+        .add_glyph_rasterizer(crate::workspace::math_inline::strut_rasterizer());
     if let Some(theme_mode) = data::load_theme_mode() {
         theme::set_mode(&cc.egui_ctx, theme_mode);
     }
@@ -429,6 +439,8 @@ struct GsdvGuiApp {
 
     /// 图表 GPU 后端（pipeline 后台预编译完成后由 `AppEvent::ChartGpuReady` 设置；`None` = CPU 路径）。
     chart_gpu: Option<eguichart::gpu::ChartGpu>,
+    /// 公式排版服务（`texmath` 线程）；结果经 `AppEvent::MathTypeset` / `MathUnavailable` 回来。
+    math: math_service::MathService,
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
 
@@ -681,6 +693,31 @@ impl GsdvGuiApp {
             last_screenshot_path: None,
 
             chart_gpu: None,
+            math: math_service::MathService::new({
+                let events = app_event_tx.clone();
+                Box::new(move |output| {
+                    let _ = events.send(match output {
+                        math_service::MathOutput::Typeset {
+                            target,
+                            generation,
+                            results,
+                        } => AppEvent::MathTypeset {
+                            target,
+                            generation,
+                            results,
+                        },
+                        math_service::MathOutput::Unavailable {
+                            target,
+                            generation,
+                            reason,
+                        } => AppEvent::MathUnavailable {
+                            target,
+                            generation,
+                            reason,
+                        },
+                    });
+                })
+            }),
             repaint_controller,
 
             suppress_editor_input: false,
@@ -787,6 +824,21 @@ enum AppEvent {
         owner: markdown_chart::ChartSceneOwner,
         generation: u64,
         scene: Option<Box<eguichart::ChartScene>>,
+    },
+    /// 一份公式排版任务完成（`texmath` 线程）：按归属合并进文档的公式状态。
+    MathTypeset {
+        target: math_service::MathTarget,
+        /// 任务提交时的代数。
+        generation: u64,
+        /// `(公式键, 结果)`，文档顺序。
+        results: Vec<(math_service::FormulaKey, math_service::FormulaResult)>,
+    },
+    /// 公式排版资源不可用（快照建不出来）：公式显示源码，悬停说明原因。
+    MathUnavailable {
+        target: math_service::MathTarget,
+        /// 任务提交时的代数。
+        generation: u64,
+        reason: Arc<str>,
     },
     /// g6 块交互后的后台重排完成（拖动结束、折叠 / 展开）：处理函数只换入布局（只收最新代数）。
     DiagramRelaid {
