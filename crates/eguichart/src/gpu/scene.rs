@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex};
 
 pub use vizgpu::cache::LAYER_CACHE_BUDGET;
 use vizgpu::cache::{CacheSlot, cache_bytes, cache_key, new_cache};
+use vizgpu::instance::point_shape;
 use vizgpu::view::ViewSlots;
 
 /// 一层的实例数超过它就画进层缓存纹理（静止帧只贴图；docs/eguichart-gpu-design.md §3.6）。
@@ -239,6 +240,26 @@ impl GpuSceneData {
             .iter()
             .filter(|l| matches!(l, SceneLayer::Gpu(_)))
             .count()
+    }
+}
+
+/// 点标记形状 → GPU 实例的形状号（[`point_shape`]，`points.wgsl` 的 `switch`）。
+///
+/// 示例：`MarkerShape::Circle` -> `point_shape::CIRCLE`（0）；`MarkerShape::Hyphen` -> `point_shape::HYPHEN`（11）。
+fn shape_word(shape: MarkerShape) -> u32 {
+    match shape {
+        MarkerShape::Circle => point_shape::CIRCLE,
+        MarkerShape::Square => point_shape::SQUARE,
+        MarkerShape::Diamond => point_shape::DIAMOND,
+        MarkerShape::Triangle => point_shape::TRIANGLE,
+        MarkerShape::TriangleDown => point_shape::TRIANGLE_DOWN,
+        MarkerShape::Hexagon => point_shape::HEXAGON,
+        MarkerShape::Bowtie => point_shape::BOWTIE,
+        MarkerShape::Line => point_shape::LINE,
+        MarkerShape::Cross => point_shape::CROSS,
+        MarkerShape::Tick => point_shape::TICK,
+        MarkerShape::Plus => point_shape::PLUS,
+        MarkerShape::Hyphen => point_shape::HYPHEN,
     }
 }
 
@@ -1013,7 +1034,7 @@ impl<'a> Compiler<'a> {
             stroke: pack(stroke),
             // 8～15 位：相对颜料的记录号 + 1（≤ 255，见 `set_marker_paints`）；
             // 高 16 位：透明组的 opacity（0 表示不是透明组）。
-            shape: m.shape as u32
+            shape: shape_word(m.shape)
                 | (paint << 8)
                 | if self.group_opacity < 1.0 {
                     ((self.group_opacity.clamp(1.0 / 65535.0, 1.0) * 65535.0).round() as u32) << 16

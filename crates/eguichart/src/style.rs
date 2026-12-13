@@ -478,4 +478,3 @@ fn default_shape(kind: &str) -> &'static str {
         _ => "polygon",
     }
 }
-

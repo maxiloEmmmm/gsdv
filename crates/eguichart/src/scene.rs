@@ -161,36 +161,51 @@ impl<'a> dyn Sink<'a> + '_ {
 }
 
 /// 点标记的形状（G2 point 的全部 shape；hollow 版本由 [`Marker`] 的填充 / 描边表达）。
+/// GPU 实例里的形状号归 `vizgpu::instance::point_shape`（`gpu::scene` 换算）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
 pub enum MarkerShape {
     /// 圆（point / circle）。
-    Circle = 0,
+    Circle,
     /// 正方形（square / rect）。
-    Square = 1,
+    Square,
     /// 菱形。
-    Diamond = 2,
+    Diamond,
     /// 三角形（尖朝上）。
-    Triangle = 3,
+    Triangle,
     /// 三角形（尖朝下）。
-    TriangleDown = 4,
+    TriangleDown,
     /// 六边形。
-    Hexagon = 5,
+    Hexagon,
     /// 领结（两个相对的三角形）。
-    Bowtie = 6,
+    Bowtie,
     /// 竖线。
-    Line = 7,
+    Line,
     /// 叉（×）。
-    Cross = 8,
+    Cross,
     /// 工字（tick）。
-    Tick = 9,
+    Tick,
     /// 加号。
-    Plus = 10,
+    Plus,
     /// 横线（hyphen / dot / dash）。
-    Hyphen = 11,
+    Hyphen,
 }
 
 impl MarkerShape {
+    /// 填充类点形状名（去掉 `hollow` 前缀后，大小写不敏感）→ 形状；其余名字是圆。
+    ///
+    /// 示例：`"triangleDown"` -> `TriangleDown`；`"rect"` -> `Square`；`"star"` -> `Circle`。
+    pub fn from_name(name: &str) -> MarkerShape {
+        match name.to_ascii_lowercase().as_str() {
+            "square" | "rect" => MarkerShape::Square,
+            "diamond" => MarkerShape::Diamond,
+            "triangle" => MarkerShape::Triangle,
+            "triangledown" => MarkerShape::TriangleDown,
+            "hexagon" => MarkerShape::Hexagon,
+            "bowtie" => MarkerShape::Bowtie,
+            _ => MarkerShape::Circle,
+        }
+    }
+
     /// 线类形状（只描边）。
     pub fn is_line(self) -> bool {
         matches!(

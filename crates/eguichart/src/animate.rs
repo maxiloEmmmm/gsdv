@@ -90,7 +90,8 @@ pub fn ease(name: &str, t: f64) -> f64 {
     }
 }
 
-/// 缓动 LUT 的采样数（GPU 与 CPU 路径都查同一张表，两边进度逐位相同）。
+/// 缓动 LUT 的采样数（GPU 与 CPU 路径都查同一张表，两边进度逐位相同；须等于 `vizgpu::anim::LUT_SIZE`，
+/// `gpu::anim` 里有编译期断言）。
 pub const LUT_SIZE: usize = 256;
 
 /// 一条缓动曲线采样成 [`LUT_SIZE`] 项。
@@ -691,9 +692,7 @@ impl Anim {
     pub fn ms(&self, now: Instant) -> Option<f32> {
         let p = self.playing.as_ref()?;
         let at = self.frozen(now).map_or(now, |f| f.min(now));
-        let ms = self
-            .pin
-            .unwrap_or_else(|| p.ms(at) / self.slow);
+        let ms = self.pin.unwrap_or_else(|| p.ms(at) / self.slow);
         (ms < p.ir.end_ms).then_some(ms)
     }
 

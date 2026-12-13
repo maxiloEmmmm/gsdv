@@ -1337,15 +1337,7 @@ pub fn symbol_styled(
         }
         _ => {}
     }
-    let shape = match base.to_ascii_lowercase().as_str() {
-        "square" | "rect" => MarkerShape::Square,
-        "diamond" => MarkerShape::Diamond,
-        "triangle" => MarkerShape::Triangle,
-        "triangledown" => MarkerShape::TriangleDown,
-        "hexagon" => MarkerShape::Hexagon,
-        "bowtie" => MarkerShape::Bowtie,
-        _ => MarkerShape::Circle,
-    };
+    let shape = MarkerShape::from_name(base);
     // hollow 只描边（至少 1px）；实心的描边宽度为 0 时不描。
     let (fill, stroke) = if hollow {
         (None, Some((width.max(1.0), stroke_color)))
@@ -1545,15 +1537,7 @@ fn painted_point(
         return None;
     }
     let base = shape.strip_prefix("hollow").unwrap_or(shape);
-    let ms = match base.to_ascii_lowercase().as_str() {
-        "square" | "rect" => MarkerShape::Square,
-        "diamond" => MarkerShape::Diamond,
-        "triangle" => MarkerShape::Triangle,
-        "triangledown" => MarkerShape::TriangleDown,
-        "hexagon" => MarkerShape::Hexagon,
-        "bowtie" => MarkerShape::Bowtie,
-        _ => MarkerShape::Circle,
-    };
+    let ms = MarkerShape::from_name(base);
     let pts = marker_polygon(ms, c, r).unwrap_or_else(|| {
         (0..48)
             .map(|i| c + Vec2::angled(i as f32 / 48.0 * std::f32::consts::TAU) * r)
