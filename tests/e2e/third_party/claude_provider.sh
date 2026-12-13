@@ -39,7 +39,7 @@ wait_for() {
 
 # Tests rendered TUI text. Example: pane_has gateway -> status 0.
 pane_has() {
-  tmux -L "$socket" capture-pane -p -t "$target" | rg -F -- "$1" >/dev/null
+  tmux -L "$socket" capture-pane -p -t "$target" | grep -F -- "$1" >/dev/null
 }
 
 # Emits a click at one-based coordinates. Example: click 2 31 1 -> right click tab.
@@ -75,8 +75,8 @@ tmux -L "$socket" new-session -d -x 120 -y 40 -s provider \
 wait_for pane_has 'Claude fixture ready'
 open_providers
 tmux -L "$socket" send-keys -t "$target" Down Enter
-wait_for rg -qFx -- "$profile" "$fixture/args"
-rg -qFx -- '--settings' "$fixture/args"
+wait_for grep -qFx -- "$profile" "$fixture/args"
+grep -qFx -- '--settings' "$fixture/args"
 wait_for jq -e '.workspaces[0].agent_model_provider == "gateway"' "$store" >/dev/null
 open_providers
 tmux -L "$socket" send-keys -t "$target" Enter
@@ -128,12 +128,12 @@ probe_claude() (
 )
 
 probe_claude --settings "$profile"
-rg -qFx '/selected/v1/messages|Bearer selected-key|user-env' "$fixture/requests" || {
+grep -qFx '/selected/v1/messages|Bearer selected-key|user-env' "$fixture/requests" || {
   sed -n '1,10p' "$fixture/claude.log" >&2
   exit 1
 }
 probe_claude
-rg -qFx '/user/v1/messages|Bearer user-key|user-env' "$fixture/requests" || {
+grep -qFx '/user/v1/messages|Bearer user-key|user-env' "$fixture/requests" || {
   sed -n '1,10p' "$fixture/claude.log" >&2
   exit 1
 }

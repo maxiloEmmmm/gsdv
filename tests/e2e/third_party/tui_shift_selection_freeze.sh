@@ -56,7 +56,7 @@ tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
   if [[ -s "$agent_counter" ]] \
-    && tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'selection target text' >/dev/null; then
+    && tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'selection target text' >/dev/null; then
     break
   fi
   sleep 0.02

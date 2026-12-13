@@ -91,7 +91,7 @@ tab_to() {
 capture() {
   local path="$scratch/$1.png"
   ctl screenshot "$path" >/dev/null
-  file -b "$path" | rg -q '^PNG image data, [1-9][0-9]* x [1-9][0-9]*'
+  file -b "$path" | grep -q '^PNG image data, [1-9][0-9]* x [1-9][0-9]*'
 }
 
 # Measure the unobstructed lower-right surface in 8-bit luminance, e.g. a modal mask darkens white.
@@ -109,7 +109,7 @@ if ctl click 'Missing devtools target' >"$scratch/missing" 2>&1; then
   echo "Click accepted a missing target." >&2
   exit 1
 fi
-rg -q 'found 0' "$scratch/missing"
+grep -q 'found 0' "$scratch/missing"
 
 tab_to "$trigger"
 read -r x y < <(ctl find "$trigger" | jq -r '.[0].hit_rect | "\((.[0]+.[2])/2) \((.[1]+.[3])/2)"')
@@ -152,7 +152,7 @@ if ctl click "$destroy" >"$scratch/ambiguous" 2>&1; then
   echo "Click accepted an ambiguous label." >&2
   exit 1
 fi
-rg -q 'found 3' "$scratch/ambiguous"
+grep -q 'found 3' "$scratch/ambiguous"
 targets=$(ctl find "$destroy")
 top=
 while read -r candidate x y; do
