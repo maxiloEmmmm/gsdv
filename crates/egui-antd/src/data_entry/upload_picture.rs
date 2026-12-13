@@ -668,7 +668,9 @@ impl Upload<'_> {
                 );
             }
         } else {
-            paint_icon(ui, "plus", icon_center, 14.0, ink);
+            if let Some(icon) = OfficialIcon::find("plus", IconStyle::Outlined) {
+                icon.paint_centered(ui, icon_center, 14.0, ink);
+            }
         }
         ui.painter().text(
             rect.center() + vec2(0.0, 13.0),
@@ -760,18 +762,4 @@ fn paint_circle_thumbnail(ui: &Ui, texture: TextureId, image: Rect, radius: f32)
         mesh.add_triangle(0, index + 1, (index + 1) % angles.len() as u32 + 1);
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-}
-
-/// Paint an official icon centered at an explicit point.
-fn paint_icon(ui: &Ui, name: &str, center: Pos2, size: f32, color: Color32) {
-    if let Some(icon) = OfficialIcon::find(name, IconStyle::Outlined) {
-        icon.paint(
-            ui,
-            Rect::from_center_size(center, Vec2::splat(size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
-    }
 }

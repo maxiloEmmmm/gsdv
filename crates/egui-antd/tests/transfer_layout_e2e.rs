@@ -696,7 +696,7 @@ fn transfer_rows_fill_the_panel_and_follow_pointer_and_keyboard() {
         },
     ];
     let mut state = TransferState::default();
-    state.target_keys.insert(3);
+    state.set_target_keys([3]);
     let mut harness = Harness::builder()
         .with_size([740.0, 610.0])
         .with_theme(egui::Theme::Light)
@@ -781,7 +781,7 @@ fn transfer_rows_fill_the_panel_and_follow_pointer_and_keyboard() {
     assert_eq!(
         harness
             .state()
-            .target_keys
+            .target_keys()
             .iter()
             .copied()
             .collect::<Vec<_>>(),
@@ -1065,8 +1065,8 @@ fn transfer_paginated_one_way_keeps_membership_when_disabled() {
     harness.run_steps(3);
     harness.get_by_label("Remove content22").click();
     harness.run_steps(3);
-    assert_eq!(harness.state().0.target_keys.len(), 1_000);
-    assert!(!harness.state().0.target_keys.contains(&21));
+    assert_eq!(harness.state().0.target_keys().len(), 1_000);
+    assert!(!harness.state().0.target_keys().contains(&21));
     assert_eq!(harness.state().0.page(TransferSide::Source), 1);
     assert!(harness.query_by_label("content22").is_some());
     capture(&mut harness, "transfer", "40-one-way-removed");
@@ -1091,7 +1091,7 @@ fn transfer_large_lists_scroll_filter_paginate_and_track_membership() {
         })
         .collect();
     let mut state = TransferState::default();
-    state.target_keys.insert(12_345);
+    state.set_target_keys([12_345]);
     let mut harness = Harness::builder()
         .with_size([740.0, 610.0])
         .with_theme(egui::Theme::Light)
@@ -1167,7 +1167,9 @@ fn transfer_large_lists_scroll_filter_paginate_and_track_membership() {
             .selected_keys(TransferSide::Source)
             .contains(&99_999)
     );
-    harness.state_mut().0.target_keys.insert(99_999);
+    let mut keys = harness.state().0.target_keys_in_order().to_vec();
+    keys.push(99_999);
+    harness.state_mut().0.set_target_keys(keys);
     harness.run_steps(2);
     assert!(
         !harness
@@ -1207,7 +1209,7 @@ fn transfer_presentation_controls_borders_actions_and_direction_filters() {
         },
     ];
     let mut state = TransferState::default();
-    state.target_keys.insert(2);
+    state.set_target_keys([2]);
     let mut harness = Harness::builder()
         .with_size([740.0, 610.0])
         .with_theme(egui::Theme::Light)
@@ -1266,7 +1268,7 @@ fn transfer_presentation_controls_borders_actions_and_direction_filters() {
     );
     harness.get_by_label("Assign").click();
     harness.run_steps(3);
-    assert!(harness.state().0.target_keys.contains(&1));
+    assert!(harness.state().0.target_keys().contains(&1));
     harness.state_mut().1 = true;
     harness.run_steps(2);
     let assign = harness.get_by_label("Assign");
@@ -1385,7 +1387,7 @@ fn transfer_custom_actions_paginate_and_report_scroll_position() {
     );
     harness.get_by_label("Move To Right").click();
     harness.run_steps(3);
-    assert!(harness.state().0.target_keys.contains(&0));
+    assert!(harness.state().0.target_keys().contains(&0));
     harness.get_by_label("Source page size").click();
     harness.run_steps(4);
     harness.get_by_label("20 / page").click();
@@ -1520,7 +1522,7 @@ fn transfer_custom_rows_and_footers_keep_existing_interactions() {
     capture(&mut harness, "transfer", "23-custom-row-footer");
     harness.get_by_label("to right").click();
     harness.run_steps(3);
-    assert!(harness.state().0.target_keys.contains(&9999));
+    assert!(harness.state().0.target_keys().contains(&9999));
     let footer = harness.get_by_label("Right button reload").rect().center();
     harness.hover_at(footer);
     harness.step();
@@ -1599,7 +1601,7 @@ fn transfer_select_all_labels_follow_filtered_and_paginated_selection() {
         },
     ];
     let mut state = TransferState::default();
-    state.target_keys.extend([4, 5, 6]);
+    state.set_target_keys([4, 5, 6]);
     let mut harness = Harness::builder()
         .with_size([560.0, 340.0])
         .with_theme(egui::Theme::Light)
@@ -1737,7 +1739,7 @@ fn transfer_custom_list_reports_actions_and_virtualizes_large_data() {
         })
         .collect();
     let mut state = TransferState::default();
-    state.target_keys.insert(2);
+    state.set_target_keys([2]);
     state.set_selected_keys(TransferSide::Source, [0, 1, 2, 100_001]);
     let mut harness = Harness::builder()
         .with_size([630.0, 335.0])

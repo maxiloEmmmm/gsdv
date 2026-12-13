@@ -9,7 +9,7 @@ use crate::{
     ProgressPresentation, ProgressStop, Size, Theme, ThemeMetrics, progress_with_presentation,
 };
 
-use super::{IncomingUpload, UploadAccept, UploadOptions, UploadSelection, paint_text};
+use super::{IncomingUpload, UploadAccept, UploadOptions, UploadSelection};
 
 #[path = "upload_picture.rs"]
 mod picture;
@@ -259,27 +259,27 @@ impl Upload<'_> {
                             );
                         }
                         ui.add_space(16.0);
-                        paint_text(
+                        crate::paint_text(
                             ui,
                             "Click or drag file to this area to upload",
-                            if enabled { theme.text } else { theme.muted },
                             ThemeMetrics::current(ui).font(Size::Large),
+                            if enabled { theme.text } else { theme.muted },
                         )
                         .accessible_name("Drag files here");
                         ui.add_space(4.0);
-                        paint_text(
+                        crate::paint_text(
                             ui,
                             if self.options.multiple {
                                 "Support for a single or bulk upload."
                             } else {
                                 "Support for a single upload."
                             },
+                            ThemeMetrics::current(ui).font(Size::Middle),
                             if enabled {
                                 theme.tertiary_text()
                             } else {
                                 theme.muted
                             },
-                            ThemeMetrics::current(ui).font(Size::Middle),
                         );
                     });
                 });
@@ -483,7 +483,7 @@ impl Upload<'_> {
             theme.tertiary_text()
         };
         let settings = self.settings(ui);
-        let text_height = (font.size * (22.0 / 14.0)).round();
+        let text_height = ThemeMetrics::line_height(font.size).round();
         let height = settings.item_height.unwrap_or(text_height).max(text_height);
         // The list owns the 8-point item margin from Ant Design.
         ui.add_space(metrics.spacing);

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
+use crate::{IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
 use egui::{
     Align2, Color32, Galley, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
@@ -952,7 +952,7 @@ fn dot_steps(
                 painter.circle_filled(center, radius, dot);
             }
             if let Some(icon) = item.icon {
-                draw_glyph(ui, icon, center, 12.0, dot);
+                icon.paint_centered(ui, center, 12.0, dot);
             }
         });
         let text_left = if inline && vertical {
@@ -1301,7 +1301,7 @@ fn panel_steps(
                 } else {
                     bounds.right_center()
                 };
-                draw_glyph(ui, chevron, center, 14.0, theme.muted);
+                chevron.paint_centered(ui, center, 14.0, theme.muted);
             }
         }
         let title_center = origin.y + padding + title_height * 0.5;
@@ -1665,7 +1665,7 @@ fn draw_icon(
     radius_ratio: Option<f32>,
 ) {
     if let Some(icon) = item.icon {
-        draw_glyph(ui, icon, center, 24.0, colors.custom_icon);
+        icon.paint_centered(ui, center, 24.0, colors.custom_icon);
         return;
     }
     if let Some(ratio) = radius_ratio.filter(|value| value.is_finite()) {
@@ -1693,7 +1693,7 @@ fn draw_icon(
         _ => None,
     };
     if let Some(icon) = name.and_then(|name| OfficialIcon::find(name, IconStyle::Outlined)) {
-        draw_glyph(ui, icon, center, 14.0, colors.glyph);
+        icon.paint_centered(ui, center, 14.0, colors.glyph);
     } else {
         ui.painter().text(
             center,
@@ -1726,18 +1726,6 @@ fn step_content(
     let mut job = egui::text::LayoutJob::simple_format(text.to_owned(), format);
     job.wrap.max_width = width;
     ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
-/// Paint one official vector in its square. Example: a custom 24-point glyph.
-fn draw_glyph(ui: &Ui, icon: OfficialIcon, center: Pos2, size: f32, color: Color32) {
-    icon.paint(
-        ui,
-        Rect::from_center_size(center, vec2(size, size)),
-        IconColors {
-            primary: color,
-            secondary: Color32::TRANSPARENT,
-        },
-    );
 }
 
 /// Expose the visible title, current step and description to accessibility clients.

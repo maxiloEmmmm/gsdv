@@ -27,7 +27,7 @@ fn transfer_frame_timing() {
             if mode == "ordered" {
                 state.set_target_keys((0..size).step_by(5).rev());
             } else {
-                state.target_keys.extend((0..size).step_by(5));
+                state.set_target_keys((0..size).step_by(5));
             }
             let mut harness = Harness::builder()
                 .with_size([740.0, 610.0])

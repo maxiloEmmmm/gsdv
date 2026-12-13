@@ -1660,10 +1660,7 @@ fn preview_icon(ui: &Ui, name: &str, center: Pos2, size: f32, color: Color32, tu
         return;
     };
     let rect = Rect::from_center_size(center, Vec2::splat(size));
-    let colors = IconColors {
-        primary: color,
-        secondary: Color32::TRANSPARENT,
-    };
+    let colors = IconColors::solid(color);
     if !turned {
         icon.paint(ui, rect, colors);
         return;

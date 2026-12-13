@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{
-    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, text_metrics::layout_label,
-};
+use crate::{IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, text_metrics::layout_label};
 use egui::{Color32, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::{
@@ -708,7 +706,7 @@ fn draw_separator(ui: &mut Ui, label: &str) {
     }
     let theme = Theme::current(ui);
     let font = ThemeMetrics::current(ui).font(Size::Middle);
-    let height = font.size * (22.0 / 14.0);
+    let height = ThemeMetrics::line_height(font.size);
     let text = layout_label(ui, label, font);
     let (_, rect) = ui.allocate_space(vec2(text.width + 16.0, height));
     ui.painter().galley(
@@ -726,7 +724,7 @@ fn draw_painted_separator(ui: &mut Ui, separator: BreadcrumbSeparator<'_>) {
     let font = ThemeMetrics::current(ui).font(Size::Middle);
     let (_, rect) = ui.allocate_space(vec2(
         separator.width.max(0.0) + 16.0,
-        font.size * (22.0 / 14.0),
+        ThemeMetrics::line_height(font.size),
     ));
     (separator.paint)(
         ui,
@@ -752,7 +750,7 @@ fn draw_page(
     let metrics = ThemeMetrics::current(ui);
     let font = metrics.font(Size::Middle);
     let icon_size = font.size;
-    let height = icon_size * (22.0 / 14.0);
+    let height = ThemeMetrics::line_height(icon_size);
     let text = custom.is_none().then(|| layout_label(ui, label, font));
     let icon_width = icon.map_or(0.0, |_| {
         icon_size + if label.is_empty() { 0.0 } else { 4.0 }
@@ -805,7 +803,7 @@ fn draw_page(
     } else {
         if let Some(icon) = icon {
             let center = pos2(rect.left() + icon_size * 0.5, rect.center().y);
-            paint_icon(ui, icon, center, icon_size, color);
+            icon.paint_centered(ui, center, icon_size, color);
         }
         if !label.is_empty()
             && let Some(text) = text
@@ -821,13 +819,7 @@ fn draw_page(
         }
     }
     if let Some(chevron) = chevron {
-        paint_icon(
-            ui,
-            chevron,
-            rect.right_center() - vec2(6.0, 0.0),
-            12.0,
-            color,
-        );
+        chevron.paint_centered(ui, rect.right_center() - vec2(6.0, 0.0), 12.0, color);
     }
     let role = if clickable {
         Role::Link
@@ -842,16 +834,4 @@ fn draw_page(
     } else {
         response
     }
-}
-
-/// Paint an official glyph centered in its em box. Example: a 14-point home icon.
-fn paint_icon(ui: &Ui, icon: OfficialIcon, center: egui::Pos2, size: f32, color: Color32) {
-    icon.paint(
-        ui,
-        egui::Rect::from_center_size(center, vec2(size, size)),
-        IconColors {
-            primary: color,
-            secondary: Color32::TRANSPARENT,
-        },
-    );
 }

@@ -866,7 +866,6 @@ fn select_navigates_between_proposed_tag_and_existing_option() {
                 "Tag choices",
                 &choices,
                 values,
-                &[],
                 SelectOptions::default(),
                 SelectPresentation::default(),
             );
@@ -981,7 +980,6 @@ fn select_tokenizes_committed_tags_and_ignores_preedit() {
                     "Pasted tags",
                     &choices,
                     values,
-                    &[],
                     SelectOptions::default(),
                     SelectPresentation {
                         tokenize: Some(&|text| {
@@ -1052,7 +1050,6 @@ fn select_supports_official_tags_paste_examples() {
                         "Tags",
                         &[],
                         values,
-                        &[],
                         SelectOptions::default(),
                         SelectPresentation {
                             field_width: Some(320.0),

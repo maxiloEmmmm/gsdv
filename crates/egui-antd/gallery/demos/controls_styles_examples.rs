@@ -216,7 +216,8 @@ pub fn input_styles(ui: &mut Ui, state: &mut StyledInputs) {
     .accessible_name("Styled TextArea");
     // The browser positions the counter outside the textarea over this gap.
     // Input reserves one line for it, so subtract that line from the gap.
-    let count_height = (ThemeMetrics::current(ui).font(Size::Middle).size * 22.0 / 14.0).round();
+    let count_height =
+        ThemeMetrics::line_height(ThemeMetrics::current(ui).font(Size::Middle).size).round();
     ui.add_space(16.0 - count_height);
     outline.border = Color32::from_rgb(245, 211, 196);
     ConfigProvider::new(outline).show(ui, |ui| {

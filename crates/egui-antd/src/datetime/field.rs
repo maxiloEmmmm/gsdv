@@ -1,7 +1,7 @@
 use egui::{Color32, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
 use crate::{
-    ComponentDefaults, IconColors, IconStyle, InputStatus, InputVariant, OfficialIcon, Size, Theme,
+    ComponentDefaults, IconStyle, InputStatus, InputVariant, OfficialIcon, Size, Theme,
     ThemeMetrics,
 };
 
@@ -167,7 +167,7 @@ impl FieldAppearance {
                     .or_else(|| OfficialIcon::find(fallback, IconStyle::Outlined))
             };
             if let Some(icon) = icon {
-                paint_field_icon(ui, icon, center, color);
+                icon.paint_centered(ui, center, 14.0, color);
             }
         }
     }
@@ -199,10 +199,10 @@ impl FieldAppearance {
                 self.affix(Theme::current(ui), enabled),
             );
         } else if let Some(icon) = self.prefix_icon {
-            paint_field_icon(
+            icon.paint_centered(
                 ui,
-                icon,
                 pos2(rect.left() + self.inset() + 7.0, rect.center().y),
+                14.0,
                 self.affix(Theme::current(ui), enabled),
             );
         }
@@ -474,18 +474,6 @@ pub(super) fn paint_temporal_trigger(
         response
     };
     (response, clear.is_some_and(|clear| clear.clicked()))
-}
-
-/// Paint a field glyph within its 14-point slot. Example: center the clock at the suffix point.
-pub(super) fn paint_field_icon(ui: &Ui, icon: OfficialIcon, center: egui::Pos2, color: Color32) {
-    icon.paint(
-        ui,
-        Rect::from_center_size(center, vec2(14.0, 14.0)),
-        IconColors {
-            primary: color,
-            secondary: Color32::TRANSPARENT,
-        },
-    );
 }
 
 /// Approximate Chromium's text input width from egui font metrics. Example: Arial 14 reserves 76 points for 10 characters.

@@ -764,7 +764,7 @@ impl Widget for Button<'_> {
             0.0
         };
         let indicator_width = icon_size + gap;
-        let line_height = (font.size * (22.0 / 14.0)).round();
+        let line_height = ThemeMetrics::line_height(font.size).round();
         let label = layout_label(ui, &self.visible_label(), font);
         let height = self
             .style

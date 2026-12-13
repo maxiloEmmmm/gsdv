@@ -453,7 +453,7 @@ impl Widget for Input<'_> {
             .or(tokens.padding_inline)
             .unwrap_or(if size == Size::Small { 7 } else { 11 });
         let padding = padding.min(127) as i8;
-        let line_height = (font.size * 22.0 / 14.0).round();
+        let line_height = ThemeMetrics::line_height(font.size).round();
         let textarea_padding = if self.auto_size.is_some() {
             ((metrics.height(size) - line_height) * 0.5)
                 .max(1.0)
@@ -500,7 +500,7 @@ impl Widget for Input<'_> {
         };
         let count_below = self.show_count && self.rows.is_some();
         let count_height = if count_below {
-            (font.size * 22.0 / 14.0).round()
+            ThemeMetrics::line_height(font.size).round()
         } else {
             0.0
         };

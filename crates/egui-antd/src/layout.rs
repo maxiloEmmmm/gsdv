@@ -1090,7 +1090,7 @@ pub fn layout_sider_configured(
     let theme = Theme::current(ui);
     let edge_size = metrics.height(crate::Size::Large);
     let fill = if options.dark {
-        egui::Color32::from_rgb(0, 21, 41)
+        theme.dark_nav_fill
     } else {
         theme.surface
     };

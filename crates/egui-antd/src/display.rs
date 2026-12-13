@@ -338,7 +338,7 @@ pub fn paint_text(
     color: Color32,
 ) -> Response {
     let mut format = egui::text::TextFormat::simple(font, color);
-    format.line_height = Some((format.font_id.size * (22.0 / 14.0)).round());
+    format.line_height = Some(ThemeMetrics::line_height(format.font_id.size).round());
     paint_text_format(ui, text.as_ref(), format)
 }
 
@@ -1924,16 +1924,13 @@ fn tag_close(
         icon.paint(
             ui,
             glyph,
-            crate::IconColors {
-                primary: if !enabled {
-                    theme.muted
-                } else if response.hovered() {
-                    theme.text
-                } else {
-                    theme.secondary_text()
-                },
-                secondary: Color32::TRANSPARENT,
-            },
+            crate::IconColors::solid(if !enabled {
+                theme.muted
+            } else if response.hovered() {
+                theme.text
+            } else {
+                theme.secondary_text()
+            }),
         );
     }
     if enabled && response.has_focus() {

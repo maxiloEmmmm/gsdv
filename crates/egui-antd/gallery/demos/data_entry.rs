@@ -1025,7 +1025,7 @@ fn transfer_demo(ui: &mut Ui) {
     }
     demo_text(
         ui,
-        format!("{} tools assigned", state.target_keys.len()),
+        format!("{} tools assigned", state.target_keys().len()),
         true,
     );
     ui.data_mut(|data| data.insert_temp(id, state));

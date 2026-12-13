@@ -80,9 +80,9 @@ pub struct TransferScroll {
 /// Membership, selections, and independent search terms for a transfer.
 #[derive(Clone, Debug)]
 pub struct TransferState<Key> {
-    /// Keys assigned to the target column. Use `set_target_keys` to supply their order.
-    pub target_keys: BTreeSet<Key>,
-    /// Caller or movement order for target keys.
+    /// Keys assigned to the target column; written only by `set_target_keys` and moves.
+    target_keys: BTreeSet<Key>,
+    /// Display order of exactly the keys in `target_keys`.
     target_order: Vec<Key>,
     /// Source-side checkbox selection.
     source_checked: TransferSelection<Key>,
@@ -99,7 +99,7 @@ pub struct TransferState<Key> {
 }
 
 impl<Key> Default for TransferState<Key> {
-    /// Initialize a transfer in the source column. Example: `target_keys.is_empty()`.
+    /// Initialize a transfer in the source column. Example: `target_keys().is_empty()`.
     fn default() -> Self {
         Self {
             target_keys: BTreeSet::new(),
@@ -193,6 +193,11 @@ impl<Key> TransferState<Key> {
                 self.target_order.push(key);
             }
         }
+    }
+
+    /// Keys assigned to the target column. Example: after `set_target_keys([3, 1])` contains 1 and 3.
+    pub fn target_keys(&self) -> &BTreeSet<Key> {
+        &self.target_keys
     }
 
     /// Read target keys in display order after an ordered set or a move into Target.
@@ -552,10 +557,8 @@ impl<Key> Default for TransferList<'_, Key> {
 enum TransferSearch<'a, Key> {
     /// Empty queries match everything.
     All,
-    /// Compare ASCII labels without allocating a lowercase string per item.
-    Ascii(&'a str),
-    /// Preserve Unicode lowercasing, including multi-character expansions.
-    Unicode(String),
+    /// Case-insensitive label search. An ASCII query is borrowed; others are lowercased once.
+    Text(Cow<'a, str>),
     /// Apply the supplied predicate to the original query.
     Custom(&'a str, fn(&str, &TransferItem<'_, Key>) -> bool),
 }
@@ -573,9 +576,9 @@ impl<'a, Key> TransferSearch<'a, Key> {
         } else if let Some(filter) = filter {
             Self::Custom(query, filter)
         } else if trimmed.is_ascii() {
-            Self::Ascii(trimmed)
+            Self::Text(Cow::Borrowed(trimmed))
         } else {
-            Self::Unicode(trimmed.to_lowercase())
+            Self::Text(Cow::Owned(trimmed.to_lowercase()))
         }
     }
 
@@ -583,18 +586,7 @@ impl<'a, Key> TransferSearch<'a, Key> {
     fn matches(&self, item: &TransferItem<'_, Key>) -> bool {
         match self {
             Self::All => true,
-            Self::Ascii(needle) => {
-                let label = if item.label.is_ascii() {
-                    Cow::Borrowed(item.label)
-                } else {
-                    Cow::Owned(item.label.to_lowercase())
-                };
-                label
-                    .as_bytes()
-                    .windows(needle.len())
-                    .any(|candidate| candidate.eq_ignore_ascii_case(needle.as_bytes()))
-            }
-            Self::Unicode(needle) => item.label.to_lowercase().contains(needle),
+            Self::Text(needle) => crate::text_match::label_contains(item.label, needle),
             Self::Custom(query, filter) => filter(query, item),
         }
     }
@@ -874,24 +866,6 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
         let change = if move_to_target {
             let (keys, mut ordered) = state.source_checked.take_ordered();
             events[0].selection |= !keys.is_empty();
-            if state.target_order.is_empty() && !state.target_keys.is_empty() {
-                // Initialize the order for callers which populated the legacy membership set directly.
-                state.target_order.extend(
-                    self.items.iter().filter_map(|item| {
-                        state.target_keys.contains(&item.key).then_some(item.key)
-                    }),
-                );
-                if state.target_order.len() != state.target_keys.len() {
-                    let present: HashSet<_> = state.target_order.iter().copied().collect();
-                    state.target_order.extend(
-                        state
-                            .target_keys
-                            .iter()
-                            .copied()
-                            .filter(|key| !present.contains(key)),
-                    );
-                }
-            }
             ordered.append(&mut state.target_order);
             state.target_order = ordered;
             state.target_keys.extend(keys.iter().copied());
@@ -951,40 +925,17 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
         let predicates =
             queries.map(|query| TransferSearch::new(self.searchable, query, self.filter_option));
         let mut lists = [TransferList::default(), TransferList::default()];
-        let mut positions = (!state.target_order.is_empty()).then(|| {
-            let mut positions: HashMap<_, _> =
-                state.target_keys.iter().map(|&key| (key, None)).collect();
-            // Direct edits to the legacy membership set still govern which rows are in the target.
-            state.target_order.retain(|key| positions.contains_key(key));
-            for (index, key) in state.target_order.iter().enumerate() {
-                positions.insert(*key, Some(index));
-            }
-            positions
-        });
+        // `target_order` holds exactly the target keys, so it alone places target rows.
+        let positions: HashMap<_, _> = state
+            .target_order
+            .iter()
+            .enumerate()
+            .map(|(index, &key)| (key, index))
+            .collect();
         let mut ordered_targets = vec![None; state.target_order.len()];
-        // Without ordered membership, keep the lighter legacy lookup.
-        let target_lookup = (positions.is_none() && state.target_keys.len() >= 64)
-            .then(|| state.target_keys.iter().copied().collect::<HashSet<_>>());
         for item in self.items {
-            let mut position = None;
-            let target = if let Some(positions) = &mut positions {
-                if let Some(entry) = positions.get_mut(&item.key) {
-                    position = Some(*entry.get_or_insert_with(|| {
-                        let index = state.target_order.len();
-                        state.target_order.push(item.key);
-                        ordered_targets.push(None);
-                        index
-                    }));
-                    true
-                } else {
-                    false
-                }
-            } else {
-                target_lookup.as_ref().map_or_else(
-                    || state.target_keys.contains(&item.key),
-                    |lookup| lookup.contains(&item.key),
-                )
-            };
+            let position = positions.get(&item.key).copied();
+            let target = position.is_some();
             let side = usize::from(target);
             let checked = !item.disabled && selected[side].contains(&item.key);
             if checked {
@@ -1017,20 +968,9 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
                 list.checked += usize::from(checked);
             }
         }
-        if let Some(positions) = &positions {
-            lists[1]
-                .matches
-                .extend(ordered_targets.into_iter().flatten());
-            if state.target_order.len() != state.target_keys.len() {
-                state.target_order.extend(
-                    state
-                        .target_keys
-                        .iter()
-                        .filter(|key| positions.get(key).is_some_and(Option::is_none))
-                        .copied(),
-                );
-            }
-        }
+        lists[1]
+            .matches
+            .extend(ordered_targets.into_iter().flatten());
         let [source, target] = valid;
         state.source_checked.retain_valid(source);
         state.target_checked.retain_valid(target);

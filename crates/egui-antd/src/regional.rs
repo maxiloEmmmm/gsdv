@@ -3,6 +3,11 @@
 use crate::ConfigProvider;
 use egui::{Context, Id, InnerResponse, Ui};
 
+/// Temp-data key of the scoped [`RegionalSettings`].
+const REGIONAL_SETTINGS: &str = "ant regional settings";
+/// Temp-data key of the app-wide [`AntLocale`] set by [`AntLocale::apply`].
+const APPLICATION_LOCALE: &str = "ant application locale";
+
 /// Built-in language for component-owned text. Example: ZhCn translates pagination labels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AntLocale {
@@ -23,17 +28,15 @@ impl AntLocale {
 
     /// Read the active language for a context-owned overlay. Example: Modal inherits its opener's scope.
     pub fn current_context(ctx: &Context) -> Self {
-        ctx.data(|data| {
-            data.get_temp::<RegionalSettings>(Id::unique("ant regional settings"))
-                .and_then(|settings| settings.locale)
-                .or_else(|| data.get_temp(Id::unique("ant application locale")))
-                .unwrap_or_default()
-        })
+        RegionalSettings::current(ctx)
+            .locale
+            .or_else(|| ctx.data(|data| data.get_temp(Id::unique(APPLICATION_LOCALE))))
+            .unwrap_or_default()
     }
 
     /// Apply the app language to every unscoped component. Example: an open Modal switches to Japanese with the settings page.
     pub fn apply(self, ctx: &Context) {
-        ctx.data_mut(|data| data.insert_temp(Id::unique("ant application locale"), self));
+        ctx.data_mut(|data| data.insert_temp(Id::unique(APPLICATION_LOCALE), self));
         ctx.request_repaint();
     }
 
@@ -83,7 +86,7 @@ pub struct RegionalSettings {
 impl RegionalSettings {
     /// Look up the currently applied settings. Example: outside a provider both values are absent.
     fn current(ctx: &Context) -> Self {
-        ctx.data(|data| data.get_temp(Id::unique("ant regional settings")))
+        ctx.data(|data| data.get_temp(Id::unique(REGIONAL_SETTINGS)))
             .unwrap_or_default()
     }
 }
@@ -96,7 +99,7 @@ impl ConfigProvider {
         settings: RegionalSettings,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<R> {
-        let id = Id::unique("ant regional settings");
+        let id = Id::unique(REGIONAL_SETTINGS);
         let previous = ui.data_mut(|data| {
             let previous = data.get_temp::<RegionalSettings>(id);
             let parent = previous.unwrap_or_default();

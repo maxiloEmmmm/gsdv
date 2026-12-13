@@ -10,8 +10,8 @@ use super::{
     Date, DateEra, DatePickerOptions, TemporalFieldOptions, month_navigation, temporal_trigger,
 };
 use crate::{
-    AntLocale, Button, ButtonColor, ButtonVariant, ComponentTokens, IconColors, IconStyle,
-    OfficialIcon, Size, Theme, ThemeMetrics,
+    AntLocale, Button, ButtonColor, ButtonVariant, ComponentTokens, IconStyle, OfficialIcon, Size,
+    Theme, ThemeMetrics,
     selection::{PickerOption, picker_option, picker_popup_frame},
 };
 
@@ -843,13 +843,11 @@ fn calendar_select(
         if enabled { theme.text } else { theme.muted },
     );
     if let Some(icon) = OfficialIcon::find("down", IconStyle::Outlined) {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(10.0, 10.0)),
-            IconColors {
-                primary: theme.muted,
-                secondary: Color32::TRANSPARENT,
-            },
+            pos2(rect.right() - 13.0, rect.center().y),
+            10.0,
+            theme.muted,
         );
     }
     response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, &display));
@@ -2438,14 +2436,7 @@ fn date_header_arrow(ui: &mut Ui, view: &mut Date, label: &str, glyph: &str, tar
         } else {
             theme.secondary_text()
         };
-        icon.paint(
-            ui,
-            Rect::from_center_size(rect.center(), vec2(10.0, 10.0)),
-            IconColors {
-                primary,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint_centered(ui, rect.center(), 10.0, primary);
     }
     if response.has_focus() && metrics.focus_outline {
         ui.painter().rect_stroke(

@@ -374,6 +374,8 @@ pub struct Theme {
     pub hover_fill: Color32,
     /// Pressed neutral fill.
     pub active_fill: Color32,
+    /// Fill of dark-themed navigation (Layout `siderBg`, Menu `darkItemBg`), `#001529` in both modes.
+    pub dark_nav_fill: Color32,
 }
 
 impl Theme {
@@ -422,6 +424,7 @@ impl Theme {
         disabled_fill: rgb(0xf5f5f5),
         hover_fill: rgb(0xf0f0f0),
         active_fill: rgb(0xd9d9d9),
+        dark_nav_fill: rgb(0x001529),
     };
 
     /// Dark palette derived from the Ant Design 6.7.2 dark algorithm.
@@ -458,6 +461,7 @@ impl Theme {
         disabled_fill: rgb(0x272727),
         hover_fill: rgb(0x303030),
         active_fill: rgb(0x3e3e3e),
+        dark_nav_fill: rgb(0x001529),
     };
 
     /// Derive the primary interaction colors from a brand color. Example: `Theme::DARK.with_primary_color(purple)`.
@@ -638,6 +642,12 @@ impl ThemeMetrics {
             scaled.floor()
         };
         ((whole / 2.0).floor() * 2.0).max(1.0)
+    }
+
+    /// Scale Ant's base `lineHeight` (22/14, from `(fontSize + 8) / fontSize` at 14pt) to a font size.
+    /// Callers round when they need whole-point rows. Example: `ThemeMetrics::line_height(14.0) == 22.0`.
+    pub fn line_height(font_size: f32) -> f32 {
+        font_size * (22.0 / 14.0)
     }
 
     /// Derive Ant's small text font (`fontSizeSM`). Example: `NORMAL.small_font()` uses 12 points, `COMPACT` 10.

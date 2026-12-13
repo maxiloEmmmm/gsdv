@@ -126,7 +126,7 @@ struct AnchorRowMetrics {
 /// Resolve spacing at a depth. Example: the first child's title is inset 34 points.
 fn anchor_row_metrics(font_size: f32, depth: usize) -> AnchorRowMetrics {
     AnchorRowMetrics {
-        line_height: font_size * (22.0 / 14.0),
+        line_height: ThemeMetrics::line_height(font_size),
         padding: if depth == 0 { 4.0 } else { 2.0 },
         inset: 18.0 + depth as f32 * 16.0,
         child_gap: font_size * (3.0 / 14.0),
@@ -358,7 +358,7 @@ pub fn anchor_horizontal(ui: &mut Ui, sections: &[&str], active: Option<usize>) 
     let theme = Theme::current(ui);
     let metrics = ThemeMetrics::current(ui);
     let font = metrics.font(Size::Middle);
-    let height = font.size * (22.0 / 14.0) + 8.0;
+    let height = ThemeMetrics::line_height(font.size) + 8.0;
     let active_id = ui.next_auto_id().with("active horizontal anchor");
     let prior = ui.data(|data| data.get_temp::<usize>(active_id));
     let layout = ui.scope(|ui| {

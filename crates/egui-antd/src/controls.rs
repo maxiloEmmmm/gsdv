@@ -187,7 +187,7 @@ pub fn checkbox_group<T: Eq + Hash + Clone + std::fmt::Debug>(
     disabled: bool,
 ) -> Response {
     let metrics = ThemeMetrics::current(ui);
-    let row_height = (metrics.font_size * (22.0 / 14.0)).round();
+    let row_height = ThemeMetrics::line_height(metrics.font_size).round();
     let available = ui.available_rect_before_wrap();
     let mut response = ui.scope_builder(
         egui::UiBuilder::new()
@@ -415,7 +415,7 @@ pub fn radio_group_with_styles(
     let theme = Theme::current(ui);
     let size = metrics.font(Size::Large).size;
     let font = metrics.font(Size::Middle);
-    let height = (font.size * 22.0 / 14.0).round().max(size);
+    let height = ThemeMetrics::line_height(font.size).round().max(size);
     let gap = 8.0;
     let style = |index| styles.get(index).copied().unwrap_or_default();
     let contents: Vec<_> = items
@@ -933,7 +933,7 @@ pub fn switch_with(
             if small {
                 metrics.height(Size::Middle) * 0.5
             } else {
-                (metrics.font_size * 22.0 / 14.0).round()
+                ThemeMetrics::line_height(metrics.font_size).round()
             }
         })
         .max(5.0);
@@ -1182,7 +1182,7 @@ fn choice_layout(
     );
     let gap = if label.is_empty() { 0.0 } else { 8.0 };
     let line_height = if id.is_some() {
-        (metrics.font_size * (22.0 / 14.0)).round()
+        ThemeMetrics::line_height(metrics.font_size).round()
     } else {
         size.y
     };
@@ -3185,7 +3185,7 @@ fn collapse_header(
         },
     );
     let font = metrics.font(size);
-    let row_height = (font.size * (22.0 / 14.0)).round();
+    let row_height = ThemeMetrics::line_height(font.size).round();
     // Small and large align the start arrow with their body while keeping the no-arrow title inset.
     let arrow_inset = if presentation.arrow_placement == CollapseArrowPlacement::Start {
         arrow_inset
