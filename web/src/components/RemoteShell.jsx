@@ -15,7 +15,7 @@ import { withSessionMarkdown } from "../sessionMarkdown";
 import { renderSessionMermaid } from "../sessionMermaid";
 
 /**
- * Limits browser-held terminal output to the agreed scrollback window.
+ * Max distance from the bottom (px) at which the session view keeps following.
  */
 const TERMINAL_BOTTOM_THRESHOLD_PX = 2;
 const AGENT_RECONNECT_BASE_DELAY_MS = 400;
@@ -26,7 +26,7 @@ const REMOTE_SHELL_VIEWPORT_HEIGHT_VAR = "--remote-shell-viewport-height";
 const SESSION_ROW_ESTIMATE_PX = 72;
 const SESSION_ROW_OVERSCAN = 6;
 /**
- * Fallback palette used before the first Rust terminal snapshot arrives.
+ * Session view palette, exposed to CSS as the --remote-terminal-* variables.
  */
 const DEFAULT_TERMINAL_PALETTE = {
   foreground: "#e5e7eb",
