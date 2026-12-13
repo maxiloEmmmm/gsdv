@@ -6,3 +6,7 @@ description = "Formula typesetting sessions on rtex + LaTeX: a formula's source 
 
 [dependencies]
 rtex = { path = "../rtex" }
+
+[dev-dependencies]
+# examples: corpus.jsonl / reference*.jsonl (examples/common/support.rs).
+serde_json = "1"

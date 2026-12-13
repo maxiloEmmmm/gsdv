@@ -32,6 +32,9 @@
 #[allow(dead_code)]
 #[path = "../render/compare.rs"]
 mod compare;
+#[allow(dead_code)]
+#[path = "../../../texmath/examples/common/support.rs"]
+mod support;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -39,7 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use texmath::pgf::{self, Op};
-use texmath::{Engine, MemFiles, Mode, Snapshot, TIKZ_PREAMBLE, build_format};
+use texmath::{Engine, Mode, Snapshot, TIKZ_PREAMBLE, build_format};
 use texpaint::{FontStore, PictureImage, render_picture};
 
 /// Largest image a picture may take, in pixels (16 Mpx).
@@ -91,11 +94,9 @@ struct Scored {
 
 /// The samples of `corpus.jsonl`. Example: 241 lines -> 241 samples.
 fn read_corpus(dir: &Path) -> Vec<Sample> {
-    let text = std::fs::read_to_string(dir.join("corpus.jsonl")).expect("corpus.jsonl");
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v: serde_json::Value = serde_json::from_str(l).expect("corpus line");
+    support::read_jsonl(&dir.join("corpus.jsonl"))
+        .iter()
+        .map(|v| {
             let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
             Sample {
                 id: s("id"),
@@ -104,30 +105,6 @@ fn read_corpus(dir: &Path) -> Vec<Sample> {
             }
         })
         .collect()
-}
-
-/// The tree's files as TeX opens them (top level and `TeXfonts/`).
-/// Example: `tree/tikz.sty` -> key `tikz.sty`.
-fn load_tree(tree: &Path) -> MemFiles {
-    let mut files = MemFiles::new();
-    let mut add = |dir: &Path, prefix: &str| {
-        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let p = e.expect("dir entry").path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
-                .iter()
-                .any(|x| name.ends_with(x));
-            if p.is_file() && !skip {
-                files.insert(
-                    format!("{prefix}{name}"),
-                    Arc::from(std::fs::read(&p).expect("read")),
-                );
-            }
-        }
-    };
-    add(tree, "");
-    add(&tree.join("TeXfonts"), "TeXfonts/");
-    files
 }
 
 /// Whether instructions stroke anywhere (containers and pattern cells
@@ -204,7 +181,7 @@ fn main() {
     if !only.is_empty() {
         samples.retain(|s| only.contains(&s.id));
     }
-    let files = load_tree(&tree);
+    let files = support::load_tree(&tree);
     let fmt = build_format(&files, "latex.ltx").unwrap_or_else(|e| {
         eprintln!("in-memory format: {e}");
         std::process::exit(2)

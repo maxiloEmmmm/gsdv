@@ -32,6 +32,9 @@
 //! -> `soft IoU >= 0.965: 669/669 …`.
 
 mod compare;
+#[allow(dead_code)]
+#[path = "../../../texmath/examples/common/support.rs"]
+mod support;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -96,11 +99,9 @@ struct Sample {
 /// The normal samples of `corpus.jsonl`.
 /// Example: a line with `"wrap": "inline"` -> `Mode::Inline`.
 fn read_corpus(dir: &Path) -> Vec<Sample> {
-    let text = std::fs::read_to_string(dir.join("corpus.jsonl")).expect("corpus.jsonl");
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| {
-            let v: serde_json::Value = serde_json::from_str(l).expect("corpus line");
+    support::read_jsonl(&dir.join("corpus.jsonl"))
+        .iter()
+        .filter_map(|v| {
             let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
             let style = s("source_style");
             (style == "llm" || style == "paper").then(|| Sample {

@@ -109,8 +109,6 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   the file and the name explicitly (§27/§28; `fs` is the host's file
   system, section "Host interface"); `input_ln` names its file with
   `io::InFile` (`TermIn`, `Input(i)`, `Read(i)`).
-- **Not yet ported code** calls `self.unported(N)` with the etex.web
-  section number: a fatal stop that names the section, never silent output.
 - **Integer overflow.** Pascal `integer` overflow (e.g. `\advance` past
   2^31-1, negating -2^31) wraps as in the 32-bit C implementations of TeX
   (`wrapping_*` in `arith.rs` and the scanner); tex.web's own overflow
@@ -313,17 +311,9 @@ takes 7 ms and restoring one 6 ms (110 ms and 40 ms before).
 
 ## Progress
 
-Every procedure of tex.web §1–§1379 is ported. The e-TeX port is in
-progress; `ETEX.md` lists which etex.ch changes and [53a] procedures are
-done (the others are `unported(N)` stubs reachable only in extended mode).
-The tex.web chapters were ported in parallel and merged; this phase covered
-§1–§538 (except the font, DVI and typesetting chapters), §1029–§1054
-(`main_control` with the whole §1045 dispatch and the inner loop),
-§1208–§1298 (`prefixed_command`, assignments, `\message`, `\show…`) and
-§1330–§1337 (`initialize`, `init_prim` with all 325 primitives in WEB
-order, `final_cleanup`, `close_files_and_terminate`), plus every fragment
-that WEB splices into those procedures from later chapters (`print_cmd_chr`
-cases, special list heads, `Set initial values`, …).
+tex.web §1–§1378, every etex.ch change block and e-TeX's chapter [53a]
+are ported (`ETEX.md` maps each block to its module); the trip and e-TRIP
+tests pass (see below).
 
 ### Tests
 

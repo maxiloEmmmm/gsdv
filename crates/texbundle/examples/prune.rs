@@ -28,9 +28,9 @@
 //! `drop KEY` lines, then a summary.
 //! Example: `cargo run --release -p texbundle --example prune -- --tree ~/.cache/gsdv-work/tex-ref/latex --corpus ~/.cache/gsdv-work/tex-ref/corpus`.
 
-#[path = "../../texmath/examples/corpus/json.rs"]
-#[allow(dead_code)] // the corpus example's reader; this tool needs only part of it
-mod json;
+#[allow(dead_code)]
+#[path = "../../texmath/examples/common/support.rs"]
+mod support;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -146,12 +146,9 @@ fn font_shapes(files: &MemFiles) -> BTreeSet<[String; 4]> {
 /// The corpus formulas and the font probes.
 /// Example: 818 corpus samples + 30 shapes × 12 sizes -> 1178 probes.
 fn probes(corpus: &Path, files: &MemFiles) -> Vec<Probe> {
-    let text = std::fs::read_to_string(corpus.join("corpus.jsonl")).expect("corpus.jsonl");
-    let mut out: Vec<Probe> = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v = json::parse(l).expect("corpus line");
+    let mut out: Vec<Probe> = support::read_jsonl(&corpus.join("corpus.jsonl"))
+        .iter()
+        .map(|v| {
             let wrap = v.get("wrap").and_then(|x| x.as_str()).unwrap();
             Probe {
                 tex: v.get("tex").and_then(|x| x.as_str()).unwrap().to_string(),

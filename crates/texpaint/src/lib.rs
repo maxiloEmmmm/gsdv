@@ -9,7 +9,7 @@
 //!   non-zero winding; exact fractional rectangles for rules.
 //! - [`render`]: texmath's draw list + a [`GlyphSource`] -> [`Painting`]:
 //!   [`Layer`]s in paint order, one per colour run (dvips colour specials,
-//!   [`color_op`]), each an ink-sized [`Coverage`] with the reference
+//!   `texmath::color_special`), each an ink-sized [`Coverage`] with the reference
 //!   point's pixel corner; `None` colour = the host's text colour.
 //! - [`FontStore`]: the glyph source of Type 1 fonts (TFM name -> PFB
 //!   bytes from a swappable loader, e.g. `texbundle::pfb`).
@@ -35,7 +35,7 @@ mod segment;
 mod stroke;
 
 pub use box_glyphs::BoxGlyphs;
-pub use color::{ColorOp, Rgb, color_op};
+pub use color::Rgb;
 pub use coverage::{FillRule, Rasterizer};
 pub use dash::{Dash, MAX_DASHES};
 pub use flatten::{DEFAULT_TOLERANCE, MAX_SEGMENTS, Polygon, cubic_segments, flatten};

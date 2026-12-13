@@ -4,9 +4,10 @@
 # corpus (15, tikz-driver: functional/axial/radial shadings, transparency
 # and blend groups, fadings, colored and uncolored patterns, opacity,
 # CMYK, nested pictures, even-odd clips, dashes) and of the paint corpus
-# (12, tikz-paint: valid PostScript calculator functions, knockout and
+# (13, tikz-paint: valid PostScript calculator functions, knockout and
 # nested groups, all 16 blend modes, transformed patterns and fadings,
-# clipped text, thinnest lines) is typeset by texmath
+# clipped text, thinnest lines, the dvips color stack with HSB and named
+# colors) is typeset by texmath
 # with gsdv's PGF driver (TIKZ_PREAMBLE, format and snapshot built in
 # memory from the tree rtex_tikz_corpus.sh leaves), its instructions
 # (texmath::pgf::parse) rendered by texpaint::render_picture with
