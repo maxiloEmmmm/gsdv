@@ -1332,7 +1332,7 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub images: LocalImages<'a>,
     pub now: Instant,
     pub mode: theme::ThemeMode,
-    /// app 的公式纹理缓存（只读；缺的纹理经 [`PanelRenderOutput::math_requests`] 请求）。
+    /// app 的公式与 TikZ 图纹理缓存（只读；缺的纹理经 [`PanelRenderOutput::math_requests`] 请求）。
     pub math_rasters: &'a MathRasters,
 }
 
@@ -1853,7 +1853,10 @@ fn render_markdown(
         .math
         .as_ref()
         .map(|math| MathPaint::new(math.math(), ctx.math_rasters, ui.ctx()));
-    let tikz = view.math.as_ref().map(PanelMath::tikz);
+    let tikz = view
+        .math
+        .as_ref()
+        .map(|math| MathPaint::new(math.tikz(), ctx.math_rasters, ui.ctx()));
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1871,12 +1874,15 @@ fn render_markdown(
     let mut preview_ctx = markdown_preview::PreviewRenderContext {
         charts: Some(&mut chart_ctx),
         math: math.as_ref(),
-        tikz,
+        tikz: tikz.as_ref(),
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
     if let Some(math) = math {
         out.math_requests.extend(math.into_requests());
+    }
+    if let Some(tikz) = tikz {
+        out.math_requests.extend(tikz.into_requests());
     }
     for (id, command) in commands {
         out.events.push(LivePanelViewEvent::MarkdownChart {

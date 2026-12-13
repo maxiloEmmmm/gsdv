@@ -5,21 +5,19 @@
 //! 只拦失控的源码（死循环、巨量 `\foreach`），图在自己的线程上排，不耽误公式。
 
 use crate::workspace::math_paint::FormulaSize;
+use crate::workspace::math_raster::next_item_id;
 use crate::workspace::math_service::{MathTarget, Typeset};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use texmath::{MathBox, pgf};
 
 /// 每 pt 的 sp 数（TeX 的定点单位）。
 const SP_PER_PT: f32 = 65536.0;
 
-/// 下一张图的 id（进程内唯一，纹理缓存按它归属）。
-static NEXT_PICTURE_ID: AtomicU64 = AtomicU64::new(1);
-
 /// 一张排好的 TikZ 图。
 #[derive(Debug)]
 pub(crate) struct Picture {
-    /// 唯一 id；盒子相同的新结果沿用旧 `Arc`（见 `MarkdownMath::apply_typeset`）。
+    /// 唯一 id（与公式共用计数器，见 `math_raster::next_item_id`）；盒子相同的新结果沿用旧 `Arc`
+    /// （见 `MarkdownMath::apply_typeset`），纹理随之保留。
     pub(crate) id: u64,
     /// texmath 的盒子（尺寸、字体、文字节点的字形）。
     pub(crate) mbox: MathBox,
@@ -32,7 +30,7 @@ impl Picture {
     pub(crate) fn new(mbox: MathBox) -> Picture {
         let ops = pgf::parse(&mbox.draw_list(), &mbox.specials);
         Picture {
-            id: NEXT_PICTURE_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_item_id(),
             mbox,
             ops,
         }
@@ -74,5 +72,10 @@ impl Typeset for Picture {
     /// 示例：`p.mbox()` -> `&p.mbox`。
     fn mbox(&self) -> &MathBox {
         &self.mbox
+    }
+
+    /// 示例：`p.id()` -> `p.id`。
+    fn id(&self) -> u64 {
+        self.id
     }
 }

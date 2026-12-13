@@ -1,5 +1,6 @@
-//! 公式纹理：排好的公式按 [`RasterParams`]（缩放、物理像素比、字体 transfer function）光栅成 egui 纹理，
-//! app 级唯一缓存 [`MathRasters`]（预览与 Live Panel 共用一份 64 MB 预算）。
+//! TeX 纹理：排好的公式与 TikZ 图（[`RasterItem`]）按 [`RasterParams`]（缩放、物理像素比、字体 transfer
+//! function）光栅成 egui 纹理，app 级唯一缓存 [`MathRasters`]（公式与图、预览与 Live Panel 共用一份 64 MB
+//! 预算；公式与图的 id 出自同一个计数器 [`next_item_id`]，不会撞键）。
 //!
 //! - 绘制路径只读缓存（[`MathRasters::get`] 顺带记下最近使用的 pass）；缺纹理且没在光栅时收集
 //!   [`RasterRequest`]，由调用方在 `!ctx.will_discard()` 时投递 `AppEvent::MathRaster`。
@@ -9,18 +10,24 @@
 //!   （最近两个 pass 画过的不淘汰，可见内容超预算时宁可超）。
 //! - 颜色：`None` 层（正文颜色）是白色 + alpha，绘制时用所在文字颜色着色；显式颜色层（`\colorbox` 等）
 //!   直接烘进预乘纹理，着色用白色。
-//! - 纹理按 `Formula::id` 归属，公式被丢掉（`Weak` 失效）后它的纹理在下次存入时清掉。
+//! - TikZ 图（[`rasterize_picture`]）：`texpaint::picture::render_picture` 的预乘 RGBA 直接成一层纹理，
+//!   颜色按原作（黑线仍是黑的），不随主题着色；图的参数不含 transfer function（固定 `Off`），换主题不重光栅。
+//!   画不了的指令记在 [`Raster::Ready`] 的 `unsupported` 里（悬停说明）。
+//! - 纹理按公式 / 图的 id 归属，公式或图被丢掉（`Weak` 失效）后它的纹理在下次存入时清掉。
 //! - 换参数（主题、缩放、像素比）后新纹理在途时，绘制路径沿用同一公式最近一次的纹理
 //!   （[`MathRasters::stale`]，按新旧缩放换算位置），不闪空白；从没有过纹理的公式才什么都不画。
 
 use crate::workspace::math_paint::{Formula, FormulaSize};
+use crate::workspace::tikz_picture::Picture;
 use eframe::egui::{
     self, Color32, ColorImage, TextureHandle, TextureOptions, epaint::FontColorTransferFunction,
 };
+use std::any::Any;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use texpaint::{Coverage, FontStore, Layer};
 
@@ -29,6 +36,58 @@ const BUDGET_BYTES: usize = 64 << 20;
 
 /// 一条公式所有层加起来的像素上限（16 Mpx = 64 MB RGBA8）；超过时显示源码与 “formula too large”。
 pub(crate) const MAX_FORMULA_PIXELS: usize = 16 << 20;
+
+/// 一张 TikZ 图的像素上限（16 Mpx = 64 MB RGBA8，整个预算）；超过时显示 “picture too large” 错误框。
+pub(crate) const MAX_PICTURE_PIXELS: usize = 16 << 20;
+
+/// 下一个纹理归属 id（公式与图共用，进程内唯一）。
+static NEXT_ITEM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 分配一个公式或图的 id（纹理缓存的归属键）。示例：连续两次 -> `1`、`2`。
+pub(crate) fn next_item_id() -> u64 {
+    NEXT_ITEM_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 要光栅的东西：一条公式或一张 TikZ 图。
+#[derive(Clone)]
+pub(crate) enum RasterItem {
+    /// 公式（texpaint 覆盖率，正文颜色层可着色）。
+    Formula(Arc<Formula>),
+    /// TikZ 图（texpaint 的 PDF 成像模型，颜色按原作）。
+    Picture(Arc<Picture>),
+}
+
+impl RasterItem {
+    /// 归属 id。示例：`RasterItem::Formula(f).id()` -> `f.id`。
+    fn id(&self) -> u64 {
+        match self {
+            RasterItem::Formula(formula) => formula.id,
+            RasterItem::Picture(picture) => picture.id,
+        }
+    }
+
+    /// 归属的弱引用（失效后纹理可清掉）。示例：公式被丢掉后 `strong_count() == 0`。
+    fn owner(&self) -> Weak<dyn Any + Send + Sync> {
+        match self {
+            RasterItem::Formula(formula) => Arc::downgrade(formula) as Weak<dyn Any + Send + Sync>,
+            RasterItem::Picture(picture) => Arc::downgrade(picture) as Weak<dyn Any + Send + Sync>,
+        }
+    }
+
+    /// worker 上光栅它（公式 [`rasterize`]、图 [`rasterize_picture`]）。
+    /// 示例：图、scale 1.5、ppp 2 -> 一层预乘 RGBA 纹理。
+    pub(crate) fn rasterize(
+        &self,
+        fonts: &FontStore,
+        params: RasterParams,
+        ctx: &egui::Context,
+    ) -> Raster {
+        match self {
+            RasterItem::Formula(formula) => rasterize(fonts, formula, params, ctx),
+            RasterItem::Picture(picture) => rasterize_picture(fonts, picture, params, ctx),
+        }
+    }
+}
 
 /// 每 pt 的 sp 数（TeX 的定点单位）。
 const SP_PER_PT: f64 = 65536.0;
@@ -44,11 +103,11 @@ pub(crate) struct RasterParams {
     pub(crate) transfer: FontColorTransferFunction,
 }
 
-/// 纹理缓存的键：公式 id 加光栅参数的位模式。
+/// 纹理缓存的键：公式 / 图 id 加光栅参数的位模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RasterKey {
-    /// `Formula::id`。
-    formula: u64,
+    /// `Formula::id` 或 `Picture::id`（[`next_item_id`]）。
+    item: u64,
     /// `scale` 的位。
     scale: u32,
     /// `ppp` 的位。
@@ -58,10 +117,15 @@ pub(crate) struct RasterKey {
 }
 
 impl RasterKey {
-    /// 公式 `formula` 在 `params` 下的键。示例：同一公式、`ppp` 1 与 2 -> 两个不同的键。
-    pub(crate) fn new(formula: u64, params: RasterParams) -> RasterKey {
+    /// 归属 id（公式或图）。示例：`RasterKey::new(7, params).item()` -> 7。
+    pub(crate) fn item(&self) -> u64 {
+        self.item
+    }
+
+    /// 公式或图 `item` 在 `params` 下的键。示例：同一公式、`ppp` 1 与 2 -> 两个不同的键。
+    pub(crate) fn new(item: u64, params: RasterParams) -> RasterKey {
         RasterKey {
-            formula,
+            item,
             scale: params.scale.to_bits(),
             ppp: params.ppp.to_bits(),
             transfer: transfer_code(params.transfer),
@@ -90,16 +154,18 @@ pub(crate) struct RasterLayer {
     pub(crate) size_px: [u32; 2],
 }
 
-/// 一条公式在一组参数下的光栅结果。
+/// 一条公式或一张图在一组参数下的光栅结果。
 pub(crate) enum Raster {
-    /// 纹理层（按绘制顺序），以及字体里缺的字形数（缺的不画）。
+    /// 纹理层（按绘制顺序；没有墨迹的图没有层），以及没画出来的东西。
     Ready {
         /// 各层纹理。
         layers: Vec<RasterLayer>,
-        /// 缺字形数。
+        /// 缺字形数（缺的不画）。
         missing_glyphs: usize,
+        /// 图里画不了的指令（`PictureImage::unsupported`）；公式为空。
+        unsupported: Vec<String>,
     },
-    /// 像素超过 [`MAX_FORMULA_PIXELS`] 或一边超过 GPU 纹理上限：不画。
+    /// 像素超过上限（[`MAX_FORMULA_PIXELS`] / [`MAX_PICTURE_PIXELS`]）或一边超过 GPU 纹理上限：不画。
     TooLarge {
         /// 需要的像素数。
         pixels: u64,
@@ -127,8 +193,8 @@ pub(crate) struct RasterRequest {
     pub(crate) key: RasterKey,
     /// 光栅参数。
     pub(crate) params: RasterParams,
-    /// 要光栅的公式。
-    pub(crate) formula: Arc<Formula>,
+    /// 要光栅的公式或图。
+    pub(crate) item: RasterItem,
 }
 
 /// 缓存里的一条纹理。
@@ -139,8 +205,8 @@ struct Entry {
     bytes: usize,
     /// 最近一次被绘制的 egui pass 序号（只有绘制路径写）。
     last_used: Cell<u64>,
-    /// 所属公式；失效后条目可清掉。
-    formula: Weak<Formula>,
+    /// 所属公式或图；失效后条目可清掉。
+    owner: Weak<dyn Any + Send + Sync>,
     /// 光栅时的参数（沿用旧纹理时换算位置）。
     params: RasterParams,
 }
@@ -149,9 +215,9 @@ struct Entry {
 pub(crate) struct MathRasters {
     /// 已光栅的。
     entries: HashMap<RasterKey, Entry>,
-    /// 正在光栅的（去重），附所属公式与参数。
-    in_flight: HashMap<RasterKey, (Weak<Formula>, RasterParams)>,
-    /// 每条公式最近一次存入的纹理（`Formula::id` -> 键），新参数的纹理在途时沿用。
+    /// 正在光栅的（去重），附所属公式 / 图与参数。
+    in_flight: HashMap<RasterKey, (Weak<dyn Any + Send + Sync>, RasterParams)>,
+    /// 每条公式 / 每张图最近一次存入的纹理（id -> 键），新参数的纹理在途时沿用。
     latest: HashMap<u64, RasterKey>,
     /// `entries` 的总字节数。
     bytes: usize,
@@ -180,10 +246,10 @@ impl MathRasters {
         Some(&entry.raster)
     }
 
-    /// 公式 `formula` 最近一次存入的纹理层与它的光栅参数（新参数的纹理在途时绘制路径沿用它），
+    /// 公式或图 `item` 最近一次存入的纹理层与它的光栅参数（新参数的纹理在途时绘制路径沿用它），
     /// 并记下这一 pass 用过它。示例：亮色纹理已有、暗色在途 -> `Some((亮色层, 亮色参数))`；从没光栅过 -> `None`。
-    pub(crate) fn stale(&self, formula: u64, pass: u64) -> Option<(&[RasterLayer], RasterParams)> {
-        let entry = self.entries.get(self.latest.get(&formula)?)?;
+    pub(crate) fn stale(&self, item: u64, pass: u64) -> Option<(&[RasterLayer], RasterParams)> {
+        let entry = self.entries.get(self.latest.get(&item)?)?;
         let Raster::Ready { layers, .. } = &entry.raster else {
             return None;
         };
@@ -202,10 +268,8 @@ impl MathRasters {
         let mut out = Vec::new();
         for request in requests {
             if self.wants(&request.key) {
-                self.in_flight.insert(
-                    request.key,
-                    (Arc::downgrade(&request.formula), request.params),
-                );
+                self.in_flight
+                    .insert(request.key, (request.item.owner(), request.params));
                 out.push(request);
             }
         }
@@ -217,21 +281,21 @@ impl MathRasters {
         self.fonts.clone()
     }
 
-    /// handler：存入一份光栅结果（不在途的丢弃，例如公式已不在），清掉失效公式的纹理，再按 LRU
+    /// handler：存入一份光栅结果（不在途的丢弃，例如公式已不在），清掉失效公式 / 图的纹理，再按 LRU
     /// 淘汰到预算内（`pass` 与前一 pass 用过的不淘汰）。返回是否存入（存入后需要重画）。
     /// 示例：预算满、新纹理 1 MB -> 最久没画过的条目被释放，返回 `true`。
     pub(crate) fn accept(&mut self, key: RasterKey, raster: Raster, pass: u64) -> bool {
-        let Some((formula, params)) = self.in_flight.remove(&key) else {
+        let Some((owner, params)) = self.in_flight.remove(&key) else {
             return false;
         };
-        if formula.strong_count() == 0 {
+        if owner.strong_count() == 0 {
             return false;
         }
         self.entries
-            .retain(|_, entry| entry.formula.strong_count() > 0);
+            .retain(|_, entry| entry.owner.strong_count() > 0);
         let bytes = raster.bytes();
         if matches!(raster, Raster::Ready { .. }) {
-            self.latest.insert(key.formula, key);
+            self.latest.insert(key.item, key);
         }
         self.entries.insert(
             key,
@@ -239,7 +303,7 @@ impl MathRasters {
                 raster,
                 bytes,
                 last_used: Cell::new(pass),
-                formula,
+                owner,
                 params,
             },
         );
@@ -277,10 +341,21 @@ impl MathRasters {
 /// 太大时返回估算像素数（排版时据此显示源码，不留 strut）。
 /// 示例：宽 100、高 20 point，ppp 2 -> 8000 px，`None`；宽 9000 point -> `Some(..)`。
 pub(crate) fn too_large(size: FormulaSize, ppp: f32, max_side: usize) -> Option<u64> {
+    too_large_for(size, ppp, max_side, MAX_FORMULA_PIXELS)
+}
+
+/// 同 [`too_large`]，像素上限是 `limit`（图用 [`MAX_PICTURE_PIXELS`]）。
+/// 示例：4268 × 4268 point、ppp 1、上限 16 Mpx -> `Some(18_232_900)`。
+pub(crate) fn too_large_for(
+    size: FormulaSize,
+    ppp: f32,
+    max_side: usize,
+    limit: usize,
+) -> Option<u64> {
     let width = (size.width * ppp).ceil().max(0.0) as u64 + 2;
     let height = ((size.height + size.depth) * ppp).ceil().max(0.0) as u64 + 2;
     let pixels = width * height;
-    (pixels > MAX_FORMULA_PIXELS as u64 || width.max(height) > max_side as u64).then_some(pixels)
+    (pixels > limit as u64 || width.max(height) > max_side as u64).then_some(pixels)
 }
 
 /// worker 上光栅一条公式：texpaint 覆盖率 -> 每层 `ColorImage` -> `ctx.load_texture`。
@@ -338,6 +413,63 @@ pub(crate) fn rasterize(
         Raster::Ready {
             layers,
             missing_glyphs: painting.missing_glyphs,
+            unsupported: Vec::new(),
+        }
+    }))
+    .unwrap_or(Raster::Failed)
+}
+
+/// worker 上光栅一张 TikZ 图：`texpaint::render_picture`（字形来自内嵌 Type 1 字体）的预乘 RGBA
+/// 直接成一层纹理（不着色），偏移是图像左上角相对盒子参考点的物理像素；没有墨迹时没有层。
+/// 超过 [`MAX_PICTURE_PIXELS`] 或一边超过 GPU 纹理上限时 [`Raster::TooLarge`]，panic 时 [`Raster::Failed`]。
+/// 示例：`\draw (0,0) rectangle (2,1);`、scale 1.5、ppp 2 -> 一层约 173×87 px 的纹理。
+pub(crate) fn rasterize_picture(
+    fonts: &FontStore,
+    picture: &Picture,
+    params: RasterParams,
+    ctx: &egui::Context,
+) -> Raster {
+    let max_side = ctx.input(|input| input.max_texture_side);
+    catch_unwind(AssertUnwindSafe(|| {
+        let px_per_sp = f64::from(params.scale) * f64::from(params.ppp) / SP_PER_PT;
+        let image = match texpaint::render_picture(
+            &picture.ops,
+            &picture.mbox.fonts,
+            fonts,
+            px_per_sp,
+            MAX_PICTURE_PIXELS,
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                return Raster::TooLarge {
+                    pixels: error.pixels,
+                };
+            }
+        };
+        if image.width.max(image.height) as usize > max_side {
+            return Raster::TooLarge {
+                pixels: u64::from(image.width) * u64::from(image.height),
+            };
+        }
+        let size = [image.width as usize, image.height as usize];
+        let layers = if image.width == 0 || image.height == 0 {
+            Vec::new()
+        } else {
+            vec![RasterLayer {
+                texture: ctx.load_texture(
+                    format!("tikz-{}", picture.id),
+                    ColorImage::from_rgba_premultiplied(size, &image.rgba),
+                    TextureOptions::NEAREST,
+                ),
+                follows_text: false,
+                offset_px: [-image.origin.0, -image.origin.1],
+                size_px: [image.width, image.height],
+            }]
+        };
+        Raster::Ready {
+            layers,
+            missing_glyphs: image.missing_glyphs,
+            unsupported: image.unsupported,
         }
     }))
     .unwrap_or(Raster::Failed)

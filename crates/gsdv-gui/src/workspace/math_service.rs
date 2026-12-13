@@ -47,6 +47,9 @@ pub(crate) trait Typeset: fmt::Debug + Send + Sync + Sized + 'static {
 
     /// 盒子：两次结果的盒子相同时沿用旧结果（纹理随之保留）。
     fn mbox(&self) -> &MathBox;
+
+    /// 纹理缓存里的归属 id（`math_raster::next_item_id`）。示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64;
 }
 
 /// 链式键：前一项的键、本项源码与模式的哈希（见 `markdown_math::chain_key`）。

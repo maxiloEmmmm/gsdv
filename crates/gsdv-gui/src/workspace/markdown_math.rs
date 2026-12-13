@@ -180,6 +180,15 @@ impl<T: Typeset> MarkdownMath<T> {
         true
     }
 
+    /// 文档里有没有 id 为 `id` 的结果（排好的，或排版中沿用的旧结果）：纹理结果按它找归属文档。
+    /// 示例：图 7 排好在序号 0 -> `holds(7)` 为 `true`；`holds(8)` 为 `false`。
+    pub(crate) fn holds(&self, id: u64) -> bool {
+        self.slots.iter().any(|slot| match &slot.state {
+            MathState::Ready(item) | MathState::Pending { stale: Some(item) } => item.id() == id,
+            MathState::Pending { stale: None } | MathState::Failed(_) => false,
+        })
+    }
+
     /// 序号 `ordinal` 的公式怎么画。示例：排好的 -> `Ready`；没有这条（解析与状态不同步） -> `Pending`。
     pub(crate) fn view(&self, ordinal: usize) -> MathView<'_, T> {
         match self.slots.get(ordinal).map(|slot| &slot.state) {

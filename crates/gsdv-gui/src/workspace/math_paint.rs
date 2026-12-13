@@ -2,12 +2,14 @@
 //! （`math_raster`）；当前参数的纹理还没有时收集光栅请求，其间沿用同一公式的旧纹理（从没有过才不画）；
 //! 悬停显示源码，点击复制 `$源码$`。
 //!
-//! 一次预览绘制用一个 [`MathPaint`]：文档的公式状态、app 的纹理缓存（只读），以及这次绘制收集的
-//! 光栅请求（调用方在 `!ctx.will_discard()` 时投递成 `AppEvent::MathRaster`）。
+//! 一次预览绘制用一个 [`MathPaint`]（公式）和一个 `MathPaint<Picture>`（TikZ 图）：文档的状态、app 的纹理
+//! 缓存（只读，两者共用一个），以及这次绘制收集的光栅请求（调用方在 `!ctx.will_discard()` 时投递成
+//! `AppEvent::MathRaster`）。贴图、缺纹理时请求、沿用旧纹理的共同部分是 [`MathPaint::paint_item`]。
 
 use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_raster::{
-    MathRasters, Raster, RasterKey, RasterLayer, RasterParams, RasterRequest,
+    MathRasters, Raster, RasterItem, RasterKey, RasterLayer, RasterParams, RasterRequest,
+    next_item_id,
 };
 use crate::workspace::math_service::{MathTarget, Typeset};
 use eframe::egui::{
@@ -16,7 +18,6 @@ use eframe::egui::{
 };
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use texmath::MathBox;
 
@@ -25,9 +26,6 @@ const SP_PER_PT: f32 = 65536.0;
 
 /// 纹理的 UV：整张。
 const FULL_UV: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-
-/// 下一个公式 id（进程内唯一，纹理缓存按它归属）。
-static NEXT_FORMULA_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 一条排好的公式：TeX 的盒子，加一个进程内唯一的 id（纹理缓存的键）。
 #[derive(Debug)]
@@ -53,7 +51,7 @@ impl Formula {
     /// 包装盒子并分配 id。示例：两次 `Formula::new(b.clone())` -> 两个不同 id。
     pub(crate) fn new(mbox: MathBox) -> Formula {
         Formula {
-            id: NEXT_FORMULA_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_item_id(),
             mbox,
         }
     }
@@ -98,13 +96,18 @@ impl Typeset for Formula {
     fn mbox(&self) -> &MathBox {
         &self.mbox
     }
+
+    /// 示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
 }
 
-/// 一次预览绘制的公式上下文。
-pub(crate) struct MathPaint<'a> {
-    /// 文档的公式状态。
-    pub(crate) state: &'a MarkdownMath,
-    /// app 的公式纹理缓存（只读）。
+/// 一次预览绘制的公式（或 TikZ 图，`T = Picture`）上下文。
+pub(crate) struct MathPaint<'a, T = Formula> {
+    /// 文档的公式（图）状态。
+    pub(crate) state: &'a MarkdownMath<T>,
+    /// app 的 TeX 纹理缓存（只读，公式与图共用）。
     rasters: &'a MathRasters,
     /// egui 字形图集用的 transfer function（全局 style 的 `text_options`）。
     transfer: FontColorTransferFunction,
@@ -116,13 +119,13 @@ pub(crate) struct MathPaint<'a> {
     requests: RefCell<Vec<RasterRequest>>,
 }
 
-impl<'a> MathPaint<'a> {
-    /// 这一帧的公式上下文。示例：`MathPaint::new(&view.markdown_math, &app.math_rasters, ctx)`。
+impl<'a, T> MathPaint<'a, T> {
+    /// 这一帧的上下文。示例：`MathPaint::new(&view.markdown_math, &app.math_rasters, ctx)`。
     pub(crate) fn new(
-        state: &'a MarkdownMath,
+        state: &'a MarkdownMath<T>,
         rasters: &'a MathRasters,
         ctx: &egui::Context,
-    ) -> MathPaint<'a> {
+    ) -> MathPaint<'a, T> {
         MathPaint {
             state,
             rasters,
@@ -140,6 +143,55 @@ impl<'a> MathPaint<'a> {
     /// 绘制结束：交出收集的光栅请求。示例：两条可见公式还没纹理 -> 两条请求。
     pub(crate) fn into_requests(self) -> Vec<RasterRequest> {
         self.requests.into_inner()
+    }
+
+    /// 字形图集的 transfer function（公式的光栅参数用它）。示例：亮色主题 -> 全局 style 的值。
+    pub(crate) fn transfer(&self) -> FontColorTransferFunction {
+        self.transfer
+    }
+
+    /// 缓存里 `key` 的光栅结果（记下这一 pass 用过）。示例：图已光栅成太大 -> `Some(TooLarge { .. })`。
+    pub(crate) fn raster(&self, key: &RasterKey) -> Option<&'a Raster> {
+        self.rasters.get(key, self.pass)
+    }
+
+    /// 在 `origin`（参考点，已取整到物理像素）画 id 为 `id` 的公式或图在 `params` 下的纹理；正文颜色层用
+    /// `tint` 着色。当前参数的纹理还没有时收集一条请求（`item` 只在这时调用；在途的不重复），并沿用它最近一次
+    /// 的纹理（位置按新旧缩放换算）。返回画出的矩形（什么都没画时 `None`）与当前参数的光栅结果。
+    /// 示例：纹理就绪 -> `(Some(矩形), Some(Ready))`；刚排好 -> 一条请求，`(None, None)`。
+    pub(crate) fn paint_item(
+        &self,
+        painter: &Painter,
+        id: u64,
+        item: impl FnOnce() -> RasterItem,
+        params: RasterParams,
+        origin: Pos2,
+        tint: Color32,
+    ) -> (Option<Rect>, Option<&'a Raster>) {
+        let ppp = params.ppp;
+        let key = RasterKey::new(id, params);
+        let raster = self.rasters.get(&key, self.pass);
+        let hit = match raster {
+            Some(Raster::Ready { layers, .. }) => {
+                Some(paint_layers(painter, layers, origin, 1.0 / ppp, tint))
+            }
+            Some(Raster::TooLarge { .. } | Raster::Failed) => None,
+            None => {
+                if self.rasters.wants(&key) {
+                    self.requests.borrow_mut().push(RasterRequest {
+                        key,
+                        params,
+                        item: item(),
+                    });
+                }
+                // 新参数的纹理在途：沿用旧纹理（位置按新旧缩放换算），不闪空白。
+                self.rasters.stale(id, self.pass).map(|(layers, old)| {
+                    let points_per_px = params.scale / (old.scale * old.ppp);
+                    paint_layers(painter, layers, origin, points_per_px, tint)
+                })
+            }
+        };
+        (hit, raster)
     }
 }
 
@@ -203,30 +255,15 @@ pub(crate) fn paint_formula(
         ppp,
         transfer: math.transfer,
     };
-    let key = RasterKey::new(formula.id, params);
-    let raster = math.rasters.get(&key, math.pass);
-    let mut hit = box_rect;
-    match raster {
-        Some(Raster::Ready { layers, .. }) => {
-            hit = paint_layers(painter, layers, origin, 1.0 / ppp, tint);
-        }
-        Some(Raster::TooLarge { .. } | Raster::Failed) => {}
-        None => {
-            if math.rasters.wants(&key) {
-                math.requests.borrow_mut().push(RasterRequest {
-                    key,
-                    params,
-                    formula: formula.clone(),
-                });
-            }
-            // 新参数的纹理在途：沿用旧纹理（位置按新旧缩放换算），不闪空白。
-            if let Some((layers, old)) = math.rasters.stale(formula.id, math.pass) {
-                let points_per_px = scale / (old.scale * old.ppp);
-                hit = paint_layers(painter, layers, origin, points_per_px, tint);
-            }
-        }
-    }
-    let hit = hit.intersect(clip);
+    let (painted, raster) = math.paint_item(
+        painter,
+        formula.id,
+        || RasterItem::Formula(formula.clone()),
+        params,
+        origin,
+        tint,
+    );
+    let hit = painted.unwrap_or(box_rect).intersect(clip);
     if hit.width() <= 0.0 || hit.height() <= 0.0 {
         return;
     }
@@ -253,7 +290,7 @@ pub(crate) fn paint_formula(
 /// 在 `origin`（参考点）画一组纹理层，`points_per_px` 把纹理像素换成 point（当前参数时 = 1 / ppp）；
 /// 正文颜色层用 `tint` 着色，显式颜色层用白色。返回各层的并集矩形。
 /// 示例：一层 20×10 px、偏移 `(-1, -8)`、ppp 2 -> 矩形 `origin + (-0.5, -4)`，大小 10×5。
-fn paint_layers(
+pub(crate) fn paint_layers(
     painter: &Painter,
     layers: &[RasterLayer],
     origin: Pos2,
@@ -279,17 +316,33 @@ fn paint_layers(
     union
 }
 
-/// 光栅结果的附加说明。示例：缺 2 个字形 -> `"2 glyphs missing from the bundled fonts"`；正常 -> `None`。
-fn raster_note(raster: &Raster) -> Option<String> {
+/// 光栅结果的附加说明（悬停时显示）：缺字形数、图里画不了的指令（最多 3 条）、太大、画失败。
+/// 示例：缺 2 个字形 -> `"2 glyphs missing from the bundled fonts"`；图里有一条不支持 ->
+/// `"not drawn: image"`；正常 -> `None`。
+pub(crate) fn raster_note(raster: &Raster) -> Option<String> {
     match raster {
         Raster::Ready {
-            missing_glyphs: 0, ..
-        } => None,
-        Raster::Ready { missing_glyphs, .. } => Some(format!(
-            "{missing_glyphs} glyph{} missing from the bundled fonts",
-            if *missing_glyphs == 1 { "" } else { "s" }
-        )),
-        Raster::TooLarge { pixels } => Some(format!("formula too large ({pixels} px)")),
-        Raster::Failed => Some("formula could not be drawn".to_string()),
+            missing_glyphs,
+            unsupported,
+            ..
+        } => {
+            let mut notes = Vec::new();
+            if *missing_glyphs > 0 {
+                notes.push(format!(
+                    "{missing_glyphs} glyph{} missing from the bundled fonts",
+                    if *missing_glyphs == 1 { "" } else { "s" }
+                ));
+            }
+            if !unsupported.is_empty() {
+                let mut shown: Vec<&str> = unsupported.iter().take(3).map(String::as_str).collect();
+                if unsupported.len() > 3 {
+                    shown.push("…");
+                }
+                notes.push(format!("not drawn: {}", shown.join("; ")));
+            }
+            (!notes.is_empty()).then(|| notes.join("\n"))
+        }
+        Raster::TooLarge { pixels } => Some(format!("too large to draw ({pixels} px)")),
+        Raster::Failed => Some("could not be drawn".to_string()),
     }
 }
