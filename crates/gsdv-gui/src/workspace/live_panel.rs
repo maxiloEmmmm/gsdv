@@ -15,6 +15,8 @@ use crate::workspace::markdown_chart::{
     ChartRenderContext, MarkdownChartCommand, MarkdownCharts, PreparedChart,
 };
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
+use crate::workspace::math_paint::MathPaint;
+use crate::workspace::math_raster::{MathRasters, RasterRequest};
 use crate::workspace::math_service::{FormulaKey, FormulaResult};
 use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
 use crate::workspace::panel::host::PanelUiCommand;
@@ -1281,6 +1283,8 @@ pub(crate) struct PanelRenderOutput {
     pub events: Vec<LivePanelViewEvent>,
     /// 最早的动画帧（只用于唤醒）。
     pub next_frame: Option<Instant>,
+    /// 可见、还没有纹理的公式（app 投递成 `AppEvent::MathRaster`）。
+    pub math_requests: Vec<RasterRequest>,
 }
 
 impl PanelRenderOutput {
@@ -1305,6 +1309,8 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub images: LocalImages<'a>,
     pub now: Instant,
     pub mode: theme::ThemeMode,
+    /// app 的公式纹理缓存（只读；缺的纹理经 [`PanelRenderOutput::math_requests`] 请求）。
+    pub math_rasters: &'a MathRasters,
 }
 
 /// 面板状态点颜色。
@@ -1820,7 +1826,10 @@ fn render_markdown(
 ) {
     let chart_gpu = view.chart_gpu.clone();
     let focused = view.diagram_focus_in(key);
-    let math = view.math.as_ref().map(PanelMath::math);
+    let math = view
+        .math
+        .as_ref()
+        .map(|math| MathPaint::new(math.math(), ctx.math_rasters, ui.ctx()));
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1837,10 +1846,13 @@ fn render_markdown(
     // 公式状态是整个面板一份（块里的序号已按面板顺序编好）。
     let mut preview_ctx = markdown_preview::PreviewRenderContext {
         charts: Some(&mut chart_ctx),
-        math,
+        math: math.as_ref(),
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
+    if let Some(math) = math {
+        out.math_requests.extend(math.into_requests());
+    }
     for (id, command) in commands {
         out.events.push(LivePanelViewEvent::MarkdownChart {
             key: key.to_string(),

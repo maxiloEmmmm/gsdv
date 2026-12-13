@@ -15,10 +15,10 @@
 //!   x 取字形位置；基线按 epaint 的公式（`text_layout.rs` `galley_from_rows`）从正文字体的
 //!   ascent / 行高推出，与同一行正文字形的基线相同。
 
-use crate::workspace::math_paint::{self, Formula};
+use crate::workspace::math_paint::{self, Formula, FormulaSource, MathPaint};
 use eframe::egui::{
     self, Align, Color32, ColorImage, FontFamily, FontId, Galley, GlyphBitmap, GlyphRasterizer,
-    Painter, Pos2, RasterizedGlyph, TextFormat, text::LayoutJob,
+    Painter, Pos2, RasterizedGlyph, TextFormat, Ui, text::LayoutJob,
 };
 use std::sync::Arc;
 
@@ -101,9 +101,11 @@ pub(crate) fn strut_line_height(body: BodyMetrics, height: f32, depth: f32) -> f
 }
 
 /// 一个 strut 对应的公式与画法（按在 `LayoutJob` 里出现的顺序记录）。
-pub(crate) struct Strut {
+pub(crate) struct Strut<'s> {
     /// 排好的公式。
     pub(crate) formula: Arc<Formula>,
+    /// 公式的源码与序号（悬停、复制）。
+    pub(crate) source: FormulaSource<'s>,
     /// 每 TeX pt 的 egui point 数（正文字号 / 10）。
     pub(crate) scale: f32,
     /// 所在段落正文字体的度量（推基线用）。
@@ -114,7 +116,7 @@ pub(crate) struct Strut {
 
 /// 在 `job` 末尾加一个 strut 段：字号 = 量化后的公式宽度，行高按公式高深算，`valign = Center`。
 /// 示例：宽 21.3pt 的 `x^2` -> 段 `"\u{91}"`，`FontId(21.25, texmath-strut)`。
-pub(crate) fn append_strut(job: &mut LayoutJob, strut: &Strut) {
+pub(crate) fn append_strut(job: &mut LayoutJob, strut: &Strut<'_>) {
     let size = strut.formula.size(strut.scale);
     let format = TextFormat {
         font_id: FontId::new(strut_width(size.width), strut_family()),
@@ -144,9 +146,17 @@ pub(crate) fn strut_reference(
 }
 
 /// 在 `origin`（galley 画在屏幕上的原点）为每个 strut 画它的公式：第 n 个 [`STRUT_CHAR`] 字形对应
-/// `struts[n]`。参考点按物理像素取整（公式与正文一样落在像素格上）。
+/// `struts[n]`。参考点由 `paint_formula` 取整到物理像素（公式与正文一样落在像素格上）。
+/// `painter` 决定裁剪（表格单元格用裁到格子的 painter），`ui` 给悬停与点击。
 /// 示例：`a $x^2$ b` 排成一行 -> 在 `a ` 之后画 `x^2`，`x` 的底边在正文基线上。
-pub(crate) fn paint_struts(painter: &Painter, origin: Pos2, galley: &Galley, struts: &[Strut]) {
+pub(crate) fn paint_struts(
+    ui: &Ui,
+    painter: &Painter,
+    math: &MathPaint<'_>,
+    origin: Pos2,
+    galley: &Galley,
+    struts: &[Strut<'_>],
+) {
     if struts.is_empty() {
         return;
     }
@@ -158,11 +168,16 @@ pub(crate) fn paint_struts(painter: &Painter, origin: Pos2, galley: &Galley, str
                 return;
             };
             let at = strut_reference(row.pos, row.size.y, glyph.pos.x, strut.body, ppp);
-            let at = Pos2::new(
-                ((origin.x + at.x) * ppp).round() / ppp,
-                ((origin.y + at.y) * ppp).round() / ppp,
+            math_paint::paint_formula(
+                ui,
+                painter,
+                math,
+                &strut.formula,
+                origin + at.to_vec2(),
+                strut.scale,
+                strut.color,
+                strut.source,
             );
-            math_paint::paint_formula(painter, &strut.formula, at, strut.scale, strut.color);
         }
     }
 }

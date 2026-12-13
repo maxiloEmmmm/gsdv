@@ -27,6 +27,8 @@ markdoc = { path = "../markdoc" }
 texmath = { path = "../texmath" }
 # The TeX runtime (LaTeX sources, TFMs) embedded in the binary: the snapshot formulas start from.
 texbundle = { path = "../texbundle" }
+# Formula glyph outlines (Type 1) rasterized into coverage images for the formula textures.
+texpaint = { path = "../texpaint" }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"

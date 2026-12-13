@@ -499,6 +499,8 @@ impl GsdvGuiApp {
                 generation,
                 reason,
             } => self.apply_math_unavailable(target, generation, reason),
+            AppEvent::MathRaster(requests) => self.apply_math_raster(requests),
+            AppEvent::MathRastered { key, raster } => self.apply_math_rastered(key, raster),
 
             AppEvent::DocumentLoaded {
                 ws,

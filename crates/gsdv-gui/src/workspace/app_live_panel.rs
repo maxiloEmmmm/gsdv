@@ -385,6 +385,7 @@ impl GsdvGuiApp {
             },
             now: Instant::now(),
             mode: theme::current_mode(),
+            math_rasters: &self.math_rasters,
         };
         let Some(panels) = self
             .ctl
@@ -500,6 +501,7 @@ impl GsdvGuiApp {
             },
             now: Instant::now(),
             mode: theme::current_mode(),
+            math_rasters: &self.math_rasters,
         };
         let open = modal.show(
             ctx,
@@ -650,6 +652,7 @@ impl GsdvGuiApp {
         for event in out.events {
             self.queue_frontend_event(AppEvent::LivePanelView(event));
         }
+        self.queue_math_raster(ctx, out.math_requests);
     }
 }
 

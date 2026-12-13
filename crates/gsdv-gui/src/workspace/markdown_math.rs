@@ -122,17 +122,25 @@ impl MarkdownMath {
         Some((self.generation, formulas))
     }
 
-    /// 合并排版结果：键与序号上的键相同且还在排版中的条目换成结果。返回是否有条目变化
+    /// 合并排版结果：键与序号上的键相同且还在排版中的条目换成结果。盒子与旧结果相同时沿用旧的
+    /// `Arc`（同一个 `Formula::id`，纹理不用重新光栅）。返回是否有条目变化
     /// （变化可能改变行高与块高，调用方让预览重新测量）。
     /// 示例：`[(k1, Ok(f))]`，序号 0 的键是 k1 且 Pending -> Ready，返回 `true`。
     pub(crate) fn apply_typeset(&mut self, results: Vec<(FormulaKey, FormulaResult)>) -> bool {
         let mut changed = false;
         for (slot, (key, result)) in self.slots.iter_mut().zip(results) {
-            if slot.key != key || !matches!(slot.state, MathState::Pending { .. }) {
+            let MathState::Pending { stale } = &mut slot.state else {
+                continue;
+            };
+            if slot.key != key {
                 continue;
             }
+            let stale = stale.take();
             slot.state = match result {
-                Ok(formula) => MathState::Ready(formula),
+                Ok(formula) => MathState::Ready(match stale {
+                    Some(old) if old.mbox == formula.mbox => old,
+                    _ => formula,
+                }),
                 Err(error) => MathState::Failed(error),
             };
             changed = true;
