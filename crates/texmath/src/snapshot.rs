@@ -10,9 +10,7 @@ use rtex::host::{ErrorRecord, FileSystem, MemFiles, OutputTarget, Terminal};
 use rtex::main_program::install_jump_out_hook;
 use rtex::prelude::*;
 
-/// The preamble of the formula corpus's reference (the corpus README),
-/// in effect: `article`, the AMS packages, `mathtools`, `bm`, `\mathscr`, `xcolor`,
-/// `cancel`, and Computer Modern OT1 text fonts.
+/// The text of [`DEFAULT_PREAMBLE`], for `concat!`.
 ///
 /// `\mathscr` (Ralph Smith's Formal Script, the `rsfs` fonts) is declared
 /// here instead of loading `mathrsfs.sty` and its `ursfs.fd`: those two
@@ -22,7 +20,9 @@ use rtex::prelude::*;
 /// at mathrsfs's place in the package list, so the math family numbers
 /// and every box are the same as with the package (all 818 corpus
 /// samples and `\mathscr` at 14 sizes compared, box trees and errors).
-pub const DEFAULT_PREAMBLE: &str = r"\documentclass{article}
+macro_rules! default_preamble {
+    () => {
+        r"\documentclass{article}
 \usepackage{amsmath,amssymb,mathtools,bm}
 \DeclareFontFamily{U}{rsfs}{\skewchar\font127 }
 \DeclareFontShape{U}{rsfs}{m}{n}{<5><6>rsfs5<7>rsfs7<8><9><10><10.95><12><14.4><17.28><20.74><24.88>rsfs10}{}
@@ -34,7 +34,39 @@ pub const DEFAULT_PREAMBLE: &str = r"\documentclass{article}
 \renewcommand\sfdefault{cmss}
 \renewcommand\ttdefault{cmtt}
 \pagestyle{empty}
-";
+"
+    };
+}
+
+/// The preamble of the formula corpus's reference (the corpus README),
+/// in effect: `article`, the AMS packages, `mathtools`, `bm`, `\mathscr`
+/// (declared, see `default_preamble!`), `xcolor`, `cancel`, and Computer
+/// Modern OT1 text fonts.
+pub const DEFAULT_PREAMBLE: &str = default_preamble!();
+
+/// [`DEFAULT_PREAMBLE`] with PGF/TikZ (CTAN's pgf, unmodified) and the
+/// TikZ libraries that pictures written by people and LLMs use most.
+/// PGF's system layer is `pgfsys-dvipdfmx.def`: its drawing
+/// instructions are PDF content-stream operators in `\special{pdf:…}`,
+/// and it needs no primitive besides `\special` (rtex README, "PGF/TikZ").
+/// Without `\pgfsysdriver` PGF would take `pgfsys-dvips.def`
+/// (`pgfsys-\Gin@driver`, graphics' `dvips.def`), PostScript specials.
+/// Libraries belong here: `\usetikzlibrary` inside a picture's group
+/// loses the library's local definitions when the group ends, while the
+/// library stays marked as loaded.
+pub const TIKZ_PREAMBLE: &str = concat!(
+    default_preamble!(),
+    r"\def\pgfsysdriver{pgfsys-dvipdfmx.def}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,arrows,bending,positioning,calc,through,
+  intersections,shapes.geometric,shapes.misc,shapes.arrows,
+  shapes.multipart,shapes.symbols,shapes.callouts,
+  decorations.pathmorphing,decorations.pathreplacing,decorations.markings,
+  decorations.text,backgrounds,fit,matrix,chains,scopes,graphs,quotes,
+  angles,patterns,shadings,fadings,shadows,plotmarks,automata,trees,
+  mindmap,petri,3d,svg.path,babel}
+"
+);
 
 /// Name of the format in the snapshot's own files while it loads.
 const FORMAT_FILE: &str = "texmath.fmt";

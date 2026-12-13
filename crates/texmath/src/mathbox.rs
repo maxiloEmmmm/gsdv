@@ -15,6 +15,9 @@ pub struct MathBox {
     pub root: Node,
     /// The fonts that glyphs refer to by index.
     pub fonts: Vec<Font>,
+    /// The texts of the `\special`s that [`NodeKind::Special`] nodes refer
+    /// to by index, as §1368 `special_out` writes them to a DVI file.
+    pub specials: Vec<String>,
 }
 
 /// A TFM font as TeX loaded it (§549).
@@ -72,6 +75,11 @@ pub enum NodeKind {
     },
     /// A kern (`kern_node`).
     Kern,
+    /// A `\special` (§1341 `whatsit_node` of subtype `special_node`),
+    /// which takes no space; a graphics driver's drawing instructions
+    /// (PGF's `pgfsys` drivers) are specials at the current point.
+    /// Index into [`MathBox::specials`].
+    Special(usize),
     /// A node that takes no space in the drawing (or, for `Math`, only
     /// its width).
     Other(OtherKind),
@@ -113,7 +121,8 @@ pub enum OtherKind {
     Math,
     /// `penalty_node`.
     Penalty,
-    /// `whatsit_node` (`\write`, `\special`, …).
+    /// `whatsit_node` other than a `\special` (`\write`, `\openout`,
+    /// `\closeout`, language).
     Whatsit,
     /// `mark_node`.
     Mark,
@@ -149,6 +158,15 @@ impl MathBox {
     pub fn font_of(&self, node: &Node) -> Option<&Font> {
         match node.kind {
             NodeKind::Glyph { font, .. } => self.fonts.get(font),
+            _ => None,
+        }
+    }
+
+    /// The text of a special node, `None` for other nodes.
+    /// Example: the node of `\special{pdf:code 0 g}` -> `Some("pdf:code 0 g")`.
+    pub fn special_of(&self, node: &Node) -> Option<&str> {
+        match node.kind {
+            NodeKind::Special(i) => self.specials.get(i).map(String::as_str),
             _ => None,
         }
     }

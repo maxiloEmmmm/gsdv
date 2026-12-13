@@ -197,7 +197,7 @@ fn glyph_fonts(b: &MathBox) -> Vec<&str> {
         .into_iter()
         .filter_map(|d| match d {
             DrawItem::Glyph { font, .. } => Some(b.fonts[font].name.as_str()),
-            DrawItem::Rule { .. } => None,
+            DrawItem::Rule { .. } | DrawItem::Special { .. } => None,
         })
         .collect()
 }

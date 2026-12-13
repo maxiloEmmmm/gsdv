@@ -45,11 +45,21 @@ pub enum DrawItem {
         /// Height (positive).
         height: i32,
     },
+    /// A `\special` at the current point `(x, y)` (§1368 `special_out`
+    /// synchronizes `h` and `v` before it writes the text).
+    Special {
+        /// The current point's `h`.
+        x: i32,
+        /// The current point's `v`.
+        y: i32,
+        /// Index into [`MathBox::specials`].
+        special: usize,
+    },
 }
 
 impl MathBox {
-    /// Every glyph and rule of the formula in drawing order (§620, §624,
-    /// §633). Rules whose width or total height is not positive are left
+    /// Every glyph, rule and special of the formula in drawing order
+    /// (§620, §624, §633, §1366). Rules whose width or total height is not positive are left
     /// out, as TeX does; rule leaders are one rule over their glue; box
     /// leaders repeat their box over the glue as `hlist_out`/`vlist_out`
     /// do (§626–§628, §635–§637: aligned, centered, expanded).
@@ -75,6 +85,11 @@ fn node_items(n: &Node, px: i32, py: i32, frame: Frame, out: &mut Vec<DrawItem>)
             code: *code,
         }),
         NodeKind::Rule => push_rule(n, x, y, out),
+        NodeKind::Special(special) => out.push(DrawItem::Special {
+            x,
+            y,
+            special: *special,
+        }),
         NodeKind::Glue {
             leaders: Some(l), ..
         } => match l.content {

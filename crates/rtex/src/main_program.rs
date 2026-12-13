@@ -111,10 +111,13 @@ impl Globals {
             {
                 self.bad = 14;
             }
-            if FONT_BASE < MIN_QUARTERWORD || FONT_MAX > MAX_QUARTERWORD {
+            // web2c's tex.ch: font numbers may exceed max_quarterword;
+            // max_font_max bounds them (tex.web: `font_max>max_quarterword`
+            // is 15, `font_max>font_base+256` is 16)
+            if MAX_FONT_MAX < MIN_HALFWORD || MAX_FONT_MAX > MAX_HALFWORD {
                 self.bad = 15;
             }
-            if FONT_MAX > FONT_BASE + 256 {
+            if FONT_MAX > FONT_BASE + MAX_FONT_MAX {
                 self.bad = 16;
             }
             if SAVE_SIZE > MAX_HALFWORD || MAX_STRINGS > MAX_HALFWORD {

@@ -101,6 +101,7 @@ sp for sp:
 | `Inline` | `\setbox0\hbox{$tex$}` |
 | `Display` | `\setbox0\vbox{\hsize=\linewidth` zero `\parskip` and display skips `\noindent \[tex\]}` |
 | `Display`, source starts with a top-level display environment (below) | `\setbox0\vbox{… \noindent tex}` (the environment as it is) |
+| `Text` (e.g. a `tikzpicture`) | `\setbox0\hbox{tex\unskip}`: `\unskip` takes off the space that the end of the source's last line makes (§362) |
 
 Top-level display environments: `equation`, `align`, `gather`,
 `multline`, `flalign`, `alignat`, `eqnarray` (also starred) and
@@ -116,6 +117,9 @@ a terminal line given by the host (`Globals::host_terminal_line`), is
 ```
 \setbox0\hbox{$\texmathinput texmathsrc $\texmathfence}\texmathclose\texmathend
 ```
+
+(`Text`: `\setbox0\hbox{\texmathinput texmathsrc \texmathfence\unskip}…`;
+the fence expands to nothing, so `\unskip` meets the space's glue.)
 
 - `\texmathfence` is an `\outer` macro that expands to nothing. A macro at
   the formula's end that reads arguments past the placement's first
@@ -145,17 +149,19 @@ formula is a box (a group). The kernel puts `\l@ngrel@x` before their
 `\DeclareRobustCommand` keep TeX's scoping.
 
 Input: tabs and carriage returns become blanks (offsets are kept; LaTeX
-gives `^^I` catcode 10, and `\r\n` ends a line). Bytes 128–255 are legal
+gives `^^I` catcode 10, and `\r\n` ends a line; rtex itself reads tabs
+too, as files such as PGF's need). Bytes 128–255 are legal
 input characters (rtex's 8-bit input), so LaTeX's UTF-8 support handles
 Unicode: a character LaTeX knows typesets, others give LaTeX's
 `Unicode character … not set up for use with LaTeX` error.
 
 ## MathBox
 
-`MathBox { root: Node, fonts: Vec<Font> }` is plain data. Every `Node`
-has a `kind` — `HBox`, `VBox`, `Glyph { font, code }`, `Rule`,
-`Glue { leaders }`, `Kern`, `Other(Math | Penalty | Whatsit | Mark |
-Insert | Adjust | Discretionary | Unset)` — a reference point `(x, y)`
+`MathBox { root: Node, fonts: Vec<Font>, specials: Vec<String> }` is
+plain data. Every `Node` has a `kind` — `HBox`, `VBox`,
+`Glyph { font, code }`, `Rule`, `Glue { leaders }`, `Kern`,
+`Special(index)`, `Other(Math | Penalty | Whatsit | Mark | Insert |
+Adjust | Discretionary | Unset)` — a reference point `(x, y)`
 relative to its parent box's reference point, and `width`, `height`,
 `depth`, all in sp. Positions follow `hlist_out` and `vlist_out`
 (§619–§637): glue set with TeX's rounding of the running total
@@ -165,11 +171,17 @@ box, positioned for one copy, as the glue's child; the tree does not
 replicate it). `x` grows to the right, `y`
 downwards; a node occupies `[x, x+width] × [y-height, y+depth]` (vertical
 glue and kerns: their top, extending `depth` down). Fonts carry the TFM
-name, design size and size.
+name, design size and size. A `\special` (a whatsit of subtype
+`special_node`, §1341; graphics drivers such as PGF's draw through them)
+is `Special(i)` at the current point, with its text in `specials[i]`
+exactly as §1368 `special_out` would write it to the DVI file
+(`show_token_list` into the string pool); other whatsits are
+`Other(Whatsit)`.
 
 - `MathBox::draw_list()` flattens the tree into `DrawItem::Glyph { x, y,
-  font, code }` (baseline-left) and `DrawItem::Rule { x, y, width, height }`
-  (top-left) in absolute sp, in drawing order. Rules TeX would not draw
+  font, code }` (baseline-left), `DrawItem::Rule { x, y, width, height }`
+  (top-left) and `DrawItem::Special { x, y, special }` (the current point)
+  in absolute sp, in drawing order. Rules TeX would not draw
   (non-positive width or total height) are left out; rule leaders are one
   rule over their glue; box leaders repeat their box over the glue as
   `hlist_out`/`vlist_out` ship them (§626–§628, §635–§637: aligned copies
@@ -261,6 +273,53 @@ with that one:
   watchdog thread through the interrupt handle after 200 ms: Fatal
   `Interruption (time limit)` within 2 s, then `\frac{a}{b}` has the
   reference's size, also after a stale signal raised between calls.
+
+## TikZ
+
+`TIKZ_PREAMBLE` is `DEFAULT_PREAMBLE` plus CTAN's unmodified PGF/TikZ
+3.1.12 (rtex README, "PGF/TikZ") with `\def\pgfsysdriver{pgfsys-dvipdfmx.def}`
+and 37 TikZ libraries (`arrows.meta`, `positioning`, `calc`,
+`shapes.*`, `decorations.*`, `backgrounds`, `fit`, `matrix`,
+`automata`, `quotes`, `angles`, `intersections`, `patterns`,
+`shadings`, `fadings`, `shadows`, `3d`, …). It is a separate snapshot
+(`Snapshot::new(fmt, files, TIKZ_PREAMBLE)`, with pgf's files in
+`files` under their plain names, e.g. `tikz.sty`,
+`tikzlibrarycalc.code.tex`), so formula sessions do not pay for PGF.
+Pictures are typeset with `Mode::Text`: the `MathBox` holds the
+picture's box with PGF's drawing instructions as `Special` nodes.
+
+- Driver: PGF on rtex would choose `pgfsys-dvips.def` (PostScript
+  specials); the snapshot takes `pgfsys-dvipdfmx.def`, whose specials
+  are PDF content-stream operators (`pdf:code 0 0 m 56.69 28.35 l S`),
+  text boxes in `pdf:btrans matrix …`/`pdf:etrans`. Neither needs a
+  primitive besides `\special`.
+- Libraries belong in the preamble: `\usetikzlibrary` inside a picture
+  (a group) loses the library's local definitions at the group's end,
+  while PGF marks the library as loaded for good.
+- PGF caches arrow tips and numbers shadings, patterns and fadings
+  document-wide, so the same picture set again in the same document can
+  give other specials (and an empty `\glue` less) than in a new one, as
+  in LaTeX. Shadings, patterns and fadings define their XObjects in
+  PGF's page box `\pgfutil@abb` for the next `\shipout`, not in the
+  picture's box.
+- Costs (release build, `rtex_tikz_corpus.sh`): snapshot 0.27–0.32 s
+  (formulas: 0.06 s); new engine 7–10 ms; restore 8–9 ms; typesetting a
+  picture 9–10 ms on average (241 pictures, a new document each);
+  resident memory 10–14 MiB for the snapshot and 10–14 MiB per further
+  engine (formulas: 7–10 MiB). At the end of a TikZ document TeX has
+  used 757 558 words of `mem` (LaTeX's formula snapshot: 333 816) and
+  37 204 multiletter control sequences (17 693).
+
+Acceptance (`tests/e2e/third_party/rtex_tikz_corpus.sh`, example
+`tikz_corpus`): 241 pictures (`~/.cache/gsdv-work/tex-ref/tikz/`: paths,
+styles, arrows, nodes and shapes, positioning, calc, matrices,
+`\foreach`, trees, graphs, automata, decorations, backgrounds, fit,
+shadings, patterns, basic-layer `pgfpicture`s and LLM-style diagrams),
+each in a new document, with `pgfsys-dvipdfmx.def` and with
+`pgfsys-dvips.def`: 241/241 typeset, 241/241 have the Tectonic
+reference's wd/ht/dp to the sp, and 241/241 have the same glyphs,
+rules and specials (text and position in sp, in order) as the box the
+reference ships out.
 
 ## Limits
 

@@ -14,11 +14,15 @@
 #     \input@path and only texsys.cfg could set it. The working directory
 #     is the one place both primitives search.
 #   - TeXfonts/*.tfm: TEX_font_area (§514, §563).
-#   - not copied: MANIFEST.tsv, and language.dat: it is TeX Live's full
-#     list (about 80 languages whose pattern files are not part of the
-#     material); without it hyphen.cfg falls back to hyphen.tex for
-#     \language0 (english), which is the first entry of TeX Live's
-#     hyphen-base language.dat.
+#   - not copied: MANIFEST.tsv. language.dat is TeX Live's full list
+#     (about 80 languages whose pattern files are not part of the
+#     material); the tree gets its head up to the english block
+#     (`english hyphen.tex` and its synonyms), the first entry of TeX
+#     Live's hyphen-base language.dat. hyphen.cfg then loads hyphen.tex
+#     as \language0 the way TeX Live's formats do, which also sets
+#     \lefthyphenmin=2 \righthyphenmin=3 (without language.dat its
+#     fallback leaves them at INITEX's 0, and paragraphs, e.g. in TikZ
+#     nodes with `text width`, hyphenate differently).
 # The format is $LATEX_RUN/tree/latex.fmt; rtex_corpus.sh typesets in the
 # same tree.
 #
@@ -55,6 +59,9 @@ for f in "$src"/*; do
     *) [ -f "$f" ] && cp "$f" "$tree/" ;;
   esac
 done
+sed -n '1,/^=american$/p' "$src/language.dat" > "$tree/language.dat"
+grep -q '^english hyphen.tex' "$tree/language.dat" ||
+  { echo "FAIL rtex_latex_format: no english entry in $src/language.dat"; exit 1; }
 cp "$src"/TeXfonts/*.tfm "$tree/TeXfonts/"
 
 # INITEX, extended mode, no terminal: an error stops the run (§71: the

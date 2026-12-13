@@ -1,0 +1,456 @@
+//! Acceptance run of texmath with PGF/TikZ on the TikZ corpus (driven by
+//! `tests/e2e/third_party/rtex_tikz_corpus.sh`).
+//!
+//! Usage: `tikz_corpus --corpus DIR --tree DIR --out DIR [--driver dvipdfmx,dvips] [--only ID,ID]`
+//! - `--corpus`: `corpus.jsonl` and `reference-<driver>.jsonl` (Tectonic
+//!   reference: box sizes and the drawing items of the shipped box);
+//! - `--tree`: the LaTeX tree of `rtex_latex_format.sh` with CTAN's pgf
+//!   files flattened into it; its files and `TeXfonts/*.tfm` are loaded
+//!   into memory and the format is built there (`build_format`);
+//! - `--out`: `summary-<driver>.txt` and `results-<driver>.jsonl`.
+//!
+//! For each driver a snapshot is made from `TIKZ_PREAMBLE` (the pgfsys
+//! driver substituted), and every sample is typeset with `Mode::Text` in
+//! a new document (`begin_document`), as the reference typesets each in
+//! its own. Gates: every sample typesets; its wd/ht/dp equal the
+//! reference's to the sp; its glyphs, rules and specials (texts and
+//! positions) equal those of the reference's DVI, item by item.
+//!
+//! Example: `tikz_corpus --corpus ~/.cache/gsdv-work/tex-ref/tikz --tree
+//! tikz/run/tree --out tikz/run/texmath` -> summaries, exit status 0 when
+//! accepted.
+
+#[allow(dead_code)]
+#[path = "corpus/json.rs"]
+mod json;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use texmath::{
+    DrawItem, Engine, MathBox, MathError, MemFiles, Mode, Snapshot, TIKZ_PREAMBLE, build_format,
+};
+
+/// One corpus sample (`corpus.jsonl`).
+struct Sample {
+    /// Sample id, e.g. `tikz-001`.
+    id: String,
+    /// `group/kind`, e.g. `path/line`.
+    category: String,
+    /// The picture's source.
+    tex: String,
+}
+
+/// One drawing item, as the reference writes it and as texmath's draw
+/// list gives it (sp, relative to the box's reference point, `y` down).
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Item {
+    /// A character: font name, size, code, baseline-left position.
+    Glyph(String, i64, i64, i64, i64),
+    /// A rule: top-left corner, width, height.
+    Rule(i64, i64, i64, i64),
+    /// A special: position and text.
+    Special(i64, i64, String),
+}
+
+impl std::fmt::Display for Item {
+    /// One line per item. Example: `Special(0, 0, "pdf:bcontent")` -> `s 0 0 pdf:bcontent`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Item::Glyph(n, s, c, x, y) => write!(f, "g {n} {s} {c} {x} {y}"),
+            Item::Rule(x, y, w, h) => write!(f, "r {x} {y} {w} {h}"),
+            Item::Special(x, y, t) => write!(f, "s {x} {y} {t}"),
+        }
+    }
+}
+
+/// Width, height, depth in sp.
+type Dims = (i64, i64, i64);
+
+/// The reference's result for one sample.
+struct Reference {
+    /// XeTeX typeset it without error.
+    ok: bool,
+    /// The first error, if any.
+    error: Option<String>,
+    /// The box's dimensions.
+    dims: Option<Dims>,
+    /// The drawing items of the shipped box.
+    items: Vec<Item>,
+}
+
+/// Reads a JSON Lines file. Example: two lines -> two values.
+fn read_jsonl(path: &Path) -> Vec<json::Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| json::parse(l).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+        .collect()
+}
+
+/// A string member. Example: `{"id":"x"}`, `"id"` -> `"x"`.
+fn str_of(v: &json::Value, key: &str) -> Option<String> {
+    v.get(key).and_then(|x| x.as_str()).map(str::to_string)
+}
+
+/// An item of the reference (`["g", font, size, code, x, y]`,
+/// `["r", x, y, w, h]`, `["s", x, y, text]`).
+/// Example: `["r",0,-5,10,5]` -> `Item::Rule(0, -5, 10, 5)`.
+fn item_of(v: &json::Value) -> Item {
+    let json::Value::Arr(a) = v else {
+        panic!("item is not an array")
+    };
+    let n = |k: usize| a[k].as_i64().expect("number");
+    match a[0].as_str() {
+        Some("g") => Item::Glyph(a[1].as_str().unwrap().to_string(), n(2), n(3), n(4), n(5)),
+        Some("r") => Item::Rule(n(1), n(2), n(3), n(4)),
+        Some("s") => Item::Special(n(1), n(2), a[3].as_str().unwrap().to_string()),
+        k => panic!("item kind {k:?}"),
+    }
+}
+
+/// The reference file of one driver: its preamble and the records by id.
+/// Example: `reference-dvipdfmx.jsonl` -> `(preamble, [(id, ref), ..])`.
+fn read_reference(path: &Path) -> (String, Vec<(String, Reference)>) {
+    let lines = read_jsonl(path);
+    let preamble = str_of(&lines[0], "preamble").expect("meta line with the preamble");
+    let refs = lines[1..]
+        .iter()
+        .map(|v| {
+            let dims = match (v.get("wd"), v.get("ht"), v.get("dp")) {
+                (Some(w), Some(h), Some(d)) => Some((
+                    w.as_i64().unwrap(),
+                    h.as_i64().unwrap(),
+                    d.as_i64().unwrap(),
+                )),
+                _ => None,
+            };
+            let items = match v.get("items") {
+                Some(json::Value::Arr(a)) => a.iter().map(item_of).collect(),
+                _ => Vec::new(),
+            };
+            (
+                str_of(v, "id").unwrap(),
+                Reference {
+                    ok: v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false),
+                    error: str_of(v, "error"),
+                    dims,
+                    items,
+                },
+            )
+        })
+        .collect();
+    (preamble, refs)
+}
+
+/// texmath's drawing items of a box (draw list, fonts and specials
+/// resolved). Example: `\hbox{x}` -> `[Glyph("cmr10", 655360, 120, 0, 0)]`.
+fn items_of(b: &MathBox) -> Vec<Item> {
+    b.draw_list()
+        .into_iter()
+        .map(|d| match d {
+            DrawItem::Glyph { x, y, font, code } => {
+                let f = &b.fonts[font];
+                Item::Glyph(
+                    f.name.clone(),
+                    f.size as i64,
+                    code as i64,
+                    x as i64,
+                    y as i64,
+                )
+            }
+            DrawItem::Rule {
+                x,
+                y,
+                width,
+                height,
+            } => Item::Rule(x as i64, y as i64, width as i64, height as i64),
+            DrawItem::Special { x, y, special } => {
+                Item::Special(x as i64, y as i64, b.specials[special].clone())
+            }
+        })
+        .collect()
+}
+
+/// The TeX tree's files as TeX opens them: the top-level files (minus
+/// run artifacts and the format) and `TeXfonts/*.tfm`.
+/// Example: `tree/tikz.sty` -> key `tikz.sty`.
+fn load_tree(tree: &Path) -> MemFiles {
+    let mut files = MemFiles::new();
+    let mut add = |dir: &Path, prefix: &str| {
+        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let p = e.expect("dir entry").path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
+                .iter()
+                .any(|x| name.ends_with(x));
+            if p.is_file() && !skip {
+                let data = std::fs::read(&p).expect("read");
+                files.insert(format!("{prefix}{name}"), Arc::from(data));
+            }
+        }
+    };
+    add(tree, "");
+    add(&tree.join("TeXfonts"), "TeXfonts/");
+    files
+}
+
+/// Resident memory of this process in KiB (`ps -o rss=`). Example: `Some(120000)`.
+fn rss_kib() -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// MiB between two `rss_kib` readings. Example: `(Some(1024), Some(3072))` -> `"2.0"`.
+fn mib(a: Option<u64>, b: Option<u64>) -> String {
+    match (a, b) {
+        (Some(a), Some(b)) => format!("{:.1}", (b as f64 - a as f64) / 1024.0),
+        _ => "?".to_string(),
+    }
+}
+
+/// A one-line description of a typeset result.
+/// Example: `Err(Error(d))` -> `"Error: Undefined control sequence"`.
+fn describe(r: &Result<MathBox, MathError>) -> String {
+    match r {
+        Ok(b) => format!("Ok {} {} {}", b.width(), b.height(), b.depth()),
+        Err(MathError::Incomplete(d)) => format!("Incomplete: {}", d.message),
+        Err(MathError::Error(d)) => format!("Error: {}", d.message),
+        Err(MathError::Fatal(d)) => format!("Fatal: {}", d.message),
+    }
+}
+
+/// The verdict of one sample against the reference: `None` when equal,
+/// else the reason. Example: equal boxes -> `None`.
+fn verdict(r: &Result<MathBox, MathError>, reference: &Reference) -> Option<String> {
+    let b = match r {
+        Ok(b) => b,
+        Err(_) => return Some(describe(r)),
+    };
+    if !reference.ok {
+        return Some(format!(
+            "reference failed ({})",
+            reference.error.as_deref().unwrap_or("?")
+        ));
+    }
+    let dims = (b.width() as i64, b.height() as i64, b.depth() as i64);
+    if Some(dims) != reference.dims {
+        return Some(format!("dims {dims:?} != reference {:?}", reference.dims));
+    }
+    let items = items_of(b);
+    if items != reference.items {
+        let k = items
+            .iter()
+            .zip(&reference.items)
+            .position(|(a, b)| a != b)
+            .unwrap_or(items.len().min(reference.items.len()));
+        let show = |v: &[Item]| v.get(k).map_or("<none>".to_string(), |i| i.to_string());
+        return Some(format!(
+            "items differ at {k} of {}/{}: texmath `{}` reference `{}`",
+            items.len(),
+            reference.items.len(),
+            show(&items),
+            show(&reference.items)
+        ));
+    }
+    None
+}
+
+/// Runs the corpus with one pgfsys driver; returns `true` when accepted.
+/// Example: `run_driver("dvipdfmx", ..)` -> summary in `out/summary-dvipdfmx.txt`.
+fn run_driver(
+    driver: &str,
+    samples: &[Sample],
+    corpus: &Path,
+    fmt: &Arc<[u8]>,
+    files: &MemFiles,
+    out: &Path,
+    lines: &mut Vec<String>,
+) -> bool {
+    let preamble = TIKZ_PREAMBLE.replace("pgfsys-dvipdfmx.def", &format!("pgfsys-{driver}.def"));
+    let (ref_preamble, refs) = read_reference(&corpus.join(format!("reference-{driver}.jsonl")));
+    let mut ok = true;
+    lines.push(format!("== driver pgfsys-{driver}.def"));
+    if ref_preamble != preamble {
+        lines.push("reference preamble differs from TIKZ_PREAMBLE [FAIL]".to_string());
+        return false;
+    }
+
+    let rss_s = rss_kib();
+    let t = Instant::now();
+    let snapshot = match Snapshot::new(fmt.clone(), files.clone(), &preamble) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            lines.push(format!("snapshot: {e} [FAIL]"));
+            if let texmath::SnapshotError::Preamble(errs) = &e {
+                for r in errs.iter().take(5) {
+                    lines.push(format!("  {}", r.message));
+                }
+            }
+            return false;
+        }
+    };
+    let snapshot_ms = t.elapsed().as_secs_f64() * 1e3;
+    let rss0 = rss_kib();
+    let t = Instant::now();
+    let mut engine = Engine::new(snapshot.clone());
+    let new_ms = t.elapsed().as_secs_f64() * 1e3;
+    let rss1 = rss_kib();
+    let further = Engine::new(snapshot.clone());
+    let rss2 = rss_kib();
+    drop(further);
+    let restores = 10;
+    let t = Instant::now();
+    for _ in 0..restores {
+        engine.begin_document();
+    }
+    let restore_ms = t.elapsed().as_secs_f64() * 1e3 / restores as f64;
+
+    let mut results = String::new();
+    let (mut typeset, mut sized, mut exact) = (0, 0, 0);
+    let mut failures = Vec::new();
+    let mut typeset_ms = 0.0;
+    let mut fresh: Vec<Result<MathBox, MathError>> = Vec::new();
+    for s in samples {
+        let Some(reference) = refs.iter().find(|(id, _)| *id == s.id).map(|(_, r)| r) else {
+            failures.push(format!("{} no reference", s.id));
+            continue;
+        };
+        engine.begin_document();
+        let t = Instant::now();
+        let r = engine.typeset(&s.tex, Mode::Text);
+        typeset_ms += t.elapsed().as_secs_f64() * 1e3;
+        if let Ok(b) = &r {
+            typeset += 1;
+            if reference.dims == Some((b.width() as i64, b.height() as i64, b.depth() as i64)) {
+                sized += 1;
+            }
+        }
+        let v = verdict(&r, reference);
+        if v.is_none() {
+            exact += 1;
+        } else {
+            failures.push(format!("{} [{}] {}", s.id, s.category, v.clone().unwrap()));
+        }
+        let _ = writeln!(
+            results,
+            "{{\"id\":{},\"result\":{},\"verdict\":{}}}",
+            json::quote(&s.id),
+            json::quote(&describe(&r)),
+            v.map_or("null".to_string(), |x| json::quote(&x))
+        );
+        fresh.push(r);
+    }
+
+    // The same samples one after the other in one document (no restore):
+    // how many give the fresh document's result. PGF numbers its
+    // shadings, patterns and fadings globally, so a difference is not an
+    // error; reported only.
+    engine.begin_document();
+    let t = Instant::now();
+    let differ: Vec<&str> = samples
+        .iter()
+        .zip(&fresh)
+        .filter(|(s, f)| engine.typeset(&s.tex, Mode::Text) != **f)
+        .map(|(s, _)| s.id.as_str())
+        .collect();
+    let same = samples.len() - differ.len();
+    let seq_ms = t.elapsed().as_secs_f64() * 1e3;
+    std::fs::write(out.join(format!("results-{driver}.jsonl")), results).expect("write results");
+
+    let n = samples.len();
+    let gate = |b: bool| if b { "ok" } else { "FAIL" };
+    lines.push(format!(
+        "typeset without error : {typeset}/{n} [{}]",
+        gate(typeset == n)
+    ));
+    lines.push(format!(
+        "wd/ht/dp = reference  : {sized}/{n} [{}]",
+        gate(sized == n)
+    ));
+    lines.push(format!(
+        "items (glyphs, rules, specials with text and position) = reference: {exact}/{n} [{}]",
+        gate(exact == n)
+    ));
+    ok &= typeset == n && sized == n && exact == n;
+    for f in &failures {
+        lines.push(format!("  {f}"));
+    }
+    lines.push(format!(
+        "one document, no restores: {same}/{n} equal the fresh document's result (reported only; \
+         differ: {})",
+        differ.join(" ")
+    ));
+    lines.push(format!(
+        "timings: snapshot {snapshot_ms:.0} ms; new engine {new_ms:.1} ms; restore {restore_ms:.1} ms; \
+         typeset {:.2} ms per picture (fresh document); {:.2} ms per picture in one document",
+        typeset_ms / n.max(1) as f64,
+        seq_ms / n.max(1) as f64
+    ));
+    lines.push(format!(
+        "resident memory: snapshot {} MiB; first engine {} MiB; each further engine {} MiB",
+        mib(rss_s, rss0),
+        mib(rss0, rss1),
+        mib(rss1, rss2)
+    ));
+    ok
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let corpus = PathBuf::from(arg("--corpus").expect("--corpus DIR"));
+    let tree = PathBuf::from(arg("--tree").expect("--tree DIR"));
+    let out = PathBuf::from(arg("--out").expect("--out DIR"));
+    let drivers: Vec<String> = arg("--driver")
+        .unwrap_or_else(|| "dvipdfmx,dvips".to_string())
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    let only: Vec<String> = arg("--only")
+        .map(|s| s.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    std::fs::create_dir_all(&out).expect("mkdir out");
+
+    let mut samples: Vec<Sample> = read_jsonl(&corpus.join("corpus.jsonl"))
+        .iter()
+        .map(|v| Sample {
+            id: str_of(v, "id").unwrap(),
+            category: str_of(v, "category").unwrap(),
+            tex: str_of(v, "tex").unwrap(),
+        })
+        .collect();
+    if !only.is_empty() {
+        samples.retain(|s| only.contains(&s.id));
+    }
+
+    let files = load_tree(&tree);
+    let t = Instant::now();
+    let fmt = build_format(&files, "latex.ltx").unwrap_or_else(|e| {
+        eprintln!("in-memory format: {e}");
+        std::process::exit(2)
+    });
+    let mut lines = vec![format!(
+        "TikZ corpus: {} samples; format built in memory in {:.0} ms",
+        samples.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    )];
+    let mut ok = true;
+    for d in &drivers {
+        ok &= run_driver(d, &samples, &corpus, &fmt, &files, &out, &mut lines);
+    }
+    let summary = lines.join("\n") + "\n";
+    print!("{summary}");
+    std::fs::write(out.join("summary.txt"), summary).expect("write summary");
+    std::process::exit(if ok { 0 } else { 1 });
+}

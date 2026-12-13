@@ -101,6 +101,11 @@ impl Globals {
     /// Example: `("story","",".tex")` -> `name_of_file="story.tex"`.
     pub fn pack_file_name(&mut self, n: i32, a: i32, e: i32) {
         let mut k = 0;
+        let len = [a, n, e]
+            .iter()
+            .map(|&s| self.str_start[s + 1] - self.str_start[s])
+            .sum();
+        self.alloc_name_of_file(len);
         for s in [a, n, e] {
             for j in self.str_start[s]..self.str_start[s + 1] {
                 self.append_to_name(&mut k, self.str_pool[j] as i32);
@@ -111,9 +116,9 @@ impl Globals {
         } else {
             self.name_length = FILE_NAME_SIZE;
         }
-        for k in self.name_length + 1..=FILE_NAME_SIZE {
-            self.name_of_file[k] = b' ';
-        }
+        // tex.web pads name_of_file[name_length+1..file_name_size] with
+        // blanks; here the array ends at the name (tex.ch), and nothing
+        // reads past name_length
     }
 
     /// §523 `pack_buffered_name`: `name_of_file` from the first `n`
@@ -124,6 +129,7 @@ impl Globals {
             b = a + FILE_NAME_SIZE - n - 1 - FORMAT_EXT_LENGTH;
         }
         let mut k = 0;
+        self.alloc_name_of_file(n + (b - a + 1) + FORMAT_EXT_LENGTH);
         for j in 1..=n {
             let c = self.xord[TEX_FORMAT_DEFAULT[j as usize - 1] as i32];
             self.append_to_name(&mut k, c);
@@ -140,9 +146,7 @@ impl Globals {
         } else {
             self.name_length = FILE_NAME_SIZE;
         }
-        for k in self.name_length + 1..=FILE_NAME_SIZE {
-            self.name_of_file[k] = b' ';
-        }
+        // no blank padding (see pack_file_name)
     }
 
     /// §524 `open_fmt_file`: opens the format named after `&` on the first
@@ -389,6 +393,16 @@ impl Globals {
         }
         self.first = self.cur_input.limit_field + 1;
         self.cur_input.loc_field = self.cur_input.start_field;
+    }
+
+    /// §519/§523 (web2c tex.ch) a fresh `name_of_file` for a name of
+    /// `len` characters: tex.web's `packed array[1..file_name_size]`
+    /// holds at most `file_name_size` of them; with TeX Live's
+    /// `file_name_size=maxint` the array is allocated for each name
+    /// (`xmalloc_array(ASCII_code, len)`).
+    /// Example: `alloc_name_of_file(9)` before packing `story.tex` -> `name_of_file[1..9]`.
+    fn alloc_name_of_file(&mut self, len: i32) {
+        self.name_of_file = PArray::new(1, len.clamp(1, FILE_NAME_SIZE), b' ');
     }
 
     /// §519 `append_to_name(#)`: one character of `name_of_file`.
