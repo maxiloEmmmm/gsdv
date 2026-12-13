@@ -139,12 +139,12 @@ done
 }
 
 for _ in $(seq 1 100); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg '[◐◓◑◒]' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg '[◐◓◑◒]' >/dev/null
+tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F -e '◐' -e '◓' -e '◑' -e '◒' >/dev/null
 
 touch "$move_file"
 while [[ ! -f "$done_file" ]]; do
@@ -164,8 +164,8 @@ position="$(tmux -L "$socket_name" display-message -p -t "$target" '#{cursor_x},
 }
 
 tmux -L "$socket_name" pipe-pane -t "$target"
-begin_count="$(LC_ALL=C rg -a -o -F $'\033[?2026h' "$raw_output" | wc -l)"
-end_count="$(LC_ALL=C rg -a -o -F $'\033[?2026l' "$raw_output" | wc -l)"
+begin_count="$(LC_ALL=C grep -a -o -F $'\033[?2026h' "$raw_output" | wc -l)"
+end_count="$(LC_ALL=C grep -a -o -F $'\033[?2026l' "$raw_output" | wc -l)"
 [[ "$begin_count" -gt 0 && "$begin_count" -eq "$end_count" ]] || {
   echo "FAIL: synchronized frame count begin=$begin_count end=$end_count" >&2
   exit 1

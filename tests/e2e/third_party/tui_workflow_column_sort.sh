@@ -77,12 +77,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -91,7 +91,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/nul
 tui_quick_action "$socket_name" "$target" Workflow
 for _ in $(seq 1 300); do
   pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
-  if rg -F 'a-repo' <<<"$pane" >/dev/null && rg -F 'alpha' <<<"$pane" >/dev/null; then
+  if grep -F 'a-repo' <<<"$pane" >/dev/null && grep -F 'alpha' <<<"$pane" >/dev/null; then
     break
   fi
   sleep 0.02
@@ -100,7 +100,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '10-alpha' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '10-alpha' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -110,7 +110,7 @@ tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;45;2m'
 
 for _ in $(seq 1 200); do
   pane="$(tmux -L "$socket_name" capture-pane -p -t "$target")"
-  if sed -n '2p' <<<"$pane" | rg '10-alpha.*10-alpha' >/dev/null; then
+  if sed -n '2p' <<<"$pane" | grep '10-alpha.*10-alpha' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -120,29 +120,29 @@ line_one="$(sed -n '2p' <<<"$pane")"
 line_two="$(sed -n '3p' <<<"$pane")"
 line_three="$(sed -n '4p' <<<"$pane")"
 
-rg 'Root.*alpha.*10-alpha.*10-alpha' <<<"$line_one" >/dev/null || {
+grep 'Root.*alpha.*10-alpha.*10-alpha' <<<"$line_one" >/dev/null || {
   printf 'FAIL: first rows are not sorted: %s\n' "$line_one" >&2
   exit 1
 }
-rg 'a-repo.*middle.*20-middle.*20-middle' <<<"$line_two" >/dev/null || {
+grep 'a-repo.*middle.*20-middle.*20-middle' <<<"$line_two" >/dev/null || {
   printf 'FAIL: second rows are not sorted: %s\n' "$line_two" >&2
   exit 1
 }
-rg 'z-repo.*zulu.*30-zulu.*30-zulu' <<<"$line_three" >/dev/null || {
+grep 'z-repo.*zulu.*30-zulu.*30-zulu' <<<"$line_three" >/dev/null || {
   printf 'FAIL: third rows are not sorted: %s\n' "$line_three" >&2
   exit 1
 }
 
 tmux -L "$socket_name" pipe-pane -t "$target"
-LC_ALL=C rg -a -F '48;2;30;64;175mRoot' "$raw_output" >/dev/null || {
+LC_ALL=C grep -a -F '48;2;30;64;175mRoot' "$raw_output" >/dev/null || {
   echo 'FAIL: selected Repo row is not visibly highlighted' >&2
   exit 1
 }
-LC_ALL=C rg -a -F '48;2;30;64;175malpha' "$raw_output" >/dev/null || {
+LC_ALL=C grep -a -F '48;2;30;64;175malpha' "$raw_output" >/dev/null || {
   echo 'FAIL: selected Project row is not visibly highlighted' >&2
   exit 1
 }
-LC_ALL=C rg -a -F '48;2;30;64;175m10-alpha' "$raw_output" >/dev/null || {
+LC_ALL=C grep -a -F '48;2;30;64;175m10-alpha' "$raw_output" >/dev/null || {
   echo 'FAIL: selected Task row is not visibly highlighted' >&2
   exit 1
 }

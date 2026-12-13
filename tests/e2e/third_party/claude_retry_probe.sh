@@ -28,7 +28,7 @@ cp -- "$source_binary" "$probe_binary"
 chmod 700 "$probe_binary"
 ln -s -- "$probe_binary" "$fixture/claude"
 "$patcher" "$fixture/claude"
-"$patcher" "$fixture/claude" | rg -q '^Already patched:'
+"$patcher" "$fixture/claude" | grep -q '^Already patched:'
 [[ -L "$fixture/claude" ]]
 cmp -s -- "$source_binary" "$probe_binary.retry-original"
 [[ ! -e "$probe_binary.retry-original.1" ]]

@@ -58,7 +58,8 @@ touch "$workspace/services/api/gsdv-spec/root.md" \
     "$workspace/services/api/vendor/ignored/gsdv-spec/dead.root.md" \
     "$workspace/tools/plain/nested/gsdv-spec/a1b2.root.md"
 
-mapfile -t discovered < <(scan "$workspace")
+discovered=()
+while IFS= read -r line || [[ -n "$line" ]]; do discovered+=("$line"); done < <(scan "$workspace")
 [[ "${#discovered[@]}" -eq 2 ]] || {
     printf 'expected 2 nested workflows, found %s\n' "${#discovered[@]}" >&2
     exit 1

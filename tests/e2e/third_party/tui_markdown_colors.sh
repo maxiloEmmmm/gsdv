@@ -99,12 +99,12 @@ tmux -L "$socket_name" new-session -d -x 120 -y 60 -s "$session_name" \
 tmux -L "$socket_name" pipe-pane -O -t "$target" "cat >'$raw_output'"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null || {
   echo 'FAIL: TUI main view did not become ready' >&2
   exit 1
 }
@@ -112,7 +112,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '[Ctrl+Q]' >/dev/nul
 # SGR mouse coordinates are one-based: open Dir, workspace root, then README.md.
 tui_quick_action "$socket_name" "$target" Dir
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Root' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Root' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -120,7 +120,7 @@ done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'README.md' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'README.md' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -129,12 +129,12 @@ tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Code palette fixture.' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Code palette fixture.' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Code palette fixture.' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Code palette fixture.' >/dev/null || {
   tmux -L "$socket_name" capture-pane -p -t "$target" >&2 || true
   echo 'FAIL: Markdown preview did not load' >&2
   exit 1
@@ -142,7 +142,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Code palette fixtur
 
 # Shared parse options: CJK-friendly emphasis, footnotes and smart punctuation lose no text.
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F 'Footnote body fixture.' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Footnote body fixture.' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -163,59 +163,59 @@ for expected in \
   'Code fixture `$HOME/x` stays code.' \
   'Glued fixture $a$b stays text.' \
   '[^n]: Footnote body fixture.'; do
-  rg -F -- "$expected" <<<"$preview" >/dev/null || {
+  grep -F -- "$expected" <<<"$preview" >/dev/null || {
     printf '%s\n' "$preview" >&2
     echo "FAIL: preview misses: $expected" >&2
     exit 1
   }
 done
-if rg -F -- '**' <<<"$preview" >/dev/null; then
+if grep -F -- '**' <<<"$preview" >/dev/null; then
   printf '%s\n' "$preview" >&2
   echo 'FAIL: bold beside CJK punctuation kept literal **' >&2
   exit 1
 fi
 # Formulas: the TUI shows a bold `[公式@gui]` (inline in the flow, display math on its own line)
 # and never the LaTeX source; prices, shell variables, code spans and `$a$b` are not math.
-rg -F -- '[公式@gui]' <<<"$preview" | rg -v -F -e 'Inline math' -e '前文' -e '后文' >/dev/null || {
+grep -F -- '[公式@gui]' <<<"$preview" | grep -v -F -e 'Inline math' -e '前文' -e '后文' >/dev/null || {
   printf '%s\n' "$preview" >&2
   echo 'FAIL: display math is not on its own [公式@gui] line' >&2
   exit 1
 }
-if rg -F -e '\frac' -e '\pi' -e '$x^2' -e '$$' <<<"$preview" >/dev/null; then
+if grep -F -e '\frac' -e '\pi' -e '$x^2' -e '$$' <<<"$preview" >/dev/null; then
   printf '%s\n' "$preview" >&2
   echo 'FAIL: TUI shows formula source' >&2
   exit 1
 fi
-LC_ALL=C rg -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[公式@gui]' "$raw_output" >/dev/null || {
+LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[公式@gui]' "$raw_output" >/dev/null || {
   echo 'FAIL: [公式@gui] is not bold' >&2
   exit 1
 }
 # TikZ: a ```tikz block is one bold `[TikZ@gui]` line (markdoc::tikz), never its source.
-rg -x -- ' *\[TikZ@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
+grep -x -- ' *\[TikZ@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
   printf '%s\n' "$preview" >&2
   echo 'FAIL: ```tikz block is not a [TikZ@gui] line of its own' >&2
   exit 1
 }
-if rg -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' <<<"$preview" >/dev/null; then
+if grep -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' <<<"$preview" >/dev/null; then
   printf '%s\n' "$preview" >&2
   echo 'FAIL: TUI shows TikZ source' >&2
   exit 1
 fi
-LC_ALL=C rg -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[TikZ@gui]' "$raw_output" >/dev/null || {
+LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[TikZ@gui]' "$raw_output" >/dev/null || {
   echo 'FAIL: [TikZ@gui] is not bold' >&2
   exit 1
 }
 
-LC_ALL=C rg -a -F $'\033[0;1;38;2;96;165;250;48;2;11;16;22mPalette heading' "$raw_output" >/dev/null
-LC_ALL=C rg -a -F $'\033[0;38;2;163;174;187;48;2;11;16;22mBody palette fixture.' "$raw_output" >/dev/null
-LC_ALL=C rg -a -F $'\033[0;38;2;145;164;183;48;2;11;16;22m│ Muted palette fixture.' "$raw_output" >/dev/null
-LC_ALL=C rg -a -F $'\033[0;38;2;147;172;202;48;2;11;16;22mCode palette fixture.' "$raw_output" >/dev/null
+LC_ALL=C grep -a -F $'\033[0;1;38;2;96;165;250;48;2;11;16;22mPalette heading' "$raw_output" >/dev/null
+LC_ALL=C grep -a -F $'\033[0;38;2;163;174;187;48;2;11;16;22mBody palette fixture.' "$raw_output" >/dev/null
+LC_ALL=C grep -a -F $'\033[0;38;2;145;164;183;48;2;11;16;22m│ Muted palette fixture.' "$raw_output" >/dev/null
+LC_ALL=C grep -a -F $'\033[0;38;2;147;172;202;48;2;11;16;22mCode palette fixture.' "$raw_output" >/dev/null
 
-if LC_ALL=C rg -a -F $'38;2;226;232;240;48;2;11;16;22mBody palette fixture.' "$raw_output" >/dev/null; then
+if LC_ALL=C grep -a -F $'38;2;226;232;240;48;2;11;16;22mBody palette fixture.' "$raw_output" >/dev/null; then
   echo 'FAIL: Markdown body still uses the old bright color' >&2
   exit 1
 fi
-if LC_ALL=C rg -a -F $'38;2;45;212;191;48;2;11;16;22mCode palette fixture.' "$raw_output" >/dev/null; then
+if LC_ALL=C grep -a -F $'38;2;45;212;191;48;2;11;16;22mCode palette fixture.' "$raw_output" >/dev/null; then
   echo 'FAIL: Markdown code still uses the old saturated color' >&2
   exit 1
 fi
@@ -224,16 +224,16 @@ fi
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1m'
 for _ in $(seq 1 200); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '# Palette heading' >/dev/null; then
+  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '# Palette heading' >/dev/null; then
     break
   fi
   sleep 0.02
 done
-tmux -L "$socket_name" capture-pane -p -t "$target" | rg -F '# Palette heading' >/dev/null || {
+tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '# Palette heading' >/dev/null || {
   echo 'FAIL: Markdown editor did not open' >&2
   exit 1
 }
 tmux -L "$socket_name" pipe-pane -t "$target"
-LC_ALL=C rg -a -F $'\033[0;38;2;163;174;187;48;2;11;16;22m# Palette heading' "$raw_output" >/dev/null
+LC_ALL=C grep -a -F $'\033[0;38;2;163;174;187;48;2;11;16;22m# Palette heading' "$raw_output" >/dev/null
 
 printf 'PASS: TUI Markdown preview and editor use the shared dark palette\n'
