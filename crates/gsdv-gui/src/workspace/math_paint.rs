@@ -49,7 +49,8 @@ impl Formula {
                     width,
                     height,
                 } => Some([x, y, x + width, y + height]),
-                DrawItem::Glyph { .. } => None,
+                // 字形另按 TFM 外框画（`glyph_rects`）；其余（TikZ 的 special）不属于公式。
+                _ => None,
             })
             .collect();
         Formula {

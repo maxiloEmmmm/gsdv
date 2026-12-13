@@ -272,8 +272,14 @@ pub(crate) fn render_blocks_with_heading_offsets(
     width: f32,
     mode: theme::ThemeMode,
 ) -> Vec<f32> {
-    render_blocks_with_metrics(ui, blocks, width, mode, &mut PreviewRenderContext::default())
-        .heading_offsets
+    render_blocks_with_metrics(
+        ui,
+        blocks,
+        width,
+        mode,
+        &mut PreviewRenderContext::default(),
+    )
+    .heading_offsets
 }
 
 /// Renders pre-parsed Markdown blocks and records block positions.
@@ -836,7 +842,16 @@ fn render_blocks_range(
         let block_top = (ui.cursor().top() - origin_y).max(0.0);
         match block {
             MarkdownBlock::Paragraph(spans) => {
-                render_inline(ui, spans, width, BODY_SIZE, false, Align::LEFT, mode, ctx.math);
+                render_inline(
+                    ui,
+                    spans,
+                    width,
+                    BODY_SIZE,
+                    false,
+                    Align::LEFT,
+                    mode,
+                    ctx.math,
+                );
             }
             MarkdownBlock::Heading { level, spans } => {
                 ui.add_space(if *level == 1 { 4.0 } else { 2.0 });
@@ -853,16 +868,7 @@ fn render_blocks_range(
                 );
             }
             MarkdownBlock::List(list) => {
-                render_list(
-                    ui,
-                    list,
-                    width,
-                    mode,
-                    depth,
-                    heading_offsets,
-                    origin_y,
-                    ctx,
-                );
+                render_list(ui, list, width, mode, depth, heading_offsets, origin_y, ctx);
             }
             MarkdownBlock::CodeBlock { language, text } => {
                 render_code_block(ui, language.as_deref(), text, width, mode);
@@ -1372,8 +1378,16 @@ fn table_row_height(
                 }
             }
             let inner_width = (*column_width - padding.x * 2.0).max(48.0);
-            let (job, _) =
-                inline_layout_job(&spans, inner_width, 14.0, false, Align::LEFT, mode, ui, math);
+            let (job, _) = inline_layout_job(
+                &spans,
+                inner_width,
+                14.0,
+                false,
+                Align::LEFT,
+                mode,
+                ui,
+                math,
+            );
             ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y
         })
         .fold(0.0, f32::max);
@@ -1497,7 +1511,10 @@ fn inline_layout_job(
                     span_font_family(ui, true, span.style.strong || heading),
                 )
             } else {
-                FontId::new(size, span_font_family(ui, false, span.style.strong || heading))
+                FontId::new(
+                    size,
+                    span_font_family(ui, false, span.style.strong || heading),
+                )
             },
             color: if code && !(heading || span.style.link.is_some()) {
                 inline_code_text_color(mode)

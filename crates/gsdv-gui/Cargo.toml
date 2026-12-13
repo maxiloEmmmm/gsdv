@@ -25,6 +25,8 @@ crossterm = "0.29"
 markdoc = { path = "../markdoc" }
 # Formula typesetting (LaTeX box trees) for `$…$` / `$$…$$` in the Markdown preview.
 texmath = { path = "../texmath" }
+# The TeX runtime (LaTeX sources, TFMs) embedded in the binary: the snapshot formulas start from.
+texbundle = { path = "../texbundle" }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"

@@ -28,7 +28,11 @@ fn advance(ctx: &egui::Context, chr: char, width: f32) -> f32 {
     let mut found = None;
     let mut output = ctx.run_ui(Default::default(), |ui| {
         let mut job = LayoutJob::default();
-        job.append("a", 0.0, TextFormat::simple(FontId::proportional(15.0), Color32::WHITE));
+        job.append(
+            "a",
+            0.0,
+            TextFormat::simple(FontId::proportional(15.0), Color32::WHITE),
+        );
         job.append(
             &chr.to_string(),
             0.0,
@@ -38,7 +42,11 @@ fn advance(ctx: &egui::Context, chr: char, width: f32) -> f32 {
                 ..Default::default()
             },
         );
-        job.append("b", 0.0, TextFormat::simple(FontId::proportional(15.0), Color32::WHITE));
+        job.append(
+            "b",
+            0.0,
+            TextFormat::simple(FontId::proportional(15.0), Color32::WHITE),
+        );
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
         found = galley
             .rows

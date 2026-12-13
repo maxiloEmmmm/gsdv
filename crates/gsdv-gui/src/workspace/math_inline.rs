@@ -41,7 +41,8 @@ pub fn strut_family() -> FontFamily {
 /// 示例：`ctx.add_glyph_rasterizer(strut_rasterizer())`；之后字号 37.25 的 strut 前进 37.25 pt。
 pub fn strut_rasterizer() -> GlyphRasterizer {
     GlyphRasterizer::new("gsdv::texmath-strut", |request| {
-        let ours = matches!(request.family, FontFamily::Name(name) if name.as_ref() == STRUT_FAMILY);
+        let ours =
+            matches!(request.family, FontFamily::Name(name) if name.as_ref() == STRUT_FAMILY);
         if !ours || request.cluster.chars().ne([STRUT_CHAR]) {
             return None;
         }

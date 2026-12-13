@@ -167,16 +167,9 @@ pub(super) fn render_layout(
     ctx: &mut PreviewRenderContext<'_, '_>,
 ) {
     match block {
-        LayoutBlock::Row(row) => render_row(
-            ui,
-            row,
-            width,
-            mode,
-            depth,
-            heading_offsets,
-            origin_y,
-            ctx,
-        ),
+        LayoutBlock::Row(row) => {
+            render_row(ui, row, width, mode, depth, heading_offsets, origin_y, ctx)
+        }
         LayoutBlock::Plain(blocks) => {
             ui.vertical(|ui| {
                 ui.set_width(width);

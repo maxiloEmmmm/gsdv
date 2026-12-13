@@ -130,10 +130,20 @@ fn strut_does_not_break_before_following_ideographic_full_stop() {
     let wide = 30.0;
     let (galley, _) = layout(&ctx, |ctx| {
         let probe = ctx.fonts_mut(|fonts| {
-            fonts.layout_no_wrap("中文中文".into(), FontId::proportional(BODY), Color32::WHITE)
+            fonts.layout_no_wrap(
+                "中文中文".into(),
+                FontId::proportional(BODY),
+                Color32::WHITE,
+            )
         });
         let wrap = probe.size().x + wide + 2.0;
-        job_with_strut(ctx, "中文中文", formula(wide / 1.5, 7.0, 0.0), "。后文", wrap)
+        job_with_strut(
+            ctx,
+            "中文中文",
+            formula(wide / 1.5, 7.0, 0.0),
+            "。后文",
+            wrap,
+        )
     });
     let (strut_row, _) = find(&galley, STRUT_CHAR);
     let row = &galley.rows[strut_row];
@@ -152,7 +162,10 @@ fn strut_does_not_break_before_following_ideographic_full_stop() {
             .map(|row| row.glyphs.iter().map(|g| g.chr).collect::<String>())
             .collect::<Vec<_>>()
     );
-    assert!(strut_row > 0, "the CJK text before the strut breaks normally");
+    assert!(
+        strut_row > 0,
+        "the CJK text before the strut breaks normally"
+    );
 }
 
 #[test]
@@ -166,7 +179,11 @@ fn row_height_covers_scaled_formula_height_and_depth() {
     let (_, strut) = find(&galley, STRUT_CHAR);
     let reference = strut_reference(row.pos, row.size.y, strut.pos.x, body, 1.0);
     let scale = BODY / 10.0;
-    assert!(row.size.y >= (ht + dp) * scale, "row {} too low", row.size.y);
+    assert!(
+        row.size.y >= (ht + dp) * scale,
+        "row {} too low",
+        row.size.y
+    );
     assert!(
         reference.y - ht * scale >= row.pos.y - 0.5,
         "formula top {} above row top {}",
@@ -189,7 +206,7 @@ fn strut_baseline_equals_text_glyph_baseline_on_the_same_row() {
         let (galley, body) = layout(&ctx, |ctx| {
             job_with_strut(ctx, "a", formula(10.0, 20.0, 7.0), "b", f32::INFINITY)
         });
-            let (row_index, a) = find(&galley, 'a');
+        let (row_index, a) = find(&galley, 'a');
         let (strut_row, strut) = find(&galley, STRUT_CHAR);
         assert_eq!(row_index, strut_row);
         let row = &galley.rows[strut_row];

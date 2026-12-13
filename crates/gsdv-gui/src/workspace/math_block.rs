@@ -93,7 +93,10 @@ fn render_source(
 ) -> egui::Response {
     Frame::new()
         .fill(ui.visuals().code.bg_color)
-        .stroke(Stroke::new(1.0, theme::muted_for(mode).gamma_multiply(0.45)))
+        .stroke(Stroke::new(
+            1.0,
+            theme::muted_for(mode).gamma_multiply(0.45),
+        ))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
@@ -164,11 +167,7 @@ fn underlined_source(source: &str, position: usize, color: Color32, danger: Colo
         .map_or(source.len(), |(index, _)| index);
     let font = FontId::new(13.0, theme::markdown_monospace_font_family());
     let mut job = LayoutJob::default();
-    job.append(
-        &source[..at],
-        0.0,
-        TextFormat::simple(font.clone(), color),
-    );
+    job.append(&source[..at], 0.0, TextFormat::simple(font.clone(), color));
     job.append(
         &source[at..],
         0.0,

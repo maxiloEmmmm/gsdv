@@ -1,6 +1,7 @@
 //! 公式排版服务：一条专用 `texmath` 线程拥有 LaTeX 快照与引擎池，按文档顺序排版公式。
 //!
-//! - 快照（format + 导言区）在第一份任务到达时才建（几百毫秒，CPU 活，所以是线程而不是协程）；
+//! - 快照（内嵌资源 `texbundle` 的 format + 导言区）在第一份任务到达时才建（几百毫秒，CPU 活，
+//!   所以是线程而不是协程）；
 //!   建不出来时每份任务都回 [`MathOutput::Unavailable`]。
 //! - 引擎池两台：文档预览一台、Live Panel 一台（[`MathTarget::engine`]）。引擎记着自上次恢复快照
 //!   以来排过的公式（`applied`）；新任务的键以它为前缀时只排后缀，否则恢复快照后从头重排。
@@ -12,11 +13,11 @@
 use crate::workspace::math_paint::Formula;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use texmath::{DEFAULT_PREAMBLE, Diagnostic, Engine, MathError, MemFiles, Mode, Snapshot};
+use texmath::{Diagnostic, Engine, MathError, Mode, Snapshot};
 
 /// 一条公式的排版上限；超时由看门狗打断。
 const FORMULA_TIME_LIMIT: Duration = Duration::from_secs(2);
@@ -261,56 +262,13 @@ fn typeset_one(
     }
 }
 
-/// 建快照：LaTeX 文件 -> 内存 INITEX -> 快照。快照来源只在这里（P3 换成内嵌资源）。
-/// 示例：资源齐全 -> `Ok(snapshot)`；目录不存在 -> `Err("LaTeX sources: …")`。
+/// 建快照：内嵌的 LaTeX 资源（`texbundle`）-> 内存 INITEX -> 快照，约 0.3 s（release），第一份任务时做一次。
+/// 示例：正常 -> `Ok(snapshot)`；资源损坏 -> `Err("LaTeX format: …")`。
 fn build_snapshot() -> Result<Arc<Snapshot>, Arc<str>> {
     let started = Instant::now();
-    let files = latex_files().map_err(|e| Arc::from(format!("LaTeX sources: {e}")))?;
-    let fmt = texmath::build_format(&files, "latex.ltx")
-        .map_err(|e| Arc::from(format!("LaTeX format: {e}")))?;
-    let snapshot = Snapshot::new(fmt, files, DEFAULT_PREAMBLE)
-        .map_err(|e| Arc::from(format!("LaTeX snapshot: {e}")))?;
+    let snapshot = texbundle::snapshot().map_err(|e| Arc::from(e.to_string()))?;
     log::info!("texmath snapshot ready in {:?}", started.elapsed());
     Ok(Arc::new(snapshot))
-}
-
-/// 磁盘上的 LaTeX 源文件，按 TeX 打开它们的名字装进内存，与 `rtex_latex_format.sh` 拼的树相同：
-/// 顶层文件（除 `MANIFEST.tsv`、`language.dat`）与 `TeXfonts/*.tfm`。目录取 `GSDV_TEXMATH_SOURCES`，
-/// 默认 `~/.cache/gsdv-work/tex-ref/latex`（临时来源，`crates/texbundle` 内嵌资源后替换）。
-/// 示例：`latex/amsmath.sty` -> 键 `amsmath.sty`；`latex/TeXfonts/cmr10.tfm` -> `TeXfonts/cmr10.tfm`。
-fn latex_files() -> Result<MemFiles, String> {
-    let dir = latex_sources_dir().ok_or("no LaTeX source directory (set GSDV_TEXMATH_SOURCES)")?;
-    let mut files = MemFiles::new();
-    let mut add = |dir: &std::path::Path, prefix: &str, keep: &dyn Fn(&str) -> bool| {
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if path.is_file() && keep(&name) {
-                let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                files.insert(format!("{prefix}{name}"), Arc::from(data));
-            }
-        }
-        Ok::<(), String>(())
-    };
-    add(&dir, "", &|name| !matches!(name, "MANIFEST.tsv" | "language.dat"))?;
-    add(&dir.join("TeXfonts"), "TeXfonts/", &|name| name.ends_with(".tfm"))?;
-    if !files.contains_key("latex.ltx") {
-        return Err(format!("{}: no latex.ltx", dir.display()));
-    }
-    Ok(files)
-}
-
-/// LaTeX 源目录。示例：`GSDV_TEXMATH_SOURCES=/x` -> `/x`；否则 `$HOME/.cache/gsdv-work/tex-ref/latex`。
-fn latex_sources_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("GSDV_TEXMATH_SOURCES") {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".cache/gsdv-work/tex-ref/latex"))
 }
 
 /// 看门狗命令。
@@ -339,7 +297,9 @@ impl Watchdog {
 
     /// `limit` 之后打断 `handle` 所属引擎（除非先 [`Self::disarm`]）。
     fn arm(&self, handle: Arc<AtomicBool>, limit: Duration) {
-        let _ = self.commands.send(Watch::Arm(handle, Instant::now() + limit));
+        let _ = self
+            .commands
+            .send(Watch::Arm(handle, Instant::now() + limit));
     }
 
     /// 撤销计时。迟到的打断无害：`typeset` 开始时会放下信号。

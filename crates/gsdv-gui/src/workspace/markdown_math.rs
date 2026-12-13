@@ -65,10 +65,7 @@ pub(crate) struct MarkdownMath {
 /// 链式公式键。示例：`chain_key(0, "x^2", Mode::Inline)` 与 `chain_key(k1, "x^2", Mode::Inline)` 不同。
 pub(crate) fn chain_key(prev: FormulaKey, source: &str, mode: Mode) -> FormulaKey {
     let mut hasher = Xxh3::with_seed(prev);
-    hasher.update(&[match mode {
-        Mode::Inline => 0,
-        Mode::Display => 1,
-    }]);
+    hasher.update(&[mode as u8]);
     hasher.update(source.as_bytes());
     hasher.digest()
 }

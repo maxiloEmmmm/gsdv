@@ -2,8 +2,8 @@
 //!
 //! 状态在 `markdown_math`，排版在 `math_service` 的线程上；这里只合并状态、提交任务。
 
-use super::*;
 use super::app_markdown_chart::invalidate_preview_metrics;
+use super::*;
 use crate::workspace::math_service::{FormulaKey, FormulaResult, MathJob, MathTarget};
 
 impl GsdvGuiApp {

@@ -7,7 +7,6 @@ use common::*;
 use egui::{Color32, Event, Key, Modifiers, Pos2, Rect, Shape, epaint::text::Galley};
 use egui_kittest::Harness;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Window x band of the center view.
@@ -21,8 +20,10 @@ const STRUT: char = gsdv_gui::math_strut::STRUT_CHAR;
 /// - `a $x^2$ b`: the formula's glyph boxes lie inside the strut the text leaves for it, and the
 ///   box of `x` stands on the text's baseline (±1 px);
 /// - `$$\int_0^1 f$$`: its own block, centered in the preview (±2 px);
-/// - `$\frac{a}{$` shows its source muted with `…`; `$x \undefinedcs y$` shows its source in the
-///   danger color with TeX's message on hover; the paragraph after them is still there;
+/// - `$\frac{a}{$` is no formula (pulldown-cmark wants balanced braces inside `$…$`) and stays
+///   text; `$\left( x$` (unfinished: `\left` without `\right`) shows its source muted with `…`;
+///   `$x \undefinedcs y$` shows its source in the danger color with TeX's message on hover; the
+///   paragraph after them is still there;
 /// - the CJK paragraph wraps over several rows and its fraction (boxes and the fraction rule) is
 ///   drawn inside its strut;
 /// - pixels: the strut rect and the display block hold ink.
@@ -30,27 +31,13 @@ const STRUT: char = gsdv_gui::math_strut::STRUT_CHAR;
 /// Example: `a $x^2$ b` -> `a`, two outlined glyph boxes, `b` on one baseline.
 #[test]
 fn preview_typesets_inline_and_display_formulas_in_place() {
-    // The LaTeX sources the formula engine loads (until they are embedded), from the real HOME.
-    let sources = std::env::var_os("GSDV_TEXMATH_SOURCES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-                .join(".cache/gsdv-work/tex-ref/latex")
-        });
-    assert!(
-        sources.join("latex.ltx").is_file(),
-        "LaTeX sources missing at {}",
-        sources.display()
-    );
     let sandbox = Sandbox::new("math");
-    // SAFETY: still before the app or any helper thread exists (see `Sandbox::new`).
-    unsafe { std::env::set_var("GSDV_TEXMATH_SOURCES", &sources) };
     let ws = sandbox.dir("math-ws");
     let cjk = "这是一段用来测试折行的中文段落，".repeat(6);
     std::fs::write(
         ws.join("README.md"),
         format!(
-            "# Formulas 7777\n\na $x^2$ b\n\n$$\\int_0^1 f$$\n\n$\\frac{{a}}{{$\n\n\
+            "# Formulas 7777\n\na $x^2$ b\n\n$$\\int_0^1 f$$\n\n$\\frac{{a}}{{$\n\nopen $\\left( x$ end\n\n\
              wrong $x \\undefinedcs y$ here\n\ntail after errors 8888\n\n\
              {cjk}其中比值 $\\frac{{a}}{{b}}$ 出现在中间，{cjk}\n"
         ),
@@ -67,11 +54,13 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
     let mut gui = sandbox.launch_wgpu_system_fonts();
     let md = wait_for(&mut gui, "Md button", 30, |h| find_exact(h, "Md", CENTER));
     click(&mut gui, md.center());
-    wait_for(&mut gui, "README in the center", 30, |h| find(h, "Formulas 7777"));
+    wait_for(&mut gui, "README in the center", 30, |h| {
+        find(h, "Formulas 7777")
+    });
     if find_exact(&gui, "# Formulas 7777", CENTER).is_some() {
         chord(&mut gui, Modifiers::ALT, Key::E);
     }
-    // The first formula needs the LaTeX format built in memory (seconds in a debug build).
+    // The first formula needs the LaTeX format built in memory from the embedded sources.
     let inline = wait_for(&mut gui, "x^2 typeset", 240, |h| {
         let strut = struts(h).into_iter().find(|s| s.text.starts_with("a "))?;
         (boxes_in(h, strut.rect).len() >= 2).then_some(strut)
@@ -95,7 +84,7 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
     );
 
     // 2. Display: its own block between `a x^2 b` and the next paragraph, centered.
-    let below = find(&gui, "\\frac{a}{").expect("unfinished formula source");
+    let below = find(&gui, "$\\frac{a}{$").expect("unbalanced `$` text after the display");
     let display: Vec<Rect> = formula_shapes(&gui)
         .into_iter()
         .filter(|r| r.top() > inline.rect.bottom() && r.bottom() < below.top())
@@ -121,7 +110,7 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
             .map(|(_, color)| *color)
     };
     let body = color_of("a ").expect("body text color");
-    let unfinished = color_of("\\frac{a}{…").expect("unfinished source with an ellipsis");
+    let unfinished = color_of("\\left( x…").expect("unfinished source with an ellipsis");
     let wrong = color_of("x \\undefinedcs y").expect("wrong formula source");
     assert_ne!(unfinished, body, "unfinished source is muted");
     assert!(
@@ -140,7 +129,11 @@ fn preview_typesets_inline_and_display_formulas_in_place() {
     let cjk_strut = wait_for(&mut gui, "CJK paragraph", 20, |h| {
         struts(h).into_iter().find(|s| s.text.contains("其中比值"))
     });
-    assert!(cjk_strut.rows >= 2, "CJK paragraph wraps: {} rows", cjk_strut.rows);
+    assert!(
+        cjk_strut.rows >= 2,
+        "CJK paragraph wraps: {} rows",
+        cjk_strut.rows
+    );
     let fraction = boxes_in(&gui, cjk_strut.rect);
     assert!(fraction.len() >= 3, "a, b and the rule: {fraction:?}");
 
@@ -211,10 +204,7 @@ fn struts(h: &Harness<'static, Gui>) -> Vec<StrutAt> {
                     }
                     out.push(StrutAt {
                         text: galley.job.text.clone(),
-                        rect: Rect::from_min_size(
-                            min,
-                            egui::vec2(glyph.advance_width, row.size.y),
-                        ),
+                        rect: Rect::from_min_size(min, egui::vec2(glyph.advance_width, row.size.y)),
                         origin: text.pos,
                         wrap_width: galley.job.wrap.max_width,
                         rows: galley.rows.len(),

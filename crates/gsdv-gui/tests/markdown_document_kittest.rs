@@ -1,6 +1,6 @@
 //! GUI E2E: each workspace keeps its own Markdown document, the outline switches the previewed
-//! file, bold closes beside full-width CJK punctuation, formulas show their source, and a reload
-//! of the open file keeps the editor cursor.
+//! file, bold closes beside full-width CJK punctuation, formulas are typeset in place of their
+//! source, and a reload of the open file keeps the editor cursor.
 
 mod common;
 
@@ -16,8 +16,8 @@ const CENTER: std::ops::Range<f32> = 340.0..1560.0;
 
 /// Two workspaces in the Markdown view: `**TFM（TeX Font Metric）**是一个文件` previews as bold
 /// `TFM（TeX Font Metric）` with no literal `**` (CJK-friendly emphasis); `$x^2+1$` and a
-/// `$$\frac{a}{b}$$` inside one paragraph show their LaTeX source with the surrounding text,
-/// while prices, shell variables and `$a$b` stay text; outline clicks swap the previewed file
+/// `$$\frac{a}{b}$$` inside one paragraph are typeset (their source and `$` gone) with the
+/// surrounding text kept, while prices, shell variables and `$a$b` stay text; outline clicks swap the previewed file
 /// and back; switching workspaces shows each one's document; in the editor, a file changed on
 /// disk reloads when the window regains focus and typed text still lands where the cursor was.
 ///
@@ -69,25 +69,27 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     wait_for(&mut gui, "CJK bold closed", 20, |h| {
         strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
     });
-    // Formulas are not drawn yet: their LaTeX source shows in code style instead, and the text
-    // around a display formula inside one paragraph stays (the `$` delimiters do not). A closing
-    // `$` followed by an ASCII letter or digit is not math: shell variables and `$a$b` keep their
-    // source text; prices never were math.
+    // Formulas are typeset: their LaTeX source and `$` delimiters are gone, the text around a
+    // display formula inside one paragraph stays, and an inline formula leaves a strut in its
+    // paragraph. A closing `$` followed by an ASCII letter or digit is not math: shell variables
+    // and `$a$b` keep their source text; prices never were math.
     let shown = [
         "前文",
-        "\\frac{a}{b}",
         "后文",
-        "x^2+1",
         "的值",
-        "\\pi r^2",
+        "面积是",
         "costs $5 and $10",
         "@$HOME/a.md @$HOME/b.md",
         "export A=$HOME/x; B=$PATH",
         "$HOME/x",
         "$a$b",
     ];
-    wait_for(&mut gui, "math source shown", 20, |h| {
-        center_shows(h, &shown, &["$$", "$x^2", "$\\pi"])
+    wait_for(&mut gui, "formulas typeset", 60, |h| {
+        center_shows(
+            h,
+            &shown,
+            &["$$", "$x^2", "$\\pi", "x^2+1", "\\pi r^2", "\\frac{a}{b}"],
+        )
     });
     // Font family of the painted run equal to (or containing) `needle`.
     let family_of = |exact: bool, needle: &str| {
@@ -103,10 +105,10 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
             .map(|(_, family)| family)
     };
     let plain = family_of(false, "costs $5 and $10").expect("price text painted");
-    assert_ne!(
-        family_of(true, "x^2+1"),
-        Some(plain.clone()),
-        "inline math is code-styled"
+    let strut = gsdv_gui::math_strut::STRUT_CHAR.to_string();
+    assert!(
+        family_of(true, &strut).is_some(),
+        "inline math leaves a strut in its paragraph"
     );
     assert_ne!(
         family_of(true, "$HOME/x"),

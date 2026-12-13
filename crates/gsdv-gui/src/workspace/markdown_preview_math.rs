@@ -116,7 +116,11 @@ fn number_blocks(blocks: &mut [MarkdownBlock], next: &mut usize) {
                 number_spans(spans, next)
             }
             MarkdownBlock::Table(table) => {
-                for cell in table.headers.iter_mut().chain(table.rows.iter_mut().flatten()) {
+                for cell in table
+                    .headers
+                    .iter_mut()
+                    .chain(table.rows.iter_mut().flatten())
+                {
                     number_spans(cell, next);
                 }
             }
@@ -298,8 +302,10 @@ pub(super) fn append_math_span(
             let start = job.text.chars().count();
             job.append(&span.text, 0.0, source_format(muted));
             let end = job.text.chars().count();
-            out.notes
-                .push((start..end, format!("formula rendering unavailable: {reason}")));
+            out.notes.push((
+                start..end,
+                format!("formula rendering unavailable: {reason}"),
+            ));
         }
     }
 }
@@ -309,7 +315,11 @@ pub(super) fn append_math_span(
 pub(crate) fn error_note(error: &MathError) -> String {
     let diagnostic = error.diagnostic();
     let mut note = format!("! {}", diagnostic.message);
-    for line in diagnostic.help.iter().filter(|line| !line.trim().is_empty()) {
+    for line in diagnostic
+        .help
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+    {
         note.push('\n');
         note.push_str(line);
     }
