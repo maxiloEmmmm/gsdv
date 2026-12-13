@@ -15,7 +15,7 @@ use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::file_sink::now_ms;
 
 const HOME_OUTLINE_ROOT: &str = "~";
 const HOME_OUTLINE_DIRS: [&str; 3] = [".codex", ".agents", ".claude"];
@@ -2381,13 +2381,6 @@ fn stable_state_key(path: &Path) -> u64 {
     hasher.finish()
 }
 
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default()
-}
-
 fn load_store() -> StoreFile {
     let Some(path) = gsdv_store_path() else {
         return StoreFile::default();
@@ -2420,10 +2413,7 @@ fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
             return None;
         }
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default();
+    let secs = now_ms() / 1000;
     let name = path.file_name()?.to_string_lossy().into_owned();
     let backup = path.with_file_name(format!("{name}.corrupt-{secs}"));
     fs::write(&backup, content).ok()?;

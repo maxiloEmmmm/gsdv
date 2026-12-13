@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 

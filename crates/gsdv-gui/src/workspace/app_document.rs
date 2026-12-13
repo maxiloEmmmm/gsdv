@@ -319,7 +319,7 @@ impl GsdvGuiApp {
             return;
         }
         let since_ms = self.markdown_diff_paste_since_ms;
-        self.markdown_diff_paste_since_ms = u128::from(current_unix_millis());
+        self.markdown_diff_paste_since_ms = u128::from(gsdv_core::file_sink::now_ms());
         self.spawn_recent_markdown_diff_prompt_task(ctx, workspace_root, recent_paths, since_ms);
     }
 

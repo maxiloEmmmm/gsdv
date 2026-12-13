@@ -8,7 +8,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const PERF_LOG_ENV: &str = "GSDV_PERF_LOG";
 const PERF_LOG_PATH: &str = "/tmp/gsdv-perf.log";
@@ -112,10 +112,7 @@ fn write_counts(_now: Instant, counts: BTreeMap<&'static str, u64>) {
     if counts.is_empty() {
         return;
     }
-    let timestamp_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
+    let timestamp_ms = crate::file_sink::now_ms();
     let mut line = format!("{timestamp_ms}");
     for (label, count) in counts {
         line.push(' ');
@@ -135,10 +132,7 @@ fn write_counts(_now: Instant, counts: BTreeMap<&'static str, u64>) {
 
 /// 追加一行动态诊断文本，适用于人工阅读而不是 awk 聚合。
 fn write_note(label: &'static str, message: &str) {
-    let timestamp_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
+    let timestamp_ms = crate::file_sink::now_ms();
     let Ok(mut file) = OpenOptions::new()
         .create(true)
         .append(true)

@@ -1,10 +1,7 @@
 use super::*;
 /// Creates a stable-enough Agent column id for persisted UI layout.
 pub fn new_agent_column_id(index: usize) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
+    let now = crate::file_sink::now_ms();
     format!("col-{now:x}-{index:x}")
 }
 

@@ -688,7 +688,7 @@ impl GsdvGuiApp {
             outline_tree_rects: BTreeMap::new(),
             outline_favorites_only: BTreeSet::new(),
 
-            markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
+            markdown_diff_paste_since_ms: u128::from(gsdv_core::file_sink::now_ms()),
 
             spotlight_sidebar_collapsed: false,
 
