@@ -1028,7 +1028,7 @@ impl Globals {
 #[inline]
 // tex.web spells the clamp as an if-chain; `f64::clamp` differs on NaN.
 #[allow(clippy::manual_clamp)]
-fn vet_glue(g: f64) -> f64 {
+pub fn vet_glue(g: f64) -> f64 {
     let mut glue_temp = g;
     if glue_temp > BILLION {
         glue_temp = BILLION;

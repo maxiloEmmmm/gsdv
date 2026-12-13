@@ -5053,6 +5053,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "texmath"
+version = "0.1.0"
+dependencies = [
+ "rtex",
+]
+
+[[package]]
 name = "texware"
 version = "0.1.0"
 

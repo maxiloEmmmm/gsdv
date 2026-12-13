@@ -913,7 +913,7 @@ impl Globals {
             }
             self.pack_cur_name();
             let path = self.name_of_file_path();
-            if a_open_in(&mut self.read_file[n], &path) {
+            if self.fs.a_open_in(&mut self.read_file[n], &path) {
                 self.read_open[n as usize] = JUST_OPEN;
             }
         }

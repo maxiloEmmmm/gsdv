@@ -93,9 +93,11 @@ impl Globals {
     pub fn print_char(&mut self, s: i32) {
         // §244 Character s is the current new-line character
         if s == self.new_line_char() && self.selector < PSEUDO {
+            self.capture_error_char(b'\n'); // host error record
             self.print_ln();
             return;
         }
+        self.capture_error_char(s as u8); // host error record
         let ch = [self.xchr[s]];
         match self.selector {
             TERM_AND_LOG => {
@@ -164,9 +166,13 @@ impl Globals {
                 return;
             }
             if s == self.new_line_char() && self.selector < PSEUDO {
+                self.capture_error_char(b'\n'); // host error record
                 self.print_ln();
                 return;
             }
+            // host error record: the character itself, not its ^^ form
+            self.capture_error_char(s as u8);
+            let capture = self.error_capture.take();
             let nl = self.new_line_char();
             self.set_new_line_char(-1); // temporarily disable new-line character
             let mut j = self.str_start[s];
@@ -175,6 +181,7 @@ impl Globals {
                 j += 1;
             }
             self.set_new_line_char(nl);
+            self.error_capture = capture;
             return;
         }
         let mut j = self.str_start[s];

@@ -39,7 +39,9 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   constants.
 - **Pure Rust, no dependencies.** Only `std`. System-dependent parts
   (§25–§37 file and terminal I/O, §241 date and time, §1340+ extensions)
-  use the standard library with tex.web semantics and nothing more.
+  use the standard library with tex.web semantics and nothing more; a
+  program that embeds rtex can supply files, terminal and error reports
+  itself (section "Host interface").
 - **References only in tests.** Expected outputs come from tex.web itself;
   Tectonic may be used as a cross-check in tests, never as a dependency.
 
@@ -88,8 +90,9 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   unwind with `std::panic::panic_any(errors::JumpOut(label))`;
   `Globals::tex_main` (§1332) catches it and continues at the label. Local
   `goto`s become labeled loops/blocks within the same function.
-- **Pascal `var` files.** `a_open_in(&mut file, path)` etc. take the file
-  and the name explicitly (§27/§28); `input_ln` names its file with
+- **Pascal `var` files.** `self.fs.a_open_in(&mut file, path)` etc. take
+  the file and the name explicitly (§27/§28; `fs` is the host's file
+  system, section "Host interface"); `input_ln` names its file with
   `io::InFile` (`TermIn`, `Input(i)`, `Read(i)`).
 - **Not yet ported code** calls `self.unported(N)` with the etex.web
   section number: a fatal stop that names the section, never silent output.
@@ -103,8 +106,13 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   names it opens); the standard areas are `TeXinputs/`, `TeXfonts/`,
   `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
   system clock in UTC (§241); the first line may come from the command line
-  (§37); `xchr`/`xord` are exactly §21–§24 (bytes outside 32..126 read as
-  `invalid_code`, as tex.web specifies); the terminal is stdout/stdin;
+  (§37); `xchr` is exactly §21–§23, and `xord` is §24 plus 8-bit input
+  as TeX Live and pdfTeX read it (§23 lets a system extend the input
+  set): bytes 128–255 are legal and stand for themselves, so LaTeX's
+  UTF-8 support (which makes them active) reads Unicode; bytes 0–31 and
+  127 still read as `invalid_code`, and §49's printable test is
+  unchanged, so a byte above 126 prints as `^^xx`; the terminal is
+  stdout/stdin unless a host supplies it;
   the banner says `rtex` (§2 reserves `TeX` for systems that pass the trip
   test); §186 regards a `glue_set` as malformed (`?.?`) only when it is
   NaN, since the `int` view of an f64 `glue_ratio` (its low half) says
@@ -112,6 +120,54 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
 - **`init`/`stat`/`debug`.** rtex is INITEX with statistics (`init…tini`
   and `stat…tats` compiled in, as tripman requires); `debug…gubed` code is
   behind the cargo feature `debug`.
+
+## Host interface
+
+A program that embeds rtex (`crates/texmath`) replaces the operating
+system's side of tex.web's system-dependent parts through
+`Globals` fields (`host.rs`); the defaults are the command-line behavior
+above, which every E2E script runs.
+
+- **Files** (`Globals::fs`, `host::FileSystem`): §27's `a_open_in`,
+  `b_open_in`, `w_open_in` look a name up in the engine's own in-memory
+  files (`local`), then in files shared by every engine cloned from one
+  snapshot (`shared`, an `Arc`), then on disk in `dir` (`None`: no disk).
+  The `*_open_out` routines write to disk or discard
+  (`OutputTarget::Discard`). The format comes through `w_open_in` like any
+  file, so §1303 `load_fmt_file` reads the host's bytes. `\pdffilesize`
+  looks files up the same way. Default: no memory files, disk in the
+  working directory.
+- **Terminal** (`Globals::terminal`): `Terminal::Stdio`, or
+  `Terminal::Host`, where §33's `t_open_in` reads the lines queued in
+  `AlphaFile::TermLines` (none left: end of file) and `t_open_out` writes
+  into `AlphaFile::TermBuffer`.
+- **Error records** (`Globals::record_errors`, `error_records`): every
+  error that starts with `print_err` (§73) becomes a `host::ErrorRecord`:
+  the message (what is printed from `print_err` up to `error`, §82, or up
+  to `show_context` or the next `print_err` for the few messages that do
+  not end in `error`), the help (§79's lines, or the `\errhelp` text of
+  §1283 printed nowhere and captured), and every line-reading input level
+  as `show_context` (§311–§313) finds it: terminal, `\read`, pseudo file
+  or file name, line number, `loc-start`, `limit-start`, and whether the
+  file has no further line. Printing is unchanged.
+- **Driving `main_control`**: `start_tex` is §1332–§1337 up to
+  `main_control` (`tex_main` = `start_tex`, `main_control`,
+  `final_cleanup` under `catch_jump`, which catches §81's `jump_out`).
+  `host_terminal_line` is §360's terminal step with a line given by the
+  host instead of `prompt_input`, so that a host can run `main_control`
+  once per line in batch mode (where §360 would stop with `*** (job
+  aborted, no legal \end found)`); the primitive `\end` with an empty page
+  returns from `main_control` (§1054).
+- **Snapshots**: `Globals` is `Clone` — the whole engine state, for
+  snapshot and restore. An open disk file cannot be duplicated, so a
+  clone requires every open file to be in memory or discarded (cloning
+  an open disk file panics).
+
+**Memory of one engine.** With the default (LaTeX) constants a `Globals`
+holds about 126 MB of arrays — `font_info` 64 MB, `mem` 40 MB, the debug
+bitmaps `free`/`was_free` 10 MB, `str_pool`/`str_start` 8.25 MB, `eqtb`,
+`hash`, `save_stack`, `buffer` and the stacks about 4 MB — and a clone
+makes it all resident (120 MiB measured by `texmath_corpus.sh`).
 
 ## Module map
 
@@ -181,6 +237,7 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
 | `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
 | `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 |
+| `host` | Host interface: file system, terminal, error records, `host_terminal_line` | §27, §33, §73, §82, §311–§313, §360 |
 
 ## Progress
 
@@ -339,7 +396,9 @@ the same size. The script reruns each mismatch with that branch forced
 and then gets the reference's dump byte for byte. The 61 truncated and
 88 broken samples fail exactly where the reference fails, with the same
 error message class, except the four raw UTF-8 samples: XeTeX reads them
-as Unicode, rtex's §21–§24 input conversion maps bytes above 126 to
-`invalid_code` (`Text line contains an invalid character`). The seven
-`valid-prefix` truncations typeset identically. 818 samples take about
+as Unicode characters and only warns about missing glyphs, while rtex
+reads 8-bit input and LaTeX's UTF-8 support reports `Package inputenc
+Error: Unicode character α (U+03B1) not set up for use with LaTeX` (and
+likewise for `≤`, `°`, `温`), as pdfLaTeX does. The seven `valid-prefix`
+truncations typeset identically. 818 samples take about
 30 s with 8 jobs.

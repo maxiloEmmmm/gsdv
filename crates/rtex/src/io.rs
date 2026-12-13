@@ -2,14 +2,18 @@
 //!
 //! Pascal file variables become Rust values: [`AlphaFile`] (text),
 //! [`ByteFile`] (`packed file of eight_bits`) and [`WordFile`]
-//! (`file of memory_word`). The open/close routines of §27–§28 take the
-//! file and `name_of_file` explicitly because a Rust method on `Globals`
+//! (`file of memory_word`). The open routines of §27 belong to the host's
+//! file system ([`crate::host::FileSystem`]); they and the close routines
+//! of §28 take the file explicitly because a Rust method on `Globals`
 //! cannot borrow one global file mutably while reading another global.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Stdout, Write};
+use std::sync::Arc;
 
 use crate::globals::Globals;
+use crate::host::Terminal;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -17,20 +21,108 @@ use crate::prelude::*;
 /// values (`self.s("...")`); `get_strings_started` preloads them (§51).
 pub(crate) const POOL: &[&str] = &[];
 
+/// System-dependent (§27): the bytes of an input file that the host keeps
+/// in memory, with the read position. Cloning shares the bytes.
+/// Example: `MemIn::new(Arc::from(&b"ab"[..]))` reads `a`, then `b`.
+#[derive(Clone, Debug)]
+pub struct MemIn {
+    /// The whole file (shared, never modified).
+    data: Arc<[u8]>,
+    /// Index of the next unread byte.
+    pos: usize,
+}
+
+impl MemIn {
+    /// A reader at the start of `data`. Example: `MemIn::new(d)` reads `d[0]` first.
+    pub fn new(data: Arc<[u8]>) -> MemIn {
+        MemIn { data, pos: 0 }
+    }
+
+    /// The next line without its `\n`, or `None` at the end.
+    /// Example: `"ab\ncd"` -> `Some("ab")`, `Some("cd")`, `None`.
+    fn read_line(&mut self) -> Option<Vec<u8>> {
+        if self.pos >= self.data.len() {
+            return None;
+        }
+        let rest = &self.data[self.pos..];
+        let n = rest.iter().position(|&b| b == b'\n');
+        let line = rest[..n.unwrap_or(rest.len())].to_vec();
+        self.pos += n.map_or(rest.len(), |n| n + 1);
+        Some(line)
+    }
+
+    /// The next byte, or `None` at the end. Example: `"a"` -> `Some(97)`.
+    fn read_byte(&mut self) -> Option<u8> {
+        let b = self.data.get(self.pos).copied();
+        if b.is_some() {
+            self.pos += 1;
+        }
+        b
+    }
+
+    /// The next eight bytes, or `None` if fewer remain.
+    /// Example: bytes `1,0,0,0,0,0,0,0` -> `Some([1,0,0,0,0,0,0,0])`.
+    fn read_word(&mut self) -> Option<[u8; 8]> {
+        let w: [u8; 8] = self.data.get(self.pos..self.pos + 8)?.try_into().ok()?;
+        self.pos += 8;
+        Some(w)
+    }
+
+    /// `true` when every byte has been read. Example: `""` -> `true`.
+    fn at_end(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+}
+
 /// §25 `alpha_file`: a file that contains textual data.
+///
+/// System-dependent (§27, §32, §33): a file is a disk file, an in-memory
+/// file of the host ([`crate::host::FileSystem`]) or an output that the
+/// host discards; the terminal is stdin/stdout or, for a host
+/// ([`Terminal::Host`]), a queue of lines and a buffer.
 #[derive(Default)]
 pub enum AlphaFile {
     /// Not open.
     #[default]
     Closed,
-    /// Opened by `a_open_in`.
+    /// A disk file opened by `a_open_in`.
     In(BufReader<File>),
-    /// Opened by `a_open_out`.
+    /// An in-memory file opened by `a_open_in`.
+    Mem(MemIn),
+    /// A disk file opened by `a_open_out`.
     Out(BufWriter<File>),
-    /// §32 `term_in`, opened by `t_open_in`.
+    /// An output file opened by `a_open_out` whose text is discarded.
+    Discard,
+    /// §32 `term_in` on stdin, opened by `t_open_in`.
     TermIn,
-    /// §32 `term_out`, opened by `t_open_out`.
+    /// §32 `term_in` fed by the host: the lines still to be read.
+    TermLines(VecDeque<Vec<u8>>),
+    /// §32 `term_out` on stdout, opened by `t_open_out`.
     TermOut(BufWriter<Stdout>),
+    /// §32 `term_out` collected for the host.
+    TermBuffer(Vec<u8>),
+}
+
+impl Clone for AlphaFile {
+    /// Duplicates a closed, in-memory, discarded or terminal file.
+    /// System-dependent: an open disk file (`In`/`Out`) is an operating
+    /// system handle that cannot be duplicated, so cloning one panics; a
+    /// host that clones `Globals` (snapshots) keeps its files in memory.
+    /// Example: `AlphaFile::Mem(m).clone()` reads on from the same position.
+    fn clone(&self) -> AlphaFile {
+        match self {
+            AlphaFile::Closed => AlphaFile::Closed,
+            AlphaFile::Mem(m) => AlphaFile::Mem(m.clone()),
+            AlphaFile::Discard => AlphaFile::Discard,
+            AlphaFile::TermIn => AlphaFile::TermIn,
+            AlphaFile::TermLines(l) => AlphaFile::TermLines(l.clone()),
+            AlphaFile::TermOut(_) => AlphaFile::TermOut(BufWriter::new(std::io::stdout())),
+            AlphaFile::TermBuffer(b) => AlphaFile::TermBuffer(b.clone()),
+            AlphaFile::In(_) | AlphaFile::Out(_) => {
+                panic!("rtex: an open disk file cannot be cloned (keep files in memory)")
+            }
+        }
+    }
 }
 
 impl AlphaFile {
@@ -42,6 +134,8 @@ impl AlphaFile {
         let n = match self {
             AlphaFile::In(r) => r.read_until(b'\n', &mut line).ok()?,
             AlphaFile::TermIn => std::io::stdin().lock().read_until(b'\n', &mut line).ok()?,
+            AlphaFile::Mem(m) => return m.read_line(),
+            AlphaFile::TermLines(l) => return l.pop_front(),
             _ => return None,
         };
         if n == 0 {
@@ -53,11 +147,29 @@ impl AlphaFile {
         Some(line)
     }
 
+    /// Pascal `eof(f)` of an input text file between lines: `true` when
+    /// no further line follows. System-dependent: stdin is not known to
+    /// be at its end before a read says so.
+    /// Example: `"ab"` after its one line was read -> `true`.
+    pub fn at_eof(&mut self) -> bool {
+        match self {
+            AlphaFile::In(r) => r.fill_buf().map(|b| b.is_empty()).unwrap_or(true),
+            AlphaFile::Mem(m) => m.at_end(),
+            AlphaFile::TermLines(l) => l.is_empty(),
+            AlphaFile::TermIn => false,
+            _ => true,
+        }
+    }
+
     /// Pascal `write(f, ...)` of raw characters. Example: `write(b"x")`.
     pub fn write(&mut self, bytes: &[u8]) {
         let _ = match self {
             AlphaFile::Out(w) => w.write_all(bytes),
             AlphaFile::TermOut(w) => w.write_all(bytes),
+            AlphaFile::TermBuffer(b) => {
+                b.extend_from_slice(bytes);
+                Ok(())
+            }
             _ => Ok(()),
         };
     }
@@ -84,7 +196,7 @@ pub enum ByteFile {
     /// Not open.
     #[default]
     Closed,
-    /// Opened by `b_open_in`; `cur` is `f^`, `eof` is Pascal `eof(f)`.
+    /// A disk file opened by `b_open_in`; `cur` is `f^`, `eof` is Pascal `eof(f)`.
     In {
         /// The underlying reader.
         r: BufReader<File>,
@@ -93,36 +205,72 @@ pub enum ByteFile {
         /// Pascal `eof(f)`.
         eof: bool,
     },
-    /// Opened by `b_open_out`.
+    /// An in-memory file opened by `b_open_in`.
+    Mem {
+        /// The underlying reader.
+        r: MemIn,
+        /// The buffer variable `f^`.
+        cur: u8,
+        /// Pascal `eof(f)`.
+        eof: bool,
+    },
+    /// A disk file opened by `b_open_out`.
     Out(BufWriter<File>),
+    /// An output file opened by `b_open_out` whose bytes are discarded.
+    Discard,
+}
+
+impl Clone for ByteFile {
+    /// Duplicates a closed, in-memory or discarded file; an open disk
+    /// file cannot be duplicated (see `AlphaFile::clone`).
+    /// Example: `ByteFile::Closed.clone()` -> `Closed`.
+    fn clone(&self) -> ByteFile {
+        match self {
+            ByteFile::Closed => ByteFile::Closed,
+            ByteFile::Mem { r, cur, eof } => ByteFile::Mem {
+                r: r.clone(),
+                cur: *cur,
+                eof: *eof,
+            },
+            ByteFile::Discard => ByteFile::Discard,
+            ByteFile::In { .. } | ByteFile::Out(_) => {
+                panic!("rtex: an open disk file cannot be cloned (keep files in memory)")
+            }
+        }
+    }
 }
 
 impl ByteFile {
     /// Pascal `get(f)`: advance `f^` to the next byte.
     /// Example: bytes `[1,2]` -> `f^=1`, `get`, `f^=2`.
     pub fn get(&mut self) {
-        if let ByteFile::In { r, cur, eof } = self {
-            let mut b = [0u8; 1];
-            match r.read(&mut b) {
-                Ok(1) => *cur = b[0],
-                _ => {
-                    *cur = 0;
-                    *eof = true;
-                }
+        let (next, cur, eof) = match self {
+            ByteFile::In { r, cur, eof } => {
+                let mut b = [0u8; 1];
+                (r.read_exact(&mut b).ok().map(|()| b[0]), cur, eof)
+            }
+            ByteFile::Mem { r, cur, eof } => (r.read_byte(), cur, eof),
+            _ => return,
+        };
+        match next {
+            Some(b) => *cur = b,
+            None => {
+                *cur = 0;
+                *eof = true;
             }
         }
     }
     /// Pascal `f^` for input byte files. Example: first byte -> `cur`.
     pub fn cur(&self) -> i32 {
         match self {
-            ByteFile::In { cur, .. } => *cur as i32,
+            ByteFile::In { cur, .. } | ByteFile::Mem { cur, .. } => *cur as i32,
             _ => 0,
         }
     }
     /// Pascal `eof(f)`.
     pub fn eof(&self) -> bool {
         match self {
-            ByteFile::In { eof, .. } => *eof,
+            ByteFile::In { eof, .. } | ByteFile::Mem { eof, .. } => *eof,
             _ => true,
         }
     }
@@ -140,7 +288,7 @@ pub enum WordFile {
     /// Not open.
     #[default]
     Closed,
-    /// Opened by `w_open_in`; `cur` is `f^`.
+    /// A disk file opened by `w_open_in`; `cur` is `f^`.
     In {
         /// The underlying reader.
         r: BufReader<File>,
@@ -149,35 +297,72 @@ pub enum WordFile {
         /// Pascal `eof(f)`.
         eof: bool,
     },
-    /// Opened by `w_open_out`.
+    /// An in-memory file opened by `w_open_in`: the format's bytes come
+    /// from the host, and §1303 `load_fmt_file` reads them through `f^`.
+    Mem {
+        /// The underlying reader.
+        r: MemIn,
+        /// The buffer variable `f^`.
+        cur: MemoryWord,
+        /// Pascal `eof(f)`.
+        eof: bool,
+    },
+    /// A disk file opened by `w_open_out`.
     Out(BufWriter<File>),
+    /// An output file opened by `w_open_out` whose words are discarded.
+    Discard,
+}
+
+impl Clone for WordFile {
+    /// Duplicates a closed, in-memory or discarded file; an open disk
+    /// file cannot be duplicated (see `AlphaFile::clone`).
+    /// Example: `WordFile::Closed.clone()` -> `Closed`.
+    fn clone(&self) -> WordFile {
+        match self {
+            WordFile::Closed => WordFile::Closed,
+            WordFile::Mem { r, cur, eof } => WordFile::Mem {
+                r: r.clone(),
+                cur: *cur,
+                eof: *eof,
+            },
+            WordFile::Discard => WordFile::Discard,
+            WordFile::In { .. } | WordFile::Out(_) => {
+                panic!("rtex: an open disk file cannot be cloned (keep files in memory)")
+            }
+        }
+    }
 }
 
 impl WordFile {
     /// Pascal `get(f)`: advance `f^` to the next word.
     pub fn get(&mut self) {
-        if let WordFile::In { r, cur, eof } = self {
-            let mut b = [0u8; 8];
-            match r.read_exact(&mut b) {
-                Ok(()) => *cur = MemoryWord(u64::from_le_bytes(b)),
-                Err(_) => {
-                    *cur = MemoryWord(0);
-                    *eof = true;
-                }
+        let (next, cur, eof) = match self {
+            WordFile::In { r, cur, eof } => {
+                let mut b = [0u8; 8];
+                (r.read_exact(&mut b).ok().map(|()| b), cur, eof)
+            }
+            WordFile::Mem { r, cur, eof } => (r.read_word(), cur, eof),
+            _ => return,
+        };
+        match next {
+            Some(b) => *cur = MemoryWord(u64::from_le_bytes(b)),
+            None => {
+                *cur = MemoryWord(0);
+                *eof = true;
             }
         }
     }
     /// Pascal `f^` for the format file.
     pub fn cur(&self) -> MemoryWord {
         match self {
-            WordFile::In { cur, .. } => *cur,
+            WordFile::In { cur, .. } | WordFile::Mem { cur, .. } => *cur,
             _ => MemoryWord(0),
         }
     }
     /// Pascal `eof(f)`.
     pub fn eof(&self) -> bool {
         match self {
-            WordFile::In { eof, .. } => *eof,
+            WordFile::In { eof, .. } | WordFile::Mem { eof, .. } => *eof,
             _ => true,
         }
     }
@@ -208,88 +393,6 @@ pub fn file_path(name_of_file: &PArray<u8>, name_length: i32) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// §27 `a_open_in`: open a text file for input.
-/// Example: existing `"a.tex"` -> `true`, missing file -> `false`.
-pub fn a_open_in(f: &mut AlphaFile, path: &str) -> bool {
-    match File::open(path) {
-        Ok(fl) if fl.metadata().map(|m| m.is_file()).unwrap_or(false) => {
-            *f = AlphaFile::In(BufReader::new(fl));
-            true
-        }
-        _ => false,
-    }
-}
-
-/// §27 `a_open_out`: open a text file for output.
-/// Example: writable `"a.log"` -> `true`.
-pub fn a_open_out(f: &mut AlphaFile, path: &str) -> bool {
-    match File::create(path) {
-        Ok(fl) => {
-            *f = AlphaFile::Out(BufWriter::new(fl));
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// §27 `b_open_in`: open a binary file for input; `f^` holds byte 0.
-/// Example: existing `"trip.tfm"` -> `true`.
-pub fn b_open_in(f: &mut ByteFile, path: &str) -> bool {
-    match File::open(path) {
-        Ok(fl) if fl.metadata().map(|m| m.is_file()).unwrap_or(false) => {
-            *f = ByteFile::In {
-                r: BufReader::new(fl),
-                cur: 0,
-                eof: false,
-            };
-            f.get();
-            true
-        }
-        _ => false,
-    }
-}
-
-/// §27 `b_open_out`: open a binary file for output.
-/// Example: writable `"a.dvi"` -> `true`.
-pub fn b_open_out(f: &mut ByteFile, path: &str) -> bool {
-    match File::create(path) {
-        Ok(fl) => {
-            *f = ByteFile::Out(BufWriter::new(fl));
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// §27 `w_open_in`: open a word file for input; `f^` holds word 0.
-/// Example: existing `"plain.fmt"` -> `true`.
-pub fn w_open_in(f: &mut WordFile, path: &str) -> bool {
-    match File::open(path) {
-        Ok(fl) if fl.metadata().map(|m| m.is_file()).unwrap_or(false) => {
-            *f = WordFile::In {
-                r: BufReader::new(fl),
-                cur: MemoryWord(0),
-                eof: false,
-            };
-            f.get();
-            true
-        }
-        _ => false,
-    }
-}
-
-/// §27 `w_open_out`: open a word file for output.
-/// Example: writable `"plain.fmt"` -> `true`.
-pub fn w_open_out(f: &mut WordFile, path: &str) -> bool {
-    match File::create(path) {
-        Ok(fl) => {
-            *f = WordFile::Out(BufWriter::new(fl));
-            true
-        }
-        Err(_) => false,
-    }
-}
-
 /// §28 `a_close`: close a text file (flushing output first).
 pub fn a_close(f: &mut AlphaFile) {
     f.flush();
@@ -313,6 +416,37 @@ pub fn w_close(f: &mut WordFile) {
 }
 
 impl Globals {
+    /// §33 `t_open_in`: opens the terminal for text input. System-dependent:
+    /// stdin, or for [`Terminal::Host`] the host's line queue (lines that
+    /// the host queued in `term_in` before stay there).
+    /// Example: `Terminal::Stdio` -> `term_in=TermIn`.
+    pub fn t_open_in(&mut self) {
+        match self.terminal {
+            Terminal::Stdio => self.term_in = AlphaFile::TermIn,
+            Terminal::Host => {
+                if !matches!(self.term_in, AlphaFile::TermLines(_)) {
+                    self.term_in = AlphaFile::TermLines(VecDeque::new());
+                }
+            }
+        }
+    }
+
+    /// §33 `t_open_out`: opens the terminal for text output. System-dependent:
+    /// stdout, or for [`Terminal::Host`] a buffer that the host reads.
+    /// Example: `Terminal::Host` -> `term_out=TermBuffer([])`.
+    pub fn t_open_out(&mut self) {
+        match self.terminal {
+            Terminal::Stdio => {
+                self.term_out = AlphaFile::TermOut(BufWriter::new(std::io::stdout()))
+            }
+            Terminal::Host => {
+                if !matches!(self.term_out, AlphaFile::TermBuffer(_)) {
+                    self.term_out = AlphaFile::TermBuffer(Vec::new());
+                }
+            }
+        }
+    }
+
     /// §31 `input_ln` — `function input_ln(var f:alpha_file;bypass_eoln:boolean):boolean;`
     /// Inputs the next line of `f` into `buffer[first..last)` with trailing
     /// blanks removed, or returns `false` at end of file. `bypass_eoln` is
@@ -329,17 +463,17 @@ impl Globals {
         let Some(line) = line else {
             return false;
         };
-        self.buffer_line(line);
+        self.buffer_line(&line);
         true
     }
 
     /// §31 the `while not eoln(f)` loop of `input_ln`: moves one line into
     /// `buffer[first..last)`, removing trailing blanks, with the §35
     /// overflow check. Example: `b"ab "` -> `last=first+2`.
-    fn buffer_line(&mut self, line: Vec<u8>) {
+    pub(crate) fn buffer_line(&mut self, line: &[u8]) {
         self.last = self.first;
         let mut last_nonblank = self.first;
-        for b in line {
+        for &b in line {
             if self.last >= self.max_buf_stack {
                 self.max_buf_stack = self.last + 1;
                 if self.max_buf_stack == BUF_SIZE {
@@ -368,9 +502,9 @@ impl Globals {
     /// first line before prompting with `**`.
     /// Example: `rtex story` -> `buffer[loc..last]="story"`, `true`.
     pub fn init_terminal(&mut self) -> bool {
-        self.term_in = AlphaFile::TermIn; // t_open_in
+        self.t_open_in();
         if let Some(cmd) = self.command_line.take() {
-            self.buffer_line(cmd);
+            self.buffer_line(&cmd);
             self.cur_input.loc_field = self.first;
             while self.cur_input.loc_field < self.last
                 && self.buffer[self.cur_input.loc_field] == b' ' as i32

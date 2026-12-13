@@ -47,7 +47,13 @@ pub struct InStateRecord {
     pub name_field: i32,
 }
 
-/// Every global variable of tex.web (§13 … §1345).
+/// Every global variable of tex.web (§13 … §1345), plus the host
+/// interface of the system-dependent parts (`crate::host`).
+///
+/// `Clone` duplicates the whole engine state (a snapshot); it needs every
+/// open file to be in memory or discarded, since an open disk file cannot
+/// be duplicated (`io::AlphaFile`'s `clone`).
+#[derive(Clone)]
 pub struct Globals {
     /// §13 `bad`: is some "constant" wrong?
     pub bad: i32,
@@ -772,6 +778,16 @@ pub struct Globals {
     pub epochseconds: i32,
     /// pdftex.web §680 `microseconds`: microseconds part of that time.
     pub microseconds: i32,
+    /// System-dependent (§27): where files are opened (`host::FileSystem`).
+    pub fs: FileSystem,
+    /// System-dependent (§32–§33): what the terminal is.
+    pub terminal: Terminal,
+    /// Host option: record every `print_err` error in `error_records`.
+    pub record_errors: bool,
+    /// The recorded errors, oldest first; the host drains them.
+    pub error_records: Vec<ErrorRecord>,
+    /// The message of the error being reported, while it is printed.
+    pub error_capture: Option<Vec<u8>>,
 }
 
 impl Globals {
@@ -1133,6 +1149,11 @@ impl Globals {
             last_tokens_string: 0,
             epochseconds: 0,
             microseconds: 0,
+            fs: FileSystem::default(),
+            terminal: Terminal::Stdio,
+            record_errors: false,
+            error_records: Vec::new(),
+            error_capture: None,
         })
     }
 
@@ -1164,6 +1185,13 @@ impl Globals {
         for i in 0..=0o176 {
             let c = self.xchr[i] as i32;
             self.xord[c] = i;
+        }
+        // §23/§24 system-dependent: 8-bit input, as TeX Live and pdfTeX
+        // read it. Bytes 0o200..0o377 are legal input characters standing
+        // for themselves (LaTeX's UTF-8 support makes them active), while
+        // xchr, and so §49's printable test, stays as above.
+        for i in 0o200..=0o377 {
+            self.xord[i] = i;
         }
         // §74
         self.interaction = ERROR_STOP_MODE;

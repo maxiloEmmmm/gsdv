@@ -103,6 +103,7 @@ impl Globals {
     /// context per input level.
     /// Example: `l.3 \foo` / `            bar` after an error.
     pub fn show_context(&mut self) {
+        self.end_error_record(false); // host: a message without error() ends here
         self.base_ptr = self.input_ptr;
         self.input_stack[self.base_ptr] = self.cur_input; // store current state
         let mut nn: i32 = -1;
