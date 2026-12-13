@@ -1,31 +1,35 @@
 # GUI Instructions
 
-## Update And Render Model
+The event loop itself (uiloop, `AppEvent`, deadlines, terminal drain) is described in
+`docs/gui-event-architecture.md`. This file lists the rules GUI code must keep.
 
-`eframe::App::update` must stay split into two conceptual phases:
+## Logic And Render Model
 
-1. Lightweight event processing.
-2. Layout and paint.
+eframe 0.38 calls `App::logic` and then `App::ui` for every pass (`app.rs`):
 
-The event phase may drain channels, update small state, enqueue work, and dispatch
-commands. It must stay within the configured max-FPS frame budget. If the budget is
-spent, request another update and continue later.
+1. `logic` -> `process_logic_events`: drains already queued `AppEvent`s through
+   `uiloop::egui::EguiFrames::logic` without waiting. When the window is hidden, eframe
+   calls only this.
+2. `ui` -> `process_update_events` (`EguiFrames::begin_ui`: waits for the frame slot while
+   still draining events), then paint, then `finish_update_frame` (`EguiFrames::end_ui`
+   schedules the next wake-up). Later multipass passes neither wait nor drain.
 
-Heavy work is forbidden in `update` and in every render/layout path. This includes
+There is exactly one UI-state queue: the uiloop `Runtime<AppEvent>`. `app_event_tx` is its
+`Sender`. The drain respects the event budget; leftover events stay queued in order.
+
+Heavy work is forbidden in event handlers and in every render/layout path. This includes
 Markdown parsing, filesystem reads or writes, outline rebuilds, status file parsing,
 script directory scanning, git work, process spawning, and similar slow operations.
 When an event would trigger heavy work, dispatch it to the background runtime and
 return immediately.
 
 Background tasks must not mutate render-owned app state directly. They may only
-produce immutable result events and send them back to the GUI event channel. The
-next `update` drains those result events on the main thread and performs only the
-small state merge needed by rendering.
+produce immutable result events and send them on `app_event_tx`. The next drain merges
+them on the main thread with only the small state change rendering needs.
 
-A background result event is also the data-change request. Do not separately request
-another render for the same logical change after the merge, because the current
-`update` will paint after merging. Only request another update when there are more
-queued result events than the current frame budget can process.
+`Sender::send` already wakes egui through the shared `RepaintGate`. Do not call
+`request_repaint` after sending, and do not request another render for the same logical
+change: the frame that drains the event paints it.
 
 The render phase must be dumb: read already-prepared state, run egui layout, and
 paint. Layout calculation is allowed. Parsing, IO, event handling, diffing,
@@ -43,12 +47,28 @@ per pass.
 
 ## Keyboard Event Routing
 
-Keyboard handling must be route-first, not a global shortcut blob.
+Keyboard handling is route-first, not a global shortcut blob. It runs in the input
+runtime (`app_input.rs`), off the drain:
 
-- `handle_keyboard_shortcuts` is the single keyboard entrypoint.
-- First call a base helper that reads real `GsdvGuiApp` state and handles global route-switching shortcuts: workspace terminal, notifications, agent/markdown toggle, and Helix drawer. If it returns a command, dispatch it and stop.
-- Do not create shadow route enums or context structs that duplicate app state.
-- If the base helper does not consume the event, dispatch to the active route: dialogs, notifications, workspace terminal drawer, Helix drawer, or workspace route.
-- Workspace route then dispatches by active tab: Agent or Markdown.
-- Agent tab owns its embedded terminal. Agent tab decides whether a shortcut is consumed locally or passed to its terminal path.
-- Hovering the outline tree means outline-local shortcuts may consume input instead of the Agent tab.
+- Each first pass, `send_input_runtime_request` snapshots the egui input plus a read-only
+  `InputRuntimeRequest` of the routing state (top input layer, center mode, focus flags)
+  and sends it to the input runtime.
+- `process_input_runtime_request` is the single keyboard entrypoint. It returns concrete
+  `AppEvent`s (`InputUiCommand`, `InputTerminalBytes`, ...); it never touches app state.
+- `input_runtime_keyboard_action` dispatches by the layer that was on top when the input
+  was snapshotted: image gallery, dialogs (App / Quick), extra tools, notifications,
+  Helix drawer, workspace terminal drawer, Live Panel. A layer that owns the keyboard
+  consumes or suppresses the key; it does not fall through to the workspace route.
+- With no owning layer, `read_base_route_command_for_input` handles global
+  route-switching shortcuts (workspace terminal, notifications, agent/markdown toggle,
+  Helix drawer, workspace switching). If it returns a command, that command wins.
+- In an NMK workspace only a short list of global commands is read; the NMK fields keep
+  their native editing keys.
+- Otherwise `input_runtime_workspace_route_action` dispatches by center mode: Agent or
+  Editor / Preview.
+- Agent mode owns its embedded terminal: it decides whether a shortcut is consumed
+  locally or passed to its terminal path.
+- Hovering the outline tree means outline-local shortcuts may consume input instead of
+  the Agent terminal.
+- Do not create shadow route enums or context structs that duplicate app state; the
+  request snapshot only copies what routing reads.
