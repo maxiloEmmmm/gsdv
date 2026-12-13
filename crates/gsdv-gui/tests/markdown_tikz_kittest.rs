@@ -37,6 +37,26 @@ const BROKEN: &str =
 /// The third block: a 1 m square, more pixels than a picture may take.
 const HUGE: &str = "\\draw (0,0) rectangle (100cm,100cm);\n";
 
+/// The fourth block: a 1 cm box (`use as bounding box`) whose ink is a 1 m square: the box fits,
+/// the raster does not, so the block turns from a picture area into the error box after the raster.
+const OVERFLOW: &str = "\\path[use as bounding box] (0,0) rectangle (1,1);\n\
+                        \\fill[blue] (0,0) rectangle (100cm,100cm);\n";
+
+/// Rects of the visible `picture too large` lines in the center view, top to bottom.
+///
+/// Example: two too large blocks -> two rects.
+fn too_large_boxes(harness: &Harness<'static, Gui>) -> Vec<Rect> {
+    let mut out: Vec<Rect> = texts(harness)
+        .into_iter()
+        .filter(|(text, rect)| {
+            text.contains("picture too large") && CENTER.contains(&rect.center().x)
+        })
+        .map(|(_, rect)| rect)
+        .collect();
+    out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    out
+}
+
 /// `GOOD`'s box typeset with the bundle's TikZ snapshot in a new document (the first picture of
 /// the app's TikZ document, so the same box).
 ///
@@ -209,19 +229,27 @@ fn check_pixels(gui: &mut Harness<'static, Gui>, mbox: &texmath::MathBox, area: 
 /// - in the dark theme it stays on the white paper card, pixels unchanged (readable);
 /// - hovering shows the block's source, a click copies the whole ```` ```tikz ```` block;
 /// - the broken one gets no area but the error box (`tikz error`, `! Undefined control sequence`,
-///   `line 3, col …`) and its source below; the 1 m one gets `picture too large`.
+///   `line 3, col …`) and its source below; the 1 m one gets `picture too large`;
+/// - one below the first screen whose ink lies far outside its 1 cm box turns into
+///   `picture too large` once scrolled into view and rasterized; the preview is measured again, so
+///   scrolling to the end shows the text after it in full, right below its source (stale layout
+///   metrics would keep the old, shorter content height and cut it off).
 ///
 /// Example: `\draw (0,0) rectangle (2,1);` -> an 86 × 43 point picture on a 102 × 59 card.
 #[test]
 fn preview_draws_tikz_pictures_and_shows_errors() {
     let sandbox = Sandbox::new("tikz");
+    // Paragraphs that push the overflowing block below the first screen.
+    let filler: String = (0..40)
+        .map(|n| format!("filler paragraph {n}\n\n"))
+        .collect();
     let ws = sandbox.dir("tikz-ws");
     std::fs::write(
         ws.join("README.md"),
         format!(
             "# Pictures 7777\n\n```tikz\n{GOOD}```\n\nbetween the pictures 8888\n\n\
              ```tikz\n{BROKEN}```\n\ntail after the pictures 9999\n\n```tikz\n{HUGE}```\n\n\
-             end of the document 6666\n"
+             end of the document 6666\n\n{filler}```tikz\n{OVERFLOW}```\n\nafter the overflow 5555\n"
         ),
     )
     .unwrap();
@@ -243,7 +271,7 @@ fn preview_draws_tikz_pictures_and_shows_errors() {
         chord(&mut gui, Modifiers::ALT, Key::E);
     }
     // The TikZ snapshot is built on first use (INITEX in memory + PGF), then the pictures are
-    // typeset in one document.
+    // typeset in one document; the overflowing one shows its area until its raster says too large.
     let area = wait_for(&mut gui, "the typeset picture's area", 240, |h| {
         let found = pictures(h);
         (found.len() == 1).then(|| found[0])
@@ -362,6 +390,36 @@ fn preview_draws_tikz_pictures_and_shows_errors() {
         "the dark page beside the card is dark: {page:?}"
     );
     check_pixels(&mut gui, &mbox, dark_area);
+
+    // 6. Scroll to the end: the overflowing block is rasterized once visible and becomes the error
+    // box (taller than its picture area); the preview is measured again, so the end of the
+    // document is reachable and lies right below the block's source.
+    let seen = wait_for(&mut gui, "the end after the overflow", 60, |h| {
+        wheel(h, Pos2::new(900.0, 600.0), 0.0, -800.0);
+        let overflow = too_large_boxes(h)
+            .into_iter()
+            .find(|rect| rect.top() > 100.0)?;
+        let source = center_text(h, "\\fill[blue]")?;
+        let after = center_text(h, "after the overflow 5555")?;
+        (overflow.bottom() <= source.top() && after.bottom() < 960.0).then_some((source, after))
+    });
+    settle(&mut gui, 5);
+    for _ in 0..5 {
+        wheel(&mut gui, Pos2::new(900.0, 600.0), 0.0, -800.0);
+        settle(&mut gui, 2);
+    }
+    let (source, after) = (
+        center_text(&gui, "\\fill[blue]").expect("the overflow's last source line at the end"),
+        center_text(&gui, "after the overflow 5555").expect("the last text at the end"),
+    );
+    assert!(
+        source.bottom() <= after.top() && after.top() - source.bottom() < 40.0,
+        "the text after the overflow follows its source: {source:?} then {after:?} (first seen {seen:?})"
+    );
+    assert!(
+        after.bottom() < 960.0,
+        "the end of the document is reachable: {after:?}"
+    );
     close(gui);
 }
 

@@ -73,4 +73,9 @@ impl Typeset for Picture {
     fn mbox(&self) -> &MathBox {
         &self.mbox
     }
+
+    /// 示例：`p.id()` -> `p.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
 }

@@ -122,7 +122,8 @@ impl GsdvGuiApp {
         }
     }
 
-    /// `MathRastered` 处理：存入纹理缓存（LRU 淘汰在缓存内部）；存入时重画。
+    /// `MathRastered` 处理：存入纹理缓存（LRU 淘汰在缓存内部）；存入时重画；图变成“太大 / 画不出”时让
+    /// 持有它的文档预览重新测量。
     /// 示例：`x^2` 的纹理到了 -> 下一帧画出 `x^2`。
     pub(super) fn apply_math_rastered(
         &mut self,
@@ -133,7 +134,17 @@ impl GsdvGuiApp {
             .egui_ctx
             .as_ref()
             .map_or(0, egui::Context::cumulative_pass_nr);
+        // 图的区域就是 TeX 盒子，纹理就绪不改块高；太大 / 画失败时区域变成错误框（块高变了），
+        // 持有这张图的文档预览要像排版结果到达时一样重新测量（Live Panel 每帧排版，不缓存块位置）。
+        let resizes_block = !matches!(raster, math_raster::Raster::Ready { .. });
         if self.math_rasters.accept(key, raster, pass) {
+            if resizes_block {
+                for view in self.docs.values_mut() {
+                    if view.markdown_tikz.holds(key.item()) {
+                        invalidate_preview_metrics(view);
+                    }
+                }
+            }
             self.ctl.render_dirty = true;
         }
     }

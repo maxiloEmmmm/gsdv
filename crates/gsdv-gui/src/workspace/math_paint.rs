@@ -96,6 +96,11 @@ impl Typeset for Formula {
     fn mbox(&self) -> &MathBox {
         &self.mbox
     }
+
+    /// 示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 /// 一次预览绘制的公式（或 TikZ 图，`T = Picture`）上下文。

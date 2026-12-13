@@ -117,6 +117,11 @@ pub(crate) struct RasterKey {
 }
 
 impl RasterKey {
+    /// 归属 id（公式或图）。示例：`RasterKey::new(7, params).item()` -> 7。
+    pub(crate) fn item(&self) -> u64 {
+        self.item
+    }
+
     /// 公式或图 `item` 在 `params` 下的键。示例：同一公式、`ppp` 1 与 2 -> 两个不同的键。
     pub(crate) fn new(item: u64, params: RasterParams) -> RasterKey {
         RasterKey {
