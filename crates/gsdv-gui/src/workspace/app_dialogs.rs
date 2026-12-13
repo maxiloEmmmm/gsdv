@@ -2102,7 +2102,7 @@ impl GsdvGuiApp {
                 self.handle_outline_action(ctx, action);
             }
             DialogCommand::OpenRecentHelixTarget(target) => {
-                self.open_recent_agent_helix_target(ctx, target);
+                self.open_recent_agent_helix_target(target);
             }
             DialogCommand::SaveThenOpen(target) => {
                 self.ctl.save_active_document();
@@ -2231,7 +2231,7 @@ impl GsdvGuiApp {
                 self.restart_active_agent_after_theme_switch(ctx);
             }
             DialogCommand::RestartWithoutResume => {
-                self.restart_active_agent_without_resume(ctx);
+                self.restart_active_agent_without_resume();
             }
         }
     }

@@ -53,12 +53,7 @@ impl GsdvGuiApp {
     }
 
     /// 消费按路径绑定的工作区操作。例：前一项已关闭，点击的工作区仍能正确切换。
-    pub(super) fn handle_workspace_action(
-        &mut self,
-        ctx: &egui::Context,
-        path: &Path,
-        action: WorkspaceAction,
-    ) {
+    pub(super) fn handle_workspace_action(&mut self, path: &Path, action: WorkspaceAction) {
         let Some(index) = self
             .ctl
             .workspace
@@ -73,9 +68,7 @@ impl GsdvGuiApp {
             WorkspaceAction::Switch => self.ctl.switch_workspace(index),
             WorkspaceAction::ToggleFocus => self.ctl.toggle_workspace_focus(index),
             WorkspaceAction::Close => self.ctl.request_close_workspace(index),
-            WorkspaceAction::ChangeDirectory => {
-                self.change_workspace_directory_from_dialog(ctx, index)
-            }
+            WorkspaceAction::ChangeDirectory => self.change_workspace_directory_from_dialog(index),
             WorkspaceAction::SetMode(mode) => {
                 self.ctl.set_workspace_mode(index, mode);
                 self.ctl.persist_workspaces();
@@ -83,14 +76,14 @@ impl GsdvGuiApp {
         }
     }
 
-    pub(super) fn add_workspace_from_dialog(&mut self, ctx: &egui::Context) {
-        self.add_local_workspace_from_dialog(ctx);
+    pub(super) fn add_workspace_from_dialog(&mut self) {
+        self.add_local_workspace_from_dialog();
     }
 
     /// 打开本地目录选择器并派发普通 workspace 添加任务。
     ///
     /// 适用场景：workspace rail 添加按钮。例：选中目录 -> 后台准备 workspace。
-    pub(super) fn add_local_workspace_from_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn add_local_workspace_from_dialog(&mut self) {
         let start_dir = self
             .ctl
             .current_workspace()
@@ -118,11 +111,7 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：保留 rail 槽位但替换 workspace root。
     /// 例：当前 `/repo/a` 选择 `/repo/b` -> index 不变，root 变成 `/repo/b`。
-    pub(super) fn change_workspace_directory_from_dialog(
-        &mut self,
-        ctx: &egui::Context,
-        index: usize,
-    ) {
+    pub(super) fn change_workspace_directory_from_dialog(&mut self, index: usize) {
         let Some(workspace) = self.ctl.workspace.slots.get(index).map(|slot| &slot.data) else {
             return;
         };
@@ -320,5 +309,3 @@ fn next_agent_focus(
     };
     panegrid::move_focus(rows, focus.into(), direction).map(Into::into)
 }
-
-pub(super) use shared::workspaces::*;

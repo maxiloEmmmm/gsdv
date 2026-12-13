@@ -1,13 +1,9 @@
 use crate::workspace::theme as gui_theme;
-use alacritty_terminal::event::{Event as PtyEvent, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::color as terminal_color_table;
 use alacritty_terminal::term::{self, TermMode};
-use alacritty_terminal::vte::ansi::{
-    Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
-};
+use alacritty_terminal::vte::ansi::CursorShape;
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontFamily, FontId, Key, Modifiers, PointerButton,
@@ -15,17 +11,11 @@ use eframe::egui::{
 };
 #[cfg(test)]
 use gsdv_core::terminal_launch::workspace_terminal_command_from_env;
-pub use gsdv_core::terminal_launch::{
-    HelixLaunchSpec, TerminalSurfaceKind, TerminalWorkspaceMetadata,
-};
+pub use gsdv_core::terminal_launch::{HelixLaunchSpec, TerminalSurfaceKind};
 pub use gsdv_core::workspace::terminal_host::*;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-// alacritty_terminal emits ColorRequest with its internal dynamic color indexes:
-// 256 = default foreground, 257 = default background, 258 = cursor.
-// The reply uses the xterm OSC dynamic color protocol: OSC 10/11/12 ; rgb:... ST.
+use unicode_width::UnicodeWidthStr;
 
 /// 返回 terminal host UI 计数标签，适用于区分当前可见 surface 类型。
 fn terminal_host_ui_label(kind: TerminalSurfaceKind) -> &'static str {
@@ -111,10 +101,6 @@ pub enum InputRoute {
     /// 放进 `TerminalHostUiOutput::input` 交给调用方。
     Output,
 }
-
-// The shared `Surface` suffix names which terminal surface owns the input.
-
-pub use gsdv_core::session_stream::{TerminalSessionMetadata, TerminalSessionSource};
 
 pub use gsdv_core::workspace::terminal_host::WorkspaceTerminalHost as GuiTerminalHost;
 
@@ -236,7 +222,6 @@ impl DesktopTerminal for GuiTerminalHost {
             font,
             request_focus,
             accept_input,
-            &self.workspace_root,
         );
         let clicked_output = if self.kind == TerminalSurfaceKind::Agent && accept_input {
             terminal_output_click(
@@ -1248,7 +1233,6 @@ fn terminal_view(
     font_id: FontId,
     request_focus: bool,
     accept_input: bool,
-    workspace_root: &Path,
 ) -> egui::Response {
     let sense = if accept_input {
         Sense::click_and_drag()
@@ -1270,7 +1254,7 @@ fn terminal_view(
     }
     paint_terminal(ui, backend, rect, mode, &font_id);
     if accept_input {
-        paint_terminal_click_hover(ui, backend, rect, &response, workspace_root);
+        paint_terminal_click_hover(ui, backend, rect, &response);
     }
     response
 }
@@ -1468,7 +1452,7 @@ fn terminal_output_click(
     if let Some(matched) = terminal_url_match_at_pos(backend, rect, pos) {
         return Some(TerminalOutputClick::Url(matched.url));
     }
-    let matched = terminal_file_match_at_pos(backend, rect, pos, workspace_root)?;
+    let matched = terminal_file_match_at_pos(backend, rect, pos)?;
     let path = resolve_terminal_file_path_from_roots(workspace_root, &matched.path, output_roots);
     terminal_output_click_for_resolved_path(path, matched.line, matched.end_line)
 }
@@ -1492,7 +1476,6 @@ fn paint_terminal_click_hover(
     backend: &TerminalBackend,
     rect: Rect,
     response: &egui::Response,
-    workspace_root: &Path,
 ) {
     if !response.hovered() {
         return;
@@ -1511,7 +1494,7 @@ fn paint_terminal_click_hover(
         );
         return;
     }
-    let Some(matched) = terminal_file_match_at_pos(backend, rect, pos, workspace_root) else {
+    let Some(matched) = terminal_file_match_at_pos(backend, rect, pos) else {
         return;
     };
     paint_terminal_match_underline(
@@ -1608,7 +1591,6 @@ fn terminal_file_match_at_pos(
     backend: &TerminalBackend,
     rect: Rect,
     pos: Pos2,
-    workspace_root: &Path,
 ) -> Option<TerminalFileLineMatch> {
     if !rect.contains(pos) {
         return None;
@@ -1619,7 +1601,6 @@ fn terminal_file_match_at_pos(
         return None;
     }
     let line = terminal_visible_line_text(backend, visible_line)?;
-    let _ = workspace_root;
     terminal_output_match_at_column(&line, column, visible_line)
 }
 

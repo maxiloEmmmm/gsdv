@@ -13,7 +13,10 @@
 //! 保证测试永远不会写用户的 `~/.gsdv/store`。
 
 use super::*;
-use std::sync::atomic::AtomicUsize;
+use crate::workspace::terminal_host::{TerminalRuntimeEvent, TerminalRuntimeEventKind};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 
 /// 测试帧率：50ms 一帧，时序断言留足调度抖动余量。
 const TEST_FPS: u16 = 20;
@@ -23,8 +26,6 @@ const TEST_FRAME: Duration = Duration::from_millis(50);
 struct FrameRecord {
     /// eframe 调用 update（Context::run）的时刻。
     started: Instant,
-    /// 整个 Context::run 耗时。
-    took: Duration,
     /// 每次 update 调用（每一遍）的耗时。
     passes: Vec<Duration>,
     /// 事件循环记录的开始绘制时刻（等完帧时间片之后）。
@@ -135,7 +136,6 @@ impl EframeSim {
         let painted_at = app.event_loop.as_ref().unwrap().last_frame_at().unwrap();
         self.frames.push(FrameRecord {
             started,
-            took: started.elapsed(),
             passes,
             painted_at,
         });

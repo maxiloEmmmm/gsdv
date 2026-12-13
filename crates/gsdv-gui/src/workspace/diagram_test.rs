@@ -1,5 +1,5 @@
 use super::*;
-use eframe::egui::{Color32, Pos2, Rect, Shape, pos2};
+use eframe::egui::{Pos2, Rect, Shape, pos2};
 use eguidiagram::outline::{distance_to_outline, node_outline};
 use vizshape::geom::{self as g, Prim, Role, ShapeKind};
 use vizshape::metrics::Metrics;

@@ -1,8 +1,8 @@
 use gsdv_core::workspace::controller as shared;
-use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
+use gsdv_core::workspace::remote::RemoteClipboard;
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
-use shared::{AppLayer, AppRoute, ScopedLayer};
+use shared::{AppLayer, ScopedLayer};
 use shared::{
     FileCheckMode, MarkdownOutlinePanelResult, PomodoroPhase, PomodoroState, Toast, WorkspaceId,
 };
@@ -50,7 +50,6 @@ use crate::workspace::data::{
     RuntimeSettings, WorkspaceActivity, WorkspaceViewData,
 };
 use crate::workspace::fonts::SystemFontEntry;
-use crate::workspace::hook;
 use crate::workspace::i18n;
 use crate::workspace::local_image;
 use crate::workspace::markdown_chart;
@@ -68,14 +67,8 @@ use crate::workspace::outline::{
 };
 use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
-    AgentProcessExit, DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute,
-    TerminalFileLineClick, TerminalHost, TerminalInputShortcutScope, TerminalOutputClick,
-    TerminalRemoteKey, TerminalRemoteOutputSource, TerminalRemoteOutputState,
-    TerminalRemoteSnapshot, TerminalRemoteUpdate, TerminalRuntimeEvent, TerminalRuntimeEventKind,
-    TerminalRuntimeEventSink, TerminalSessionMetadata, TerminalSessionSource, TerminalSurfaceKind,
-    TerminalWorkspaceMetadata, agent_input_bytes_from_events_with_kitty_protocol,
-    classify_terminal_output_path_click, classify_tui_terminal_output_path_click,
-    terminal_agent_input_submit_bytes,
+    DesktopTerminal, GuiTerminalHost, HelixLaunchSpec, InputRoute, TerminalInputShortcutScope,
+    TerminalOutputClick, TerminalSurfaceKind, agent_input_bytes_from_events_with_kitty_protocol,
 };
 use crate::workspace::theme;
 use crate::workspace::tikz_picture;
@@ -88,8 +81,7 @@ use crate::workspace::workflow::{
 use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
-use gsdv_core::workspace::nmk::{Presentation, RuntimeEvent};
-use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
+use gsdv_core::workspace::nmk::RuntimeEvent;
 
 use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
@@ -98,16 +90,10 @@ use eframe::egui::{
 };
 use egui_extras::{Size, StripBuilder};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, Read};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, Sender},
-};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{env, fs};
 
 #[path = "app_overlay.rs"]
 mod app_overlay;
@@ -119,9 +105,6 @@ mod app_dialogs;
 mod app_nmk;
 #[path = "app_nmk_terminal_ui.rs"]
 mod app_nmk_terminal;
-
-#[path = "app_panel.rs"]
-mod app_panel;
 
 #[path = "app_live_panel.rs"]
 mod app_live_panel;
@@ -140,7 +123,6 @@ mod app_commands;
 
 #[path = "app_extra_tools.rs"]
 mod app_extra_tools;
-use app_extra_tools::*;
 
 #[path = "app_agent.rs"]
 mod app_agent;
@@ -159,7 +141,7 @@ use app_helpers::*;
 
 #[path = "app_input.rs"]
 mod app_input;
-use app_input::{process_input_runtime_request, read_base_route_command_for_input};
+use app_input::process_input_runtime_request;
 #[path = "app_markdown.rs"]
 mod app_markdown;
 
@@ -184,9 +166,6 @@ mod app_notifications;
 #[path = "app_pomodoro.rs"]
 mod app_pomodoro;
 
-#[path = "app_remote_server.rs"]
-mod app_remote_server;
-
 #[path = "app_shell_ui.rs"]
 mod app_shell_ui;
 
@@ -195,7 +174,6 @@ mod app_spotlight;
 
 #[path = "app_screenshot.rs"]
 mod app_screenshot;
-use app_screenshot::*;
 
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
@@ -312,8 +290,6 @@ fn spawn_input_runtime(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<InputRuntimeRequest>();
     gsdv_core::task::spawn_on(&runtime_handle, async move {
         while let Some(request) = rx.recv().await {
-            let repaint_ctx = request.repaint_ctx.clone();
-            let repaint_controller = request.repaint_controller.clone();
             let events = process_input_runtime_request(request);
             if events.is_empty() {
                 continue;
@@ -321,7 +297,6 @@ fn spawn_input_runtime(
             for event in events {
                 let _ = app_event_tx.send(event);
             }
-            repaint_controller.request_repaint(&repaint_ctx);
         }
     });
     tx
@@ -898,7 +873,9 @@ enum AppEvent {
     },
     /// egui 截图回调投递的截图完成事件。
     ScreenshotCaptured {
-        purpose: Option<ScreenshotPurpose>,
+        /// 截图落盘路径（请求时已分配）。
+        path: PathBuf,
+        /// 截到的窗口图像。
         image: Arc<egui::ColorImage>,
     },
 
@@ -963,10 +940,6 @@ struct InputRuntimeRequest {
     terminal_surface_owns_input: bool,
     /// 默认 terminal 输入目标是否已启用 kitty keyboard protocol。
     terminal_kitty_keyboard_protocol: bool,
-    /// input runtime 投回 AppEvent 后用于唤醒 UI。
-    repaint_ctx: egui::Context,
-    /// input runtime 投回 AppEvent 后使用的 FPS 控制器。
-    repaint_controller: repaint_gate::RepaintController,
     /// 番茄钟是否启用。
     pomodoro_enabled: bool,
     /// 当前番茄钟阶段。
@@ -1047,7 +1020,7 @@ impl eframe::App for GsdvGuiApp {
         self.paint_update_frame(ui);
         // Rendering may call ctl methods directly; their effects run before the frame closes.
         self.apply_effects(&ctx);
-        self.finish_update_frame(&ctx);
+        self.finish_update_frame();
         debug_assert!(
             !self.ctl.has_effects(),
             "core effects must not outlive the frame"
@@ -1159,9 +1132,8 @@ impl GsdvGuiApp {
     ///
     /// 绘制中又标脏（`render_dirty`）、预算用完仍有积压、定时器、业务截止时间
     /// 都汇总成一个唤醒，经 FPS 闸门交给 egui。
-    fn finish_update_frame(&mut self, ctx: &egui::Context) {
+    fn finish_update_frame(&mut self) {
         let Some(mut event_loop) = self.event_loop.take() else {
-            self.schedule_next_update(ctx);
             return;
         };
         // 绘制可能改变截止时间（例如新 toast）：画完再登记一次。
@@ -1171,15 +1143,6 @@ impl GsdvGuiApp {
         self.event_frames
             .end_ui(&mut event_loop, self.ctl.render_dirty);
         self.event_loop = Some(event_loop);
-    }
-
-    /// 调度没有原生事件唤醒的 route 和后台工作。
-    fn schedule_next_update(&self, ctx: &egui::Context) {
-        crate::workspace::perf_log::count("app.schedule_next_update");
-        if let Some(duration) = self.ctl.next_update_delay() {
-            crate::workspace::perf_log::count("app.schedule_timed_update.next");
-            self.schedule_timed_update(ctx, duration);
-        }
     }
 
     /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
@@ -1243,6 +1206,9 @@ fn egui_repaint_cause_label(cause: &egui::RepaintCause) -> &'static str {
     "egui.repaint_cause.other"
 }
 
+#[cfg(test)]
+#[path = "app_panel_test.rs"]
+mod app_panel_test;
 #[cfg(test)]
 #[path = "app_test.rs"]
 mod app_test;

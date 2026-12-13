@@ -269,9 +269,9 @@ impl GsdvGuiApp {
                 ToastLevel::Success,
             );
         } else if scan_sub_workflows {
-            self.request_sub_workflow_scan(ui.ctx(), self.ctl.active_workspace());
+            self.request_sub_workflow_scan(self.ctl.active_workspace());
         } else if let Some(target) = target {
-            self.request_workflow_quick_target(ui.ctx(), target);
+            self.request_workflow_quick_target(target);
         } else if let Some(step_select) = step_select
             && let Some(task) = selected_task
         {

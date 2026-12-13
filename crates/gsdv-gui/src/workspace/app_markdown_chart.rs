@@ -242,17 +242,11 @@ impl GsdvGuiApp {
             return;
         }
         let tx = self.app_event_tx.clone();
-        let ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         {
             // device 丢失：回调在 wgpu 的线程上，只投递事件（持有这个后端的图表已自动改走 CPU 路径）。
-            let (tx, ctx, repaint_controller) =
-                (tx.clone(), ctx.clone(), repaint_controller.clone());
+            let tx = tx.clone();
             gpu.on_device_lost(move |reason| {
                 let _ = tx.send(AppEvent::ChartGpuLost(reason));
-                if let Some(ctx) = &ctx {
-                    repaint_controller.request_repaint(ctx);
-                }
             });
         }
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
@@ -269,9 +263,6 @@ impl GsdvGuiApp {
             .await;
             if let Ok(gpu) = gpu {
                 let _ = tx.send(AppEvent::ChartGpuReady(Box::new(gpu)));
-                if let Some(ctx) = &ctx {
-                    repaint_controller.request_repaint(ctx);
-                }
             }
         });
     }
@@ -310,13 +301,11 @@ impl GsdvGuiApp {
             });
             return;
         };
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let build_fonts = fonts.clone();
             // 超大图先交一个抽样的粗略场景（同一代数），完整场景随后到达（渐进绘制）。
             let coarse_tx = tx.clone();
             let coarse_owner = owner.clone();
-            let coarse_repaint = (repaint_controller.clone(), fonts.clone());
             // 构建里的 panic 由 eguichart 捕获并记下原因；失败时图表按次数退避，反复失败后退回 CPU / 显示错误。
             let scene = gsdv_core::task::spawn_blocking(move || {
                 job.try_build_progressive(&build_fonts, |coarse| {
@@ -325,7 +314,6 @@ impl GsdvGuiApp {
                         generation,
                         scene: Some(Box::new(coarse)),
                     });
-                    coarse_repaint.0.request_repaint(&coarse_repaint.1);
                 })
                 .map(Box::new)
             })
@@ -337,7 +325,6 @@ impl GsdvGuiApp {
                 generation,
                 scene,
             });
-            repaint_controller.request_repaint(&fonts);
         });
     }
 
@@ -351,11 +338,9 @@ impl GsdvGuiApp {
     ) {
         let tx = self.app_event_tx.clone();
         let fonts = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let run = job.clone();
-            let ctx = fonts.clone();
-            let result = gsdv_core::task::spawn_blocking(move || run.run(ctx.as_ref()))
+            let result = gsdv_core::task::spawn_blocking(move || run.run(fonts.as_ref()))
                 .await
                 .unwrap_or_else(|error| {
                     Err(crate::workspace::diagram::DiagramError {
@@ -371,9 +356,6 @@ impl GsdvGuiApp {
                 job: Box::new(job),
                 result,
             });
-            if let Some(ctx) = fonts {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 
@@ -477,8 +459,6 @@ impl GsdvGuiApp {
     ) {
         let path = chart_image::resolve(base, &src);
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match path {
                 Some(path) => gsdv_core::task::spawn_blocking(move || chart_image::load(&path))
@@ -492,9 +472,6 @@ impl GsdvGuiApp {
                 src,
                 result,
             });
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 
@@ -507,8 +484,6 @@ impl GsdvGuiApp {
         background: Arc<str>,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let build_background = background.clone();
             let (result, deps) = gsdv_core::task::spawn_blocking(move || {
@@ -528,9 +503,6 @@ impl GsdvGuiApp {
                 result,
                 deps,
             });
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 

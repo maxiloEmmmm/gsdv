@@ -34,7 +34,7 @@ use eframe::egui::{self, Sense, Ui, UiBuilder, vec2};
 use eguidiagram::graph_view::{GraphView, Plugins};
 use std::sync::Arc;
 use termchart::source::{Dep, Origin};
-use vizcomp::graph::{Action, Behaviors, Elem, Topology};
+use vizcomp::graph::{Action, Elem, Topology};
 
 #[cfg(test)]
 /// 判断围栏 info 是否为 mermaid 块：第一个词是 `mermaid`。

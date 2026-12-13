@@ -14,12 +14,6 @@ pub(crate) struct RepaintController {
 }
 
 impl RepaintController {
-    /// 独立闸门（测试或没有事件循环的场合）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn new() -> Self {
-        Self::from_gate(uiloop::egui::RepaintGate::new())
-    }
-
     /// 使用事件循环的闸门，保证事件唤醒与业务唤醒合并在同一个时间片上。
     pub(crate) fn from_gate(gate: uiloop::egui::RepaintGate) -> Self {
         Self { gate }
