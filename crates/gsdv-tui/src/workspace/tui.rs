@@ -112,6 +112,46 @@ pub(super) struct TuiAgentFormValue {
     pub session_id: String,
 }
 
+/// 鼠标事件要交给的嵌入终端。
+#[derive(Debug, Clone)]
+pub(super) enum TerminalSurface {
+    /// Agent pane。
+    Agent {
+        /// workspace 索引。
+        index: usize,
+        /// Agent 槽位。
+        slot: AgentSlotId,
+    },
+    /// workspace terminal 页。
+    Workspace {
+        /// workspace 索引。
+        index: usize,
+    },
+    /// Helix 页。
+    Helix {
+        /// workspace 索引。
+        index: usize,
+    },
+}
+
+/// 把屏幕上的鼠标事件换成终端内 0 基格子（`origin` 是终端左上角），经 AppEvent 队列交给该终端。
+///
+/// 适用场景：横向滚轮转给子程序。示例：origin (40, 3)、事件在 (45, 5) -> column 5、row 2。
+fn queue_terminal_mouse(
+    app: &WorkspaceApp,
+    surface: TerminalSurface,
+    event: &MouseEvent,
+    origin: (u16, u16),
+) {
+    app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::TerminalMouse {
+        surface,
+        kind: event.kind,
+        modifiers: event.modifiers,
+        column: event.column.saturating_sub(origin.0),
+        row: event.row.saturating_sub(origin.1),
+    }));
+}
+
 /// TUI 解析完成后投递到唯一 AppEvent 队列的业务动作。
 ///
 /// 适用场景：右键菜单或表单确认。示例：停止 Agent -> `StopAgent`。
@@ -509,6 +549,19 @@ pub(super) enum TuiAppAction {
         /// Helix terminal 内零基字符列。
         column: u16,
         /// Helix terminal 内零基字符行。
+        row: u16,
+    },
+    /// 把一个鼠标事件按子程序的鼠标模式原样转给嵌入终端（目前是横向滚轮）。
+    TerminalMouse {
+        /// 目标终端。
+        surface: TerminalSurface,
+        /// 事件种类，例如 `ScrollRight`。
+        kind: MouseEventKind,
+        /// 修饰键（Shift / Alt / Ctrl 进上报）。
+        modifiers: KeyModifiers,
+        /// 终端内零基字符列。
+        column: u16,
+        /// 终端内零基字符行。
         row: u16,
     },
     /// 开关持久化番茄钟功能。
@@ -1068,6 +1121,41 @@ impl WorkspaceApp {
                     .and_then(|hosts| hosts.helix.as_mut())
                 {
                     host.send_tui_primary_mouse_direct(kind, column, row);
+                }
+            }
+            TuiAppAction::TerminalMouse {
+                surface,
+                kind,
+                modifiers,
+                column,
+                row,
+            } => {
+                let host = match surface {
+                    TerminalSurface::Agent { index, slot } => self
+                        .ctl
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.terminals)
+                        .and_then(|hosts| hosts.agents.get_mut(&slot))
+                        .and_then(|host_slot| host_slot.host.as_mut()),
+                    TerminalSurface::Workspace { index } => self
+                        .ctl
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.terminals)
+                        .and_then(|hosts| hosts.workspace.as_mut()),
+                    TerminalSurface::Helix { index } => self
+                        .ctl
+                        .workspace
+                        .slots
+                        .get_mut(index)
+                        .map(|slot| &mut slot.terminals)
+                        .and_then(|hosts| hosts.helix.as_mut()),
+                };
+                if let Some(host) = host {
+                    host.send_tui_mouse_direct(kind, modifiers, column, row);
                 }
             }
             TuiAppAction::SetPomodoroEnabled(enabled) => {
@@ -4236,6 +4324,9 @@ impl TuiState {
                     self.apply_hit_action(action, event.column, event.row, app);
                 }
             }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                self.forward_agent_wheel_x(&event, app);
+            }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if event.column < sidebar_width(self.size.0, self.sidebar_collapsed) {
                     if matches!(event.kind, MouseEventKind::ScrollUp) {
@@ -4299,7 +4390,8 @@ impl TuiState {
 
     /// 处理 Workflow tree 选择、菜单与分区滚轮。
     ///
-    /// 适用场景：主 tree、task、step tree 和 step Markdown 分别滚动。
+    /// 适用场景：主 tree、task、step tree 和 step Markdown 分别滚动。示例：Agent pane 上横向滚轮 ->
+    /// 交给该 Agent 的子程序。
     fn handle_column_view_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if self.route_chart_mouse(&event) {
             return;
@@ -4312,6 +4404,13 @@ impl TuiState {
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
+            return;
+        }
+        if matches!(
+            event.kind,
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+        ) {
+            self.forward_agent_wheel_x(&event, app);
             return;
         }
         let direction = match event.kind {
@@ -4392,13 +4491,28 @@ impl TuiState {
 
     /// 处理 workspace terminal 的退出按钮和滚轮。
     ///
-    /// 适用场景：shell scrollback 或鼠标模式程序。示例：滚轮向上 -> ScrollWorkspace(+3)。
+    /// 适用场景：shell scrollback 或鼠标模式程序。示例：滚轮向上 -> ScrollWorkspace(+3)；
+    /// 横向滚轮 -> `TerminalMouse`（子程序开着鼠标上报时收到 66 / 67）。
     fn handle_workspace_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let MouseEventKind::Down(MouseButton::Left) = event.kind {
             let action = self.hit_regions.left_at(event.column, event.row).cloned();
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
             }
+            return;
+        }
+        if matches!(
+            event.kind,
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+        ) {
+            queue_terminal_mouse(
+                app,
+                TerminalSurface::Workspace {
+                    index: app.ctl.active_workspace(),
+                },
+                &event,
+                (0, 0),
+            );
             return;
         }
         let delta = match event.kind {
@@ -4432,7 +4546,7 @@ impl TuiState {
 
     /// 处理 Helix 的底栏按钮、鼠标动作和滚轮。
     ///
-    /// 适用场景：Helix 鼠标模式。示例：左键点击第 8 行 -> 光标定位到第 8 行。
+    /// 适用场景：Helix 鼠标模式。示例：左键点击第 8 行 -> 光标定位到第 8 行；横向滚轮 -> `TerminalMouse`。
     fn handle_helix_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let MouseEventKind::Down(MouseButton::Left) = event.kind {
             let action = self.hit_regions.left_at(event.column, event.row).cloned();
@@ -4475,6 +4589,20 @@ impl TuiState {
             }));
             return;
         }
+        if matches!(
+            event.kind,
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+        ) {
+            queue_terminal_mouse(
+                app,
+                TerminalSurface::Helix {
+                    index: app.ctl.active_workspace(),
+                },
+                &event,
+                (0, 0),
+            );
+            return;
+        }
         let delta = match event.kind {
             MouseEventKind::ScrollUp => 3,
             MouseEventKind::ScrollDown => -3,
@@ -4502,6 +4630,30 @@ impl TuiState {
             cache.frame = cache.source.view(cache.scroll_offset);
             self.dirty = true;
         }
+    }
+
+    /// 指针下 Agent pane 的横向滚轮交给其子程序（没有 pane 时忽略）。
+    ///
+    /// 适用场景：Agents / Workflow 页的 Agent pane。示例：pane 正文从 (40, 3) 起，在 (45, 5) 横向右滚 ->
+    /// `TerminalMouse { Agent, ScrollRight, column 5, row 2 }`。
+    fn forward_agent_wheel_x(&self, event: &MouseEvent, app: &WorkspaceApp) {
+        let Some(pane) = self
+            .visible_panes
+            .iter()
+            .find(|pane| pane_body_rect(pane).contains(event.column, event.row))
+        else {
+            return;
+        };
+        let body = pane_body_rect(pane);
+        queue_terminal_mouse(
+            app,
+            TerminalSurface::Agent {
+                index: pane.target.workspace_index,
+                slot: pane.target.slot.clone(),
+            },
+            event,
+            (body.x, body.y),
+        );
     }
 
     /// 解析 Agent pane 字符坐标并投递输出点击动作。

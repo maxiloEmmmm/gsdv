@@ -189,6 +189,108 @@ fn mouse_reports_follow_requested_modes() {
     );
 }
 
+/// 验证与 xterm ctlseqs / Alacritty 一致的细节：传统格式松开报 3 并保留修饰位、SGR 无键移动用 `M`、
+/// 只开 1000 时不报拖动、传统格式坐标放不下（>223，UTF-8 >2015）时不报而不是夹到边上。
+#[test]
+fn mouse_reports_match_xterm_details() {
+    let normal = MouseModes {
+        click: true,
+        ..MouseModes::default()
+    };
+    // Shift+左键松开：32 + 3 + 4 = 39（`'`）。
+    assert_eq!(
+        encode_mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            KeyModifiers::SHIFT,
+            0,
+            0,
+            normal
+        )
+        .unwrap(),
+        b"\x1b[M'!!"
+    );
+    assert!(
+        encode_mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            KeyModifiers::NONE,
+            0,
+            0,
+            normal
+        )
+        .is_none()
+    );
+    // 第 223 列（0 基 222）是最后一个能放进一个字节的位置：32 + 223 = 255。
+    assert_eq!(
+        encode_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE,
+            222,
+            0,
+            normal
+        )
+        .unwrap(),
+        [0x1b, b'[', b'M', 32, 255, 33]
+    );
+    assert!(
+        encode_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE,
+            223,
+            0,
+            normal
+        )
+        .is_none()
+    );
+    let utf8 = MouseModes {
+        utf8: true,
+        ..normal
+    };
+    // UTF-8 1005：127 以内一个字节，之后两字节，2015 列之后不报。
+    assert_eq!(
+        encode_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE,
+            300,
+            0,
+            utf8
+        )
+        .unwrap(),
+        [0x1b, b'[', b'M', 32, 0xC5, 0x8D, 33]
+    );
+    assert!(
+        encode_mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            KeyModifiers::NONE,
+            2015,
+            0,
+            utf8
+        )
+        .is_none()
+    );
+    let any = MouseModes {
+        click: true,
+        motion: true,
+        sgr: true,
+        ..MouseModes::default()
+    };
+    assert_eq!(
+        encode_mouse(MouseEventKind::Moved, KeyModifiers::NONE, 2, 3, any).unwrap(),
+        b"\x1b[<35;3;4M"
+    );
+    // SGR 坐标没有上限。
+    assert_eq!(
+        encode_mouse(
+            MouseEventKind::Up(MouseButton::Middle),
+            KeyModifiers::ALT,
+            499,
+            0,
+            any
+        )
+        .unwrap(),
+        b"\x1b[<9;500;1m"
+    );
+}
+
 /// 验证 OSC 52 的 base64 与已知结果一致。
 #[test]
 fn osc52_uses_standard_base64() {

@@ -2150,6 +2150,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "crossterm",
  "diagram",
  "futures",
  "g6",
@@ -2178,6 +2179,7 @@ name = "gsdv-gui"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "crossterm",
  "diagram",
  "eframe",
  "egui",

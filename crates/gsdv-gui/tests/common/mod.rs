@@ -368,13 +368,26 @@ pub fn type_text(harness: &mut Harness<'static, Gui>, text: &str) {
 
 /// Scroll at a point (points; negative x moves the content left). Example: `wheel(h, p, -800, 0)`.
 pub fn wheel(harness: &mut Harness<'static, Gui>, at: Pos2, dx: f32, dy: f32) {
+    wheel_with(harness, at, dx, dy, Modifiers::NONE);
+}
+
+/// Scroll at a point with modifiers held.
+///
+/// Example: `wheel_with(h, p, 0, -800, Modifiers::SHIFT)` -> Shift+wheel down (sideways in egui).
+pub fn wheel_with(
+    harness: &mut Harness<'static, Gui>,
+    at: Pos2,
+    dx: f32,
+    dy: f32,
+    modifiers: Modifiers,
+) {
     harness.event(Event::PointerMoved(at));
     harness.event(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(dx, dy),
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Unknown,
-        modifiers: Modifiers::NONE,
+        modifiers,
     });
     harness.step();
 }

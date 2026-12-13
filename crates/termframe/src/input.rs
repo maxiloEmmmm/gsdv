@@ -338,7 +338,12 @@ impl MouseModes {
     }
 }
 
-/// 把鼠标事件编码成上报序列；`column`/`row` 为子终端内 0 基坐标。不需要上报时返回 `None`。
+/// 把鼠标事件编码成上报序列；`column`/`row` 为子终端内 0 基坐标。不需要上报（模式未开、拖动 / 移动
+/// 未请求、传统格式坐标超出 223 / UTF-8 格式超出 2015）时返回 `None`。
+///
+/// 适用场景：所有发往子终端 PTY 的鼠标字节（唯一编码器）。示例：SGR 左键在 (0,0) 按下 -> `ESC[<0;1;1M`、
+/// 松开 -> `ESC[<0;1;1m`；传统格式 Shift+松开 -> `ESC[M` + (32+3+4) + `!!`；SGR 无键移动（1003）->
+/// `ESC[<35;1;1M`；传统格式第 300 列 -> `None`。
 pub fn encode_mouse(
     kind: MouseEventKind,
     modifiers: KeyModifiers,
@@ -354,7 +359,7 @@ pub fn encode_mouse(
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
     };
-    let (mut code, release) = match kind {
+    let (button, release) = match kind {
         MouseEventKind::Down(button) => (button_code(button), false),
         MouseEventKind::Up(button) => (button_code(button), true),
         MouseEventKind::Drag(button) if modes.drag || modes.motion => {
@@ -367,20 +372,22 @@ pub fn encode_mouse(
         MouseEventKind::ScrollRight => (67, false),
         _ => return None,
     };
+    let mut mods = 0;
     if modifiers.contains(KeyModifiers::SHIFT) {
-        code += 4;
+        mods += 4;
     }
     if modifiers.contains(KeyModifiers::ALT) {
-        code += 8;
+        mods += 8;
     }
     if modifiers.contains(KeyModifiers::CONTROL) {
-        code += 16;
+        mods += 16;
     }
     let (x, y) = (u32::from(column) + 1, u32::from(row) + 1);
     let mut out = Vec::with_capacity(16);
     if modes.sgr {
+        // SGR：松开用末字节 `m` 并带松开的那个键号（xterm ctlseqs、Alacritty 相同）。
         out.extend_from_slice(b"\x1b[<");
-        push_number(&mut out, code);
+        push_number(&mut out, button + mods);
         out.push(b';');
         push_number(&mut out, x);
         out.push(b';');
@@ -388,18 +395,24 @@ pub fn encode_mouse(
         out.push(if release { b'm' } else { b'M' });
         return Some(out);
     }
-    // 传统格式无法区分松开的是哪个键。
-    let code = if release { 3 } else { code };
+    // 传统格式：坐标加 32 后须放进一个字节（UTF-8 1005 模式最多两字节 UTF-8，即 2047）。
+    // 放不下就不报，与 Alacritty 相同；夹到边上会把点击报到错误的格子。
+    let limit = if modes.utf8 { 2047 - 32 } else { 255 - 32 };
+    if x > limit || y > limit {
+        return None;
+    }
+    // 传统格式无法区分松开的是哪个键：松开报 3，修饰位照加（xterm ctlseqs、Alacritty 相同）。
+    let code = if release { 3 } else { button } + mods;
     out.extend_from_slice(b"\x1b[M");
     out.push((32 + code) as u8);
     for value in [x, y] {
         let value = value + 32;
         if modes.utf8 {
-            let ch = char::from_u32(value.min(2047))?;
+            let ch = char::from_u32(value)?;
             let mut buffer = [0_u8; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
         } else {
-            out.push(u8::try_from(value.min(255)).unwrap_or(255));
+            out.push(value as u8);
         }
     }
     Some(out)

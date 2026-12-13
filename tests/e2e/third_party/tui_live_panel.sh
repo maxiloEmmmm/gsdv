@@ -4,7 +4,7 @@
 # Covers: scripted layout + progress + streaming chart + log, default panel (`--panel`), quick
 # commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
 # exit-code and stdout fidelity, the two-way canvas (declared `width`, Shift+wheel / horizontal
-# wheel scrolling), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
+# wheel scrolling, `‹` / `›` edge indicators that page on click), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
 # more) and the viewport the one-shot commands report.
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
@@ -126,14 +126,20 @@ wait_for 'failed · exit 5'
 snapshot 03-failed-tab
 
 # 3. Default panel for a plain command with --panel: elapsed time, output tail, final status.
-gsdv_client watch --panel --id slow --title 'slow job' -- sh -c 'echo step-one; sleep 2; echo done' >"$tmp_dir/slow.out" &
+# The job waits for go files, so `running` is checked while it really runs (no timing race on a
+# loaded machine), and a line printed after the panel opened must stream in before the job ends.
+gsdv_client watch --panel --id slow --title 'slow job' -- sh -c "echo step-one; while [ ! -e '$tmp_dir/go' ]; do sleep 0.1; done; echo step-two; while [ ! -e '$tmp_dir/go2' ]; do sleep 0.1; done; echo done" >"$tmp_dir/slow.out" &
 watch_pid=$!
 wait_for 'slow job'
 wait_for 'step-one'
 wait_for 'running ·'
 snapshot 04-default-running
+touch "$tmp_dir/go"
+wait_for 'step-two'
+capture | grep -F 'running ·' >/dev/null || fail "job ended before step-two showed"
+touch "$tmp_dir/go2"
 wait "$watch_pid"
-[[ "$(cat "$tmp_dir/slow.out")" == $'step-one\ndone' ]] || fail "default panel stdout"
+[[ "$(cat "$tmp_dir/slow.out")" == $'step-one\nstep-two\ndone' ]] || fail "default panel stdout"
 wait_for 'done · exit 0'
 capture | grep -F 'exit 0' >/dev/null || fail "default status block"
 snapshot 05-default-done
@@ -236,21 +242,81 @@ wait_for 'westword'
 wait_for '↔ 1-'
 if capture | grep -F 'eastword' >/dev/null; then fail "east block visible before scrolling"; fi
 snapshot 10-canvas-left
-# Shift+wheel down (SGR button 64 + shift 4 + down 1) scrolls right, like the directory picker.
-for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'; done
+# Edge indicators: while canvas waits beyond an edge, that edge column of the body shows a dim
+# column of `‹` (left) / `›` (right). The docked panel ends at the screen's right edge, so `›`
+# ends its rows, and `‹` follows the splitter and the one-column inset (`│ ‹`).
+# `wait_edges <left yes|no> <right yes|no>` waits until both edges match.
+wait_edges() {
+  local left=0 right=0 left_ok right_ok
+  for _ in $(seq 1 400); do
+    left="$(capture | grep -c -- '│ ‹' || true)"
+    right="$(capture | grep -c -- '›$' || true)"
+    if [[ "$1" == yes ]]; then left_ok=$((left >= 10)); else left_ok=$((left == 0)); fi
+    if [[ "$2" == yes ]]; then right_ok=$((right >= 10)); else right_ok=$((right == 0)); fi
+    ((left_ok && right_ok)) && return 0
+    sleep 0.025
+  done
+  fail "edge indicators: wanted left=$1 right=$2, saw $left / $right rows"
+}
+# Left click at a 1-based screen cell (SGR press + release). Example: click_at 159 20.
+click_at() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'M'$'\033[<0;'"$1;$2"'m'
+}
+wait_edges no yes
+# One Shift+wheel step (8 columns) leaves canvas on both sides; one step back hides `‹` again.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'
+wait_edges yes yes
+snapshot 10b-canvas-both-edges
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<68;150;20M'
+wait_edges no yes
+# Clicking `›` pages one viewport right, clamped at the end: `›` goes, `‹` comes. The body's
+# right column is 159 (1-based) on the 160-column screen; its width comes from `↔ first-last/total`.
+read -r first last < <(capture | sed -nE 's/.*↔ ([0-9]+)-([0-9]+)\/.*/\1 \2/p' | head -n 1)
+right_col=159
+left_col=$((right_col - (last - first)))
+click_at "$right_col" 20
 wait_for 'eastword'
-if capture | grep -F 'westword' >/dev/null; then fail "west block visible after scrolling right"; fi
-snapshot 11-canvas-right
-# Horizontal wheel left (button 66) scrolls back.
-for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<66;150;20M'; done
+wait_gone 'westword'
+wait_edges yes no
+read -r end total < <(capture | sed -nE 's/.*↔ [0-9]+-([0-9]+)\/([0-9]+).*/\1 \2/p' | head -n 1)
+[[ "$end" == "$total" ]] || fail "paging right stopped at column $end of $total"
+snapshot 10c-canvas-paged-right
+# Clicking `‹` pages back to the start.
+click_at "$left_col" 20
 wait_for 'westword'
 wait_gone 'eastword'
+wait_edges no yes
+wait_for '↔ 1-'
+# Every way a terminal delivers sideways scrolling moves the canvas: `wheel_x <right> <left>` sends
+# eight SGR reports of each button over the panel and checks the east block comes into view, then
+# the west block comes back.
+wheel_x() {
+  for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$1"';150;20M'; done
+  wait_for 'eastword'
+  if capture | grep -F 'westword' >/dev/null; then fail "west block visible after button $1"; fi
+  for _ in {1..8}; do tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<'"$2"';150;20M'; done
+  wait_for 'westword'
+  wait_gone 'eastword'
+}
+# Shift+wheel down / up (64 + shift 4 + down 1 / up 0), like the directory picker.
+wheel_x 69 68
+snapshot 11-canvas-shift-wheel
+# Horizontal wheel (66 left / 67 right: tilt wheels, trackpads).
+wheel_x 67 66
+# Horizontal wheel with Shift held (70 / 71): macOS turns Shift+wheel into a horizontal wheel.
+wheel_x 71 70
+# A kitty-protocol terminal reports the Shift press itself first (output freezes for a native
+# selection); the wheel that follows still scrolls and repaints.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[57441;2u'
+wheel_x 69 68
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[57441;1:3u'
 snapshot 12-canvas-back
 # Without declared widths the row fits the visible width again (no horizontal indicator).
 gsdv_client panel set --id wide --block west --json '{"width":null}' >/dev/null
 gsdv_client panel set --id wide --block east --json '{"width":null}' >/dev/null
 wait_gone '↔'
 wait_for 'eastword'
+wait_edges no no
 snapshot 13-canvas-fit
 
 # 8. Natural widths: blocks without `width` keep the width their content needs. A row of a table,

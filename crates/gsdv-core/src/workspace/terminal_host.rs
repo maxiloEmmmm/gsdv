@@ -21,6 +21,7 @@ use alacritty_terminal::vte::ansi::{
     Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
 };
 use anyhow::Result;
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1245,28 +1246,6 @@ fn linux_clipboard_kind(clipboard_type: term::ClipboardType) -> arboard::LinuxCl
     match clipboard_type {
         term::ClipboardType::Clipboard => arboard::LinuxClipboardKind::Clipboard,
         term::ClipboardType::Selection => arboard::LinuxClipboardKind::Primary,
-    }
-}
-
-/// Encodes one terminal mouse report at a resolved one-based cell position.
-/// Example: SGR wheel-up at column 10, row 5 -> ESC [ < 64 ; 10 ; 5 M.
-pub fn terminal_mouse_report_at_cell(
-    bytes: &mut Vec<u8>,
-    event_code: u8,
-    col: usize,
-    line: usize,
-    mode: TermMode,
-) {
-    if mode.contains(TermMode::SGR_MOUSE) {
-        let suffix = if event_code & 3 == 3 { 'm' } else { 'M' };
-        bytes.extend_from_slice(
-            format!("\x1b[<{};{};{}{}", event_code, col, line, suffix).as_bytes(),
-        );
-    } else {
-        bytes.extend_from_slice(b"\x1b[M");
-        bytes.push(event_code.saturating_add(32));
-        bytes.push((col as u8).saturating_add(32));
-        bytes.push((line as u8).saturating_add(32));
     }
 }
 
@@ -2655,59 +2634,60 @@ impl TerminalBackend {
             return;
         }
 
-        let event_code = if delta > 0 { 64 } else { 65 };
+        let kind = if delta > 0 {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        };
         // Mouse-aware TUIs can scope scrolling to the pane below the pointer.
         // Old Web clients omit coordinates, so keep the historical center fallback.
-        let (col, line) = pointer_cell
-            .map(|(col, line)| {
-                (
-                    usize::from(col).clamp(1, usize::from(self.size.cols).max(1)),
-                    usize::from(line).clamp(1, usize::from(self.size.lines).max(1)),
-                )
-            })
-            .unwrap_or_else(|| {
-                (
-                    usize::from(self.size.cols).div_ceil(2).max(1),
-                    usize::from(self.size.lines).div_ceil(2).max(1),
-                )
-            });
-        let mut bytes = Vec::new();
-        for _ in 0..delta.unsigned_abs() {
-            terminal_mouse_report_at_cell(&mut bytes, event_code, col, line, mode);
-        }
-        self.write_bytes(bytes);
+        // The Web client sends one-based cells; the encoder takes zero-based ones.
+        let (cols, lines) = (self.size.cols.max(1), self.size.lines.max(1));
+        let (column, row) = pointer_cell
+            .map(|(col, line)| (col.clamp(1, cols) - 1, line.clamp(1, lines) - 1))
+            .unwrap_or_else(|| (cols.div_ceil(2) - 1, lines.div_ceil(2) - 1));
+        let modes = termframe::input::MouseModes::from_term_mode(mode);
+        let Some(report) =
+            termframe::input::encode_mouse(kind, KeyModifiers::empty(), column, row, modes)
+        else {
+            return;
+        };
+        self.write_bytes(report.repeat(delta.unsigned_abs() as usize));
     }
 
     /// 把本机 TUI 的主鼠标动作编码给接管鼠标的全屏程序。
     ///
-    /// 适用场景：Helix 鼠标定位与拖选。示例：第 5 列按下 -> SGR mouse press。
+    /// 适用场景：Helix 鼠标定位与拖选。示例：SGR 下第 5 列（0 基 4）第 1 行按下 -> `ESC[<0;5;1M`，
+    /// 松开 -> `ESC[<0;5;1m`；子程序只开 1000 时拖动 -> 不发。
     fn send_tui_primary_mouse(&mut self, kind: TerminalTuiMouseKind, column: u16, row: u16) {
-        let mode = *self.term.lock().mode();
-        if !mode.intersects(TermMode::MOUSE_MODE) {
-            return;
-        }
-        let event_code = match kind {
-            TerminalTuiMouseKind::Press => 0,
-            TerminalTuiMouseKind::Drag
-                if mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) =>
-            {
-                32
-            }
-            TerminalTuiMouseKind::Drag => return,
-            TerminalTuiMouseKind::Release => 3,
+        let kind = match kind {
+            TerminalTuiMouseKind::Press => MouseEventKind::Down(MouseButton::Left),
+            TerminalTuiMouseKind::Drag => MouseEventKind::Drag(MouseButton::Left),
+            TerminalTuiMouseKind::Release => MouseEventKind::Up(MouseButton::Left),
         };
-        // 触发条件：crossterm 给出零基字符坐标，终端鼠标协议要求一基坐标。
-        // 不能直接复用 egui 像素换算：本机 TUI 没有像素 rect。
-        // 防止回归：点击首行首列被错误夹到其他位置，或越过 PTY grid。
-        let col = usize::from(column)
-            .saturating_add(1)
-            .min(usize::from(self.size.cols).max(1));
-        let line = usize::from(row)
-            .saturating_add(1)
-            .min(usize::from(self.size.lines).max(1));
-        let mut bytes = Vec::new();
-        terminal_mouse_report_at_cell(&mut bytes, event_code, col, line, mode);
-        self.write_bytes(bytes);
+        self.send_tui_mouse(kind, KeyModifiers::empty(), column, row);
+    }
+
+    /// 把本机 TUI 的一个鼠标事件按子程序请求的模式编码进 PTY（0 基格子，越界夹到最后一列 / 行）。
+    ///
+    /// 适用场景：主键动作、横向滚轮。示例：SGR 下 Shift+横向右滚在 (5, 2) -> `ESC[<71;6;3M`；
+    /// 子程序没开鼠标上报 -> 不发。
+    fn send_tui_mouse(
+        &mut self,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        column: u16,
+        row: u16,
+    ) {
+        // 触发条件：crossterm 给出零基字符坐标，编码器同样收零基坐标。
+        // 防止回归：点击越过 PTY grid 时夹到最后一列 / 行。
+        let column = column.min(self.size.cols.saturating_sub(1));
+        let row = row.min(self.size.lines.saturating_sub(1));
+        let modes = termframe::input::MouseModes::from_term_mode(*self.term.lock().mode());
+        // 模式没开、只开 1000 时的拖动、传统格式坐标放不下：编码器返回 None，不发。
+        if let Some(report) = termframe::input::encode_mouse(kind, modifiers, column, row, modes) {
+            self.write_bytes(report);
+        }
     }
 }
 impl AlacrittyTermSize {
@@ -2896,8 +2876,12 @@ impl WorkspaceTerminalHost {
 
     /// 在同进程 TUI 中滚动 terminal，不要求 WebSocket session 所有权。
     ///
-    /// 适用场景：`gsdv tui` 鼠标滚轮。例：delta=3 -> 向上滚三行。
+    /// 适用场景：`gsdv tui` 鼠标滚轮。`pointer_cell` 是 TUI 给的 0 基格子（Web 路径是 1 基）。
+    /// 例：delta=3 -> 向上滚三行；鼠标模式下 cell (5, 2) -> 三个 `ESC[<64;6;3M`。
     pub fn scroll_direct(&mut self, delta: i32, pointer_cell: Option<(u16, u16)>) {
+        // backend 的滚轮坐标沿用 Web 客户端的 1 基约定；直接传 0 基会把报告报到左上一格。
+        let pointer_cell =
+            pointer_cell.map(|(col, row)| (col.saturating_add(1), row.saturating_add(1)));
         self.backend.scroll_remote(delta, pointer_cell);
         if self.tui_output_tx.receiver_count() > 0 {
             self.tui_output_tx
@@ -2915,6 +2899,20 @@ impl WorkspaceTerminalHost {
         row: u16,
     ) {
         self.backend.send_tui_primary_mouse(kind, column, row);
+    }
+
+    /// 在同进程 TUI 中把一个鼠标事件原样交给开着鼠标上报的子程序（0 基格子），不要求 WebSocket 所有权。
+    ///
+    /// 适用场景：横向滚轮（终端没有横向回滚，只有子程序能用）。示例：`ScrollRight, SHIFT, 5, 2` ->
+    /// SGR `ESC[<71;6;3M`；子程序没开鼠标上报 -> 不发。
+    pub fn send_tui_mouse_direct(
+        &mut self,
+        kind: MouseEventKind,
+        modifiers: KeyModifiers,
+        column: u16,
+        row: u16,
+    ) {
+        self.backend.send_tui_mouse(kind, modifiers, column, row);
     }
 
     /// Sends one whitelisted key from the currently owning Web session.

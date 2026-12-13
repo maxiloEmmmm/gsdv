@@ -371,7 +371,9 @@ impl Outbox {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// 一次过滤结果入队：脚本事件立即打开面板。
+    /// 一次过滤结果入队：脚本事件立即打开面板；有事件或日志行时唤醒发送线程。
+    ///
+    /// 示例：面板已打开后命令又输出 `later-line` -> 一个 `append` 入队，约一个发送间隔后到达面板。
     fn push(&self, mut output: FilterOutput) {
         // 本地校验：结构错误（未知 op、缺字段）照常发送（面板头部计数），同时记下来汇总。
         for event in &output.events {
@@ -394,6 +396,7 @@ impl Outbox {
             return;
         }
         let has_events = !output.events.is_empty();
+        let has_lines = !output.log_lines.is_empty();
         if has_events && !state.opened {
             state.open();
         }
@@ -405,7 +408,9 @@ impl Outbox {
             state.push_log_line(line);
         }
         drop(state);
-        if has_events {
+        // 普通输出行进了默认面板的日志也要唤醒发送线程：它在面板已打开、队列为空时一直睡，
+        // 只等脚本事件就会让日志行卡到命令结束才出现。
+        if has_events || has_lines {
             self.wake.notify_one();
         }
     }

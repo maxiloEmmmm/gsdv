@@ -20,6 +20,8 @@ g6 = { path = "../g6" }
 eguidiagram = { path = "../eguidiagram", features = ["gpu"] }
 eguichart = { path = "../eguichart", features = ["gpu"] }
 termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] }
+# Only the event types that `termframe::input::encode_mouse` takes (same version and features as termframe).
+crossterm = "0.29"
 markdoc = { path = "../markdoc" }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }

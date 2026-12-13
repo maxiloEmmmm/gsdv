@@ -8,6 +8,7 @@ use alacritty_terminal::term::{self, TermMode};
 use alacritty_terminal::vte::ansi::{
     Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
 };
+use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontFamily, FontId, Key, Modifiers, PointerButton,
     Pos2, Rect, Sense, Stroke, Ui, Vec2,
@@ -788,6 +789,11 @@ struct TerminalPointerInput {
     middle_down: bool,
 }
 
+/// 子程序开着鼠标上报时，把本帧落在终端区域内的点击、拖动与滚轮编码成上报字节（编码全部交给
+/// `termframe::input::encode_mouse`，它按子程序的模式决定报不报、用哪种格式）。
+///
+/// 适用场景：Agent / workspace 终端的鼠标模式。示例：SGR 下左键在第 3 列第 2 行按下 -> `ESC[<0;3;2M`、
+/// 松开 -> `ESC[<0;3;2m`；按住左键移动（1002）-> `ESC[<32;…M`；横向滚轮向右 -> `ESC[<67;…M`；区域外 -> 空。
 fn terminal_mouse_input_bytes(
     events: &[Event],
     input: &TerminalPointerInput,
@@ -797,118 +803,116 @@ fn terminal_mouse_input_bytes(
 ) -> Vec<u8> {
     let mut bytes = Vec::new();
     for event in events {
-        match event {
+        let (kind, pos, modifiers) = match event {
             Event::PointerButton {
                 pos,
                 button,
                 pressed,
                 modifiers,
             } if rect.contains(*pos) => {
-                let Some(button_code) = terminal_mouse_button_code(*button) else {
+                let Some(button) = terminal_mouse_button(*button) else {
                     continue;
                 };
-                let event_code = if *pressed { button_code } else { 3 };
-                terminal_mouse_report(&mut bytes, event_code, *pos, *modifiers, rect, size, mode);
+                let kind = if *pressed {
+                    MouseEventKind::Down(button)
+                } else {
+                    MouseEventKind::Up(button)
+                };
+                (kind, *pos, *modifiers)
             }
+            // 按着键是拖动，否则是移动；子程序没请求（1002 / 1003）时编码器不报。
             Event::PointerMoved(pos) if rect.contains(*pos) => {
-                let Some(button_code) = terminal_mouse_motion_button_code(input, mode) else {
-                    continue;
-                };
-                terminal_mouse_report(
-                    &mut bytes,
-                    button_code | 32,
-                    *pos,
-                    input.modifiers,
-                    rect,
-                    size,
-                    mode,
-                );
+                let kind = terminal_pressed_button(input)
+                    .map_or(MouseEventKind::Moved, MouseEventKind::Drag);
+                (kind, *pos, input.modifiers)
             }
             Event::MouseWheel {
                 delta, modifiers, ..
-            } if delta.y != 0.0 => {
+            } if *delta != Vec2::ZERO => {
                 let Some(pos) = input.pointer_pos.filter(|pos| rect.contains(*pos)) else {
                     continue;
                 };
-                let event_code = if delta.y > 0.0 { 64 } else { 65 };
-                terminal_mouse_report(&mut bytes, event_code, pos, *modifiers, rect, size, mode);
+                (terminal_wheel_kind(*delta), pos, *modifiers)
             }
-            _ => {}
+            _ => continue,
+        };
+        let (column, row) = terminal_mouse_cell(pos, rect, size);
+        let modes = termframe::input::MouseModes::from_term_mode(mode);
+        let keys = terminal_mouse_modifiers(modifiers);
+        if let Some(report) = termframe::input::encode_mouse(kind, keys, column, row, modes) {
+            bytes.extend_from_slice(&report);
         }
     }
     bytes
 }
 
-fn terminal_mouse_motion_button_code(input: &TerminalPointerInput, mode: TermMode) -> Option<u8> {
-    if mode.contains(TermMode::MOUSE_MOTION) {
-        if input.primary_down {
-            return Some(0);
+/// 滚轮方向：取主轴，竖向上 / 下，横向左 / 右。`delta` 是平台原样给的方向（egui 原始事件不做
+/// Shift 转横向）：macOS 的 Shift+滚轮本身就是横向，其他平台是带 Shift 的竖向，都照实上报，与 Alacritty 一致。
+///
+/// 适用场景：鼠标模式下的滚轮。示例：`(-40, 0)` -> `ScrollRight`；`(0, 40)` -> `ScrollUp`；
+/// 触控板横扫 `(-30, 2)` -> `ScrollRight`（竖向抖动不另报）。
+fn terminal_wheel_kind(delta: Vec2) -> MouseEventKind {
+    // egui 的正方向是内容向下 / 向右移，即向上 / 向左滚。
+    if delta.x.abs() > delta.y.abs() {
+        if delta.x > 0.0 {
+            MouseEventKind::ScrollLeft
+        } else {
+            MouseEventKind::ScrollRight
         }
-        if input.middle_down {
-            return Some(1);
-        }
-        if input.secondary_down {
-            return Some(2);
-        }
-        return Some(3);
+    } else if delta.y > 0.0 {
+        MouseEventKind::ScrollUp
+    } else {
+        MouseEventKind::ScrollDown
     }
-    if !mode.contains(TermMode::MOUSE_DRAG) {
-        return None;
-    }
+}
+
+/// 当前按住的鼠标键（拖动上报用；同时按住时左 > 中 > 右）。
+///
+/// 示例：只按住右键 -> `Some(Right)`；都没按 -> `None`。
+fn terminal_pressed_button(input: &TerminalPointerInput) -> Option<MouseButton> {
     if input.primary_down {
-        Some(0)
+        Some(MouseButton::Left)
     } else if input.middle_down {
-        Some(1)
+        Some(MouseButton::Middle)
     } else if input.secondary_down {
-        Some(2)
+        Some(MouseButton::Right)
     } else {
         None
     }
 }
 
-fn terminal_mouse_button_code(button: PointerButton) -> Option<u8> {
+/// egui 鼠标键换成上报用的键；侧键（Extra1 / 2）终端协议里没有对应，返回 `None`。
+///
+/// 示例：`Primary` -> `Some(Left)`；`Extra1` -> `None`。
+fn terminal_mouse_button(button: PointerButton) -> Option<MouseButton> {
     match button {
-        PointerButton::Primary => Some(0),
-        PointerButton::Middle => Some(1),
-        PointerButton::Secondary => Some(2),
+        PointerButton::Primary => Some(MouseButton::Left),
+        PointerButton::Middle => Some(MouseButton::Middle),
+        PointerButton::Secondary => Some(MouseButton::Right),
         PointerButton::Extra1 | PointerButton::Extra2 => None,
     }
 }
 
-fn terminal_mouse_report(
-    bytes: &mut Vec<u8>,
-    event_code: u8,
-    pos: Pos2,
-    modifiers: Modifiers,
-    rect: Rect,
-    size: TerminalSize,
-    mode: TermMode,
-) {
-    let event_code = event_code | terminal_mouse_modifier_bits(modifiers);
-    let (col, line) = terminal_mouse_position(pos, rect, size);
-    terminal_mouse_report_at_cell(bytes, event_code, col, line, mode);
+/// 上报里能表达的修饰键：Shift、Alt、Ctrl（Cmd 没有对应位）。
+///
+/// 示例：Shift+Cmd -> `SHIFT`。
+fn terminal_mouse_modifiers(modifiers: Modifiers) -> KeyModifiers {
+    let mut keys = KeyModifiers::empty();
+    keys.set(KeyModifiers::SHIFT, modifiers.shift);
+    keys.set(KeyModifiers::ALT, modifiers.alt);
+    keys.set(KeyModifiers::CONTROL, modifiers.ctrl);
+    keys
 }
 
-fn terminal_mouse_modifier_bits(modifiers: Modifiers) -> u8 {
-    let mut bits = 0;
-    if modifiers.shift {
-        bits |= 4;
-    }
-    if modifiers.alt {
-        bits |= 8;
-    }
-    if modifiers.ctrl {
-        bits |= 16;
-    }
-    bits
-}
-
-fn terminal_mouse_position(pos: Pos2, rect: Rect, size: TerminalSize) -> (usize, usize) {
+/// 指针位置换成终端格子（0 基，夹在网格内）。
+///
+/// 示例：格宽 8、格高 16，距左上 (20, 40) -> `(2, 2)`；区域外右下 -> 最后一列 / 行。
+fn terminal_mouse_cell(pos: Pos2, rect: Rect, size: TerminalSize) -> (u16, u16) {
     let x = (pos.x - rect.left()).max(0.0);
     let y = (pos.y - rect.top()).max(0.0);
-    let col = ((x / size.cell_width).floor() as usize + 1).min(size.cols as usize);
-    let line = ((y / size.cell_height).floor() as usize + 1).min(size.lines as usize);
-    (col.max(1), line.max(1))
+    let column = ((x / size.cell_width).floor() as u16).min(size.cols.saturating_sub(1));
+    let row = ((y / size.cell_height).floor() as u16).min(size.lines.saturating_sub(1));
+    (column, row)
 }
 
 /// 编码传统终端控制键，供未被快捷键和 kitty 专用路径处理的按键使用。
