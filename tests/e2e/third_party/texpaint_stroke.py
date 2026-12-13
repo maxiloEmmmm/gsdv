@@ -18,9 +18,11 @@
 #   - hairlines (`0 w`): drawn by CoreGraphics as exactly one device pixel
 #     (checked here: `0 w` vs the reference at the gate resolution); the
 #     reference is that pixel-wide line, so it can be supersampled;
-#   - degenerate subpath with square caps: CoreGraphics turns the square
-#     45°; texpaint keeps it on the user-space axes (cairo's rule; PDF 1.7
-#     names no orientation), so the reference is that filled square.
+#   - degenerate subpath with square caps: ISO 32000-1 §8.5.3.2 paints a
+#     degenerate subpath only with round caps; CoreGraphics deviates and
+#     draws a square turned 45°. texpaint follows the spec (no ink), so
+#     the reference is the same subpath with butt caps, which CoreGraphics
+#     does not paint either: no ink expected.
 # Rasters: 8-bit PGM (P5), coverage (255 = ink), PX_PER_BP pixels per bp,
 # y down, page origin at the bottom-left as PDF. The reference is drawn
 # at SUPERSAMPLE x the resolution and box-averaged: CoreGraphics'
@@ -196,7 +198,7 @@ def cases():
     add("w-huge-miter", "24 w 0 j 2 J 14 20 m 30 32 l 46 20 l S", 60, 60)
     # Degenerate subpaths.
     add("deg-round-ml", "10 w 1 J 30 20 m 30 20 l S")
-    add("deg-square-ml", "10 w 2 J 30 20 m 30 20 l S", ref="25 15 10 10 re f")
+    add("deg-square-ml", "10 w 2 J 30 20 m 30 20 l S", ref="10 w 0 J 30 20 m 30 20 l S")
     add("deg-butt-ml", "10 w 0 J 30 20 m 30 20 l S 1 w 10 10 m 50 10 l S")
     add("deg-round-mh", "10 w 1 J 30 20 m h S")
     add("deg-lone-m", "10 w 1 J 30 20 m S 1 w 10 10 m 50 10 l S")

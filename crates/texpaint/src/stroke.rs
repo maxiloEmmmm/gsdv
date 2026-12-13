@@ -12,11 +12,14 @@
 //!   there; open subpaths get caps at both ends. A segment after `Close`
 //!   starts a new subpath at the closed one's start.
 //! - Zero-length segments are dropped. A subpath with no other segment
-//!   (`m l` to the same point, or `m h`) is degenerate: round caps draw a
-//!   disc, square caps a square of side `width` on the user-space axes
-//!   (cairo's rule; CoreGraphics draws it too, turned 45°; PDF 1.7 wants
-//!   no output for an orientation it calls undeterminable), butt caps
-//!   nothing. A lone `MoveTo` draws nothing.
+//!   (`m l` to the same point, or `m h`) is degenerate and, per ISO
+//!   32000-1 §8.5.3.2, painted only with round caps (a filled circle of
+//!   diameter `width`); with butt or projecting square caps it is not
+//!   painted, the caps' orientation being indeterminate (CoreGraphics
+//!   deviates: it draws a square turned 45°). A zero-length dash is not a
+//!   degenerate subpath: the path gives its direction, so square caps
+//!   draw a square along it (see [`crate::dash`]). A lone `MoveTo` draws
+//!   nothing.
 //! - A cubic's cusp (derivative zero inside it) gets nothing: the
 //!   tangent reverses there, the normals on both sides coincide and sweep
 //!   no area (CoreGraphics agrees), so the halves are stroked apart.
@@ -367,12 +370,16 @@ struct Stroker {
 const NO_DIR: V2 = V2::new(1.0, 0.0);
 
 impl Stroker {
-    /// Strokes one subpath: a dot when degenerate, else its dashes or
-    /// the whole run. `segs` gets the closing segment of a closed subpath.
+    /// Strokes one subpath: a disc when degenerate with round caps
+    /// (nothing with other caps), else its dashes or the whole run.
+    /// `segs` gets the closing segment of a closed subpath.
     /// Example: closed square, solid -> two contours (outer and inner).
     fn subpath(&mut self, segs: &mut Vec<Seg>, start: V2, closed: bool, pat: Option<&Pattern>) {
         let Some(last) = segs.last().map(Seg::end) else {
-            if pat.is_none_or(Pattern::starts_on) {
+            // ISO 32000-1 §8.5.3.2: a degenerate subpath is painted only
+            // with round caps (a filled circle); butt and projecting
+            // square caps paint nothing (orientation indeterminate).
+            if self.cap == LineCap::Round && pat.is_none_or(Pattern::starts_on) {
                 self.dot(start, NO_DIR);
             }
             return;
@@ -691,9 +698,9 @@ impl Stroker {
         }
     }
 
-    /// The mark of a zero-length dash or degenerate subpath at `p` with
-    /// direction `e`: a disc (round), a square of side `width` along `e`
-    /// (square), nothing (butt).
+    /// The mark of a zero-length dash at `p` with direction `e` (or of a
+    /// degenerate subpath, round caps only): a disc (round), a square of
+    /// side `width` along `e` (square), nothing (butt).
     /// Example: round, `d = 1` -> a unit disc around `p`.
     fn dot(&mut self, p: V2, e: V2) {
         let mut poly = std::mem::take(&mut self.poly);

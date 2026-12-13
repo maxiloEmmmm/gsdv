@@ -203,7 +203,7 @@ fn reversal_bevels_and_rounds() {
 }
 
 #[test]
-fn degenerate_subpaths_draw_dots_for_round_and_square_caps() {
+fn degenerate_subpaths_paint_only_with_round_caps() {
     let mut ml = Path::new();
     ml.move_to(5.0, 5.0);
     ml.line_to(5.0, 5.0);
@@ -215,11 +215,11 @@ fn degenerate_subpaths_draw_dots_for_round_and_square_caps() {
     for p in [&ml, &mh] {
         let r = stroke(p, &style(4.0, LineCap::Round, LineJoin::Miter), TOL);
         assert!(near(area(&r, 1.0 / 128.0), 4.0 * PI, 0.01));
-        let s = stroke(p, &style(4.0, LineCap::Square, LineJoin::Miter), TOL);
-        let bb = s.bbox().unwrap();
-        assert_eq!(
-            (bb.min, bb.max),
-            (Point::new(3.0, 3.0), Point::new(7.0, 7.0))
+        // ISO 32000-1 §8.5.3.2: square (and butt) caps paint nothing.
+        assert!(
+            stroke(p, &style(4.0, LineCap::Square, LineJoin::Miter), TOL)
+                .ops
+                .is_empty()
         );
         assert!(
             stroke(p, &style(4.0, LineCap::Butt, LineJoin::Miter), TOL)
