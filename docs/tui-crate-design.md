@@ -1,6 +1,6 @@
 # 通用 TUI crate 设计草案
 
-状态：已实施（2026-11-21）。代码见 `crates/termframe/`，性能关卡见 `crates/termframe/tests/perf_gates.rs`。与草案的差异：`PaneGrid` 与 `Menu` 采用"自带数据"的 trait 设计（`GridRow`/`GridColumn`、`MenuEntry`），应用无需转换数据、持久化格式不变；能力检测默认开启（100ms 超时，可关闭）。调研依据见 `docs/tui-crate-research.md`。
+状态：已实施（2026-11-21）。代码见 `crates/termframe/`，性能关卡见 `crates/termframe/tests/perf_gates.rs`。与草案的差异：`PaneGrid` 与 `Menu` 采用"自带数据"的 trait 设计（`GridRow`/`GridColumn`、`MenuEntry`），应用无需转换数据、持久化格式不变；能力检测默认开启（100ms 超时，可关闭）。之后（bf9599e0）pane 网格的数据模型和操作拆成独立 crate `crates/panegrid/`（`GridRow`/`GridColumn`/`GridPos`/`PaneGrid`，可选 `serde`），`termframe::widgets::grid` 只保留按格子的布局计算；Markdown 解析选项、围栏与版面拆到 `crates/markdoc/`。调研依据见 `docs/tui-crate-research.md`。
 crate 名称：`termframe`（crates.io 可用）。
 
 ## 1. 目标与边界
@@ -50,7 +50,7 @@ crates/termframe/
     geom.rs          Rect、weighted_lengths、布局切分
     pacing.rs        FramePacer（限帧、轮询超时）
     input/           按键→PTY 字节（xterm 传统编码 + kitty 协议）、鼠标转发、粘贴、OSC 52
-    widgets/         [feature = "widgets"] PaneGrid、HitMap、Menu、Form、Confirm、TextInput、TextArea、Splitter、NativeSelection、LayerStack
+    widgets/         [feature = "widgets"] grid（格子布局；模型在 panegrid crate）、HitMap、Menu、Form、Confirm、TextInput、TextArea、Splitter、NativeSelection、LayerStack
     markdown/        [feature = "markdown"] Markdown → 带样式的行（pulldown-cmark）
     image/           [feature = "image"] 半块字符图片
     term/            [feature = "term"] 嵌入子终端（alacritty_terminal）
@@ -134,6 +134,8 @@ let view = TermRenderer::new(term_arc /* Arc<FairMutex<Term<_>>> */, palette);
 
 ### 5.1 Pane 网格布局 `PaneGrid<T>`
 
+> 现状：数据模型和操作在独立 crate `crates/panegrid/`（前端无关，GUI 与 TUI 共用），`termframe` 的 `widgets` feature 依赖它并只提供 `widgets::grid` 的格子布局。下文是最初的设计草案。
+
 来源：gsdv 的 Agent 布局（`AgentRowViewData` / `AgentColumnViewData`、`compute_pane_layout`、`app_workspace.rs` 里的增删、折叠、平均分配操作，以及分隔条拖拽和折叠恢复条）。**不是** ratatui 那种按约束切分区域的 Layout，而是用户可以操作的行列 pane 网格。
 
 **数据模型（纯数据，不涉及渲染，GUI 和 TUI 都能用）**
@@ -163,7 +165,7 @@ layout.splitters  // Vec<SplitterRegion { rect, target }>，直接交给 Splitte
 layout.restore    // Vec<RestoreStrip { rect, target }>，折叠后的恢复条
 ```
 
-可选 feature `serde`：模型支持序列化。gsdv 的 store 已经持久化了现有字段名（`columns`、`height_weight`、`collapsed`、`id`、`tabs`、`active_slot`、`width_weight`），迁移时必须保证**旧 store 能原样读入**：要么 crate 的字段名用相同的 serde 名称（加 alias），要么 gsdv 保留自己的持久化类型并和 crate 模型互相转换。实施时用现有 store 样本做往返测试来确认。
+可选 feature `serde`（在 `panegrid` crate 上；`termframe` 的 `serde` feature 只是转发）：模型支持序列化。gsdv 的 store 已经持久化了现有字段名（`columns`、`height_weight`、`collapsed`、`id`、`tabs`、`active_slot`、`width_weight`），迁移时必须保证**旧 store 能原样读入**：要么 crate 的字段名用相同的 serde 名称（加 alias），要么 gsdv 保留自己的持久化类型并和 crate 模型互相转换。实施时用现有 store 样本做往返测试来确认。
 
 ## 6. Markdown 与图片
 
