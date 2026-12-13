@@ -228,6 +228,10 @@ fn chinese_text(source: &'static str) -> &'static str {
             "工作区元数据和界面状态保存在 ~/.gsdv/store。"
         }
         "Design" => "设计",
+        "Open-source licenses" => "开源许可",
+        "Formulas and TikZ pictures use these bundled TeX files and fonts." => {
+            "公式和 TikZ 图使用以下内置的 TeX 文件和字体。"
+        }
         "Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing." => {
             "浅色桌面工作区，提供紧凑导航、细边框和键盘操作。"
         }
@@ -982,6 +986,10 @@ fn japanese_text(source: &'static str) -> &'static str {
             "ワークスペース情報と画面状態を ~/.gsdv/store に保存します。"
         }
         "Design" => "デザイン",
+        "Open-source licenses" => "オープンソースライセンス",
+        "Formulas and TikZ pictures use these bundled TeX files and fonts." => {
+            "数式と TikZ 図は、同梱の TeX ファイルとフォントを使います。"
+        }
         "Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing." => {
             "明るいデスクトップ、コンパクトなナビゲーション、細い境界線、キーボード中心の操作。"
         }

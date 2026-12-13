@@ -17,8 +17,9 @@
 
 #[path = "../../texmath/examples/corpus/accept.rs"]
 mod accept;
-#[path = "../../texmath/examples/corpus/json.rs"]
-mod json;
+#[allow(dead_code)]
+#[path = "../../texmath/examples/common/support.rs"]
+mod support;
 
 use std::path::PathBuf;
 use std::time::Instant;

@@ -9,12 +9,14 @@
 //!
 //! - [`mem_files`]: the tree as texmath's `MemFiles` (inflated once).
 //! - [`latex_format`]: INITEX in memory → `latex.fmt` bytes.
-//! - [`snapshot`]: both, then `Snapshot::new` with `DEFAULT_PREAMBLE`.
+//! - [`snapshot`]: the process's one format (built on first use, shared
+//!   with [`tikz_snapshot`]), then `Snapshot::new` with `DEFAULT_PREAMBLE`.
 //! - [`tikz_files`], [`tikz_snapshot`]: the same with PGF/TikZ and
 //!   `TIKZ_PREAMBLE` (a separate archive and snapshot: formulas never pay
 //!   for PGF).
 //! - [`pfb`]: the Type 1 font of a TFM name.
-//! - [`THIRD_PARTY`], [`LICENSES`]: the notices to show (e.g. in About).
+//! - [`THIRD_PARTY`], [`LICENSES`]: the notices to show (gsdv: About →
+//!   Open-source licenses).
 
 mod archive;
 mod fonts;

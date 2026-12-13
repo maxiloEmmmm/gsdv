@@ -5072,6 +5072,7 @@ name = "texbundle"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
+ "serde_json",
  "texmath",
 ]
 
@@ -5080,6 +5081,7 @@ name = "texmath"
 version = "0.1.0"
 dependencies = [
  "rtex",
+ "serde_json",
 ]
 
 [[package]]

@@ -31,8 +31,8 @@
 
 mod equiv;
 #[allow(dead_code)]
-#[path = "../corpus/json.rs"]
-mod json;
+#[path = "../common/support.rs"]
+mod support;
 mod translate;
 
 use std::fmt::Write as _;
@@ -45,6 +45,7 @@ use texmath::{
     pgf,
 };
 
+use support::{describe, load_tree, mib, quote, read_jsonl, rss_kib};
 use translate::{Counts, Resources, Translator};
 
 /// One corpus sample (`corpus.jsonl`).
@@ -95,25 +96,16 @@ struct Reference {
     items: Vec<Item>,
 }
 
-/// Reads a JSON Lines file. Example: two lines -> two values.
-fn read_jsonl(path: &Path) -> Vec<json::Value> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| json::parse(l).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-        .collect()
-}
-
 /// A string member. Example: `{"id":"x"}`, `"id"` -> `"x"`.
-fn str_of(v: &json::Value, key: &str) -> Option<String> {
+fn str_of(v: &serde_json::Value, key: &str) -> Option<String> {
     v.get(key).and_then(|x| x.as_str()).map(str::to_string)
 }
 
 /// An item of the reference (`["g", font, size, code, x, y]`,
 /// `["r", x, y, w, h]`, `["s", x, y, text]`).
 /// Example: `["r",0,-5,10,5]` -> `Item::Rule(0, -5, 10, 5)`.
-fn item_of(v: &json::Value) -> Item {
-    let json::Value::Arr(a) = v else {
+fn item_of(v: &serde_json::Value) -> Item {
+    let serde_json::Value::Array(a) = v else {
         panic!("item is not an array")
     };
     let n = |k: usize| a[k].as_i64().expect("number");
@@ -142,7 +134,7 @@ fn read_reference(path: &Path) -> (String, Vec<(String, Reference)>) {
                 _ => None,
             };
             let items = match v.get("items") {
-                Some(json::Value::Arr(a)) => a.iter().map(item_of).collect(),
+                Some(serde_json::Value::Array(a)) => a.iter().map(item_of).collect(),
                 _ => Vec::new(),
             };
             (
@@ -186,57 +178,6 @@ fn items_of(b: &MathBox) -> Vec<Item> {
             }
         })
         .collect()
-}
-
-/// The TeX tree's files as TeX opens them: the top-level files (minus
-/// run artifacts and the format) and `TeXfonts/*.tfm`.
-/// Example: `tree/tikz.sty` -> key `tikz.sty`.
-fn load_tree(tree: &Path) -> MemFiles {
-    let mut files = MemFiles::new();
-    let mut add = |dir: &Path, prefix: &str| {
-        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let p = e.expect("dir entry").path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
-                .iter()
-                .any(|x| name.ends_with(x));
-            if p.is_file() && !skip {
-                let data = std::fs::read(&p).expect("read");
-                files.insert(format!("{prefix}{name}"), Arc::from(data));
-            }
-        }
-    };
-    add(tree, "");
-    add(&tree.join("TeXfonts"), "TeXfonts/");
-    files
-}
-
-/// Resident memory of this process in KiB (`ps -o rss=`). Example: `Some(120000)`.
-fn rss_kib() -> Option<u64> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-}
-
-/// MiB between two `rss_kib` readings. Example: `(Some(1024), Some(3072))` -> `"2.0"`.
-fn mib(a: Option<u64>, b: Option<u64>) -> String {
-    match (a, b) {
-        (Some(a), Some(b)) => format!("{:.1}", (b as f64 - a as f64) / 1024.0),
-        _ => "?".to_string(),
-    }
-}
-
-/// A one-line description of a typeset result.
-/// Example: `Err(Error(d))` -> `"Error: Undefined control sequence"`.
-fn describe(r: &Result<MathBox, MathError>) -> String {
-    match r {
-        Ok(b) => format!("Ok {} {} {}", b.width(), b.height(), b.depth()),
-        Err(MathError::Incomplete(d)) => format!("Incomplete: {}", d.message),
-        Err(MathError::Error(d)) => format!("Error: {}", d.message),
-        Err(MathError::Fatal(d)) => format!("Fatal: {}", d.message),
-    }
 }
 
 /// The verdict of one sample against the reference: `None` when equal
@@ -396,9 +337,9 @@ fn run_driver(
         let _ = writeln!(
             results,
             "{{\"id\":{},\"result\":{},\"verdict\":{}}}",
-            json::quote(&s.id),
-            json::quote(&describe(&r)),
-            v.map_or("null".to_string(), |x| json::quote(&x))
+            quote(&s.id),
+            quote(&describe(&r)),
+            v.map_or("null".to_string(), |x| quote(&x))
         );
         fresh.push(r.clone().ok());
         compared.push((s, r));
@@ -546,11 +487,11 @@ fn equivalence(
         let _ = writeln!(
             results,
             "{{\"id\":{},\"ops\":{},\"equal\":{},\"difference\":{},\"rewritten\":{},\"unsupported\":{}}}",
-            json::quote(&s.id),
+            quote(&s.id),
             equiv::lines(&ours).len(),
             diff.is_none(),
-            diff.as_deref().map_or("null".to_string(), json::quote),
-            json::quote(&cats.join(",")),
+            diff.as_deref().map_or("null".to_string(), quote),
+            quote(&cats.join(",")),
             unsup.len()
         );
     }

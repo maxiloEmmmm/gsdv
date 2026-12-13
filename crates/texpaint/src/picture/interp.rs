@@ -230,8 +230,21 @@ impl<'a, G: GlyphSource + ?Sized> Renderer<'a, G> {
                     let p = pattern.as_ref().map(|p| Rc::new((**p).clone()));
                     gs.stroke = paint_of(&gs.stroke_space, components, p.as_ref());
                 }
-                Op::ColorPush(c) => {
+                Op::ColorPush(Some(c)) => {
                     self.color_stack.push(*c);
+                    set_text_color(&mut gs, c);
+                }
+                // A color not understood: the current one again, so the
+                // matching pop leaves the outer color on top.
+                Op::ColorPush(None) => {
+                    let c = self.color_stack.last().copied().unwrap_or(Color::Gray(0.0));
+                    self.color_stack.push(c);
+                }
+                Op::ColorSet(c) => {
+                    match self.color_stack.last_mut() {
+                        Some(top) => *top = *c,
+                        None => self.color_stack.push(*c),
+                    }
                     set_text_color(&mut gs, c);
                 }
                 Op::ColorPop => {

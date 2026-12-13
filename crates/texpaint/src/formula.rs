@@ -8,7 +8,7 @@
 //! flipped.
 //!
 //! Colour: the dvips colour specials (`color push …`, `color pop`, see
-//! `color`) drive a stack whose bottom is "the text colour" (`None`, the
+//! `texmath::color_special`) drive a stack whose bottom is "the text colour" (`None`, the
 //! host's choice). Consecutive glyphs and rules of one colour form a
 //! [`Layer`]; layers are in paint order, so `\fcolorbox{red}{white}{$x$}`
 //! gives the red frame, the white background, then `x` on top, each in
@@ -24,9 +24,9 @@
 //! puts `origin` on a physical pixel gets the glyphs at the same
 //! fractional positions as here, and the layers aligned with each other.
 
-use texmath::{DrawItem, Font, MathBox};
+use texmath::{ColorSpecial, DrawItem, Font, MathBox, color_special};
 
-use crate::color::{ColorOp, Rgb, color_op};
+use crate::color::Rgb;
 use crate::coverage::Rasterizer;
 use crate::flatten::DEFAULT_TOLERANCE;
 use crate::path::{Path, Rect, Transform};
@@ -196,15 +196,15 @@ pub fn render<G: GlyphSource + ?Sized>(
             }
             DrawItem::Special { special, .. } => {
                 let text = b.specials.get(special).map_or("", String::as_str);
-                match color_op(text) {
-                    Some(ColorOp::Push(c)) => stack.push(c.or(color)),
+                match color_special(text) {
+                    Some(ColorSpecial::Push(c)) => stack.push(c.as_ref().map(Rgb::of).or(color)),
                     // The bottom (text colour) stays: a stray pop is ignored.
-                    Some(ColorOp::Pop) if stack.len() > 1 => {
+                    Some(ColorSpecial::Pop) if stack.len() > 1 => {
                         stack.pop();
                     }
-                    Some(ColorOp::Set(Some(c))) => {
+                    Some(ColorSpecial::Set(Some(c))) => {
                         if let Some(top) = stack.last_mut() {
-                            *top = Some(c);
+                            *top = Some(Rgb::of(&c));
                         }
                     }
                     _ => {}

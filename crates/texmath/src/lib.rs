@@ -8,23 +8,24 @@
 //!   the same document ([`Engine::typeset`]); [`Engine::begin_document`]
 //!   and fatal errors restore the snapshot.
 //! - [`MathBox`]: the box tree with positions in sp; [`MathBox::draw_list`]
-//!   flattens it into glyphs and rules, [`MathBox::hit`] finds the node at
-//!   a point.
+//!   flattens it into glyphs and rules.
 //! - [`MathError`]: `Incomplete`, `Error` or `Fatal`, with TeX's message,
 //!   help and the position in the source.
 //! - [`build_format`]: INITEX in memory, dumping the format (`latex.fmt`)
 //!   that a snapshot loads, without touching the disk.
 //! - [`pgf`]: gsdv's PGF system driver and the parser of a TikZ picture's
 //!   specials into drawing instructions.
+//! - [`color_special`]: the dvips colour specials (`color push …`,
+//!   `color pop`) of formulas and pictures, one parser for both.
 //!
 //! See `README.md` for the lifecycle, memory use and the rules.
 
 mod classify;
 mod draw;
+mod dvips_color;
 mod engine;
 mod extract;
 mod format;
-mod hit;
 mod mathbox;
 pub mod pgf;
 mod placement;
@@ -36,9 +37,9 @@ pub use classify::{
     incomplete_reason,
 };
 pub use draw::DrawItem;
+pub use dvips_color::{ColorSpecial, color_special};
 pub use engine::{Engine, INTERRUPTED};
 pub use format::{FormatError, build_format};
-pub use hit::Hit;
 pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
 pub use placement::Mode;
 pub use rtex::host::MemFiles;
