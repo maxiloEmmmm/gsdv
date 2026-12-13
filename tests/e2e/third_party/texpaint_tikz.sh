@@ -18,21 +18,25 @@
 #
 #   - at 4 px/pt (the raster gate), per picture: coverage-weighted IoU
 #     per RGB channel >= 0.95 and ink bounding boxes (darkness >= 32)
-#     within 2 px; no glyph may be missing; the distribution, the worst
-#     cases and the pictures that stroke (drawn by a temporary stroker
-#     until TikZ T2a lands) are listed apart;
+#     within 2 px; no glyph may be missing; the distribution and the
+#     worst cases are printed, pictures that stroke listed apart;
 #   - at 2.8 px/pt (a 14px body on a 2x display): render p50 < 5 ms per
 #     picture (release, fonts already parsed, fastest of 3 renders).
 #
-# What keeps the IoU below 1 (no systematic offset: the ink centroids
-# agree to 0.003 px in the median, the ink to 0.2%): anti-aliasing of
-# thin lines (TikZ's help lines are 0.8 px wide at 4 px/pt; CoreGraphics
-# spreads a line's ink over neighbouring pixels slightly differently, so
-# grids land at 0.88-0.94 with equal total ink), glyph ink (as in
-# texpaint_corpus.sh, CoreGraphics' glyphs are a little lighter: text-only
-# pictures at about 0.96), dash phases along curves, the temporary
-# stroker's joins until T2a, and knockout groups, which CoreGraphics
-# composites as ordinary groups (texpaint follows ISO 32000-1 §11.4.8).
+# The reference is treated as texpaint_stroke.sh treats its own
+# (texpaint_tikz_reference.py explains each with its measurement):
+# CoreGraphics drawn 4x supersampled and box-averaged (its antialiasing
+# is not exact area for sub-pixel features such as TikZ's 0.8 px help
+# lines), `0 w` as one gate pixel, dashed curves as fine chords
+# (CoreGraphics dashes them on a coarse flattening). What keeps the IoU
+# below 1 (the ink centroids agree to 0.003 px in the median, the ink to
+# 0.2%): glyph ink (CoreGraphics' glyphs are a little lighter, as in
+# texpaint_corpus.sh), conflation where two strokes share an edge
+# (tikz-137: a red arrow drawn exactly over a black line; per-pixel
+# coverage compositing lets the black show at the antialiased edges, the
+# supersampled reference much less: 0.95), and knockout groups, which
+# CoreGraphics composites as ordinary groups (texpaint follows ISO
+# 32000-1 §11.4.8; paint corpus tikz-004, 0.974).
 #
 # Writes our images, the references and diff images of the worst cases
 # (red: reference only, blue: ours only) under $OUT.

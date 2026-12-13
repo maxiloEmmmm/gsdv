@@ -3,6 +3,7 @@
 //! 这里保留 Markdown route 的具体界面业务；`app.rs` 只决定何时进入该 surface。
 
 use super::*;
+use crate::workspace::math_paint::MathPaint;
 
 impl GsdvGuiApp {
     pub(super) fn markdown_surface(&mut self, ui: &mut Ui, active_mode: CenterMode) {
@@ -104,6 +105,7 @@ impl GsdvGuiApp {
                                     let document_index = app.ctl.active_workspace();
                                     let mut chart_commands = Vec::new();
                                     let mut chart_next_frame = None;
+                                    let mut math_requests = Vec::new();
                                     let next_scroll_y = ui.scope(|ui| {
                                         ui.set_style(theme::markdown_style(theme_mode));
                                         let output = ScrollArea::vertical()
@@ -117,7 +119,21 @@ impl GsdvGuiApp {
                                                 ui.set_min_width(preview_width);
                                                 ui.set_max_width(preview_width);
                                                 let chart_gpu = app.chart_gpu.clone();
-                                                if let Some(view) = app.active_view_mut() {
+                                                let active = app
+                                                    .ctl
+                                                    .workspace
+                                                    .slots
+                                                    .get(app.ctl.active_workspace())
+                                                    .map(|slot| slot.id);
+                                                // 字段分开借：文档可变，公式纹理缓存只读。
+                                                if let Some(view) =
+                                                    active.map(|ws| app.docs.entry(ws).or_default())
+                                                {
+                                                    let math = MathPaint::new(
+                                                        &view.markdown_math,
+                                                        &app.math_rasters,
+                                                        ui.ctx(),
+                                                    );
                                                     let mut chart_ctx =
                                                         markdown_chart::ChartRenderContext::new(
                                                             &mut view.markdown_charts,
@@ -127,7 +143,7 @@ impl GsdvGuiApp {
                                                     let mut preview_ctx =
                                                         markdown_preview::PreviewRenderContext {
                                                             charts: Some(&mut chart_ctx),
-                                                            math: Some(&view.markdown_math),
+                                                            math: Some(&math),
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics
@@ -179,6 +195,7 @@ impl GsdvGuiApp {
                                                     }
                                                     (chart_commands, chart_next_frame) =
                                                         chart_ctx.finish();
+                                                    math_requests = math.into_requests();
                                                 }
                                             });
                                         let max_scroll_y = app
@@ -202,6 +219,7 @@ impl GsdvGuiApp {
                                         chart_commands,
                                         chart_next_frame,
                                     );
+                                    app.queue_math_raster(ui.ctx(), math_requests);
                                     next_scroll_y
                                 }
                             },

@@ -2206,6 +2206,7 @@ dependencies = [
  "termframe",
  "texbundle",
  "texmath",
+ "texpaint",
  "tokio",
  "uiloop",
  "unicode-width",

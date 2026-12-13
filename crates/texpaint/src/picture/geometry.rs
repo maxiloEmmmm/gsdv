@@ -69,17 +69,15 @@ impl PathBuilder {
         self.close();
     }
 
-    /// `h`: closes the current subpath with a straight segment to its
-    /// start; the current point becomes the start. Until `PathOp::Close`
-    /// lands (TikZ T2a) the segment is an explicit `LineTo`, which the
-    /// temporary stroker reads as a closed contour.
-    /// Example: after `m 0 0, l 1 0`, `close()` -> `LineTo(0,0)`.
+    /// `h`: closes the current subpath (`PathOp::Close`: a straight
+    /// segment back to its start, joined there when stroked); the current
+    /// point becomes the start.
+    /// Example: after `m 0 0, l 1 0`, `close()` -> `Close`.
     pub fn close(&mut self) {
         if self.path.ops.is_empty() {
             return;
         }
-        let (x, y) = self.start;
-        self.path.line_to(x as f32, y as f32);
+        self.path.close();
         self.cur = self.start;
     }
 }
@@ -100,6 +98,7 @@ pub fn map(path: &Path, m: &Matrix) -> Path {
                 PathOp::MoveTo(p) => PathOp::MoveTo(f(p)),
                 PathOp::LineTo(p) => PathOp::LineTo(f(p)),
                 PathOp::CubicTo(a, b, c) => PathOp::CubicTo(f(a), f(b), f(c)),
+                PathOp::Close => PathOp::Close,
             })
             .collect(),
     }
@@ -120,6 +119,7 @@ pub fn shift(path: &mut Path, dx: f32, dy: f32) {
                 f(b);
                 f(c);
             }
+            PathOp::Close => {}
         }
     }
 }

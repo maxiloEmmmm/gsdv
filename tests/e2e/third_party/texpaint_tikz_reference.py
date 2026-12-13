@@ -21,8 +21,22 @@
 #
 # Raster: the box's reference point (left end of its baseline) lands on a
 # pixel corner, as texpaint places it; RGB on white, rendered over the box
-# plus MARGIN_PT on every side and cropped to the ink plus CROP_BORDER
-# pixels, header comment "# ref RX RY" giving the
+# plus MARGIN_PT on every side to find the ink, then the ink plus
+# CROP_BORDER pixels drawn again at SUPERSAMPLE x the resolution and
+# box-averaged, as tests/e2e/third_party/texpaint_stroke.py does:
+# CoreGraphics' antialiasing is not exact area for sub-pixel features (a
+# 0.4 px line at 45° measured [0.098, 0.369, 0.098] down a column, exact
+# area [0.04, 0.486, 0.04]), texpaint's rasterizer is; TikZ's help lines
+# are 0.8 px wide at 4 px/pt. `0 w` (the thinnest line, which CoreGraphics
+# draws one device pixel wide, as texpaint does) is rewritten as a line
+# one gate pixel wide (BP_PER_PT / PX_PER_PT bp; PGF sets line widths in
+# the picture's unscaled space), so that supersampling keeps it. Curves
+# stroked with a dash pattern are written as chords of FLAT_CHORD bp, as
+# texpaint_stroke.py does: CoreGraphics measures dash lengths on a coarse
+# flattening (measured there: dashes up to 0.5 bp late within a quarter
+# circle of radius 14 bp; tikz-230, a dashed half circle of 1 cm, ends
+# 1 px off and scores 0.924 against CoreGraphics' own curve, 0.993
+# against the chords; chord error <= 0.02 bp). Header comment "# ref RX RY" giving the
 # reference point's pixel corner in the crop (format of
 # texpaint_reference.py). Corrections before rendering, as
 # texpaint_reference.py explains them: the fonts' /Widths become the exact
@@ -61,6 +75,10 @@ from pypdf.generic import ArrayObject, FloatObject, NameObject
 # outside it), then cropped to the ink plus CROP_BORDER pixels.
 MARGIN_PT = 200.0
 CROP_BORDER = 8
+# The crop is drawn at SUPERSAMPLE x the resolution and box-averaged.
+SUPERSAMPLE = 4
+# Chord length (bp) of dashed curves in the reference.
+FLAT_CHORD = 0.4
 BP_PER_PT = 72.0 / 72.27
 # The box's top-left corner on the page: 1in (DVI origin) + OFFSET_IN.
 OFFSET_IN = 10.0
@@ -108,15 +126,143 @@ def cmyk_as_rgb(m):
     return b" ".join(b"%.5g" % v for v in rgb) + b" " + op
 
 
-def fix_stream(obj):
-    """A content stream object: CMYK operators rewritten as RGB in place."""
+HAIRLINE_OP = re.compile(rb"(?<![\w.\-])(?:0+\.?0*|\.0+)\s+w(?![\w])")
+
+
+DELIMS = b"()<>[]{}/%"
+
+
+def tokens(data):
+    """Content stream bytes -> its tokens as byte strings (numbers,
+    operators, names, `[`, `]`, strings, hex strings and dictionaries
+    kept whole). Example: b"[1 2] 0 d" -> [b"[", b"1", b"2", b"]", b"0", b"d"]."""
+    out, i, n = [], 0, len(data)
+    while i < n:
+        c = data[i:i + 1]
+        if c.isspace():
+            i += 1
+        elif c == b"(":
+            depth, j = 0, i
+            while j < n:
+                ch = data[j:j + 1]
+                if ch == b"\\":
+                    j += 2
+                    continue
+                depth += {b"(": 1, b")": -1}.get(ch, 0)
+                j += 1
+                if depth == 0:
+                    break
+            out.append(data[i:j])
+            i = j
+        elif data[i:i + 2] in (b"<<", b">>"):
+            out.append(data[i:i + 2])
+            i += 2
+        elif c == b"<":
+            j = data.index(b">", i) + 1
+            out.append(data[i:j])
+            i = j
+        elif c in (b"[", b"]", b"{", b"}"):
+            out.append(c)
+            i += 1
+        else:
+            j = i + 1
+            while j < n and not data[j:j + 1].isspace() and data[j:j + 1] not in DELIMS:
+                j += 1
+            out.append(data[i:j])
+            i = j
+    return out
+
+
+def flatten_dashed(data):
+    """Content stream bytes -> the same with every curve (`c`, `v`, `y`)
+    drawn while a dash pattern is set written as straight chords of about
+    FLAT_CHORD bp (see the header); unchanged when nothing is dashed."""
+    toks = tokens(data)
+    if b"d" not in toks:
+        return data
+    out, args = [], []
+    dashed, saved = False, []
+    cur, start = (0.0, 0.0), (0.0, 0.0)
+    arr_depth = 0
+    for t in toks:
+        if t == b"[":
+            arr_depth += 1
+        if arr_depth or t[:1] in b"(</" or t == b"<<" or t == b">>" or \
+                re.fullmatch(rb"[+-]?(\d+\.?\d*|\.\d+)", t):
+            args.append(t)
+            if t == b"]":
+                arr_depth -= 1
+            continue
+        op = t
+        nums = []
+        for a in args:
+            try:
+                nums.append(float(a))
+            except ValueError:
+                nums = None
+                break
+        if op == b"q":
+            saved.append(dashed)
+        elif op == b"Q":
+            dashed = saved.pop() if saved else False
+        elif op == b"d":
+            dashed = len(args) > 3  # `[` a ... `]` phase
+        if op in (b"m", b"l") and nums and len(nums) == 2:
+            cur = (nums[0], nums[1])
+            if op == b"m":
+                start = cur
+        elif op == b"h":
+            cur = start
+        elif op in (b"c", b"v", b"y") and nums is not None and len(nums) in (4, 6):
+            if op == b"c":
+                c1, c2, p3 = nums[0:2], nums[2:4], nums[4:6]
+            elif op == b"v":
+                c1, c2, p3 = cur, nums[0:2], nums[2:4]
+            else:
+                c1, c2, p3 = nums[0:2], nums[2:4], nums[2:4]
+            if dashed:
+                t_ = numpy.linspace(0.0, 1.0, 65)[:, None]
+                pts = bezier(cur, c1, c2, p3, t_)
+                length = numpy.hypot(*numpy.diff(pts, axis=0).T).sum()
+                k = max(1, int(math.ceil(length / FLAT_CHORD)))
+                pts = bezier(cur, c1, c2, p3, numpy.linspace(0.0, 1.0, k + 1)[1:, None])
+                for x, y in pts:
+                    out.append(b"%.5f %.5f l" % (x, y))
+                cur = (p3[0], p3[1])
+                args = []
+                continue
+            cur = (p3[0], p3[1])
+        out.append(b" ".join(args + [op]))
+        args = []
+    out.extend(args)
+    return b" ".join(out)
+
+
+def bezier(p0, p1, p2, p3, t):
+    """Points of a cubic at parameters t (column) -> (n, 2) array."""
+    p0, p1, p2, p3 = (numpy.array(p, dtype=numpy.float64) for p in (p0, p1, p2, p3))
+    u = 1.0 - t
+    return u ** 3 * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t ** 3 * p3
+
+
+def rewrite(data, ppt):
+    """Content stream bytes -> CMYK operators as RGB, `0 w` (the thinnest
+    line) as a line one gate pixel wide, dashed curves as chords (see the
+    header)."""
+    data = CMYK_OP.sub(cmyk_as_rgb, data)
+    data = HAIRLINE_OP.sub(b"%.6f w" % (BP_PER_PT / ppt), data)
+    return flatten_dashed(data)
+
+
+def fix_stream(obj, ppt):
+    """A content stream object rewritten in place (`rewrite`)."""
     data = obj.get_data()
-    fixed = CMYK_OP.sub(cmyk_as_rgb, data)
+    fixed = rewrite(data, ppt)
     if fixed != data:
         obj.set_data(fixed)
 
 
-def fix_resources(res, seen):
+def fix_resources(res, seen, ppt):
     """Rewrites CMYK in the form XObjects and patterns of a resource
     dictionary, recursively (each object once)."""
     if res is None:
@@ -132,8 +278,8 @@ def fix_resources(res, seen):
             if key in seen or not hasattr(o, "get_data"):
                 continue
             seen.add(key)
-            fix_stream(o)
-            fix_resources(o.get("/Resources"), seen)
+            fix_stream(o, ppt)
+            fix_resources(o.get("/Resources"), seen, ppt)
 
 
 def anchor_patterns(res, rx, ry):
@@ -152,7 +298,7 @@ def anchor_patterns(res, rx, ry):
         pat[NameObject("/Matrix")] = ArrayObject(FloatObject(round(v, 6)) for v in m)
 
 
-def normalized_pdf(pdf, tfm_dir, cache, ht):
+def normalized_pdf(pdf, tfm_dir, cache, ht, ppt):
     """PDF file -> PDF bytes whose page 1 has the exact TFM /Widths,
     CMYK colours as PostScript's RGB and patterns anchored at the box's
     reference point (see the header); `ht` the box's height in pt."""
@@ -164,11 +310,11 @@ def normalized_pdf(pdf, tfm_dir, cache, ht):
     contents = page.get_contents()
     if contents is not None:
         data = contents.get_data()
-        fixed = CMYK_OP.sub(cmyk_as_rgb, data)
+        fixed = rewrite(data, ppt)
         if fixed != data:
             contents.set_data(fixed)
             page.replace_contents(contents)
-    fix_resources(page.get("/Resources"), set())
+    fix_resources(page.get("/Resources"), set(), ppt)
     fonts = page.get("/Resources", {}).get("/Font", {})
     for ref in fonts.values():
         font = ref.get_object()
@@ -191,21 +337,9 @@ def normalized_pdf(pdf, tfm_dir, cache, ht):
     return buf.getvalue()
 
 
-def render(pdf_bytes, out, ppt, wd, ht, dp):
-    """Page 1 of a PDF -> PPM (RGB) at ppt pixels per TeX pt around the
-    shipped box (sizes in pt, `ht` of the shipped box)."""
-    provider = Quartz.CGDataProviderCreateWithCFData(pdf_bytes)
-    doc = Quartz.CGPDFDocumentCreateWithProvider(provider)
-    page = Quartz.CGPDFDocumentGetPage(doc, 1)
-    media = Quartz.CGPDFPageGetBoxRect(page, Quartz.kCGPDFMediaBox)
-    s = ppt / BP_PER_PT  # pixels per bp
-    width = int(math.ceil((max(wd, 0.0) + 2 * MARGIN_PT) * ppt))
-    height = int(math.ceil((max(ht + dp, 0.0) + 2 * MARGIN_PT) * ppt))
-    rx = int(math.ceil(MARGIN_PT * ppt))
-    ry = int(math.ceil((max(ht, 0.0) + MARGIN_PT) * ppt))
-    # Reference point in PDF user space (origin bottom-left, y up).
-    ref_x = 72.0 * (1.0 + OFFSET_IN)
-    ref_y = media.size.height - (72.0 * (1.0 + OFFSET_IN) + ht * BP_PER_PT)
+def draw(page, ref, s, width, height, rx, ry):
+    """Page -> RGB array (height, width, 3) at s pixels per bp, the PDF
+    point `ref` on the pixel corner (rx, ry) (y down from the top row)."""
     cs = Quartz.CGColorSpaceCreateDeviceRGB()
     ctx = Quartz.CGBitmapContextCreate(
         None, width, height, 8, width * 4, cs, Quartz.kCGImageAlphaNoneSkipLast
@@ -219,22 +353,44 @@ def render(pdf_bytes, out, ppt, wd, ht, dp):
     Quartz.CGContextSetShouldSubpixelPositionFonts(ctx, True)
     Quartz.CGContextSetAllowsFontSubpixelQuantization(ctx, False)
     Quartz.CGContextSetShouldSubpixelQuantizeFonts(ctx, False)
-    # Bitmap y is up from the bottom row: the reference point goes to
-    # (rx, height - ry).
-    Quartz.CGContextTranslateCTM(ctx, rx - ref_x * s, (height - ry) - ref_y * s)
+    # Bitmap y is up from the bottom row: the point goes to (rx, height - ry).
+    Quartz.CGContextTranslateCTM(ctx, rx - ref[0] * s, (height - ry) - ref[1] * s)
     Quartz.CGContextScaleCTM(ctx, s, s)
     Quartz.CGContextDrawPDFPage(ctx, page)
     data = Quartz.CGBitmapContextGetData(ctx)
     rgbx = numpy.frombuffer(data.as_buffer(width * height * 4), dtype=numpy.uint8)
-    rgb = rgbx.reshape(height, width, 4)[:, :, :3]
-    # Crop to the ink plus CROP_BORDER pixels (the whole margin when
+    return rgbx.reshape(height, width, 4)[:, :, :3].copy()
+
+
+def render(pdf_bytes, out, ppt, wd, ht, dp):
+    """Page 1 of a PDF -> PPM (RGB) at ppt pixels per TeX pt around the
+    shipped box (sizes in pt, `ht` of the shipped box): the ink found at
+    ppt, then drawn at SUPERSAMPLE x ppt and box-averaged (see the header)."""
+    provider = Quartz.CGDataProviderCreateWithCFData(pdf_bytes)
+    doc = Quartz.CGPDFDocumentCreateWithProvider(provider)
+    page = Quartz.CGPDFDocumentGetPage(doc, 1)
+    media = Quartz.CGPDFPageGetBoxRect(page, Quartz.kCGPDFMediaBox)
+    s = ppt / BP_PER_PT  # pixels per bp
+    width = int(math.ceil((max(wd, 0.0) + 2 * MARGIN_PT) * ppt))
+    height = int(math.ceil((max(ht + dp, 0.0) + 2 * MARGIN_PT) * ppt))
+    rx = int(math.ceil(MARGIN_PT * ppt))
+    ry = int(math.ceil((max(ht, 0.0) + MARGIN_PT) * ppt))
+    # Reference point in PDF user space (origin bottom-left, y up).
+    ref = (72.0 * (1.0 + OFFSET_IN),
+           media.size.height - (72.0 * (1.0 + OFFSET_IN) + ht * BP_PER_PT))
+    rgb = draw(page, ref, s, width, height, rx, ry)
+    # The crop: the ink plus CROP_BORDER pixels (the whole margin when
     # there is no ink).
     ink = numpy.argwhere(rgb.min(axis=2) < 255)
     if len(ink):
         (y0, x0), (y1, x1) = ink.min(axis=0), ink.max(axis=0) + 1
         x0, y0 = max(0, x0 - CROP_BORDER), max(0, y0 - CROP_BORDER)
         x1, y1 = min(width, x1 + CROP_BORDER), min(height, y1 + CROP_BORDER)
-        rgb, rx, ry = rgb[y0:y1, x0:x1], rx - x0, ry - y0
+        k = SUPERSAMPLE
+        w, h = x1 - x0, y1 - y0
+        hi = draw(page, ref, s * k, w * k, h * k, (rx - x0) * k, (ry - y0) * k)
+        lo = hi.reshape(h, k, w, k, 3).astype(numpy.float64).mean(axis=(1, 3))
+        rgb, rx, ry = numpy.rint(lo).astype(numpy.uint8), rx - x0, ry - y0
     with open(out, "wb") as f:
         f.write(b"P6\n# ref %d %d\n%d %d\n255\n" % (rx, ry, rgb.shape[1], rgb.shape[0]))
         f.write(numpy.ascontiguousarray(rgb).tobytes())
@@ -297,7 +453,7 @@ def main():
             bad.append("%s: %s" % (s["id"], dims))
             continue
         w, h, d = (v / 65536.0 for v in dims)
-        render(normalized_pdf(str(pdf), tfm_dir, tfm_cache, h), os.path.join(out_dir, s["id"] + ".ppm"),
+        render(normalized_pdf(str(pdf), tfm_dir, tfm_cache, h, ppt), os.path.join(out_dir, s["id"] + ".ppm"),
                ppt, w, h, d)
         n += 1
     print("reference rasters: %d/%d" % (n, len(samples)))

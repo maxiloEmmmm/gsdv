@@ -55,6 +55,7 @@ use crate::workspace::markdown_chart;
 use crate::workspace::markdown_diagram;
 use crate::workspace::markdown_math;
 use crate::workspace::markdown_preview;
+use crate::workspace::math_raster;
 use crate::workspace::math_service;
 #[cfg(test)]
 use crate::workspace::outline::tree_row_content_width_from_label_width;
@@ -441,6 +442,9 @@ struct GsdvGuiApp {
     chart_gpu: Option<eguichart::gpu::ChartGpu>,
     /// 公式排版服务（`texmath` 线程）；结果经 `AppEvent::MathTypeset` / `MathUnavailable` 回来。
     math: math_service::MathService,
+    /// 公式纹理缓存（预览与 Live Panel 共用的 64 MB LRU）；光栅请求经 `AppEvent::MathRaster`，
+    /// 结果经 `AppEvent::MathRastered` 回来。
+    math_rasters: math_raster::MathRasters,
     /// app 主动 repaint 的无锁 FPS 控制器。
     repaint_controller: repaint_gate::RepaintController,
 
@@ -718,6 +722,7 @@ impl GsdvGuiApp {
                     });
                 })
             }),
+            math_rasters: math_raster::MathRasters::default(),
             repaint_controller,
 
             suppress_editor_input: false,
@@ -839,6 +844,13 @@ enum AppEvent {
         /// 任务提交时的代数。
         generation: u64,
         reason: Arc<str>,
+    },
+    /// 一次绘制里可见、还没有纹理的公式：去重后派到 blocking 池光栅。
+    MathRaster(Vec<math_raster::RasterRequest>),
+    /// 一条公式的纹理光栅完成（blocking 池，纹理已上传）：handler 只存入缓存。
+    MathRastered {
+        key: math_raster::RasterKey,
+        raster: math_raster::Raster,
     },
     /// g6 块交互后的后台重排完成（拖动结束、折叠 / 展开）：处理函数只换入布局（只收最新代数）。
     DiagramRelaid {

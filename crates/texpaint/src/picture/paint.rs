@@ -18,7 +18,7 @@ use crate::coverage::FillRule;
 use crate::flatten::DEFAULT_TOLERANCE;
 use crate::formula::GlyphSource;
 use crate::path::{Path, Transform};
-use crate::{LineCap, LineJoin, StrokeStyle, stroke};
+use crate::{Dash, LineCap, LineJoin, StrokeStyle, stroke};
 
 use super::canvas::Layer;
 use super::color::{self, Rgb};
@@ -71,29 +71,16 @@ pub fn pixel_rect(b: DBox) -> IRect {
     ]
 }
 
-/// The stroke style of the graphics state in user space; `w 0` is the
-/// thinnest line, one device pixel (§8.4.3.2), wide.
+/// The stroke style of the graphics state in user space (PDF `w`, `J`,
+/// `j`, `M`, `d`); `w 0` stays 0, the hairline case of [`stroke`].
 /// Example: `w 2`, `J 1` -> width 2, round caps.
 fn stroke_style(gs: &GState) -> StrokeStyle {
-    let width = if gs.line_width > 0.0 {
-        gs.line_width
-    } else {
-        1.0 / matrix::mean_scale(&gs.ctm).max(1e-12)
-    };
     StrokeStyle {
-        width: width as f32,
-        cap: match gs.line_cap {
-            1 => LineCap::Round,
-            2 => LineCap::Square,
-            _ => LineCap::Butt,
-        },
-        join: match gs.line_join {
-            1 => LineJoin::Round,
-            2 => LineJoin::Bevel,
-            _ => LineJoin::Miter,
-        },
+        width: gs.line_width as f32,
+        cap: LineCap::from_pdf(gs.line_cap),
+        join: LineJoin::from_pdf(gs.line_join),
         miter_limit: gs.miter_limit as f32,
-        dash: gs.dash.as_ref().map(|(a, p)| crate::Dash {
+        dash: gs.dash.as_ref().map(|(a, p)| Dash {
             array: a.iter().map(|&v| v as f32).collect(),
             phase: *p as f32,
         }),
@@ -111,15 +98,28 @@ impl<'a, G: GlyphSource + ?Sized> Renderer<'a, G> {
 
     /// Strokes a user-space path with the stroking paint: the outline is
     /// made in user space (line width and dashes in user units), then
-    /// mapped by the CTM and filled non-zero.
+    /// mapped by the CTM and filled non-zero. `w 0`, the thinnest line
+    /// (§8.4.3.2), is stroked in device space instead (the hairline
+    /// contract of [`stroke`]): width one pixel, caps and joins kept, dash
+    /// lengths times the CTM's mean scale `√|det|`.
     /// Example: a line with `w 2` under a 2× scale -> 4 bp wide.
     pub fn stroke_path(&mut self, gs: &GState, user: &Path) {
         if matches!(gs.stroke, Paint::None) || user.ops.is_empty() {
             return;
         }
-        let tol = DEFAULT_TOLERANCE as f64 / matrix::max_scale(&gs.ctm).max(1e-12);
-        let outline = stroke(user, &stroke_style(gs), tol as f32);
-        let dev = map(&outline, &gs.ctm);
+        let mut style = stroke_style(gs);
+        let dev = if style.is_hairline() {
+            let k = matrix::mean_scale(&gs.ctm) as f32;
+            style.width = 1.0;
+            if let Some(d) = &mut style.dash {
+                d.array.iter_mut().for_each(|v| *v *= k);
+                d.phase *= k;
+            }
+            stroke(&map(user, &gs.ctm), &style, DEFAULT_TOLERANCE)
+        } else {
+            let tol = DEFAULT_TOLERANCE as f64 / matrix::max_scale(&gs.ctm).max(1e-12);
+            map(&stroke(user, &style, tol as f32), &gs.ctm)
+        };
         let paint = gs.stroke.clone();
         self.paint(gs, &dev, FillRule::NonZero, &paint, gs.stroke_alpha);
     }

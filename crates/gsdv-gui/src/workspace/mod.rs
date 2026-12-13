@@ -18,6 +18,7 @@ mod markdown_preview;
 mod math_block;
 pub(crate) mod math_inline;
 mod math_paint;
+mod math_raster;
 mod math_service;
 use gsdv_core::nmk_canvas;
 pub(crate) use gsdv_core::{agent, data, file_sink, hook, nmk_model, workflow};

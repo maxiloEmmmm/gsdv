@@ -1,5 +1,6 @@
 //! 预览公式的 AppEvent 处理：解析结果到达时同步公式状态并提交排版，排版结果到达时按归属合并
-//! （文档预览 -> 文档状态，Live Panel -> 面板公式文档，见 `live_panel_math`）。
+//! （文档预览 -> 文档状态，Live Panel -> 面板公式文档，见 `live_panel_math`）；绘制收集的光栅请求
+//! 派到 blocking 池，纹理到达时存入 `math_raster` 缓存。
 //!
 //! 状态在 `markdown_math`，排版在 `math_service` 的线程上；这里只合并状态、提交任务。
 
@@ -77,6 +78,63 @@ impl GsdvGuiApp {
         };
         if view.markdown_math.apply_unavailable(generation, reason) {
             invalidate_preview_metrics(view);
+            self.ctl.render_dirty = true;
+        }
+    }
+
+    /// 把一次绘制收集的光栅请求投递成 `AppEvent::MathRaster`；egui 会丢弃的 pass 不投递。
+    /// 示例：两条可见公式缺纹理 -> 一个带两条请求的事件；没有请求 -> 什么都不做。
+    pub(super) fn queue_math_raster(
+        &self,
+        ctx: &egui::Context,
+        requests: Vec<math_raster::RasterRequest>,
+    ) {
+        if requests.is_empty() || ctx.will_discard() {
+            return;
+        }
+        self.queue_frontend_event(AppEvent::MathRaster(requests));
+    }
+
+    /// `MathRaster` 处理：去掉已有或在途的，其余记为在途、各派一个 blocking 任务（texpaint + 上传纹理），
+    /// 完成后投递 `MathRastered`。
+    /// 示例：`x^2` 首次可见 -> 一个任务，稍后 `MathRastered { key, Ready }`。
+    pub(super) fn apply_math_raster(&mut self, requests: Vec<math_raster::RasterRequest>) {
+        let Some(ctx) = self.egui_ctx.clone() else {
+            return;
+        };
+        for request in self.math_rasters.begin(requests) {
+            let fonts = self.math_rasters.fonts();
+            let tx = self.app_event_tx.clone();
+            let ctx = ctx.clone();
+            let repaint_controller = self.repaint_controller.clone();
+            // 分离任务：句柄丢弃不影响运行，结果经事件回来。
+            drop(gsdv_core::task::spawn_blocking_on(
+                &self.ctl.workspace.background_runtime,
+                move || {
+                    let raster =
+                        math_raster::rasterize(&fonts, &request.formula, request.params, &ctx);
+                    let _ = tx.send(AppEvent::MathRastered {
+                        key: request.key,
+                        raster,
+                    });
+                    repaint_controller.request_repaint(&ctx);
+                },
+            ));
+        }
+    }
+
+    /// `MathRastered` 处理：存入纹理缓存（LRU 淘汰在缓存内部）；存入时重画。
+    /// 示例：`x^2` 的纹理到了 -> 下一帧画出 `x^2`。
+    pub(super) fn apply_math_rastered(
+        &mut self,
+        key: math_raster::RasterKey,
+        raster: math_raster::Raster,
+    ) {
+        let pass = self
+            .egui_ctx
+            .as_ref()
+            .map_or(0, egui::Context::cumulative_pass_nr);
+        if self.math_rasters.accept(key, raster, pass) {
             self.ctl.render_dirty = true;
         }
     }

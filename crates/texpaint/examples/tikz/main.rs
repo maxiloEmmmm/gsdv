@@ -23,8 +23,8 @@
 //! - `--repeat N`: renders every picture N times and times the fastest
 //!   (steadier timings, and something for a profiler to sample).
 //!
-//! Pictures are listed apart when they stroke (`S`, `s`, `B`, `b`): until
-//! TikZ T2a's stroker lands they are drawn by a temporary one.
+//! Pictures that stroke (`S`, `s`, `B`, `b`) are also counted apart, so
+//! that stroke geometry and the rest of the imaging model show separately.
 //!
 //! Example: `tikz --corpus tex-ref/tikz --tree tex-ref/tikz/run/tree
 //! --px-per-pt 4 --reference /tmp/ref --gate-raster` -> scores, exit 0.

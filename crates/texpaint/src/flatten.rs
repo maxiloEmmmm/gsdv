@@ -99,10 +99,12 @@ pub fn cubic_segments(p0: Point, p1: Point, p2: Point, p3: Point, tolerance: f32
 /// Appends `path`, mapped by `t`, to `out` as polygons whose distance to
 /// the curves is at most `tolerance` pixels. Every `MoveTo` starts a
 /// contour; an operation before the first `MoveTo` starts one at the
-/// image of `(0, 0)`.
+/// image of `(0, 0)`; after a `Close` the next segment starts a contour
+/// at the closed one's start.
 /// Example: `MoveTo(0,0) LineTo(1,0) LineTo(0,1)` -> one contour `[(0,0),(1,0),(0,1)]`.
 pub fn flatten(path: &Path, t: &Transform, tolerance: f32, out: &mut Polygon) {
     let mut cur = t.apply(Point::default());
+    let mut first = cur;
     let mut open = false;
     let start = |out: &mut Polygon, open: &mut bool, p: Point| {
         if !*open {
@@ -115,6 +117,11 @@ pub fn flatten(path: &Path, t: &Transform, tolerance: f32, out: &mut Polygon) {
         match *op {
             PathOp::MoveTo(p) => {
                 cur = t.apply(p);
+                first = cur;
+                open = false;
+            }
+            PathOp::Close => {
+                cur = first;
                 open = false;
             }
             PathOp::LineTo(p) => {

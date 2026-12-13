@@ -77,6 +77,11 @@ fn job_with_strut(
         &mut job,
         &Strut {
             formula: strut,
+            source: FormulaSource {
+                ordinal: 0,
+                source: "x",
+                display: false,
+            },
             scale: BODY / 10.0,
             body: body_metrics(ctx, FontId::proportional(BODY)),
             color: Color32::WHITE,
