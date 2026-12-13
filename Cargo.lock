@@ -2225,7 +2225,6 @@ dependencies = [
  "diagram",
  "g6",
  "gsdv-core",
- "image",
  "markdoc",
  "mermaid",
  "panegrid",

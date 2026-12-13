@@ -3,7 +3,6 @@
 use super::*;
 use gsdv_core::nmk_model::{Effort, NmkRole, default_model};
 use termframe::text::display_width;
-use termframe::widgets::DialogEvent;
 
 /// A column of the project role table, e.g. Effort of M.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

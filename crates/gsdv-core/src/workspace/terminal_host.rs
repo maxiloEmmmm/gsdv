@@ -21,7 +21,7 @@ use alacritty_terminal::vte::ansi::{
     Color, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler,
 };
 use anyhow::Result;
-use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseEventKind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -468,19 +468,6 @@ pub struct TerminalTuiOutputMatch {
     pub start_column: usize,
     /// token 结束字符列，不包含。
     pub end_column: usize,
-}
-
-/// 本机 TUI 转发给全屏 terminal 程序的主鼠标动作。
-///
-/// 适用场景：Helix 接收字符坐标鼠标事件。示例：`Press` -> 光标跳到点击位置。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalTuiMouseKind {
-    /// 主键按下。
-    Press,
-    /// 主键按住并移动。
-    Drag,
-    /// 主键松开。
-    Release,
 }
 
 #[allow(clippy::enum_variant_names)]
@@ -2655,23 +2642,11 @@ impl TerminalBackend {
         self.write_bytes(report.repeat(delta.unsigned_abs() as usize));
     }
 
-    /// 把本机 TUI 的主鼠标动作编码给接管鼠标的全屏程序。
-    ///
-    /// 适用场景：Helix 鼠标定位与拖选。示例：SGR 下第 5 列（0 基 4）第 1 行按下 -> `ESC[<0;5;1M`，
-    /// 松开 -> `ESC[<0;5;1m`；子程序只开 1000 时拖动 -> 不发。
-    fn send_tui_primary_mouse(&mut self, kind: TerminalTuiMouseKind, column: u16, row: u16) {
-        let kind = match kind {
-            TerminalTuiMouseKind::Press => MouseEventKind::Down(MouseButton::Left),
-            TerminalTuiMouseKind::Drag => MouseEventKind::Drag(MouseButton::Left),
-            TerminalTuiMouseKind::Release => MouseEventKind::Up(MouseButton::Left),
-        };
-        self.send_tui_mouse(kind, KeyModifiers::empty(), column, row);
-    }
-
     /// 把本机 TUI 的一个鼠标事件按子程序请求的模式编码进 PTY（0 基格子，越界夹到最后一列 / 行）。
     ///
-    /// 适用场景：主键动作、横向滚轮。示例：SGR 下 Shift+横向右滚在 (5, 2) -> `ESC[<71;6;3M`；
-    /// 子程序没开鼠标上报 -> 不发。
+    /// 适用场景：Helix 主键定位与拖选、横向滚轮。示例：SGR 下 (4, 0) 左键按下 -> `ESC[<0;5;1M`，
+    /// 松开 -> `ESC[<0;5;1m`；Shift+横向右滚在 (5, 2) -> `ESC[<71;6;3M`；
+    /// 子程序没开鼠标上报、或只开 1000 时拖动 -> 不发。
     fn send_tui_mouse(
         &mut self,
         kind: MouseEventKind,
@@ -2889,22 +2864,10 @@ impl WorkspaceTerminalHost {
         }
     }
 
-    /// 在同进程 TUI 中把主鼠标动作发给 terminal，不要求 WebSocket 所有权。
-    ///
-    /// 适用场景：Helix 点击定位与拖选。示例：`Press, 4, 2` -> PTY 鼠标报告。
-    pub fn send_tui_primary_mouse_direct(
-        &mut self,
-        kind: TerminalTuiMouseKind,
-        column: u16,
-        row: u16,
-    ) {
-        self.backend.send_tui_primary_mouse(kind, column, row);
-    }
-
     /// 在同进程 TUI 中把一个鼠标事件原样交给开着鼠标上报的子程序（0 基格子），不要求 WebSocket 所有权。
     ///
-    /// 适用场景：横向滚轮（终端没有横向回滚，只有子程序能用）。示例：`ScrollRight, SHIFT, 5, 2` ->
-    /// SGR `ESC[<71;6;3M`；子程序没开鼠标上报 -> 不发。
+    /// 适用场景：Helix 主键点击 / 拖选、横向滚轮（终端没有横向回滚，只有子程序能用）。
+    /// 示例：`ScrollRight, SHIFT, 5, 2` -> SGR `ESC[<71;6;3M`；子程序没开鼠标上报 -> 不发。
     pub fn send_tui_mouse_direct(
         &mut self,
         kind: MouseEventKind,
