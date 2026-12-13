@@ -21,8 +21,20 @@
 use crate::path::{Path, PathOp, Point, Transform, cubic_point};
 
 /// Default flattening tolerance in pixels: the largest distance between
-/// a cubic and its polyline.
-pub const DEFAULT_TOLERANCE: f32 = 0.2;
+/// a cubic and its polyline. Chords cut inside convex arcs, so the
+/// polygon loses area; measured on a four-cubic circle (raster area vs
+/// πr²):
+///
+/// | radius | 0.2 px | 0.05 px | 0.005 px |
+/// |---|---|---|---|
+/// | 5 px  | -4.49% | -1.11% | -0.09% |
+/// | 15 px | -1.11% | -0.31% | -0.01% |
+/// | 40 px | -0.48% | -0.11% | +0.01% |
+///
+/// 0.05 px keeps glyph-sized curves within about 1% of their area at
+/// about the cost of 0.2 px (twice the segments, but edges are a small
+/// part of the work: corpus p50 108 µs vs 117 µs at 2.8 px/pt).
+pub const DEFAULT_TOLERANCE: f32 = 0.05;
 
 /// Upper limit of pieces per cubic, against absurd coordinates; past it
 /// the tolerance no longer holds.

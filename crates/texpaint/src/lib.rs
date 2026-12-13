@@ -4,7 +4,7 @@
 //! - [`Path`]: font-agnostic outlines (move / line / cubic, font units,
 //!   y up) with an exact bounding box; [`Transform`] places them.
 //! - [`flatten`]: cubics to polylines within a pixel tolerance
-//!   (Wang's formula, [`DEFAULT_TOLERANCE`] = 0.2 px).
+//!   (Wang's formula, [`DEFAULT_TOLERANCE`] = 0.05 px).
 //! - [`Rasterizer`]: exact-area coverage by signed-area accumulation,
 //!   non-zero winding; exact fractional rectangles for rules.
 //! - [`render`]: texmath's draw list + a [`GlyphSource`] -> [`Coverage`]
