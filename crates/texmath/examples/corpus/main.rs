@@ -38,6 +38,10 @@ struct Sample {
 /// Width, height, depth in sp.
 type Dims = (i64, i64, i64);
 
+/// Gate: resident memory a further engine (a clone of the snapshot) may
+/// add, in MiB.
+const MAX_FURTHER_ENGINE_MIB: f64 = 30.0;
+
 /// The reference's result for one sample (`reference.jsonl`).
 struct Reference {
     /// The main box's dimensions, if XeTeX typeset it.
@@ -243,6 +247,7 @@ fn main() {
     // The snapshot: format and files from memory.
     let files = load_tree(&tree);
     let fmt: Arc<[u8]> = Arc::from(std::fs::read(tree.join("latex.fmt")).expect("latex.fmt"));
+    let rss_s = rss_kib();
     let t = Instant::now();
     let snapshot = Arc::new(
         Snapshot::new(fmt, files, DEFAULT_PREAMBLE).unwrap_or_else(|e| {
@@ -471,15 +476,25 @@ fn main() {
             normal_calls
         ));
     }
-    if let (Some(a), Some(b), Some(c)) = (rss0, rss1, rss2) {
+    // Gate: an engine copies only the used parts of rtex's big arrays.
+    let mut memory_ok = false;
+    if let (Some(s), Some(a), Some(b), Some(c)) = (rss_s, rss0, rss1, rss2) {
+        let further = c.saturating_sub(b) as f64 / 1024.0;
+        memory_ok = further < MAX_FURTHER_ENGINE_MIB;
+        lines.push(format!(
+            "resident memory, snapshot     : {:.1} MiB",
+            a.saturating_sub(s) as f64 / 1024.0
+        ));
         lines.push(format!(
             "resident memory, first engine : {:.1} MiB (with the snapshot's pages it reads)",
             b.saturating_sub(a) as f64 / 1024.0
         ));
         lines.push(format!(
-            "resident memory, each further : {:.1} MiB",
-            c.saturating_sub(b) as f64 / 1024.0
+            "resident memory, each further : {further:.1} MiB (limit {MAX_FURTHER_ENGINE_MIB} MiB) [{}]",
+            if memory_ok { "pass" } else { "FAIL" }
         ));
+    } else {
+        lines.push("resident memory: not measurable (ps -o rss=) [FAIL]".to_string());
     }
 
     for (s, (o, _)) in samples.iter().zip(&seq_results) {
@@ -512,7 +527,11 @@ fn main() {
     std::fs::write(out.join("results.jsonl"), results).expect("results");
     print!("{text}");
 
-    let accepted =
-        n_ok == total && n_dims == total && same == samples.len() && trunc_error == 0 && fatal_ok;
+    let accepted = n_ok == total
+        && n_dims == total
+        && same == samples.len()
+        && trunc_error == 0
+        && fatal_ok
+        && memory_ok;
     std::process::exit(if accepted { 0 } else { 1 });
 }
