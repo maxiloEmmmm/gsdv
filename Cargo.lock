@@ -5366,6 +5366,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "type1"
+version = "0.1.0"
+dependencies = [
+ "texware",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,12 @@
+[package]
+name = "type1"
+version = "0.1.0"
+edition = "2024"
+description = "Adobe Type 1 fonts (PFB/PFA): font program parser and charstring interpreter giving glyph outlines in font units"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+# Only examples/check.rs: TFM widths through TFtoPL's own loader (tftopl.web §20-§24).
+texware = { path = "../texware" }
