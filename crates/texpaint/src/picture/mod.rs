@@ -22,7 +22,7 @@
 mod blend;
 mod calculator;
 mod canvas;
-mod color;
+pub(crate) mod color;
 mod function;
 mod geometry;
 mod interp;

@@ -15,11 +15,14 @@
 //!   that a snapshot loads, without touching the disk.
 //! - [`pgf`]: gsdv's PGF system driver and the parser of a TikZ picture's
 //!   specials into drawing instructions.
+//! - [`color_special`]: the dvips colour specials (`color push …`,
+//!   `color pop`) of formulas and pictures, one parser for both.
 //!
 //! See `README.md` for the lifecycle, memory use and the rules.
 
 mod classify;
 mod draw;
+mod dvips_color;
 mod engine;
 mod extract;
 mod format;
@@ -34,6 +37,7 @@ pub use classify::{
     incomplete_reason,
 };
 pub use draw::DrawItem;
+pub use dvips_color::{ColorSpecial, color_special};
 pub use engine::{Engine, INTERRUPTED};
 pub use format::{FormatError, build_format};
 pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
