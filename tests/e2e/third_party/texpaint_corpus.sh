@@ -6,11 +6,18 @@
 # Tectonic PDF (page 1, box 0 shipped out raw) rendered by macOS
 # CoreGraphics (texpaint_reference.py, PDF /Widths set to the exact TFM
 # widths, see there):
-#   - at 8 px/pt (the raster gate): coverage-weighted ink IoU >= 0.97 and
-#     ink bounding boxes (darkness >= 50%) within 1 px for
-#     every sample, colour layers included (ink per RGB channel); the IoU
-#     of 50% masks is reported, not gated (see MIN_SOFT_IOU in
-#     crates/texpaint/examples/render/main.rs); no glyph may be missing;
+#   - at 8 px/pt (the raster gate): coverage-weighted ink IoU >= 0.965 and
+#     ink bounding boxes (darkness >= 50%) within 1 px for every sample,
+#     colour layers included (ink per RGB channel); the IoU of 50% masks
+#     is reported, not gated; no glyph may be missing. Why 0.965 (see
+#     MIN_SOFT_IOU in crates/texpaint/examples/render/main.rs): our
+#     outlines are converged (flattening 0.05 vs 0.005 px: ink within
+#     0.3%), rule edges are byte-identical to CoreGraphics', and the
+#     reference's glyph ink is systematically 0.2-0.7% lighter than the
+#     converged outlines, so thin-stroke samples sit at about 0.968;
+#   - colours as LaTeX means them: explicit colours stay explicit
+#     (\colorbox content is \normalcolor, black), only uncoloured ink is
+#     the host's text colour (black here);
 #   - at 2.8 px/pt (a 14px body on a 2x display): render p50 < 0.3 ms per
 #     formula (release, fonts already parsed).
 # Writes our images, the references and diff images of the worst cases

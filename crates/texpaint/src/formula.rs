@@ -13,6 +13,9 @@
 //! [`Layer`]; layers are in paint order, so `\fcolorbox{red}{white}{$x$}`
 //! gives the red frame, the white background, then `x` on top, each in
 //! the order TeX ships them. Without colour specials there is one layer.
+//! Explicit colours stay as LaTeX means them: `\colorbox`'s content is
+//! set in `\normalcolor` (`color push gray 0`), so it is black, not the
+//! host's text colour; only ink outside every colour push is `None`.
 //!
 //! Each layer's image covers its ink: the union of its placed outline
 //! bounding boxes and rules, widened to whole pixels. Because every image
