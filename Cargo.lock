@@ -2164,6 +2164,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "siphasher",
  "termchart",
  "termframe",
  "tokio",

@@ -1,6 +1,7 @@
+//! Tests for the bounded Markdown read and data-URL write used by Live Panels.
 use super::*;
-use gsdv_core::hook;
-use gsdv_core::workspace::controller::panel_actions::{read_md_file_bounded, write_data_url};
+use crate::hook;
+use std::fs;
 
 fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
     let path =

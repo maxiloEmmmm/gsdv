@@ -43,6 +43,7 @@ pub mod nmk_trunk;
 pub mod nmk_usage;
 pub mod nmk_worktree;
 pub mod session_stream;
+pub mod shell;
 pub mod spec_cli;
 pub mod spec_graph;
 pub mod spec_refs;

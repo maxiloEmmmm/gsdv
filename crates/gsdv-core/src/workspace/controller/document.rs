@@ -104,7 +104,7 @@ impl WorkspaceController {
     }
     /// 记录当前 workspace 内一次 Markdown 查看或编辑。
     pub fn record_recent_markdown_access(&mut self, index: usize, path: PathBuf) {
-        let edited_at_ms = current_unix_millis();
+        let edited_at_ms = crate::file_sink::now_ms();
         let Some(workspace) = self
             .workspace
             .slots

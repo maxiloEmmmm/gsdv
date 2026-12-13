@@ -330,10 +330,7 @@ async fn land(repo: &Path, branch: &str, input: &LandInput) -> Result<Landed, an
             );
         }
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
+    let now = crate::file_sink::now_ms() / 1000;
     if let Ok(removed) = nmk_branch::prune_archives(repo, now).await
         && !removed.is_empty()
     {

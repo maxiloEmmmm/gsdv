@@ -26,19 +26,9 @@ use crate::web_assets::remote_web_asset;
 
 /// Actions emitted by the HTTP service for the workspace event drain.
 pub enum RemoteEvent {
-    ServerStarted {
-        generation: u64,
-        address: String,
-    },
-    ServerFailed {
-        generation: u64,
-        error: String,
-    },
+    ServerStarted { generation: u64, address: String },
+    ServerFailed { generation: u64, error: String },
     ApiRequest(RemoteApiEnvelope),
-    AgentOutputClosed {
-        target: RemoteAgentTarget,
-        session_id: u64,
-    },
 }
 /// Return an error when the workspace queue closes, e.g. during shutdown.
 #[derive(Clone)]
@@ -69,9 +59,6 @@ pub const REMOTE_AGENT_IMAGE_PASTE_BYTES: &[u8] = &[0x16];
 /// Remote agent WebSocket 心跳间隔。
 const REMOTE_AGENT_OUTPUT_PING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Remote agent 输出 WebSocket 合帧间隔，上限约 60 FPS。
-const REMOTE_AGENT_OUTPUT_FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
 /// Remote agent WebSocket 允许连续丢失的 pong 次数。
 const REMOTE_AGENT_OUTPUT_MAX_MISSED_PONGS: u8 = 2;
 
@@ -80,15 +67,6 @@ const REMOTE_AGENT_START_RETRY_ATTEMPTS: usize = 80;
 
 /// Remote 请求等待后台 agent terminal 创建的重试间隔。
 const REMOTE_AGENT_START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Remote resize 允许的最大 terminal 列数。
-pub const REMOTE_AGENT_RESIZE_MAX_COLS: u16 = 500;
-
-/// Remote resize 允许的最大 terminal 行数。
-pub const REMOTE_AGENT_RESIZE_MAX_ROWS: u16 = 200;
-
-/// 单次滚轮请求最多移动的行数，限制 PTY 输入量。
-const REMOTE_AGENT_SCROLL_MAX_LINES: i32 = 50;
 
 /// Workspace metadata refresh cadence while a Web spotlight client is connected.
 const WEB_WORKSPACE_STREAM_INTERVAL: Duration = Duration::from_millis(250);
@@ -123,18 +101,10 @@ pub enum RemoteApiRequest {
     SpotlightRankMode(RemoteSpotlightRankMode),
     /// 给目标 agent 提交文本输入。
     AgentInput(RemoteAgentInput),
-    /// 给目标 agent 发送中断输入。
-    AgentEsc(RemoteAgentTarget),
     /// 给目标 agent 发送剪贴板图片。
     AgentImage(RemoteAgentImage),
-    /// 订阅目标 agent terminal 输出。
-    AgentOutputSubscribe(RemoteAgentTarget),
     /// Subscribes to Agent-change signals without reading terminal cells.
     AgentSessionSubscribe(RemoteAgentTarget),
-    /// 按浏览器视口调整目标 agent terminal grid。
-    AgentResize(RemoteAgentResize),
-    /// 将 Web 交互式终端滚轮交给目标 agent。
-    AgentScroll(RemoteAgentScroll),
     /// Sends one whitelisted key from the owning Web terminal session.
     AgentKey(RemoteAgentKey),
 }
@@ -153,8 +123,6 @@ pub enum RemoteApiPayload {
     Workspace(WebWorkspaceResponse),
     /// agent 操作成功响应。
     AgentOk,
-    /// agent 输出订阅响应。
-    AgentOutputSubscription(Box<RemoteAgentOutputSubscription>),
     /// Lightweight persisted-session stream descriptor.
     AgentSessionSubscription(SessionStreamDescriptor),
 }
@@ -197,39 +165,11 @@ pub struct RemoteAgentInput {
     pub text: String,
 }
 
-/// Agent terminal resize 请求。
-#[derive(Debug, Clone)]
-pub struct RemoteAgentResize {
-    /// Agent 操作目标。
-    pub target: RemoteAgentTarget,
-    /// 目标 terminal 列数。
-    pub cols: u16,
-    /// 目标 terminal 行数。
-    pub rows: u16,
-}
-
-/// 当前输出会话发起的交互式终端滚轮请求。
-#[derive(Debug, Clone)]
-pub struct RemoteAgentScroll {
-    /// Agent 操作目标。
-    pub target: RemoteAgentTarget,
-    /// 连接绑定的会话 id，用于拒绝已断开的旧请求。
-    pub session_id: u64,
-    /// 正数向上，负数向下。
-    pub lines: i32,
-    /// 浏览器指针所在的一基 terminal 列；旧客户端可省略。
-    pub col: Option<u16>,
-    /// 浏览器指针所在的一基 terminal 行；旧客户端可省略。
-    pub row: Option<u16>,
-}
-
-/// One whitelisted key bound to an active remote terminal session.
+/// One whitelisted key from a Web session stream.
 #[derive(Debug, Clone)]
 pub struct RemoteAgentKey {
     /// Agent operation target.
     pub target: RemoteAgentTarget,
-    /// Owning output WebSocket session id.
-    pub session_id: Option<u64>,
     /// Validated key to write to the PTY.
     pub key: TerminalRemoteKey,
 }
@@ -260,86 +200,12 @@ struct RemoteAgentOutputQuery {
     seek: u64,
 }
 
-/// Agent 输出 WebSocket 订阅数据。
-pub struct RemoteAgentOutputSubscription {
-    /// 本次 remote 连接的独占 session id。
-    pub session_id: u64,
-    /// egui 抢占时通知 WebSocket 主动关闭。
-    pub disconnect_rx: tokio::sync::watch::Receiver<bool>,
-    /// 可跨任务读取的 terminal 输出源。
-    pub source: TerminalRemoteOutputSource,
-    /// 连接成功后立即发送的完整快照。
-    pub snapshot: TerminalRemoteSnapshot,
-    /// 后续 append-only 对比状态。
-    pub state: TerminalRemoteOutputState,
-}
-
-/// Agent 输出 WebSocket snapshot 消息。
-#[derive(Debug, Serialize)]
-struct RemoteAgentOutputSnapshotMessage {
-    /// 消息类型。
-    #[serde(rename = "type")]
-    message_type: &'static str,
-    /// 连接内递增序号。
-    sequence: u64,
-    /// 当前 terminal 列数。
-    cols: usize,
-    /// 当前 terminal 可见网格行数，不含历史 buffer。
-    screen_rows: usize,
-    /// 当前 terminal buffer 行。
-    rows: Vec<crate::workspace::terminal_host::TerminalRemoteRow>,
-    /// 当前 terminal 光标。
-    cursor: crate::workspace::terminal_host::TerminalRemoteCursor,
-    /// 当前 terminal 默认调色板。
-    palette: crate::workspace::terminal_host::TerminalRemotePalette,
-    /// 是否把滚轮转发给当前 TUI，而不是滚动浏览器历史。
-    terminal_scroll: bool,
-}
-
-/// Agent 输出 WebSocket append 消息。
-#[derive(Debug, Serialize)]
-struct RemoteAgentOutputAppendMessage {
-    /// 消息类型。
-    #[serde(rename = "type")]
-    message_type: &'static str,
-    /// 连接内递增序号。
-    sequence: u64,
-    /// 新增底部行。
-    rows: Vec<crate::workspace::terminal_host::TerminalRemoteRow>,
-}
-
-/// Agent 输出 WebSocket 行级 patch 消息。
-#[derive(Debug, Serialize)]
-struct RemoteAgentOutputPatchMessage {
-    /// 消息类型。
-    #[serde(rename = "type")]
-    message_type: &'static str,
-    /// 连接内递增序号。
-    sequence: u64,
-    /// 保持 terminal 网格形状时发生变化的行。
-    rows: Vec<crate::workspace::terminal_host::TerminalRemoteRowPatch>,
-    /// 当前 terminal 光标。
-    cursor: crate::workspace::terminal_host::TerminalRemoteCursor,
-}
-
 /// Agent 输出 WebSocket 客户端消息。
 #[derive(Debug, Deserialize)]
 struct RemoteAgentOutputClientMessage {
     /// 消息类型。
     #[serde(rename = "type")]
     message_type: String,
-    /// 客户端回传的服务端序号。
-    sequence: Option<u64>,
-    /// resize 消息携带的 terminal 列数。
-    cols: Option<u16>,
-    /// resize 消息携带的 terminal 行数。
-    rows: Option<u16>,
-    /// scroll 消息携带的有符号滚动行数。
-    lines: Option<i32>,
-    /// scroll 消息携带的一基 terminal 列。
-    col: Option<u16>,
-    /// scroll 消息携带的一基 terminal 行。
-    row: Option<u16>,
     /// key 消息携带的白名单按键名。
     key: Option<String>,
     /// Persisted session id used to reject stale history requests.
@@ -519,9 +385,7 @@ fn remote_router(state: RemoteApiState) -> Router {
             post(remote_spotlight_rank_mode_handler),
         )
         .route("/api/agent/input", post(remote_agent_input_handler))
-        .route("/api/agent/esc", post(remote_agent_esc_handler))
         .route("/api/agent/image", post(remote_agent_image_handler))
-        .route("/api/agent/output/ws", get(remote_agent_output_ws_handler))
         .route(
             "/api/agent/session/ws",
             get(remote_agent_session_ws_handler),
@@ -626,18 +490,6 @@ async fn remote_agent_input_handler(
     dispatch_remote_api_request(state, RemoteApiRequest::AgentInput(input)).await
 }
 
-/// Handles agent interrupt requests.
-async fn remote_agent_esc_handler(
-    State(state): State<RemoteApiState>,
-    payload: Result<Json<RemoteAgentTarget>, JsonRejection>,
-) -> impl IntoResponse {
-    let target = match json_payload(payload) {
-        Ok(target) => target,
-        Err(response) => return response,
-    };
-    dispatch_remote_api_request(state, RemoteApiRequest::AgentEsc(target)).await
-}
-
 /// Handles agent image input requests.
 async fn remote_agent_image_handler(
     State(state): State<RemoteApiState>,
@@ -658,30 +510,6 @@ async fn remote_agent_image_handler(
         agent_id: input.agent_id,
     };
     deliver_remote_agent_image(state, target, image).await
-}
-
-/// Handles agent terminal output WebSocket subscriptions.
-async fn remote_agent_output_ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<RemoteApiState>,
-    query: Result<Query<RemoteAgentOutputQuery>, QueryRejection>,
-) -> axum::response::Response {
-    let query = match query_payload(query) {
-        Ok(query) => query,
-        Err(response) => return response,
-    };
-    let target = RemoteAgentTarget {
-        workspace_id: query.workspace_id,
-        row_index: query.row_index,
-        col_index: query.col_index,
-        agent_id: query.agent_id,
-    };
-    let subscription =
-        match dispatch_remote_agent_output_subscription(state.clone(), target.clone()).await {
-            Ok(subscription) => subscription,
-            Err(error) => return remote_error_response(error),
-        };
-    ws.on_upgrade(|socket| handle_remote_agent_output_socket(socket, subscription, state, target))
 }
 
 /// Handles lightweight persisted Agent session WebSocket subscriptions.
@@ -752,39 +580,6 @@ async fn dispatch_remote_api_request_once(
     }
 }
 
-/// Dispatches an agent output subscription request through AppEvent.
-async fn dispatch_remote_agent_output_subscription(
-    state: RemoteApiState,
-    target: RemoteAgentTarget,
-) -> Result<RemoteAgentOutputSubscription, RemoteApiError> {
-    let mut attempts = 0_usize;
-    loop {
-        match dispatch_remote_api_request_once(
-            state.clone(),
-            RemoteApiRequest::AgentOutputSubscribe(target.clone()),
-        )
-        .await
-        {
-            RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(subscription)) => {
-                return Ok(*subscription);
-            }
-            RemoteApiResult::Ok(_) => {
-                return Err(remote_internal_error(
-                    "remote api returned unexpected output subscription payload",
-                ));
-            }
-            RemoteApiResult::Err(error)
-                if remote_error_is_agent_starting(&error)
-                    && attempts < REMOTE_AGENT_START_RETRY_ATTEMPTS =>
-            {
-                attempts += 1;
-                tokio::time::sleep(REMOTE_AGENT_START_RETRY_INTERVAL).await;
-            }
-            RemoteApiResult::Err(error) => return Err(error),
-        }
-    }
-}
-
 /// Dispatches one session-stream descriptor request through the GUI owner.
 async fn dispatch_remote_agent_session_subscription(
     state: RemoteApiState,
@@ -818,75 +613,17 @@ async fn dispatch_remote_agent_session_subscription(
     }
 }
 
-/// Dispatches a remote terminal resize request through AppEvent.
-async fn dispatch_remote_agent_resize(
-    state: &RemoteApiState,
-    target: RemoteAgentTarget,
-    cols: u16,
-    rows: u16,
-) {
-    let (reply, response) = oneshot::channel();
-    let envelope = RemoteApiEnvelope {
-        request: RemoteApiRequest::AgentResize(RemoteAgentResize { target, cols, rows }),
-        reply,
-    };
-    if state
-        .event_tx
-        .send(RemoteEvent::ApiRequest(envelope))
-        .is_err()
-    {
-        return;
-    }
-
-    let _ = response.await;
-}
-
-/// Queues one interactive terminal scroll without blocking the output socket.
-/// Example: wheel frame -> AppEvent queued while WebSocket keeps sending patches.
-fn dispatch_remote_agent_scroll(
-    state: &RemoteApiState,
-    target: RemoteAgentTarget,
-    session_id: u64,
-    lines: i32,
-    pointer_cell: Option<(u16, u16)>,
-) {
-    let (reply, _response) = oneshot::channel();
-    let envelope = RemoteApiEnvelope {
-        request: RemoteApiRequest::AgentScroll(RemoteAgentScroll {
-            target,
-            session_id,
-            lines,
-            col: pointer_cell.map(|cell| cell.0),
-            row: pointer_cell.map(|cell| cell.1),
-        }),
-        reply,
-    };
-    if state
-        .event_tx
-        .send(RemoteEvent::ApiRequest(envelope))
-        .is_ok()
-    {
-        // 滚轮是连续输入，业务结果不需要逐条回执。等待回执会阻塞同一
-        // WebSocket 的输出 select，造成停手后才批量显示。
-    }
-}
-
 /// Queues one validated Web key without blocking terminal output delivery.
 ///
 /// Example: `Enter` -> AppEvent handles the active terminal keyboard protocol.
 fn dispatch_remote_agent_key(
     state: &RemoteApiState,
     target: RemoteAgentTarget,
-    session_id: Option<u64>,
     key: TerminalRemoteKey,
 ) {
     let (reply, _response) = oneshot::channel();
     let envelope = RemoteApiEnvelope {
-        request: RemoteApiRequest::AgentKey(RemoteAgentKey {
-            target,
-            session_id,
-            key,
-        }),
+        request: RemoteApiRequest::AgentKey(RemoteAgentKey { target, key }),
         reply,
     };
     if state
@@ -923,115 +660,12 @@ fn remote_api_result_response(result: RemoteApiResult) -> axum::response::Respon
             Json(json!(RemoteAgentOkResponse { ok: true })),
         )
             .into_response(),
-        RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(_)) => remote_error_response(
-            remote_internal_error("agent output subscription is websocket-only"),
-        ),
         RemoteApiResult::Ok(RemoteApiPayload::AgentSessionSubscription(_)) => {
             remote_error_response(remote_internal_error(
                 "agent session subscription is websocket-only",
             ))
         }
         RemoteApiResult::Err(error) => remote_error_response(error),
-    }
-}
-
-/// Runs one upgraded agent output WebSocket connection.
-async fn handle_remote_agent_output_socket(
-    mut socket: WebSocket,
-    subscription: RemoteAgentOutputSubscription,
-    state: RemoteApiState,
-    target: RemoteAgentTarget,
-) {
-    let session_id = subscription.session_id;
-    run_remote_agent_output_socket(&mut socket, subscription, state.clone(), target.clone()).await;
-    dispatch_remote_agent_output_closed(&state, target, session_id).await;
-}
-
-/// Runs one upgraded agent output WebSocket connection until it should close.
-async fn run_remote_agent_output_socket(
-    socket: &mut WebSocket,
-    mut subscription: RemoteAgentOutputSubscription,
-    state: RemoteApiState,
-    target: RemoteAgentTarget,
-) {
-    let mut sequence = 1_u64;
-    if !send_remote_agent_output_snapshot(socket, sequence, subscription.snapshot.clone()).await {
-        return;
-    }
-    let mut output_frame_interval = tokio::time::interval(REMOTE_AGENT_OUTPUT_FRAME_INTERVAL);
-    output_frame_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut ping_interval = tokio::time::interval(REMOTE_AGENT_OUTPUT_PING_INTERVAL);
-    ping_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut missed_pongs = 0_u8;
-    let mut output_dirty = false;
-    loop {
-        tokio::select! {
-            changed = subscription.source.changed() => {
-                if !changed {
-                    return;
-                }
-                output_dirty = true;
-            }
-            _ = output_frame_interval.tick() => {
-                if output_dirty {
-                    output_dirty = false;
-                    if !send_remote_agent_output_update(socket, &mut subscription, &mut sequence).await {
-                        return;
-                    }
-                }
-            }
-            _ = ping_interval.tick() => {
-                missed_pongs = missed_pongs.saturating_add(1);
-                if missed_pongs > REMOTE_AGENT_OUTPUT_MAX_MISSED_PONGS {
-                    let _ = socket.send(Message::Close(None)).await;
-                    return;
-                }
-                if !send_remote_agent_output_ping(socket).await {
-                    return;
-                }
-            }
-            disconnect = subscription.disconnect_rx.changed() => {
-                if disconnect.is_err() || *subscription.disconnect_rx.borrow() {
-                    let _ = socket.send(Message::Close(None)).await;
-                    return;
-                }
-            }
-            message = socket.recv() => {
-                let Some(Ok(message)) = message else {
-                    return;
-                };
-                if remote_agent_output_message_is_pong(&message) {
-                    missed_pongs = 0;
-                    continue;
-                }
-                if let Some((cols, rows)) = remote_agent_output_resize_message(&message) {
-                    dispatch_remote_agent_resize(&state, target.clone(), cols, rows).await;
-                    continue;
-                }
-                if let Some((lines, pointer_cell)) = remote_agent_output_scroll_message(&message) {
-                    dispatch_remote_agent_scroll(
-                        &state,
-                        target.clone(),
-                        subscription.session_id,
-                        lines,
-                        pointer_cell,
-                    );
-                    continue;
-                }
-                if let Some(key) = remote_agent_output_key_message(&message) {
-                    dispatch_remote_agent_key(
-                        &state,
-                        target.clone(),
-                        Some(subscription.session_id),
-                        key,
-                    );
-                    continue;
-                }
-                if matches!(message, Message::Close(_)) {
-                    return;
-                }
-            }
-        }
     }
 }
 
@@ -1125,12 +759,7 @@ async fn run_remote_agent_session_socket(
                     continue;
                 }
                 if let Some(key) = remote_agent_output_key_message(&browser_message) {
-                    dispatch_remote_agent_key(
-                        &state,
-                        target.clone(),
-                        None,
-                        key,
-                    );
+                    dispatch_remote_agent_key(&state, target.clone(), key);
                     continue;
                 }
                 if matches!(browser_message, Message::Close(_)) {
@@ -1141,93 +770,6 @@ async fn run_remote_agent_session_socket(
     }
 }
 
-/// Dispatches a remote output close event back through AppEvent.
-async fn dispatch_remote_agent_output_closed(
-    state: &RemoteApiState,
-    target: RemoteAgentTarget,
-    session_id: u64,
-) {
-    if state
-        .event_tx
-        .send(RemoteEvent::AgentOutputClosed { target, session_id })
-        .is_err()
-    {
-        return;
-    }
-}
-
-/// Sends a terminal output update when the subscribed grid changed.
-async fn send_remote_agent_output_update(
-    socket: &mut WebSocket,
-    subscription: &mut RemoteAgentOutputSubscription,
-    sequence: &mut u64,
-) -> bool {
-    match subscription.source.update_since(&mut subscription.state) {
-        TerminalRemoteUpdate::Unchanged => true,
-        TerminalRemoteUpdate::Append(append) => {
-            *sequence = sequence.wrapping_add(1);
-            send_remote_agent_output_append(socket, *sequence, append).await
-        }
-        TerminalRemoteUpdate::Patch(patch) => {
-            *sequence = sequence.wrapping_add(1);
-            send_remote_agent_output_patch(socket, *sequence, patch).await
-        }
-        TerminalRemoteUpdate::Snapshot(snapshot) => {
-            *sequence = sequence.wrapping_add(1);
-            send_remote_agent_output_snapshot(socket, *sequence, snapshot).await
-        }
-    }
-}
-
-/// Sends the initial terminal snapshot over WebSocket.
-async fn send_remote_agent_output_snapshot(
-    socket: &mut WebSocket,
-    sequence: u64,
-    snapshot: TerminalRemoteSnapshot,
-) -> bool {
-    let message = RemoteAgentOutputSnapshotMessage {
-        message_type: "snapshot",
-        sequence,
-        cols: snapshot.cols,
-        screen_rows: snapshot.screen_rows,
-        rows: snapshot.rows,
-        cursor: snapshot.cursor,
-        palette: snapshot.palette,
-        terminal_scroll: snapshot.terminal_scroll,
-    };
-    send_remote_agent_output_json(socket, &message).await
-}
-
-/// Sends append-only terminal rows over WebSocket.
-async fn send_remote_agent_output_append(
-    socket: &mut WebSocket,
-    sequence: u64,
-    append: crate::workspace::terminal_host::TerminalRemoteAppend,
-) -> bool {
-    let message = RemoteAgentOutputAppendMessage {
-        message_type: "append",
-        sequence,
-        rows: append.rows,
-    };
-    send_remote_agent_output_json(socket, &message).await
-}
-
-/// Sends changed full-screen TUI rows without replacing the browser grid.
-/// Example: one spinner row changes -> one row patch.
-async fn send_remote_agent_output_patch(
-    socket: &mut WebSocket,
-    sequence: u64,
-    patch: crate::workspace::terminal_host::TerminalRemotePatch,
-) -> bool {
-    let message = RemoteAgentOutputPatchMessage {
-        message_type: "patch",
-        sequence,
-        rows: patch.rows,
-        cursor: patch.cursor,
-    };
-    send_remote_agent_output_json(socket, &message).await
-}
-
 /// Sends a protocol heartbeat handled by the browser network stack.
 /// Example: background-frozen page -> browser still replies with Pong.
 async fn send_remote_agent_output_ping(socket: &mut WebSocket) -> bool {
@@ -1236,25 +778,14 @@ async fn send_remote_agent_output_ping(socket: &mut WebSocket) -> bool {
     socket.send(Message::Ping(Vec::new().into())).await.is_ok()
 }
 
-/// Serializes and sends one remote output WebSocket message.
-async fn send_remote_agent_output_json<T: Serialize>(socket: &mut WebSocket, message: &T) -> bool {
-    let Ok(text) = serde_json::to_string(message) else {
-        return false;
-    };
-    socket.send(Message::Text(text.into())).await.is_ok()
-}
-
 /// Detects JSON pong messages and WebSocket protocol pong frames.
 fn remote_agent_output_message_is_pong(message: &Message) -> bool {
     match message {
         Message::Pong(_) => true,
-        Message::Text(text) => serde_json::from_str::<RemoteAgentOutputClientMessage>(
-            text.as_str(),
-        )
-        .is_ok_and(|message| {
-            let _ = message.sequence;
-            message.message_type == "pong"
-        }),
+        Message::Text(text) => {
+            serde_json::from_str::<RemoteAgentOutputClientMessage>(text.as_str())
+                .is_ok_and(|message| message.message_type == "pong")
+        }
         _ => false,
     }
 }
@@ -1276,52 +807,6 @@ fn remote_agent_session_history_message(message: &Message) -> Option<(String, u6
         return None;
     }
     Some((session_id, before_seek))
-}
-
-/// Extracts a browser terminal resize request from a WebSocket message.
-fn remote_agent_output_resize_message(message: &Message) -> Option<(u16, u16)> {
-    let Message::Text(text) = message else {
-        return None;
-    };
-    let message = serde_json::from_str::<RemoteAgentOutputClientMessage>(text.as_str()).ok()?;
-    if message.message_type != "resize" {
-        return None;
-    }
-    let cols = message.cols?;
-    let rows = message.rows?;
-    if cols == 0 || rows == 0 {
-        return None;
-    }
-    Some((cols, rows))
-}
-
-/// 解析有界滚轮请求，忽略零值、越界值及其他消息。
-/// 例：{"type":"scroll","lines":3,"col":46,"row":13} -> Some((3, Some((46, 13))))。
-fn remote_agent_output_scroll_message(message: &Message) -> Option<(i32, Option<(u16, u16)>)> {
-    let Message::Text(text) = message else {
-        return None;
-    };
-    let message = serde_json::from_str::<RemoteAgentOutputClientMessage>(text.as_str()).ok()?;
-    let lines = message.lines?;
-    if message.message_type != "scroll"
-        || lines == 0
-        || !(-REMOTE_AGENT_SCROLL_MAX_LINES..=REMOTE_AGENT_SCROLL_MAX_LINES).contains(&lines)
-    {
-        return None;
-    }
-    let pointer_cell = match (message.col, message.row) {
-        (None, None) => None,
-        (Some(col), Some(row))
-            if col > 0
-                && row > 0
-                && col <= REMOTE_AGENT_RESIZE_MAX_COLS
-                && row <= REMOTE_AGENT_RESIZE_MAX_ROWS =>
-        {
-            Some((col, row))
-        }
-        _ => return None,
-    };
-    Some((lines, pointer_cell))
 }
 
 /// Parses the six terminal keys accepted from the Web composer.
@@ -1385,15 +870,6 @@ pub fn remote_agent_starting() -> RemoteApiError {
         status: StatusCode::SERVICE_UNAVAILABLE,
         code: "agent_starting",
         message: "agent terminal is still starting".to_string(),
-    }
-}
-
-/// Builds a 409 remote API error for an already-connected agent output stream.
-pub fn remote_agent_already_connected() -> RemoteApiError {
-    RemoteApiError {
-        status: StatusCode::CONFLICT,
-        code: "agent_output_already_connected",
-        message: "agent output is already connected from remote web".to_string(),
     }
 }
 

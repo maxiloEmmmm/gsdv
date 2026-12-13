@@ -21,7 +21,9 @@ pub fn delete_workspace_close_sidecars(workspace_path: &Path) -> Result<(), Stri
     data::delete_workspace_recent_markdowns(workspace_path)
         .map_err(|error| format!("Recent markdown file could not be deleted: {error}"))?;
     data::delete_workspace_markdown_diffs(workspace_path)
-        .map_err(|error| format!("Markdown diff history could not be deleted: {error}"))
+        .map_err(|error| format!("Markdown diff history could not be deleted: {error}"))?;
+    data::delete_workspace_terminal_history(workspace_path)
+        .map_err(|error| format!("Terminal history could not be deleted: {error}"))
 }
 
 /// Saves one unified diff file for a successful Markdown save.
@@ -64,7 +66,7 @@ pub fn markdown_save_diff(path: &Path, previous_text: &str, text: &str) -> Strin
 
 /// Creates a path-hash-prefixed diff path without overwriting same-millisecond saves.
 pub async fn next_markdown_diff_path(dir: &Path, file_prefix: &str) -> Result<PathBuf, String> {
-    let timestamp = current_markdown_diff_timestamp();
+    let timestamp = crate::file_sink::now_ms();
     for suffix in 0..1000usize {
         let name = if suffix == 0 {
             format!("{file_prefix}-{timestamp}.diff")
@@ -83,14 +85,6 @@ pub async fn next_markdown_diff_path(dir: &Path, file_prefix: &str) -> Result<Pa
         "Failed to allocate Markdown diff file under {}",
         dir.display()
     ))
-}
-
-/// Returns a millisecond timestamp used as the primary diff filename.
-pub fn current_markdown_diff_timestamp() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default()
 }
 
 /// Keeps only the newest workspace-level Markdown diff files.
