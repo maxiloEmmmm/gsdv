@@ -66,6 +66,8 @@ pub struct WorkspaceTerminalHost {
     pub session_metadata: Arc<Mutex<TerminalSessionMetadata>>,
     /// Agent terminal 被 remote WebSocket 独占时的连接状态。
     remote_session: Option<TerminalRemoteSession>,
+    /// Drop 时是否把 shell 历史写回 sidecar；关闭 workspace 时置 false。
+    persist_history: bool,
 }
 
 /// 从 egui 布局和字体指标推导出的运行时终端尺寸。
@@ -338,6 +340,7 @@ impl WorkspaceTerminalHost {
             session_metadata,
             remote_session: None,
             startup_input: Vec::new(),
+            persist_history: true,
         })
     }
 
@@ -413,6 +416,7 @@ impl WorkspaceTerminalHost {
             session_metadata,
             remote_session: None,
             startup_input: Vec::new(),
+            persist_history: true,
         })
     }
 }
@@ -888,7 +892,7 @@ impl Drop for TerminalBackend {
 
 impl Drop for WorkspaceTerminalHost {
     fn drop(&mut self) {
-        if self.kind != TerminalSurfaceKind::Workspace {
+        if self.kind != TerminalSurfaceKind::Workspace || !self.persist_history {
             return;
         }
         let history = terminal_history_snapshot(&self.backend);
@@ -3052,6 +3056,13 @@ impl WorkspaceTerminalHost {
 }
 
 impl WorkspaceTerminalHost {
+    /// 关闭 workspace 时放弃 shell 历史，Drop 不再写回 sidecar。
+    ///
+    /// 适用场景：workspace 已关闭、历史 sidecar 已删除。例：关闭 `/repo` -> 不留 `terminal.txt`。
+    pub fn discard_history(&mut self) {
+        self.persist_history = false;
+    }
+
     pub fn remote_output_connected(&self) -> bool {
         self.remote_session.is_some()
     }

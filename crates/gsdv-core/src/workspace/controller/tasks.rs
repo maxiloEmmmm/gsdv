@@ -21,7 +21,9 @@ pub fn delete_workspace_close_sidecars(workspace_path: &Path) -> Result<(), Stri
     data::delete_workspace_recent_markdowns(workspace_path)
         .map_err(|error| format!("Recent markdown file could not be deleted: {error}"))?;
     data::delete_workspace_markdown_diffs(workspace_path)
-        .map_err(|error| format!("Markdown diff history could not be deleted: {error}"))
+        .map_err(|error| format!("Markdown diff history could not be deleted: {error}"))?;
+    data::delete_workspace_terminal_history(workspace_path)
+        .map_err(|error| format!("Terminal history could not be deleted: {error}"))
 }
 
 /// Saves one unified diff file for a successful Markdown save.
