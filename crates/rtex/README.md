@@ -503,7 +503,9 @@ that could capture PGF's drawing on rtex:
 So rtex needs no further pdfTeX primitive: the three DVI drivers produce
 only `\special` whatsits (§1341), which stay in the box tree; texmath
 reads their texts as §1368 `special_out` prints them. texmath's TikZ
-snapshot uses `pgfsys-dvipdfmx.def` (texmath README, "TikZ").
+snapshot uses gsdv's own `pgfsys-gsdv.def`, a DVI driver of the same
+kind (PDF operators with their resources inline; texmath README, "PGF
+driver").
 
 **What PGF needed of rtex** (system-dependent parts of tex.web, set as
 TeX Live sets them; nothing PGF-specific):
@@ -532,6 +534,8 @@ no errors, one page of DVI), then texmath's acceptance on the TikZ
 corpus (texmath README, "TikZ"): 241/241 pictures with both
 `pgfsys-dvipdfmx.def` and `pgfsys-dvips.def` typeset, have the
 reference's wd/ht/dp to the sp, and the same glyphs, rules and specials
-(text and position in sp) as the reference's DVI, item by item. The
-reference is Tectonic (XeTeX) with the same pgf files and the driver
-forced (`~/.cache/gsdv-work/tex-ref/tikz/`, its README).
+(text and position in sp) as the reference's DVI, item by item; with
+`pgfsys-gsdv.def`, 241/241 have the dvipdfmx reference's sizes and its
+drawing instructions. The reference is Tectonic (XeTeX) with the same
+pgf files and the driver forced (`~/.cache/gsdv-work/tex-ref/tikz/`,
+its README).

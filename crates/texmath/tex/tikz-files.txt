@@ -1,0 +1,138 @@
+# The pgf files (CTAN pgf 3.1.12, paths in its TDS zip) that texmath's
+# TIKZ_PREAMBLE and the 241 TikZ corpus pictures open on rtex, from the
+# load trace of tests/e2e/third_party/rtex_tikz_corpus.sh (step 3), which
+# checks this list. The pictures add only tikzlibrarymath.code.tex and
+# tikzlibraryfpu.code.tex (one picture says \usetikzlibrary{math});
+# the rest is the preamble's. Besides these, pgfsys-gsdv.def (gsdv's own
+# driver, MIT OR Apache-2.0, part of texmath).
+#
+# License: every pgf TeX file "may be distributed and/or modified 1. under
+# the LaTeX Project Public License and/or 2. under the GNU Public
+# License" (CTAN catalogue: lppl1.3c, gpl2). A gsdv bundle would take
+# them under LPPL 1.3c, unmodified (LPPL asks for another file name for
+# a modified file), with the LPPL text and pgf's notices. Not bundled
+# yet (texbundle).
+tex/generic/pgf/basiclayer/pgfcore.code.tex
+tex/generic/pgf/basiclayer/pgfcorearrows.code.tex
+tex/generic/pgf/basiclayer/pgfcoreexternal.code.tex
+tex/generic/pgf/basiclayer/pgfcoregraphicstate.code.tex
+tex/generic/pgf/basiclayer/pgfcoreimage.code.tex
+tex/generic/pgf/basiclayer/pgfcorelayers.code.tex
+tex/generic/pgf/basiclayer/pgfcoreobjects.code.tex
+tex/generic/pgf/basiclayer/pgfcorepathconstruct.code.tex
+tex/generic/pgf/basiclayer/pgfcorepathprocessing.code.tex
+tex/generic/pgf/basiclayer/pgfcorepathusage.code.tex
+tex/generic/pgf/basiclayer/pgfcorepatterns.code.tex
+tex/generic/pgf/basiclayer/pgfcorepoints.code.tex
+tex/generic/pgf/basiclayer/pgfcorequick.code.tex
+tex/generic/pgf/basiclayer/pgfcorerdf.code.tex
+tex/generic/pgf/basiclayer/pgfcorescopes.code.tex
+tex/generic/pgf/basiclayer/pgfcoreshade.code.tex
+tex/generic/pgf/basiclayer/pgfcoretransformations.code.tex
+tex/generic/pgf/basiclayer/pgfcoretransparency.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/graphs/tikzlibrarygraphs.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrary3d.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryangles.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryarrows.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryautomata.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarybabel.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarybackgrounds.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarybending.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarycalc.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarychains.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarydecorations.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarydecorations.markings.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarydecorations.pathmorphing.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarydecorations.pathreplacing.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarydecorations.text.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryfadings.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryfit.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryfpu.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryintersections.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarymath.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarymatrix.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarymindmap.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarypatterns.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarypetri.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryplotmarks.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarypositioning.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryquotes.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryscopes.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshadings.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshadows.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.arrows.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.callouts.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.geometric.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.misc.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.multipart.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibraryshapes.symbols.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarysvg.path.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarythrough.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarytopaths.code.tex
+tex/generic/pgf/frontendlayer/tikz/libraries/tikzlibrarytrees.code.tex
+tex/generic/pgf/frontendlayer/tikz/tikz.code.tex
+tex/generic/pgf/libraries/decorations/pgflibrarydecorations.markings.code.tex
+tex/generic/pgf/libraries/decorations/pgflibrarydecorations.pathmorphing.code.tex
+tex/generic/pgf/libraries/decorations/pgflibrarydecorations.pathreplacing.code.tex
+tex/generic/pgf/libraries/decorations/pgflibrarydecorations.text.code.tex
+tex/generic/pgf/libraries/pgflibraryarrows.code.tex
+tex/generic/pgf/libraries/pgflibraryarrows.meta.code.tex
+tex/generic/pgf/libraries/pgflibrarycurvilinear.code.tex
+tex/generic/pgf/libraries/pgflibraryfadings.code.tex
+tex/generic/pgf/libraries/pgflibraryfpu.code.tex
+tex/generic/pgf/libraries/pgflibraryintersections.code.tex
+tex/generic/pgf/libraries/pgflibrarypatterns.code.tex
+tex/generic/pgf/libraries/pgflibraryplothandlers.code.tex
+tex/generic/pgf/libraries/pgflibraryplotmarks.code.tex
+tex/generic/pgf/libraries/pgflibraryshadings.code.tex
+tex/generic/pgf/libraries/pgflibrarysvg.path.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.arrows.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.callouts.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.geometric.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.misc.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.multipart.code.tex
+tex/generic/pgf/libraries/shapes/pgflibraryshapes.symbols.code.tex
+tex/generic/pgf/math/pgfint.code.tex
+tex/generic/pgf/math/pgfmath.code.tex
+tex/generic/pgf/math/pgfmathcalc.code.tex
+tex/generic/pgf/math/pgfmathfloat.code.tex
+tex/generic/pgf/math/pgfmathfunctions.base.code.tex
+tex/generic/pgf/math/pgfmathfunctions.basic.code.tex
+tex/generic/pgf/math/pgfmathfunctions.code.tex
+tex/generic/pgf/math/pgfmathfunctions.comparison.code.tex
+tex/generic/pgf/math/pgfmathfunctions.integerarithmetics.code.tex
+tex/generic/pgf/math/pgfmathfunctions.misc.code.tex
+tex/generic/pgf/math/pgfmathfunctions.random.code.tex
+tex/generic/pgf/math/pgfmathfunctions.round.code.tex
+tex/generic/pgf/math/pgfmathfunctions.trigonometric.code.tex
+tex/generic/pgf/math/pgfmathparser.code.tex
+tex/generic/pgf/math/pgfmathutil.code.tex
+tex/generic/pgf/modules/pgfmodulebending.code.tex
+tex/generic/pgf/modules/pgfmoduledecorations.code.tex
+tex/generic/pgf/modules/pgfmodulematrix.code.tex
+tex/generic/pgf/modules/pgfmodulenonlineartransformations.code.tex
+tex/generic/pgf/modules/pgfmoduleparser.code.tex
+tex/generic/pgf/modules/pgfmoduleplot.code.tex
+tex/generic/pgf/modules/pgfmoduleshapes.code.tex
+tex/generic/pgf/pgf.revision.tex
+tex/generic/pgf/systemlayer/pgf.cfg
+tex/generic/pgf/systemlayer/pgfsys-common-pdf.def
+tex/generic/pgf/systemlayer/pgfsys.code.tex
+tex/generic/pgf/systemlayer/pgfsysprotocol.code.tex
+tex/generic/pgf/systemlayer/pgfsyssoftpath.code.tex
+tex/generic/pgf/utilities/pgffor.code.tex
+tex/generic/pgf/utilities/pgfkeys.code.tex
+tex/generic/pgf/utilities/pgfkeyslibraryfiltered.code.tex
+tex/generic/pgf/utilities/pgfrcs.code.tex
+tex/generic/pgf/utilities/pgfutil-common.tex
+tex/generic/pgf/utilities/pgfutil-latex.def
+tex/latex/pgf/basiclayer/pgf.sty
+tex/latex/pgf/basiclayer/pgfcore.sty
+tex/latex/pgf/compatibility/pgfcomp-version-0-65.sty
+tex/latex/pgf/compatibility/pgfcomp-version-1-18.sty
+tex/latex/pgf/frontendlayer/tikz.sty
+tex/latex/pgf/math/pgfmath.sty
+tex/latex/pgf/systemlayer/pgfsys.sty
+tex/latex/pgf/utilities/pgffor.sty
+tex/latex/pgf/utilities/pgfkeys.sty
+tex/latex/pgf/utilities/pgfrcs.sty

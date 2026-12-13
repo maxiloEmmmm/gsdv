@@ -272,49 +272,171 @@ with that one:
 ## TikZ
 
 `TIKZ_PREAMBLE` is `DEFAULT_PREAMBLE` plus CTAN's unmodified PGF/TikZ
-3.1.12 (rtex README, "PGF/TikZ") with `\def\pgfsysdriver{pgfsys-dvipdfmx.def}`
-and 37 TikZ libraries (`arrows.meta`, `positioning`, `calc`,
-`shapes.*`, `decorations.*`, `backgrounds`, `fit`, `matrix`,
-`automata`, `quotes`, `angles`, `intersections`, `patterns`,
-`shadings`, `fadings`, `shadows`, `3d`, …). It is a separate snapshot
+3.1.12 (rtex README, "PGF/TikZ") with gsdv's own system driver,
+`\def\pgfsysdriver{pgfsys-gsdv.def}` (next section), and 37 TikZ
+libraries (`arrows.meta`, `positioning`, `calc`, `shapes.*`,
+`decorations.*`, `backgrounds`, `fit`, `matrix`, `automata`, `quotes`,
+`angles`, `intersections`, `patterns`, `shadings`, `fadings`,
+`shadows`, `3d`, …). It is a separate snapshot
 (`Snapshot::new(fmt, files, TIKZ_PREAMBLE)`, with pgf's files in
 `files` under their plain names, e.g. `tikz.sty`,
-`tikzlibrarycalc.code.tex`), so formula sessions do not pay for PGF.
+`tikzlibrarycalc.code.tex`; the driver file comes with texmath, every
+snapshot can read it), so formula sessions do not pay for PGF.
 Pictures are typeset with `Mode::Text`: the `MathBox` holds the
-picture's box with PGF's drawing instructions as `Special` nodes.
+picture's box with PGF's drawing instructions as `Special` nodes, and
+`pgf::parse(&b.draw_list(), &b.specials)` turns them into drawing
+instructions.
 
-- Driver: PGF on rtex would choose `pgfsys-dvips.def` (PostScript
-  specials); the snapshot takes `pgfsys-dvipdfmx.def`, whose specials
-  are PDF content-stream operators (`pdf:code 0 0 m 56.69 28.35 l S`),
-  text boxes in `pdf:btrans matrix …`/`pdf:etrans`. Neither needs a
-  primitive besides `\special`.
 - Libraries belong in the preamble: `\usetikzlibrary` inside a picture
   (a group) loses the library's local definitions at the group's end,
   while PGF marks the library as loaded for good.
-- PGF caches arrow tips and numbers shadings, patterns and fadings
-  document-wide, so the same picture set again in the same document can
-  give other specials (and an empty `\glue` less) than in a new one, as
-  in LaTeX. Shadings, patterns and fadings define their XObjects in
-  PGF's page box `\pgfutil@abb` for the next `\shipout`, not in the
-  picture's box.
-- Costs (release build, `rtex_tikz_corpus.sh`): snapshot 0.27–0.32 s
-  (formulas: 0.06 s); new engine 7–10 ms; restore 8–9 ms; typesetting a
-  picture 9–10 ms on average (241 pictures, a new document each);
+- PGF caches arrow tips document-wide, so the same picture set again in
+  the same document can give other specials (and an empty `\glue` less)
+  than in a new one, as in LaTeX.
+- Costs (release build, `rtex_tikz_corpus.sh`): snapshot 0.27–0.35 s
+  (formulas: 0.06 s); new engine 7–10 ms; restore 8–10 ms; typesetting a
+  picture 9–12 ms on average (241 pictures, a new document each);
   resident memory 10–14 MiB for the snapshot and 10–14 MiB per further
   engine (formulas: 7–10 MiB). At the end of a TikZ document TeX has
   used 757 558 words of `mem` (LaTeX's formula snapshot: 333 816) and
   37 204 multiletter control sequences (17 693).
+- Files: `tex/tikz-files.txt` lists the 124 pgf files (2.4 MB) that the
+  preamble and the corpus pictures open (a load trace that
+  `rtex_tikz_corpus.sh` checks), for a later texbundle extension. pgf's
+  TeX code is LPPL 1.3c and/or GPL 2; a bundle would take it under LPPL
+  1.3c, unmodified. Not bundled yet.
 
-Acceptance (`tests/e2e/third_party/rtex_tikz_corpus.sh`, example
-`tikz_corpus`): 241 pictures (`~/.cache/gsdv-work/tex-ref/tikz/`: paths,
-styles, arrows, nodes and shapes, positioning, calc, matrices,
+## PGF driver (`tex/pgfsys-gsdv.def`, module `pgf`)
+
+PGF draws through a system layer of `\pgfsys@…` hooks (pgfsys.code.tex;
+pgfmanual, "The System Layer"). PGF's own drivers write PostScript
+(dvips), SVG (dvisvgm) or PDF; the PDF ones name resources (ExtGState,
+patterns, shadings, soft masks as form XObjects) that live in PGF's
+page boxes `\pgfutil@abb` and `\pgfutil@abc` until the next
+`\shipout`, outside the picture's box. gsdv's driver (MIT OR
+Apache-2.0, written against the documented interface; PGF's files stay
+unmodified) inputs PGF's `pgfsys-common-pdf.def` for the PDF operators
+and writes every resource **inline, where it is used**, so a picture's
+box carries everything it draws and nothing goes to the page boxes.
+Every hook PGF calls is defined; what is not supported yet leaves a
+`gsdv1:unsupported WHAT` special.
+
+### Specials (protocol version 1)
+
+Every special starts with `gsdv1:`, a kind and its arguments. Positions
+are the specials' DVI positions (`DrawItem::Special`).
+
+| Special | Written by | Meaning |
+|---|---|---|
+| `gsdv1:begin` … `gsdv1:end` | `\pgfsys@beginpicture`, `\pgfsys@endpicture` | A picture: a graphics-state scope whose user space (bp, y up) has its origin at the begin special |
+| `gsdv1:pdf OPS` | `\pgfsys@invoke` (all protocolled literals) | PDF content-stream operators in the user space of the enclosing container, wherever TeX put the special (as dvipdfmx's `pdf:code`) |
+| `gsdv1:box [a b c d e f]` … `gsdv1:ebox` | `\pgfsys@hbox`, `\pgfsys@hboxsynced` | A text box: the TeX material in between, relative to the box special, mapped by the matrix (e, f in bp; identity without operands), then by the current transformation |
+| `gsdv1:shade W H <<dict>>` | the box `\pgfuseshading` places (`\pgfsys@horishading`, `…vertshading`, `…radialshading`, `…functionalshading`) | A shading (PDF shading dictionary, type 1/2/3) whose space has its origin at the special (the box's lower-left corner), clipped to `[0,W]×[0,H]` (sp) |
+| `gsdv1:smask W H D` … `gsdv1:esmask` | `\pgfsys@usefading` (box from `\pgfsys@fadingfrombox`) | A soft mask: the luminosity of the material in between (relative to the special, under the current transformation, extent `[0,W]×[−D,H]` sp) becomes the graphics state's mask; not painted |
+| `gsdv1:group LLX LLY URX URY I K` … `gsdv1:egroup` | `\pgfsys@transparencygroupfrombox` | A transparency group with its origin at the special: the material in between (relative to it) is composed on its own, then painted under the current transformation; bounding box in bp as pgfsys-dvipdfmx.def gives it, isolated and knockout as 0/1 |
+| `gsdv1:mark NAME` | `\pgfsys@markposition` | A position mark (`remember picture`) |
+| `gsdv1:unsupported WHAT` | images, animations, RDFa | Not supported yet |
+
+Inline resources in the operators: `gs` takes the parameter dictionary
+(`<</CA 0.5>> gs`, `<</ca 0.5>> gs`, `<</BM /Multiply>> gs`); `cs`
+takes the color space (`[/Pattern /DeviceRGB] cs`, `/Pattern cs`);
+`scn` takes the tiling pattern's dictionary with its cell's operators
+as a string, `<</PatternType 1 /PaintType 2 /TilingType 1 /BBox […]
+/XStep … /YStep … /Matrix […] /Stream (OPS)>> scn`. A type 4
+(PostScript) function's code is `/Stream ({…})` likewise. The
+dictionaries are those of PGF's PDF drivers, built by the same PGF
+macros.
+
+Text boxes start as PGF's PDF drivers start them: `0 J [] 0 d` and the
+default color pushed (`color push gray 0` … `color pop`, the color
+special of LaTeX's `dvips.def`; pgfsys-dvipdfmx.def: "We assume that
+black is the default color"). LaTeX's own colors stay `color push …`/
+`color pop` specials.
+
+Not supported (each use leaves `gsdv1:unsupported …`): images
+(`\pgfimage`; no image files are read, the box has the requested size)
+and image masks (no effect without images); animations and RDFa (SVG
+only). Deliberately nothing: `\pgfsys@papersize` (gsdv draws boxes, not
+pages). Positions of other pictures (`remember picture` with
+`overlay` across pictures) need a second run; `\pgfsys@getposition`
+keeps PGF's "not available" (`\relax`), the marks are in the box.
+
+### Instruction model (`pgf::parse`)
+
+`pgf::parse(items, specials) -> Vec<pgf::Op>`: the box's draw list,
+with containers nested. `Op`:
+
+- path construction `MoveTo`, `LineTo`, `CurveTo` (`c`), `CurveToV`
+  (`v`), `CurveToY` (`y`), `Rect`, `ClosePath`; painting `Stroke`,
+  `CloseStroke`, `Fill(rule)`, `FillStroke(rule)`,
+  `CloseFillStroke(rule)`, `EndPath`, `Clip(rule)` (nonzero, even-odd);
+- graphics state `Save`, `Restore`, `Transform(matrix)`, `LineWidth`,
+  `LineCap`, `LineJoin`, `MiterLimit`, `Dash { array, phase }`,
+  `ExtGState { stroke_alpha, fill_alpha, blend_mode }`;
+- colors `FillColor`/`StrokeColor` (gray, RGB, CMYK), `FillColorSpace`/
+  `StrokeColorSpace`, `FillColorN`/`StrokeColorN { components, pattern }`
+  with a `Pattern { paint_type, tiling_type, bbox, x_step, y_step,
+  matrix, ops }`; the color stack `ColorPush(color)`, `ColorPop`;
+- TeX material `Glyph { x, y, font, code }`, `Rule { x, y, width,
+  height }`;
+- containers `Picture { x, y, ops }`, `TextBox { x, y, matrix, ops }`,
+  `SoftMask { x, y, width, height, depth, ops }`, `Group { x, y, bbox,
+  isolated, knockout, ops }`; `Shading { x, y, width, height, shading }` with
+  `Shading::{Function, Axial, Radial}` and `Function::{Exponential,
+  Stitching, PostScript}`; `Mark { x, y, name }`;
+- `Unsupported(text)`: an unknown special (another driver's, e.g.
+  graphics' `ps:` rotation), a malformed or unbalanced gsdv special, an
+  unknown operator with its operands, or `gsdv1:unsupported`.
+  `pgf::unsupported(&ops)` lists them.
+
+Operands are in bp, y up, in the enclosing container's user space; TeX
+positions (`x`, `y`) are sp, y down, relative to the enclosing
+container's origin, as in `MathBox`. A pattern's matrix maps to the top
+level's space (PDF's page space). The model keeps the operators as PGF
+wrote them (no transformation applied): a renderer keeps the graphics
+state.
+
+### Acceptance (`tests/e2e/third_party/rtex_tikz_corpus.sh`)
+
+Example `tikz_corpus` on 241 pictures (`~/.cache/gsdv-work/tex-ref/tikz/`:
+paths, styles, arrows, nodes and shapes, positioning, calc, matrices,
 `\foreach`, trees, graphs, automata, decorations, backgrounds, fit,
-shadings, patterns, basic-layer `pgfpicture`s and LLM-style diagrams),
-each in a new document, with `pgfsys-dvipdfmx.def` and with
-`pgfsys-dvips.def`: 241/241 typeset, 241/241 have the Tectonic
-reference's wd/ht/dp to the sp, and 241/241 have the same glyphs,
-rules and specials (text and position in sp, in order) as the box the
-reference ships out.
+shadings, patterns, fadings, shadows, opacity, basic-layer
+`pgfpicture`s and LLM-style diagrams), each in a new document:
+
+- `pgfsys-dvipdfmx.def` and `pgfsys-dvips.def` (PGF's drivers, kept as
+  references): 241/241 typeset, 241/241 have the Tectonic reference's
+  wd/ht/dp to the sp and the same glyphs, rules and specials (text and
+  position in sp, in order) as the box the reference ships out.
+- `pgfsys-gsdv.def`: 241/241 typeset with the dvipdfmx reference's
+  wd/ht/dp to the sp; 241/241 have the same instruction list as the
+  dvipdfmx reference: `pgf::parse` of gsdv's items equals `pgf::parse`
+  of the reference's items after each dvipdfmx construct is rewritten
+  into the gsdv special that means the same (`examples/tikz_corpus/translate.rs`;
+  dvipdfmx's named resources resolved from PGF's page boxes, typeset
+  after the same picture with dvipdfmx on rtex). Equal lists mean the
+  same paths in the same coordinates under the same transformations,
+  the same painting, colors, line widths, dashes, opacity, and text
+  boxes at the same places with the same glyphs. Rewritten in the
+  corpus: 267 pictures (`pdf:bcontent`/`econtent`), 413 text boxes
+  (dvipdfmx's suspend/unsuspend sequences, whose `-1 0 0 -1 0 0 cm`
+  pairs cancel, its `bcolor [1]`/`bcolor [0]` black reset, `btrans
+  matrix`), 10 ExtGState names, 3 patterns, 6 shadings (XObjects of
+  size W×H, BBox clip), 2 soft masks (XObjects with the fading's box).
+- 0 unsupported instructions in the corpus.
+- The same three runs and gates, 15/15 each and 0 unsupported, on the
+  driver corpus
+  (`~/.cache/gsdv-work/tex-ref/tikz-driver/`, 15 pictures for the hooks
+  the main corpus does not reach: functional, vertical and horizontal
+  shadings (also outside a picture), transparency and blend groups,
+  fadings from a picture and with text, scope fading (which, in
+  Tectonic and in rtex alike, writes no mask), an inherently
+  colored pattern, text/draw/fill opacity, CMYK, a picture inside a
+  rotated node, even-odd clip, `remember picture`, miter limit and
+  dashes). gsdv's position marks have no dvipdfmx special
+  (`\pdfsavepos` and a `\write` there) and are left out of the
+  comparison.
+- The load trace above equals `tex/tikz-files.txt`.
 
 ## Limits
 
