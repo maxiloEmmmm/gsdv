@@ -185,6 +185,8 @@ pub(super) enum PanelHit {
     Close(String),
     Layout(String),
     Splitter,
+    /// 正文边缘的横向指示列：-1 = 左侧 `‹`，1 = 右侧 `›`；点击向该方向翻一屏。
+    PageX(i32),
 }
 
 /// 下一个布局：right -> bottom -> modal -> right。
@@ -1242,7 +1244,9 @@ fn state_color(panel: &Panel) -> (u8, u8, u8) {
     }
 }
 
-/// 绘制前台面板（标签栏、状态行、块）。`hit_regions` 供 md 内图表使用。
+/// 绘制前台面板（标签栏、状态行、块；画布宽于视口时加横向边缘指示）。`hit_regions` 供 md 内图表使用。
+///
+/// 适用场景：每帧绘制停靠 / modal 面板。示例：画布 102 列、视口 53、滚动 0 -> 正文左 53 列 + 右缘一列 `›`。
 pub(super) fn draw_panel(
     view: &mut PanelView,
     frame: &mut [RenderLine],
@@ -1511,6 +1515,7 @@ pub(super) fn draw_panel(
                 .filter_map(|hit| shift_hit(hit, scroll_x, x, width)),
         );
         view.scratch = scratch;
+        draw_edge_indicators(view, frame, body, usize::from(scroll_x), content_cols);
     }
     let mut indicators = Vec::new();
     if content_rows > view_rows {
@@ -1539,6 +1544,45 @@ pub(super) fn draw_panel(
             &indicator,
             style(palette.muted, false),
         );
+    }
+}
+
+/// 横向边缘指示：画布左侧还有内容时正文最左列整列画 `‹`，右侧还有时最右列整列画 `›`（覆盖内容，不改排版），
+/// 并登记点击区（向该方向翻一屏）。只读本帧的横向滚动与画布宽度，不另存状态。
+///
+/// 适用场景：画布宽于视口、贴完可见列之后。示例：画布 102 列、视口 53：滚动 0 -> 只有右侧 `›`；
+/// 滚动 49（到底）-> 只有左侧 `‹`；滚动 8 -> 两侧都有。
+fn draw_edge_indicators(
+    view: &mut PanelView,
+    frame: &mut [RenderLine],
+    body: TuiRect,
+    scroll_x: usize,
+    content_cols: usize,
+) {
+    if body.width < 2 || body.height == 0 {
+        return;
+    }
+    let muted = style(tui_markdown_palette().muted, false);
+    let edges = [
+        (scroll_x > 0, body.x, "‹", -1),
+        (
+            scroll_x + usize::from(body.width) < content_cols,
+            body.x + body.width - 1,
+            "›",
+            1,
+        ),
+    ];
+    for (more, column, glyph, direction) in edges {
+        if !more {
+            continue;
+        }
+        for y in body.y..body.y + body.height {
+            termframe::frame::styled_text(frame, y, column, glyph, muted);
+        }
+        view.hits.push((
+            TuiRect::new(column, body.y, 1, body.height),
+            PanelHit::PageX(direction),
+        ));
     }
 }
 
@@ -1650,6 +1694,8 @@ pub(super) fn panel_key(
 
 impl PanelView {
     /// 面板鼠标：返回是否消费，以及需要投递的 UI 命令。
+    ///
+    /// 示例：Shift+滚轮下 -> 右移 8 列、`(true, true)`；点右缘 `›`（视口 53）-> 右移 53 列；点标签 -> `Select` 命令。
     pub(super) fn handle_mouse(
         &mut self,
         event: &MouseEvent,
@@ -1714,6 +1760,11 @@ impl PanelView {
                         id: panel,
                         layout: next_layout(place.kind),
                     }),
+                    Some(PanelHit::PageX(direction)) => {
+                        // 翻一屏：步长是上一帧的可视列数（与夹取同一份度量）。
+                        let page = i32::try_from(self.view_cols).unwrap_or(i32::MAX);
+                        return (true, self.scroll_x_by(&id, direction.saturating_mul(page)));
+                    }
                     Some(PanelHit::Splitter) => {
                         self.drag = Some(PanelDrag {
                             id,
@@ -1996,7 +2047,9 @@ impl TuiState {
         true
     }
 
-    /// 面板鼠标；返回是否消费。
+    /// 面板鼠标；返回是否消费。边缘指示列上的事件不交给下面的图。
+    ///
+    /// 适用场景：TUI 鼠标路由。示例：点右缘 `›` -> 画布右移一屏、`true`；面板外 -> `false`。
     pub(super) fn handle_live_panel_mouse(
         &mut self,
         event: &MouseEvent,
@@ -2008,6 +2061,12 @@ impl TuiState {
             .drawn
             .as_ref()
             .is_some_and(|(place, _)| place.rect.contains(event.column, event.row));
+        // 边缘指示列压在内容上：指针在它上面时事件归面板（点击翻页），不交给下面的图。
+        let on_edge = matches!(
+            self.panel_view.hit_at(event.column, event.row),
+            Some(PanelHit::PageX(_))
+        );
+        let inside = inside && !on_edge;
         let panel_drag = self
             .markdown_workbenches
             .chart_pointer

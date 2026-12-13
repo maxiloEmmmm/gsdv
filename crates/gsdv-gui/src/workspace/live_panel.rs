@@ -451,6 +451,8 @@ pub(crate) enum PanelScroll {
     Pages(i32),
     /// 横向按列（正数向右）：画布宽于视口时查看右侧。
     Columns(i32),
+    /// 横向按视口宽度翻页（正数向右）：点击边缘指示。
+    Viewports(i32),
     /// 到顶。
     Top,
     /// 到底。
@@ -803,6 +805,8 @@ impl LivePanelView {
     }
 
     /// 合并后台结果 / 交互。返回是否有可见变化。
+    ///
+    /// 示例：连点两次右缘箭头 -> 待执行滚动合并为 `Viewports(2)`，下一帧翻两屏（ScrollArea 夹到头）。
     pub(crate) fn apply(&mut self, event: LivePanelViewEvent) -> bool {
         match event {
             LivePanelViewEvent::ChartBuilt {
@@ -963,6 +967,11 @@ impl LivePanelView {
                     }
                     (Some((p, PanelScroll::Pages(a))), PanelScroll::Pages(b)) if p == panel => {
                         PanelScroll::Pages(a + b)
+                    }
+                    (Some((p, PanelScroll::Viewports(a))), PanelScroll::Viewports(b))
+                        if p == panel =>
+                    {
+                        PanelScroll::Viewports(a + b)
                     }
                     _ => scroll,
                 };
@@ -1223,7 +1232,9 @@ pub(crate) fn state_color(panel: &Panel) -> Color32 {
     }
 }
 
-/// 面板：标签栏 + 头部 + 内容。`rect` 是面板矩形。
+/// 面板：标签栏 + 头部 + 内容（画布宽于视口时加左右边缘指示）。`rect` 是面板矩形。
+///
+/// 示例：停靠 600pt 宽、画布 968pt、偏移 0 -> 正文 + 右缘渐隐与 `›` 钮。
 pub(crate) fn render_panel(
     ui: &mut Ui,
     rect: Rect,
@@ -1264,6 +1275,9 @@ pub(crate) fn render_panel(
                     PanelScroll::Lines(n) => Vec2::new(0.0, -(n as f32) * SCROLL_LINE_PX),
                     PanelScroll::Pages(n) => Vec2::new(0.0, -(n as f32) * page),
                     PanelScroll::Columns(n) => Vec2::new(-(n as f32) * SCROLL_LINE_PX, 0.0),
+                    PanelScroll::Viewports(n) => {
+                        Vec2::new(-(n as f32) * ui.clip_rect().width(), 0.0)
+                    }
                     PanelScroll::Top => Vec2::new(0.0, f32::INFINITY),
                     PanelScroll::Bottom => Vec2::new(0.0, f32::NEG_INFINITY),
                 };
@@ -1282,11 +1296,115 @@ pub(crate) fn render_panel(
             }
             ui.add_space(BLOCK_GAP);
         });
+    // 横向边缘指示：只读 ScrollArea 本帧的偏移、视口与内容宽度（egui 持有的唯一滚动状态）。
+    let edges = horizontal_edges(
+        output.state.clamped_offset().x,
+        output.inner_rect.width(),
+        output.content_size.x,
+    );
+    paint_edge_indicators(ui, &panel.id, output.inner_rect, edges, out);
     view.measured = Some((
         ctx.scope.to_string(),
         panel.id.clone(),
         output.inner_rect.size(),
     ));
+}
+
+/// 边缘渐隐的宽度（pt）。
+const EDGE_FADE: f32 = 24.0;
+/// 边缘箭头圆钮的半径（pt）。
+const EDGE_CHIP_RADIUS: f32 = 12.0;
+/// 圆钮的点击区边长（pt，不小于 24）。
+const EDGE_CHIP_HIT: f32 = 28.0;
+/// 圆钮离正文边缘的距离（pt）。
+const EDGE_CHIP_INSET: f32 = 8.0;
+
+/// 画布两侧是否还有内容：`(左侧, 右侧)`；半个点以内的误差算到头。
+///
+/// 适用场景：每帧决定边缘指示。示例：偏移 0、视口 400、内容 968 -> `(false, true)`；
+/// 偏移 568 -> `(true, false)`；内容不宽于视口 -> `(false, false)`。
+fn horizontal_edges(offset: f32, viewport: f32, content: f32) -> (bool, bool) {
+    (offset > 0.5, offset + viewport < content - 0.5)
+}
+
+/// 正文左右边缘的"那边还有内容"指示：渐隐阴影 + 垂直居中的圆形箭头钮（悬停高亮）；点击投递
+/// [`PanelScroll::Viewports`]，下一帧由 ScrollArea 翻一屏。只画和收集事件，不改滚动状态。
+///
+/// 适用场景：每帧画完正文之后。示例：`edges = (false, true)` -> 只有右缘阴影与 `›` 钮；
+/// 点它 -> `Scroll { panel, Viewports(1) }`。
+fn paint_edge_indicators(
+    ui: &mut Ui,
+    panel: &str,
+    rect: Rect,
+    (left, right): (bool, bool),
+    out: &mut PanelRenderOutput,
+) {
+    let surface = ant::Theme::current(ui).surface;
+    let painter = ui.painter_at(rect);
+    for (more, direction) in [(left, -1_i32), (right, 1)] {
+        if !more {
+            continue;
+        }
+        // 渐隐：边缘不透明的面板底色 -> 向内透明。
+        let (edge_x, inner_x) = if direction < 0 {
+            (rect.left(), rect.left() + EDGE_FADE)
+        } else {
+            (rect.right(), rect.right() - EDGE_FADE)
+        };
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(Pos2::new(edge_x, rect.top()), surface);
+        mesh.colored_vertex(Pos2::new(inner_x, rect.top()), Color32::TRANSPARENT);
+        mesh.colored_vertex(Pos2::new(inner_x, rect.bottom()), Color32::TRANSPARENT);
+        mesh.colored_vertex(Pos2::new(edge_x, rect.bottom()), surface);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+        // 圆钮：后注册，命中优先于正文里的控件。
+        let offset = EDGE_CHIP_INSET + EDGE_CHIP_RADIUS;
+        let center = Pos2::new(
+            if direction < 0 {
+                rect.left() + offset
+            } else {
+                rect.right() - offset
+            },
+            rect.center().y,
+        );
+        let label = if direction < 0 {
+            "Scroll panel left"
+        } else {
+            "Scroll panel right"
+        };
+        let response = ui
+            .interact(
+                Rect::from_center_size(center, Vec2::splat(EDGE_CHIP_HIT)),
+                egui::Id::unique(("live-panel-edge", panel, direction)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let (fill, border) = if response.hovered() {
+            (theme::primary_soft(), theme::primary())
+        } else {
+            (theme::surface(), theme::border())
+        };
+        painter.circle(center, EDGE_CHIP_RADIUS, fill, Stroke::new(1.0, border));
+        // 箭头用线段画（不依赖字体里有没有 ‹ ›）。
+        let (dx, dy) = (2.5 * direction as f32, 4.5);
+        painter.line(
+            vec![
+                Pos2::new(center.x - dx, center.y - dy),
+                Pos2::new(center.x + dx, center.y),
+                Pos2::new(center.x - dx, center.y + dy),
+            ],
+            Stroke::new(1.6, theme::primary()),
+        );
+        if response.clicked() {
+            out.events.push(LivePanelViewEvent::Scroll {
+                panel: panel.to_string(),
+                scroll: PanelScroll::Viewports(direction),
+            });
+        }
+    }
 }
 
 /// 还没画过的面板的正文视口估计：面板矩形减去内边距、标签栏（modal 再减外框）。

@@ -1,19 +1,36 @@
 //! GUI E2E: a Live Panel sent over the hook socket (`gsdv panel` protocol) docks beside the Agent
-//! chat, scrolls its wide canvas sideways under the wheel, and hides / shows from the keyboard
-//! without the Agent terminal receiving those keys.
+//! chat, scrolls its wide canvas sideways under the wheel and from its edge arrows, and hides /
+//! shows from the keyboard without the Agent terminal receiving those keys.
 
 mod common;
 
 use common::*;
-use egui::{Key, Modifiers};
+use egui::{Key, Modifiers, Rect};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use std::sync::mpsc;
 
-/// Open a panel whose row of two fixed-width blocks is wider than the dock, scroll it sideways
-/// with Shift+wheel and with a horizontal wheel, then hide it with F3 and show it again.
+/// Label of the arrow that pages the canvas left.
+const LEFT: &str = "Scroll panel left";
+/// Label of the arrow that pages the canvas right.
+const RIGHT: &str = "Scroll panel right";
+
+/// Rect of a panel edge arrow by its AccessKit label, while it is shown.
 ///
-/// Example: `Lemon` visible, `Walnut` off-screen -> Shift+wheel down -> `Walnut` visible, `Lemon`
-/// gone -> Shift+wheel up -> back; wheel left -> `Walnut` visible, `Lemon` gone;
+/// Example: `edge(&h, RIGHT)` -> `Some(rect)` while canvas waits to the right of the view.
+fn edge(harness: &Harness<'static, Gui>, label: &str) -> Option<Rect> {
+    harness.query_by_label(label).map(|node| node.rect())
+}
+
+/// Open a panel whose row of two fixed-width blocks is wider than the dock, page it with the edge
+/// arrows, scroll it sideways with Shift+wheel and with a horizontal wheel, then hide it with F3
+/// and show it again.
+///
+/// Example: `Lemon` visible, `Walnut` off-screen, only the right arrow -> click it until it goes
+/// -> `Walnut` visible, only the left arrow -> click that until it goes -> back at `Lemon`;
+/// Shift+wheel down -> `Walnut` visible, `Lemon` gone -> Shift+wheel up -> back; wheel left ->
+/// `Walnut` visible, `Lemon` gone;
 /// F3 -> no panel text; F3 -> panel back; the stub agent's PTY saw none of it.
 #[test]
 fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
@@ -62,6 +79,37 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
         find(&gui, "Walnut").is_none(),
         "east block visible before scrolling"
     );
+
+    // Edge arrows: only the right one while the view sits at the left end; each click pages one
+    // viewport right until the end, where the right arrow goes and the left one stays.
+    wait_for(&mut gui, "right edge arrow", 20, |h| edge(h, RIGHT));
+    assert!(edge(&gui, LEFT).is_none(), "left arrow at the left end");
+    for _ in 0..6 {
+        let Some(arrow) = edge(&gui, RIGHT) else {
+            break;
+        };
+        click(&mut gui, arrow.center());
+        settle(&mut gui, 10);
+    }
+    wait_for(&mut gui, "right end after paging", 20, |h| {
+        (edge(h, RIGHT).is_none() && edge(h, LEFT).is_some() && find(h, "Walnut field").is_some())
+            .then_some(())
+    });
+    assert!(
+        find(&gui, "Lemon field").is_none(),
+        "west block visible after paging right"
+    );
+    for _ in 0..6 {
+        let Some(arrow) = edge(&gui, LEFT) else {
+            break;
+        };
+        click(&mut gui, arrow.center());
+        settle(&mut gui, 10);
+    }
+    wait_for(&mut gui, "left end after paging back", 20, |h| {
+        (edge(h, LEFT).is_none() && edge(h, RIGHT).is_some() && find(h, "Lemon field").is_some())
+            .then_some(())
+    });
 
     // Shift+wheel down over the panel scrolls sideways (egui turns it horizontal); Shift+wheel up
     // brings the west block back.

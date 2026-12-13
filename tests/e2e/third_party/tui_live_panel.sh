@@ -4,7 +4,7 @@
 # Covers: scripted layout + progress + streaming chart + log, default panel (`--panel`), quick
 # commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
 # exit-code and stdout fidelity, the two-way canvas (declared `width`, Shift+wheel / horizontal
-# wheel scrolling), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
+# wheel scrolling, `‹` / `›` edge indicators that page on click), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
 # more) and the viewport the one-shot commands report.
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
@@ -236,6 +236,51 @@ wait_for 'westword'
 wait_for '↔ 1-'
 if capture | grep -F 'eastword' >/dev/null; then fail "east block visible before scrolling"; fi
 snapshot 10-canvas-left
+# Edge indicators: while canvas waits beyond an edge, that edge column of the body shows a dim
+# column of `‹` (left) / `›` (right). The docked panel ends at the screen's right edge, so `›`
+# ends its rows, and `‹` follows the splitter and the one-column inset (`│ ‹`).
+# `wait_edges <left yes|no> <right yes|no>` waits until both edges match.
+wait_edges() {
+  local left=0 right=0 left_ok right_ok
+  for _ in $(seq 1 400); do
+    left="$(capture | grep -c -- '│ ‹' || true)"
+    right="$(capture | grep -c -- '›$' || true)"
+    if [[ "$1" == yes ]]; then left_ok=$((left >= 10)); else left_ok=$((left == 0)); fi
+    if [[ "$2" == yes ]]; then right_ok=$((right >= 10)); else right_ok=$((right == 0)); fi
+    ((left_ok && right_ok)) && return 0
+    sleep 0.025
+  done
+  fail "edge indicators: wanted left=$1 right=$2, saw $left / $right rows"
+}
+# Left click at a 1-based screen cell (SGR press + release). Example: click_at 159 20.
+click_at() {
+  tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;'"$1;$2"'M'$'\033[<0;'"$1;$2"'m'
+}
+wait_edges no yes
+# One Shift+wheel step (8 columns) leaves canvas on both sides; one step back hides `‹` again.
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<69;150;20M'
+wait_edges yes yes
+snapshot 10b-canvas-both-edges
+tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<68;150;20M'
+wait_edges no yes
+# Clicking `›` pages one viewport right, clamped at the end: `›` goes, `‹` comes. The body's
+# right column is 159 (1-based) on the 160-column screen; its width comes from `↔ first-last/total`.
+read -r first last < <(capture | sed -nE 's/.*↔ ([0-9]+)-([0-9]+)\/.*/\1 \2/p' | head -n 1)
+right_col=159
+left_col=$((right_col - (last - first)))
+click_at "$right_col" 20
+wait_for 'eastword'
+wait_gone 'westword'
+wait_edges yes no
+read -r end total < <(capture | sed -nE 's/.*↔ [0-9]+-([0-9]+)\/([0-9]+).*/\1 \2/p' | head -n 1)
+[[ "$end" == "$total" ]] || fail "paging right stopped at column $end of $total"
+snapshot 10c-canvas-paged-right
+# Clicking `‹` pages back to the start.
+click_at "$left_col" 20
+wait_for 'westword'
+wait_gone 'eastword'
+wait_edges no yes
+wait_for '↔ 1-'
 # Every way a terminal delivers sideways scrolling moves the canvas: `wheel_x <right> <left>` sends
 # eight SGR reports of each button over the panel and checks the east block comes into view, then
 # the west block comes back.
@@ -265,6 +310,7 @@ gsdv_client panel set --id wide --block west --json '{"width":null}' >/dev/null
 gsdv_client panel set --id wide --block east --json '{"width":null}' >/dev/null
 wait_gone '↔'
 wait_for 'eastword'
+wait_edges no no
 snapshot 13-canvas-fit
 
 # 8. Natural widths: blocks without `width` keep the width their content needs. A row of a table,
