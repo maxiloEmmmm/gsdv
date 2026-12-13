@@ -47,29 +47,9 @@ pub fn sub_object(style: &Opt, prefix: &str) -> Opt {
     out
 }
 
-/// 解析颜色；G2 渐变字符串（`l(0):0:#a 1:#b`、`r(...)`）取首尾两色的中间色。
-pub fn color_or_gradient(text: &str) -> Option<Rgb> {
-    if let Some(c) = Rgb::parse(text) {
-        return Some(c);
-    }
-    let t = text.trim();
-    if !(t.starts_with("l(") || t.starts_with("r(") || t.starts_with("p(")) {
-        return None;
-    }
-    let body = t.split_once("):").map_or(t, |(_, b)| b);
-    let stops: Vec<Rgb> = body
-        .split_whitespace()
-        .filter_map(|s| s.split_once(':').and_then(|(_, c)| Rgb::parse(c)))
-        .collect();
-    match (stops.first(), stops.last()) {
-        (Some(&a), Some(&b)) => Some(a.lerp(b, 0.5)),
-        _ => None,
-    }
-}
-
-/// 样式里的颜色（支持渐变字符串）。
+/// 样式里的颜色（颜料串取代表色，[`Rgb::parse_paint`]）。
 pub fn style_rgb(style: &Opt, key: &str) -> Option<Rgb> {
-    style.get(key).str().and_then(color_or_gradient)
+    style.get(key).str().and_then(Rgb::parse_paint)
 }
 
 /// 长度：`"50%"` 按 `total` 取比例；数字按 px 换算（`px_per_cell` 像素一格）。
@@ -155,11 +135,13 @@ mod tests {
     }
 
     #[test]
-    fn gradient_string_resolves_to_mid_color() {
-        let c = color_or_gradient("l(0):0:#000000 1:#ffffff").unwrap();
-        assert!(c.0 > 120 && c.0 < 135);
-        assert_eq!(color_or_gradient("#ff0000"), Some(Rgb(255, 0, 0)));
-        assert_eq!(color_or_gradient("nonsense"), None);
+    fn style_gradient_resolves_to_the_representative_color() {
+        // 与其余颜料一样取代表色（最后一个色标），不再另取首尾中点。
+        let style =
+            opt! {"fill" => "l(0):0:#000000 1:#ffffff", "stroke" => "#ff0000", "x" => "nonsense"};
+        assert_eq!(style_rgb(&style, "fill"), Some(Rgb(255, 255, 255)));
+        assert_eq!(style_rgb(&style, "stroke"), Some(Rgb(255, 0, 0)));
+        assert_eq!(style_rgb(&style, "x"), None);
     }
 
     #[test]

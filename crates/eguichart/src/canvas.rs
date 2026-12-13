@@ -47,13 +47,28 @@ impl LineStyle {
     }
 }
 
-/// 渐变（G2 `l(angle) 0:#a 1:#b` / `r(x, y, r) …`）。
+/// 渐变（颜料串由 termchart 解析，[`crate::style::parse_paint`]；坐标相对图元包围盒，G 的语义）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Gradient {
     /// 线性：方向角（度，0 为从左到右）与色标。
     Linear(f32, Vec<(f32, Color32)>),
-    /// 径向：中心（包围盒比例）、半径（比例）与色标。
-    Radial(Pos2, f32, Vec<(f32, Color32)>),
+    /// 径向：圆心（包围盒比例）、半径（px；`None` 到包围盒最远的角，G 的默认）与色标。
+    Radial(Pos2, Option<f32>, Vec<(f32, Color32)>),
+}
+
+/// 包围盒四角到 `c` 的最远距离（径向渐变的默认半径，G `farthest-corner`）。
+///
+/// 例：`farthest_corner(0..100 × 0..50, (50, 25)) ≈ 55.9`。
+pub fn farthest_corner(bbox: Rect, c: Pos2) -> f32 {
+    [
+        bbox.left_top(),
+        bbox.right_top(),
+        bbox.left_bottom(),
+        bbox.right_bottom(),
+    ]
+    .iter()
+    .map(|q| (*q - c).length())
+    .fold(0.0, f32::max)
 }
 
 impl Gradient {
@@ -99,7 +114,11 @@ impl Gradient {
                     bbox.min.x + center.x * bbox.width(),
                     bbox.min.y + center.y * bbox.height(),
                 );
-                let radius = r * bbox.width().max(bbox.height()).max(1e-6);
+                let radius = r.unwrap_or_else(|| farthest_corner(bbox, c));
+                if radius <= 1e-6 {
+                    // 退化（与 termchart 相同）：取末端色。
+                    return Gradient::at(stops, 1.0);
+                }
                 Gradient::at(stops, (p - c).length() / radius)
             }
         }

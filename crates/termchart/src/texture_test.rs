@@ -49,6 +49,32 @@ fn css_linear_gradient_uses_g_angle_and_spaces_stops() {
 }
 
 #[test]
+fn css_linear_gradient_directions_follow_g_side_or_corner_map() {
+    let angle = |s: &str| match Texture::parse(s) {
+        Some(Texture::Linear { angle, .. }) => angle,
+        other => panic!("{s}: {other:?}"),
+    };
+    // 不写方向：G 用 0°（从左到右），不是 CSS 的 `to bottom`。
+    assert_eq!(angle("linear-gradient(#000, #fff)"), 0.0);
+    assert_eq!(angle("linear-gradient(to right, #000, #fff)"), 0.0);
+    assert_eq!(angle("linear-gradient(to bottom, #000, #fff)"), 90.0);
+    assert_eq!(angle("linear-gradient(to left, #000, #fff)"), 180.0);
+    assert_eq!(angle("linear-gradient(to top, #000, #fff)"), -90.0);
+    // 斜角：两词顺序随意。
+    assert_eq!(angle("linear-gradient(to right bottom, #000, #fff)"), 45.0);
+    assert_eq!(angle("linear-gradient(to bottom  right, #000, #fff)"), 45.0);
+    assert_eq!(angle("linear-gradient(to left bottom, #000, #fff)"), 135.0);
+    assert_eq!(angle("linear-gradient(to top left, #000, #fff)"), 225.0);
+    assert_eq!(angle("linear-gradient(to right top, #000, #fff)"), -45.0);
+    // 不认识的方位：G 的 `|| 0`。
+    assert_eq!(angle("linear-gradient(to middle, #000, #fff)"), 0.0);
+    // 方向角 225：起点（黑）在右下，终点（白）在左上。
+    let t = Texture::parse("linear-gradient(to left top, #000, #fff)").unwrap();
+    assert_eq!(color_at(&t, 0.0, 0.0), Rgb(255, 255, 255));
+    assert_eq!(color_at(&t, 100.0, 100.0), Rgb(0, 0, 0));
+}
+
+#[test]
 fn legacy_radial_gradient_is_centred_and_reaches_the_corners() {
     // G 的 `r(x, y, r)` 忽略参数：圆心在中央，半径到最远的角。
     let t = Texture::parse("r(0.5, 0.5, 0.1) 0:#ffffff 1:#000000").unwrap();

@@ -107,9 +107,10 @@ impl PaintTable {
 }
 
 /// 动画中按当前包围盒重算颜料记录几何（`anim_paint.wgsl` 的模式与参数；§2.22）：`(模式, 参数)`。
-/// 模式 1 = `Gradient::Linear`（参数：方向 cos、sin），2 = 纹理线性渐变（cos、sin），3 = `Gradient::Radial`（圆心比例
-/// x、y，半径比例），4 = 纹理径向渐变（圆心比例 x、y，半径；< 0 表示取最远的角），5 = conic（圆心比例 x、y，起始角），
-/// 6 = 图案（单元原点跟包围盒左上角；参数是记录里的旋转 cos、sin）。与 [`PaintTable::record`] 的几何部分一一对应。
+/// 模式 1 = `Gradient::Linear`（参数：方向 cos、sin），2 = 纹理线性渐变（cos、sin），4 = `Gradient::Radial` 与纹理
+/// 径向渐变（圆心比例 x、y，半径 px；< 0 表示取最远的角），5 = conic（圆心比例 x、y，起始角），6 = 图案（单元原点跟
+/// 包围盒左上角；参数是记录里的旋转 cos、sin）。模式 3（半径按包围盒比例）eguichart 不用。与 [`PaintTable::record`]
+/// 的几何部分一一对应。
 ///
 /// 例：`l(90) 0:#f00 1:#00f` → `Some((1, [0.0, 1.0, 0, 0]))`；纯色 → `None`。
 pub fn anim_params(fill: &GpuFill) -> Option<(u32, [f32; 4])> {
@@ -118,8 +119,9 @@ pub fn anim_params(fill: &GpuFill) -> Option<(u32, [f32; 4])> {
             let (s, c) = deg.to_radians().sin_cos();
             Some((1, [c, s, 0.0, 0.0]))
         }
+        // 径向渐变与纹理径向渐变同一语义（半径 px，< 0 取最远的角）。
         FillKind::Gradient(Gradient::Radial(center, r, _)) => {
-            Some((3, [center.x, center.y, *r, 0.0]))
+            Some((4, [center.x, center.y, r.unwrap_or(-1.0), 0.0]))
         }
         FillKind::Conic { center, start, .. } => Some((5, [center.x, center.y, *start, 0.0])),
         FillKind::Texture(t) => match &**t {
@@ -219,9 +221,10 @@ impl PaintTable {
             }
             FillKind::Gradient(Gradient::Radial(center, r, stops)) => {
                 let c = pos2(bbox.min.x + center.x * w, bbox.min.y + center.y * h);
-                let radius = r * w.max(h).max(1e-6);
+                let far = r.unwrap_or_else(|| crate::canvas::farthest_corner(bbox, c));
                 rec[0] = [KIND_RADIAL, self.lut_row(stops)? as f32, alpha, 0.0];
-                rec[1] = [c.x, c.y, 1.0 / radius.max(1e-6), 0.0];
+                // 退化：整块取末端色（t 远大于 1），与 CPU 的 `Gradient::color` 相同。
+                rec[1] = [c.x, c.y, if far <= 1e-6 { 1e6 } else { 1.0 / far }, 0.0];
             }
             FillKind::Conic {
                 center,
@@ -248,17 +251,9 @@ impl PaintTable {
                 }
                 Texture::Radial { cx, cy, r, stops } => {
                     let o = pos2(bbox.min.x + *cx as f32 * w, bbox.min.y + *cy as f32 * h);
-                    let far = r.map(|v| v as f32).unwrap_or_else(|| {
-                        [
-                            bbox.left_top(),
-                            bbox.right_top(),
-                            bbox.left_bottom(),
-                            bbox.right_bottom(),
-                        ]
-                        .iter()
-                        .map(|q| (*q - o).length())
-                        .fold(0.0, f32::max)
-                    });
+                    let far = r
+                        .map(|v| v as f32)
+                        .unwrap_or_else(|| crate::canvas::farthest_corner(bbox, o));
                     let row = self.lut_row(&tc_stops(stops))? as f32;
                     rec[0] = [KIND_RADIAL, row, alpha, 0.0];
                     rec[1] = if far <= 1e-6 {

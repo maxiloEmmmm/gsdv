@@ -2,6 +2,17 @@
 //! `radial-gradient(...)`）与图案（G pattern：`{image, repetition, transform}`，`image` 是
 //! `@antv/g-pattern` 的 `dots` / `lines` / `squares` 或任意 G 图形树）。
 //!
+//! 颜料串只在这里解析（[`Texture::parse`]）：终端、eguichart 的 CPU 与 GPU 路径、[`Rgb::parse_paint`] 的代表色
+//! 都用它。规则照 G（`@antv/g-lite` 的 `parseGradient`）：
+//! - `l(angle)`：角度是渐变线的方向（0 从左到右、90 从上到下）。
+//! - `r(x, y, r)`：G 忽略三个参数，圆心总在包围盒中央、半径到最远的角。
+//! - CSS `linear-gradient`：不写方向时 0°（从左到右，不是 CSS 的 `to bottom`）；`Ndeg` 直接当 G 的角度；
+//!   `to <方位>` 换算成"起点方向 − 90°"（G 的 `SideOrCornerToDegMap`）：`to right` 0、`to bottom` 90、
+//!   `to left` 180、`to top` −90，斜角 `to right bottom` 45、`to left bottom` 135、`to left top` 225、
+//!   `to right top` −45（两词顺序随意），不认识的方位 0。
+//! - CSS `radial-gradient`：圆，`at` 后的位置取关键字或百分比，半径到最远的角；没写位置的色标在相邻两个
+//!   位置之间均分（G `spaceColorStops`）。
+//!
 //! 与 G 一样，纹理坐标相对图元自己的包围盒（像素空间：横向一格约 8px、纵向一行约 16px）。
 //! 终端里逐子像素采样：渐变每个子像素（或每格，见 [`Texture::per_cell`]）取插值后的颜色，
 //! 图案每个子像素判断落在图案的前景、背景还是空白上。
@@ -243,7 +254,8 @@ impl Texture {
                 angle: *args.first()?,
                 stops,
             }),
-            // G 的旧格式 `r(x, y, r)` 忽略参数：圆心在中央、半径到最远的角。
+            // G 的旧格式 `r(x, y, r)` 忽略三个参数（`parseRadialGradient` 固定 50% 50%、不给半径）：
+            // 圆心在中央、半径到最远的角。
             _ => Some(Texture::Radial {
                 cx: 0.5,
                 cy: 0.5,
@@ -540,8 +552,11 @@ fn legacy_stops(text: &str) -> Vec<Stop> {
     stops
 }
 
-/// 按顶层逗号切分。
-fn split_top(s: &str) -> Vec<&str> {
+/// 按顶层逗号切分（括号里的逗号不算），各段去掉首尾空白。CSS 渐变的参数表用它（eguichart 的
+/// `conic-gradient` 也是）。
+///
+/// 示例：`"to right, rgb(1, 2, 3) 20%, red"` -> `["to right", "rgb(1, 2, 3) 20%", "red"]`。
+pub fn split_top(s: &str) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
     for (i, ch) in s.char_indices() {
         match ch {
@@ -574,8 +589,13 @@ fn parse_css(s: &str) -> Option<Texture> {
             angle = deg.trim().parse().ok()?;
             first = 1;
         } else if let Some(side) = head.strip_prefix("to ") {
-            // G 的 SideOrCornerToDegMap（关键字是起点方向）。
-            angle = match side.trim() {
+            // G 的 SideOrCornerToDegMap（关键字是起点方向，角度 = CSS 方位角 − 90°）；不认识的方位 0。
+            angle = match side
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .as_str()
+            {
                 "left" => 180.0,
                 "top" => -90.0,
                 "bottom" => 90.0,
@@ -583,7 +603,8 @@ fn parse_css(s: &str) -> Option<Texture> {
                 "left top" | "top left" => 225.0,
                 "left bottom" | "bottom left" => 135.0,
                 "right top" | "top right" => -45.0,
-                _ => 45.0,
+                "right bottom" | "bottom right" => 45.0,
+                _ => 0.0,
             };
             first = 1;
         }

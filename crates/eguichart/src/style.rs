@@ -10,6 +10,7 @@ use termchart::color::Rgb;
 use termchart::data::{Row, Table, Value};
 use termchart::model::{Element, MarkPrep};
 use termchart::opts::Opt;
+use termchart::texture::{Stop, Texture};
 
 /// 颜料。
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +92,12 @@ impl Default for ElemStyle {
     }
 }
 
-/// 解析颜料：颜色、`rgba()`、G2 渐变 `l(90) 0:#fff 1:#1890ff`、`r(0.5,0.5,1) …`、CSS `linear-gradient(…)`。
+/// 解析颜料：颜色、`rgba()`，或颜料串（[`Texture::parse`]：G2 `l(…)` / `r(…)`、CSS `linear-gradient` /
+/// `radial-gradient`；方向、`r(x, y, r)` 等规则见 `termchart::texture` 的模块文档，终端与 GPU 路径同一个解析）。
+/// 图案（`p(a)url`、图案对象）不是 [`Paint`]：返回 `None`，GPU 路径另按纹理画（[`crate::fill::gpu_only`]）。
+///
+/// 例：`("#1890ff", 0.5)` -> 半透明实色；`("l(90) 0:#fff 1:#000", 1.0)` -> `Gradient::Linear(90, ..)`；
+/// `("r(0.1, 0.1, 0.1) 0:#fff 1:#000", 1.0)` -> `Gradient::Radial((0.5, 0.5), None, ..)`（G 忽略三个参数）。
 pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
     let t = text.trim();
     if t.is_empty() || matches!(t, "none" | "transparent") {
@@ -101,107 +107,36 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
         let a = Rgb::parse_alpha(t).unwrap_or(1.0) as f32 * alpha;
         return Some(Paint::Solid(theme::rgba(c, f64::from(a))));
     }
-    let stops_of = |body: &str| -> Vec<(f32, Color32)> {
-        let mut raw = Vec::new();
-        for tok in body.split_whitespace() {
-            if let Some((t, c)) = tok.split_once(':')
-                && let (Ok(t), Some(rgb)) = (t.parse::<f32>(), Rgb::parse(c))
-            {
-                let a = Rgb::parse_alpha(c).unwrap_or(1.0) as f32 * alpha;
-                raw.push((t, [rgb.0, rgb.1, rgb.2], f64::from(a)));
-            }
-        }
+    let stops = |stops: &[Stop]| {
+        let raw: Vec<(f32, [u8; 3], f64)> = stops
+            .iter()
+            .map(|s| {
+                let a = s.alpha as f32 * alpha;
+                (
+                    s.offset as f32,
+                    [s.color.0, s.color.1, s.color.2],
+                    f64::from(a),
+                )
+            })
+            .collect();
         unmultiplied_stops(&raw)
     };
-    if let Some(rest) = t.strip_prefix("l(")
-        && let Some((angle, body)) = rest.split_once(')')
-    {
-        let deg: f32 = angle.trim().parse().unwrap_or(0.0);
-        let stops = stops_of(body);
-        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(deg, stops)));
-    }
-    if let Some(rest) = t.strip_prefix("r(")
-        && let Some((args, body)) = rest.split_once(')')
-    {
-        let v: Vec<f32> = args
-            .split(',')
-            .filter_map(|s| s.trim().parse().ok())
-            .collect();
-        let (x, y, r) = match v.as_slice() {
-            [x, y, r, ..] => (*x, *y, *r),
-            _ => (0.5, 0.5, 0.5),
-        };
-        let stops = stops_of(body);
-        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Radial(
-            pos2(x, y),
-            r.max(0.01),
-            stops,
-        )));
-    }
-    if let Some(body) = t
-        .strip_prefix("linear-gradient(")
-        .and_then(|b| b.strip_suffix(')'))
-    {
-        // CSS：可选的 `to right` / `90deg`，色标 `#fff 0%`。
-        let parts = split_top(body);
-        let mut deg = 90.0f32;
-        let mut stops = Vec::new();
-        let n = parts.len();
-        for (i, p) in parts.iter().enumerate() {
-            let p = p.trim();
-            if i == 0 && (p.ends_with("deg") || p.starts_with("to ")) {
-                deg = match p {
-                    "to right" => 0.0,
-                    "to left" => 180.0,
-                    "to bottom" => 90.0,
-                    "to top" => -90.0,
-                    _ => p.trim_end_matches("deg").trim().parse().unwrap_or(90.0),
-                };
-                continue;
-            }
-            let (c, pos) = match p.rsplit_once(' ') {
-                Some((c, pct)) if pct.ends_with('%') => (
-                    c,
-                    pct.trim_end_matches('%')
-                        .parse::<f32>()
-                        .ok()
-                        .map(|v| v / 100.0),
-                ),
-                _ => (p, None),
-            };
-            if let Some(rgb) = Rgb::parse(c) {
-                let a = Rgb::parse_alpha(c).unwrap_or(1.0) as f32 * alpha;
-                let t = pos.unwrap_or(i as f32 / (n.max(2) - 1) as f32);
-                stops.push((t, [rgb.0, rgb.1, rgb.2], f64::from(a)));
-            }
+    match Texture::parse(t)? {
+        Texture::Linear { angle, stops: s } => {
+            Some(Paint::Gradient(Gradient::Linear(angle as f32, stops(&s))))
         }
-        // @antv/g 的约定：角度就是屏幕方向角（0 向右、90 向下，起点色 → 终点色），与 CSS 不同。
-        return (!stops.is_empty()).then_some(Paint::Gradient(Gradient::Linear(
-            deg,
-            unmultiplied_stops(&stops),
-        )));
+        Texture::Radial {
+            cx,
+            cy,
+            r,
+            stops: s,
+        } => Some(Paint::Gradient(Gradient::Radial(
+            pos2(cx as f32, cy as f32),
+            r.map(|v| v as f32),
+            stops(&s),
+        ))),
+        Texture::Pattern(_) => None,
     }
-    None
-}
-
-fn split_top(s: &str) -> Vec<String> {
-    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
-    for ch in s.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                cur.push(ch);
-            }
-            ')' => {
-                depth -= 1;
-                cur.push(ch);
-            }
-            ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
-            _ => cur.push(ch),
-        }
-    }
-    out.push(cur);
-    out
 }
 
 // 样式值逐行求值与终端共用一条路径（termchart `row_style`）。
