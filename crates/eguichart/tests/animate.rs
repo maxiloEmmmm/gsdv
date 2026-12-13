@@ -345,7 +345,7 @@ fn mid_frame_gpu_matches_cpu_for_every_animation_type() {
         "case", "strict", "tolerant", "vs t=1", "static", "fb"
     );
     for case in cases() {
-        // 默认时长 300 ms、in-out-cubic：150 ms 时进度 0.5（fadeIn 用例 delay 50 + 200 ms linear 同样是 0.5）。
+        // 默认时长 300 ms、linear（G2 默认）：150 ms 时进度 0.5（fadeIn 用例 delay 50 + 200 ms linear 同样是 0.5）。
         let ms = 150.0;
         let scale = 2.0;
         let cpu = cpu_frame(&mut off, &case, ms, scale);
@@ -541,7 +541,7 @@ fn number_labels_tween_during_update_animation() {
     c.core_mut().set_spec(spec_of(&two));
     c.pin_animation(Some(150.0));
     let _ = off.render(&mut c, W, H, &state, now, 1.0);
-    // 150 ms（in-out-cubic 进度 0.5）：33 -> 71 的标签是 52，85 -> 21 的是 53（刻度都是 10 的倍数）。
+    // 150 ms（linear 进度 0.5）：33 -> 71 的标签是 52，85 -> 21 的是 53（刻度都是 10 的倍数）。
     let mid = frame_texts(&c, 150.0);
     assert!(
         mid.contains(&"52".to_string()) && mid.contains(&"53".to_string()),

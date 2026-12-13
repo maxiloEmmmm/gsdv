@@ -119,8 +119,8 @@ pub struct Timing {
     /// 时长（毫秒）；`None` 用整段动画的基准时长（spec 的 `animate.enter.duration` /
     /// `animate.update.duration`，见 [`Clock::base`]）。
     pub duration: Option<f64>,
-    /// 缓动。
-    pub easing: Arc<str>,
+    /// spec 写的缓动；`None` 用后端的默认（终端 [`DEFAULT_EASING`]，eguichart 照 G2 用 `linear`）。
+    pub easing: Option<Arc<str>>,
 }
 
 /// 图元在某阶段的时间参数：图元通道 > mark 的 `animate.<阶段>` > mark 的 `animate`（duration、
@@ -163,8 +163,7 @@ pub fn timing(el: &Element, opts: &Opt, phase: Phase) -> Timing {
                 .then(|| a.at("update.easing").arc_str())
                 .flatten()
         })
-        .or_else(|| a.get("easing").arc_str())
-        .unwrap_or_else(|| Arc::from(DEFAULT_EASING));
+        .or_else(|| a.get("easing").arc_str());
     Timing {
         kind,
         off,
@@ -190,7 +189,7 @@ impl Timing {
         } else {
             ((clock.elapsed - self.delay) / duration).clamp(0.0, 1.0)
         };
-        (raw < 1.0).then(|| ease(&self.easing, raw))
+        (raw < 1.0).then(|| ease(self.easing.as_deref().unwrap_or(DEFAULT_EASING), raw))
     }
 
     /// 结束时刻（毫秒）。
@@ -349,9 +348,9 @@ pub fn snapshot(target: &Plan, from: &Plan, clock: Clock) -> Plan {
     out
 }
 
-/// 默认缓动：三次缓入缓出（G2 不写 `easing` 时 G 用 `linear`，这里有意不同）。终端里位置按格变化，
-/// 缓出曲线会把大部分位移挤在前几帧，看起来像直接跳过去；对称的缓入缓出让换位、伸缩都有可见的过程。
-/// eguichart 用同一个默认值，两个后端的动画曲线一致。
+/// 终端的默认缓动：三次缓入缓出。G2 不写 `easing` 时 G 用 `linear`（eguichart 照它），终端有意不同：位置
+/// 按格量化，匀速的小位移会停在同一格、再整格跳过去，看起来像卡顿；对称的缓入缓出让换位、伸缩都有可见的
+/// 过程（`docs/g2-differences.md`）。
 pub const DEFAULT_EASING: &str = "in-out-cubic";
 
 /// 视图的缓动后进度（取第一个 mark 的 `animate.update.easing`）。

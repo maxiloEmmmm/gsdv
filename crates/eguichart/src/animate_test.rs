@@ -6,6 +6,7 @@ fn lut_samples_the_same_curve_as_termchart() {
     // TUI（termchart 逐帧求值）与 GUI（eguichart CPU / GPU 查 LUT）用同一条曲线：采样点逐位相同，中间线性插值。
     for name in [
         termchart::animate::DEFAULT_EASING,
+        DEFAULT_EASING,
         "ease",
         "ease-in",
         "ease-in-out",
@@ -26,6 +27,9 @@ fn lut_samples_the_same_curve_as_termchart() {
     }
     let t = lut(termchart::animate::DEFAULT_EASING);
     assert!((lut_at(&t, 0.5) - 0.5).abs() < 1e-6);
+    // GUI 照 G2：不写 easing 就是 linear（终端是 in-out-cubic）。
+    assert_eq!(DEFAULT_EASING, "linear");
+    assert!((lut_at(&lut(DEFAULT_EASING), 0.25) - 0.25).abs() < 1e-6);
 }
 
 #[test]

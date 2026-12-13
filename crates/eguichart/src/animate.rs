@@ -12,7 +12,7 @@
 //!   不克隆图元列表。
 //!
 //! 时间参数与 termchart 相同（[`termchart::animate::timing`]：图元通道 > mark 的 `animate.<阶段>` >
-//! `animate`，默认缓动 `termchart::animate::DEFAULT_EASING`）；离散轴的刻度标签跟着类别移动、连续轴不动（`interpolate_axes`）；
+//! `animate`，默认缓动 [`DEFAULT_EASING`]（G2 的 `linear`））；离散轴的刻度标签跟着类别移动、连续轴不动（`interpolate_axes`）；
 //! 打断（新数据在过渡中到达）时从画面上此刻的样子出发（`snapshot` / `rebase`：直角坐标在屏幕空间插值）。
 
 use crate::canvas::LineStyle;
@@ -55,6 +55,10 @@ pub mod tag {
         (t & 0xFFF) as usize
     }
 }
+
+/// spec 没写 `easing` 时的缓动：G2 交给 G 的 EffectTiming 默认 `linear`（终端另有默认，
+/// `termchart::animate::DEFAULT_EASING`）。
+pub const DEFAULT_EASING: &str = "linear";
 
 /// 缓动 LUT 的采样数（GPU 与 CPU 路径都查同一张表，两边进度逐位相同；须等于 `vizgpu::anim::LUT_SIZE`，
 /// `gpu::anim` 里有编译期断言）。
@@ -1550,7 +1554,7 @@ impl Builder {
         if tm.off {
             return None;
         }
-        let easing = self.easing(&tm.easing);
+        let easing = self.easing(tm.easing.as_deref().unwrap_or(DEFAULT_EASING));
         let dur = tm.duration.map_or(self.base_ms, |d| d as f32);
         Some((Slot::new(tm.delay as f32, dur, easing), tm.kind))
     }
@@ -2250,7 +2254,7 @@ fn axis_morph(
         .get(vi)
         .and_then(|m| m.first())
         .and_then(|(_, o, _)| o.at("animate.update.easing").str())
-        .unwrap_or(termchart::animate::DEFAULT_EASING)
+        .unwrap_or(DEFAULT_EASING)
         .to_string();
     let e = b.easing(&easing);
     let mut old_text: HashMap<String, Pos2> = HashMap::new();
@@ -2324,7 +2328,7 @@ fn exits(
         let tm = match &info {
             Some((e, o, _, _)) => b.timing_slot(e, o, Phase::Exit),
             None => {
-                let e = b.easing(termchart::animate::DEFAULT_EASING);
+                let e = b.easing(DEFAULT_EASING);
                 Some((Slot::new(0.0, b.base_ms, e), None))
             }
         };
