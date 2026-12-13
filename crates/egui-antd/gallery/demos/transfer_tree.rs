@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, state: &mut TransferState<&'static str>) {
             disabled: false,
         })
         .collect();
-    let target = state.target_keys.clone();
+    let target = state.target_keys().clone();
     let id = ui.make_persistent_id("tree transfer");
     let mut draw = |ui: &mut Ui, body: &mut TransferListBody<'_, '_, &'static str>| {
         let mut checked: BTreeSet<_> = NODES

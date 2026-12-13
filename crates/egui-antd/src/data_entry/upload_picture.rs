@@ -73,20 +73,6 @@ impl Upload<'_> {
         })
     }
 
-    /// Render pictures and enable completed-file downloads. Example: use the file ID to select a save path.
-    pub fn show_pictures_with_download(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        layout: UploadPictureLayout,
-        picture: impl Fn(Id) -> Option<UploadPicture>,
-        mut download: impl FnMut(Id),
-    ) -> Option<UploadAction> {
-        self.show_picture_list(ui, label, layout, picture, Some(&mut download), &mut |_| {
-            UploadFilePresentation::default()
-        })
-    }
-
     /// Draw the selected picture geometry and dispatch its actions.
     pub(super) fn show_picture_list(
         &self,
@@ -557,23 +543,11 @@ impl Upload<'_> {
                 },
             );
         }
-        if metrics.focus_outline {
-            if preview_focused {
-                ui.painter().rect_stroke(
-                    eye_bounds,
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
-            }
-            if remove_focused {
-                ui.painter().rect_stroke(
-                    remove_bounds,
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    StrokeKind::Outside,
-                );
-            }
+        if preview_focused {
+            crate::theme::focus_ring(ui, eye_bounds, 3);
+        }
+        if remove_focused {
+            crate::theme::focus_ring(ui, remove_bounds, 3);
         }
         if remove.as_ref().is_some_and(Response::hovered) && enabled {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -694,7 +668,9 @@ impl Upload<'_> {
                 );
             }
         } else {
-            paint_icon(ui, "plus", icon_center, 14.0, ink);
+            if let Some(icon) = OfficialIcon::find("plus", IconStyle::Outlined) {
+                icon.paint_centered(ui, icon_center, 14.0, ink);
+            }
         }
         ui.painter().text(
             rect.center() + vec2(0.0, 13.0),
@@ -786,18 +762,4 @@ fn paint_circle_thumbnail(ui: &Ui, texture: TextureId, image: Rect, radius: f32)
         mesh.add_triangle(0, index + 1, (index + 1) % angles.len() as u32 + 1);
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-}
-
-/// Paint an official icon centered at an explicit point.
-fn paint_icon(ui: &Ui, name: &str, center: Pos2, size: f32, color: Color32) {
-    if let Some(icon) = OfficialIcon::find(name, IconStyle::Outlined) {
-        icon.paint(
-            ui,
-            Rect::from_center_size(center, Vec2::splat(size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
-    }
 }

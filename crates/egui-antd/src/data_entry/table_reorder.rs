@@ -4,7 +4,7 @@ use egui::{
     CursorIcon, Id, PointerButton, Rect, Role, Sense, Ui, WidgetInfo, layers::ShapeIdx, vec2,
 };
 
-use crate::{IconColors, IconStyle, OfficialIcon, Theme};
+use crate::{IconStyle, OfficialIcon, Theme};
 
 /// Resolve a horizontal drag and show its insertion edge. Example: dragging 0 over 2 emits `(0, 2)`.
 pub(super) fn column_drag<Row>(
@@ -196,14 +196,7 @@ impl<Key: Copy + Hash> TableDrag<Key> {
                 ui.painter().rect_filled(target, 4.0, theme.hover_fill);
             }
             if let Some(icon) = OfficialIcon::find("holder", IconStyle::Outlined) {
-                icon.paint(
-                    ui,
-                    Rect::from_center_size(target.center(), vec2(14.0, 14.0)),
-                    IconColors {
-                        primary: theme.text,
-                        secondary: egui::Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint_centered(ui, target.center(), 14.0, theme.text);
             }
         }
         let response = ui.interact(

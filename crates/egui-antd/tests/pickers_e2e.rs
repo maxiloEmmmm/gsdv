@@ -616,10 +616,15 @@ fn select_filters_clears_and_enforces_the_multiple_limit() {
 fn select_creates_tags_and_ignores_late_remote_results() {
     let mut picker = gallery("select");
     click(&mut picker, "Tags");
-    picker.get_by_label("Search Tags").type_text("UI,API;");
+    // Like rc-select's tokenSeparators, every segment (the trailing one too) becomes a tag,
+    // the search clears and the dropdown closes.
+    picker.get_by_label("Search Tags").type_text("UI,API;Draft");
     picker.run_steps(4);
     assert!(picker.query_by_label("Remove UI").is_some());
     assert!(picker.query_by_label("Remove API").is_some());
+    assert!(picker.query_by_label("Remove Draft").is_some());
+    assert!(picker.query_by_label("Search Tags").is_none());
+    click(&mut picker, "Tags");
     picker
         .get_by_label("Search Tags")
         .type_text("Documentation");

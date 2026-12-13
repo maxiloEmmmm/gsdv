@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use crate::{IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
+use crate::{IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
 use egui::{
     Align2, Color32, Galley, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 
-use super::{move_navigation_focus, paint_focus};
+use super::move_navigation_focus;
 
 /// Rendering state of an individual step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -604,8 +604,8 @@ fn show_steps(
         }
         describe_step(ui, &response, *item, number, active, can_click);
         if can_click {
-            if metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, item_rect);
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, item_rect, metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 choice = Some(index_value);
@@ -952,7 +952,7 @@ fn dot_steps(
                 painter.circle_filled(center, radius, dot);
             }
             if let Some(icon) = item.icon {
-                draw_glyph(ui, icon, center, 12.0, dot);
+                icon.paint_centered(ui, center, 12.0, dot);
             }
         });
         let text_left = if inline && vertical {
@@ -1017,11 +1017,8 @@ fn dot_steps(
             if !active {
                 response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            if metrics.focus_outline
-                && (!inline || inline_step_keyboard_focus(ui, &response))
-                && response.has_focus()
-            {
-                paint_focus(ui, item_rect.shrink(2.0));
+            if (!inline || inline_step_keyboard_focus(ui, &response)) && response.has_focus() {
+                crate::theme::focus_ring(ui, item_rect.shrink(2.0), metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 next = Some(absolute);
@@ -1304,7 +1301,7 @@ fn panel_steps(
                 } else {
                     bounds.right_center()
                 };
-                draw_glyph(ui, chevron, center, 14.0, theme.muted);
+                chevron.paint_centered(ui, center, 14.0, theme.muted);
             }
         }
         let title_center = origin.y + padding + title_height * 0.5;
@@ -1349,8 +1346,8 @@ fn panel_steps(
         describe_step(ui, &response, *item, number, active, enabled);
         if enabled {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, bounds.shrink(2.0));
+            if response.has_focus() {
+                crate::theme::focus_ring(ui, bounds.shrink(2.0), metrics.radius(Size::Small));
             }
             if response.clicked() && !active {
                 next = Some(absolute);
@@ -1668,7 +1665,7 @@ fn draw_icon(
     radius_ratio: Option<f32>,
 ) {
     if let Some(icon) = item.icon {
-        draw_glyph(ui, icon, center, 24.0, colors.custom_icon);
+        icon.paint_centered(ui, center, 24.0, colors.custom_icon);
         return;
     }
     if let Some(ratio) = radius_ratio.filter(|value| value.is_finite()) {
@@ -1696,7 +1693,7 @@ fn draw_icon(
         _ => None,
     };
     if let Some(icon) = name.and_then(|name| OfficialIcon::find(name, IconStyle::Outlined)) {
-        draw_glyph(ui, icon, center, 14.0, colors.glyph);
+        icon.paint_centered(ui, center, 14.0, colors.glyph);
     } else {
         ui.painter().text(
             center,
@@ -1729,18 +1726,6 @@ fn step_content(
     let mut job = egui::text::LayoutJob::simple_format(text.to_owned(), format);
     job.wrap.max_width = width;
     ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
-/// Paint one official vector in its square. Example: a custom 24-point glyph.
-fn draw_glyph(ui: &Ui, icon: OfficialIcon, center: Pos2, size: f32, color: Color32) {
-    icon.paint(
-        ui,
-        Rect::from_center_size(center, vec2(size, size)),
-        IconColors {
-            primary: color,
-            secondary: Color32::TRANSPARENT,
-        },
-    );
 }
 
 /// Expose the visible title, current step and description to accessibility clients.

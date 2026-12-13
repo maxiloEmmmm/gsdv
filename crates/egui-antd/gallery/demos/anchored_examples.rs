@@ -665,13 +665,7 @@ pub fn popconfirm_icon(ui: &mut Ui) {
         "Delete the task",
         PopconfirmOptions {
             description: Some("Are you sure to delete this task?"),
-            icon: PopconfirmIcon::Custom(
-                icon,
-                IconColors {
-                    primary: Color32::RED,
-                    secondary: Color32::TRANSPARENT,
-                },
-            ),
+            icon: PopconfirmIcon::Custom(icon, IconColors::solid(Color32::RED)),
             ..Default::default()
         },
         PopupOptions {

@@ -1,4 +1,4 @@
-use egui::{Color32, Id, Modifiers, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo, pos2};
+use egui::{Id, Modifiers, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo, pos2};
 use std::collections::{BTreeSet, HashSet};
 
 use super::{Branch, TreeOptions, TreeRow, render_tree, tree_row_path};
@@ -215,16 +215,11 @@ pub(super) fn directory_title(
     let painter = ui.painter().with_clip_rect(rect);
     let mut x = rect.left() + 8.0;
     if let Some(icon) = icon {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(
-                pos2(x + size.y * 0.5, rect.center().y),
-                Vec2::splat(metrics.font(Size::Middle).size),
-            ),
-            IconColors {
-                primary: text,
-                secondary: Color32::TRANSPARENT,
-            },
+            pos2(x + size.y * 0.5, rect.center().y),
+            metrics.font(Size::Middle).size,
+            text,
         );
         x += size.y + 4.0;
     }
@@ -299,16 +294,13 @@ pub(super) fn directory_switcher(
         icon.paint_rotated(
             ui,
             Rect::from_center_size(rect.center(), Vec2::splat(10.0)),
-            IconColors {
-                primary: if !enabled {
-                    theme.muted
-                } else if selected {
-                    theme.on_accent
-                } else {
-                    theme.text
-                },
-                secondary: Color32::TRANSPARENT,
-            },
+            IconColors::solid(if !enabled {
+                theme.muted
+            } else if selected {
+                theme.on_accent
+            } else {
+                theme.text
+            }),
             if expanded {
                 0.0
             } else {

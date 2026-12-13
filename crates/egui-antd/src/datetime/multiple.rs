@@ -11,7 +11,7 @@ use super::{
     confirm_footer,
     field::temporal_popup_frame,
 };
-use crate::{IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
+use crate::{IconStyle, OfficialIcon, Size, Theme, ThemeMetrics};
 
 /// Number of date tags to display in the field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -478,13 +478,6 @@ fn paint_date_affix(
     color: Color32,
 ) {
     if let Some(icon) = OfficialIcon::find(name, style) {
-        icon.paint(
-            ui,
-            Rect::from_center_size(center, vec2(size, size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint_centered(ui, center, size, color);
     }
 }

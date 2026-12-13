@@ -814,18 +814,6 @@ fn remember_tag_order(ui: &Ui, id: Id, tags: &mut [Tag<'_>]) {
     ui.data_mut(|data| data.insert_temp(id, order));
 }
 
-/// Match lowercase search text. Example: "Node A" contains "node a".
-fn label_matches(label: &str, query: &str) -> bool {
-    if query.is_ascii() && label.is_ascii() {
-        label
-            .as_bytes()
-            .windows(query.len())
-            .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
-    } else {
-        label.to_lowercase().contains(query)
-    }
-}
-
 /// Frame state needed to choose expanded branches and matching rows.
 struct RowProjection<'a> {
     /// Component instance for expansion state.
@@ -1061,7 +1049,7 @@ fn project_nodes<'a>(
     }
     for (sibling, branch) in branches.iter().enumerate() {
         let leaf = branch.children.is_empty();
-        let highlight = searching && label_matches(branch.label, view.query);
+        let highlight = searching && crate::text_match::label_contains(branch.label, view.query);
         if leaf && searching && !highlight {
             continue;
         }

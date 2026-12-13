@@ -197,14 +197,7 @@ pub(crate) fn picker_trigger(
         (suffix, IconStyle::Outlined)
     };
     if let Some(icon) = OfficialIcon::find(icon_name, icon_style) {
-        icon.paint(
-            ui,
-            suffix_rect,
-            IconColors {
-                primary: theme.muted,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint(ui, suffix_rect, IconColors::solid(theme.muted));
     }
     response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, display));
     let response = if enabled {
@@ -392,16 +385,13 @@ fn paint_picker_option(
         icon.paint(
             ui,
             icon_rect,
-            IconColors {
-                primary: if option.selected && option.suffix == Some("check") {
-                    theme.primary.normal
-                } else if emphasize && option.suffix == Some("right") {
-                    theme.secondary_text()
-                } else {
-                    foreground
-                },
-                secondary: Color32::TRANSPARENT,
-            },
+            IconColors::solid(if option.selected && option.suffix == Some("check") {
+                theme.primary.normal
+            } else if emphasize && option.suffix == Some("right") {
+                theme.secondary_text()
+            } else {
+                foreground
+            }),
         );
     }
     response.widget_info(|| WidgetInfo::labeled(option.role, enabled, option.label));
@@ -893,14 +883,14 @@ pub fn select_remote(
     response
 }
 
-/// Select existing or free-text tags. Example: with separators `&[',']`, pasting `"UI,API,"` inserts two tags.
+/// Select existing or free-text tags; Enter adds the typed text. Example: typing "UI" then Enter adds a UI tag.
+/// Use `select_tags_configured` with `SelectPresentation::token_separators` to split typed or pasted text.
 pub fn select_tags(
     ui: &mut Ui,
     id: Id,
     label: &str,
     suggestions: &[OptionItem<'_>],
     selected: &mut Vec<String>,
-    separators: &[char],
     options: SelectOptions<'_>,
 ) -> Response {
     select_tags_configured(
@@ -909,7 +899,6 @@ pub fn select_tags(
         label,
         suggestions,
         selected,
-        separators,
         options,
         SelectPresentation::default(),
     )
@@ -922,7 +911,6 @@ pub fn select_tags_configured(
     label: &str,
     suggestions: &[OptionItem<'_>],
     selected: &mut Vec<String>,
-    separators: &[char],
     mut options: SelectOptions<'_>,
     presentation: SelectPresentation<'_>,
 ) -> Response {
@@ -951,7 +939,6 @@ pub fn select_tags_configured(
         true,
         SelectSource::Tags {
             created: &mut created,
-            separators,
         },
         presentation,
         true,
@@ -1000,8 +987,6 @@ enum SelectSource<'a> {
     Tags {
         /// Newly typed tag values.
         created: &'a mut Vec<String>,
-        /// Characters that complete a tag on text entry.
-        separators: &'a [char],
     },
 }
 
@@ -1083,11 +1068,9 @@ fn show_select_presented(
     let configured_tokens = multiple
         && !matches!(source, SelectSource::Remote { .. })
         && (presentation.tokenize.is_some() || !presentation.token_separators.is_empty());
-    let has_legacy_tokens =
-        matches!(&source, SelectSource::Tags { separators, .. } if !separators.is_empty());
     let composing_id = id.with("select-composing");
     let filter_focus = opened && ui.memory(|memory| memory.has_focus(field_id));
-    let (composing, composition_input) = if configured_tokens || has_legacy_tokens {
+    let (composing, composition_input) = if configured_tokens {
         select_query_composition(ui, composing_id, filter_focus)
     } else {
         (false, false)
@@ -1267,24 +1250,6 @@ fn show_select_presented(
         }
         match &mut source {
             SelectSource::Remote { state, .. } => state.search(&search),
-            SelectSource::Tags {
-                created,
-                separators,
-            } if !configured_tokens && !composing => {
-                // Only the complete segments before the final separator become
-                // tags. Preserve the incomplete suffix in the visible editor.
-                if let Some(end) = search.rfind(|ch| separators.contains(&ch)) {
-                    let suffix_start = end + search[end..].chars().next().map_or(1, char::len_utf8);
-                    created.extend(
-                        search[..end]
-                            .split(|ch| separators.contains(&ch))
-                            .map(str::trim)
-                            .filter(|tag| !tag.is_empty())
-                            .map(str::to_owned),
-                    );
-                    search.drain(..suffix_start);
-                }
-            }
             SelectSource::Local | SelectSource::Tags { .. } => {}
         }
     }
@@ -1350,18 +1315,19 @@ fn show_select_presented(
         let remote = matches!(source, SelectSource::Remote { .. });
         let filter_local = !remote && (!query.is_empty() || presentation.filter.is_some());
         if filter_local || hidden.is_some() {
-            let ascii_query = query.is_ascii();
             rows.filter(
                 |index| {
                     let option = choices[index];
                     !filter_local
                         || presentation.filter.map_or_else(
-                            || label_matches(option.label, &query, ascii_query),
+                            || crate::text_match::label_contains(option.label, &query),
                             |filter| filter(&search, option),
                         )
                 },
                 |label| {
-                    filter_local && !query.is_empty() && label_matches(label, &query, ascii_query)
+                    filter_local
+                        && !query.is_empty()
+                        && crate::text_match::label_contains(label, &query)
                 },
                 |index| {
                     hidden
@@ -1819,21 +1785,6 @@ fn completion_link(ui: &mut Ui, row: &Response, link: CompletionLink<'_>) -> boo
         .clicked()
 }
 
-/// Match a lowercased query against a label. Example: `BERLIN` matches `ber`.
-fn label_matches(label: &str, query: &str, ascii_query: bool) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    if ascii_query && label.is_ascii() {
-        label
-            .as_bytes()
-            .windows(query.len())
-            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
-    } else {
-        label.to_lowercase().contains(query)
-    }
-}
-
 /// Keys handled by an open selection list.
 #[derive(Default)]
 struct OptionKeys {
@@ -2238,14 +2189,7 @@ fn select_field_presented(
             };
             if let Some(icon) = OfficialIcon::find("close", IconStyle::Outlined) {
                 let bounds = Rect::from_center_size(button_rect.center(), Vec2::splat(10.0));
-                icon.paint(
-                    ui,
-                    bounds,
-                    IconColors {
-                        primary: color,
-                        secondary: Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint(ui, bounds, IconColors::solid(color));
             }
             if remove.clicked() {
                 removed = Some(position);
@@ -2305,14 +2249,11 @@ fn select_field_presented(
         icon.paint(
             ui,
             suffix,
-            IconColors {
-                primary: if enabled {
-                    presentation.styles.suffix_color.unwrap_or(theme.muted)
-                } else {
-                    theme.muted
-                },
-                secondary: Color32::TRANSPARENT,
-            },
+            IconColors::solid(if enabled {
+                presentation.styles.suffix_color.unwrap_or(theme.muted)
+            } else {
+                theme.muted
+            }),
         );
     }
     let edit = query.map(|query| {
@@ -2999,7 +2940,6 @@ fn completion_input<'a>(
     let mut rows = SelectRows::new(groups, source_count);
     if source_count != 0 && !config.unfiltered && (!term.is_empty() || config.filter.is_some()) {
         let lowered = term.to_lowercase();
-        let ascii = lowered.is_ascii();
         rows.filter(
             |index| {
                 let option = input_items.get(index);
@@ -3010,12 +2950,12 @@ fn completion_input<'a>(
                         } else {
                             option.label
                         };
-                        label_matches(text, &lowered, ascii)
+                        crate::text_match::label_contains(text, &lowered)
                     },
                     |filter| filter(term, option),
                 )
             },
-            |label| config.filter.is_none() && label_matches(label, &lowered, ascii),
+            |label| config.filter.is_none() && crate::text_match::label_contains(label, &lowered),
             |_| true,
         );
     }
@@ -3375,7 +3315,7 @@ fn mention_anchor(
     let clear_width = if config.field.allow_clear { 24.0 } else { 0.0 };
     let font = metrics.font(size);
     let automatic = config.auto_size.is_some() || config.rows <= 1;
-    let line_height = automatic.then(|| (font.size * 22.0 / 14.0).round());
+    let line_height = automatic.then(|| ThemeMetrics::line_height(font.size).round());
     let top_padding = line_height.map_or(5.0, |height| {
         ((metrics.height(size) - height) * 0.5).max(1.0).round()
     });
@@ -4720,7 +4660,7 @@ fn cascade_matches<'a>(
                 || {
                     labels
                         .iter()
-                        .any(|label| label_matches(label, lowered, lowered.is_ascii()))
+                        .any(|label| crate::text_match::label_contains(label, lowered))
                 },
                 |filter| filter(query, labels),
             );
@@ -5643,13 +5583,11 @@ fn paint_tree_focus(ui: &Ui, keyboard: Id, title: &Response, outline: bool) {
     ui.ctx().accesskit_node_builder(keyboard, |node| {
         node.set_active_descendant(title.id.accesskit_id());
     });
-    let metrics = ThemeMetrics::current(ui);
-    if outline && metrics.focus_outline {
-        ui.painter().rect_stroke(
-            title.rect.expand(1.0),
-            metrics.radius(Size::Small) + 1,
-            Stroke::new(3.0, Theme::current(ui).primary.background_active),
-            StrokeKind::Outside,
+    if outline {
+        crate::theme::focus_ring(
+            ui,
+            title.rect,
+            ThemeMetrics::current(ui).radius(Size::Small),
         );
     }
 }
@@ -5791,9 +5729,8 @@ fn collect_filtered_tree_rows<'a>(
     rows: &mut Vec<TreeRow<'a>>,
     query: &str,
 ) {
-    let ascii = query.is_ascii();
     for (index, branch) in branches.iter().enumerate() {
-        let highlighted = label_matches(branch.label, query, ascii);
+        let highlighted = crate::text_match::label_contains(branch.label, query);
         let expanded = !branch.children.is_empty();
         if !highlighted && !expanded {
             continue;
@@ -5979,14 +5916,7 @@ fn paint_tree_rows(
                     let (_, rect) = ui.allocate_space(Vec2::splat(height));
                     if enabled && let Some(icon) = OfficialIcon::find("holder", IconStyle::Outlined)
                     {
-                        icon.paint(
-                            ui,
-                            Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                            IconColors {
-                                primary: Theme::current(ui).muted,
-                                secondary: Color32::TRANSPARENT,
-                            },
-                        );
+                        icon.paint_centered(ui, rect.center(), 14.0, Theme::current(ui).muted);
                     }
                     ui.interact(
                         rect,
@@ -6070,16 +6000,14 @@ fn paint_tree_rows(
                 }
                 if let Some(icon) = icon {
                     let (_, rect) = ui.allocate_space(Vec2::splat(height));
-                    icon.paint(
+                    icon.paint_centered(
                         ui,
-                        Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                        IconColors {
-                            primary: if enabled {
-                                Theme::current(ui).text
-                            } else {
-                                Theme::current(ui).muted
-                            },
-                            secondary: Color32::TRANSPARENT,
+                        rect.center(),
+                        14.0,
+                        if enabled {
+                            Theme::current(ui).text
+                        } else {
+                            Theme::current(ui).muted
                         },
                     );
                 }
@@ -6429,15 +6357,8 @@ fn tree_switcher_with_icon(
 /// Center an Ant Design icon in the switcher slot. Example: a 14-point glyph fits a 24-point slot.
 fn paint_tree_icon(ui: &Ui, rect: Rect, icon: OfficialIcon, size: f32, enabled: bool) {
     let theme = Theme::current(ui);
-    let bounds = Rect::from_center_size(rect.center(), Vec2::splat(size));
-    icon.paint(
-        ui,
-        bounds,
-        IconColors {
-            primary: if enabled { theme.text } else { theme.muted },
-            secondary: Color32::TRANSPARENT,
-        },
-    );
+    let color = if enabled { theme.text } else { theme.muted };
+    icon.paint_centered(ui, rect.center(), size, color);
 }
 
 /// Resolve a selection path to visible labels. Example: `[0, 1] → "Work / Design"`.

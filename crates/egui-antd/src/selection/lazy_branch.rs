@@ -1,4 +1,4 @@
-use egui::{Color32, Rect, Ui, Vec2};
+use egui::{Rect, Ui, Vec2};
 
 use crate::{IconColors, IconStyle, OfficialIcon, Theme};
 
@@ -45,10 +45,7 @@ pub(super) fn loading_branch_icon(ui: &Ui, rect: Rect) {
         icon.paint_rotated(
             ui,
             Rect::from_center_size(rect.center(), Vec2::splat(size)),
-            IconColors {
-                primary: theme.primary.normal,
-                secondary: Color32::TRANSPARENT,
-            },
+            IconColors::solid(theme.primary.normal),
             time * std::f32::consts::TAU,
         );
         ui.ctx()

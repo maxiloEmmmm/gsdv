@@ -1133,7 +1133,7 @@ fn disabled_transfer(ui: &mut Ui, id: Id, layout: FormLayoutOptions) {
         .data(|data| data.get_temp::<egui_antd::TransferState<u8>>(id))
         .unwrap_or_else(|| {
             let mut state = egui_antd::TransferState::default();
-            state.target_keys.extend([1, 3, 5]);
+            state.set_target_keys([1, 3, 5]);
             state
         });
     let names: Vec<_> = (1..=20).map(|index| format!("Content {index}")).collect();

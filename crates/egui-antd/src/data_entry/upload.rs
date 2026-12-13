@@ -9,7 +9,7 @@ use crate::{
     ProgressPresentation, ProgressStop, Size, Theme, ThemeMetrics, progress_with_presentation,
 };
 
-use super::{IncomingUpload, UploadAccept, UploadOptions, UploadSelection, paint_text};
+use super::{IncomingUpload, UploadAccept, UploadOptions, UploadSelection};
 
 #[path = "upload_picture.rs"]
 mod picture;
@@ -222,20 +222,6 @@ impl Upload<'_> {
         )
     }
 
-    /// Draw the drop target and emit completed-file downloads to the host. Example: save by the file ID.
-    pub fn show_with_download(
-        &self,
-        ui: &mut Ui,
-        mut download: impl FnMut(Id),
-    ) -> Option<UploadAction> {
-        self.show_dragger(
-            ui,
-            Some(&mut download),
-            &mut |_| UploadFilePresentation::default(),
-            self.default_accept(),
-        )
-    }
-
     /// Lay out the drop target and process native input. Example: dropping files yields an intake action.
     fn show_dragger(
         &self,
@@ -273,27 +259,27 @@ impl Upload<'_> {
                             );
                         }
                         ui.add_space(16.0);
-                        paint_text(
+                        crate::paint_text(
                             ui,
                             "Click or drag file to this area to upload",
-                            if enabled { theme.text } else { theme.muted },
                             ThemeMetrics::current(ui).font(Size::Large),
+                            if enabled { theme.text } else { theme.muted },
                         )
                         .accessible_name("Drag files here");
                         ui.add_space(4.0);
-                        paint_text(
+                        crate::paint_text(
                             ui,
                             if self.options.multiple {
                                 "Support for a single or bulk upload."
                             } else {
                                 "Support for a single upload."
                             },
+                            ThemeMetrics::current(ui).font(Size::Middle),
                             if enabled {
                                 theme.tertiary_text()
                             } else {
                                 theme.muted
                             },
-                            ThemeMetrics::current(ui).font(Size::Middle),
                         );
                     });
                 });
@@ -497,7 +483,7 @@ impl Upload<'_> {
             theme.tertiary_text()
         };
         let settings = self.settings(ui);
-        let text_height = (font.size * (22.0 / 14.0)).round();
+        let text_height = ThemeMetrics::line_height(font.size).round();
         let height = settings.item_height.unwrap_or(text_height).max(text_height);
         // The list owns the 8-point item margin from Ant Design.
         ui.add_space(metrics.spacing);
@@ -607,13 +593,8 @@ impl Upload<'_> {
             if remove.hovered() && enabled {
                 ui.painter().rect_filled(remove_rect, 4, theme.hover_fill);
             }
-            if remove.has_focus() && !remove.hovered() && metrics.focus_outline {
-                ui.painter().rect_stroke(
-                    remove_rect.shrink(1.0),
-                    3,
-                    Stroke::new(2.0, theme.primary.border_hover),
-                    egui::StrokeKind::Outside,
-                );
+            if remove.has_focus() && !remove.hovered() {
+                crate::theme::focus_ring(ui, remove_rect, 4);
             }
             paint_upload_glyph(
                 ui,
@@ -820,7 +801,13 @@ fn paint_download_action(
     size: f32,
 ) {
     if let Some(text) = text {
-        paint_action_focus(ui, response);
+        if response.has_focus() {
+            crate::theme::focus_ring(
+                ui,
+                response.rect,
+                ThemeMetrics::current(ui).radius(Size::Small),
+            );
+        }
         let pos = Align2::CENTER_CENTER
             .anchor_size(response.rect.center(), text.size())
             .min;
@@ -841,21 +828,14 @@ fn paint_upload_action(
     color: Color32,
     size: f32,
 ) {
-    paint_action_focus(ui, response);
-    paint_upload_glyph(ui, icon, fallback, response.rect.center(), size, color);
-}
-
-/// Draw the keyboard focus ring. Example: Tab onto Download to outline its hit region.
-fn paint_action_focus(ui: &Ui, response: &egui::Response) {
-    let theme = Theme::current(ui);
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            response.rect.shrink(1.0),
-            3,
-            Stroke::new(2.0, theme.primary.border_hover),
-            egui::StrokeKind::Outside,
+    if response.has_focus() {
+        crate::theme::focus_ring(
+            ui,
+            response.rect,
+            ThemeMetrics::current(ui).radius(Size::Small),
         );
     }
+    paint_upload_glyph(ui, icon, fallback, response.rect.center(), size, color);
 }
 
 /// Paint a glyph in existing bounds. Example: use `delete` if a file has no custom remove icon.

@@ -10,8 +10,6 @@ use crate::{
     OfficialIcon, PopupBehavior, PopupOptions, PopupTrigger, Size, Theme, ThemeMetrics,
 };
 
-use super::paint_text;
-
 /// Actions emitted by a form footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormAction {
@@ -400,15 +398,20 @@ fn draw_form_field<R>(
                     (InputStatus::Normal, theme.tertiary_text()),
                 ] {
                     for &(_, message) in validation.iter().filter(|(kind, _)| *kind == status) {
-                        let response = paint_text(&mut feedback, message, color, font.clone());
+                        let response =
+                            crate::paint_text(&mut feedback, message, font.clone(), color);
                         if input_id.is_some() {
                             descriptions.push(response.id.accesskit_id());
                         }
                     }
                 }
                 if let Some(extra) = extra {
-                    let response =
-                        paint_text(&mut feedback, extra, theme.tertiary_text(), font.clone());
+                    let response = crate::paint_text(
+                        &mut feedback,
+                        extra,
+                        font.clone(),
+                        theme.tertiary_text(),
+                    );
                     if input_id.is_some() {
                         descriptions.push(response.id.accesskit_id());
                     }
@@ -513,7 +516,7 @@ fn label_job<'a>(
     job.wrap.max_width = wrap;
     let mut append = |text: &str, spacing: f32, color: Color32| {
         let mut format = TextFormat::simple(font.clone(), color);
-        format.line_height = Some((font.size * (22.0 / 14.0)).round());
+        format.line_height = Some(ThemeMetrics::line_height(font.size).round());
         job.append(text, spacing, format);
     };
     if !name.is_empty() {
@@ -677,10 +680,7 @@ fn form_label(
                 icon.paint(
                     ui,
                     bounds,
-                    IconColors {
-                        primary: Theme::current(ui).tertiary_text(),
-                        secondary: Color32::TRANSPARENT,
-                    },
+                    IconColors::solid(Theme::current(ui).tertiary_text()),
                 );
             }
             crate::tooltip_with_behavior(
@@ -842,15 +842,7 @@ pub(crate) fn paint_form_feedback(
         } else {
             0.0
         };
-        icon.paint_rotated(
-            ui,
-            bounds,
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-            angle,
-        );
+        icon.paint_rotated(ui, bounds, IconColors::solid(color), angle);
     }
 }
 

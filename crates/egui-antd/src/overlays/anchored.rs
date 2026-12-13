@@ -84,7 +84,7 @@ pub fn tooltip_with_behavior(
         open,
         |ui, foreground| {
             let font = ThemeMetrics::current(ui).font(Size::Middle);
-            let line_height = (font.size * (22.0 / 14.0)).round();
+            let line_height = ThemeMetrics::line_height(font.size).round();
             let mut format = egui::TextFormat::simple(font, foreground);
             format.line_height = Some(line_height);
             crate::paint_text_format(ui, text, format);
@@ -186,12 +186,10 @@ struct State {
     open: bool,
     /// A click or controlled visibility retains the panel when the pointer leaves.
     pinned: bool,
-    /// Whether a timer has finished opening the panel.
-    hovered: bool,
+    /// Pointer presence after the enter and leave delays.
+    hover: crate::hover_delay::HoverDelay,
     /// Whether dismissal suppressed hover and focus until their trigger is entered again.
     dismissed: bool,
-    /// Visibility transition scheduled by a pointer entry or exit.
-    deadline: Option<f64>,
     /// Previous panel bounds used when crossing from the trigger into the popup.
     panel: Option<Rect>,
     /// Global pointer position captured on a secondary click.
@@ -237,8 +235,7 @@ fn show<R>(
         if external != state.open {
             state.dismissed = !external;
             state.pinned = external;
-            state.hovered = false;
-            state.deadline = None;
+            state.hover.set(false);
             state.context_point = None;
         }
     }
@@ -287,8 +284,14 @@ fn show<R>(
         }
         state.dismiss();
     }
-    state.update_hover(ctx, behavior, now, hover_input && !state.dismissed);
-    let mut open = state.pinned || (!state.dismissed && (state.hovered || focus_input));
+    state.hover.update(
+        ctx,
+        now,
+        hover_input && !state.dismissed,
+        behavior.mouse_enter_delay,
+        behavior.mouse_leave_delay,
+    );
+    let mut open = state.pinned || (!state.dismissed && (state.hover.hovered || focus_input));
     if open {
         stacking::register(ctx, layer, Some(anchor.layer_id), popup_type);
     }
@@ -444,36 +447,9 @@ impl State {
     /// Close and clear timed state. Example: Escape while hovering waits for a new entry.
     fn dismiss(&mut self) {
         self.pinned = false;
-        self.hovered = false;
+        self.hover.set(false);
         self.dismissed = true;
-        self.deadline = None;
         self.context_point = None;
-    }
-
-    /// Apply a timed pointer transition. Example: arriving in the panel cancels pending leave.
-    fn update_hover(
-        &mut self,
-        ctx: &egui::Context,
-        behavior: PopupBehavior<'_>,
-        now: f64,
-        inside: bool,
-    ) {
-        if inside == self.hovered {
-            self.deadline = None;
-            return;
-        }
-        let delay = if inside {
-            behavior.mouse_enter_delay
-        } else {
-            behavior.mouse_leave_delay
-        };
-        let deadline = *self.deadline.get_or_insert(now + delay.as_secs_f64());
-        if now >= deadline {
-            self.hovered = inside;
-            self.deadline = None;
-        } else {
-            ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
-        }
     }
 }
 

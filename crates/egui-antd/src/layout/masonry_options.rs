@@ -1,9 +1,7 @@
 use egui::{Align, Id, Layout, Rect, Ui, UiBuilder, vec2};
 use std::collections::HashMap;
 
-use super::{
-    GridBreakpoint, MasonryItem, masonry_column_width, masonry_geometry, masonry_with, nonnegative,
-};
+use super::{GridBreakpoint, MasonryItem, masonry_column_width, masonry_geometry, nonnegative};
 
 /// One Masonry property that may vary by viewport breakpoint.
 #[derive(Clone, Copy, Debug)]
@@ -34,17 +32,6 @@ impl Default for MasonryOptions<'_> {
             vertical_gap: None,
         }
     }
-}
-
-/// Lay out cards using viewport breakpoints. Example: configure one column at XS and three at MD.
-pub fn masonry_responsive(
-    ui: &mut Ui,
-    options: MasonryOptions<'_>,
-    items: &[MasonryItem],
-    draw: impl FnMut(&mut Ui, usize),
-) -> Vec<usize> {
-    let (columns, gap) = resolve(ui, options);
-    masonry_with(ui, columns, gap, items, draw)
 }
 
 /// A Masonry card with stable identity and an optional explicit height.

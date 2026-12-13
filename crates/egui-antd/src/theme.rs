@@ -374,6 +374,8 @@ pub struct Theme {
     pub hover_fill: Color32,
     /// Pressed neutral fill.
     pub active_fill: Color32,
+    /// Fill of dark-themed navigation (Layout `siderBg`, Menu `darkItemBg`), `#001529` in both modes.
+    pub dark_nav_fill: Color32,
 }
 
 impl Theme {
@@ -422,6 +424,7 @@ impl Theme {
         disabled_fill: rgb(0xf5f5f5),
         hover_fill: rgb(0xf0f0f0),
         active_fill: rgb(0xd9d9d9),
+        dark_nav_fill: rgb(0x001529),
     };
 
     /// Dark palette derived from the Ant Design 6.7.2 dark algorithm.
@@ -458,6 +461,7 @@ impl Theme {
         disabled_fill: rgb(0x272727),
         hover_fill: rgb(0x303030),
         active_fill: rgb(0x3e3e3e),
+        dark_nav_fill: rgb(0x001529),
     };
 
     /// Derive the primary interaction colors from a brand color. Example: `Theme::DARK.with_primary_color(purple)`.
@@ -640,6 +644,12 @@ impl ThemeMetrics {
         ((whole / 2.0).floor() * 2.0).max(1.0)
     }
 
+    /// Scale Ant's base `lineHeight` (22/14, from `(fontSize + 8) / fontSize` at 14pt) to a font size.
+    /// Callers round when they need whole-point rows. Example: `ThemeMetrics::line_height(14.0) == 22.0`.
+    pub fn line_height(font_size: f32) -> f32 {
+        font_size * (22.0 / 14.0)
+    }
+
     /// Derive Ant's small text font (`fontSizeSM`). Example: `NORMAL.small_font()` uses 12 points, `COMPACT` 10.
     pub fn small_font(self) -> FontId {
         FontId::proportional(self.font_scale(-1))
@@ -666,4 +676,34 @@ impl Size {
     pub fn height(self) -> f32 {
         ThemeMetrics::NORMAL.height(self)
     }
+}
+
+/// Paint Ant's keyboard focus outline (`genFocusOutline`) around a focused element's box.
+/// The ring is `lineWidthFocus` (3pt) of `colorPrimaryBorder` at `outline-offset: 1`; nothing is
+/// drawn when `ThemeMetrics::focus_outline` is off (Ant's `focusOutline: false` sets the width to 0).
+/// Example: `focus_ring(ui, button_rect, 6)` → 3pt ring 1pt outside the button with 7pt corners.
+pub(crate) fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: impl Into<CornerRadius>) {
+    if !ThemeMetrics::current(ui).focus_outline {
+        return;
+    }
+    // CSS grows rounded corners by the outline offset and keeps square corners square.
+    let grow = |corner: u8| {
+        if corner == 0 {
+            0
+        } else {
+            corner.saturating_add(1)
+        }
+    };
+    let radius = radius.into();
+    ui.painter().rect_stroke(
+        rect.expand(1.0),
+        CornerRadius {
+            nw: grow(radius.nw),
+            ne: grow(radius.ne),
+            sw: grow(radius.sw),
+            se: grow(radius.se),
+        },
+        egui::Stroke::new(3.0, Theme::current(ui).primary.background_active),
+        egui::StrokeKind::Outside,
+    );
 }

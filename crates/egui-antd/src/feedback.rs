@@ -2013,13 +2013,8 @@ fn paint_message_card(
         );
         response.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
         drawn.inner.activated = response.clicked();
-        if response.has_focus() && crate::ThemeMetrics::current(ui).focus_outline {
-            ui.painter().rect_stroke(
-                response.rect.expand(1.0),
-                8,
-                Stroke::new(3.0, theme.primary.background_active),
-                egui::StrokeKind::Outside,
-            );
+        if response.has_focus() {
+            crate::theme::focus_ring(ui, response.rect, 8);
         }
     }
     drawn

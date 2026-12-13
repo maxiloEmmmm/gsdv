@@ -454,7 +454,7 @@ fn picker_open(ui: &Ui, id: egui::Id, trigger: ColorPickerTrigger) -> bool {
             .unwrap_or(false),
         ColorPickerTrigger::Hover => data
             .get_temp::<PickerHover>(id.with("color-picker-hover"))
-            .is_some_and(|state| state.open),
+            .is_some_and(|state| state.delay.hovered),
     })
 }
 
@@ -512,12 +512,11 @@ fn show_picker_popup(
         if let Some(requested) = controlled {
             let remembered = ui.data(|data| data.get_temp::<bool>(hover_id.with("reported")));
             if Some(requested) != remembered {
-                hover.open = requested;
+                hover.delay.set(requested);
                 hover.dismissed = !requested && response.contains_pointer();
-                hover.deadline = None;
             }
         }
-        Popup::from_response(response).open_bool(&mut hover.open)
+        Popup::from_response(response).open_bool(&mut hover.delay.hovered)
     } else {
         // Each picker owns its visibility so a picker inside a Select can open
         // beside the parent instead of replacing its egui memory popup.
@@ -563,20 +562,20 @@ fn show_picker_popup(
             content(ui)
         })
     });
-    let hover_open = hover.open && popup.is_some();
+    let hover_open = hover.delay.hovered && popup.is_some();
     if hover_trigger {
         hover.panel = popup
             .as_ref()
-            .filter(|_| hover.open)
+            .filter(|_| hover.delay.hovered)
             .map(|popup| popup.response.rect);
         hover.format = popup
             .as_ref()
-            .filter(|_| hover.open)
+            .filter(|_| hover.delay.hovered)
             .and_then(|popup| popup.inner);
-        if popup.is_some() && !hover.open {
+        if popup.is_some() && !hover.delay.hovered {
             // Escape can close while the pointer stays over the trigger. Wait for a new entry.
             hover.dismissed = response.contains_pointer();
-            hover.deadline = None;
+            hover.delay.set(false);
             ui.ctx().request_repaint();
         }
         ui.data_mut(|data| {
@@ -629,12 +628,10 @@ fn show_picker_popup(
 /// Tracks delayed pointer transitions between a trigger and its floating panel.
 #[derive(Clone, Default)]
 struct PickerHover {
-    /// Panel visibility for the current frame.
-    open: bool,
+    /// Panel visibility after the 0.1s enter and leave delays.
+    delay: crate::hover_delay::HoverDelay,
     /// Escape suppressed reopening until the pointer leaves the trigger.
     dismissed: bool,
-    /// Input time at which a pending entry or exit commits.
-    deadline: Option<f64>,
     /// Panel geometry from the preceding layout.
     panel: Option<Rect>,
     /// Child menu geometry, which can extend past its parent panel.
@@ -649,7 +646,7 @@ impl PickerHover {
         let (now, pointer) = trigger
             .ctx
             .input(|input| (input.time, input.pointer.hover_pos()));
-        let over_panel = self.open
+        let over_panel = self.delay.hovered
             && pointer.is_some_and(|point| {
                 [self.panel, self.format]
                     .into_iter()
@@ -657,19 +654,9 @@ impl PickerHover {
                     .any(|rect| rect.contains(point))
             });
         let should_open = !self.dismissed && (over_trigger || over_panel);
-        if should_open == self.open {
-            self.deadline = None;
-            return;
-        }
-        let deadline = *self.deadline.get_or_insert(now + 0.1);
-        if now >= deadline {
-            self.open = should_open;
-            self.deadline = None;
-        } else {
-            trigger
-                .ctx
-                .request_repaint_after(Duration::from_secs_f64(deadline - now));
-        }
+        let delay = Duration::from_millis(100);
+        self.delay
+            .update(&trigger.ctx, now, should_open, delay, delay);
     }
 }
 

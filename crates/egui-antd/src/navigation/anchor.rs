@@ -1,7 +1,7 @@
 use crate::{AffixOptions, AffixOutput, Size, Theme, ThemeMetrics, affix_in_scroll};
 use egui::{Color32, Id, Pos2, Rect, Response, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2};
 
-use super::{move_navigation_focus, paint_focus};
+use super::move_navigation_focus;
 
 /// An Anchor link and its nested directory entries.
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +126,7 @@ struct AnchorRowMetrics {
 /// Resolve spacing at a depth. Example: the first child's title is inset 34 points.
 fn anchor_row_metrics(font_size: f32, depth: usize) -> AnchorRowMetrics {
     AnchorRowMetrics {
-        line_height: font_size * (22.0 / 14.0),
+        line_height: ThemeMetrics::line_height(font_size),
         padding: if depth == 0 { 4.0 } else { 2.0 },
         inset: 18.0 + depth as f32 * 16.0,
         child_gap: font_size * (3.0 / 14.0),
@@ -304,8 +304,8 @@ fn draw_anchor_items<'a>(
                 data.get_temp::<bool>(pointer_focus_id).unwrap_or(false)
             }
         });
-        if enabled && metrics.focus_outline && response.has_focus() && !pointer_focus {
-            paint_focus(ui, title_rect);
+        if enabled && response.has_focus() && !pointer_focus {
+            crate::theme::focus_ring(ui, title_rect, metrics.radius(Size::Small));
         }
         visit(
             item,
@@ -358,7 +358,7 @@ pub fn anchor_horizontal(ui: &mut Ui, sections: &[&str], active: Option<usize>) 
     let theme = Theme::current(ui);
     let metrics = ThemeMetrics::current(ui);
     let font = metrics.font(Size::Middle);
-    let height = font.size * (22.0 / 14.0) + 8.0;
+    let height = ThemeMetrics::line_height(font.size) + 8.0;
     let active_id = ui.next_auto_id().with("active horizontal anchor");
     let prior = ui.data(|data| data.get_temp::<usize>(active_id));
     let layout = ui.scope(|ui| {
@@ -401,13 +401,14 @@ pub fn anchor_horizontal(ui: &mut Ui, sections: &[&str], active: Option<usize>) 
                         ui.ctx().accesskit_node_builder(response.id, |node| {
                             node.set_selected(selected)
                         });
-                        if enabled && response.has_focus() && metrics.focus_outline {
-                            paint_focus(
+                        if enabled && response.has_focus() {
+                            crate::theme::focus_ring(
                                 ui,
                                 Rect::from_min_max(
                                     Pos2::new(label_pos.x, rect.top() + 4.0),
                                     rect.right_bottom() - vec2(0.0, 4.0),
                                 ),
+                                ThemeMetrics::current(ui).radius(Size::Small),
                             );
                         }
                         if selected {

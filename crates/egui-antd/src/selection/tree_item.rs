@@ -121,14 +121,7 @@ pub fn tree_item_with_title(
         let x = response.rect.left() + 4.0 + options.depth as f32 * indent + 0.5 * height;
         let bounds = Rect::from_center_size(pos2(x, response.rect.center().y), Vec2::splat(extent));
         if response.rect.contains_rect(bounds) && ui.is_rect_visible(bounds) {
-            icon.paint(
-                ui,
-                bounds,
-                IconColors {
-                    primary: color,
-                    secondary: Color32::TRANSPARENT,
-                },
-            );
+            icon.paint(ui, bounds, IconColors::solid(color));
         }
     }
     if let Some(expanded) = options.expanded {

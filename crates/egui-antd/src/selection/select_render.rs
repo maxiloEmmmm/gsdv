@@ -93,14 +93,7 @@ impl SelectAffix<'_> {
                     color,
                 );
             }
-            Self::Icon(icon) => icon.paint(
-                ui,
-                rect,
-                IconColors {
-                    primary: color,
-                    secondary: Color32::TRANSPARENT,
-                },
-            ),
+            Self::Icon(icon) => icon.paint(ui, rect, IconColors::solid(color)),
         }
     }
 }

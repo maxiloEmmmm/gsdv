@@ -7,8 +7,8 @@ use std::{
 };
 
 use egui::{
-    Color32, ColorImage, Context, Id, Mesh, Rect, Response, Sense, TextureHandle, TextureOptions,
-    Ui, Vec2, emath::Rot2, mutex::Mutex,
+    Color32, ColorImage, Context, Id, Mesh, Pos2, Rect, Response, Sense, TextureHandle,
+    TextureOptions, Ui, Vec2, emath::Rot2, mutex::Mutex,
 };
 use resvg::{tiny_skia, usvg};
 
@@ -53,6 +53,17 @@ pub struct IconColors {
     pub primary: Color32,
     /// Foreground for secondary paths in Two Tone shapes.
     pub secondary: Color32,
+}
+
+impl IconColors {
+    /// Paint a monochrome icon in one color; Two Tone secondary paths stay transparent.
+    /// Example: `IconColors::solid(theme.text)` → `{ primary: theme.text, secondary: TRANSPARENT }`.
+    pub const fn solid(primary: Color32) -> Self {
+        Self {
+            primary,
+            secondary: Color32::TRANSPARENT,
+        }
+    }
 }
 
 /// Primary-only or explicit pair of colors for an Ant two-tone icon.
@@ -191,10 +202,7 @@ impl OfficialIcon {
                 .unwrap_or_else(|| get_two_tone_color(ui.ctx()))
                 .colors()
         } else {
-            IconColors {
-                primary: Theme::current(ui).text,
-                secondary: Color32::TRANSPARENT,
-            }
+            IconColors::solid(Theme::current(ui).text)
         };
         let mut angle = if options.rotate.is_finite() {
             options.rotate.rem_euclid(360.0).to_radians()
@@ -235,6 +243,13 @@ impl OfficialIcon {
     /// Draw an icon inside existing widget bounds. Example: paint inside an icon-only button.
     pub fn paint(self, ui: &Ui, rect: Rect, colors: IconColors) {
         self.paint_rotated(ui, rect, colors, 0.0);
+    }
+
+    /// Paint the icon in one color inside a `size`-point square centered on `center`.
+    /// Example: `icon.paint_centered(ui, rect.center(), 14.0, theme.text)` fills a 14pt em box.
+    pub fn paint_centered(self, ui: &Ui, center: Pos2, size: f32, color: Color32) {
+        let rect = Rect::from_center_size(center, Vec2::splat(size));
+        self.paint(ui, rect, IconColors::solid(color));
     }
 
     /// Rotate an icon about its center in radians. Example: a right chevron turns down at π/2.

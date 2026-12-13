@@ -303,13 +303,6 @@ fn chevron(ui: &mut Ui, state: ColorPickerTriggerState<'_>) {
     let (_, rect) = ui.allocate_space(egui::vec2(14.0, 14.0));
     let name = if state.open { "up" } else { "down" };
     if let Some(icon) = OfficialIcon::find(name, IconStyle::Outlined) {
-        icon.paint(
-            ui,
-            rect,
-            IconColors {
-                primary: Theme::current(ui).muted,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint(ui, rect, IconColors::solid(Theme::current(ui).muted));
     }
 }

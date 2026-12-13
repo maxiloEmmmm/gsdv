@@ -53,7 +53,8 @@ pub fn anchor(ui: &mut Ui, sections: &[&str]) -> Option<usize> {
 pub fn anchor_with_active(ui: &mut Ui, sections: &[&str], active: Option<usize>) -> Option<usize> {
     ui.vertical(|ui| {
         let theme = Theme::current(ui);
-        let line_height = ThemeMetrics::current(ui).font(Size::Middle).size * (22.0 / 14.0);
+        let line_height =
+            ThemeMetrics::line_height(ThemeMetrics::current(ui).font(Size::Middle).size);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut target = None;
         for (index, section) in sections.iter().enumerate() {
@@ -96,11 +97,6 @@ pub fn active_anchor(
         .filter(|(_, top)| **top <= threshold)
         .max_by(|(_, first), (_, second)| first.total_cmp(second))
         .map(|(index, _)| index)
-}
-
-/// Scroll a rendered heading into view. Example: `scroll_to_anchor(&heading)`.
-pub fn scroll_to_anchor(target: &Response) {
-    target.scroll_to_me(Some(Align::Min));
 }
 
 /// Draw links to ancestors and the current page. Example: `breadcrumb(ui, &["Home", "Projects"])`.
@@ -946,14 +942,7 @@ fn paint_dropdown_row(
     };
     let mut position = pos2(rect.left() + 12.0, rect.center().y);
     if let Some(icon) = item.icon {
-        icon.paint(
-            ui,
-            Rect::from_center_size(position + vec2(7.0, 0.0), vec2(14.0, 14.0)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint_centered(ui, position + vec2(7.0, 0.0), 14.0, color);
         position.x += 22.0;
     }
     let arrow_space = if submenu { 24.0 } else { 12.0 };
@@ -976,16 +965,14 @@ fn paint_dropdown_row(
     );
     paint_menu_extra(ui, extra_bounds, extra, theme.muted);
     if submenu && let Some(icon) = OfficialIcon::find("right", IconStyle::Outlined) {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(12.0, 12.0)),
-            IconColors {
-                primary: if enabled {
-                    theme.secondary_text()
-                } else {
-                    theme.muted
-                },
-                secondary: Color32::TRANSPARENT,
+            pos2(rect.right() - 14.0, rect.center().y),
+            12.0,
+            if enabled {
+                theme.secondary_text()
+            } else {
+                theme.muted
             },
         );
     }
@@ -1818,14 +1805,7 @@ fn draw_menubar_row(
         } else {
             pos2(left + font.size * 0.5, rect.center().y)
         };
-        icon.paint(
-            ui,
-            Rect::from_center_size(center, egui::Vec2::splat(font.size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint_centered(ui, center, font.size, color);
     }
     if !icon_only {
         let text_x = left + if row.icon.is_some() { 24.0 } else { 0.0 };
@@ -1856,8 +1836,8 @@ fn draw_menubar_row(
             Stroke::new(2.0, theme.primary.normal),
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        paint_focus(ui, rect.shrink(2.0));
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, row.label));
     ui.ctx()
@@ -2829,7 +2809,7 @@ fn menu_surface_color(ui: &Ui, theme: Option<MenuTheme>) -> Option<Color32> {
     theme.map(|theme| match theme {
         MenuTheme::Light if Theme::current(ui).is_dark() => Theme::LIGHT.surface,
         MenuTheme::Light => Theme::current(ui).surface,
-        MenuTheme::Dark => Color32::from_rgb(0, 21, 41),
+        MenuTheme::Dark => Theme::current(ui).dark_nav_fill,
     })
 }
 
@@ -3129,7 +3109,7 @@ impl<'items> InlineMenu<'items, '_, '_> {
                     let height = if dropdown {
                         metrics.height(Size::Middle)
                     } else {
-                        metrics.font(Size::Middle).size * (22.0 / 14.0) + 16.0
+                        ThemeMetrics::line_height(metrics.font(Size::Middle).size) + 16.0
                     };
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(self.width, height), Sense::hover());
@@ -3351,19 +3331,12 @@ impl InlineMenuRow<'_> {
         if compact {
             let font = metrics.font(Size::Large);
             if let Some(icon) = self.icon {
-                icon.paint(
-                    ui,
-                    Rect::from_center_size(rect.center(), egui::Vec2::splat(font.size)),
-                    IconColors {
-                        primary: color,
-                        secondary: Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint_centered(ui, rect.center(), font.size, color);
             } else if let Some(first) = self.label.chars().next() {
                 painter.text(rect.center(), Align2::CENTER_CENTER, first, font, color);
             }
-            if enabled && metrics.focus_outline && response.has_focus() {
-                paint_focus(ui, rect.shrink(2.0));
+            if enabled && response.has_focus() {
+                crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
             }
             response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, self.label));
             ui.ctx()
@@ -3378,14 +3351,7 @@ impl InlineMenuRow<'_> {
         if let Some(icon) = self.icon {
             let icon_rect =
                 Rect::from_center_size(pos2(text_x + 7.0, rect.center().y), vec2(14.0, 14.0));
-            icon.paint(
-                ui,
-                icon_rect,
-                IconColors {
-                    primary: color,
-                    secondary: Color32::TRANSPARENT,
-                },
-            );
+            icon.paint(ui, icon_rect, IconColors::solid(color));
             text_x += 24.0;
         }
         let reserved = if self.expanded.is_some() {
@@ -3418,14 +3384,7 @@ impl InlineMenuRow<'_> {
             if let Some(paint) = self.expand_icon_render {
                 paint(ui, self.icon_context(icon_rect, color, enabled));
             } else if let Some(icon) = self.expand_icon {
-                icon.paint(
-                    ui,
-                    icon_rect,
-                    IconColors {
-                        primary: color,
-                        secondary: Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint(ui, icon_rect, IconColors::solid(color));
             } else if matches!(
                 self.placement,
                 MenuPlacement::Popup | MenuPlacement::VerticalRoot
@@ -3447,23 +3406,11 @@ impl InlineMenuRow<'_> {
                     pos2(rect.right() - 24.0, rect.center().y),
                     vec2(10.0, 10.0),
                 );
-                icon.paint(
-                    ui,
-                    icon_rect,
-                    IconColors {
-                        primary: color,
-                        secondary: Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint(ui, icon_rect, IconColors::solid(color));
             }
         }
-        if enabled && metrics.focus_outline && response.has_focus() {
-            ui.painter().rect_stroke(
-                rect.expand(1.0),
-                radius + 3,
-                Stroke::new(3.0, theme.primary.background_active),
-                StrokeKind::Outside,
-            );
+        if enabled && response.has_focus() {
+            crate::theme::focus_ring(ui, rect, row_radius);
         }
         response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, self.label));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -3583,17 +3530,10 @@ fn horizontal_menu_choice(ui: &mut Ui, labels: &[&str], selected: usize) -> Opti
                 theme.text
             };
             if let Some(icon) = OfficialIcon::find("ellipsis", IconStyle::Outlined) {
-                icon.paint(
-                    ui,
-                    Rect::from_center_size(rect.center(), vec2(font.size, font.size)),
-                    IconColors {
-                        primary: color,
-                        secondary: Color32::TRANSPARENT,
-                    },
-                );
+                icon.paint_centered(ui, rect.center(), font.size, color);
             }
-            if trigger.has_focus() && metrics.focus_outline {
-                paint_focus(ui, rect.shrink(2.0));
+            if trigger.has_focus() {
+                crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
             }
             if active || trigger.hovered() {
                 ui.painter().hline(
@@ -3773,8 +3713,8 @@ fn vertical_menu_item(ui: &mut Ui, label: &str, selected: bool, width: f32) -> R
         metrics.font(Size::Middle),
         color,
     );
-    if response.has_focus() && metrics.focus_outline {
-        paint_focus(ui, rect.shrink(2.0));
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), selected, label));
     ui.ctx()
@@ -3843,18 +3783,6 @@ fn lock_navigation_arrows(ui: &Ui, response: &Response, vertical: bool) {
             },
         );
     });
-}
-
-/// Draw the Ant Design keyboard outline. Example: the focused menu row has a 2-point ring.
-fn paint_focus(ui: &Ui, rect: Rect) {
-    let theme = Theme::current(ui);
-    let radius = ThemeMetrics::current(ui).radius(Size::Small);
-    ui.painter().rect_stroke(
-        rect.expand(1.0),
-        radius,
-        Stroke::new(3.0, theme.primary.background_active),
-        StrokeKind::Outside,
-    );
 }
 
 /// Move inside a one-based page range. The stored page changes only on selection.
@@ -4842,13 +4770,8 @@ fn page_control(
             },
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(2.0, theme.primary.border_hover),
-            StrokeKind::Outside,
-        );
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect, radius);
     }
     if let PaginationItemRender::Paint { painter: paint, .. } = content {
         if ui.is_rect_visible(rect) {
@@ -4866,20 +4789,15 @@ fn page_control(
             IconStyle::Outlined,
         )
     }) {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(
-                rect.center(),
-                egui::Vec2::splat(if jump && !response.hovered() {
-                    20.0
-                } else {
-                    12.0
-                }),
-            ),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
+            rect.center(),
+            if jump && !response.hovered() {
+                20.0
+            } else {
+                12.0
             },
+            color,
         );
     } else {
         let mut format = egui::text::TextFormat::simple(font, color);
@@ -4992,14 +4910,7 @@ pub fn steps(ui: &mut Ui, labels: &[&str], current: &mut usize) -> bool {
             .then(|| OfficialIcon::find("check", IconStyle::Outlined))
             .flatten()
         {
-            check.paint(
-                ui,
-                Rect::from_center_size(center, vec2(14.0, 14.0)),
-                IconColors {
-                    primary: glyph,
-                    secondary: Color32::TRANSPARENT,
-                },
-            );
+            check.paint_centered(ui, center, 14.0, glyph);
         } else {
             painter.text(
                 center,
@@ -5041,8 +4952,8 @@ pub fn steps(ui: &mut Ui, labels: &[&str], current: &mut usize) -> bool {
                 painter.hline(start..=start + rail_width, center.y, stroke);
             }
         }
-        if metrics.focus_outline && response.has_focus() {
-            paint_focus(ui, item);
+        if response.has_focus() {
+            crate::theme::focus_ring(ui, item, metrics.radius(Size::Small));
         }
         response.widget_info(|| {
             WidgetInfo::selected(
@@ -6618,7 +6529,6 @@ fn paint_tab(
     placement: TabPlacement,
 ) {
     let theme = Theme::current(ui);
-    let metrics = ThemeMetrics::current(ui);
     let tokens = ComponentTokens::current(ui).tabs.unwrap_or_default();
     let size = heading.galley.size();
     let enabled = response.enabled() && !item.disabled;
@@ -6638,32 +6548,23 @@ fn paint_tab(
     }
     let mut text_at = pos2(rect.left() + padding, rect.center().y - size.y * 0.5);
     if let Some(icon) = item.icon {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(
-                pos2(text_at.x + icon_size * 0.5, rect.center().y),
-                vec2(icon_size, icon_size),
-            ),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
+            pos2(text_at.x + icon_size * 0.5, rect.center().y),
+            icon_size,
+            color,
         );
         text_at.x += icon_size + 12.0;
     }
     ui.painter()
         .galley_with_override_text_color(text_at, heading.galley.clone(), color);
-    if response.has_focus() && metrics.focus_outline {
-        ui.painter().rect_stroke(
-            if card {
-                rect.shrink(3.0)
-            } else {
-                Rect::from_min_size(text_at, size).expand2(vec2(1.0, 2.0))
-            },
-            0,
-            Stroke::new(3.0, theme.primary.background_active),
-            StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        let target = if card {
+            rect.shrink(4.0)
+        } else {
+            Rect::from_min_size(text_at, size).expand2(vec2(0.0, 1.0))
+        };
+        crate::theme::focus_ring(ui, target, 0);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(if enabled {
@@ -6772,17 +6673,14 @@ fn tab_operation(
                 },
             )
         };
-        icon.paint(
-            ui,
-            Rect::from_center_size(rect.center(), vec2(size, size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint_centered(ui, rect.center(), size, color);
     }
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        paint_focus(ui, rect.shrink(3.0));
+    if response.has_focus() {
+        crate::theme::focus_ring(
+            ui,
+            rect.shrink(3.0),
+            ThemeMetrics::current(ui).radius(Size::Small),
+        );
     }
     response.clicked()
 }
@@ -6792,10 +6690,8 @@ fn tab_operation(
 struct TabsMoreState {
     /// Most recently displayed visibility.
     open: bool,
-    /// Whether the pointer has completed the hover delay.
-    hovered: bool,
-    /// Time at which the current hover entry or exit takes effect.
-    hover_deadline: Option<f64>,
+    /// Pointer presence after the enter and leave delays.
+    hover: crate::hover_delay::HoverDelay,
     /// Whether the focus trigger was active during the last frame.
     focused: bool,
     /// Keep the list open while the keyboard moves focus out of the button.
@@ -6808,36 +6704,6 @@ struct TabsMoreState {
     context_point: Option<egui::Pos2>,
     /// Progress of the opening or closing motion.
     motion: tabs_motion::TabsPopupMotion,
-}
-
-impl TabsMoreState {
-    /// Commit a delayed hover transition. Example: re-entering during the exit delay keeps the menu open.
-    fn update_hover(
-        &mut self,
-        ui: &Ui,
-        options: TabsMore<'_>,
-        now: f64,
-        inside: bool,
-    ) -> Option<bool> {
-        if inside == self.hovered {
-            self.hover_deadline = None;
-            return None;
-        }
-        let delay = if inside {
-            options.mouse_enter_delay
-        } else {
-            options.mouse_leave_delay
-        };
-        let deadline = *self.hover_deadline.get_or_insert(now + delay.as_secs_f64());
-        if now < deadline {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(deadline - now));
-            return None;
-        }
-        self.hovered = inside;
-        self.hover_deadline = None;
-        Some(inside)
-    }
 }
 
 /// Show the hidden labels in a keyboard-operable list. Example: choosing Reports reveals its tab.
@@ -6859,21 +6725,19 @@ fn tab_overflow(
         .icon
         .or_else(|| OfficialIcon::find("ellipsis", IconStyle::Outlined))
     {
-        icon.paint(
+        icon.paint_centered(
             ui,
-            Rect::from_center_size(rect.center(), vec2(14.0, 14.0)),
-            IconColors {
-                primary: if ui.is_enabled() {
-                    theme.text
-                } else {
-                    theme.muted
-                },
-                secondary: Color32::TRANSPARENT,
+            rect.center(),
+            14.0,
+            if ui.is_enabled() {
+                theme.text
+            } else {
+                theme.muted
             },
         );
     }
-    if metrics.focus_outline && button.has_focus() {
-        paint_focus(ui, rect.shrink(5.0));
+    if button.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(5.0), metrics.radius(Size::Small));
     }
     let mut state = ui
         .data(|data| data.get_temp::<TabsMoreState>(id))
@@ -6892,7 +6756,13 @@ fn tab_overflow(
     let hover = is_trigger(PopupTrigger::Hover) && (button.contains_pointer() || over_panel);
     let focus = is_trigger(PopupTrigger::Focus) && button.has_focus();
     let open = button.enabled() && options.open.unwrap_or(state.open);
-    let hover_change = state.update_hover(ui, options, now, hover);
+    let hover_change = state.hover.update(
+        ui.ctx(),
+        now,
+        hover,
+        options.mouse_enter_delay,
+        options.mouse_leave_delay,
+    );
     let focus_change = (focus != state.focused).then_some(focus);
     state.focused = focus;
     let mut requested = None;
@@ -7050,7 +6920,7 @@ fn tab_overflow_row(
     let metrics = ThemeMetrics::current(ui);
     let font = metrics.font(Size::Middle);
     let enabled = ui.is_enabled() && !item.disabled;
-    let (_, row) = ui.allocate_space(vec2(width, font.size * (22.0 / 14.0) + 8.0));
+    let (_, row) = ui.allocate_space(vec2(width, ThemeMetrics::line_height(font.size) + 8.0));
     let mut label = row;
     let close_rect = (enabled && editable && item.closable && width >= 52.0).then(|| {
         let rect =
@@ -7096,21 +6966,19 @@ fn tab_overflow_row(
             .close_icon
             .or_else(|| OfficialIcon::find("close", IconStyle::Outlined))
         {
-            icon.paint(
+            icon.paint_centered(
                 ui,
-                Rect::from_center_size(rect.center(), vec2(12.0, 12.0)),
-                IconColors {
-                    primary: if close.hovered() {
-                        theme.primary.hover
-                    } else {
-                        theme.secondary_text()
-                    },
-                    secondary: Color32::TRANSPARENT,
+                rect.center(),
+                12.0,
+                if close.hovered() {
+                    theme.primary.hover
+                } else {
+                    theme.secondary_text()
                 },
             );
         }
-        if close.has_focus() && metrics.focus_outline {
-            paint_focus(ui, rect);
+        if close.has_focus() {
+            crate::theme::focus_ring(ui, rect, metrics.radius(Size::Small));
         }
         close.clicked()
     });
@@ -7134,7 +7002,7 @@ fn nav_label(
         .painter()
         .layout_no_wrap(label.to_owned(), font, theme.text);
     let galley_size = galley.size();
-    let line_height = metrics.font(Size::Middle).size * (22.0 / 14.0);
+    let line_height = ThemeMetrics::line_height(metrics.font(Size::Middle).size);
     let height = match role {
         Role::MenuItem => (metrics.height(Size::Large) * 1.15).round(),
         Role::Label => line_height,
@@ -7181,8 +7049,8 @@ fn nav_label(
             Stroke::new(2.0, theme.primary.normal),
         );
     }
-    if enabled && metrics.focus_outline && response.has_focus() {
-        paint_focus(ui, rect.shrink(2.0));
+    if enabled && response.has_focus() {
+        crate::theme::focus_ring(ui, rect.shrink(2.0), metrics.radius(Size::Small));
     }
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), active, label));
     if role == Role::Link {

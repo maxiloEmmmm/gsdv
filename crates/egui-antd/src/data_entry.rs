@@ -80,14 +80,3 @@ fn data_text(ui: &mut egui::Ui, value: impl AsRef<str>, muted: bool) -> egui::Re
         value,
     )
 }
-
-/// Allocate and paint an accessible text run with a metrics-derived font.
-/// Example: `paint_text(ui, "Required", error, metrics.font(Size::Middle))` -> labeled response.
-fn paint_text(
-    ui: &mut egui::Ui,
-    value: impl AsRef<str>,
-    color: egui::Color32,
-    font: egui::FontId,
-) -> egui::Response {
-    crate::paint_text(ui, value, font, color)
-}

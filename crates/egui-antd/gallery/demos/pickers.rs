@@ -2,13 +2,14 @@ use egui::{Align, Color32, ScrollArea, Ui};
 use egui_antd::{
     Branch, Button, CalendarLocale, CalendarMode, CalendarOptions, Date, DatePanel,
     DatePickerOptions, InputNumberOptions, OptionItem, RemoteSelect, SelectOptions,
-    SelectRemoteOption, SelectRequest, SelectValue, SliderMark, SliderOptions, TextKind, Theme,
-    Time, TimePickerOptions, anchor_with_active, auto_complete, breadcrumb, calendar_with,
-    cascader, checkbox, collapse, color_picker, date_picker, date_picker_input, date_picker_panel,
-    date_range_picker, dropdown, input_number, input_number_with, mentions, menu, pagination,
-    paint_text, radio, rate, segmented, select, select_multiple, select_remote, select_tags,
-    select_with, slider, slider_range, slider_with, steps, switch, tabs_optional, time_picker,
-    time_picker_input, time_range_picker, tree, tree_select, typography,
+    SelectPresentation, SelectRemoteOption, SelectRequest, SelectValue, SliderMark, SliderOptions,
+    TextKind, Theme, Time, TimePickerOptions, anchor_with_active, auto_complete, breadcrumb,
+    calendar_with, cascader, checkbox, collapse, color_picker, date_picker, date_picker_input,
+    date_picker_panel, date_range_picker, dropdown, input_number, input_number_with, mentions,
+    menu, pagination, paint_text, radio, rate, segmented, select, select_multiple, select_remote,
+    select_tags_configured, select_with, slider, slider_range, slider_with, steps, switch,
+    tabs_optional, time_picker, time_picker_input, time_range_picker, tree, tree_select,
+    typography,
 };
 
 #[path = "color_examples.rs"]
@@ -1066,14 +1067,7 @@ fn menu_presentation_demo(ui: &mut Ui) {
             if state.expanded { "minus" } else { "plus" },
             IconStyle::Outlined,
         ) {
-            icon.paint(
-                ui,
-                state.rect,
-                IconColors {
-                    primary: state.color,
-                    secondary: egui::Color32::TRANSPARENT,
-                },
-            );
+            icon.paint(ui, state.rect, IconColors::solid(state.color));
         }
     };
     let popup = |ui: &mut Ui, branch: MenuPopupContext<'_>, menu: &mut dyn FnMut(&mut Ui)| {
@@ -2346,7 +2340,7 @@ fn select_demo(ui: &mut Ui) {
     });
     egui_antd::divider(ui, None);
     with_state(ui, "tags", vec!["Design".to_owned()], |ui, values| {
-        select_tags(
+        select_tags_configured(
             ui,
             ui.scope_id().with("tags-option"),
             "Tags",
@@ -2361,9 +2355,12 @@ fn select_demo(ui: &mut Ui) {
                 },
             ],
             values,
-            &[',', ';'],
             SelectOptions {
                 allow_clear: true,
+                ..Default::default()
+            },
+            SelectPresentation {
+                token_separators: &[",", ";"],
                 ..Default::default()
             },
         );

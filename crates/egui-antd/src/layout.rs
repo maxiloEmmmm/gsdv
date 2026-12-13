@@ -154,21 +154,6 @@ pub fn affix_in_scroll<R>(
     }
 }
 
-/// Draw a viewport-anchored action. Example: `float_button(ctx, id, "Help").clicked()`.
-pub fn float_button(ctx: &Context, id: Id, label: &str) -> Response {
-    float_button_with(
-        ctx,
-        id,
-        label,
-        FloatButtonOptions {
-            icon: OfficialIcon::find("file-text", IconStyle::Outlined),
-            tooltip: Some(label),
-            primary: true,
-            ..Default::default()
-        },
-    )
-}
-
 /// Draw a horizontal rule with an optional centered title. Example: `divider(ui, Some("Details"))`.
 pub fn divider(ui: &mut Ui, label: Option<&str>) {
     if let Some(label) = label {
@@ -1105,7 +1090,7 @@ pub fn layout_sider_configured(
     let theme = Theme::current(ui);
     let edge_size = metrics.height(crate::Size::Large);
     let fill = if options.dark {
-        egui::Color32::from_rgb(0, 21, 41)
+        theme.dark_nav_fill
     } else {
         theme.surface
     };
@@ -1277,13 +1262,8 @@ pub fn layout_sider_configured(
         } else {
             toggle.has_focus() && ui.data(|data| data.get_temp(focus_id).unwrap_or(false))
         };
-        if keyboard_focus && metrics.focus_outline {
-            ui.painter().rect_stroke(
-                toggle.rect,
-                radius,
-                Stroke::new(2.0, theme.primary.border_hover),
-                egui::StrokeKind::Inside,
-            );
+        if keyboard_focus {
+            crate::theme::focus_ring(ui, toggle.rect, radius);
         }
     }
     LayoutSiderOutput {
@@ -2683,13 +2663,8 @@ fn paint_collapse_button(ui: &Ui, button: &SplitterCollapseButton<'_>) {
             );
         }
     }
-    if response.has_focus() && ThemeMetrics::current(ui).focus_outline {
-        ui.painter().rect_stroke(
-            rect,
-            2,
-            Stroke::new(2.0, theme.primary.border_hover),
-            egui::StrokeKind::Outside,
-        );
+    if response.has_focus() {
+        crate::theme::focus_ring(ui, rect, 2);
     }
 }
 

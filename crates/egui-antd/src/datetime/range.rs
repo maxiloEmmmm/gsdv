@@ -1,7 +1,7 @@
 use chrono::{Datelike, Months};
 use egui::{
-    Align2, Color32, CursorIcon, Id, Popup, PopupCloseBehavior, Rect, Response, Role, Sense,
-    Stroke, Ui, WidgetInfo, pos2, vec2,
+    Align2, CursorIcon, Id, Popup, PopupCloseBehavior, Rect, Response, Role, Sense, Stroke, Ui,
+    WidgetInfo, pos2, vec2,
 };
 
 use super::{
@@ -19,7 +19,7 @@ use super::{
     time_panel_width,
 };
 use crate::{
-    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics,
+    IconStyle, OfficialIcon, Size, Theme, ThemeMetrics,
     selection::{PickerOption, picker_option, picker_scroll},
 };
 
@@ -1332,7 +1332,9 @@ impl RangeInput {
             child.set_clip_rect(slot.intersect(ui.clip_rect()));
             separator(&mut child);
         } else {
-            range_icon(ui, "swap-right", IconStyle::Outlined, middle, 14.0, affix);
+            if let Some(icon) = OfficialIcon::find("swap-right", IconStyle::Outlined) {
+                icon.paint_centered(ui, middle, 14.0, affix);
+            }
         }
         let clearing = allow_clear && self.enabled && hovered && values.iter().any(Option::is_some);
         self.appearance.paint_suffix(
@@ -1390,26 +1392,5 @@ impl RangeInput {
             response.mark_changed();
         }
         response
-    }
-}
-
-/// Paint an official range affix icon. Example: swap-right separates the date inputs.
-fn range_icon(
-    ui: &Ui,
-    name: &str,
-    style: IconStyle,
-    center: egui::Pos2,
-    size: f32,
-    color: Color32,
-) {
-    if let Some(icon) = OfficialIcon::find(name, style) {
-        icon.paint(
-            ui,
-            Rect::from_center_size(center, vec2(size, size)),
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
     }
 }

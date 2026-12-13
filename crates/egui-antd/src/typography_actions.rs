@@ -526,14 +526,7 @@ fn edit_typography(
             vec2(14.0, 14.0),
         );
         let theme = Theme::current(ui);
-        icon.paint(
-            ui,
-            icon_rect,
-            IconColors {
-                primary: theme.secondary_text(),
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint(ui, icon_rect, IconColors::solid(theme.secondary_text()));
     }
     let commit = (save || response.lost_focus()) && !cancel;
     if response.changed() {
@@ -728,14 +721,7 @@ fn paint_action(ui: &Ui, id: Id, rect: Rect, action: &Action<'_>, theme: Theme) 
             color
         };
         let bounds = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
-        icon.paint(
-            ui,
-            bounds,
-            IconColors {
-                primary: color,
-                secondary: Color32::TRANSPARENT,
-            },
-        );
+        icon.paint(ui, bounds, IconColors::solid(color));
     }
     response
 }

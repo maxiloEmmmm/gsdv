@@ -453,7 +453,7 @@ impl Widget for Input<'_> {
             .or(tokens.padding_inline)
             .unwrap_or(if size == Size::Small { 7 } else { 11 });
         let padding = padding.min(127) as i8;
-        let line_height = (font.size * 22.0 / 14.0).round();
+        let line_height = ThemeMetrics::line_height(font.size).round();
         let textarea_padding = if self.auto_size.is_some() {
             ((metrics.height(size) - line_height) * 0.5)
                 .max(1.0)
@@ -500,7 +500,7 @@ impl Widget for Input<'_> {
         };
         let count_below = self.show_count && self.rows.is_some();
         let count_height = if count_below {
-            (font.size * 22.0 / 14.0).round()
+            ThemeMetrics::line_height(font.size).round()
         } else {
             0.0
         };
@@ -876,14 +876,9 @@ impl Widget for Input<'_> {
                 }
             };
             paint_clear(ui, clear_rect.center(), &theme, ink, self.clear_icon);
-            if clear_focused && metrics.focus_outline {
+            if clear_focused {
                 let icon = Rect::from_center_size(clear_rect.center(), vec2(12.0, 12.0));
-                ui.painter().rect_stroke(
-                    icon.expand(1.0),
-                    metrics.radius(Size::Small),
-                    Stroke::new(1.0, theme.primary.background_active),
-                    StrokeKind::Outside,
-                );
+                crate::theme::focus_ring(ui, icon, metrics.radius(Size::Small));
             }
             if clear.clicked() {
                 self.value.clear();
