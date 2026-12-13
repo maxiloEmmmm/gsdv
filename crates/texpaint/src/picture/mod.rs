@@ -62,18 +62,6 @@ pub struct PictureImage {
     pub missing_glyphs: usize,
 }
 
-impl PictureImage {
-    /// The ink's pixel box `[x0, y0, x1, y1]` relative to the reference
-    /// point's pixel corner (x1, y1 exclusive), `None` without ink.
-    /// Example: a 10×4 image with origin `(2, 3)` -> `[-2, -3, 8, 1]`.
-    pub fn ink_box(&self) -> Option<[i32; 4]> {
-        (self.width > 0 && self.height > 0).then(|| {
-            let (ox, oy) = self.origin;
-            [-ox, -oy, self.width as i32 - ox, self.height as i32 - oy]
-        })
-    }
-}
-
 /// Renders a picture's instructions: `ops` from `texmath::pgf::parse`,
 /// `fonts` the box's fonts (`MathBox::fonts`), `px_per_sp` pixels per
 /// TeX scaled point (e.g. `4.0 / 65536.0` for 4 px/pt). Fails without

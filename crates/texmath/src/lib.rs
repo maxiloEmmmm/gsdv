@@ -8,8 +8,7 @@
 //!   the same document ([`Engine::typeset`]); [`Engine::begin_document`]
 //!   and fatal errors restore the snapshot.
 //! - [`MathBox`]: the box tree with positions in sp; [`MathBox::draw_list`]
-//!   flattens it into glyphs and rules, [`MathBox::hit`] finds the node at
-//!   a point.
+//!   flattens it into glyphs and rules.
 //! - [`MathError`]: `Incomplete`, `Error` or `Fatal`, with TeX's message,
 //!   help and the position in the source.
 //! - [`build_format`]: INITEX in memory, dumping the format (`latex.fmt`)
@@ -24,7 +23,6 @@ mod draw;
 mod engine;
 mod extract;
 mod format;
-mod hit;
 mod mathbox;
 pub mod pgf;
 mod placement;
@@ -38,7 +36,6 @@ pub use classify::{
 pub use draw::DrawItem;
 pub use engine::{Engine, INTERRUPTED};
 pub use format::{FormatError, build_format};
-pub use hit::Hit;
 pub use mathbox::{Font, LeaderContent, LeaderKind, Leaders, MathBox, Node, NodeKind, OtherKind};
 pub use placement::Mode;
 pub use rtex::host::MemFiles;
