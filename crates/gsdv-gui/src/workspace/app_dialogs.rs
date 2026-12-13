@@ -3922,9 +3922,37 @@ fn about_dialog_content(ui: &mut Ui, language: AppLanguage) {
                 tr("Design"),
                 tr("Light desktop workspace, dense navigation, shallow borders, and keyboard-first routing."),
             );
+            open_source_licenses(ui, language);
             ui.add_space(8.0);
             typography(ui, TextKind::Secondary, APP_COPYRIGHT);
         });
+}
+
+/// About's "Open-source licenses" entry: the notice of the TeX files and
+/// fonts that gsdv embeds (`texbundle::THIRD_PARTY`) and every license
+/// text (`texbundle::LICENSES`), each collapsed under its own header; OFL
+/// 1.1 and the Unicode license ask for them to travel with every copy.
+/// Example: click "Open-source licenses" -> "THIRD_PARTY.md" and 11
+/// license headers; click "OFL-1.1-amsfonts.txt" -> its text.
+fn open_source_licenses(ui: &mut Ui, language: AppLanguage) {
+    let id = egui::Id::unique("about_open_source_licenses");
+    egui_antd::collapse(ui, id, i18n::text(language, "Open-source licenses"), |ui| {
+        typography(
+            ui,
+            TextKind::Secondary,
+            i18n::text(
+                language,
+                "Formulas and TikZ pictures use these bundled TeX files and fonts.",
+            ),
+        );
+        let notices = std::iter::once(("THIRD_PARTY.md", texbundle::THIRD_PARTY))
+            .chain(texbundle::LICENSES.iter().copied());
+        for (name, text) in notices {
+            egui_antd::collapse(ui, id.with(name), name, |ui| {
+                ui.label(egui::RichText::new(text).monospace());
+            });
+        }
+    });
 }
 
 fn about_row(ui: &mut Ui, label: &str, value: &str) {

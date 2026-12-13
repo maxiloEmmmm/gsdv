@@ -108,12 +108,12 @@ package or license changes. With the current inputs, steps 1–4 reproduce
 |---|---|
 | `mem_files()` | the tree as `texmath::MemFiles` |
 | `latex_format(&files)` | INITEX in memory → `latex.fmt` bytes (≈ 0.18 s) |
-| `snapshot()` | both, then `Snapshot::new(fmt, files, DEFAULT_PREAMBLE)` |
+| `snapshot()` | the process's one `latex_format(&mem_files())` (built on first use, shared with `tikz_snapshot()`), then `Snapshot::new(fmt, files, DEFAULT_PREAMBLE)` |
 | `tikz_files()` | `mem_files()` plus the PGF/TikZ files |
 | `tikz_snapshot()` | the same format, then `Snapshot::new(fmt, tikz_files(), TIKZ_PREAMBLE)` |
 | `compressed_len()`, `tikz_compressed_len()` | embedded sizes of the two streams |
 | `pfb(tfm)` | the Type 1 font of a TFM name, or `None` |
-| `THIRD_PARTY`, `LICENSES` | the notices, for an About view |
+| `THIRD_PARTY`, `LICENSES` | the notices; gsdv shows them in About → Open-source licenses |
 
 ## Acceptance (`tests/e2e/third_party/texbundle_corpus.sh`)
 
