@@ -1,11 +1,14 @@
 //! 公式的绘制入口 [`paint_formula`]（行内与块公式共用）：按物理像素对齐画公式纹理
-//! （`math_raster`），纹理还没有时收集光栅请求、什么都不画；悬停显示源码，点击复制 `$源码$`。
+//! （`math_raster`）；当前参数的纹理还没有时收集光栅请求，其间沿用同一公式的旧纹理（从没有过才不画）；
+//! 悬停显示源码，点击复制 `$源码$`。
 //!
 //! 一次预览绘制用一个 [`MathPaint`]：文档的公式状态、app 的纹理缓存（只读），以及这次绘制收集的
 //! 光栅请求（调用方在 `!ctx.will_discard()` 时投递成 `AppEvent::MathRaster`）。
 
 use crate::workspace::markdown_math::MarkdownMath;
-use crate::workspace::math_raster::{MathRasters, Raster, RasterKey, RasterParams, RasterRequest};
+use crate::workspace::math_raster::{
+    MathRasters, Raster, RasterKey, RasterLayer, RasterParams, RasterRequest,
+};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Ui, Vec2,
     WidgetInfo, epaint::FontColorTransferFunction,
@@ -133,9 +136,11 @@ impl FormulaSource<'_> {
 
 /// 在 `origin`（公式参考点 = 基线左端，屏幕坐标，先取整到物理像素）画一条公式；`scale` 是每 TeX pt 的
 /// egui point 数（正文字号 / 10），`tint` 是所在文字颜色（正文颜色层用它着色）。
-/// 不可见时什么都不做；可见但纹理还没有时收集光栅请求（在途的不重复）。
+/// 不可见时什么都不做；可见但当前参数的纹理还没有时收集光栅请求（在途的不重复），并沿用这条公式
+/// 最近一次的纹理（主题、缩放切换时不闪空白；位置按新旧缩放换算）。
 /// 悬停显示源码（缺字形、太大时附说明），点击复制 `$源码$` / `$$源码$$`。
-/// 示例：`x^2` 的纹理已就绪 -> 一个贴图矩形，左下对齐基线；刚排好 -> 一条请求，本帧不画。
+/// 示例：`x^2` 的纹理已就绪 -> 一个贴图矩形，左下对齐基线；刚排好 -> 一条请求，本帧不画；
+/// 切换主题 -> 一条请求，本帧画旧纹理。
 pub(crate) fn paint_formula(
     ui: &Ui,
     painter: &Painter,
@@ -171,22 +176,7 @@ pub(crate) fn paint_formula(
     let mut hit = box_rect;
     match raster {
         Some(Raster::Ready { layers, .. }) => {
-            hit = Rect::NOTHING;
-            for layer in layers {
-                let min =
-                    origin + Vec2::new(layer.offset_px[0] as f32, layer.offset_px[1] as f32) / ppp;
-                let rect = Rect::from_min_size(
-                    min,
-                    Vec2::new(layer.size_px[0] as f32, layer.size_px[1] as f32) / ppp,
-                );
-                let color = if layer.follows_text {
-                    tint
-                } else {
-                    Color32::WHITE
-                };
-                painter.image(layer.texture.id(), rect, FULL_UV, color);
-                hit = hit.union(rect);
-            }
+            hit = paint_layers(painter, layers, origin, 1.0 / ppp, tint);
         }
         Some(Raster::TooLarge { .. } | Raster::Failed) => {}
         None => {
@@ -196,6 +186,11 @@ pub(crate) fn paint_formula(
                     params,
                     formula: formula.clone(),
                 });
+            }
+            // 新参数的纹理在途：沿用旧纹理（位置按新旧缩放换算），不闪空白。
+            if let Some((layers, old)) = math.rasters.stale(formula.id, math.pass) {
+                let points_per_px = scale / (old.scale * old.ppp);
+                hit = paint_layers(painter, layers, origin, points_per_px, tint);
             }
         }
     }
@@ -221,6 +216,35 @@ pub(crate) fn paint_formula(
         }
         ui.label(RichText::new("click to copy").small().weak());
     });
+}
+
+/// 在 `origin`（参考点）画一组纹理层，`points_per_px` 把纹理像素换成 point（当前参数时 = 1 / ppp）；
+/// 正文颜色层用 `tint` 着色，显式颜色层用白色。返回各层的并集矩形。
+/// 示例：一层 20×10 px、偏移 `(-1, -8)`、ppp 2 -> 矩形 `origin + (-0.5, -4)`，大小 10×5。
+fn paint_layers(
+    painter: &Painter,
+    layers: &[RasterLayer],
+    origin: Pos2,
+    points_per_px: f32,
+    tint: Color32,
+) -> Rect {
+    let mut union = Rect::NOTHING;
+    for layer in layers {
+        let min = origin
+            + Vec2::new(layer.offset_px[0] as f32, layer.offset_px[1] as f32) * points_per_px;
+        let rect = Rect::from_min_size(
+            min,
+            Vec2::new(layer.size_px[0] as f32, layer.size_px[1] as f32) * points_per_px,
+        );
+        let color = if layer.follows_text {
+            tint
+        } else {
+            Color32::WHITE
+        };
+        painter.image(layer.texture.id(), rect, FULL_UV, color);
+        union = union.union(rect);
+    }
+    union
 }
 
 /// 光栅结果的附加说明。示例：缺 2 个字形 -> `"2 glyphs missing from the bundled fonts"`；正常 -> `None`。

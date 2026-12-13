@@ -10,6 +10,8 @@
 //! - 颜色：`None` 层（正文颜色）是白色 + alpha，绘制时用所在文字颜色着色；显式颜色层（`\colorbox` 等）
 //!   直接烘进预乘纹理，着色用白色。
 //! - 纹理按 `Formula::id` 归属，公式被丢掉（`Weak` 失效）后它的纹理在下次存入时清掉。
+//! - 换参数（主题、缩放、像素比）后新纹理在途时，绘制路径沿用同一公式最近一次的纹理
+//!   （[`MathRasters::stale`]，按新旧缩放换算位置），不闪空白；从没有过纹理的公式才什么都不画。
 
 use crate::workspace::math_paint::{Formula, FormulaSize};
 use eframe::egui::{
@@ -139,14 +141,18 @@ struct Entry {
     last_used: Cell<u64>,
     /// 所属公式；失效后条目可清掉。
     formula: Weak<Formula>,
+    /// 光栅时的参数（沿用旧纹理时换算位置）。
+    params: RasterParams,
 }
 
 /// app 唯一的公式纹理缓存与在途光栅表。
 pub(crate) struct MathRasters {
     /// 已光栅的。
     entries: HashMap<RasterKey, Entry>,
-    /// 正在光栅的（去重），附所属公式。
-    in_flight: HashMap<RasterKey, Weak<Formula>>,
+    /// 正在光栅的（去重），附所属公式与参数。
+    in_flight: HashMap<RasterKey, (Weak<Formula>, RasterParams)>,
+    /// 每条公式最近一次存入的纹理（`Formula::id` -> 键），新参数的纹理在途时沿用。
+    latest: HashMap<u64, RasterKey>,
     /// `entries` 的总字节数。
     bytes: usize,
     /// 字形轮廓来源：内嵌 Type 1 字体（第一次用到某字体时解析）。
@@ -159,6 +165,7 @@ impl Default for MathRasters {
         MathRasters {
             entries: HashMap::new(),
             in_flight: HashMap::new(),
+            latest: HashMap::new(),
             bytes: 0,
             fonts: Arc::new(FontStore::new(|tfm| texbundle::pfb(tfm).map(Cow::Borrowed))),
         }
@@ -173,6 +180,17 @@ impl MathRasters {
         Some(&entry.raster)
     }
 
+    /// 公式 `formula` 最近一次存入的纹理层与它的光栅参数（新参数的纹理在途时绘制路径沿用它），
+    /// 并记下这一 pass 用过它。示例：亮色纹理已有、暗色在途 -> `Some((亮色层, 亮色参数))`；从没光栅过 -> `None`。
+    pub(crate) fn stale(&self, formula: u64, pass: u64) -> Option<(&[RasterLayer], RasterParams)> {
+        let entry = self.entries.get(self.latest.get(&formula)?)?;
+        let Raster::Ready { layers, .. } = &entry.raster else {
+            return None;
+        };
+        entry.last_used.set(pass);
+        Some((layers, entry.params))
+    }
+
     /// 这个键要不要请求光栅（既没有结果也不在途）。示例：刚请求过、结果未到 -> `false`。
     pub(crate) fn wants(&self, key: &RasterKey) -> bool {
         !self.entries.contains_key(key) && !self.in_flight.contains_key(key)
@@ -184,8 +202,10 @@ impl MathRasters {
         let mut out = Vec::new();
         for request in requests {
             if self.wants(&request.key) {
-                self.in_flight
-                    .insert(request.key, Arc::downgrade(&request.formula));
+                self.in_flight.insert(
+                    request.key,
+                    (Arc::downgrade(&request.formula), request.params),
+                );
                 out.push(request);
             }
         }
@@ -201,7 +221,7 @@ impl MathRasters {
     /// 淘汰到预算内（`pass` 与前一 pass 用过的不淘汰）。返回是否存入（存入后需要重画）。
     /// 示例：预算满、新纹理 1 MB -> 最久没画过的条目被释放，返回 `true`。
     pub(crate) fn accept(&mut self, key: RasterKey, raster: Raster, pass: u64) -> bool {
-        let Some(formula) = self.in_flight.remove(&key) else {
+        let Some((formula, params)) = self.in_flight.remove(&key) else {
             return false;
         };
         if formula.strong_count() == 0 {
@@ -210,6 +230,9 @@ impl MathRasters {
         self.entries
             .retain(|_, entry| entry.formula.strong_count() > 0);
         let bytes = raster.bytes();
+        if matches!(raster, Raster::Ready { .. }) {
+            self.latest.insert(key.formula, key);
+        }
         self.entries.insert(
             key,
             Entry {
@@ -217,12 +240,15 @@ impl MathRasters {
                 bytes,
                 last_used: Cell::new(pass),
                 formula,
+                params,
             },
         );
         self.bytes = self.entries.values().map(|entry| entry.bytes).sum();
         if self.bytes > BUDGET_BYTES {
             self.evict(pass);
         }
+        let entries = &self.entries;
+        self.latest.retain(|_, key| entries.contains_key(key));
         true
     }
 
