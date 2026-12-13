@@ -4,9 +4,11 @@ Usage: python3 -I crates/texbundle/tools/manifest.py ASSETS DL
   ASSETS  crates/texbundle/assets (after populate.sh)
   DL      fetch.sh's directory: every TFM must be sha256-identical to one
           in the CTAN archives there (cm, amsfonts, latex-fonts, rsfs-tl),
-          which names its package and upstream.
--> ASSETS/MANIFEST.tsv, "N rows"; exits with a message when a TFM has no
-upstream copy.
+          which names its package and upstream; every pgf file in
+          ASSETS/tikz to the file of DL/pgf at its path in
+          crates/texmath/tex/tikz-files.txt.
+-> ASSETS/MANIFEST.tsv, "N rows"; exits with a message when a TFM or a
+pgf file has no upstream copy.
 
 Package and license facts for the LaTeX sources are the table PKG below
 (from TeX Live's tlpdb catalogue-license and the files' headers); a new
@@ -19,6 +21,10 @@ if len(sys.argv) != 3:
     raise SystemExit("usage: manifest.py ASSETS DL")
 assets, DL = sys.argv[1], sys.argv[2]
 BUNDLE = "TeX Live 2022 svn r62885 (Tectonic default bundle v33)"
+# The TDS paths of the pgf files (texmath's record of what TIKZ_PREAMBLE opens).
+TIKZ_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../texmath/tex/tikz-files.txt")
+PGF_URL = "https://mirrors.ctan.org/install/graphics/pgf/base/pgf.tds.zip"
+PGF_LICENSE = "LPPL-1.3c (pgf: LPPL-1.3c and/or GPL-2, taken under LPPL; LICENSES/pgf.txt)"
 
 # source file -> (package, license, upstream)
 LATEX = ("latex-base", "LPPL-1.3c", "https://ctan.org/pkg/latex-base")
@@ -48,6 +54,7 @@ PKG = {
     "l3backend-dvips.def": ("l3backend", "LPPL-1.3c", "https://ctan.org/pkg/l3backend"),
     "hyphen.cfg": ("babel", "LPPL-1.3 or later (1.3c)", "https://ctan.org/pkg/babel"),
     "hyphen.tex": ("hyphen-base", "Knuth", "https://ctan.org/pkg/hyphen-base"),
+    "language.dat": ("hyphen-base", "public-domain (file header)", "https://ctan.org/pkg/hyphen-base"),
     "latex2e-first-aid-for-external-files.ltx": ("firstaid", "LPPL-1.3c", "https://ctan.org/pkg/firstaid"),
     "mathtools.sty": ("mathtools", "LPPL-1.3c", "https://ctan.org/pkg/mathtools"),
     "mhsetup.sty": ("mathtools", "LPPL-1.3c", "https://ctan.org/pkg/mathtools"),
@@ -87,6 +94,8 @@ def version(text, name):
         return "plain TeX patterns (Knuth)"
     if name == "UnicodeData.txt":
         return "Unicode 14.0.0"
+    if name == "language.dat":
+        return "TeX Live 2022, head up to the english block"
     if PKG.get(name, LATEX) == LATEX:
         return "LaTeX2e 2021-11-15 PL1"
     return "-"
@@ -136,7 +145,30 @@ for name in sorted(os.listdir(os.path.join(assets, "fonts"))):
     else:
         rows.append((f"fonts/{name}", "amsfonts", ver, "OFL-1.1", "https://mirrors.ctan.org/install/fonts/amsfonts.tds.zip", sha(p)))
 
-header = f"""# texbundle assets: every file unmodified, under its original name. Paths are relative to assets/.
+# pgf: name -> TDS path; each file equals CTAN's.
+tikz_paths = {}
+for line in open(TIKZ_LIST):
+    line = line.strip()
+    if line and not line.startswith("#"):
+        tikz_paths[os.path.basename(line)] = line
+rev = open(os.path.join(DL, "pgf/tex/generic/pgf/pgf.revision.tex")).read()
+pgf_version = "{} ({})".format(
+    re.search(r"\\def\\pgfversion\{([^}]*)\}", rev).group(1),
+    re.search(r"\\def\\pgfversiondate\{([^}]*)\}", rev).group(1),
+)
+tikz = os.path.join(assets, "tikz")
+for name in sorted(os.listdir(tikz)):
+    p = os.path.join(tikz, name)
+    if name not in tikz_paths:
+        raise SystemExit(f"tikz/{name}: not in {TIKZ_LIST}")
+    upstream = os.path.join(DL, "pgf", tikz_paths[name])
+    if not os.path.exists(upstream) or sha(upstream) != sha(p):
+        raise SystemExit(f"tikz/{name}: differs from {upstream}")
+    rows.append((f"tikz/{name}", "pgf", pgf_version, PGF_LICENSE, PGF_URL, sha(p)))
+if len(os.listdir(tikz)) != len(tikz_paths):
+    raise SystemExit(f"tikz/: {len(os.listdir(tikz))} files, {TIKZ_LIST} lists {len(tikz_paths)}")
+
+header = f"""# texbundle assets: every file unmodified (language.dat: its head, see below), under its original name. Paths are relative to assets/.
 # tex/: LaTeX sources and TFMs as TeX opens them (keys of texbundle::mem_files); fonts/: Type 1 fonts (texbundle::pfb).
 # Sources: {BUNDLE}, via `tectonic -X bundle cat`;
 #   the upstream column names the CTAN package (current versions there are newer; sha256 is of the bundled bytes).
@@ -146,7 +178,12 @@ header = f"""# texbundle assets: every file unmodified, under its original name.
 # Not bundled: mathrsfs.sty, ursfs.fd (jknappen, GPL-2): texmath's DEFAULT_PREAMBLE declares \\mathscr with the same NFSS
 #   calls instead (decision 2026-12-13). rsfs fonts are bundled: CTAN other-free, TeX Live collection-fontsrecommended,
 #   Debian main; the Type 1 README places the conversion in the public domain (the pfb /Notice line is conversion boilerplate).
+# language.dat: TeX Live's, cut after the english block (english hyphen.tex =usenglish =USenglish =american) as
+#   rtex_latex_format.sh cuts it; the only file not copied whole (public domain; the rest names unbundled patterns).
 # Map: TFM lcircle10 -> fonts/lcircle1.pfb, lcirclew10 -> fonts/lcirclew.pfb (amsfonts latxfont.map); others same stem.
+# tikz/: PGF/TikZ {pgf_version}, the files texmath's TIKZ_PREAMBLE and the TikZ corpus open (crates/texmath/tex/tikz-files.txt),
+#   flat under their names (keys of texbundle::tikz_files); sha256-identical to CTAN's {PGF_URL}
+#   (downloaded 2026-12-13). Only the TikZ snapshot reads them (separate archive; the formula snapshot does not inflate them).
 file\tpackage\tversion\tlicense\tupstream\tsha256
 """
 with open(os.path.join(assets, "MANIFEST.tsv"), "w") as f:

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verifies that TUI Markdown preview uses the shared low-luminance dark palette, and that it
 # parses with the shared options: bold closes beside full-width CJK punctuation (no literal `**`),
-# footnotes keep their reference and definition, and smart punctuation keeps every word.
+# footnotes keep their reference and definition, and smart punctuation keeps every word. Formulas
+# show a bold `[公式@gui]`, and a ```tikz block a bold `[TikZ@gui]` line instead of its source.
 # Example: bash tests/e2e/third_party/tui_markdown_colors.sh target/release/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -66,6 +67,12 @@ printf '%s\n' \
   'Code fixture `$HOME/x` stays code.' \
   '' \
   'Glued fixture $a$b stays text.' \
+  '' \
+  '```tikz' \
+  '\begin{tikzpicture}' \
+  '\draw[->] (0,0) -- node[above]{TikZ source fixture} (2,0);' \
+  '\end{tikzpicture}' \
+  '```' \
   '' \
   '[^n]: Footnote body fixture.' >"$workspace/README.md"
 
@@ -181,6 +188,21 @@ if rg -F -e '\frac' -e '\pi' -e '$x^2' -e '$$' <<<"$preview" >/dev/null; then
 fi
 LC_ALL=C rg -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[公式@gui]' "$raw_output" >/dev/null || {
   echo 'FAIL: [公式@gui] is not bold' >&2
+  exit 1
+}
+# TikZ: a ```tikz block is one bold `[TikZ@gui]` line (markdoc::tikz), never its source.
+rg -x -- ' *\[TikZ@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: ```tikz block is not a [TikZ@gui] line of its own' >&2
+  exit 1
+}
+if rg -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' <<<"$preview" >/dev/null; then
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: TUI shows TikZ source' >&2
+  exit 1
+fi
+LC_ALL=C rg -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[TikZ@gui]' "$raw_output" >/dev/null || {
+  echo 'FAIL: [TikZ@gui] is not bold' >&2
   exit 1
 }
 

@@ -144,6 +144,7 @@ impl GsdvGuiApp {
                                                         markdown_preview::PreviewRenderContext {
                                                             charts: Some(&mut chart_ctx),
                                                             math: Some(&math),
+                                                            tikz: Some(&view.markdown_tikz),
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics

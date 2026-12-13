@@ -38,6 +38,7 @@ pub const LICENSES: &[(&str, &str)] = &[
         "latex-fonts-legal.txt",
         include_str!("../assets/LICENSES/latex-fonts-legal.txt"),
     ),
+    ("pgf.txt", include_str!("../assets/LICENSES/pgf.txt")),
     (
         "rsfs-README.txt",
         include_str!("../assets/LICENSES/rsfs-README.txt"),

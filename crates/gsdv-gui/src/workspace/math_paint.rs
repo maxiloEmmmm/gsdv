@@ -9,6 +9,7 @@ use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_raster::{
     MathRasters, Raster, RasterKey, RasterLayer, RasterParams, RasterRequest,
 };
+use crate::workspace::math_service::{MathTarget, Typeset};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Ui, Vec2,
     WidgetInfo, epaint::FontColorTransferFunction,
@@ -16,6 +17,7 @@ use eframe::egui::{
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use texmath::MathBox;
 
 /// 每 pt 的 sp 数（TeX 的定点单位）。
@@ -65,6 +67,36 @@ impl Formula {
             height: pt(self.mbox.height()),
             depth: pt(self.mbox.depth()),
         }
+    }
+}
+
+impl Typeset for Formula {
+    const THREAD: &'static str = "texmath";
+    /// 文档预览、Live Panel 各一台。
+    const ENGINES: usize = 2;
+    const TIME_LIMIT: Duration = Duration::from_secs(2);
+
+    /// 公式快照（`DEFAULT_PREAMBLE`）。示例：-> `texbundle::snapshot()`。
+    fn snapshot() -> Result<texmath::Snapshot, texbundle::BundleError> {
+        texbundle::snapshot()
+    }
+
+    /// 示例：`Document { .. }` -> 0，`LivePanel { .. }` -> 1。
+    fn engine(target: &MathTarget) -> usize {
+        match target {
+            MathTarget::Document { .. } => 0,
+            MathTarget::LivePanel { .. } => 1,
+        }
+    }
+
+    /// 示例：`from_box(b)` -> `Formula::new(b)`。
+    fn from_box(mbox: MathBox) -> Formula {
+        Formula::new(mbox)
+    }
+
+    /// 示例：`f.mbox()` -> `&f.mbox`。
+    fn mbox(&self) -> &MathBox {
+        &self.mbox
     }
 }
 

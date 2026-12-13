@@ -1,12 +1,14 @@
 //! GUI E2E: formulas in Live Panel md blocks are typeset by TeX as one document per panel (blocks
-//! in panel order), so a `\newcommand` in one block holds in a later block. Rendered through wgpu,
-//! with eframe's system font fallback installed as in the real window.
+//! in panel order), so a `\newcommand` in one block holds in a later block; a ```` ```tikz ````
+//! block is typeset too (the panel's TikZ document). Rendered through wgpu, with eframe's system
+//! font fallback installed as in the real window.
 
 mod common;
 
 use common::*;
 use egui::{Color32, Rect, Shape, TextureId};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 /// The strut character the preview puts in the text for a typeset inline formula.
@@ -21,7 +23,8 @@ const USES: &str = "f:\\R\\to\\R";
 ///   color; the strut holds the formula texture, whose rendered pixels carry dark glyph ink;
 /// - `set` on block 1 (`\R` becomes `\mathbb{R}^2`) re-typesets block 3: its strut gets wider;
 /// - `remove` of block 1 makes block 3 an error: its source in the danger color, no strut;
-/// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula.
+/// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula;
+/// - a ```` ```tikz ```` md block gets its typeset picture area (TikZ thread, panel target).
 ///
 /// Example: `$f:\R\to\R$` after `$\newcommand{\R}{\mathbb{R}}$` -> a strut in `Uses 3333 …`.
 #[test]
@@ -50,7 +53,9 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
         {"id": "defs", "type": "md", "text": "Definitions 1111 $\\newcommand{\\R}{\\mathbb{R}}$ done"},
         {"id": "middle", "type": "md", "text": "Middle 2222 $a+b$ here"},
         {"id": "uses", "type": "md", "text": format!("Uses 3333 ${USES}$ here")},
-        {"id": "stream", "type": "md", "text": "Streamed 4444 $\\left( x$ tail"}]});
+        {"id": "stream", "type": "md", "text": "Streamed 4444 $\\left( x$ tail"},
+        {"id": "pic", "type": "md",
+         "text": "Picture 5555\n\n```tikz\n\\draw (0,0) rectangle (1,1);\n```\n"}]});
     send(&mut gui, &sandbox, layout);
 
     // 1. Block 3 typesets with block 1's definition (the first formula builds the LaTeX format).
@@ -99,6 +104,19 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
     wait_for(&mut gui, "streamed formula typeset", 30, |h| {
         strut_in(h, "Streamed 4444")
     });
+
+    // The TikZ block: one picture area of about 1 cm + the line width, at body scale (1.5).
+    let picture = wait_for(&mut gui, "panel TikZ picture", 240, |h| {
+        h.query_by_label("TikZ picture").map(|node| node.rect())
+    });
+    assert!(
+        (picture.width() - 43.3).abs() < 1.0 && (picture.height() - 43.3).abs() < 1.0,
+        "panel picture area {picture:?}"
+    );
+    assert!(
+        find(&gui, "\\draw").is_none(),
+        "the typeset TikZ block shows no source"
+    );
 
     // 3. `set` on block 1: `\R` now has a superscript, block 3 is typeset again and wider.
     send(

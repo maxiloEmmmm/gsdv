@@ -194,6 +194,7 @@ fn render_once(
                 &mut markdown_preview::PreviewRenderContext {
                     charts: Some(&mut chart_ctx),
                     math: None,
+                    tikz: None,
                 },
             );
             commands = chart_ctx.finish().0;
@@ -379,6 +380,7 @@ fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<Markdow
                             &mut markdown_preview::PreviewRenderContext {
                                 charts: Some(&mut chart_ctx),
                                 math: None,
+                                tikz: None,
                             },
                         );
                         commands.extend(chart_ctx.finish().0.into_iter().map(|(_, c)| c));

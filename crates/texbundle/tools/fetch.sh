@@ -8,6 +8,7 @@
 #   DL/rsfs-tl/      TeX Live's rsfs.tar.xz (the rsfs TFMs, generated from MF)
 #   DL/cm/           fonts/cm/tfm.zip (Computer Modern TFMs)
 #   DL/latex-fonts/  fonts/latex.zip (lasy, line, lcircle TFMs, legal.txt)
+#   DL/pgf/          install/graphics/pgf/base/pgf.tds.zip (PGF/TikZ TeX code)
 #   DL/licenses/     LPPL 1.3c, Unicode License v3, CC0 1.0, Unlicense
 #
 # Usage: crates/texbundle/tools/fetch.sh DL -> "fetched into DL"
@@ -36,6 +37,8 @@ get "$ctan/fonts/cm/tfm.zip" cm tfm.zip
 (cd "$dl/cm" && unzip -q tfm.zip)
 get "$ctan/fonts/latex.zip" latex-fonts latex.zip
 (cd "$dl/latex-fonts" && unzip -q latex.zip)
+get "$ctan/install/graphics/pgf/base/pgf.tds.zip" pgf pgf.tds.zip
+(cd "$dl/pgf" && unzip -q pgf.tds.zip)
 
 get https://www.latex-project.org/lppl/lppl-1-3c.txt licenses LPPL-1.3c.txt
 curl -fsSL -o "$dl/licenses/Unicode-3.0.txt" https://www.unicode.org/license.txt

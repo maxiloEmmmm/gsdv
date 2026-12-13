@@ -139,8 +139,11 @@ impl GsdvGuiApp {
         }
     }
 
-    /// 文档归属 -> 它的 GUI 文档状态（workspace 已关闭时 `None`）。
-    fn math_document_view(&mut self, target: &MathTarget) -> Option<&mut DesktopDocument> {
+    /// 文档归属 -> 它的 GUI 文档状态（workspace 已关闭时 `None`；公式与 TikZ 图共用）。
+    pub(super) fn math_document_view(
+        &mut self,
+        target: &MathTarget,
+    ) -> Option<&mut DesktopDocument> {
         let MathTarget::Document { workspace } = target else {
             return None;
         };

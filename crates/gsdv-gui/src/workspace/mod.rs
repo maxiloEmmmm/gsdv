@@ -28,5 +28,7 @@ pub(crate) use gsdv_core::perf_log;
 mod repaint_gate;
 mod terminal_host;
 mod theme;
+mod tikz_block;
+mod tikz_picture;
 
 pub use app::{new_app, run};

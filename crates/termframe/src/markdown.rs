@@ -1,6 +1,7 @@
 //! Markdown 转带类型的终端行（pulldown-cmark），带解析缓存。
 //!
-//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、公式（粗体 `[公式@gui]` 占位）、分隔线，
+//! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、公式（粗体 `[公式@gui]` 占位）、
+//! TikZ 图块（```` ```tikz ````，独占一行粗体 `[TikZ@gui]` 占位）、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
 //!
 //! 自定义围栏块：实现 [`FencedBlockRenderer`] 可以接管指定语言的围栏代码块（例如 ```` ```chart ````），
@@ -14,6 +15,7 @@ use markdoc::events::{fix_task_items, keep_field_line_breaks, task_marker};
 use markdoc::fence::Occurrences;
 use markdoc::layout;
 use markdoc::math::MATH_PLACEHOLDER;
+use markdoc::tikz::TIKZ_PLACEHOLDER;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
@@ -228,6 +230,15 @@ fn flow_lines(
                     let (info, source) = fenced.take().expect("刚刚检查过");
                     let id = occurrences.id(&info, &source);
                     out.flush(kind);
+                    in_code = false;
+                    kind = LineKind::Body;
+                    // TikZ 图块：终端不绘制，独占一行粗体占位（规则归 markdoc::tikz）。
+                    if markdoc::tikz::is_tikz_fence(&info) {
+                        out.current.push_str(&" ".repeat(out.hang));
+                        push_bold(&mut out.current, TIKZ_PLACEHOLDER);
+                        out.flush(kind);
+                        continue;
+                    }
                     match renderer.measure(&info, &source, id, width) {
                         Some(height) => {
                             let height = height.max(1);
@@ -255,8 +266,6 @@ fn flow_lines(
                             }
                         }
                     }
-                    in_code = false;
-                    kind = LineKind::Body;
                     continue;
                 }
                 _ => {}
@@ -392,16 +401,16 @@ fn flow_lines(
                 out.current.push('`');
             }
             // 终端不绘制公式：行内公式在文字流里显示粗体占位（像一个词一样折行）。
-            Event::InlineMath(_) => push_math_placeholder(&mut out.current),
+            Event::InlineMath(_) => push_bold(&mut out.current, MATH_PLACEHOLDER),
             // 块公式独占一行（前文先成行、后文另起一行，同硬换行的悬挂缩进）；
             // 表格单元格与标题里放不下独立行，按行内处理。
             Event::DisplayMath(_) => {
                 if table.is_some() || matches!(kind, LineKind::Heading(_)) {
-                    push_math_placeholder(&mut out.current);
+                    push_bold(&mut out.current, MATH_PLACEHOLDER);
                 } else {
                     out.flush(kind);
                     out.current.push_str(&" ".repeat(out.hang));
-                    push_math_placeholder(&mut out.current);
+                    push_bold(&mut out.current, MATH_PLACEHOLDER);
                     out.flush(kind);
                     out.current.push_str(&" ".repeat(out.hang));
                 }
@@ -616,12 +625,12 @@ pub const BOLD_START: char = '\u{2}';
 /// 行内粗体片段的结束标记，见 [`BOLD_START`]。
 pub const BOLD_END: char = '\u{3}';
 
-/// 在文字流里追加一个粗体的公式占位（[`MATH_PLACEHOLDER`]）。
+/// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、TikZ 占位 [`TIKZ_PLACEHOLDER`]）。
 ///
-/// 示例：`"面积 "` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
-fn push_math_placeholder(current: &mut String) {
+/// 示例：`("面积 ", "[公式@gui]")` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
+fn push_bold(current: &mut String, text: &str) {
     current.push(BOLD_START);
-    current.push_str(MATH_PLACEHOLDER);
+    current.push_str(text);
     current.push(BOLD_END);
 }
 
