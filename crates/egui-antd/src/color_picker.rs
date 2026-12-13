@@ -944,7 +944,7 @@ fn preset_groups(
             rect.left_center() + vec2(28.0, 0.0),
             Align2::LEFT_CENTER,
             preset.label,
-            egui::FontId::proportional(12.0),
+            ThemeMetrics::current(ui).small_font(),
             theme.text,
         );
         if open {
@@ -1031,7 +1031,7 @@ fn select_format(ui: &mut Ui, current: usize) -> (Option<usize>, Option<Rect>) {
         rect.left_center(),
         Align2::LEFT_CENTER,
         FORMATS[current],
-        egui::FontId::proportional(12.0),
+        ThemeMetrics::current(ui).small_font(),
         theme.text,
     );
     if trigger.has_focus() {

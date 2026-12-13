@@ -176,7 +176,7 @@ pub fn divider(ui: &mut Ui, label: Option<&str>) {
         let height = 24.0;
         let galley = ui.painter().layout_no_wrap(
             label.to_owned(),
-            egui::FontId::proportional(14.0),
+            ThemeMetrics::current(ui).font(crate::Size::Middle),
             theme.text,
         );
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());

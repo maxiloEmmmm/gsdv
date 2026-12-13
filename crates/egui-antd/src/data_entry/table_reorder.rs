@@ -103,7 +103,7 @@ pub(super) fn column_drag<Row>(
         overlay.left_center() + vec2(16.0, 0.0),
         egui::Align2::LEFT_CENTER,
         columns[source].title,
-        egui::FontId::proportional(crate::ThemeMetrics::current(ui).font_size),
+        crate::ThemeMetrics::current(ui).font(crate::Size::Middle),
         Theme::current(ui).text,
     );
     None

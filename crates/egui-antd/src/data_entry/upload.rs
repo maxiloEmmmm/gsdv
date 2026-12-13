@@ -277,7 +277,7 @@ impl Upload<'_> {
                             ui,
                             "Click or drag file to this area to upload",
                             if enabled { theme.text } else { theme.muted },
-                            16.0,
+                            ThemeMetrics::current(ui).font(Size::Large),
                         )
                         .accessible_name("Drag files here");
                         ui.add_space(4.0);
@@ -293,7 +293,7 @@ impl Upload<'_> {
                             } else {
                                 theme.muted
                             },
-                            14.0,
+                            ThemeMetrics::current(ui).font(Size::Middle),
                         );
                     });
                 });

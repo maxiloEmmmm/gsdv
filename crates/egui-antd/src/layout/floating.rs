@@ -472,7 +472,7 @@ fn paint_float_button(
     let description = options.content.map(|content| {
         let mut job = egui::text::LayoutJob::simple(
             content.to_owned(),
-            egui::FontId::proportional(12.0),
+            ThemeMetrics::current(ui).small_font(),
             Color32::PLACEHOLDER,
             size,
         );

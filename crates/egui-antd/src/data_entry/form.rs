@@ -388,7 +388,7 @@ fn draw_form_field<R>(
             let (result, input_id) = control(ui, label_id, status);
             if !validation.is_empty() || extra.is_some() {
                 let theme = Theme::current(ui);
-                let size = ThemeMetrics::current(ui).font_size;
+                let font = ThemeMetrics::current(ui).font(Size::Middle);
                 let bounds = Rect::from_min_max(ui.next_widget_position(), ui.max_rect().max);
                 let mut feedback =
                     ui.new_child(UiBuilder::new().id_salt("feedback").max_rect(bounds));
@@ -400,14 +400,15 @@ fn draw_form_field<R>(
                     (InputStatus::Normal, theme.tertiary_text()),
                 ] {
                     for &(_, message) in validation.iter().filter(|(kind, _)| *kind == status) {
-                        let response = paint_text(&mut feedback, message, color, size);
+                        let response = paint_text(&mut feedback, message, color, font.clone());
                         if input_id.is_some() {
                             descriptions.push(response.id.accesskit_id());
                         }
                     }
                 }
                 if let Some(extra) = extra {
-                    let response = paint_text(&mut feedback, extra, theme.tertiary_text(), size);
+                    let response =
+                        paint_text(&mut feedback, extra, theme.tertiary_text(), font.clone());
                     if input_id.is_some() {
                         descriptions.push(response.id.accesskit_id());
                     }
@@ -698,12 +699,10 @@ fn form_label(
 /// Measure the Ant Tag. Example: a 45-point caption uses 61 points.
 fn required_tag_width(ui: &Ui, mark: Option<FormRequiredTag>) -> f32 {
     mark.map_or(0.0, |mark| {
+        // Read metrics before locking the fonts; context reads inside `fonts_mut` deadlock.
+        let font = ThemeMetrics::current(ui).small_font();
         let text = ui.fonts_mut(|fonts| {
-            fonts.layout_no_wrap(
-                mark.text.to_owned(),
-                egui::FontId::proportional(12.0),
-                Color32::PLACEHOLDER,
-            )
+            fonts.layout_no_wrap(mark.text.to_owned(), font, Color32::PLACEHOLDER)
         });
         text.size().x + 16.0
     })

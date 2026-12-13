@@ -24,6 +24,35 @@ fn edge(harness: &Harness<'static, Gui>, label: &str) -> Option<Rect> {
     harness.query_by_label(label).map(|node| node.rect())
 }
 
+/// Font sizes of every painted text section whose run equals `needle`.
+///
+/// Example: `text_sizes(&h, "8642")` -> `[20.0]` for a compact Statistic value.
+fn text_sizes(harness: &Harness<'static, Gui>, needle: &str) -> Vec<f32> {
+    /// Walk nested shapes and keep the matching runs' sizes.
+    ///
+    /// Example: `Vec([Text("8642" @ 20)])` -> `[20.0]`.
+    fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, needle, out)),
+            egui::Shape::Text(text) => {
+                let job = &text.galley.job;
+                for section in &job.sections {
+                    let range = section.byte_range.start.0..section.byte_range.end.0;
+                    if &job.text[range] == needle {
+                        out.push(section.format.font_id.size);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, needle, &mut out);
+    }
+    out
+}
+
 /// Open a panel whose row of two fixed-width blocks is wider than the dock, page it with the edge
 /// arrows, scroll it sideways with Shift+wheel and with a horizontal wheel, then hide it with F3
 /// and show it again. An md block `**TFM（TeX Font Metric）**是一个文件` shows bold with no
@@ -64,6 +93,7 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
     let layout = json!({"op": "layout", "title": "Wide canvas", "layout": "right", "blocks": [
         {"id": "lead", "type": "md", "text": "Leadline fits the viewport"},
         {"id": "cjk", "type": "md", "text": "**TFM（TeX Font Metric）**是一个文件"},
+        {"id": "rate", "type": "stat", "label": "Throughput", "value": "8642"},
         {"type": "row", "children": [
             {"id": "west", "type": "md", "width": 560, "text": "Lemon field on the left"},
             {"id": "east", "type": "md", "width": 400, "text": "Walnut field on the right"}]}]});
@@ -81,6 +111,14 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
         strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
     });
     rx.recv().expect("panel outcome").expect("panel send");
+    // gsdv installs egui-antd's COMPACT metrics: the stat value takes their 20-point Heading 3.
+    let stat = wait_for(&mut gui, "stat value", 20, |h| {
+        Some(text_sizes(h, "8642")).filter(|sizes| !sizes.is_empty())
+    });
+    assert!(
+        stat.iter().all(|size| *size == 20.0),
+        "stat value sizes {stat:?}"
+    );
     assert!(
         find(&gui, "Walnut").is_none(),
         "east block visible before scrolling"

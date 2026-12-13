@@ -318,7 +318,7 @@ fn addon_style(ui: &Ui, options: SpaceAddonOptions) -> AddonStyle {
         }
     };
     let font = if size == Size::Small {
-        egui::FontId::proportional((metrics.font(Size::Middle).size - 2.0).max(1.0))
+        metrics.small_font()
     } else {
         metrics.font(size)
     };
