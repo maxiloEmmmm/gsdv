@@ -190,11 +190,20 @@ impl Globals {
         }
     }
 
-    /// §602 `dvi_font_def`: outputs a `fnt_def1` for internal font `f`.
-    /// Example: font 1 = cmr10 -> `243 0 <check> <size> <dsize> 0 5 "cmr10"`.
+    /// §602 `dvi_font_def`: outputs a `fnt_def1` for internal font `f`,
+    /// or (web2c's tex.ch, font numbers above 256) a `fnt_def2` with the
+    /// number in two bytes.
+    /// Example: font 1 = cmr10 -> `243 0 <check> <size> <dsize> 0 5 "cmr10"`;
+    /// font 300 -> `244 1 43 …`.
     pub fn dvi_font_def(&mut self, f: i32) {
-        self.dvi_out(FNT_DEF1);
-        self.dvi_out(f - FONT_BASE - 1);
+        if f <= 256 + FONT_BASE {
+            self.dvi_out(FNT_DEF1);
+            self.dvi_out(f - FONT_BASE - 1);
+        } else {
+            self.dvi_out(FNT_DEF1 + 1);
+            self.dvi_out((f - FONT_BASE - 1) / 0o400);
+            self.dvi_out((f - FONT_BASE - 1) % 0o400);
+        }
         self.dvi_out(qo(self.font_check[f].b0()));
         self.dvi_out(qo(self.font_check[f].b1()));
         self.dvi_out(qo(self.font_check[f].b2()));
@@ -440,9 +449,14 @@ impl Globals {
                             }
                             if self.f <= 64 + FONT_BASE {
                                 self.dvi_out(self.f - FONT_BASE - 1 + FNT_NUM_0);
-                            } else {
+                            } else if self.f <= 256 + FONT_BASE {
                                 self.dvi_out(FNT1);
                                 self.dvi_out(self.f - FONT_BASE - 1);
+                            } else {
+                                // web2c's tex.ch: `fnt2` for fonts above 256
+                                self.dvi_out(FNT1 + 1);
+                                self.dvi_out((self.f - FONT_BASE - 1) / 0o400);
+                                self.dvi_out((self.f - FONT_BASE - 1) % 0o400);
                             }
                             self.dvi_f = self.f;
                         }
