@@ -28,13 +28,23 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   `packed.rs` §110's `max_halfword`). The default set is sized for LaTeX
   (mostly TeX Live's texmf.cnf values; each constant's doc comment gives
   tex.web's value and the reason): `mem_max=mem_top=5000000`,
-  `buf_size=200000`, `stack_size=10000`, `max_in_open=15`, `font_max=255`,
+  `buf_size=200000`, `stack_size=10000`, `max_in_open=15`, `font_max=max_font_max=9000`,
   `font_mem_size=8000000`, `param_size=10000`, `nest_size=500`,
   `max_strings=500000`, `pool_size=6250000`, `save_size=100000`,
   `hash_size=100000`/`hash_prime=84991`, `max_halfword=0xFFFFFFF`,
   `file_name_size=maxint` (web2c's tex.ch: no maximum; `name_of_file`
   is allocated for each name, §519/§523; PGF's file names reach 43
-  characters); the other constants keep tex.web's values. The cargo feature `trip` keeps
+  characters); the other constants keep tex.web's values. Font numbers
+  above 255 follow web2c's tex.ch: `max_font_max` sizes the frozen
+  font identifiers (§222 `undefined_control_sequence=
+  frozen_null_font+max_font_max+1`), §111 checks `font_max` against
+  `font_base+max_font_max` instead of `max_quarterword`, a
+  `char_node`'s `font` lives in its 16-bit `b0`, and §602/§621 write
+  `fnt_def2`/`fnt2` for fonts above 256 (a document with 427 fonts
+  ships one page; texware's DVItype decodes its `fnt_def2`/`fnt2`
+  commands, though its own `max_widths` stops loading widths after
+  about 100 fonts). The trip set keeps `max_font_max=256`, tex.web's
+  layout. The cargo feature `trip` keeps
   tex.web's values everywhere except those tripman.tex prescribes
   (`mem_min=mem_bot=1`, `mem_top=mem_max=3000`, `error_line=64`,
   `half_error_line=32`, `max_print_line=72`). A feature is the single

@@ -92,14 +92,27 @@ pub const MAX_IN_OPEN: i32 = 15;
 /// §11 `max_in_open` (tex.web: 6).
 #[cfg(feature = "trip")]
 pub const MAX_IN_OPEN: i32 = 6;
-/// §11 `font_max`: maximum internal font number. tex.web: 75. rtex: 255,
-/// the largest value §111 allows with `max_quarterword=255` (font numbers
-/// are quarterwords); LaTeX loads every math family in three sizes.
+/// §11 `font_max`: maximum internal font number. tex.web: 75. rtex:
+/// 9000, TeX Live's value (texmf.cnf `font_max = 9000`, which web2c's
+/// tex.ch allows up to `font_base+max_font_max`; "ok to exceed
+/// `max_quarterword`": a `char_node`'s `font` field is stored in 16
+/// bits, `packed.rs`). LaTeX loads every math family in three sizes, and
+/// a long document (TikZ nodes, many sizes) goes past 255 fonts.
 #[cfg(not(feature = "trip"))]
-pub const FONT_MAX: i32 = 255;
+pub const FONT_MAX: i32 = 9000;
 /// §11 `font_max` (tex.web: 75).
 #[cfg(feature = "trip")]
 pub const FONT_MAX: i32 = 75;
+/// §11 (web2c tex.ch) `max_font_max`: maximum number of internal fonts,
+/// which sizes the frozen font identifiers in `eqtb` (§222
+/// `undefined_control_sequence=frozen_null_font+max_font_max+1`). TeX
+/// Live: 9000.
+#[cfg(not(feature = "trip"))]
+pub const MAX_FONT_MAX: i32 = 9000;
+/// §11 `max_font_max` (trip: 256, so that §222's layout is tex.web's
+/// `undefined_control_sequence=frozen_null_font+257`).
+#[cfg(feature = "trip")]
+pub const MAX_FONT_MAX: i32 = 256;
 /// §11 `font_mem_size`: number of words of `font_info` for all fonts.
 /// tex.web: 20000 (for 75 fonts). rtex: 8000000, TeX Live's value;
 /// expl3 keeps its integer arrays (`intarray`) in `\fontdimen`s of

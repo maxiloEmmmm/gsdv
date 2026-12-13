@@ -48,8 +48,10 @@ pub const HASH_BASE: i32 = NULL_CS + 1;
 pub const NULL_CS: i32 = SINGLE_BASE + 256;
 /// §222 `single_base`: equivalents of one-character control sequences
 pub const SINGLE_BASE: i32 = ACTIVE_BASE + 256;
-/// §222 `undefined_control_sequence`: dummy location
-pub const UNDEFINED_CONTROL_SEQUENCE: i32 = FROZEN_NULL_FONT + 257;
+/// §222 `undefined_control_sequence`: dummy location. tex.web:
+/// `frozen_null_font+257`; web2c's tex.ch: `frozen_null_font+max_font_max+1`
+/// (a frozen font identifier for every internal font number).
+pub const UNDEFINED_CONTROL_SEQUENCE: i32 = FROZEN_NULL_FONT + MAX_FONT_MAX + 1;
 /// §224 `above_display_short_skip_code`.
 pub const ABOVE_DISPLAY_SHORT_SKIP_CODE: i32 = 5;
 /// §224 `above_display_skip_code`: extra glue just above displayed math
