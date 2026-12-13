@@ -37,7 +37,9 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   `half_error_line=32`, `max_print_line=72`). A feature is the single
   source because these values size arrays and feed other compile-time
   constants.
-- **Pure Rust, no dependencies.** Only `std`. System-dependent parts
+- **Pure Rust, no dependencies.** Only `std` (and, for the big arrays'
+  pages, the C library's `mmap`/`munmap` that `std` links anyway;
+  "Memory of one engine"). System-dependent parts
   (§25–§37 file and terminal I/O, §241 date and time, §1340+ extensions)
   use the standard library with tex.web semantics and nothing more; a
   program that embeds rtex can supply files, terminal and error reports
@@ -118,8 +120,11 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   NaN, since the `int` view of an f64 `glue_ratio` (its low half) says
   nothing about its validity.
 - **`init`/`stat`/`debug`.** rtex is INITEX with statistics (`init…tini`
-  and `stat…tats` compiled in, as tripman requires); `debug…gubed` code is
-  behind the cargo feature `debug`.
+  and `stat…tats` compiled in, as tripman requires); `debug…gubed` code
+  (§165's globals `free`, `was_free`, `was_mem_end`, `was_lo_max`,
+  `was_hi_min`, `panicking`, §167 `check_mem`, §172 `search_mem`, §1338
+  `debug_help` and their calls) exists only with the cargo feature
+  `debug`.
 
 ## Host interface
 
@@ -158,16 +163,41 @@ above, which every E2E script runs.
   once per line in batch mode (where §360 would stop with `*** (job
   aborted, no legal \end found)`); the primitive `\end` with an empty page
   returns from `main_control` (§1054).
-- **Snapshots**: `Globals` is `Clone` — the whole engine state, for
-  snapshot and restore. An open disk file cannot be duplicated, so a
-  clone requires every open file to be in memory or discarded (cloning
-  an open disk file panics).
+- **Snapshots** (`snapshot.rs`): `Globals` is `Clone` — the whole engine
+  state, for snapshot and restore. An open disk file cannot be
+  duplicated, so a clone requires every open file to be in memory or
+  discarded (cloning an open disk file panics). The clone copies only the
+  used ranges of the four big arrays (below).
 
-**Memory of one engine.** With the default (LaTeX) constants a `Globals`
-holds about 126 MB of arrays — `font_info` 64 MB, `mem` 40 MB, the debug
-bitmaps `free`/`was_free` 10 MB, `str_pool`/`str_start` 8.25 MB, `eqtb`,
-`hash`, `save_stack`, `buffer` and the stacks about 4 MB — and a clone
-makes it all resident (120 MiB measured by `texmath_corpus.sh`).
+**Memory of one engine.** With the default (LaTeX) constants the arrays
+of a `Globals` have a capacity of about 116 MB (126 MB before the debug
+bitmaps left the default build), nearly all of it in four
+arrays sized for the largest job. These four are `PagedArray`s
+(`paged.rs`, host layer): a Pascal index range like `PArray`, on
+anonymous zero-fill pages of their own (`mmap`/`munmap` on macOS and
+64-bit Linux, `alloc_zeroed` elsewhere), so a page becomes resident only
+when TeX writes it, and a dropped engine gives its pages back. The
+allocator is not used for them because macOS's `calloc` reuses a freed
+large block from its cache and then writes zeros over all of it, which
+made each restored engine fully resident again. `Globals::clone` copies
+each of them over its used range only, into fresh pages; TeX writes
+every element outside that range before reading it, so the clone is the
+same state (the proof, range by range, with § references, is in
+`snapshot.rs`):
+
+| Array | Capacity | Copied by a clone | LaTeX snapshot (corpus preamble) |
+|---|---|---|---|
+| `font_info` | 8 000 001 words, 64 MB | `[0, fmem_ptr]` | 469 260 words, 3.75 MB |
+| `mem` | 5 000 001 words, 40 MB | `[mem_min, lo_mem_max]`, `[hi_mem_min, mem_end]` | 1 021 + 332 795 words, 2.67 MB |
+| `str_pool` | 6.25 MB | `[0, pool_ptr]` | 365 411 B, 0.37 MB |
+| `str_start` | 500 001 × 4 B, 2 MB | `[0, str_ptr]` | 21 519 × 4 B, 0.09 MB |
+| `free`, `was_free` (§165, debug) | 2 × 5 MB | only with the feature `debug` | 0 |
+| `eqtb`, `hash`, `save_stack`, `buffer`, `xeq_level`, stacks, trie | ≈ 3.8 MB | whole | ≈ 3.8 MB |
+
+`texmath_corpus.sh` measures the resident memory a further engine adds:
+7–10 MiB in two runs (119.5 MiB before; the script requires less than
+30 MiB); the snapshot itself takes 10.5–10.8 MiB. Creating an engine
+takes 7 ms and restoring one 6 ms (110 ms and 40 ms before).
 
 ## Module map
 
@@ -238,6 +268,8 @@ makes it all resident (120 MiB measured by `texmath_corpus.sh`).
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
 | `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 |
 | `host` | Host interface: file system, terminal, error records, `host_terminal_line` | §27, §33, §73, §82, §311–§313, §360 |
+| `paged` | Host layer: `PagedArray`, Pascal arrays on zero-fill pages of their own | — |
+| `snapshot` | Host interface: `Clone` of `Globals` (used ranges of the big arrays) | §116–§125, §164, §425, §566–§580, §38–§44, §1311–§1312 |
 
 ## Progress
 

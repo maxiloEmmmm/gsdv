@@ -1,5 +1,6 @@
 //! [11] Memory layout (tex.web §162–§172).
 
+#[cfg(feature = "debug")]
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -53,6 +54,8 @@ pub const TEMP_HEAD: i32 = MEM_TOP - 3;
 /// §162 `zero_glue`: specification for .{0pt plus 0pt minus 0pt}
 pub const ZERO_GLUE: i32 = MEM_BOT;
 
+// §165–§172 are debug…gubed code (cargo feature `debug`).
+#[cfg(feature = "debug")]
 impl Globals {
     /// §167 `check_mem` (debug): makes sure that the available space lists
     /// of `mem` are well formed; with `print_locs`, prints newly busy cells.
