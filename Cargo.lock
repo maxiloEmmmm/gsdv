@@ -2185,6 +2185,7 @@ name = "gsdv-gui"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "crossterm",
  "diagram",
  "eframe",
  "egui",

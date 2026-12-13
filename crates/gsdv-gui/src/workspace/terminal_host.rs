@@ -788,6 +788,10 @@ struct TerminalPointerInput {
     middle_down: bool,
 }
 
+/// 子程序开着鼠标上报时，把本帧落在终端区域内的点击、拖动与滚轮编码成上报字节。
+///
+/// 适用场景：Agent / workspace 终端的鼠标模式。示例：SGR 下左键按下第 3 列第 2 行 -> `ESC[<0;3;2M`；
+/// 横向滚轮向右 -> `ESC[<67;…M`；区域外的事件 -> 空。
 fn terminal_mouse_input_bytes(
     events: &[Event],
     input: &TerminalPointerInput,
@@ -826,17 +830,60 @@ fn terminal_mouse_input_bytes(
             }
             Event::MouseWheel {
                 delta, modifiers, ..
-            } if delta.y != 0.0 => {
+            } if *delta != Vec2::ZERO => {
                 let Some(pos) = input.pointer_pos.filter(|pos| rect.contains(*pos)) else {
                     continue;
                 };
-                let event_code = if delta.y > 0.0 { 64 } else { 65 };
-                terminal_mouse_report(&mut bytes, event_code, pos, *modifiers, rect, size, mode);
+                terminal_wheel_report(&mut bytes, *delta, pos, *modifiers, rect, size, mode);
             }
             _ => {}
         }
     }
     bytes
+}
+
+/// 一次滚轮事件编码成子程序的鼠标上报（编码复用 `termframe::input::encode_mouse`）：
+/// 取主轴，竖向上 / 下 = 64 / 65，横向左 / 右 = 66 / 67，再加修饰位（Shift 4、Alt 8、Ctrl 16）。
+/// `delta` 是平台原样给的方向（egui 原始事件不做 Shift 转横向）：macOS 的 Shift+滚轮本身就是横向，
+/// 其他平台是带 Shift 的竖向，两者都照实上报，与 Alacritty 等终端一致。
+///
+/// 适用场景：子程序开着鼠标上报时的滚轮。示例：SGR、`delta (-40, 0)` 在第 10 列第 5 行 ->
+/// `ESC[<67;10;5M`；Shift+`(0, 40)` -> `ESC[<68;10;5M`；macOS Shift+滚轮 `(40, 0)` -> `ESC[<70;10;5M`。
+fn terminal_wheel_report(
+    bytes: &mut Vec<u8>,
+    delta: Vec2,
+    pos: Pos2,
+    modifiers: Modifiers,
+    rect: Rect,
+    size: TerminalSize,
+    mode: TermMode,
+) {
+    use crossterm::event::{KeyModifiers, MouseEventKind};
+    // 触控板横扫常带一点竖向抖动：只按占优的轴上报一次，与现有每事件一次的节奏相同。
+    // egui 的正方向是内容向下 / 向右移，即向上 / 向左滚。
+    let kind = if delta.x.abs() > delta.y.abs() {
+        if delta.x > 0.0 {
+            MouseEventKind::ScrollLeft
+        } else {
+            MouseEventKind::ScrollRight
+        }
+    } else if delta.y > 0.0 {
+        MouseEventKind::ScrollUp
+    } else {
+        MouseEventKind::ScrollDown
+    };
+    let mut keys = KeyModifiers::empty();
+    keys.set(KeyModifiers::SHIFT, modifiers.shift);
+    keys.set(KeyModifiers::ALT, modifiers.alt);
+    keys.set(KeyModifiers::CONTROL, modifiers.ctrl);
+    // `terminal_mouse_position` 是 1 基坐标，编码器要 0 基。
+    let (col, line) = terminal_mouse_position(pos, rect, size);
+    let column = u16::try_from(col - 1).unwrap_or(u16::MAX);
+    let row = u16::try_from(line - 1).unwrap_or(u16::MAX);
+    let modes = termframe::input::MouseModes::from_term_mode(mode);
+    if let Some(report) = termframe::input::encode_mouse(kind, keys, column, row, modes) {
+        bytes.extend_from_slice(&report);
+    }
 }
 
 fn terminal_mouse_motion_button_code(input: &TerminalPointerInput, mode: TermMode) -> Option<u8> {
