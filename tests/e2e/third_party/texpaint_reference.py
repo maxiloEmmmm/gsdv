@@ -19,7 +19,7 @@
 # (TFM_DIR/<font>.tfm, font from /BaseFont); the TJ arrays are kept.
 #
 # Usage: python3 -E texpaint_reference.py CORPUS_DIR TFM_DIR OUT_DIR PX_PER_PT [ID,ID]
-# Example: texpaint_reference.py tex-ref/corpus tree/TeXfonts /tmp/ref 2.8 -> 669 PGMs
+# Example: texpaint_reference.py tex-ref/corpus crates/texbundle/assets/tex/TeXfonts /tmp/ref 8 -> 669 PGMs
 import io
 import json
 import math

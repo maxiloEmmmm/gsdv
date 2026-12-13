@@ -1,15 +1,16 @@
 //! Renders formulas through texmath and texpaint into PGM images, and
 //! optionally scores them against reference rasters.
 //!
-//! Usage: `render --tree DIR [--corpus DIR] [--fonts DIR]... [--out DIR]
-//! [--reference DIR] [--px-per-pt F] [--gate-raster] [--gate-perf] [FORMULA ...]`
-//! - `--tree`: the LaTeX tree of `rtex_latex_format.sh` (its files and
-//!   `TeXfonts/*.tfm`); the format is built from it in memory;
+//! Usage: `render [--corpus DIR] [--box-glyphs] [--out DIR] [--reference DIR]
+//! [--px-per-pt F] [--gate-raster] [--gate-perf] [FORMULA ...]`
+//!
+//! Everything TeX needs comes from texbundle: the snapshot
+//! (`texbundle::snapshot`, format built in memory) and the Type 1 fonts
+//! (`texbundle::pfb` behind a `FontStore`).
 //! - `--corpus`: typeset the corpus's normal samples (`llm`, `paper`) in
 //!   their placement; otherwise the formulas given as arguments (inline);
-//! - `--fonts`: directories searched (recursively) for `*.pfb`; glyphs are
-//!   drawn from these Type 1 fonts (`FontStore`). Without it, glyphs are
-//!   drawn as their TFM boxes (`BoxGlyphs`);
+//! - `--box-glyphs`: draw glyphs as their TFM boxes (`BoxGlyphs`) instead
+//!   of their outlines;
 //! - `--out`: write `<id>.pgm` per formula (black ink on white) and, with
 //!   `--reference`, `<id>.diff.ppm` for the worst cases;
 //! - `--reference`: `<id>.pgm` reference rasters (`texpaint_reference.py`)
@@ -25,18 +26,18 @@
 //! worst cases. Exits with 1 when a formula loses a glyph, has no ink, or
 //! misses a requested gate.
 //!
-//! Example: `render --tree latex-run/tree --corpus tex-ref/corpus --fonts
-//! tex-ref/fonts/amsfonts --fonts tex-ref/fonts/rsfs --reference /tmp/ref`
+//! Example: `render --corpus tex-ref/corpus --px-per-pt 8 --reference /tmp/ref`
 //! -> `soft IoU >= 0.97: 660/660 …`.
 
 mod compare;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use texmath::{DEFAULT_PREAMBLE, Engine, MemFiles, Mode, Snapshot, build_format};
+use texmath::{Engine, Mode};
 use texpaint::{BoxGlyphs, Coverage, FontStore, GlyphSource, render};
 
 /// Largest image a formula may take, in pixels (16 Mpx).
@@ -85,62 +86,6 @@ struct Sample {
     mode: Mode,
 }
 
-/// The tree's files as TeX opens them: top-level files (minus run
-/// artifacts and the format) and `TeXfonts/*.tfm`.
-/// Example: `tree/amsmath.sty` -> key `amsmath.sty`.
-fn load_tree(tree: &Path) -> MemFiles {
-    let mut files = MemFiles::new();
-    let mut add = |dir: &Path, prefix: &str| {
-        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let p = e.expect("dir entry").path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
-                .iter()
-                .any(|x| name.ends_with(x));
-            if p.is_file() && !skip {
-                files.insert(
-                    format!("{prefix}{name}"),
-                    Arc::from(std::fs::read(&p).unwrap()),
-                );
-            }
-        }
-    };
-    add(tree, "");
-    add(&tree.join("TeXfonts"), "TeXfonts/");
-    files
-}
-
-/// Every `*.pfb` below `dir`, by file name; the first found wins.
-/// Example: `fonts/amsfonts` -> `{"cmr10.pfb": …/cm/cmr10.pfb, …}`.
-fn index_pfbs(dir: &Path, out: &mut HashMap<String, PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            index_pfbs(&p, out);
-        } else if p.extension().is_some_and(|x| x == "pfb") {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            out.entry(name).or_insert(p);
-        }
-    }
-}
-
-/// A font store reading PFB files from the indexed directories.
-/// Example: `[fonts/amsfonts]` -> `font("cmr10")` reads `cm/cmr10.pfb`.
-fn dir_font_store(dirs: &[PathBuf]) -> FontStore {
-    let mut index = HashMap::new();
-    for d in dirs {
-        index_pfbs(d, &mut index);
-    }
-    eprintln!("pfb files found: {}", index.len());
-    FontStore::new(move |name| {
-        let p = index.get(name)?;
-        std::fs::read(p).ok().map(Arc::from)
-    })
-}
-
 /// The normal samples of `corpus.jsonl`.
 /// Example: a line with `"wrap": "inline"` -> `Mode::Inline`.
 fn read_corpus(dir: &Path) -> Vec<Sample> {
@@ -184,32 +129,29 @@ fn pct(sorted: &[Duration], p: usize) -> f64 {
 }
 
 /// Typesets, renders, scores; prints the summary.
-/// Example: `render --tree T x^2` -> `typeset 1/1 …`.
+/// Example: `render x^2` -> `typeset 1/1 …`.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut tree = None;
     let mut corpus = None;
+    let mut box_glyphs = false;
     let mut out: Option<PathBuf> = None;
     let mut reference: Option<PathBuf> = None;
-    let mut font_dirs: Vec<PathBuf> = Vec::new();
     let mut px_per_pt = 2.8f64;
     let (mut gate_raster, mut gate_perf) = (false, false);
     let mut formulas = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--tree" => tree = it.next().map(PathBuf::from),
             "--corpus" => corpus = it.next().map(PathBuf::from),
             "--out" => out = it.next().map(PathBuf::from),
             "--reference" => reference = it.next().map(PathBuf::from),
-            "--fonts" => font_dirs.extend(it.next().map(PathBuf::from)),
+            "--box-glyphs" => box_glyphs = true,
             "--px-per-pt" => px_per_pt = it.next().and_then(|v| v.parse().ok()).expect("number"),
             "--gate-raster" => gate_raster = true,
             "--gate-perf" => gate_perf = true,
             _ => formulas.push(a),
         }
     }
-    let tree = tree.expect("--tree DIR");
     let samples: Vec<Sample> = match &corpus {
         Some(dir) => read_corpus(dir),
         None => formulas
@@ -226,19 +168,11 @@ fn main() {
     if let Some(o) = &out {
         std::fs::create_dir_all(o).expect("mkdir --out");
     }
-    let store = (!font_dirs.is_empty()).then(|| dir_font_store(&font_dirs));
-
-    let files = load_tree(&tree);
-    let fmt = build_format(&files, "latex.ltx").unwrap_or_else(|e| {
-        eprintln!("format: {e}");
+    let store = (!box_glyphs).then(|| FontStore::new(|tfm| texbundle::pfb(tfm).map(Cow::Borrowed)));
+    let snapshot = Arc::new(texbundle::snapshot().unwrap_or_else(|e| {
+        eprintln!("{e}");
         std::process::exit(2)
-    });
-    let snapshot = Arc::new(
-        Snapshot::new(fmt, files, DEFAULT_PREAMBLE).unwrap_or_else(|e| {
-            eprintln!("snapshot: {e}");
-            std::process::exit(2)
-        }),
-    );
+    }));
     let mut engine = Engine::new(snapshot);
 
     let px_per_sp = px_per_pt / 65536.0;

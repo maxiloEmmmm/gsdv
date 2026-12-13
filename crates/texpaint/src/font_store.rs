@@ -1,11 +1,13 @@
-//! Glyph outlines from Type 1 fonts: TFM name -> PFB file (`pfb_names`)
-//! -> bytes from a loader -> `type1::Font`, parsed once per PFB and kept.
+//! Glyph outlines from Type 1 fonts: TFM name -> PFB bytes from a loader
+//! -> `type1::Font`, parsed once per font and kept.
 //!
-//! Where the bytes come from is the loader's business (a directory
-//! during development, the embedded bundle in the app), so the lookup can
-//! be swapped without touching the rest. Outlines are interpreted from
-//! the charstrings on every call (a few µs), not cached.
+//! Which file draws a TFM font and where its bytes live is the loader's
+//! business (`texbundle::pfb` in the app: embedded fonts, its own name
+//! map), so the lookup can be swapped without touching the rest.
+//! Outlines are interpreted from the charstrings on every call (a few
+//! µs), not cached.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,28 +15,29 @@ use texmath::Font;
 
 use crate::formula::GlyphSource;
 use crate::path::Path;
-use crate::pfb_names::pfb_file;
 
 /// A parsed font, or `None` when the loader had no bytes or parsing failed.
 type Slot = Arc<OnceLock<Option<Arc<type1::Font>>>>;
 
-/// Where PFB bytes come from: file name (`cmmi10.pfb`) -> file bytes.
-type Loader = Box<dyn Fn(&str) -> Option<Arc<[u8]>> + Send + Sync>;
+/// Where PFB bytes come from: TFM name (`cmmi10`) -> the PFB file's bytes.
+type Loader = Box<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync>;
 
-/// Type 1 fonts by PFB file name, parsed on first use.
+/// Type 1 fonts by TFM name, parsed on first use.
 pub struct FontStore {
-    /// PFB file name (`cmmi10.pfb`) -> file bytes.
+    /// TFM name -> PFB bytes.
     load: Loader,
-    /// One slot per PFB file asked for; the lock covers only the lookup,
+    /// One slot per TFM name asked for; the lock covers only the lookup,
     /// parsing runs in the slot's `OnceLock`.
     fonts: Mutex<HashMap<String, Slot>>,
 }
 
 impl FontStore {
-    /// A store reading PFB files through `load` (given the file name,
-    /// e.g. `lcircle1.pfb`).
-    /// Example: `FontStore::new(|name| bundle.get(name).cloned())`.
-    pub fn new(load: impl Fn(&str) -> Option<Arc<[u8]>> + Send + Sync + 'static) -> FontStore {
+    /// A store reading the PFB of a TFM font through `load` (given the
+    /// TFM name, as `texmath::Font::name`).
+    /// Example: `FontStore::new(|tfm| texbundle::pfb(tfm).map(Cow::Borrowed))`.
+    pub fn new(
+        load: impl Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync + 'static,
+    ) -> FontStore {
         FontStore {
             load: Box::new(load),
             fonts: Mutex::new(HashMap::new()),
@@ -45,13 +48,15 @@ impl FontStore {
     /// `None` when its PFB is missing or broken (remembered, not retried).
     /// Example: `font("cmmi10")` -> `Some(CMMI10)`; `font("nosuch")` -> `None`.
     pub fn font(&self, tfm: &str) -> Option<Arc<type1::Font>> {
-        let file = pfb_file(tfm);
         let slot = {
             let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
-            fonts.entry(file.clone()).or_default().clone()
+            match fonts.get(tfm) {
+                Some(s) => s.clone(),
+                None => fonts.entry(tfm.to_string()).or_default().clone(),
+            }
         };
         slot.get_or_init(|| {
-            let bytes = (self.load)(&file)?;
+            let bytes = (self.load)(tfm)?;
             type1::Font::parse(&bytes).ok().map(Arc::new)
         })
         .clone()
