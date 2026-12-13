@@ -1,0 +1,329 @@
+% pgfsys-gsdv.def -- the PGF system-layer driver of gsdv (texmath).
+%
+% Copyright the gsdv authors. Licensed under MIT or Apache-2.0, as the
+% gsdv repository. Written from scratch against PGF's documented
+% system-layer interface (pgfsys.code.tex, pgfmanual part "The System
+% Layer"); PGF's own files are used unmodified.
+%
+% The drawing instructions are PDF content-stream operators, taken
+% from PGF's pgfsys-common-pdf.def. Everything that a PDF file would
+% hold as a named resource (ExtGState, patterns, shadings, soft masks,
+% form XObjects) is written inline, at the place where it is used, so
+% that a picture's box carries all it draws: nothing goes to PGF's page
+% boxes (\pgfutil@abb, \pgfutil@abc). Every special of this driver
+% starts with "gsdv1:" (protocol version 1); texmath's pgf module parses
+% them, and texmath's README ("PGF driver") is the specification.
+
+\ProvidesFileRCS{pgfsys-gsdv.def}
+
+\input{pgfsys-common-pdf.def}
+
+% Protocolled literals: PDF content-stream operators. Coordinates are
+% in bp, y upwards, in the user space of the enclosing picture (text
+% box, soft mask, ...), wherever TeX puts the special (as dvipdfmx's
+% pdf:code).
+\def\pgfsys@invoke#1{\special{gsdv1:pdf #1}}
+
+% A picture: its specials, boxes and TeX material up to the end
+% special. The begin special's position is the picture's origin.
+\def\pgfsys@beginpicture{\special{gsdv1:begin}}
+\def\pgfsys@endpicture{\special{gsdv1:end}}
+
+% Opacity and blending: the ExtGState dictionary inline as the operand
+% of gs (PDF names a resource there).
+\def\pgfsys@stroke@opacity#1{\pgfsysprotocol@literal{<</CA #1>> gs}}
+\def\pgfsys@fill@opacity#1{\pgfsysprotocol@literal{<</ca #1>> gs}}
+\def\pgfsys@blend@mode#1{%
+  \expandafter\let\expandafter\pgf@temp\csname pgf@sys@pdf@blend@mode@map@#1\endcsname%
+  \ifx\pgf@temp\relax%
+    \pgferror{Unknown blend mode '#1'}%
+    \def\pgf@temp{Normal}%
+  \fi%
+  \pgfsysprotocol@literal{<</BM /\pgf@temp>> gs}%
+}
+
+% Text boxes. A box starts as PGF's PDF drivers start it: butt caps,
+% solid lines, and the default color (black) pushed on the color stack
+% (pgfsys-dvipdfmx.def: "We assume that black is the default color").
+% gsdv1:box [a b c d e f] ... gsdv1:ebox: the material between them,
+% positioned relative to the box special, is mapped by the matrix (e f
+% in bp) and then by the current transformation.
+\def\pgfsys@hbox#1{%
+  \pgfsys@begin@idscope%
+  \pgfsys@beginscope%
+    \setbox#1=\hbox{\box#1}%
+    \wd#1=0pt%
+    \ht#1=0pt%
+    \dp#1=0pt%
+    \pgfsys@invoke{0 J [] 0 d}%
+    \special{color push gray 0}%
+    \special{gsdv1:box}%
+    \box#1%
+    \special{gsdv1:ebox}%
+    \special{color pop}%
+  \pgfsys@endscope%
+  \pgfsys@end@idscope%
+}
+\def\pgfsys@hboxsynced#1{%
+  \pgfsys@begin@idscope%
+  \pgfsys@beginscope%
+    \setbox#1=\hbox{\box#1}%
+    \wd#1=0pt%
+    \ht#1=0pt%
+    \dp#1=0pt%
+    \pgfsys@invoke{0 J [] 0 d}%
+    \special{color push gray 0}%
+    \pgf@sys@bp@correct\pgf@pt@x%
+    \pgf@sys@bp@correct\pgf@pt@y%
+    \special{gsdv1:box \pgf@pt@aa\space\pgf@pt@ab\space\pgf@pt@ba\space\pgf@pt@bb\space
+      \pgf@sys@tonumber{\pgf@pt@x} \pgf@sys@tonumber{\pgf@pt@y}}%
+    \box#1%
+    \special{gsdv1:ebox}%
+    \special{color pop}%
+  \pgfsys@endscope%
+  \pgfsys@end@idscope%
+}
+
+% Shadings: the box that \pgfuseshading places holds one special,
+% gsdv1:shade W H <<shading dictionary>>, at its lower left corner; W
+% and H (sp) are the box's size, which clips the shading (the BBox of
+% the form XObject that PDF drivers make). The dictionaries are those
+% of pgfsys-pdftex.def and pgfsys-dvipdfmx.def, built by PGF's
+% \pgf@parsefunc; a type 4 function carries its PostScript code inline
+% as /Stream (...).
+\def\pgfsys@horishading#1#2#3{%
+  {%
+    \pgf@parsefunc{#3}%
+    \pgfmathparse{#2}%
+    \pgf@process{\pgfpoint{\pgf@max}{#2}}%
+    \pgfutil@tempdima=\pgfmathresult pt%
+    \xdef\pgfutil@tempa{%
+      \hbox to\the\pgf@max{\vbox to\pgfmathresult pt{\vfil\special{gsdv1:shade
+        \number\pgf@max\space\number\pgfutil@tempdima\space
+        <</ShadingType 2 /ColorSpace \pgf@shading@device\space
+        /Domain [\pgf@pdfparseddomain] /Coords [\pgf@doma\space0 \pgf@domb\space0]
+        /Function \pgf@pdfparsedfunction\space /Extend [false false]>>}}\hfil}}%
+  }%
+  \global\expandafter\let\csname @pgfshading#1!\endcsname=\pgfutil@tempa
+}
+\def\pgfsys@vertshading#1#2#3{%
+  {%
+    \pgf@parsefunc{#3}%
+    \pgfmathparse{#2}%
+    \pgf@process{\pgfpoint{\pgf@max}{#2}}%
+    \pgfutil@tempdima=\pgfmathresult pt%
+    \xdef\pgfutil@tempa{%
+      \hbox to\pgfmathresult pt{\vbox to\the\pgf@max{\vfil\special{gsdv1:shade
+        \number\pgfutil@tempdima\space\number\pgf@max\space
+        <</ShadingType 2 /ColorSpace \pgf@shading@device\space
+        /Domain [\pgf@pdfparseddomain] /Coords [0 \pgf@doma\space0 \pgf@domb]
+        /Function \pgf@pdfparsedfunction\space /Extend [false false]>>}}\hfil}}%
+  }%
+  \global\expandafter\let\csname @pgfshading#1!\endcsname=\pgfutil@tempa
+}
+\def\pgfsys@radialshading#1#2#3{%
+  {%
+    \pgf@parsefunc{#3}%
+    \pgf@process{#2}%
+    \pgf@xa=\pgf@x%
+    \pgf@ya=\pgf@y%
+    \pgf@process{\pgfpoint{\pgf@max}{\pgf@max}}%
+    \advance\pgf@xa by \pgf@x%
+    \advance\pgf@ya by \pgf@y%
+    \pgf@sys@bp@correct{\pgf@x}%
+    \pgf@sys@bp@correct{\pgf@y}%
+    \pgf@sys@bp@correct{\pgf@xa}%
+    \pgf@sys@bp@correct{\pgf@ya}%
+    \pgfutil@tempdima=2\pgf@max%
+    \xdef\pgfutil@tempa{%
+      \hbox to\the\pgfutil@tempdima{\vbox to\the\pgfutil@tempdima{\vfil\special{gsdv1:shade
+        \number\pgfutil@tempdima\space\number\pgfutil@tempdima\space
+        <</ShadingType 3 /ColorSpace \pgf@shading@device\space
+        /Domain [\pgf@pdfparseddomain]
+        /Coords [\pgf@sys@tonumber{\pgf@xa} \pgf@sys@tonumber{\pgf@ya} \pgf@doma\space
+          \pgf@sys@tonumber{\pgf@x} \pgf@sys@tonumber{\pgf@y} \pgf@domb]
+        /Function \pgf@pdfparsedfunction\space /Extend [true false]>>}}\hfil}}%
+  }%
+  \global\expandafter\let\csname @pgfshading#1!\endcsname=\pgfutil@tempa
+}
+\def\pgfsys@functionalshading#1#2#3#4{%
+  {%
+    \pgf@process{#2}%
+    \pgf@xa=\pgf@x%
+    \pgf@ya=\pgf@y%
+    \pgf@process{#3}%
+    \pgf@xb=\pgf@x%
+    \pgf@yb=\pgf@y%
+    \advance\pgf@x by-\pgf@xa%
+    \advance\pgf@y by-\pgf@ya%
+    \pgf@sys@bp@correct{\pgf@xa}%
+    \pgf@sys@bp@correct{\pgf@ya}%
+    \pgf@sys@bp@correct{\pgf@xb}%
+    \pgf@sys@bp@correct{\pgf@yb}%
+    \pgf@xc=-\pgf@xa%
+    \pgf@yc=-\pgf@ya%
+    \xdef\pgfutil@tempa{%
+      \hbox to\the\pgf@x{\vbox to\the\pgf@y{\vfil\special{gsdv1:shade
+        \number\pgf@x\space\number\pgf@y\space
+        <</ShadingType 1 /ColorSpace \pgf@shading@device\space
+        /Matrix [1 0 0 1 \pgf@sys@tonumber{\pgf@xc}\space\pgf@sys@tonumber{\pgf@yc}]
+        /Domain [\pgf@sys@tonumber{\pgf@xa}\space\pgf@sys@tonumber{\pgf@xb}\space
+          \pgf@sys@tonumber{\pgf@ya}\space\pgf@sys@tonumber{\pgf@yb}]
+        /Function <</FunctionType 4
+          /Domain [\pgf@sys@tonumber{\pgf@xa}\space\pgf@sys@tonumber{\pgf@xb}\space
+            \pgf@sys@tonumber{\pgf@ya}\space\pgf@sys@tonumber{\pgf@yb}]
+          /Range [\pgf@shading@functional@range] /Stream ({#4})>>>>}}\hfil}}%
+  }%
+  \global\expandafter\let\csname @pgfshading#1!\endcsname=\pgfutil@tempa
+}
+
+% Patterns: the declaration keeps the pattern dictionary (the tiling
+% pattern of pgfsys-dvipdfmx.def, its cell's operators inline as
+% /Stream (...)); setting a pattern writes it as the operand of scn,
+% with the color space inline as the operand of cs.
+\def\pgfsys@declarepattern#1#2#3#4#5#6#7{%
+  \pgf@xa=#2\relax%
+  \pgf@ya=#3\relax%
+  \pgf@xb=#4\relax%
+  \pgf@yb=#5\relax%
+  \pgf@xc=#6\relax%
+  \pgf@yc=#7\relax%
+  \pgf@sys@bp@correct\pgf@xa%
+  \pgf@sys@bp@correct\pgf@ya%
+  \pgf@sys@bp@correct\pgf@xb%
+  \pgf@sys@bp@correct\pgf@yb%
+  \pgf@sys@bp@correct\pgf@xc%
+  \pgf@sys@bp@correct\pgf@yc%
+  \pgfsys@gsdv@declarepattern{#1}%
+}
+\def\pgfsys@gsdv@declarepattern#1#2#3#4#5#6#7#8#9{%
+  \pgfutil@tempdima=#6\relax%
+  \pgfutil@tempdimb=#7\relax%
+  \pgf@sys@bp@correct\pgfutil@tempdima%
+  \pgf@sys@bp@correct\pgfutil@tempdimb%
+  \expandafter\xdef\csname pgfsys@gsdv@pattern@#1\endcsname{<</PatternType 1
+    /PaintType \ifnum#9=0 2\else 1\fi\space /TilingType 1
+    /BBox [\pgf@sys@tonumber\pgf@xa\space\pgf@sys@tonumber\pgf@ya\space
+      \pgf@sys@tonumber\pgf@xb\space\pgf@sys@tonumber\pgf@yb]
+    /XStep \pgf@sys@tonumber\pgf@xc\space /YStep \pgf@sys@tonumber\pgf@yc\space
+    /Matrix [#2\space#3\space#4\space#5\space
+      \pgf@sys@tonumber\pgfutil@tempdima\space\pgf@sys@tonumber\pgfutil@tempdimb]
+    /Stream (#8)>>}%
+}
+\def\pgfsys@setpatternuncolored#1#2#3#4{%
+  \pgfsysprotocol@literal{[/Pattern /DeviceRGB] cs #2 #3 #4
+    \csname pgfsys@gsdv@pattern@#1\endcsname\space scn}%
+}
+\def\pgfsys@setpatterncolored#1{%
+  \pgfsysprotocol@literal{/Pattern cs \csname pgfsys@gsdv@pattern@#1\endcsname\space scn}%
+}
+
+% Fadings (soft masks). The fading's box is kept in a box register of
+% its own; using the fading places a copy of it, of size zero, between
+% gsdv1:smask W H D and gsdv1:esmask (W H D in sp: the box's size, the
+% mask's extent). The material in between is not drawn: its luminosity
+% becomes the soft mask of the graphics state, under the current
+% transformation (PDF's /SMask << /S /Luminosity >>).
+\def\pgfsys@fadingfrombox#1#2{%
+  \expandafter\ifx\csname pgfsys@gsdv@fading@#1\endcsname\relax%
+    {%
+      \pgf@x=-.5\wd#2%
+      \pgf@y=-.5\ht#2%
+      \advance\pgf@y by.5\dp#2%
+      \expandafter\xdef\csname pgfsys@gsdv@fadingtrans@#1\endcsname{%
+        \noexpand\pgftransformcm{1}{0}{0}{1}{\noexpand\pgfqpoint{\the\pgf@x}{\the\pgf@y}}}%
+      \expandafter\xdef\csname pgfsys@gsdv@fadingsize@#1\endcsname{%
+        \number\wd#2\space\number\ht#2\space\number\dp#2}%
+    }%
+    \expandafter\newbox\csname pgfsys@gsdv@fading@#1\endcsname%
+    \global\expandafter\setbox\csname pgfsys@gsdv@fading@#1\endcsname=\box#2%
+    % \relax: a blank after the macro must not end the dimension.
+    \expandafter\wd\csname pgfsys@gsdv@fading@#1\endcsname=0pt\relax%
+    \expandafter\ht\csname pgfsys@gsdv@fading@#1\endcsname=0pt\relax%
+    \expandafter\dp\csname pgfsys@gsdv@fading@#1\endcsname=0pt\relax%
+  \fi%
+}
+\def\pgfsys@usefading#1#2#3#4#5#6#7{%
+  \expandafter\ifx\csname pgfsys@gsdv@fading@#1\endcsname\relax%
+    \pgferror{Undefined fading '#1'}%
+  \else%
+    {%
+      \pgftransformreset%
+      \pgftransformcm{#2}{#3}{#4}{#5}{\pgfpoint{#6}{#7}}%
+      \csname pgfsys@gsdv@fadingtrans@#1\endcsname%
+      {%
+        \pgflowlevelsynccm%
+        \special{gsdv1:smask \csname pgfsys@gsdv@fadingsize@#1\endcsname}%
+        \expandafter\copy\csname pgfsys@gsdv@fading@#1\endcsname%
+        \special{gsdv1:esmask}%
+      }%
+      \pgftransforminvert%
+      \pgflowlevelsynccm%
+    }%
+  \fi
+}
+
+% Transparency groups: gsdv1:group LLX LLY URX URY I K ... gsdv1:egroup
+% around the group's material. The bounding box is that of
+% pgfsys-dvipdfmx.def (bp, PGF's picture extent with its 1cm margin);
+% I, K: isolated, knockout as 0 or 1. \endpgftransparencygroup places
+% the box \pgf@picminx to the right; the group special sits back at the
+% current point, the group's origin, as the form XObject of the PDF
+% drivers does.
+\def\pgfsys@transparencygroupfrombox#1{%
+  {%
+    \pgf@sys@bp@correct\pgf@picminx%
+    \pgf@sys@bp@correct\pgf@picmaxx%
+    \pgf@sys@bp@correct\pgf@picminy%
+    \pgf@sys@bp@correct\pgf@picmaxy%
+    \xdef\pgfsys@gsdv@temp{\pgf@sys@tonumber\pgf@picminx\space\pgf@sys@tonumber\pgf@picminy\space
+      \pgf@sys@tonumber\pgf@picmaxx\space\pgf@sys@tonumber\pgf@picmaxy\space
+      \ifpgfsys@transparency@group@isolated 1\else 0\fi\space
+      \ifpgfsys@transparency@group@knockout 1\else 0\fi}%
+  }%
+  \setbox#1=\hbox{%
+    \hskip-\pgf@picminx%
+    \special{gsdv1:group \pgfsys@gsdv@temp}%
+    \hskip\pgf@picminx%
+    \box#1%
+    \special{gsdv1:egroup}}%
+}
+
+% Positions: the special's position is the mark. Positions of other
+% pictures (remember picture) would need a second run, which a box
+% typeset once does not have: \pgfsys@getposition keeps PGF's default
+% (\relax, "not available yet").
+\def\pgfsys@markposition#1{\special{gsdv1:mark #1}}
+
+% Not supported yet: each use leaves a gsdv1:unsupported special.
+% Images (no image files are read; the box has the requested size).
+\def\pgfsys@imagesuffixlist{.pdf:.png:.jpg:.jpeg:}
+\def\pgfsys@defineimage{%
+  \ifx\pgf@imagewidth\pgfutil@empty\edef\pgf@imagewidth{0pt}\fi%
+  \ifx\pgf@imageheight\pgfutil@empty\edef\pgf@imageheight{0pt}\fi%
+  \edef\pgf@image{\noexpand\hbox to \pgf@imagewidth{\vbox to \pgf@imageheight{%
+    \vfil\special{gsdv1:unsupported image (\pgf@filename)}}\hfil}}%
+}
+% Image masks only modify images, which are unsupported.
+\def\pgfsys@definemask{}
+% Animations and RDFa (SVG output only).
+\def\pgfsys@animate#1{\special{gsdv1:unsupported animation}}
+\def\pgfsys@rdf@about#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@content#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@datatype#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@href#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@inlist{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@prefix#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@property#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@rel#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@resource#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@rev#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@src#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@typeof#1{\special{gsdv1:unsupported rdf}}
+\def\pgfsys@rdf@vocab#1{\special{gsdv1:unsupported rdf}}
+
+% Paper size: gsdv draws boxes, not pages; nothing to do.
+\def\pgfsys@papersize#1#2{}
+\def\pgfsys@prepare@papersize#1#2{}
+
+\endinput

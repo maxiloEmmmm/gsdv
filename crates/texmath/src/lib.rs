@@ -14,6 +14,8 @@
 //!   help and the position in the source.
 //! - [`build_format`]: INITEX in memory, dumping the format (`latex.fmt`)
 //!   that a snapshot loads, without touching the disk.
+//! - [`pgf`]: gsdv's PGF system driver and the parser of a TikZ picture's
+//!   specials into drawing instructions.
 //!
 //! See `README.md` for the lifecycle, memory use and the rules.
 
@@ -24,6 +26,7 @@ mod extract;
 mod format;
 mod hit;
 mod mathbox;
+pub mod pgf;
 mod placement;
 mod snapshot;
 mod source;

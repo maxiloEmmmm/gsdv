@@ -46,17 +46,18 @@ pub const DEFAULT_PREAMBLE: &str = default_preamble!();
 
 /// [`DEFAULT_PREAMBLE`] with PGF/TikZ (CTAN's pgf, unmodified) and the
 /// TikZ libraries that pictures written by people and LLMs use most.
-/// PGF's system layer is `pgfsys-dvipdfmx.def`: its drawing
-/// instructions are PDF content-stream operators in `\special{pdf:…}`,
-/// and it needs no primitive besides `\special` (rtex README, "PGF/TikZ").
-/// Without `\pgfsysdriver` PGF would take `pgfsys-dvips.def`
-/// (`pgfsys-\Gin@driver`, graphics' `dvips.def`), PostScript specials.
+/// PGF's system layer is gsdv's own driver, `pgfsys-gsdv.def`
+/// ([`crate::pgf`]; every snapshot can read it): PDF content-stream
+/// operators with their resources inline in `\special{gsdv1:…}`, which
+/// need no primitive besides `\special`. Without `\pgfsysdriver` PGF
+/// would take `pgfsys-dvips.def` (`pgfsys-\Gin@driver`, graphics'
+/// `dvips.def`), PostScript specials.
 /// Libraries belong here: `\usetikzlibrary` inside a picture's group
 /// loses the library's local definitions when the group ends, while the
 /// library stays marked as loaded.
 pub const TIKZ_PREAMBLE: &str = concat!(
     default_preamble!(),
-    r"\def\pgfsysdriver{pgfsys-dvipdfmx.def}
+    r"\def\pgfsysdriver{pgfsys-gsdv.def}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,arrows,bending,positioning,calc,through,
   intersections,shapes.geometric,shapes.misc,shapes.arrows,
@@ -242,6 +243,10 @@ impl Snapshot {
             SETUP_FILE.to_string(),
             Arc::from(setup_source(preamble).into_bytes()),
         );
+        local.insert(
+            crate::pgf::DRIVER_FILE.to_string(),
+            Arc::from(crate::pgf::DRIVER.as_bytes()),
+        );
         g.fs = FileSystem {
             shared: Arc::new(files),
             local,
@@ -270,7 +275,7 @@ impl Snapshot {
         if g.input_ptr != 0 || !at_top_level(&g) {
             return Err(SnapshotError::NotAtTopLevel);
         }
-        g.fs.local.clear(); // the format and setup are read
+        g.fs.local.clear(); // the format, setup and driver are read
         g.term_out = AlphaFile::TermBuffer(Vec::new());
         let baseline = Baseline {
             cur_level: g.cur_level,
