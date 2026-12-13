@@ -67,7 +67,7 @@ pub enum NodeKind {
     Rule,
     /// Glue (`glue_node`), with its size after glue setting.
     Glue {
-        /// Leaders, which are marked but not replicated.
+        /// Leaders; `MathBox::draw_list` replicates box leaders.
         leaders: Option<Leaders>,
     },
     /// A kern (`kern_node`).
