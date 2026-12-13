@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use graphlayout::direction::{self, frame_size};
 use graphlayout::layered::channel::Channel;
 use graphlayout::layered::{self, Group, Kind, LEdge, LNode, Params};
 
@@ -498,33 +499,20 @@ fn pointy(shape: Symbol) -> bool {
     )
 }
 
-/// 层坐标 → 屏幕坐标。`r_total` 是 rank 方向总长（BT / RL 翻转用）。
+/// [`direction::to_screen`]（层坐标 → 屏幕坐标），结果换成 vizshape 的点。
 ///
-/// 示例：`(BT, 10, c=2, r=3)` -> `(2, 7)`；`(LR, 10, 2, 3)` -> `(3, 2)`。
+/// 示例：`(BT, 10, c=2, r=3)` -> `(2, 7)`。
 fn to_screen(dir: Direction, r_total: f64, c: f64, r: f64) -> Point {
-    match dir {
-        Direction::TB => Point::new(c, r),
-        Direction::BT => Point::new(c, r_total - r),
-        Direction::LR => Point::new(r, c),
-        Direction::RL => Point::new(r_total - r, c),
-    }
+    let p = direction::to_screen(dir, r_total, c, r);
+    Point::new(p.x, p.y)
 }
 
-/// 层坐标里的矩形（左上角 `(c0, r0)`，cross 宽 `cw`、rank 高 `rh`）→ 屏幕矩形。
+/// [`direction::rect_to_screen`]（层坐标里的矩形 → 屏幕矩形），结果换成 vizshape 的矩形。
 ///
-/// 示例：`(TB, 10, 1, 2, 4, 3)` -> `Rect(1, 2, 4, 3)`；`(LR, …)` -> `Rect(2, 1, 3, 4)`。
+/// 示例：`(LR, 10, 1, 2, 4, 3)` -> `Rect(2, 1, 3, 4)`。
 fn rect_to_screen(dir: Direction, r_total: f64, c0: f64, r0: f64, cw: f64, rh: f64) -> Rect {
-    match dir {
-        Direction::TB => Rect::new(c0, r0, cw, rh),
-        Direction::BT => Rect::new(c0, r_total - r0 - rh, cw, rh),
-        Direction::LR => Rect::new(r0, c0, rh, cw),
-        Direction::RL => Rect::new(r_total - r0 - rh, c0, rh, cw),
-    }
-}
-
-/// 屏幕尺寸 → (cross, rank)。示例：`(LR, w=4, h=3)` -> `(3, 4)`；`(TB, 4, 3)` -> `(4, 3)`。
-fn frame_size(dir: Direction, w: f64, h: f64) -> (f64, f64) {
-    if dir.horizontal() { (h, w) } else { (w, h) }
+    let r = direction::rect_to_screen(dir, r_total, c0, r0, cw, rh);
+    Rect::new(r.x, r.y, r.w, r.h)
 }
 
 impl Ctx<'_> {

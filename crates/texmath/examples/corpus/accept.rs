@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use texmath::{
     build_format,
 };
 
-use crate::json;
+use crate::support::{quote, read_jsonl, rss_kib};
 
 /// One corpus sample (`corpus.jsonl`).
 struct Sample {
@@ -88,17 +88,8 @@ fn class_of(r: &Result<MathBox, MathError>) -> Class {
     }
 }
 
-/// Reads a JSON Lines file. Example: two lines -> two values.
-fn read_jsonl(path: &Path) -> Vec<json::Value> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| json::parse(l).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-        .collect()
-}
-
 /// The dimensions of a reference box object. Example: `{"wd_sp":1,..}` -> `(1,..)`.
-fn dims(v: Option<&json::Value>) -> Option<Dims> {
+fn dims(v: Option<&serde_json::Value>) -> Option<Dims> {
     let v = v?;
     Some((
         v.get("wd_sp")?.as_i64()?,
@@ -110,15 +101,6 @@ fn dims(v: Option<&json::Value>) -> Option<Dims> {
 /// The dimensions of a typeset box. Example: `$x$` -> `(wd, ht, dp)`.
 fn box_dims(b: &MathBox) -> Dims {
     (b.width() as i64, b.height() as i64, b.depth() as i64)
-}
-
-/// Resident memory of this process in KiB (`ps -o rss=`). Example: `Some(120000)`.
-fn rss_kib() -> Option<u64> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 /// The mode of a corpus placement. Example: `"inline"` -> `Mode::Inline`.
@@ -617,10 +599,10 @@ pub fn run(setup: Setup) -> Report {
         let _ = writeln!(
             results,
             "{{\"id\":{},\"category\":{},\"result\":{},\"message\":{},\"position\":{},\"dims\":{}}}",
-            json::quote(&s.id),
-            json::quote(&s.category),
-            json::quote(kind),
-            json::quote(&msg),
+            quote(&s.id),
+            quote(&s.category),
+            quote(kind),
+            quote(&msg),
             pos,
             dims.map_or("null".to_string(), |(w, h, d)| format!("[{w},{h},{d}]"))
         );

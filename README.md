@@ -117,11 +117,11 @@ The format is intentionally plain Markdown:
 
 ```text
 gsdv-spec/
-  root.md
+  <repo_id>.root.md
   ps/
-    <project>/
+    <project_id>.<name>/
       root.md
-      task-*.md
+      <task_id>.task-<name>.md
 ```
 
 A task file looks like this:
@@ -129,19 +129,20 @@ A task file looks like this:
 ```md
 Task-level description before the first step.
 
-## [x] Implement storage path
+## [x]a1b2c3 Implement storage path
 Step description.
 
-## [ ] Handle restore flow
+## [ ]d4e5f6 Handle restore flow
 Step description.
 ```
 
 Rules:
 
+- IDs are random `[0-9a-z]`: 4 characters for the repository root, projects and tasks, 6 for steps
 - content before the first valid step heading is the task description
-- a step heading is `## [ ] title`, `## [x] title`, or `## [X] title`
+- a step heading is `## [ ]<step_id> title` or `## [x]<step_id> title`; `[x]` means every acceptance condition passed
 - a step description continues until the next valid step heading
-- task files use the `task-*.md` convention
+- the older layout (`root.md`, `ps/<name>`, `task-*.md`, `## [ ] title`) is migrated lazily and never created
 - logical paths copy as `project > task > step`
 
 The bundled `gsdv-wf` skill lets Codex and Claude work with the same structure.

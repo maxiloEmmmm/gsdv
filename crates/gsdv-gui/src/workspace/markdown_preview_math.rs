@@ -5,7 +5,7 @@
 
 use super::{
     BlockContext, InlineSpan, InlineStyle, MarkdownBlock, append_block, append_span,
-    paragraph_or_image, span_color, span_font_family,
+    for_each_block, for_each_block_mut, paragraph_or_image, span_color, span_font_family,
 };
 use crate::workspace::markdown_math::MathView;
 use crate::workspace::math_inline::{self, Strut};
@@ -114,49 +114,23 @@ pub(crate) fn number_math(blocks: &mut [MarkdownBlock]) {
 /// 示例：两条公式的块、`first = 3` -> 序号 3、4，返回 5。
 pub(crate) fn number_math_from(blocks: &mut [MarkdownBlock], first: usize) -> usize {
     let mut next = first;
-    number_blocks(blocks, &mut next);
-    next
-}
-
-/// [`number_math`] 的递归部分。
-fn number_blocks(blocks: &mut [MarkdownBlock], next: &mut usize) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Paragraph(spans) | MarkdownBlock::Heading { spans, .. } => {
-                number_spans(spans, next)
-            }
-            MarkdownBlock::Table(table) => {
-                for cell in table
-                    .headers
-                    .iter_mut()
-                    .chain(table.rows.iter_mut().flatten())
-                {
-                    number_spans(cell, next);
-                }
-            }
-            MarkdownBlock::Math(block) => block.ordinal = take_ordinal(next),
-            MarkdownBlock::List(list) => {
-                for item in &mut list.items {
-                    number_blocks(&mut item.blocks, next);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => number_blocks(children, next),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children_mut() {
-                    number_blocks(children, next);
-                }
-            }
-            MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Diagram(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block_mut(blocks, &mut |block| match block {
+        MarkdownBlock::Paragraph(spans) | MarkdownBlock::Heading { spans, .. } => {
+            number_spans(spans, &mut next)
         }
-    }
+        MarkdownBlock::Table(table) => {
+            for cell in table
+                .headers
+                .iter_mut()
+                .chain(table.rows.iter_mut().flatten())
+            {
+                number_spans(cell, &mut next);
+            }
+        }
+        MarkdownBlock::Math(block) => block.ordinal = take_ordinal(&mut next),
+        _ => {}
+    });
+    next
 }
 
 /// 给一串行内段里的公式段编号。
@@ -178,50 +152,24 @@ fn take_ordinal(next: &mut usize) -> usize {
 /// 示例：`# $$a$$` 标题 + `$b$` -> `[("\displaystyle a", Inline), ("b", Inline)]`。
 pub(crate) fn collect_math(blocks: &[MarkdownBlock]) -> Vec<MathSource> {
     let mut out = Vec::new();
-    collect_blocks(blocks, &mut out);
+    for_each_block(blocks, &mut |block| match block {
+        MarkdownBlock::Paragraph(spans) | MarkdownBlock::Heading { spans, .. } => {
+            collect_spans(spans, &mut out)
+        }
+        MarkdownBlock::Table(table) => {
+            for cell in table.headers.iter().chain(table.rows.iter().flatten()) {
+                collect_spans(cell, &mut out);
+            }
+        }
+        MarkdownBlock::Math(block) => out.push(MathSource {
+            ordinal: block.ordinal,
+            source: block.source.clone(),
+            mode: Mode::Display,
+        }),
+        _ => {}
+    });
     out.sort_by_key(|source| source.ordinal);
     out
-}
-
-/// [`collect_math`] 的递归部分。
-fn collect_blocks(blocks: &[MarkdownBlock], out: &mut Vec<MathSource>) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Paragraph(spans) | MarkdownBlock::Heading { spans, .. } => {
-                collect_spans(spans, out)
-            }
-            MarkdownBlock::Table(table) => {
-                for cell in table.headers.iter().chain(table.rows.iter().flatten()) {
-                    collect_spans(cell, out);
-                }
-            }
-            MarkdownBlock::Math(block) => out.push(MathSource {
-                ordinal: block.ordinal,
-                source: block.source.clone(),
-                mode: Mode::Display,
-            }),
-            MarkdownBlock::List(list) => {
-                for item in &list.items {
-                    collect_blocks(&item.blocks, out);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => collect_blocks(children, out),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children() {
-                    collect_blocks(children, out);
-                }
-            }
-            MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Diagram(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
-        }
-    }
 }
 
 /// 收集一串行内段里的公式段。

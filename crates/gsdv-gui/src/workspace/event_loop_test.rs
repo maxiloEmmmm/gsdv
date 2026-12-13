@@ -9,11 +9,14 @@
 //!   `request_discard` 时同一帧多遍。窗口隐藏时只跑 `Context::run_logic` + `App::logic`。
 //! - 画完返回 Wait：之后只靠 repaint 请求或输入唤醒。
 //!
-//! 测试 app 没有 workspace，不会启动 Agent 进程；每帧前断言 store 没有被标脏，
-//! 保证测试永远不会写用户的 `~/.gsdv/store`。
+//! 测试 app 没有 workspace，不会启动 Agent 进程；每帧前断言 store 没有被标脏（或标脏时
+//! 已有一次模拟的写入在途，writer 不会再启动保存），保证测试永远不会写用户的 `~/.gsdv/store`。
 
 use super::*;
-use std::sync::atomic::AtomicUsize;
+use crate::workspace::terminal_host::{TerminalRuntimeEvent, TerminalRuntimeEventKind};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 
 /// 测试帧率：50ms 一帧，时序断言留足调度抖动余量。
 const TEST_FPS: u16 = 20;
@@ -23,8 +26,6 @@ const TEST_FRAME: Duration = Duration::from_millis(50);
 struct FrameRecord {
     /// eframe 调用 update（Context::run）的时刻。
     started: Instant,
-    /// 整个 Context::run 耗时。
-    took: Duration,
     /// 每次 update 调用（每一遍）的耗时。
     passes: Vec<Duration>,
     /// 事件循环记录的开始绘制时刻（等完帧时间片之后）。
@@ -97,8 +98,10 @@ impl EframeSim {
     }
 
     fn run_frame(&mut self, app: &mut GsdvGuiApp) {
+        // 标脏只在模拟"写入在途"时允许：在途时 writer 不会再启动保存。
         assert!(
-            app.ctl.workspace.workspace_store_dirty_at.is_none(),
+            app.ctl.workspace.workspace_store_dirty_at.is_none()
+                || app.ctl.workspace_store_save_pending,
             "测试不能触发 store 写入"
         );
         let raw_input = egui::RawInput {
@@ -135,7 +138,6 @@ impl EframeSim {
         let painted_at = app.event_loop.as_ref().unwrap().last_frame_at().unwrap();
         self.frames.push(FrameRecord {
             started,
-            took: started.elapsed(),
             passes,
             painted_at,
         });
@@ -487,4 +489,49 @@ fn input_suppression_set_by_logic_events_survives_until_paint() {
     // 下一帧开头重置。
     sim.run_frame(&mut app);
     assert!(!app.suppress_default_agent_input);
+}
+
+/// store 防抖与写入在途时的唤醒节奏：防抖期间不画，到点后（写入还在途、又标脏）按帧率醒来，
+/// 写入结束后回到空闲。节奏只由 `next_update_delay` 决定。
+#[test]
+fn egui_store_debounce_and_in_flight_write_wake_cadence() {
+    let mut sim = EframeSim::new();
+    let mut app = sim_app(&sim);
+    sim.settle(&mut app);
+
+    // 一次写入在途（不会真的启动保存），期间又有状态标脏。
+    let dirty_at = Instant::now();
+    app.ctl.workspace_store_save_pending = true;
+    app.ctl.workspace.workspace_store_dirty_at = Some(dirty_at);
+    app.app_event_tx.send(visible_change_event()).unwrap();
+    sim.run_for(&mut app, Duration::from_millis(450));
+
+    let frames = sim.frames_since(dirty_at);
+    let debounce = gsdv_core::workspace::controller::lifecycle::WORKSPACE_STORE_SAVE_DEBOUNCE;
+    // 第一帧是事件本身；第二帧要等到防抖到点。
+    assert!(frames.len() >= 2, "防抖到点后没有醒来：{frames:?}");
+    let second = frames[1].painted_at.duration_since(dirty_at);
+    assert!(
+        second >= debounce - Duration::from_millis(2),
+        "防抖期间提前醒来：{second:?}"
+    );
+    assert!(
+        second < debounce + TEST_FRAME,
+        "防抖到点后没有及时醒来：{second:?}"
+    );
+    // 到点后写入仍在途：每帧都按帧率醒来，既不更快也不停下。
+    let in_flight = &frames[1..];
+    assert_paint_gaps_respect_frame_interval(in_flight);
+    for pair in in_flight.windows(2) {
+        let gap = pair[1].painted_at.duration_since(pair[0].painted_at);
+        assert!(gap < TEST_FRAME * 2, "写入在途时唤醒间隔过长：{gap:?}");
+    }
+
+    // 写入结束且没有新的脏标记：回到空闲。
+    app.ctl.workspace_store_save_pending = false;
+    app.ctl.workspace.workspace_store_dirty_at = None;
+    sim.run_for(&mut app, TEST_FRAME * 2);
+    let since = Instant::now();
+    sim.run_for(&mut app, Duration::from_millis(400));
+    assert!(sim.frames_since(since).is_empty(), "写入结束后仍在重绘");
 }

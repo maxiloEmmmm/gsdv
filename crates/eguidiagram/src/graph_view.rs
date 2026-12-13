@@ -13,8 +13,9 @@
 //! `Collapse` / `Expand`；其余默认 `Data`（宿主可 [`GraphView::set_cause`]）。过渡中命中与交互按目标几何。
 //! [`GraphResponse::next_frame`] 是下一帧的唤醒时间。
 
+use crate::cpu_anim::CpuAnim;
 use crate::interact::{GraphIndex, Look, look_of, looks, restyle};
-use crate::motion::{Animator, Hold, Scratch, paint_frame, spawn_tween};
+use crate::motion::{Hold, paint_frame};
 use crate::paint::Transform;
 use crate::style::Style;
 use crate::view::{Browse, Content, Options, minimap_items, show_with};
@@ -67,11 +68,7 @@ pub struct GraphView {
     #[cfg(feature = "gpu")]
     elem_state: Option<(u64, usize, bool, Arc<crate::gpu::ElemState>)>,
     /// 没有 GPU 时的动画时间线（有 GPU 时用 GPU 缓存里的）。
-    motion: Animator<()>,
-    /// CPU 帧的复用缓冲。
-    scratch: Scratch,
-    /// 循环时间（毫秒；不可见时停在最后的值）。
-    loop_ms: f32,
+    cpu: CpuAnim,
     /// 测试 / 探针钉住的时刻（`None` = `Instant::now()`）。
     pub now: Option<Instant>,
 }
@@ -130,7 +127,7 @@ impl GraphView {
             g.set_cause(cause);
             return;
         }
-        self.motion.set_cause(cause);
+        self.cpu.set_cause(cause);
     }
 
     /// 等在跑的后台构建（过渡、GPU 编译）完成（测试、探针、关卡）；结果在下一帧换入。
@@ -143,7 +140,7 @@ impl GraphView {
             return;
         }
         let _ = ctx;
-        self.motion.wait();
+        self.cpu.wait();
     }
 
     /// 应用一个动作（宿主也可以直接喂动作，例如脚本）。示例：`apply(&Action::Select(..))` -> 修订号加一。
@@ -189,11 +186,7 @@ struct GraphContent<'a> {
     #[cfg(feature = "gpu")]
     elem_state: &'a mut Option<(u64, usize, bool, Arc<crate::gpu::ElemState>)>,
     /// 没有 GPU 时的动画时间线。
-    motion: &'a mut Animator<()>,
-    /// CPU 帧的复用缓冲。
-    scratch: &'a mut Scratch,
-    /// 循环时间。
-    loop_ms: &'a mut f32,
+    cpu: &'a mut CpuAnim,
     /// 钉住的时刻。
     pin: Option<Instant>,
     /// 图看得见。
@@ -240,9 +233,7 @@ pub fn show_graph(
         gpu: gv.gpu.as_mut(),
         #[cfg(feature = "gpu")]
         elem_state: &mut gv.elem_state,
-        motion: &mut gv.motion,
-        scratch: &mut gv.scratch,
-        loop_ms: &mut gv.loop_ms,
+        cpu: &mut gv.cpu,
         pin: gv.now,
         visible: opts.visible,
         next: None,
@@ -285,7 +276,7 @@ impl GraphContent<'_> {
                     if let Some(g) = self.gpu.as_deref_mut() {
                         g.hold(hold.clone());
                     }
-                    self.motion.hold(hold);
+                    self.cpu.hold(hold);
                     self.out.push(a.clone());
                 }
                 Action::ToggleCollapse(e) => {
@@ -345,17 +336,17 @@ impl GraphContent<'_> {
         if let Some(g) = self.gpu.as_deref_mut() {
             g.set_cause(cause);
         }
-        self.motion.set_cause(cause);
+        self.cpu.set_cause(cause);
     }
 
     /// 内容：GPU 回调（有场景时）或按状态改过外观的 CPU 形状（过渡、流动、循环动效照样画）。
     ///
     /// 示例：GPU 场景就绪 -> 一个 paint 回调；没有 GPU -> CPU 时间线推进一帧、画这一帧的形状。
     fn content(&mut self, painter: &Painter, tf: Transform) {
-        let ctx = painter.ctx().clone();
         let now = self.pin.unwrap_or_else(Instant::now);
         #[cfg(feature = "gpu")]
         if let Some(gpu) = self.gpu.as_deref_mut() {
+            let ctx = painter.ctx().clone();
             gpu.now = self.pin;
             let t = ctx.input(|i| i.time);
             let drawn = gpu.frame(&ctx, self.geom, self.style, tf.scale, (t, self.visible));
@@ -383,21 +374,17 @@ impl GraphContent<'_> {
             }
             return;
         }
-        self.motion.update(self.geom, now, &mut spawn_tween(&ctx));
-        self.next = self.motion.next_frame(now, self.visible);
-        if self.visible {
-            *self.loop_ms = vizcomp::anim_clock::loop_ms(now);
-        }
         let (state, looks) = (&*self.state, &self.looks);
-        painter.extend(paint_frame(
+        painter.extend(self.cpu.paint(
             painter,
-            self.motion.frame(now),
-            tf,
+            self.geom,
             self.style,
-            *self.loop_ms,
-            self.scratch,
+            tf,
+            now,
+            self.visible,
             &mut |g, starts, shapes| decorate(state, looks, g, starts, shapes, tf),
         ));
+        self.next = self.cpu.next_wake();
     }
 
     /// GPU 内容：加 paint 回调，状态（或拖动保持）变了才重建 `ElemState`。

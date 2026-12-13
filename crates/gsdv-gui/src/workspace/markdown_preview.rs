@@ -148,40 +148,36 @@ pub(crate) fn parse(markdown: &str) -> Vec<MarkdownBlock> {
     parse_markdown(markdown)
 }
 
-/// 收集 Markdown block 中的全部本地图片源地址。
+/// 按文档顺序访问每个块：先访问块本身，再进入 list、quote、footnote、layout 的子块。
 ///
-/// 适用场景：解析结束后批量派发图片加载。示例：嵌套引用中的图片也会被返回。
-pub(crate) fn image_sources(blocks: &[MarkdownBlock]) -> Vec<&str> {
-    let mut sources = Vec::new();
-    collect_image_sources(blocks, &mut sources);
-    sources
-}
-
-/// 递归收集 Markdown 图片地址。
-///
-/// 适用场景：list、quote、footnote 里的图片。示例：嵌套一层 list -> 找到图片。
-fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a str>) {
+/// 适用场景：收集或遍历嵌套块。示例：quote 里一张图 -> 依次访问 `Quote`、`Image`。
+pub(crate) fn for_each_block<'a>(
+    blocks: &'a [MarkdownBlock],
+    visit: &mut impl FnMut(&'a MarkdownBlock),
+) {
     for block in blocks {
+        visit(block);
         match block {
-            MarkdownBlock::Image { source, .. } => sources.push(source),
             MarkdownBlock::List(list) => {
                 for item in &list.items {
-                    collect_image_sources(&item.blocks, sources);
+                    for_each_block(&item.blocks, visit);
                 }
             }
             MarkdownBlock::Quote(children)
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
-            } => collect_image_sources(children, sources),
+            } => for_each_block(children, visit),
             MarkdownBlock::Layout(layout) => {
                 for children in layout.children() {
-                    collect_image_sources(children, sources);
+                    for_each_block(children, visit);
                 }
             }
+            // 叶子块：新增容器变体时必须在这里决定是否下钻。
             MarkdownBlock::Paragraph(_)
             | MarkdownBlock::Heading { .. }
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
+            | MarkdownBlock::Image { .. }
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
@@ -191,25 +187,28 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
     }
 }
 
-/// 按文档顺序收集全部 chart 块（含 list、quote、footnote 里的）。
+/// [`for_each_block`] 的可变版本，顺序相同。
 ///
-/// 适用场景：解析结果到达后同步 chart 状态。示例：嵌套 list 里的 chart -> 被收集。
-pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Vec<&'a ChartBlock>) {
+/// 适用场景：就地编号或装饰嵌套块。示例：list 里的公式块 -> 被访问并写入序号。
+pub(crate) fn for_each_block_mut(
+    blocks: &mut [MarkdownBlock],
+    visit: &mut impl FnMut(&mut MarkdownBlock),
+) {
     for block in blocks {
+        visit(block);
         match block {
-            MarkdownBlock::Chart(chart) => out.push(chart),
             MarkdownBlock::List(list) => {
-                for item in &list.items {
-                    collect_chart_blocks(&item.blocks, out);
+                for item in &mut list.items {
+                    for_each_block_mut(&mut item.blocks, visit);
                 }
             }
             MarkdownBlock::Quote(children)
             | MarkdownBlock::FootnoteDefinition {
                 blocks: children, ..
-            } => collect_chart_blocks(children, out),
+            } => for_each_block_mut(children, visit),
             MarkdownBlock::Layout(layout) => {
-                for children in layout.children() {
-                    collect_chart_blocks(children, out);
+                for children in layout.children_mut() {
+                    for_each_block_mut(children, visit);
                 }
             }
             MarkdownBlock::Paragraph(_)
@@ -217,12 +216,37 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
             | MarkdownBlock::CodeBlock { .. }
             | MarkdownBlock::Table(_)
             | MarkdownBlock::Image { .. }
+            | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
             | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Rule => {}
         }
     }
+}
+
+/// 收集 Markdown block 中的全部本地图片源地址。
+///
+/// 适用场景：解析结束后批量派发图片加载。示例：嵌套引用中的图片也会被返回。
+pub(crate) fn image_sources(blocks: &[MarkdownBlock]) -> Vec<&str> {
+    let mut sources = Vec::new();
+    for_each_block(blocks, &mut |block| {
+        if let MarkdownBlock::Image { source, .. } = block {
+            sources.push(source.as_str());
+        }
+    });
+    sources
+}
+
+/// 按文档顺序收集全部 chart 块（含 list、quote、footnote 里的）。
+///
+/// 适用场景：解析结果到达后同步 chart 状态。示例：嵌套 list 里的 chart -> 被收集。
+pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Vec<&'a ChartBlock>) {
+    for_each_block(blocks, &mut |block| {
+        if let MarkdownBlock::Chart(chart) = block {
+            out.push(chart);
+        }
+    });
 }
 
 /// 把图片缓存中的纹理引用装饰到已解析 Markdown block。
@@ -233,44 +257,20 @@ pub(crate) fn decorate_images(
     markdown_file: &std::path::Path,
     store: local_image::LocalImages<'_>,
 ) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Image {
-                source,
-                path,
-                image,
-                ..
-            } => {
-                *path = local_image::resolve_markdown_image(markdown_file, source);
-                *image = path
-                    .as_deref()
-                    .and_then(|resolved| store.image_ref(resolved));
-            }
-            MarkdownBlock::List(list) => {
-                for item in &mut list.items {
-                    decorate_images(&mut item.blocks, markdown_file, store);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => decorate_images(children, markdown_file, store),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children_mut() {
-                    decorate_images(children, markdown_file, store);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Diagram(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block_mut(blocks, &mut |block| {
+        if let MarkdownBlock::Image {
+            source,
+            path,
+            image,
+            ..
+        } = block
+        {
+            *path = local_image::resolve_markdown_image(markdown_file, source);
+            *image = path
+                .as_deref()
+                .and_then(|resolved| store.image_ref(resolved));
         }
-    }
+    });
 }
 
 /// Renders pre-parsed Markdown blocks and returns heading top offsets.

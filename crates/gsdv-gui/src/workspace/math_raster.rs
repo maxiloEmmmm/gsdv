@@ -58,14 +58,6 @@ pub(crate) enum RasterItem {
 }
 
 impl RasterItem {
-    /// 归属 id。示例：`RasterItem::Formula(f).id()` -> `f.id`。
-    fn id(&self) -> u64 {
-        match self {
-            RasterItem::Formula(formula) => formula.id,
-            RasterItem::Picture(picture) => picture.id,
-        }
-    }
-
     /// 归属的弱引用（失效后纹理可清掉）。示例：公式被丢掉后 `strong_count() == 0`。
     fn owner(&self) -> Weak<dyn Any + Send + Sync> {
         match self {

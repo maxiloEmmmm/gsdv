@@ -436,7 +436,7 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
 | 状态外观 | 一份表（`eguidiagram::interact::looks`），GPU 槽样式与 CPU 降级路径都由它来。光晕画不出来：节点 active 用墨色描边（强调色在蓝色节点上看不出来）、selected 墨色加粗 4；边 active 强调色 2.5、selected 加粗 3；inactive 按 G6 的透明度 |
 | 命中 | `vizcomp::graph_index::GraphIndex`（GUI 与终端共用）：从几何推边的两端与 combo 成员，64 单位的网格；长边按线段走格子。**限制**：5000 节点 / 10000 边的图第一次显示时在 UI 线程建索引 62 ms（之后缓存） |
 | 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。legend 的交互见 §11.2 |
-| mermaid 切到 GPU | 对照过关（下表），库里的切换点是 `eguidiagram::gpu::show`（与 `view::show` 同样的浏览，内容走 GPU、没就绪时 CPU）；gsdv 里换成它是集成阶段的事（不在本轮范围） |
+| mermaid 切到 GPU | 对照过关（下表），库里的切换点是 `eguidiagram::gpu::show_response`（与 `view::show` 同样的浏览，内容走 GPU、没就绪时 CPU）；gsdv 里换成它是集成阶段的事（不在本轮范围） |
 
 ### 10.2 GPU / CPU 对照
 
@@ -500,7 +500,7 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
 | `file=` | 同 mermaid / chart：`termchart::source::resolve_file_block`（工作区 / Markdown 目录内、2 MiB、不读 URL、块内不能再写内容），读过的文件交给 `chart_watch`；Live Panel 报同样的错 |
 | 状态 | `DiagramViews` 每块一份 app 状态 `DiagramView { browse, graph: vizcomp::graph::State }`，只经 `MarkdownChartCommand::DiagramView` 改（AppEvent）；绘制读副本，`GraphView::set_state` 换入、修订号变了 GPU 状态重建 |
 | 绘制缓存 | 同一张表里的 `DiagramCache::{Gpu(GpuDiagram), Graph(GraphView)}`（命中索引、缩略贴图、GPU 场景）。外观键（深浅 + 底色）变了就 `invalidate` 重编译 |
-| GUI 画法 | mermaid：`eguidiagram::gpu::show`；g6：`graph_view::show_graph`。都是 `ChartGpu::core()` 那个 `VizGpu`；没有设备（软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）或场景没编译好时 CPU |
+| GUI 画法 | mermaid：`eguidiagram::gpu::show_response`；g6：`graph_view::show_graph`。都是 `ChartGpu::core()` 那个 `VizGpu`；没有设备（软件 adapter、`GSDV_CHART_GPU=0`、设备丢失）或场景没编译好时 CPU |
 | 宿主动作 | `DragEnd` / `ToggleCollapse` → `MarkdownChartCommand::DiagramRelayout(RelayoutJob)` → app 编号（只收最新代数）→ 后台 `Network::with_centers` 或 `g6::parse_state(覆盖)` + egui 布局 → `AppEvent::DiagramRelaid` → 换入"重排出的布局"（按解析结果的 `Arc` 认，`file=` / 源码变了作废）。折叠后选中与光标按 id 迁移（`g6::migrate`） |
 | TUI | `tui/diagram.rs` 的 `DiagramBlocks` 加 g6 分支：后台 `build_lang`（`g6::parse_state` + 五档 `TermDiagram`），g6 块总是可交互（放得下时视口就是整张图），`termdiagram::interact::GraphBrowse` + `decorate`；折叠记覆盖后重排，视图与选中 / 光标按 id 接上 |
 | 焦点 / 路由 | GUI 同 mermaid（Live Panel 的 `DiagramFocus`）；`Options::lock_tab` 让有焦点的图拿到 Tab。TUI 复用 `ChartPointer::route_diagram`：悬停 → `Hover`，单击选中、同格 400ms 内再点是双击；有焦点时 Tab / Shift+Tab / 空格 / 回车 / `c`（只给 g6 块），Esc 清空并释放 |

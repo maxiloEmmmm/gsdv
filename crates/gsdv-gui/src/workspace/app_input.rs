@@ -299,7 +299,7 @@ fn input_runtime_keyboard_action(request: &InputRuntimeRequest) -> InputRuntimeK
     }
     if request.nmk_mode {
         // NMK fields and the selected chat receive native editing keys. Global shell commands still work.
-        return read_ui_command(input, false, false, false, false, request.app_fullscreen)
+        return read_ui_command(input, false, false, request.app_fullscreen)
             .or_else(|| read_workspace_command(input))
             .filter(|command| {
                 matches!(
@@ -476,11 +476,12 @@ fn workflow_quick_copy_modifiers(modifiers: egui::Modifiers) -> bool {
         || modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && !modifiers.command
 }
 
+/// 解析工作区路由的全局快捷键；抽屉由 LayerKind 分支先处理，不会走到这里。
+///
+/// 示例：`Ctrl+S` -> `Some(SaveDocument)`；有可关闭浮层时 `Esc` -> `Some(CloseTopLayer)`。
 pub(super) fn read_ui_command(
     input: &egui::InputState,
     has_closeable_keyboard_layer: bool,
-    notification_drawer_open: bool,
-    terminal_drawer_open: bool,
     helix_shortcut_allowed: bool,
     app_fullscreen: bool,
 ) -> Option<UiCommand> {
@@ -490,30 +491,6 @@ pub(super) fn read_ui_command(
 
     if has_closeable_keyboard_layer && input.key_pressed(egui::Key::Escape) {
         return Some(UiCommand::CloseTopLayer);
-    }
-    if notification_drawer_open {
-        // Trigger: the notification drawer is open, possibly with the
-        // workspace memo editor focused.
-        // The normal global shortcut path would also see the key chord and
-        // can navigate routes while the user is typing in the drawer.
-        // Keep only the drawer toggle here to prevent app actions
-        // from leaking through this overlay.
-        return read_notification_drawer_command(input);
-    }
-    if terminal_drawer_open {
-        // Trigger: a workspace terminal or Helix drawer is open.
-        // The normal global shortcut path is too broad here because the
-        // drawer embeds a child terminal while egui still sees key events.
-        // Limit handling to drawer-owned shortcuts to prevent unrelated
-        // app actions and terminal text leaks from the same chord.
-        return read_terminal_drawer_command(
-            input,
-            if helix_shortcut_allowed {
-                TerminalDrawerCommandScope::Helix
-            } else {
-                TerminalDrawerCommandScope::Workspace
-            },
-        );
     }
     if help_shortcut_pressed(input) {
         return Some(UiCommand::OpenHelp);
@@ -602,14 +579,7 @@ fn read_workspace_route_command(
     has_closeable_keyboard_layer: bool,
     app_fullscreen: bool,
 ) -> Option<UiCommand> {
-    read_ui_command(
-        input,
-        has_closeable_keyboard_layer,
-        false,
-        false,
-        true,
-        app_fullscreen,
-    )
+    read_ui_command(input, has_closeable_keyboard_layer, true, app_fullscreen)
 }
 
 /// Detects gsdv-owned shortcuts that Agent tab must swallow locally.

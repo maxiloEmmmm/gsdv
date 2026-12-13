@@ -219,19 +219,41 @@ fn still_and_offscreen_diagrams_never_ask_for_frames() {
 }
 
 #[test]
-fn cpu_wake_follows_loops_and_visibility() {
-    let now = std::time::Instant::now();
-    let mut geom = vizshape::geom::Geometry::default();
-    assert_eq!(cpu_wake(&geom, true, now), None);
-    geom.flows.push((
-        0,
-        vizshape::motion::Flow {
-            dash: [10.0, 10.0],
-            speed: 40.0,
-        },
-    ));
-    assert!(cpu_wake(&geom, true, now).is_some_and(|at| at > now));
-    assert_eq!(cpu_wake(&geom, false, now), None);
+fn anim_visibility_follows_window_focus() {
     assert_eq!(AnimVisibility::of(false), AnimVisibility::Unfocused);
     assert!(AnimVisibility::of(true).visible());
+}
+
+/// 没有 GPU 设备（测试里的 `MarkdownCharts` 没有 `ChartGpu`）时改写 mermaid 块：与 GPU 路径一样从旧几何
+/// 过渡——过渡建好后每帧约下一帧（约 16 ms），播完回到静止、不再约帧。以前这条路径直接换图、从不约帧。
+#[test]
+fn edited_mermaid_transitions_without_a_gpu() {
+    let ctx = ctx_with_fonts();
+    let (blocks, mut charts) = laid_with_state(&ctx, "```mermaid\nflowchart LR\n  A --> B\n```\n");
+    assert_eq!(render_wake(&ctx, &blocks, &mut charts, true, None), None);
+    // 改写成三个节点：同一块（`diagram_view::inherit`）带着时间线换了几何。
+    let mut edited = markdown_preview::parse("```mermaid\nflowchart LR\n  A --> B --> C\n```\n");
+    layout_blocks(&mut edited, Some(&ctx), None);
+    charts.sync(&edited);
+    let tick = std::time::Duration::from_millis(10);
+    let wait = (0..300)
+        .find_map(|_| {
+            let at = render_wake(&ctx, &edited, &mut charts, true, None);
+            if at.is_none() {
+                std::thread::sleep(tick);
+            }
+            at
+        })
+        .map(|at| at.saturating_duration_since(std::time::Instant::now()))
+        .expect("the edit plays a transition that asks for frames");
+    assert!(wait <= std::time::Duration::from_millis(20), "{wait:?}");
+    // mermaid 默认过渡几百毫秒：播完后静止的图不再约帧。
+    let settled = (0..300).any(|_| {
+        std::thread::sleep(tick);
+        render_wake(&ctx, &edited, &mut charts, true, None).is_none()
+    });
+    assert!(
+        settled,
+        "the transition ends and the still diagram stops asking for frames"
+    );
 }

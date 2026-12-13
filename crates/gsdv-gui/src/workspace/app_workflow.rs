@@ -63,7 +63,6 @@ impl GsdvGuiApp {
     /// 适用场景：render 完成后再修改 app 状态。例：Destroy -> 稳定 target 批量清理。
     pub(super) fn apply_workflow_agent_ui_action(
         &mut self,
-        ctx: &egui::Context,
         tree: &WorkflowTree,
         action: WorkflowAgentUiAction,
     ) {
@@ -206,18 +205,18 @@ impl GsdvGuiApp {
     }
 
     /// 切换左侧面板 tab，并在进入 workflow 时派发加载任务。
-    pub(super) fn set_outline_panel_tab(&mut self, ctx: &egui::Context, tab: OutlinePanelTab) {
-        if !self.set_outline_panel_tab_only(ctx, tab) {
+    pub(super) fn set_outline_panel_tab(&mut self, tab: OutlinePanelTab) {
+        if !self.set_outline_panel_tab_only(tab) {
             return;
         }
         match tab {
             OutlinePanelTab::Outline => self.route_outline_tab_to_agent(),
-            OutlinePanelTab::Workflow => self.route_workflow_tab_to_task_surface(ctx),
+            OutlinePanelTab::Workflow => self.route_workflow_tab_to_task_surface(),
         }
     }
 
     /// 只切换左侧面板 tab，不改变右侧 surface。
-    fn set_outline_panel_tab_only(&mut self, ctx: &egui::Context, tab: OutlinePanelTab) -> bool {
+    fn set_outline_panel_tab_only(&mut self, tab: OutlinePanelTab) -> bool {
         let active_index = self.ctl.active_workspace();
         let Some(current_tab) = self
             .ctl
@@ -246,13 +245,13 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：普通状态 `Alt/Cmd+Z` 根据本地 Outline 状态选择 surface。
     /// 例：`outline collapsed -> toggle WorkflowQuickModal`。
-    pub(super) fn toggle_outline_workflow_tab(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_outline_workflow_tab(&mut self) {
         if self
             .ctl
             .current_workspace()
             .is_some_and(|workspace| workspace.outline_panel_collapsed)
         {
-            self.toggle_workflow_quick_modal(ctx);
+            self.toggle_workflow_quick_modal();
             return;
         }
         let Some(current_tab) = self
@@ -269,13 +268,13 @@ impl GsdvGuiApp {
             OutlinePanelTab::Outline => OutlinePanelTab::Workflow,
             OutlinePanelTab::Workflow => OutlinePanelTab::Outline,
         };
-        self.set_outline_panel_tab(ctx, next_tab);
+        self.set_outline_panel_tab(next_tab);
     }
 
     /// Toggles the fullscreen workflow quick modal without changing the main center mode.
     ///
     /// Example: fullscreen `Alt+Z` -> open modal and restore the last task selection.
-    pub(super) fn toggle_workflow_quick_modal(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_workflow_quick_modal(&mut self) {
         if matches!(
             self.active_app_dialog(),
             Some(AppDialog::WorkflowQuickModal)
@@ -287,7 +286,7 @@ impl GsdvGuiApp {
             .request_workflow_tree_refresh(self.ctl.active_workspace());
         let active_index = self.ctl.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
-            self.request_workflow_quick_target(ctx, target);
+            self.request_workflow_quick_target(target);
         } else if let Some(state) = self
             .ctl
             .workspace
@@ -313,7 +312,7 @@ impl GsdvGuiApp {
     }
 
     /// 切到 workflow 时恢复最近 task 并显示 task 工作台。
-    fn route_workflow_tab_to_task_surface(&mut self, ctx: &egui::Context) {
+    fn route_workflow_tab_to_task_surface(&mut self) {
         let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
@@ -323,7 +322,7 @@ impl GsdvGuiApp {
         self.ctl.persist_workspaces();
         let active_index = self.ctl.active_workspace();
         if let Some(target) = self.workflow_task_surface_target_to_restore() {
-            self.request_workflow_target(ctx, target);
+            self.request_workflow_target(target);
         } else if let Some(state) = self
             .ctl
             .workspace
@@ -447,33 +446,24 @@ impl GsdvGuiApp {
     ///
     /// 适用场景：Work-flow tab 右键菜单显式发现新增 repo。
     /// 例：运行期间新增 `services/api/.git` -> 扫描后加入 tree。
-    pub(super) fn request_sub_workflow_scan(&mut self, ctx: &egui::Context, index: usize) {
+    pub(super) fn request_sub_workflow_scan(&mut self, index: usize) {
         self.ctl
             .request_workflow_tree_refresh_with_scan(index, true);
     }
 
     /// 请求打开 workflow 目标，必要时先弹出未保存片段确认。
-    pub(super) fn request_workflow_target(
-        &mut self,
-        ctx: &egui::Context,
-        target: WorkflowSelectionTarget,
-    ) {
-        self.request_workflow_target_with_mode(ctx, target, WorkflowTargetOpenMode::Workspace);
+    pub(super) fn request_workflow_target(&mut self, target: WorkflowSelectionTarget) {
+        self.request_workflow_target_with_mode(target, WorkflowTargetOpenMode::Workspace);
     }
 
     /// 请求在 quick modal 内打开 workflow 目标，不改背后的 workspace surface。
-    pub(super) fn request_workflow_quick_target(
-        &mut self,
-        ctx: &egui::Context,
-        target: WorkflowSelectionTarget,
-    ) {
-        self.request_workflow_target_with_mode(ctx, target, WorkflowTargetOpenMode::QuickModal);
+    pub(super) fn request_workflow_quick_target(&mut self, target: WorkflowSelectionTarget) {
+        self.request_workflow_target_with_mode(target, WorkflowTargetOpenMode::QuickModal);
     }
 
     /// 按指定 UI 影响范围请求打开 workflow 目标。
     pub(super) fn request_workflow_target_with_mode(
         &mut self,
-        ctx: &egui::Context,
         target: WorkflowSelectionTarget,
         open_mode: WorkflowTargetOpenMode,
     ) {
@@ -585,5 +575,3 @@ fn workflow_step_titles_at_path(nodes: &[WorkflowStepNode], path: &[usize]) -> O
     }
     Some(titles)
 }
-
-pub(super) use shared::workflow::*;

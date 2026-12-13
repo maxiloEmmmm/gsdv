@@ -1,6 +1,7 @@
 //! Drives the workspace Markdown route through egui frames and the application event queue.
 
 use super::*;
+use std::thread;
 
 /// Paints the current workspace view with native input, e.g. a click -> focused editor.
 /// The returned shapes allow hit testing against the rendered text position.

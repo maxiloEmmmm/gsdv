@@ -1,6 +1,6 @@
 # NMK v2 设计
 
-状态：方案已定（第 1 节），待按第 7 节分批实施。现行协议见 [nmk-workflow.md](nmk-workflow.md)，本文只写 v2 的改动。问题编号 I-xx 指狗粮记录 `~/.cache/gsdv-work/nmk-drive/issues.md`，“诊断”指 `~/.cache/gsdv-work/nmk-diag/report.md`。
+状态：已实施（第 7 节四批均已落地），本文保留为设计记录；现行协议以 [nmk-workflow.md](nmk-workflow.md) 为准。文中的 `app_nmk_<x>.rs` 是设计时的模块名，实施后在 `crates/gsdv-core/src/workspace/nmk/<x>.rs`（`app_nmk_integration` → `lane.rs`），`nmk_*.rs` 在 `crates/gsdv-core/src/`；`nmk_evidence.rs` 没有单独成文件，证据目录的 7 天清理在 `workspace/nmk/guard.rs`。问题编号 I-xx 指狗粮记录 `~/.cache/gsdv-work/nmk-drive/issues.md`，“诊断”指 `~/.cache/gsdv-work/nmk-diag/report.md`。
 
 ## 0. 速览
 
@@ -176,7 +176,7 @@ K 为普通细节请求确认（I-09）、halt 判断（I-28）、M 口头让 K 
 ### 2.11 伪代码
 
 ```code
--> src/gui/nmk_socket.rs
+-> crates/gsdv-core/src/nmk_socket.rs
 parse(["spec","edit","marjie","--old-file","/…/tmp/a.md","--new-file","/…/tmp/b.md"])
   新增 Command::SpecEdit { node: "marjie", old: <a.md 内容>, new: <b.md 内容> }
   新增 Command::SpecAddStep { task: "tg01", title: "真实会话批量下载", body }
@@ -185,7 +185,7 @@ parse(["spec","edit","marjie","--old-file","/…/tmp/a.md","--new-file","/…/tm
   新增 Command::Depend { fix: "c90", change_id: "c86", plan: 1 }  // K 声明依赖
   Result 删除 evidence 字段
 
--> src/gui/app_nmk_dispatch.rs
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
 handle_nmk_request(req{agent_id: "n-root-qzgk-tg01-marjie", command})
   // 浓缩：token、暂停态校验
   新增：match command
@@ -195,7 +195,7 @@ handle_nmk_request(req{agent_id: "n-root-qzgk-tg01-marjie", command})
     Submit{..}    -> if !self.nmk_user_turn(index, actor) { Err("这一轮是 gsdv 投递开启的…") }
   // 浓缩：其余分派不变
 
--> src/gui/app_nmk_spec.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/spec.rs（新增）
 func nmk_spec_edit(index, actor="n-root-qzgk-tg01-marjie", node="marjie", old, new)
   target = nmk_spec::resolve(&requirements, actor, "marjie")        // 不是 actor 的节点 -> Err("只能写自己的节点")
   text = nmk_spec::body_of(trunk_text(target.document), "marjie")
@@ -207,7 +207,7 @@ func nmk_spec_edit(index, actor="n-root-qzgk-tg01-marjie", node="marjie", old, n
   self.nmk_lane_push(index, LaneJob::Spec{ path: target.document, node: "marjie", body: next, untick, by: actor })
   reply {queued: true, cases_added: cases.added, cases_removed: cases.removed, unticked: untick}
 
--> src/gui/app_nmk_draft.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/draft.rs（新增）
 func nmk_draft(index, actor="n-root-qzgk-tg01-marjie", draft=Draft::Accept{change:"c84", round:1})
   state.validate_as_command(actor, &draft)?                         // 与正式命令相同的校验
   state.drafts[actor].upsert(draft.target(), draft)                  // ("c84",1) 已有 return 草稿则被覆盖
@@ -232,7 +232,7 @@ func nmk_done_check(path, id, msg=Some("done"))
   state.drafts[id].remove(c.snapshot); journal done{items, results}
   self.nmk_notify(index, id, None, MailEntry::new(None, "[NMK done] 已发出：…；跳过：…"))
 
--> src/gui/app_nmk_audit.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/audit.rs（新增）
 func nmk_audit_idle(index, agent="n-root-qzgk-tg01-marjie", window=(t_busy, t_idle))
   dirty = nmk_trunk::status(shared_dir)                              // git status --porcelain=v2 -z
   new = dirty - self.audit_before[agent] - spec_writes_in(window)
@@ -357,7 +357,7 @@ output/<suite>/   NMK_OUTPUT_DIR：项目写入的证据
 ### 3.8 伪代码
 
 ```code
--> src/gui/app_nmk_dispatch.rs
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
 nmk_result(index, actor="k3", change_id="c84", text="批量下载完成，断点续传走 …", plan=0)
   // 浓缩：阻塞检查、重复 result 检查
   删除：evidence 参数与 route_result 的清单判定
@@ -368,7 +368,7 @@ nmk_result(index, actor="k3", change_id="c84", text="批量下载完成，断点
   self.nmk_suite_enqueue(index, SuiteJob{ change: "c84", worker: "k3", purpose: Gate, head })
   reply {gate: "queued", next: "gsdv 运行 marjie 的 Suite，结果作为 digest 到来；结束本轮"}
 
--> src/gui/app_nmk_suite.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/suite.rs（新增）
 func nmk_suite_enqueue(index, job=SuiteJob{change:"c84", worker:"k3", purpose:Gate, head:"9f1e2a"})
   self.suite_queue.push_back(job); journal suite_queued
   self.nmk_suite_next(index)
@@ -527,13 +527,13 @@ v2 里 K 只看得到提交：用户没提交的东西对 K、门槛、试用树
 ### 4.7 伪代码
 
 ```code
--> src/gui/app_nmk_dispatch.rs
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
 nmk_assign(index, manager="m1", change_id="c84", worker="k3", instructions, plan=Some(0))
   // 浓缩：阻塞检查、台账 dispatch、K 队列
   if now: self.nmk_branch_prepare(index, "k3", "c84")   // 替换 nmk_spawn_worktree 里的快照检出
   // 浓缩：announce
 
--> src/gui/app_nmk_worktree.rs
+-> crates/gsdv-core/src/workspace/nmk/worktree.rs
 func nmk_branch_prepare(index, worker="k3", change="c84")
   // 浓缩：worktree 上限与回收（保持现有规则）
   spawn async: nmk_branch::switch(repo, tree="…/worktrees/k3", branch="nmk/c84", from="master")
@@ -542,7 +542,7 @@ func nmk_branch_prepare(index, worker="k3", change="c84")
     // 新 plan：git merge master（冲突留标记，沿用现有 markers 通知）
   删除：snapshot()、TreeStart{from, onto}、base 记录、work_ref
 
--> src/gui/nmk_branch.rs（新增）
+-> crates/gsdv-core/src/nmk_branch.rs（新增）
 func check_result(repo, worktree="…/worktrees/k3", branch="nmk/c84", trunk="master", others=["nmk/c85","nmk/c86"])
   status(worktree) 非空 -> Err("先提交：<文件>")                                  // D14
   own = rev-list master..nmk/c84
@@ -551,13 +551,13 @@ func check_result(repo, worktree="…/worktrees/k3", branch="nmk/c84", trunk="ma
   added 中 check-ignore --no-index 命中的 -> Err("被忽略的文件不进仓库：<路径>")
   Ok(head)
 
--> src/gui/app_nmk_draft.rs
+-> crates/gsdv-core/src/workspace/nmk/draft.rs
 nmk_execute_draft(index, "n-root-qzgk-tg01-marjie", Draft::Accept{change:"c84", round:1})
   -> resolve_nmk_review(index, origin="n-root-qzgk-tg01-marjie", change_id="c84", round=1, feedback=None)
        // 浓缩：台账记 accepted
        替换 nmk_start_landing：state.land_queue.push_back("c84"); self.nmk_run_merge(index)
 
--> src/gui/app_nmk_integration.rs（改名 app_nmk_lane.rs）
+-> crates/gsdv-core/src/workspace/nmk/lane.rs（原 app_nmk_integration.rs）
 nmk_run_merge(index)
   // 浓缩：暂停、重入、退避检查
   新增：nmk_trunk::current_branch(shared_dir) != state.trunk.name -> self.pause_nmk_environment(…"共享目录已切到 X") ; return
@@ -583,12 +583,12 @@ func nmk_land_continue(index, change="c84", verdict)
     Overlap(paths) -> 状态“等用户”；nmk_notify(source_n, "提交或还原 <paths> 后自动重试")
     Moved          -> land_queue 留在队首，下次在新主干头上重算
 
--> src/gui/nmk_trunk.rs（新增）
+-> crates/gsdv-core/src/nmk_trunk.rs（新增）
 func advance(shared_dir="~/…/me-nsh", trunk="master", old="1b42a4e", new="7c0d9e1")
   git read-tree -m -u 1b42a4e 7c0d9e1              // 共享目录自己的 index；与本地改动重叠 -> Overlap(paths)
   git update-ref refs/heads/master 7c0d9e1 1b42a4e  // 旧值不符 -> Moved
 
--> src/gui/app_nmk_migrate.rs（新增，只运行一次）
+-> crates/gsdv-core/src/workspace/nmk/migrate.rs（新增，只运行一次）
 func nmk_migrate(index)
   dirty = nmk_trunk::status(shared_dir); unignored = dirty 中像构建产物或证据的目录（target/、acceptance/ …）
   向用户展示 dirty 摘要与 unignored；用户补 .gitignore 并确认后 git commit（用户身份）
@@ -680,13 +680,13 @@ M 收到 `submit development` 时 digest 里附这张表；`show --workers CHANG
 ### 5.6 伪代码
 
 ```code
--> src/gui/app_nmk_dispatch.rs
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
 nmk_submit(index, actor="n-root-qzgk-tg01-marjie", kind=Development, text="实现真实会话批量下载，见本 step")
   // 浓缩：轮次校验（2.9）、step N 校验、验证段校验（2.3）、建变更 c84
   新增：self.nmk_profile_request(index, manager="m1", change="c84", step="marjie")
   删除：立即 nmk_notify(m1, "submit …")              // 改为画像算好后一并投递
 
--> src/gui/app_nmk_profile.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/profile.rs（新增）
 func nmk_profile_request(index, manager="m1", change="c84", step="marjie")
   input = nmk_profile::Input::from_ledger(state, "m1", "c84", "marjie")   // 只拷贝需要的台账字段
   usage = self.nmk_usage.clone()                                         // 各 K 最近一次读到的上下文用量
@@ -699,7 +699,7 @@ func nmk_profiles_ready(path, change="c84", profiles)
                  change.text, nmk_profile::render(&profiles, rows=6))
   self.nmk_notify(index, "m1", None, MailEntry::new(Some(("c84", 0)), text))
 
--> src/gui/nmk_profile.rs（新增）
+-> crates/gsdv-core/src/nmk_profile.rs（新增）
 func build(repo, trunk="master", input{step:"marjie", task:"tg01", workers:[k3,k5,k6,k9], open:[c85,c86]}, usage)
   related = files_of(input.history("marjie") ∪ input.history_task("tg01")) ∪ paths_in(step_body)
   for k in workers:
@@ -709,12 +709,12 @@ func build(repo, trunk="master", input{step:"marjie", task:"tg01", workers:[k3,k
   conflicts = for c in open: (c, worker, files_of(c) ∩ related) 非空
   return Profiles{ rows 排序, conflicts, cases: catalog_status("marjie"), hint: nmk_scheduler::pick_worker(…) }
 
--> src/gui/nmk_usage.rs（新增，与 2.9、2.3 共用）
+-> crates/gsdv-core/src/nmk_usage.rs（新增，与 2.9、2.3 共用）
 func context(kind=Codex, session="01a2279c-…")         // 每次 busy→idle 后台读，结果投 AppEvent::NmkUsage
   file = session_stream::locate_session_file(Codex, session)   // 现有私有函数，改为 pub(crate)
   tail 中最后一条 token_count -> (input_tokens=290000, window=475000)
 
--> src/gui/app_nmk_dispatch.rs
+-> crates/gsdv-core/src/workspace/nmk/dispatch.rs
 handle Dispatch{change_id:"c84", to: None, new: false, …}
   新增：development 且未给 --to / --new -> Err("development 需要 --to K 或 --new；见 digest 里的 K 画像")
   新增：development 且已有 K、--to 另一个 K -> 改派：原 K 的活动派工撤销，分支 nmk/c84 交给新 K

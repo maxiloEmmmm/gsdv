@@ -152,35 +152,4 @@ impl MathBox {
     pub fn depth(&self) -> i32 {
         self.root.depth
     }
-
-    /// The font of a glyph node, `None` for other nodes.
-    /// Example: a glyph of `cmmi10` -> `Some(Font { name: "cmmi10", .. })`.
-    pub fn font_of(&self, node: &Node) -> Option<&Font> {
-        match node.kind {
-            NodeKind::Glyph { font, .. } => self.fonts.get(font),
-            _ => None,
-        }
-    }
-
-    /// The text of a special node, `None` for other nodes.
-    /// Example: the node of `\special{pdf:code 0 g}` -> `Some("pdf:code 0 g")`.
-    pub fn special_of(&self, node: &Node) -> Option<&str> {
-        match node.kind {
-            NodeKind::Special(i) => self.specials.get(i).map(String::as_str),
-            _ => None,
-        }
-    }
-}
-
-impl Node {
-    /// The node's outer rectangle `(left, top, right, bottom)` in sp when
-    /// its parent's reference point is at `(px, py)`, normalized so that
-    /// `left<=right` and `top<=bottom`.
-    /// Example: glyph at `(10, 0)`, `w=5 h=7 d=2`, parent `(0,0)` -> `(10,-7,15,2)`.
-    pub fn rect(&self, px: i32, py: i32) -> (i32, i32, i32, i32) {
-        let (x, y) = (px + self.x, py + self.y);
-        let (l, r) = (x, x + self.width);
-        let (t, b) = (y - self.height, y + self.depth);
-        (l.min(r), t.min(b), l.max(r), t.max(b))
-    }
 }

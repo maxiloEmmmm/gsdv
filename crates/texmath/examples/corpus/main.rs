@@ -15,35 +15,14 @@
 //! accepted.
 
 mod accept;
-mod json;
+#[allow(dead_code)]
+#[path = "../common/support.rs"]
+mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use texmath::MemFiles;
-
-/// The TeX tree's files as TeX opens them: the top-level files (minus
-/// run artifacts and the format) and `TeXfonts/*.tfm`.
-/// Example: `tree/amsmath.sty` -> key `amsmath.sty`.
-fn load_tree(tree: &Path) -> MemFiles {
-    let mut files = MemFiles::new();
-    let mut add = |dir: &Path, prefix: &str| {
-        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let p = e.expect("dir entry").path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
-                .iter()
-                .any(|x| name.ends_with(x));
-            if p.is_file() && !skip {
-                let data = std::fs::read(&p).expect("read");
-                files.insert(format!("{prefix}{name}"), Arc::from(data));
-            }
-        }
-    };
-    add(tree, "");
-    add(&tree.join("TeXfonts"), "TeXfonts/");
-    files
-}
+use support::load_tree;
 
 /// Loads the tree and its disk-built format, runs the acceptance, prints
 /// the summary and exits with 0 when accepted.

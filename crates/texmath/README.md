@@ -188,9 +188,6 @@ exactly as §1368 `special_out` would write it to the DVI file
   start at a multiple of the box size from the enclosing box's edge,
   centered and expanded ones share out the rest), e.g. the shaft of
   amsmath's `\xrightarrow` and `\overrightarrow`.
-- `MathBox::hit(x, y)` returns the innermost box, glyph or rule whose
-  rectangle contains the point (the one drawn last where siblings
-  overlap), with its absolute reference point and depth.
 
 TeX--XeT reversal (§1445–§1453) is not applied: LaTeX leaves
 `\TeXXeTstate` at 0.
@@ -383,7 +380,11 @@ with containers nested. `Op`:
 - colors `FillColor`/`StrokeColor` (gray, RGB, CMYK), `FillColorSpace`/
   `StrokeColorSpace`, `FillColorN`/`StrokeColorN { components, pattern }`
   with a `Pattern { paint_type, tiling_type, bbox, x_step, y_step,
-  matrix, ops }`; the color stack `ColorPush(color)`, `ColorPop`;
+  matrix, ops }`; the color stack `ColorPush(color)`, `ColorPop`,
+  `ColorSet(color)` (dvips color specials, parsed by `color_special`:
+  `rgb`, `cmyk`, `gray`, `hsb` as RGB; a push of a color not understood,
+  such as a dvips name, is `Unsupported(text)` then `ColorPush(None)`,
+  which pushes the current color again so that its pop matches);
 - TeX material `Glyph { x, y, font, code }`, `Rule { x, y, width,
   height }`;
 - containers `Picture { x, y, ops }`, `TextBox { x, y, matrix, ops }`,

@@ -4,7 +4,7 @@
 //! 图块是一份独立于公式的 TeX 文档（TikZ 快照），编号与公式各自从 0 起；编号只在 [`number_tikz_from`]
 //! 一处决定，[`collect_tikz`] 按编号排序。
 
-use super::MarkdownBlock;
+use super::{MarkdownBlock, for_each_block, for_each_block_mut};
 use crate::workspace::markdown_preview::MathSource;
 use markdoc::tikz::TikzSource;
 use texmath::Mode;
@@ -34,37 +34,12 @@ pub(super) fn tikz_block(source: String) -> MarkdownBlock {
 /// 示例：两个图块、`first = 3` -> 序号 3、4，返回 5。
 pub(crate) fn number_tikz_from(blocks: &mut [MarkdownBlock], first: usize) -> usize {
     let mut next = first;
-    for block in blocks {
-        match block {
-            MarkdownBlock::Tikz(block) => {
-                block.ordinal = next;
-                next += 1;
-            }
-            MarkdownBlock::List(list) => {
-                for item in &mut list.items {
-                    next = number_tikz_from(&mut item.blocks, next);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => next = number_tikz_from(children, next),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children_mut() {
-                    next = number_tikz_from(children, next);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Diagram(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block_mut(blocks, &mut |block| {
+        if let MarkdownBlock::Tikz(block) = block {
+            block.ordinal = next;
+            next += 1;
         }
-    }
+    });
     next
 }
 
@@ -72,43 +47,15 @@ pub(crate) fn number_tikz_from(blocks: &mut [MarkdownBlock], first: usize) -> us
 /// 示例：`\draw x;` 块 -> `[MathSource { ordinal: 0, source: "\\begin{tikzpicture}\n\\draw x;\n\\end{tikzpicture}", mode: Text }]`。
 pub(crate) fn collect_tikz(blocks: &[MarkdownBlock]) -> Vec<MathSource> {
     let mut out = Vec::new();
-    collect_blocks(blocks, &mut out);
-    out.sort_by_key(|source| source.ordinal);
-    out
-}
-
-/// [`collect_tikz`] 的递归部分。
-fn collect_blocks(blocks: &[MarkdownBlock], out: &mut Vec<MathSource>) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Tikz(block) => out.push(MathSource {
+    for_each_block(blocks, &mut |block| {
+        if let MarkdownBlock::Tikz(block) = block {
+            out.push(MathSource {
                 ordinal: block.ordinal,
                 source: block.tex.tex.clone(),
                 mode: Mode::Text,
-            }),
-            MarkdownBlock::List(list) => {
-                for item in &list.items {
-                    collect_blocks(&item.blocks, out);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => collect_blocks(children, out),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children() {
-                    collect_blocks(children, out);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Diagram(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Rule => {}
+            });
         }
-    }
+    });
+    out.sort_by_key(|source| source.ordinal);
+    out
 }

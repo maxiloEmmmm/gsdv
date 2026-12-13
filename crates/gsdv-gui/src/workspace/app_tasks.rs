@@ -4,19 +4,18 @@
 //! 后台，并在完成后投递 `AppEvent`；不能直接从后台修改 UI 状态。
 
 use super::*;
-use crate::workspace::hook;
 use std::fs;
 
 impl GsdvGuiApp {
     /// Apply and persist edited font settings (desktop only), after the shared settings pass.
     ///
     /// Example: Settings changes the editor font -> fonts rebuilt off-thread, settings saved.
-    pub(super) fn process_pending_font_settings(&mut self, ctx: &egui::Context) {
+    pub(super) fn process_pending_font_settings(&mut self) {
         if !self.pending_font_settings_save {
             return;
         }
         self.pending_font_settings_save = false;
-        self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone());
+        self.spawn_runtime_fonts_apply_task(self.font_settings.clone());
         let settings = self.font_settings.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let _ =
@@ -74,14 +73,8 @@ impl GsdvGuiApp {
     }
 
     /// 后台读取字体文件并构建 egui 字体定义。
-    pub(super) fn spawn_runtime_fonts_apply_task(
-        &self,
-        ctx: &egui::Context,
-        settings: FontSettings,
-    ) {
+    pub(super) fn spawn_runtime_fonts_apply_task(&self, settings: FontSettings) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event_settings = settings.clone();
             let fonts =
@@ -93,7 +86,6 @@ impl GsdvGuiApp {
                     fonts,
                 });
             }
-            repaint_controller.request_repaint(&repaint_ctx);
         });
     }
 
@@ -105,8 +97,6 @@ impl GsdvGuiApp {
         text: String,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         let fonts = ctx.clone();
         let dark = self.ctl.workspace.theme_mode == theme::ThemeMode::Dark;
         let origin = self.ctl.markdown_origin(
@@ -140,7 +130,6 @@ impl GsdvGuiApp {
                     preview_blocks,
                 });
             }
-            repaint_controller.request_repaint(&repaint_ctx);
         });
     }
 
@@ -153,8 +142,6 @@ impl GsdvGuiApp {
         markdown_outline_collapsed: bool,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         let fonts = self.egui_ctx.clone();
         let dark = self.ctl.workspace.theme_mode == theme::ThemeMode::Dark;
         let origin = self.ctl.markdown_origin(Some(&absolute));
@@ -187,25 +174,17 @@ impl GsdvGuiApp {
                 markdown_outline_collapsed,
                 result,
             });
-            // The request is made by the task because completion may happen
-            // after the dispatch-triggered frame has already been consumed.
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 
     /// 派发最近 Markdown diff prompt 构建任务。
     pub(super) fn spawn_recent_markdown_diff_prompt_task(
         &self,
-        ctx: &egui::Context,
         workspace_root: PathBuf,
         recent_paths: Vec<PathBuf>,
         since_ms: u128,
     ) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = gsdv_core::task::spawn_blocking(move || {
                 build_recent_markdown_diff_prompt(&workspace_root, &recent_paths, since_ms)
@@ -215,15 +194,12 @@ impl GsdvGuiApp {
             let _ = tx.send(AppEvent::Workspace(
                 WorkspaceEvent::MarkdownDiffPromptBuilt { result },
             ));
-            repaint_controller.request_repaint(&repaint_ctx);
         });
     }
 
     /// Dispatches explicit filesystem mutations away from update.
     pub(super) fn spawn_file_mutation_task(&self, task: FileMutationTask) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event = match task {
                 FileMutationTask::CreateMarkdown {
@@ -293,17 +269,12 @@ impl GsdvGuiApp {
             let _ = tx.send(AppEvent::Workspace(WorkspaceEvent::FileMutationFinished(
                 event,
             )));
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 
     /// Dispatches screenshot image persistence away from update.
     pub(super) fn spawn_screenshot_save_task(&self, path: PathBuf, image: Arc<egui::ColorImage>) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let event_path = path.clone();
             let result =
@@ -314,9 +285,6 @@ impl GsdvGuiApp {
                 path: event_path,
                 result,
             });
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 }
@@ -427,5 +395,3 @@ fn format_recent_markdown_diff_prompt(
 #[cfg(all(test, unix))]
 #[path = "app_tasks_test.rs"]
 mod app_tasks_test;
-
-pub(super) use shared::tasks::*;

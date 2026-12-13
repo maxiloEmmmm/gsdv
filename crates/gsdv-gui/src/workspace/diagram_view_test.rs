@@ -39,7 +39,7 @@ fn graph_cache(model: usize) -> DiagramCache {
 fn cached_model(views: &mut DiagramViews, id: u64) -> Option<usize> {
     match views.cache_mut(id)? {
         DiagramCache::Graph { model, .. } => Some(*model),
-        DiagramCache::Gpu(..) => None,
+        DiagramCache::Gpu(..) | DiagramCache::Cpu(..) => None,
     }
 }
 

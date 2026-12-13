@@ -1,10 +1,11 @@
 //! The syntax of one special: the gsdv driver's `gsdv1:` specials and
-//! the dvips color specials (`color push …`, `color pop`) that LaTeX's
-//! color packages write on rtex.
+//! the dvips color specials (`color push …`, `color pop`, `color …`)
+//! that LaTeX's color packages write on rtex ([`crate::color_special`]).
 
 use super::content::{matrix_of, shading};
-use super::model::{Color, Matrix, Shading};
+use super::model::{Matrix, Shading};
 use super::pdfobj::object;
+use crate::dvips_color::{ColorSpecial, color_special};
 
 /// The prefix of every special of the gsdv driver, protocol version 1.
 pub const PREFIX: &str = "gsdv1:";
@@ -34,10 +35,8 @@ pub(crate) enum Special<'a> {
     Shade(i32, i32, Box<Shading>),
     /// `gsdv1:mark NAME`.
     Mark(&'a str),
-    /// `color push MODEL VALUES`.
-    ColorPush(Color),
-    /// `color pop`.
-    ColorPop,
+    /// A dvips color special: `color push …`, `color pop`, `color …`.
+    Color(ColorSpecial),
     /// Anything else, with the reason: an unsupported feature
     /// (`gsdv1:unsupported WHAT`), a malformed gsdv special, or a special
     /// of another driver.
@@ -101,22 +100,9 @@ fn gsdv<'a>(kind: &str, args: &'a str) -> Option<Special<'a>> {
     })
 }
 
-/// A dvips color special's color: `rgb R G B`, `cmyk C M Y K`, `gray G`.
-/// Example: `"rgb 1 0 0"` -> `Some(Rgb(1.0, 0.0, 0.0))`.
-fn color(spec: &str) -> Option<Color> {
-    let (model, values) = spec.trim().split_once(' ')?;
-    let v = floats(values)?;
-    match (model, v.as_slice()) {
-        ("rgb", &[r, g, b]) => Some(Color::Rgb(r, g, b)),
-        ("cmyk", &[c, m, y, k]) => Some(Color::Cmyk(c, m, y, k)),
-        ("gray", &[g]) => Some(Color::Gray(g)),
-        _ => None,
-    }
-}
-
 /// Parses one special's text.
-/// Example: `"gsdv1:pdf 0 0 m"` -> `Pdf(" 0 0 m")`; `"ps: 1 0 rlineto"` ->
-/// `Unsupported("ps: 1 0 rlineto")`.
+/// Example: `"gsdv1:pdf 0 0 m"` -> `Pdf(" 0 0 m")`; `"color pop"` ->
+/// `Color(Pop)`; `"ps: 1 0 rlineto"` -> `Unsupported("ps: 1 0 rlineto")`.
 pub(crate) fn parse_special(text: &str) -> Special<'_> {
     if let Some(rest) = text.strip_prefix(PREFIX) {
         let kind_end = rest
@@ -126,12 +112,8 @@ pub(crate) fn parse_special(text: &str) -> Special<'_> {
         return gsdv(kind, args)
             .unwrap_or_else(|| Special::Unsupported(format!("malformed: {}", text.trim())));
     }
-    let t = text.trim();
-    if t == "color pop" {
-        return Special::ColorPop;
+    if let Some(c) = color_special(text) {
+        return Special::Color(c);
     }
-    if let Some(c) = t.strip_prefix("color push ").and_then(color) {
-        return Special::ColorPush(c);
-    }
-    Special::Unsupported(t.to_string())
+    Special::Unsupported(text.trim().to_string())
 }

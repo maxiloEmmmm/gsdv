@@ -15,14 +15,13 @@ vizshape = { path = "../vizshape" }
 diagram = { path = "../diagram", features = ["term"] }
 mermaid = { path = "../mermaid" }
 g6 = { path = "../g6" }
-termframe = { path = "../termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
+termframe = { path = "../termframe", features = ["widgets", "term", "markdown", "image"] }
 markdoc = { path = "../markdoc" }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["crossterm"] }
 anyhow = "1.0.100"
 arboard = "3.6"
 crossterm = "0.29"
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 pulldown-cmark = { workspace = true }
 tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2"

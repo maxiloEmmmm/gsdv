@@ -1,4 +1,6 @@
 use super::*;
+use gsdv_core::hook;
+use gsdv_core::workspace::controller::panel_actions::{read_md_file_bounded, write_data_url};
 
 fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
     let path =

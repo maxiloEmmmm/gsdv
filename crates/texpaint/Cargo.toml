@@ -9,7 +9,7 @@ texmath = { path = "../texmath" }
 type1 = { path = "../type1" }
 
 [dev-dependencies]
-# examples/render: the formula corpus (corpus.jsonl) and the embedded TeX
+# examples/render, examples/tikz: the corpora (corpus.jsonl) and the embedded TeX
 # runtime (snapshot, Type 1 fonts).
 serde_json = "1"
 texbundle = { path = "../texbundle" }
