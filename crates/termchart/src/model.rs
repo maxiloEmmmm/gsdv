@@ -232,6 +232,9 @@ pub struct Element {
     /// pack 修饰器把单位缩到一格以下时单位格的视觉边长（格）：点画成单位格里的一块子像素，
     /// 不再一格一个字形互相覆盖。通常为 `None`。
     pub packed: Option<f64>,
+    /// 这一行求值后的 style 覆盖值（只含与行有关的键，G2 样式回调 `dy: d => d.dy`，见
+    /// [`crate::row_style::resolve_row`]）；终端绘制时优先于 mark 的 `style`。没有这样的键时为 `None`。
+    pub style: Option<Arc<Opt>>,
 }
 
 /// 图元参与高亮 / 选中分组与键盘焦点（vizcomp 的规则，两个后端都用 `termchart` 的图元）。

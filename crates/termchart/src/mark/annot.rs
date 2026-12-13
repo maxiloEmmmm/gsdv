@@ -153,7 +153,7 @@ impl Mark for Image {
         if !cx.is_finite() || !cy.is_finite() {
             return;
         }
-        let style = ctx.opts.get("style").clone();
+        let style = ctx.style_all();
         let has_size = !ctx.opts.at("encode.size").is_null()
             || !style.get("size").is_null()
             || !style.get("r").is_null();
@@ -291,7 +291,7 @@ impl Mark for Connector {
         if el.norm.len() < 2 {
             return;
         }
-        let style = ctx.opts.get("style").clone();
+        let style = ctx.style_all();
         let px = |k: &str, d: f64| style.get(k).num().unwrap_or(d);
         let offset_x = px("offsetX", 0.0);
         let offset_y = px("offsetY", 0.0);

@@ -266,6 +266,8 @@ pub struct DrawCtx<'a> {
     /// 视图的文字区（格，x, y, w, h，见 [`crate::model::ViewPlan::text_area`]）：
     /// 锚点在区内的 text mark 收进这里，不压住坐标轴标签。
     pub text_area: (i32, i32, i32, i32),
+    /// 当前图元逐行求值的 style 覆盖值（[`Element::style`]），优先于 `opts.style`。
+    pub row_style: Option<&'a Opt>,
 }
 
 impl DrawCtx<'_> {
@@ -450,9 +452,23 @@ impl DrawCtx<'_> {
         }
     }
 
-    /// mark style 选项。
+    /// 当前图元的 style 选项：逐行求值的覆盖值优先，其次 mark 的 `style`。
+    /// 例：`style: {dy: {expr: "d.dy"}}`，这一行 `dy = -14` -> `style("dy")` 为 `-14`。
     pub fn style(&self, key: &str) -> &Opt {
-        self.opts.at("style").get(key)
+        match self.row_style.map(|s| s.get(key)) {
+            Some(v) if !v.is_null() => v,
+            _ => self.opts.at("style").get(key),
+        }
+    }
+
+    /// 当前图元完整的 style（mark 的 `style` 合并逐行求值的覆盖值），给整体读取 style 的绘制用。
+    /// 例：`{size: 8, fill: {expr: "d.c"}}`，这一行 `c = "red"` -> `{size: 8, fill: "red"}`。
+    pub fn style_all(&self) -> Opt {
+        let mut style = self.opts.get("style").clone();
+        if let Some(row) = self.row_style {
+            style.merge(row);
+        }
+        style
     }
 }
 

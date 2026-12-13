@@ -681,6 +681,7 @@ fn draw_marks(
                     placements: &mut placements,
                     effects: &mut effects,
                     text_area: view.text_area,
+                    row_style: el.style.as_deref(),
                 };
                 // rough 渲染器（`style.roughness`，或者只有 rough 才有的 `fillStyle`）：手绘抖动的线与轮廓。
                 let rough = mark_opts

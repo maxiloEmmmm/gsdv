@@ -44,6 +44,7 @@ mod pointer;
 pub mod prepare;
 pub mod raster;
 pub mod render;
+pub mod row_style;
 pub mod scale;
 pub mod shape;
 #[cfg(feature = "json")]

@@ -2400,6 +2400,12 @@ pub fn build_elements_with(
         "line" | "lineX" | "lineY" | "link" | "connector" | "vector" | "trail"
     );
     let first_element = out.len();
+    // 有与行有关的 style 键（G2 样式回调）时，终端逐行求值存进图元。
+    let row_style = !pixel
+        && style
+            .as_obj()
+            .is_some_and(|o| o.iter().any(|(_, v)| crate::row_style::row_dependent(v)));
+    let mut style_exprs = crate::row_style::ExprCache::default();
     for g in geoms {
         let r = g.index as usize;
         let color_value = st.channel("color").map_or(Value::Null, |c| c.column.get(r));
@@ -2674,6 +2680,11 @@ pub fn build_elements_with(
             z: g.z,
             anim: element_anim(st, &values, r),
             packed: packed_unit.filter(|_| !pixel && &*m.kind == "point"),
+            // 终端绘制读的逐行 style（像素后端自己按同一条路径求值）。
+            style: row_style
+                .then(|| crate::row_style::resolve_row(style, row_ref, &mut style_exprs))
+                .flatten()
+                .map(Arc::new),
         });
     }
     if pixel {
@@ -3399,7 +3410,12 @@ fn place_labels(
                 props.label_position
             })
             .to_string();
-        let (dx_expr, dy_expr) = (row_expr(spec.get("dx")), row_expr(spec.get("dy")));
+        // dx / dy 写在标签顶层或 `style` 里都可以是逐行表达式（G2 `style: {dy: d => …}`）。
+        let offset_expr = |k: &str| match spec.get(k) {
+            Opt::Null => row_expr(spec.at("style").get(k)),
+            o => row_expr(o),
+        };
+        let (dx_expr, dy_expr) = (offset_expr("dx"), offset_expr("dy"));
         let inside = spec.get("inside").bool() == Some(true);
         let clip = matches!(spec.get("textOverflow").str(), Some("clip" | "ellipsis"));
         let formatter = parse_formatter(spec.get("formatter"));

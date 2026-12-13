@@ -310,6 +310,24 @@ fn timeline_text_near_axes_stays_whole_and_keeps_axis_labels() {
             .render(w, 18, &ChartState::default(), Instant::now())
             .to_plain();
         axis_intact(&text);
+        // 逐行的 `dy: {expr: "d.dy"}`（±14px）把同一泳道的事件错开到泳道上一行 / 下一行。
+        let rows: Vec<&str> = text.lines().collect();
+        let row_of = |pat: &str| {
+            rows.iter()
+                .position(|l| l.contains(pat))
+                .unwrap_or_else(|| panic!("{pat} 不完整:\n{text}"))
+        };
+        let lane_row = |lane: &str| row_of(&format!("{lane} ┤"));
+        let (tex, fonts) = (lane_row("TeX 本家"), lane_row("通用字形格式"));
+        assert_eq!(row_of("Kn"), tex - 1, "dy -14 应在泳道上一行:\n{text}");
+        assert_eq!(row_of("METAFONT"), tex + 1, "dy 14 应在泳道下一行:\n{text}");
+        // 错开之后，泳道上下两行的相邻事件不再互相盖掉。
+        assert_eq!(row_of("PostScript + Type1"), fonts - 1, "{text}");
+        assert_eq!(row_of("Type1 规范公开"), fonts + 1, "{text}");
+        if w == 130 {
+            assert_eq!(row_of("METAFONT 初版"), tex + 1, "{text}");
+            assert_eq!(row_of("CM 定稿（卷 E）"), tex + 1, "{text}");
+        }
     }
     // 单独的文字：左边那条整块挪进绘图区；往下偏移到 x 轴上的那条收回绘图区最后一行。
     let alone = timeline_spec(
