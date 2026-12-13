@@ -619,13 +619,36 @@ impl ThemeMetrics {
 
     /// Derive a proportional control font. Example: `NORMAL.font(Size::Large)` uses 16 points.
     pub fn font(self, size: Size) -> FontId {
+        FontId::proportional(self.font_scale(if size == Size::Large { 1 } else { 0 }))
+    }
+
+    /// Ant's font scale step from the base size (`getFontSizes`).
+    /// Steps: -1 fontSizeSM, 0 fontSize, 1 fontSizeLG, 2 fontSizeXL, 1..=5 heading 5..=1.
+    /// Example: `NORMAL.font_scale(-1) == 12.0`, `COMPACT.font_scale(-1) == 10.0`, `NORMAL.font_scale(3) == 24.0`.
+    pub fn font_scale(self, step: i32) -> f32 {
         let base = positive(self.font_size, Self::NORMAL.font_size);
-        let points = if size == Size::Large {
-            ((base * 0.2_f32.exp()).floor() / 2.0).floor() * 2.0
+        if step == 0 {
+            return base.max(1.0);
+        }
+        let scaled = base * (step as f32 / 5.0).exp();
+        // Ant rounds smaller steps up and larger steps down, then snaps to an even size.
+        let whole = if step < 0 {
+            scaled.ceil()
         } else {
-            base
+            scaled.floor()
         };
-        FontId::proportional(points.max(1.0))
+        ((whole / 2.0).floor() * 2.0).max(1.0)
+    }
+
+    /// Derive Ant's small text font (`fontSizeSM`). Example: `NORMAL.small_font()` uses 12 points, `COMPACT` 10.
+    pub fn small_font(self) -> FontId {
+        FontId::proportional(self.font_scale(-1))
+    }
+
+    /// Derive a heading size (`fontSizeHeading1..5`). Example: `NORMAL.heading_size(3) == 24.0`.
+    /// Levels outside 1..=5 clamp to the nearest heading.
+    pub fn heading_size(self, level: u8) -> f32 {
+        self.font_scale(6 - i32::from(level.clamp(1, 5)))
     }
 }
 

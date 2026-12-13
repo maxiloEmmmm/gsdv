@@ -2706,7 +2706,7 @@ fn tour_width(
     previous_label: &str,
     next_label: &str,
 ) -> f32 {
-    let font = egui::FontId::proportional(14.0);
+    let font = crate::ThemeMetrics::current_context(ctx).font(Size::Middle);
     ctx.fonts_mut(|fonts| {
         let mut text_width = |text: &str| {
             fonts

@@ -360,7 +360,7 @@ pub fn alert_loop_banner(ui: &mut Ui, id: Id, text: &str, options: AlertLoopOpti
     let painter = ui.painter().with_clip_rect(text_rect);
     let galley = painter.layout_no_wrap(
         text.to_owned(),
-        egui::FontId::proportional(14.0),
+        crate::ThemeMetrics::current(ui).font(Size::Middle),
         theme.text,
     );
     let gap = 48.0;
@@ -538,7 +538,11 @@ pub fn alert_with<R>(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         text_ui.spacing_mut().item_spacing.y = 8.0;
-        let title_size = if detailed { 16.0 } else { 14.0 };
+        // Ant uses fontSizeLG for a titled alert and fontSize otherwise.
+        let metrics = crate::ThemeMetrics::current(ui);
+        let title_size = metrics
+            .font(if detailed { Size::Large } else { Size::Middle })
+            .size;
         alert_line(
             &mut text_ui,
             title,
@@ -548,7 +552,8 @@ pub fn alert_with<R>(
             style.title_weight,
         );
         if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
-            alert_line(&mut text_ui, detail, 14.0, 22.0, theme.text, None);
+            let detail_size = metrics.font(Size::Middle).size;
+            alert_line(&mut text_ui, detail, detail_size, 22.0, theme.text, None);
         }
         height = height.max(text_ui.min_rect().height());
         ui.advance_cursor_after_rect(Rect::from_min_size(
@@ -1810,7 +1815,9 @@ impl Notice {
                                     ui.set_max_width((ui.available_width() - 24.0).max(1.0));
                                 }
                                 let mut title_format = feedback_title_format(ui, card_style);
-                                title_format.font_id = egui::FontId::proportional(16.0);
+                                // Ant notification titles use fontSizeLG.
+                                title_format.font_id =
+                                    crate::ThemeMetrics::current(ui).font(Size::Large);
                                 // The notification title uses Ant's 24-point large line height.
                                 title_format.line_height = Some(24.0);
                                 crate::paint_text_format(ui, self.title.as_str(), title_format);

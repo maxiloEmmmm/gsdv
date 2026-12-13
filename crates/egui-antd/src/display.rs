@@ -218,10 +218,7 @@ pub(crate) fn typography_format(ui: &Ui, kind: TextKind) -> egui::text::TextForm
         TextKind::Title | TextKind::Heading(_) => {
             let level = typography_heading_level(kind).expect("heading treatment");
             // Ant maps h1–h5 to font scale indices 6–2, rounded down to even sizes.
-            font.size = ((font.size * ((6.0 - level as u8 as f32) / 5.0).exp()) / 2.0)
-                .floor()
-                .max(1.0)
-                * 2.0;
+            font.size = ThemeMetrics::current(ui).heading_size(level as u8);
             line_height = font.size + 8.0;
             format.coords.push("wght", 600.0);
             format.coords.push("opsz", font.size);
@@ -872,7 +869,7 @@ pub fn badge_with(
                     };
                     let galley = ui.painter().layout_no_wrap(
                         text.as_ref().to_owned(),
-                        egui::FontId::proportional(options.font_size.unwrap_or(12.0)),
+                        badge_font(ui, options.font_size),
                         theme.on_accent,
                     );
                     let (rect, response) = ui.allocate_exact_size(
@@ -965,7 +962,7 @@ pub fn badge_on(
         };
         let galley = ui.painter().layout_no_wrap(
             label.as_ref().to_owned(),
-            egui::FontId::proportional(options.font_size.unwrap_or(12.0)),
+            badge_font(ui, options.font_size),
             theme.on_accent,
         );
         let width = (galley.size().x + badge_text_padding(&label)).max(height);
@@ -1210,6 +1207,11 @@ fn paint_badge_number(
     let painter = painter.with_clip_rect(capsule);
     let top = capsule.center().y - galley.size().y * 0.5;
     let left = capsule.center().x - galley.size().x * 0.5;
+    // Rolling digits reuse the capsule label's font.
+    let digit_font = galley.job.sections.first().map_or_else(
+        || ThemeMetrics::current(ui).small_font(),
+        |section| section.format.font_id.clone(),
+    );
     let paint_glyph = |position, glyph| {
         if zoom == 1.0 {
             painter.galley(position, glyph, theme.on_accent);
@@ -1233,7 +1235,7 @@ fn paint_badge_number(
         for (index, digit) in digits.bytes().enumerate() {
             let glyph = painter.layout_no_wrap(
                 char::from(digit).to_string(),
-                egui::FontId::proportional(12.0),
+                digit_font.clone(),
                 theme.on_accent,
             );
             let place = digits.len() - index;
@@ -1253,7 +1255,7 @@ fn paint_badge_number(
                     let y = top + direction as f32 * (step as f32 - position) * rect.height();
                     let changing = painter.layout_no_wrap(
                         value.to_string(),
-                        egui::FontId::proportional(12.0),
+                        digit_font.clone(),
                         theme.on_accent,
                     );
                     paint_glyph(
@@ -1300,6 +1302,15 @@ fn badge_text<'a>(
         BadgeContent::Text(text) if !text.is_empty() => Some(std::borrow::Cow::Borrowed(text)),
         _ => None,
     }
+}
+
+/// Resolve the badge label font: an explicit size, else Ant's `fontSizeSM`.
+/// Example: `None` under default metrics -> 12 points, under compact -> 10 points.
+fn badge_font(ui: &Ui, font_size: Option<f32>) -> egui::FontId {
+    font_size.map_or_else(
+        || ThemeMetrics::current(ui).small_font(),
+        egui::FontId::proportional,
+    )
 }
 
 /// Add Ant's 8-point inline padding to a multi-character badge.
@@ -1562,9 +1573,11 @@ pub fn tag_presented(
             border = theme.border;
         }
     }
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.0), text);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        ThemeMetrics::current(ui).small_font(),
+        text,
+    );
     let close_width = if options.close_label.is_some() {
         13.0
     } else {
@@ -1828,7 +1841,7 @@ fn paint_checkable_tag(
 ) -> Response {
     let theme = Theme::current(ui);
     let mut format =
-        egui::TextFormat::simple(egui::FontId::proportional(12.0), Color32::PLACEHOLDER);
+        egui::TextFormat::simple(ThemeMetrics::current(ui).small_font(), Color32::PLACEHOLDER);
     if let Some(weight) = style.font_weight.filter(|weight| weight.is_finite()) {
         format.coords.push("wght", weight.clamp(1.0, 1000.0));
     }
@@ -5193,8 +5206,9 @@ pub fn statistic_with(
             .formatter
             .map_or_else(|| format_statistic(value, &options), |format| format(value));
         let color = options.value_color.unwrap_or(theme.text);
+        // Ant's statistic value uses fontSizeHeading3.
         let mut font = metrics.font(Size::Middle);
-        font.size *= 24.0 / 14.0;
+        font.size = metrics.heading_size(3);
         let mut format = egui::text::TextFormat::simple(font, color);
         format.line_height = Some(format.font_id.size * (38.0 / 24.0));
         let rendered = StatisticValue {

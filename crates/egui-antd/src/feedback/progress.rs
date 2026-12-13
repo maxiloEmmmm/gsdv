@@ -722,7 +722,7 @@ fn draw_progress_ring(
         if let Some(marker) = paint.marker {
             // Ant derives the icon's em ratio from the global small font, then applies it to the ring label size.
             let base = font.size;
-            let small = ((base * (-0.2_f32).exp()).ceil() / 2.0).floor() * 2.0;
+            let small = ThemeMetrics::current(ui).font_scale(-1);
             let size = paint
                 .tokens
                 .circle_icon_font_size

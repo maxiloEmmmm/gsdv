@@ -943,7 +943,8 @@ pub fn switch_with(
         .thumb_size
         .filter(|size| size.is_finite() && *size > 0.0)
         .unwrap_or(height - 4.0);
-    let font = egui::FontId::proportional((metrics.font_size - 2.0).max(1.0));
+    // Ant's switch label uses fontSizeSM.
+    let font = metrics.small_font();
     let labels = [options.unchecked_label, options.checked_label].map(|text| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)

@@ -954,7 +954,7 @@ fn paint_image_cover(ui: &mut Ui, id: Id, thumbnail: Rect, cover: ImageCover<'_>
         let painter = child.painter();
         let galley = painter.layout_no_wrap(
             "Preview".to_owned(),
-            egui::FontId::proportional(14.0),
+            ThemeMetrics::current(&child).font(crate::Size::Middle),
             Color32::WHITE,
         );
         let icon_center = bounds.center() - vec2((galley.size().x + 8.0) * 0.5, 0.0);
@@ -1396,7 +1396,7 @@ fn preview_group_navigation(
     footer_shift: f32,
 ) -> isize {
     let color = Color32::from_white_alpha(166);
-    let font = egui::FontId::proportional(14.0);
+    let font = ThemeMetrics::current(ui).font(crate::Size::Middle);
     let message = format!("{} / {count}", index + 1);
     let progress = pos2(
         viewport.center().x,

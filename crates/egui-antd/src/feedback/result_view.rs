@@ -104,10 +104,11 @@ pub fn result_with<R>(
     let tokens = options
         .tokens
         .merged(ComponentTokens::current(ui).result.unwrap_or_default());
-    let body_font = ThemeMetrics::current(ui).font(Size::Middle);
+    let metrics = ThemeMetrics::current(ui);
+    let body_font = metrics.font(Size::Middle);
     let body_size = body_font.size;
-    // Ant derives Heading 3 from its base scale, then uses the same line-height ratio for overrides.
-    let heading_size = ((body_size * 0.6_f32.exp()).floor() / 2.0).floor().max(1.0) * 2.0;
+    // Ant uses Heading 3 for the title, then the same line-height ratio for overrides.
+    let heading_size = metrics.heading_size(3);
     let title_size = result_font_size(tokens.title_font_size, heading_size);
     let subtitle_size = result_font_size(tokens.subtitle_font_size, body_size);
     let icon_size = result_font_size(tokens.icon_font_size, heading_size * 3.0);
