@@ -1,11 +1,11 @@
 //! 离屏渲染（feature `offscreen`）：用真正的 egui 上下文跑一帧，epaint 细分成三角形，再用软件光栅器
-//! 画出来（顶点色 × 字体纹理，预乘 alpha 混合），输出 PNG。方法与 eguichart 的离屏渲染相同；
+//! 画出来（顶点色 × 字体纹理，预乘 alpha 混合），输出 PNG。光栅与图像是 `egui_kit::soft_raster`，与 eguichart 的
+//! 离屏渲染同一份；
 //! 对照工具（`examples/compare.rs`）与快照测试走这条路，和应用里看到的是同一套几何与形状。
 
 use crate::paint::{Transform, shapes};
-use crate::raster::raster_triangle;
 use crate::style::Style;
-use egui::epaint::{ClippedPrimitive, Primitive};
+use egui::epaint::ClippedPrimitive;
 use egui::{
     Color32, ColorImage, FontData, FontDefinitions, FontFamily, FontTweak, Pos2, Rect, TextureId,
     pos2, vec2,
@@ -14,104 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use vizshape::geom::Geometry;
 
-/// RGBA8 图像（未预乘，sRGB）。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Image {
-    /// 宽。
-    pub width: u32,
-    /// 高。
-    pub height: u32,
-    /// 像素（RGBA）。
-    pub rgba: Vec<u8>,
-}
-
-impl Image {
-    /// 纯色图。
-    pub fn filled(width: u32, height: u32, c: Color32) -> Image {
-        let px = [c.r(), c.g(), c.b(), c.a()];
-        Image {
-            width,
-            height,
-            rgba: px.repeat((width * height) as usize),
-        }
-    }
-
-    /// 写 PNG。
-    pub fn save_png(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let file = std::fs::File::create(path)?;
-        let w = std::io::BufWriter::new(file);
-        let mut enc = png::Encoder::new(w, self.width, self.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(std::io::Error::other)?;
-        writer
-            .write_image_data(&self.rgba)
-            .map_err(std::io::Error::other)?;
-        Ok(())
-    }
-
-    /// 读 PNG（8 位 RGB / RGBA / 灰度）。
-    pub fn load_png(path: &std::path::Path) -> std::io::Result<Image> {
-        let file = std::io::BufReader::new(std::fs::File::open(path)?);
-        let mut dec = png::Decoder::new(file);
-        dec.set_transformations(png::Transformations::normalize_to_color8());
-        let mut reader = dec.read_info().map_err(std::io::Error::other)?;
-        let size = reader
-            .output_buffer_size()
-            .ok_or_else(|| std::io::Error::other("png too large"))?;
-        let mut buf = vec![0; size];
-        let info = reader.next_frame(&mut buf).map_err(std::io::Error::other)?;
-        buf.truncate(info.buffer_size());
-        let rgba = match info.color_type {
-            png::ColorType::Rgba => buf,
-            png::ColorType::Rgb => buf
-                .chunks_exact(3)
-                .flat_map(|p| [p[0], p[1], p[2], 255])
-                .collect(),
-            png::ColorType::GrayscaleAlpha => buf
-                .chunks_exact(2)
-                .flat_map(|p| [p[0], p[0], p[0], p[1]])
-                .collect(),
-            png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-            png::ColorType::Indexed => return Err(std::io::Error::other("indexed png")),
-        };
-        Ok(Image {
-            width: info.width,
-            height: info.height,
-            rgba,
-        })
-    }
-
-    /// 像素（越界时返回白色）。
-    pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
-        if x >= self.width || y >= self.height {
-            return [255; 4];
-        }
-        let i = ((y * self.width + x) * 4) as usize;
-        [
-            self.rgba[i],
-            self.rgba[i + 1],
-            self.rgba[i + 2],
-            self.rgba[i + 3],
-        ]
-    }
-
-    /// 裁出 `(x, y, w, h)`（越界部分补白）。
-    pub fn crop(&self, x: i64, y: i64, w: u32, h: u32) -> Image {
-        let mut out = Image::filled(w, h, Color32::WHITE);
-        for yy in 0..h {
-            for xx in 0..w {
-                let (sx, sy) = (x + i64::from(xx), y + i64::from(yy));
-                if sx >= 0 && sy >= 0 {
-                    let p = self.get(sx as u32, sy as u32);
-                    let i = ((yy * w + xx) * 4) as usize;
-                    out.rgba[i..i + 4].copy_from_slice(&p);
-                }
-            }
-        }
-        out
-    }
-}
+/// RGBA8 图像（未预乘，sRGB；与 eguichart 共用 `egui_kit::soft_raster` 的那一份，含 PNG 读写）。
+pub use egui_kit::soft_raster::Image;
 
 /// 离屏渲染器。
 pub struct Offscreen {
@@ -299,82 +203,20 @@ impl Offscreen {
         self.rasterize(&prims, w, h)
     }
 
+    /// 应用一帧的纹理变化（`egui_kit::soft_raster::apply_textures`）。示例：字体图集上传 -> 纹理表多一张。
     fn apply(&mut self, deltas: &egui::TexturesDelta) {
-        for (id, delta) in deltas
-            .set
-            .iter()
-            .flat_map(|(id, l)| l.iter().map(move |d| (id, d)))
-        {
-            let egui::ImageData::Color(img) = &delta.image;
-            let img: &ColorImage = img;
-            match delta.pos {
-                None => {
-                    self.textures.insert(*id, img.clone());
-                }
-                Some([x, y]) => {
-                    if let Some(t) = self.textures.get_mut(id) {
-                        for row in 0..img.height() {
-                            for col in 0..img.width() {
-                                let (tx, ty) = (x + col, y + row);
-                                if tx < t.width() && ty < t.height() {
-                                    t[(tx, ty)] = img[(col, row)];
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        egui_kit::soft_raster::apply_textures(&mut self.textures, deltas);
     }
 
+    /// 软件光栅（`egui_kit::soft_raster`）：`width × height`（逻辑像素）× [`Offscreen::scale`]，底色
+    /// [`Offscreen::clear`]。示例：`rasterize(&prims, 100.0, 50.0)`、scale 2 -> 200×100 的图。
     fn rasterize(&self, prims: &[ClippedPrimitive], width: f32, height: f32) -> Image {
-        let scale = self.scale;
-        let (w, h) = (
-            (width * scale).round() as usize,
-            (height * scale).round() as usize,
-        );
-        let [r, g, b, _] = self.clear.to_array();
-        let bg = [r, g, b].map(|c| f32::from(c) / 255.0);
-        let mut buf = vec![[bg[0], bg[1], bg[2], 1.0f32]; w * h];
-        for p in prims {
-            let Primitive::Mesh(mesh) = &p.primitive else {
-                continue;
-            };
-            let tex = self.textures.get(&mesh.texture_id);
-            let clip = Rect::from_min_max(
-                pos2(p.clip_rect.min.x * scale, p.clip_rect.min.y * scale),
-                pos2(p.clip_rect.max.x * scale, p.clip_rect.max.y * scale),
-            );
-            for tri in mesh.indices.chunks_exact(3) {
-                let v = [
-                    &mesh.vertices[tri[0] as usize],
-                    &mesh.vertices[tri[1] as usize],
-                    &mesh.vertices[tri[2] as usize],
-                ];
-                raster_triangle(&mut buf, w, h, clip, v, tex, scale);
-            }
-        }
-        let mut rgba = Vec::with_capacity(w * h * 4);
-        for px in buf {
-            let a = px[3].clamp(0.0, 1.0);
-            let un = |c: f32| {
-                if a > 0.0 {
-                    (c / a).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            };
-            rgba.extend_from_slice(&[
-                (un(px[0]) * 255.0).round() as u8,
-                (un(px[1]) * 255.0).round() as u8,
-                (un(px[2]) * 255.0).round() as u8,
-                (a * 255.0).round() as u8,
-            ]);
-        }
-        Image {
-            width: w as u32,
-            height: h as u32,
-            rgba,
-        }
+        egui_kit::soft_raster::rasterize(
+            prims,
+            &self.textures,
+            (width, height),
+            self.scale,
+            self.clear,
+        )
     }
 }

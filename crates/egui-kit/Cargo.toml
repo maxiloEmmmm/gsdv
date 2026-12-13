@@ -12,11 +12,16 @@ path = "lib.rs"
 markdown-editor = ["dep:egui"]
 virtual-list = ["dep:egui"]
 keys-badge = ["dep:egui"]
+# CPU 软件光栅（egui 三角形 → 图像），eguichart / eguidiagram 的离屏渲染与超大图光栅共用。
+soft-raster = ["dep:egui"]
+# soft-raster 的 PNG 读写。
+png = ["soft-raster", "dep:png"]
 devtools = ["dep:egui", "dep:image", "dep:serde", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
 egui = { version = "0.38", default-features = false, optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+png = { version = "0.18", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "io-util", "time"], optional = true }
