@@ -62,26 +62,10 @@ impl WorkspaceApp {
     /// 禁止在这里做阻塞 IO、重 CPU、递归扫描或等待后台结果。
     /// 需要慢操作时只能 spawn，完成后再投递新的 AppEvent。
     /// 这里的 match 是业务路由边界，不是第二套事件循环。
-    pub(super) fn handle_app_event(&mut self, ctx: &FrontendWake, event: AppEvent) {
-        if let AppEvent::Workspace(event) = event {
-            self.ctl.handle_workspace_event(event);
-            return;
-        }
+    /// Example: `AppEvent::TuiAction(a)` -> `apply_tui_action(a)`.
+    pub(super) fn handle_app_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::FrontendWake => ctx.reset(),
-
-            // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
-            AppEvent::TuiInput(_)
-            | AppEvent::TuiTerminalOutput
-            | AppEvent::TuiChartBuilt(_)
-            | AppEvent::TuiDiagramBuilt(_)
-            | AppEvent::TuiDirectory(_) => {}
-
-            AppEvent::ChartFilesChanged {
-                owner: chart_deps::ChartDepOwner::Markdown { .. },
-                ..
-            } => {}
-            // TUI 工作台的块由 TUI 循环消费（GUI 不登记）。
+            AppEvent::Workspace(event) => self.ctl.handle_workspace_event(event),
             AppEvent::DocumentLoaded {
                 ws,
                 path,
@@ -103,13 +87,11 @@ impl WorkspaceApp {
                 }
             }
 
-            AppEvent::TuiAction(action) => {
-                self.apply_tui_action(ctx, action);
-            }
-
-            _ => unreachable!("workspace event already consumed"),
+            AppEvent::TuiAction(action) => self.apply_tui_action(action),
+            // Terminal-only events (input, output, built blocks, directory, wake, TUI-owned
+            // chart files) are consumed by `TuiLoop::handle` before this drain;
+            // `ChartDepOwner::Markdown` is never registered by the terminal.
+            _ => {}
         }
     }
 }
-
-pub(super) use shared::dispatch::*;

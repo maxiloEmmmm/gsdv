@@ -34,6 +34,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Prints the outer cursor of the last presented frame, e.g. "35,20".
+# tmux moves cursor_x/y while it parses a ?2026h…?2026l frame, so a read
+# between two PTY chunks sees a mid-frame CUP. Read only outside a frame.
+presented_cursor() {
+  local sample
+  for _ in $(seq 1 500); do
+    sample="$(tmux -L "$socket_name" display-message -p -t "$target" \
+      '#{synchronized_output_flag}:#{cursor_x},#{cursor_y}')"
+    if [[ "${sample%%:*}" == "0" ]]; then
+      printf '%s\n' "${sample#*:}"
+      return 0
+    fi
+  done
+  echo "FAIL: pane never left a synchronized frame" >&2
+  return 1
+}
+
 mkdir -p "$test_home/bin" "$workspace"
 
 tmux -L "$sync_socket_name" new-session -d -x 80 -y 24 -s sync \
@@ -120,7 +137,7 @@ baseline=""
 previous=""
 stable_samples=0
 for _ in $(seq 1 200); do
-  position="$(tmux -L "$socket_name" display-message -p -t "$target" '#{cursor_x},#{cursor_y}')"
+  position="$(presented_cursor)"
   if [[ "$position" == "$previous" ]]; then
     stable_samples=$((stable_samples + 1))
   else
@@ -148,7 +165,7 @@ tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F -e '◐' -e '◓' 
 
 touch "$move_file"
 while [[ ! -f "$done_file" ]]; do
-  position="$(tmux -L "$socket_name" display-message -p -t "$target" '#{cursor_x},#{cursor_y}')"
+  position="$(presented_cursor)"
   if [[ "$position" != "$baseline" ]]; then
     echo "FAIL: outer cursor moved from $baseline to $position" >&2
     exit 1
@@ -157,7 +174,7 @@ while [[ ! -f "$done_file" ]]; do
 done
 
 sleep 0.1
-position="$(tmux -L "$socket_name" display-message -p -t "$target" '#{cursor_x},#{cursor_y}')"
+position="$(presented_cursor)"
 [[ "$position" == "$baseline" ]] || {
   echo "FAIL: final outer cursor moved from $baseline to $position" >&2
   exit 1

@@ -1,10 +1,10 @@
 //! 渲染 mermaid 源码（.mmd 文件，或 Markdown 里的每个 ```` ```mermaid ```` 块）到终端。
 //!
 //! ```sh
-//! cargo run -q -p termdiagram --example render -- diagram.mmd            # 按终端宽度
-//! cargo run -q -p termdiagram --example render -- diagram.mmd --width 60 # 指定宽度
-//! cargo run -q -p termdiagram --example render -- doc.md --plain         # 不带颜色
-//! cat a.mmd | cargo run -q -p termdiagram --example render -- -
+//! cargo run -q -p mermaid --example render -- diagram.mmd            # 按终端宽度
+//! cargo run -q -p mermaid --example render -- diagram.mmd --width 60 # 指定宽度
+//! cargo run -q -p mermaid --example render -- doc.md --plain         # 不带颜色
+//! cat a.mmd | cargo run -q -p mermaid --example render -- -
 //! ```
 
 use std::io::Read;

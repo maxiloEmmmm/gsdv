@@ -1827,7 +1827,7 @@ impl TuiState {
     pub(super) fn sync_live_panel(&mut self, app: &mut WorkspaceApp) {
         let area = self.live_panel_area();
         let modal = |layout| placement_kind(layout, area) == PlacementKind::Modal;
-        app.ctl.panel_modal_fit = app_panel::PanelModalFit {
+        app.ctl.panel_modal_fit = shared::panel_actions::PanelModalFit {
             auto: modal(PanelLayout::Auto),
             right: modal(PanelLayout::Right),
             bottom: modal(PanelLayout::Bottom),

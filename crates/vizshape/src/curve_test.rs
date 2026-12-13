@@ -1,5 +1,5 @@
-//! [`super::flatten`] 与 eguidiagram `curve::sample`（f32）的对照：下面的常量是同一组输入在 eguidiagram 里的
-//! 采样结果（一次性导出），移植版逐点在 f32 精度内一致。
+//! [`super::flatten`] 的回归对照：下面的常量是同一组输入在原 eguidiagram `curve::sample`（f32，已并入这里）
+//! 里的采样结果（一次性导出），逐点在 f32 精度内一致。
 
 use super::*;
 

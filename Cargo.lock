@@ -1921,7 +1921,6 @@ dependencies = [
  "graphlayout",
  "serde_json",
  "termchart",
- "termdiagram",
  "vizcomp",
  "vizshape",
 ]
@@ -2225,7 +2224,6 @@ dependencies = [
  "diagram",
  "g6",
  "gsdv-core",
- "image",
  "markdoc",
  "mermaid",
  "panegrid",

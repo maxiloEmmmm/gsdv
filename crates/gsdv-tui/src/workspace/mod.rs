@@ -6,15 +6,11 @@ mod i18n;
 mod local_image;
 
 use gsdv_core::nmk_canvas;
-pub(crate) use gsdv_core::{agent, data, file_sink, nmk_model, workflow};
-mod outline;
 pub(crate) use gsdv_core::panel;
 pub(crate) use gsdv_core::perf_log;
+pub(crate) use gsdv_core::{agent, data, file_sink, nmk_model, workflow};
 mod terminal_host;
-mod theme;
-
-mod frontend;
+use gsdv_core::workspace::palette as theme;
 
 mod diagram;
 mod markdown_diagram;
-mod repaint_gate;
