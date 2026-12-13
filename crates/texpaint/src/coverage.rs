@@ -8,10 +8,14 @@
 //! exactly, so the coverage of a polygon is its exact area per pixel.
 //!
 //! Winding: an edge going down adds `+dy`, going up `-dy`; a pixel's
-//! value is the (area-weighted) winding number and the output is
-//! `min(|winding|, 1)`, i.e. the non-zero rule. Pixels split between
-//! several overlapping shapes get the sum of their areas (clamped),
-//! as in the rasterizers above.
+//! value is the (area-weighted) winding number `w`. The non-zero rule
+//! (PDF 32000-1 §8.5.3.3.2) outputs `min(|w|, 1)`: pixels split between
+//! several overlapping shapes get the sum of their areas (clamped), as
+//! in the rasterizers above. The even-odd rule (§8.5.3.3.3) outputs the
+//! distance of `|w|` to the nearest even number, `1 - |(|w| mod 2) - 1|`:
+//! exact where a pixel is inside or outside every edge, the triangle
+//! wave of the area elsewhere (FreeType's smooth rasterizer does the
+//! same).
 //!
 //! Each row keeps two slack cells past the image (`stride = width + 2`):
 //! an edge at `x = width` writes there and nothing leaks into the next
@@ -19,6 +23,15 @@
 
 use crate::flatten::{Polygon, flatten};
 use crate::path::{Path, Point, Transform};
+
+/// Which points of a shape are inside (PDF 32000-1 §8.5.3.3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FillRule {
+    /// Non-zero winding number.
+    NonZero,
+    /// Odd winding number.
+    EvenOdd,
+}
 
 /// Accumulation buffer for one image; fill shapes, then read coverage.
 #[derive(Clone, Debug)]
@@ -172,15 +185,37 @@ impl Rasterizer {
         out
     }
 
+    /// Per-pixel coverage in `[0, 1]` under `rule`, row-major, into
+    /// `out` (cleared first, its memory kept).
+    /// Example: two overlapping squares, `EvenOdd` -> 0 where they overlap.
+    pub fn coverage_into(&self, rule: FillRule, out: &mut Vec<f32>) {
+        out.clear();
+        out.reserve(self.width * self.height);
+        match rule {
+            FillRule::NonZero => self.each_row(|v| out.push(v)),
+            FillRule::EvenOdd => self.each_winding(|w| {
+                let m = w.abs() % 2.0;
+                out.push(if m > 1.0 { 2.0 - m } else { m });
+            }),
+        }
+    }
+
     /// Calls `f` with every pixel's coverage in row-major order: the
     /// running sum of its row, `min(|sum|, 1)`.
     /// Example: row cells `[0.5, 0.5, -1]` -> `0.5, 1.0`.
     fn each_row(&self, mut f: impl FnMut(f32)) {
+        self.each_winding(|w| f(w.abs().min(1.0)));
+    }
+
+    /// Calls `f` with every pixel's area-weighted winding number in
+    /// row-major order (the running sum of its row).
+    /// Example: row cells `[0.5, 1.5, -2]` -> `0.5, 2.0`.
+    fn each_winding(&self, mut f: impl FnMut(f32)) {
         for row in self.acc.chunks_exact(self.stride.max(1)).take(self.height) {
             let mut sum = 0.0f32;
             for &d in &row[..self.width] {
                 sum += d;
-                f(sum.abs().min(1.0));
+                f(sum);
             }
         }
     }
