@@ -544,7 +544,7 @@ fn collect_markdown_image_paths(markdown: &str, markdown_file: Option<&Path>) ->
         return Vec::new();
     };
     let mut paths = Vec::new();
-    for event in Parser::new_ext(markdown, termframe::markdown::parse_options()) {
+    for event in Parser::new_ext(markdown, markdoc::options::parse_options()) {
         if let Event::Start(Tag::Image { dest_url, .. }) = event
             && let Some(path) = local_image::resolve_markdown_image(markdown_file, &dest_url)
             && !paths.contains(&path)

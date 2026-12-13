@@ -1103,7 +1103,7 @@ impl WorkspaceController {
             .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
-            termframe::widgets::grid::collapse_other_columns(&mut row.columns, column_index);
+            panegrid::collapse_other_columns(&mut row.columns, column_index);
         }
         self.normalize_agent_focus(index);
         self.persist_workspaces();
@@ -1120,7 +1120,7 @@ impl WorkspaceController {
             .map(|slot| &mut slot.data)
             .and_then(|workspace| workspace.agent_rows.get_mut(row_index))
         {
-            termframe::widgets::grid::equalize_columns(&mut row.columns);
+            panegrid::equalize_columns(&mut row.columns);
         }
         self.persist_workspaces();
         self.request_app_repaint();
@@ -1148,7 +1148,7 @@ impl WorkspaceController {
             .get_mut(index)
             .map(|slot| &mut slot.data)
         {
-            termframe::widgets::grid::collapse_other_rows(&mut workspace.agent_rows, row_index);
+            panegrid::collapse_other_rows(&mut workspace.agent_rows, row_index);
         }
         self.normalize_agent_focus(index);
         self.persist_workspaces();
@@ -1164,7 +1164,7 @@ impl WorkspaceController {
             .get_mut(index)
             .map(|slot| &mut slot.data)
         {
-            termframe::widgets::grid::equalize_rows(&mut workspace.agent_rows);
+            panegrid::equalize_rows(&mut workspace.agent_rows);
         }
         self.persist_workspaces();
         self.request_app_repaint();

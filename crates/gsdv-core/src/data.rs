@@ -1796,12 +1796,12 @@ pub fn normalize_agent_rows(
 
 /// Keeps Agent column width weights positive and normalized.
 pub fn normalize_agent_column_widths(columns: &mut [AgentColumnViewData]) {
-    termframe::widgets::grid::normalize_column_weights(columns);
+    panegrid::normalize_column_weights(columns);
 }
 
 /// Keeps Agent row height weights positive and normalized.
 pub fn normalize_agent_row_heights(rows: &mut [AgentRowViewData]) {
-    termframe::widgets::grid::normalize_row_weights(rows);
+    panegrid::normalize_row_weights(rows);
 }
 
 /// Clamps focus to a visible Agent cell, returning none when all cells are folded.
@@ -1809,15 +1809,15 @@ pub fn normalize_agent_focus_for_rows(
     focus: Option<AgentFocusViewData>,
     rows: &[AgentRowViewData],
 ) -> Option<AgentFocusViewData> {
-    termframe::widgets::grid::normalize_focus(rows, focus.map(Into::into)).map(Into::into)
+    panegrid::normalize_focus(rows, focus.map(Into::into)).map(Into::into)
 }
 
 /// 第一个未折叠的 Agent pane。
 pub fn first_visible_agent_focus(rows: &[AgentRowViewData]) -> Option<AgentFocusViewData> {
-    termframe::widgets::grid::first_visible(rows).map(Into::into)
+    panegrid::first_visible(rows).map(Into::into)
 }
 
-impl From<AgentFocusViewData> for termframe::widgets::GridPos {
+impl From<AgentFocusViewData> for panegrid::GridPos {
     fn from(focus: AgentFocusViewData) -> Self {
         Self {
             row: focus.row_index,
@@ -1826,8 +1826,8 @@ impl From<AgentFocusViewData> for termframe::widgets::GridPos {
     }
 }
 
-impl From<termframe::widgets::GridPos> for AgentFocusViewData {
-    fn from(pos: termframe::widgets::GridPos) -> Self {
+impl From<panegrid::GridPos> for AgentFocusViewData {
+    fn from(pos: panegrid::GridPos) -> Self {
         Self {
             row_index: pos.row,
             column_index: pos.column,
@@ -1835,7 +1835,7 @@ impl From<termframe::widgets::GridPos> for AgentFocusViewData {
     }
 }
 
-impl termframe::widgets::grid::GridColumn for AgentColumnViewData {
+impl panegrid::GridColumn for AgentColumnViewData {
     fn width_weight(&self) -> f32 {
         self.width_weight
     }
@@ -1850,7 +1850,7 @@ impl termframe::widgets::grid::GridColumn for AgentColumnViewData {
     }
 }
 
-impl termframe::widgets::grid::GridRow for AgentRowViewData {
+impl panegrid::GridRow for AgentRowViewData {
     type Column = AgentColumnViewData;
     fn columns(&self) -> &[AgentColumnViewData] {
         &self.columns

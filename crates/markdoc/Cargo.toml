@@ -1,0 +1,12 @@
+[package]
+name = "markdoc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "前端无关的 Markdown 文档规则：pulldown-cmark 解析选项、围栏块标识、事件修正与报告布局（fenced div）。"
+keywords = ["markdown", "commonmark", "layout"]
+categories = ["text-processing"]
+
+[dependencies]
+pulldown-cmark = { workspace = true }
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }

@@ -226,7 +226,7 @@ pub fn markdown_natural(text: &str) -> u32 {
     let mut code: Option<(String, String)> = None;
     let mut table: Option<Vec<usize>> = None;
     let mut cell: Option<(usize, usize)> = None;
-    for event in Parser::new_ext(text, termframe::markdown::parse_options()) {
+    for event in Parser::new_ext(text, markdoc::options::parse_options()) {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = match kind {

@@ -16,6 +16,8 @@ diagram = { path = "../diagram", features = ["term"] }
 mermaid = { path = "../mermaid" }
 g6 = { path = "../g6" }
 termframe = { path = "../termframe", features = ["widgets", "term", "markdown", "image", "serde"] }
+markdoc = { path = "../markdoc" }
+panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["crossterm"] }
 anyhow = "1.0.100"
 arboard = "3.6"

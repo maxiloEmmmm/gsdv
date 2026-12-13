@@ -23,7 +23,9 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 tokio = { version = "1.48", features = ["fs", "macros", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
-termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] }
+termframe = { path = "../termframe", features = ["widgets", "term"] }
+markdoc = { path = "../markdoc" }
+panegrid = { path = "../panegrid" }
 diagram = { path = "../diagram", features = ["term"] }
 g6 = { path = "../g6" }
 mermaid = { path = "../mermaid" }

@@ -1,5 +1,6 @@
 use super::super::*;
-use crate::md_layout::TUI_STACK_MIN_CELLS;
+use markdoc::fence::fenced_sources;
+use markdoc::layout::TUI_STACK_MIN_CELLS;
 
 /// 把文档行按片段位置拼成纯文本网格（块行显示为 `#`）。
 fn grid(document: &MarkdownDocument, width: u16) -> Vec<String> {

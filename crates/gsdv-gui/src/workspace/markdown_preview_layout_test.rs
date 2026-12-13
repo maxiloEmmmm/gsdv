@@ -33,7 +33,7 @@ fn charts_inside_columns_are_collected_in_document_order_with_tui_ids() {
     let mut charts = Vec::new();
     markdown_preview::collect_chart_blocks(&blocks, &mut charts);
     let gui: Vec<u64> = charts.iter().map(|chart| chart.id).collect();
-    let tui: Vec<u64> = termframe::markdown::fenced_sources(REPORT)
+    let tui: Vec<u64> = markdoc::fence::fenced_sources(REPORT)
         .iter()
         .map(|source| source.id)
         .collect();

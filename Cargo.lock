@@ -2156,7 +2156,9 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "markdoc",
  "mermaid",
+ "panegrid",
  "pulldown-cmark",
  "rand 0.9.4",
  "serde",
@@ -2190,8 +2192,10 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "markdoc",
  "mermaid",
  "naga",
+ "panegrid",
  "pulldown-cmark",
  "rfd",
  "serde_json",
@@ -2216,7 +2220,9 @@ dependencies = [
  "g6",
  "gsdv-core",
  "image",
+ "markdoc",
  "mermaid",
+ "panegrid",
  "pulldown-cmark",
  "serde_json",
  "termchart",
@@ -2885,6 +2891,14 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "markdoc"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "xxhash-rust",
+]
 
 [[package]]
 name = "matchit"
@@ -3565,6 +3579,14 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
+name = "panegrid"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "parking"
@@ -5033,9 +5055,9 @@ dependencies = [
  "alacritty_terminal",
  "crossterm",
  "libc",
+ "markdoc",
+ "panegrid",
  "pulldown-cmark",
- "serde",
- "serde_json",
  "unicode-width",
  "xxhash-rust",
 ]

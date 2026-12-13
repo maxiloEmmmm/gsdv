@@ -84,7 +84,7 @@ pub(crate) enum MarkdownBlock {
     Chart(ChartBlock),
     /// ```` ```mermaid ```` 围栏块（见 `markdown_diagram`）。
     Diagram(crate::workspace::markdown_diagram::DiagramBlock),
-    /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `termframe::md_layout`）。
+    /// 报告布局：`:::: row` / `::: col` / `::: box`（见 `markdoc::layout`）。
     Layout(layout::LayoutBlock),
 }
 
@@ -358,7 +358,7 @@ fn render_width(width: f32) -> f32 {
 fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
     let (front_matter, markdown) = split_yaml_front_matter(markdown).unwrap_or((None, markdown));
     let mut chart_occurrences = ChartOccurrences::default();
-    let parsed_blocks = if termframe::md_layout::has_layout(markdown) {
+    let parsed_blocks = if markdoc::layout::has_layout(markdown) {
         layout::parse_layout(markdown, &mut chart_occurrences)
     } else {
         parse_flow(markdown, &mut chart_occurrences)
@@ -382,8 +382,8 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
     let mut inline_style = InlineStyle::default();
     let mut inline_style_stack = Vec::new();
 
-    let events = termframe::markdown::keep_field_line_breaks(termframe::markdown::fix_task_items(
-        Parser::new_ext(markdown, termframe::markdown::parse_options()).collect(),
+    let events = markdoc::events::keep_field_line_breaks(markdoc::events::fix_task_items(
+        Parser::new_ext(markdown, markdoc::options::parse_options()).collect(),
     ));
     for event in events {
         match event {

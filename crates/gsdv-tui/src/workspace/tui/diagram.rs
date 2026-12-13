@@ -707,7 +707,7 @@ pub(super) struct DiagramBlocks {
 impl DiagramBlocks {
     /// 按文档里的围栏块同步：新块等待构建，消失的丢弃；内容被改动的块按 [`pair_blocks`] 认回旧块，沿用旧图、
     /// 浏览状态与动画器直到新结果到达（编辑时不闪），新结果从当前画面过渡过去。返回块集合是否变化。
-    pub(super) fn sync(&mut self, sources: &[termframe::markdown::FencedSource]) -> bool {
+    pub(super) fn sync(&mut self, sources: &[markdoc::fence::FencedSource]) -> bool {
         let blocks: Vec<_> = sources
             .iter()
             .filter(|block| is_diagram_fence(&block.info))

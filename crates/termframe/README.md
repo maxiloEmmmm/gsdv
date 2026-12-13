@@ -22,10 +22,10 @@
 | `frame` / `diff` | 默认 | 帧模型与差量渲染器 `Renderer` |
 | `style` / `text` / `geom` / `pacing` | 默认 | 带类型样式、显示宽度、`Rect`、`FramePacer` |
 | `input` | 默认 | 按子程序模式编码按键（xterm/DECCKM/kitty）、鼠标、粘贴、OSC 52 |
-| `widgets` | `widgets`（默认开） | `PaneGrid`（行列网格，自带数据 trait）、`Menu`、`Form`、`Confirm`、`TextArea`、`HitRegion`、`NativeSelection`、`SplitterDrag`、`LayerStack` |
+| `widgets` | `widgets`（默认开） | 网格格子布局 `grid::layout`（行列模型、焦点与权重操作在 `panegrid` crate）、`Menu`、`Form`、`Confirm`、`TextArea`、`HitRegion`、`NativeSelection`、`SplitterDrag`、`LayerStack` |
 | `term` | `term` | alacritty grid → ANSI 行（`TermView`/`TermFrame`），`Palette` 注入配色 |
 | `embed` | `term`（Unix） | `EmbeddedTerminal`：启动 PTY、读取线程、查询回复、事件回调 |
-| `markdown` | `markdown` | Markdown → 带类型的行，`MarkdownCache` |
+| `markdown` | `markdown` | Markdown → 带类型的行，`MarkdownCache`；解析选项、围栏块标识、事件修正与报告布局在 `markdoc` crate |
 | `image` | `image` | 半块字符图片；kitty / iTerm2 / Sixel 图片协议编码、PNG 编码、按环境与能力选协议 |
 
 ## 最小示例
