@@ -1,0 +1,17 @@
+American Mathematical Society terms for the amsfonts LaTeX files
+
+Applies to: tex/amsfonts.sty, tex/amssymb.sty, tex/ueuf.fd, tex/umsa.fd,
+tex/umsb.fd (amsfonts 3.01, 2013/01/14; https://ctan.org/pkg/amsfonts).
+The fonts of the same package (TFMs and Type 1) are under the SIL Open
+Font License 1.1, see OFL-1.1-amsfonts.txt.
+
+The files' own header:
+
+  %% Copyright 2001, 2009, 2013 American Mathematical Society.
+  %% ...
+  %% Unlimited copying and redistribution of this file are permitted as
+  %% long as this file is not modified.  Modifications, and distribution
+  %% of modified versions, are permitted, but only if the resulting file
+  %% is renamed.
+
+gsdv ships these files unmodified under their original names.

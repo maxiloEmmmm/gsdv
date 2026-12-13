@@ -1,6 +1,33 @@
 [workspace]
 default-members = [".", "crates/gsdv-core", "crates/gsdv-gui", "crates/gsdv-tui"]
-members = ["crates/gsdv-tui", "crates/gsdv-gui", "crates/gsdv-core", "crates/termframe", "crates/markdoc", "crates/panegrid", "crates/termchart", "crates/uiloop", "crates/eguichart", "crates/vizgpu", "crates/graphlayout", "crates/vizshape", "crates/vizcomp", "crates/diagram", "crates/mermaid", "crates/g6", "crates/termdiagram", "crates/eguidiagram", "crates/egui-antd", "crates/egui-kit", "crates/rtex", "crates/texware", "crates/texmath", "crates/type1", "crates/texpaint"]
+members = [
+    "crates/gsdv-tui",
+    "crates/gsdv-gui",
+    "crates/gsdv-core",
+    "crates/termframe",
+    "crates/markdoc",
+    "crates/panegrid",
+    "crates/termchart",
+    "crates/uiloop",
+    "crates/eguichart",
+    "crates/vizgpu",
+    "crates/graphlayout",
+    "crates/vizshape",
+    "crates/vizcomp",
+    "crates/diagram",
+    "crates/mermaid",
+    "crates/g6",
+    "crates/termdiagram",
+    "crates/eguidiagram",
+    "crates/egui-antd",
+    "crates/egui-kit",
+    "crates/rtex",
+    "crates/texware",
+    "crates/texmath",
+    "crates/type1",
+    "crates/texbundle",
+    "crates/texpaint",
+]
 
 [workspace.dependencies]
 # CJK-friendly emphasis (Options::ENABLE_CJK_FRIENDLY_EMPHASIS, upstream PR #1059) is unreleased:

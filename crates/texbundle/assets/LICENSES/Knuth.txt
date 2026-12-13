@@ -1,0 +1,22 @@
+Knuth's terms (CTAN license "knuth", https://ctan.org/license/knuth)
+
+Applies to: tex/TeXfonts/cm*.tfm (Computer Modern metrics, CTAN fonts/cm,
+copyright Donald E. Knuth) and tex/hyphen.tex (plain TeX hyphenation
+patterns).
+
+CTAN's statement of the license:
+
+  This software is copyrighted. Unlimited copying and redistribution of
+  this package and/or its individual files are permitted as long as there
+  are no modifications. Modifications, and redistribution of
+  modifications, are also permitted, but only if the resulting package
+  and/or files are renamed.
+
+hyphen.tex's own header:
+
+  % The Plain TeX hyphenation tables [NOT TO BE CHANGED IN ANY WAY!]
+  % Unlimited copying and redistribution of this file are permitted as long
+  % as this file is not modified. Modifications are permitted, but only if
+  % the resulting file is not named hyphen.tex.
+
+gsdv ships these files unmodified under their original names.

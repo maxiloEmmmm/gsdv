@@ -226,6 +226,9 @@ lone `\` (which TeX reads as a control space); otherwise it typesets.
 
 The script builds `latex.fmt` with this tree's rtex (`rtex_latex_format.sh`)
 and runs `examples/corpus` on the formula corpus (818 samples). The
+checks are in `examples/corpus/accept.rs`. texbundle's
+`texbundle_corpus.sh` runs the same checks with only the embedded files
+and no disk tree. The
 example builds the format again in memory (`build_format`) and typesets
 with that one:
 

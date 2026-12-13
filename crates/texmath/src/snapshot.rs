@@ -10,11 +10,25 @@ use rtex::host::{ErrorRecord, FileSystem, MemFiles, OutputTarget, Terminal};
 use rtex::main_program::install_jump_out_hook;
 use rtex::prelude::*;
 
-/// The preamble of the formula corpus's reference (the corpus README):
-/// `article`, the AMS packages, `mathtools`, `bm`, `mathrsfs`, `xcolor`,
+/// The preamble of the formula corpus's reference (the corpus README),
+/// in effect: `article`, the AMS packages, `mathtools`, `bm`, `\mathscr`, `xcolor`,
 /// `cancel`, and Computer Modern OT1 text fonts.
+///
+/// `\mathscr` (Ralph Smith's Formal Script, the `rsfs` fonts) is declared
+/// here instead of loading `mathrsfs.sty` and its `ursfs.fd`: those two
+/// files are GPL-2 and gsdv does not bundle them (texbundle). The lines
+/// are the same NFSS interface calls with the same size mapping (5 and
+/// 6 pt `rsfs5`, 7 pt `rsfs7`, 8 pt and up `rsfs10`; skew character 127),
+/// at mathrsfs's place in the package list, so the math family numbers
+/// and every box are the same as with the package (all 818 corpus
+/// samples and `\mathscr` at 14 sizes compared, box trees and errors).
 pub const DEFAULT_PREAMBLE: &str = r"\documentclass{article}
-\usepackage{amsmath,amssymb,mathtools,bm,mathrsfs,xcolor,cancel}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\DeclareFontFamily{U}{rsfs}{\skewchar\font127 }
+\DeclareFontShape{U}{rsfs}{m}{n}{<5><6>rsfs5<7>rsfs7<8><9><10><10.95><12><14.4><17.28><20.74><24.88>rsfs10}{}
+\DeclareSymbolFont{rsfs}{U}{rsfs}{m}{n}
+\DeclareSymbolFontAlphabet{\mathscr}{rsfs}
+\usepackage{xcolor,cancel}
 \renewcommand\encodingdefault{OT1}
 \renewcommand\rmdefault{cmr}
 \renewcommand\sfdefault{cmss}
