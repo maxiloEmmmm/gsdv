@@ -2211,7 +2211,7 @@ impl GsdvGuiApp {
         }
         let min_weight = (80.0 / content_width).min(0.2);
         let (left, right) = row.columns.split_at_mut(left_index + 1);
-        if !termframe::widgets::grid::transfer_weight(
+        if !panegrid::transfer_weight(
             &mut left[left_index].width_weight,
             &mut right[0].width_weight,
             delta_x / content_width,
@@ -2241,7 +2241,7 @@ impl GsdvGuiApp {
         }
         let min_weight = (90.0 / content_height).min(0.2);
         let (top, bottom) = workspace.agent_rows.split_at_mut(top_index + 1);
-        if !termframe::widgets::grid::transfer_weight(
+        if !panegrid::transfer_weight(
             &mut top[top_index].height_weight,
             &mut bottom[0].height_weight,
             delta_y / content_height,

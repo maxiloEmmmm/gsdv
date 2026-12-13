@@ -148,7 +148,8 @@ impl Globals {
                         self.show_context();
                         continue;
                     }
-                    b'D' if cfg!(feature = "debug") => {
+                    #[cfg(feature = "debug")]
+                    b'D' => {
                         self.debug_help();
                         continue;
                     }
@@ -303,7 +304,8 @@ impl Globals {
         if self.log_opened {
             self.error();
         }
-        if cfg!(feature = "debug") && self.interaction > BATCH_MODE {
+        #[cfg(feature = "debug")]
+        if self.interaction > BATCH_MODE {
             self.debug_help();
         }
         self.history = FATAL_ERROR_STOP;

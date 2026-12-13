@@ -232,6 +232,9 @@ pub struct Element {
     /// pack 修饰器把单位缩到一格以下时单位格的视觉边长（格）：点画成单位格里的一块子像素，
     /// 不再一格一个字形互相覆盖。通常为 `None`。
     pub packed: Option<f64>,
+    /// 这一行求值后的 style 覆盖值（只含与行有关的键，G2 样式回调 `dy: d => d.dy`，见
+    /// [`crate::row_style::resolve_row`]）；终端绘制时优先于 mark 的 `style`。没有这样的键时为 `None`。
+    pub style: Option<Arc<Opt>>,
 }
 
 /// 图元参与高亮 / 选中分组与键盘焦点（vizcomp 的规则，两个后端都用 `termchart` 的图元）。
@@ -428,6 +431,9 @@ pub struct ViewPlan {
     /// 视图各区域的样式（G2 `viewStyle`：`viewFill`、`plotStroke`、`mainFill`、`contentFill`…，
     /// 以及主题的 `view`）。
     pub style: Opt,
+    /// 文字区（格）：x, y, w, h。数据标签与锚点在区内的 text mark 收进这里，不压住坐标轴标签、
+    /// 标题与图例（直角坐标是绘图区加右侧留边，没画坐标轴的一边到视图边；极坐标是视图）。
+    pub text_area: (i32, i32, i32, i32),
 }
 
 /// 视图标题（G2 `title`）：主标题一行、副标题一行。

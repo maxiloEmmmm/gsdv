@@ -1,5 +1,6 @@
 //! GUI E2E: each workspace keeps its own Markdown document, the outline switches the previewed
-//! file, and a reload of the open file keeps the editor cursor.
+//! file, bold closes beside full-width CJK punctuation, and a reload of the open file keeps the
+//! editor cursor.
 
 mod common;
 
@@ -13,7 +14,9 @@ const SIDEBAR: std::ops::Range<f32> = 0.0..340.0;
 /// Window x band of the center view.
 const CENTER: std::ops::Range<f32> = 340.0..1560.0;
 
-/// Two workspaces in the Markdown view: outline clicks swap the previewed file and back; switching
+/// Two workspaces in the Markdown view: `**TFM（TeX Font Metric）**是一个文件` previews as bold
+/// `TFM（TeX Font Metric）` with no literal `**` (CJK-friendly emphasis); outline clicks swap the
+/// previewed file and back; switching
 /// workspaces shows each one's document; in the editor, a file changed on disk reloads when the
 /// window regains focus and typed text still lands where the cursor was.
 ///
@@ -24,7 +27,11 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     let sandbox = Sandbox::new("doc");
     let alpha = sandbox.dir("alpha-ws");
     let beta = sandbox.dir("beta-ws");
-    std::fs::write(alpha.join("README.md"), "# Alpha 1111\n").unwrap();
+    std::fs::write(
+        alpha.join("README.md"),
+        "# Alpha 1111\n\n**TFM（TeX Font Metric）**是一个文件\n",
+    )
+    .unwrap();
     let other = alpha.join("other.md");
     std::fs::write(&other, "# Other 3333\n\nmark 5555\n").unwrap();
     std::fs::write(beta.join("README.md"), "# Beta 2222\n").unwrap();
@@ -47,6 +54,21 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     wait_for(&mut gui, "alpha README in the center", 30, |h| {
         center_shows(h, &["Alpha 1111"], &[])
     });
+    // The closing `**` sits between `）` and `是`: strict CommonMark keeps it literal. The
+    // document opens in the editor (source `# Alpha 1111`); Alt+E shows the preview and back.
+    let in_editor = find_exact(&gui, "# Alpha 1111", CENTER).is_some();
+    if in_editor {
+        chord(&mut gui, Modifiers::ALT, Key::E);
+    }
+    wait_for(&mut gui, "CJK bold closed", 20, |h| {
+        strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
+    });
+    if in_editor {
+        chord(&mut gui, Modifiers::ALT, Key::E);
+        wait_for(&mut gui, "back in the editor", 20, |h| {
+            find_exact(h, "# Alpha 1111", CENTER)
+        });
+    }
 
     // 1. The outline swaps the previewed file and back.
     let row = wait_for(&mut gui, "other.md in the outline", 20, |h| {

@@ -1,0 +1,18 @@
+[package]
+name = "panegrid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "前端无关的行列 pane 网格模型：自带数据 trait、权重归一化、折叠、焦点移动与分隔条拖拽。"
+keywords = ["layout", "panes", "grid"]
+categories = ["gui", "command-line-interface"]
+
+[features]
+# 网格模型序列化（GridPos、PaneGrid）。
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde_json = "1.0"

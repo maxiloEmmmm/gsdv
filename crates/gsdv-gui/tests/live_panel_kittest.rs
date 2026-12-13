@@ -1,6 +1,7 @@
 //! GUI E2E: a Live Panel sent over the hook socket (`gsdv panel` protocol) docks beside the Agent
-//! chat, scrolls its wide canvas sideways under the wheel and from its edge arrows, and hides /
-//! shows from the keyboard without the Agent terminal receiving those keys.
+//! chat, renders bold beside full-width CJK punctuation, scrolls its wide canvas sideways under
+//! the wheel and from its edge arrows, and hides / shows from the keyboard without the Agent
+//! terminal receiving those keys.
 
 mod common;
 
@@ -25,7 +26,8 @@ fn edge(harness: &Harness<'static, Gui>, label: &str) -> Option<Rect> {
 
 /// Open a panel whose row of two fixed-width blocks is wider than the dock, page it with the edge
 /// arrows, scroll it sideways with Shift+wheel and with a horizontal wheel, then hide it with F3
-/// and show it again.
+/// and show it again. An md block `**TFM（TeX Font Metric）**是一个文件` shows bold with no
+/// literal `**`.
 ///
 /// Example: `Lemon` visible, `Walnut` off-screen, only the right arrow -> click it until it goes
 /// -> `Walnut` visible, only the left arrow -> click that until it goes -> back at `Lemon`;
@@ -61,6 +63,7 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
     // `gsdv panel send --id wide`: the client blocks on acks, so it runs beside the frames.
     let layout = json!({"op": "layout", "title": "Wide canvas", "layout": "right", "blocks": [
         {"id": "lead", "type": "md", "text": "Leadline fits the viewport"},
+        {"id": "cjk", "type": "md", "text": "**TFM（TeX Font Metric）**是一个文件"},
         {"type": "row", "children": [
             {"id": "west", "type": "md", "width": 560, "text": "Lemon field on the left"},
             {"id": "east", "type": "md", "width": 400, "text": "Walnut field on the right"}]}]});
@@ -74,6 +77,9 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
         find(h, "Leadline").and(find(h, "Lemon field"))
     });
     sender.join().expect("panel client");
+    wait_for(&mut gui, "CJK bold closed in the panel", 20, |h| {
+        strong_beside_plain(h, "TFM（TeX Font Metric）", "是一个文件")
+    });
     rx.recv().expect("panel outcome").expect("panel send");
     assert!(
         find(&gui, "Walnut").is_none(),

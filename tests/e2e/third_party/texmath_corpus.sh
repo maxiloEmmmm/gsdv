@@ -14,8 +14,9 @@
 #     truncated sample may be an Error or Fatal;
 #   - a fatal formula (input stack overflow, an \end inside the formula)
 #     restores the engine, and the next formula typesets;
-#   - timings (snapshot, restore, typeset with a reused engine) and the
-#     resident memory of an engine (recorded, not gated).
+#   - timings (snapshot, restore, typeset with a reused engine), recorded;
+#   - resident memory: snapshot and first engine recorded; each further
+#     engine (a clone of the snapshot) must add less than 30 MiB.
 #
 # Usage: tests/e2e/third_party/texmath_corpus.sh -> summary and "PASS texmath_corpus"
 # Env: CORPUS     the corpus (default ~/.cache/gsdv-work/tex-ref/corpus);

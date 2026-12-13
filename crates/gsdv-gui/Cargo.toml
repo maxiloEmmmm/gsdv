@@ -22,11 +22,13 @@ eguichart = { path = "../eguichart", features = ["gpu"] }
 termframe = { path = "../termframe", features = ["widgets", "term", "markdown"] }
 # Only the event types that `termframe::input::encode_mouse` takes (same version and features as termframe).
 crossterm = "0.29"
+markdoc = { path = "../markdoc" }
+panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 log = "0.4"
-pulldown-cmark = "0.12"
+pulldown-cmark = { workspace = true }
 tokio = { version = "1.48", features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2"
 rfd = "0.15"

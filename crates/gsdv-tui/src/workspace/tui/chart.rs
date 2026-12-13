@@ -170,7 +170,7 @@ impl ChartBlocks {
             return false;
         }
         self.text_hash = Some(hash);
-        let all = termframe::markdown::fenced_sources(markdown);
+        let all = markdoc::fence::fenced_sources(markdown);
         let diagrams_changed = self.diagrams.sync(&all);
         if diagrams_changed {
             self.layout_generation = self.layout_generation.wrapping_add(1);

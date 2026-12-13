@@ -932,6 +932,7 @@ warnings fail too:
 | Pie with `x` encoded | pies encode only `y` + `color`, with `stackY` |
 | Numbers as strings (`"sold": "275"`) | write JSON numbers, otherwise they are categories |
 | Many categories in a short chart | more `height`, `sortX` + `slice`, or horizontal bars |
+| Text centered on a point near the plot edge (first / last event of a timeline) spills outside the plot | leave about half a label's width of domain padding at both ends, e.g. `"scale": {"x": {"domainMin": 1974, "domainMax": 2020}}` when events run 1977–2016. The TUI shifts such text back inside, but padding keeps the layout as intended in both GUI and TUI |
 | Labels like `"{value} ms"` | formatter expression: `"value + ' ms'"` |
 | `"height": "200px"` | numbers only: `"height": 200` |
 | Comments / trailing commas | strict JSON |
