@@ -2,16 +2,18 @@
 //! （`math_raster`）；当前参数的纹理还没有时收集光栅请求，其间沿用同一公式的旧纹理（从没有过才不画）；
 //! 悬停显示源码，点击复制 `$源码$`。
 //!
-//! 一次预览绘制用一个 [`MathPaint`]（公式）和一个 `MathPaint<Picture>`（TikZ 图）：文档的状态、app 的纹理
-//! 缓存（只读，两者共用一个），以及这次绘制收集的光栅请求（调用方在 `!ctx.will_discard()` 时投递成
-//! `AppEvent::MathRaster`）。贴图、缺纹理时请求、沿用旧纹理的共同部分是 [`MathPaint::paint_item`]。
+//! 一次预览绘制用一个 [`MathPaint`]（公式）、一个 `MathPaint<Picture>`（TikZ 图）和一个
+//! `MathPaint<TypstDoc>`（Typst 块）：文档的状态、app 的纹理缓存（只读，三者共用一个），以及这次绘制收集的
+//! 光栅请求（调用方在 `!ctx.will_discard()` 时投递成 `AppEvent::MathRaster`）。贴图、缺纹理时请求、
+//! 沿用旧纹理的共同部分是 [`MathPaint::paint_item`]。
 
 use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_raster::{
     MathRasters, Raster, RasterItem, RasterKey, RasterLayer, RasterParams, RasterRequest,
     next_item_id,
 };
-use crate::workspace::math_service::{MathTarget, Typeset};
+use crate::workspace::math_service::{FormulaKey, MathJob, MathTarget, Typeset, TypesetResult};
+use crate::workspace::tex_worker::{TexItem, TexWorker};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Ui, Vec2,
     WidgetInfo, epaint::FontColorTransferFunction,
@@ -19,7 +21,7 @@ use eframe::egui::{
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
-use texmath::MathBox;
+use texmath::{MathBox, MathError};
 
 /// 每 pt 的 sp 数（TeX 的定点单位）。
 const SP_PER_PT: f32 = 65536.0;
@@ -70,6 +72,36 @@ impl Formula {
 
 impl Typeset for Formula {
     const THREAD: &'static str = "texmath";
+    /// 一个文件的公式是同一份 LaTeX 文档（前面的 `\newcommand`、编号影响后面）。
+    const CHAINED: bool = true;
+    type Error = MathError;
+    type Worker = TexWorker<Formula>;
+
+    /// 示例：-> 公式快照建好后的 worker；资源损坏 -> `Err(原因)`。
+    fn start() -> Result<TexWorker<Formula>, Arc<str>> {
+        TexWorker::start()
+    }
+
+    /// 示例：`[x^2]` -> `[(k, Ok(formula))]`。
+    fn typeset(
+        worker: &mut TexWorker<Formula>,
+        job: &MathJob,
+    ) -> Vec<(FormulaKey, TypesetResult<Formula>)> {
+        worker.typeset(job)
+    }
+
+    /// 盒子相同。示例：同一源码排两次 -> `true`。
+    fn same(&self, other: &Formula) -> bool {
+        self.mbox == other.mbox
+    }
+
+    /// 示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl TexItem for Formula {
     /// 文档预览、Live Panel 各一台。
     const ENGINES: usize = 2;
     const TIME_LIMIT: Duration = Duration::from_secs(2);
@@ -91,20 +123,10 @@ impl Typeset for Formula {
     fn from_box(mbox: MathBox) -> Formula {
         Formula::new(mbox)
     }
-
-    /// 示例：`f.mbox()` -> `&f.mbox`。
-    fn mbox(&self) -> &MathBox {
-        &self.mbox
-    }
-
-    /// 示例：`f.id()` -> `f.id`。
-    fn id(&self) -> u64 {
-        self.id
-    }
 }
 
-/// 一次预览绘制的公式（或 TikZ 图，`T = Picture`）上下文。
-pub(crate) struct MathPaint<'a, T = Formula> {
+/// 一次预览绘制的公式（或 TikZ 图 `T = Picture`、Typst 块 `T = TypstDoc`）上下文。
+pub(crate) struct MathPaint<'a, T: Typeset = Formula> {
     /// 文档的公式（图）状态。
     pub(crate) state: &'a MarkdownMath<T>,
     /// app 的 TeX 纹理缓存（只读，公式与图共用）。
@@ -119,7 +141,7 @@ pub(crate) struct MathPaint<'a, T = Formula> {
     requests: RefCell<Vec<RasterRequest>>,
 }
 
-impl<'a, T> MathPaint<'a, T> {
+impl<'a, T: Typeset> MathPaint<'a, T> {
     /// 这一帧的上下文。示例：`MathPaint::new(&view.markdown_math, &app.math_rasters, ctx)`。
     pub(crate) fn new(
         state: &'a MarkdownMath<T>,

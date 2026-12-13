@@ -154,6 +154,7 @@ fn number_blocks(blocks: &mut [MarkdownBlock], next: &mut usize) {
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Tikz(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -219,6 +220,7 @@ fn collect_blocks(blocks: &[MarkdownBlock], out: &mut Vec<MathSource>) {
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Tikz(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }

@@ -62,6 +62,7 @@ pub(crate) fn number_tikz_from(blocks: &mut [MarkdownBlock], first: usize) -> us
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -108,6 +109,7 @@ fn collect_blocks(blocks: &[MarkdownBlock], out: &mut Vec<MathSource>) {
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }

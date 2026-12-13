@@ -128,6 +128,7 @@ pub(crate) fn collect_diagram_blocks<'a>(
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Math(_)
             | MarkdownBlock::Tikz(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -186,6 +187,7 @@ pub(crate) fn layout_blocks_themed(
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Math(_)
             | MarkdownBlock::Tikz(_)
+            | MarkdownBlock::Typst(_)
             | MarkdownBlock::Rule => {}
         }
     }

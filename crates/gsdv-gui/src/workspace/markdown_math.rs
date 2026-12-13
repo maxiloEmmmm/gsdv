@@ -1,9 +1,11 @@
-//! 一份 Markdown 文档（预览或 Live Panel）的一种 TeX 文档状态：每一项（按文档序号）的键与排版结果。
-//! 公式（`MarkdownMath<Formula>`，默认）与 TikZ 图（`MarkdownMath<Picture>`）各是一份文档：
-//! 两者的快照不同，`\newcommand` 不跨这两份文档。
+//! 一份 Markdown 文档（预览或 Live Panel）的一种排版产物的状态：每一项（按文档序号）的键与排版结果。
+//! 公式（`MarkdownMath<Formula>`，默认）、TikZ 图（`MarkdownMath<Picture>`）与 Typst 块
+//! （`MarkdownMath<TypstDoc>`）各是一份：公式与图的快照不同，`\newcommand` 不跨这两份 TeX 文档；
+//! Typst 块之间互不相干（每块一份 Typst 文档）。
 //!
-//! - 公式键是链式哈希 `k_i = h(k_{i-1}, 源码_i, 模式_i)`：同一文档里前面的 `\newcommand`、
-//!   公式编号都影响后面的结果，键把这层上下文带上，所以同一个键的结果到哪儿都一样。
+//! - TeX 的键是链式哈希 `k_i = h(k_{i-1}, 源码_i, 模式_i)`：同一文档里前面的 `\newcommand`、
+//!   公式编号都影响后面的结果，键把这层上下文带上，所以同一个键的结果到哪儿都一样。Typst 块
+//!   （`Typeset::CHAINED` 为假）的键是 `h(0, 源码, 模式)`：只看自己。
 //! - `MarkdownParsed` 后 [`MarkdownMath::sync`]：键没变的条目保留；变了的进入 `Pending`，
 //!   留着同一序号的旧结果（排完前照旧显示，不闪成源码）；键列表有变化时代数加一并返回排版任务。
 //! - 排版结果（`AppEvent::MathTypeset`）按键合并（[`MarkdownMath::apply_typeset`]）：
@@ -12,14 +14,14 @@
 
 use crate::workspace::markdown_preview::MathSource;
 use crate::workspace::math_paint::Formula;
-use crate::workspace::math_service::{FormulaKey, MathFormula, TexResult, Typeset};
+use crate::workspace::math_service::{FormulaKey, MathFormula, Typeset, TypesetResult};
 use std::sync::Arc;
-use texmath::{MathError, Mode};
+use texmath::Mode;
 use xxhash_rust::xxh3::Xxh3;
 
 /// 一项的状态。
 #[derive(Debug)]
-enum MathState<T> {
+enum MathState<T: Typeset> {
     /// 排版中；`stale` 是同一序号上一次的结果（排完前继续显示）。
     Pending {
         /// 旧结果。
@@ -27,13 +29,13 @@ enum MathState<T> {
     },
     /// 排好了。
     Ready(Arc<T>),
-    /// 排不出来（未写完 / 错误 / 致命）。
-    Failed(MathError),
+    /// 排不出来（TeX：未写完 / 错误 / 致命；Typst：编译错误）。
+    Failed(T::Error),
 }
 
 /// 文档里一个序号上的项。
 #[derive(Debug)]
-struct MathSlot<T> {
+struct MathSlot<T: Typeset> {
     /// 链式键。
     key: FormulaKey,
     /// 排版状态。
@@ -42,38 +44,38 @@ struct MathSlot<T> {
 
 /// 绘制路径看到的一项。
 #[derive(Debug)]
-pub(crate) enum MathView<'a, T = Formula> {
+pub(crate) enum MathView<'a, T: Typeset = Formula> {
     /// 有盒子可画（排好的，或排版中沿用的旧结果）。
     Ready(&'a Arc<T>),
     /// 还没有结果：显示淡色源码。
     Pending,
-    /// texmath 的错误：未写完显示淡色源码加 `…`，错误显示红色源码。
-    Failed(&'a MathError),
+    /// 排版错误（公式：未写完显示淡色源码加 `…`，错误显示红色源码）。
+    Failed(&'a T::Error),
     /// 排版资源不可用：显示源码，提示原因。
     Unavailable(&'a str),
 }
 
-impl<T> Clone for MathView<'_, T> {
+impl<T: Typeset> Clone for MathView<'_, T> {
     /// 只复制引用。示例：`view.clone()` -> 同一结果。
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T> Copy for MathView<'_, T> {}
+impl<T: Typeset> Copy for MathView<'_, T> {}
 
-/// 一份文档的一种 TeX 文档状态（公式或 TikZ 图）。
+/// 一份文档的一种排版产物的状态（公式、TikZ 图或 Typst 块）。
 #[derive(Debug)]
-pub(crate) struct MarkdownMath<T = Formula> {
+pub(crate) struct MarkdownMath<T: Typeset = Formula> {
     /// 键列表每变一次加一。
     generation: u64,
     /// 按项的序号。
     slots: Vec<MathSlot<T>>,
-    /// 排版资源不可用的原因（当前代数收到 `MathUnavailable` / `TikzUnavailable` 后）。
+    /// 排版资源不可用的原因（当前代数收到 `MathUnavailable` 或 `Tikz` / `Typst` 的不可用结果后）。
     unavailable: Option<Arc<str>>,
 }
 
-impl<T> Default for MarkdownMath<T> {
+impl<T: Typeset> Default for MarkdownMath<T> {
     /// 空文档。示例：`MarkdownMath::<Formula>::default().view(0)` -> `Pending`。
     fn default() -> Self {
         MarkdownMath {
@@ -94,13 +96,15 @@ pub(crate) fn chain_key(prev: FormulaKey, source: &str, mode: Mode) -> FormulaKe
 
 impl<T: Typeset> MarkdownMath<T> {
     /// 按新解析出的项（文档顺序）同步；键列表变了时返回 `(代数, 待排项)`，否则 `None`。
+    /// 键沿文档链下去（[`Typeset::CHAINED`]）或只看本项源码。
     /// 示例：第一次 `[x^2]` -> `Some((1, [x^2]))`；同样内容再来一次 -> `None`。
     pub(crate) fn sync(&mut self, sources: &[MathSource]) -> Option<(u64, Vec<MathFormula>)> {
         let mut prev = 0;
         let formulas: Vec<MathFormula> = sources
             .iter()
             .map(|source| {
-                prev = chain_key(prev, &source.source, source.mode);
+                let base = if T::CHAINED { prev } else { 0 };
+                prev = chain_key(base, &source.source, source.mode);
                 MathFormula {
                     key: prev,
                     source: Arc::from(source.source.as_str()),
@@ -148,7 +152,7 @@ impl<T: Typeset> MarkdownMath<T> {
     /// `Arc`（同一个 `Formula::id`，纹理不用重新光栅）。返回是否有条目变化
     /// （变化可能改变行高与块高，调用方让预览重新测量）。
     /// 示例：`[(k1, Ok(f))]`，序号 0 的键是 k1 且 Pending -> Ready，返回 `true`。
-    pub(crate) fn apply_typeset(&mut self, results: Vec<(FormulaKey, TexResult<T>)>) -> bool {
+    pub(crate) fn apply_typeset(&mut self, results: Vec<(FormulaKey, TypesetResult<T>)>) -> bool {
         let mut changed = false;
         for (slot, (key, result)) in self.slots.iter_mut().zip(results) {
             let MathState::Pending { stale } = &mut slot.state else {
@@ -160,7 +164,7 @@ impl<T: Typeset> MarkdownMath<T> {
             let stale = stale.take();
             slot.state = match result {
                 Ok(formula) => MathState::Ready(match stale {
-                    Some(old) if old.mbox() == formula.mbox() => old,
+                    Some(old) if old.same(&formula) => old,
                     _ => formula,
                 }),
                 Err(error) => MathState::Failed(error),

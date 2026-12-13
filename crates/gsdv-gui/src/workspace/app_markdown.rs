@@ -139,6 +139,11 @@ impl GsdvGuiApp {
                                                         &app.math_rasters,
                                                         ui.ctx(),
                                                     );
+                                                    let typst = MathPaint::new(
+                                                        &view.markdown_typst,
+                                                        &app.math_rasters,
+                                                        ui.ctx(),
+                                                    );
                                                     let mut chart_ctx =
                                                         markdown_chart::ChartRenderContext::new(
                                                             &mut view.markdown_charts,
@@ -150,6 +155,7 @@ impl GsdvGuiApp {
                                                             charts: Some(&mut chart_ctx),
                                                             math: Some(&math),
                                                             tikz: Some(&tikz),
+                                                            typst: Some(&typst),
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics
@@ -203,6 +209,7 @@ impl GsdvGuiApp {
                                                         chart_ctx.finish();
                                                     math_requests = math.into_requests();
                                                     math_requests.extend(tikz.into_requests());
+                                                    math_requests.extend(typst.into_requests());
                                                 }
                                             });
                                         let max_scroll_y = app
