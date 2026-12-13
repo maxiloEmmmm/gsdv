@@ -1,8 +1,8 @@
 use super::*;
 use eframe::egui::{Color32, Pos2, Rect, Shape, pos2};
-use eguidiagram::outline::{distance_to_outline, node_outline};
 use vizshape::geom::{self as g, Prim, Role, ShapeKind};
 use vizshape::metrics::Metrics;
+use vizshape::outline::{distance_to_outline, node_outline};
 
 /// 跑一帧（丢掉纹理增量）。
 fn run(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {

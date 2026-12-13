@@ -363,7 +363,7 @@ fn shape_prim(
                 paint.stroke.map(rgb).unwrap_or(base_stroke),
             );
             let rect = to_grect(r);
-            let outline = crate::outline::node_outline(shape, rect);
+            let outline = vizshape::outline::node_outline(shape, rect);
             draw_outline(out, emit, &outline, fill, stroke, paint.dashed);
         }
         ShapeKind::Cluster => {
@@ -473,7 +473,7 @@ fn gp(p: g::Point) -> Pos2 {
 fn draw_outline(
     out: &mut Vec<Shape>,
     emit: &mut Emit<'_>,
-    o: &crate::outline::Outline,
+    o: &vizshape::outline::Outline,
     fill: Color32,
     stroke: Stroke,
     dashed: bool,

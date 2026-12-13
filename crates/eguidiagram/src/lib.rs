@@ -2,7 +2,7 @@
 //!
 //! - 度量：[`EguiMetrics`] 用 egui 的字形测量（实现 `vizshape::metrics::Metrics`）；布局在 `diagram`，
 //!   [`layout::layout`] 用它测量 `diagram` 的图，再把边端点裁到形状轮廓。
-//! - 轮廓：[`outline`] 给出每种形状的真实轮廓，[`outline::clip_edges`] 把边端点从外接矩形裁到轮廓上。
+//! - 轮廓：形状的真实轮廓在 `vizshape::outline`，[`outline::clip_edges`] 把边端点从外接矩形裁到轮廓上。
 //! - 绘制：[`paint`] / [`shapes`] 把图元转成 egui 形状：真实的菱形、圆柱、六边形……；边按 `curve`
 //!   （默认 `basis`）画平滑曲线与箭头；子图框；序列图的生命线、激活条、便签、片段。
 //!   配色由 [`Palette`] 决定（[`Palette::mermaid_default`] 与 mermaid 默认主题一致），图元自带的
