@@ -24,8 +24,8 @@ use typst::WorldExt;
 use typst::diag::{SourceDiagnostic, Warned};
 use typst_layout::PagedDocument;
 
-/// 一块的编译上限。release 下普通的块几毫秒到几十毫秒、第一块（冷缓存）约 0.1 s；
-/// 5 秒只拦失控的源码，也给 debug 构建（测试）留足余量。
+/// 一块的编译上限。release-fast 实测：第一块（冷缓存）约 27 ms，之后 p50 0.4 ms、p95 4.6 ms、最慢 7 ms；
+/// `#for i in range(100000000) {}` 要 62 s。5 秒只拦失控的源码，也给 debug 构建（测试）留足余量。
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// 被放弃、还在跑的编译线程上限。

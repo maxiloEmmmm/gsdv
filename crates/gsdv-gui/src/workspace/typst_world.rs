@@ -42,7 +42,7 @@ pub(crate) struct TypstEnv {
 }
 
 impl TypstEnv {
-    /// 解析内嵌字体、建标准库（排版线程上，第一份任务时一次；release 约十几毫秒）。
+    /// 解析内嵌字体、建标准库（排版线程上，第一份任务时一次；release-fast 实测约 40 ms）。
     /// 示例：`TypstEnv::new().fonts.len()` -> 17。
     pub(crate) fn new() -> TypstEnv {
         let fonts: Vec<Font> = typst_assets::fonts()
