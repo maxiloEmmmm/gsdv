@@ -1,4 +1,4 @@
-//! The workspace controller state consumed by workspace actions.
+//! `WorkspaceController`: the state shared by both native event loops.
 use super::*;
 /// Workspace state shared by both native event loops; the single owner of routes,
 /// overlay order and payloads, image pixels and the pomodoro clock.
@@ -70,7 +70,6 @@ pub struct WorkspaceController {
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
     pub workspace_store_retry_at: Option<Instant>,
-    /// 最近一次完整 UI frame 完成绘制的时间。
     /// 当前 frame 之后是否还需要再绘制一个完整 frame。
     pub render_dirty: bool,
     /// app 当前是否正在构建完整 UI frame。

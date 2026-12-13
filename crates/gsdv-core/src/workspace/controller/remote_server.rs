@@ -38,9 +38,6 @@ impl WorkspaceController {
                             AppEvent::RemoteServerFailed { generation, error }
                         }
                         RemoteEvent::ApiRequest(request) => AppEvent::RemoteApiRequest(request),
-                        RemoteEvent::AgentOutputClosed { target, session_id } => {
-                            AppEvent::RemoteAgentOutputClosed { target, session_id }
-                        }
                     };
                     tx.send(event).map_err(|_| ())?;
                     wake.request_repaint();
@@ -99,18 +96,10 @@ impl WorkspaceController {
                 RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
             }
             RemoteApiRequest::AgentInput(input) => self.handle_remote_agent_input(input),
-            RemoteApiRequest::AgentEsc(target) => {
-                self.handle_remote_agent_bytes(target, &[0x03], false)
-            }
             RemoteApiRequest::AgentImage(input) => self.handle_remote_agent_image(input),
-            RemoteApiRequest::AgentOutputSubscribe(target) => {
-                self.handle_remote_agent_output_subscribe(target)
-            }
             RemoteApiRequest::AgentSessionSubscribe(target) => {
                 self.handle_remote_agent_session_subscribe(target)
             }
-            RemoteApiRequest::AgentResize(input) => self.handle_remote_agent_resize(input),
-            RemoteApiRequest::AgentScroll(input) => self.handle_remote_agent_scroll(input),
             RemoteApiRequest::AgentKey(input) => self.handle_remote_agent_key(input),
         }
     }
@@ -240,36 +229,6 @@ impl WorkspaceController {
         }
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
-    /// 处理 remote agent 输出订阅请求。
-    pub fn handle_remote_agent_output_subscribe(
-        &mut self,
-        target: RemoteAgentTarget,
-    ) -> RemoteApiResult {
-        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        self.ensure_agent_terminal_host(workspace_index, &slot_id);
-        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
-            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
-                return RemoteApiResult::Err(remote_agent_starting());
-            }
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        let Some(remote_session) = host.begin_remote_output_session() else {
-            return RemoteApiResult::Err(remote_agent_already_connected());
-        };
-        let source = host.remote_output_source();
-        let (snapshot, state) = source.snapshot();
-        RemoteApiResult::Ok(RemoteApiPayload::AgentOutputSubscription(Box::new(
-            RemoteAgentOutputSubscription {
-                session_id: remote_session.session_id,
-                disconnect_rx: remote_session.disconnect_rx,
-                source,
-                snapshot,
-                state,
-            },
-        )))
-    }
     /// Creates a lightweight session-file subscription descriptor for one Agent.
     ///
     /// Example: Codex Agent -> Agent-change receiver without cloning terminal rows.
@@ -294,19 +253,7 @@ impl WorkspaceController {
             },
         ))
     }
-    /// 在 AppEvent drain 中处理当前 Web 会话的交互式终端滚轮。
-    /// 例：lines=3 -> 复用桌面终端上滚三行的处理。
-    pub fn handle_remote_agent_scroll(&mut self, input: RemoteAgentScroll) -> RemoteApiResult {
-        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        host.scroll_remote(input.session_id, input.lines, input.col.zip(input.row));
-        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
-    }
-    /// Handles one key from the currently owning Web terminal session.
+    /// Handles one key from a Web session stream.
     ///
     /// Example: `up` -> current Agent PTY receives CSI A.
     pub fn handle_remote_agent_key(&mut self, input: RemoteAgentKey) -> RemoteApiResult {
@@ -316,37 +263,7 @@ impl WorkspaceController {
         let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
             return RemoteApiResult::Err(remote_not_found());
         };
-        if let Some(session_id) = input.session_id {
-            host.send_remote_key(session_id, input.key);
-        } else {
-            host.send_remote_key_direct(input.key);
-        }
-        RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
-    }
-    /// 处理 remote agent terminal resize。
-    pub fn handle_remote_agent_resize(&mut self, input: RemoteAgentResize) -> RemoteApiResult {
-        if input.cols == 0
-            || input.rows == 0
-            || input.cols > REMOTE_AGENT_RESIZE_MAX_COLS
-            || input.rows > REMOTE_AGENT_RESIZE_MAX_ROWS
-        {
-            return RemoteApiResult::Err(remote_bad_request(
-                "invalid_terminal_size",
-                "terminal size is outside supported remote bounds",
-            ));
-        }
-
-        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&input.target) else {
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        self.ensure_agent_terminal_host(workspace_index, &slot_id);
-        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
-            if self.remote_agent_spawn_pending(workspace_index, &slot_id) {
-                return RemoteApiResult::Err(remote_agent_starting());
-            }
-            return RemoteApiResult::Err(remote_not_found());
-        };
-        host.resize_remote_grid(input.cols, input.rows);
+        host.send_remote_key_direct(input.key);
         RemoteApiResult::Ok(RemoteApiPayload::AgentOk)
     }
     /// 查找 remote agent 目标对应的 workspace index 和 agent slot。
@@ -409,15 +326,5 @@ impl WorkspaceController {
             kind: TerminalSurfaceKind::Agent,
             agent_slot: slot_id.clone(),
         })
-    }
-    /// 清理 remote WebSocket 退出后的 Agent terminal 占用状态。
-    pub fn apply_remote_agent_output_closed(&mut self, target: RemoteAgentTarget, session_id: u64) {
-        let Some((workspace_index, slot_id)) = self.remote_agent_slot(&target) else {
-            return;
-        };
-        let Some(host) = self.remote_agent_host_mut(workspace_index, &slot_id) else {
-            return;
-        };
-        host.finish_remote_output_session(session_id);
     }
 }

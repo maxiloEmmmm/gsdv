@@ -41,8 +41,8 @@ pub fn helix_hook_config_path() -> PathBuf {
 
 /// 构建 Helix hook 配置内容。
 pub fn helix_hook_config(endpoint: &str, gsdv_exe: &Path) -> String {
-    let exe = shell_arg(&gsdv_exe.to_string_lossy());
-    let endpoint = shell_arg(endpoint);
+    let exe = crate::shell::shell_quote(&gsdv_exe.to_string_lossy());
+    let endpoint = crate::shell::shell_quote(endpoint);
     let command = format!(
         "\":sh {exe} hook-client --endpoint {endpoint} --key {HELIX_CURRENT_KEY} --data %{{buffer_name}}:%{{cursor_line}}\""
     );
@@ -508,9 +508,6 @@ pub fn peer_uid_allowed(peer: Option<u32>, own: u32) -> bool {
 }
 
 /// 用单引号包裹 shell 参数。
-fn shell_arg(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
 
 #[cfg(test)]
 #[path = "hook_test.rs"]

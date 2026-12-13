@@ -1,10 +1,7 @@
 use super::*;
 /// Creates a stable-enough Agent column id for persisted UI layout.
 pub fn new_agent_column_id(index: usize) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
+    let now = crate::file_sink::now_ms();
     format!("col-{now:x}-{index:x}")
 }
 
@@ -136,7 +133,11 @@ impl WorkspaceController {
         };
         let workspace_path = self.workspace.slots[index].data.path.clone();
         self.forget_workspace_overlays(index, &workspace_path);
-        let closed = self.workspace.slots.remove(index);
+        let mut closed = self.workspace.slots.remove(index);
+        // 历史 sidecar 已随关闭删除；shell 在 drop 时不能再写回。
+        if let Some(host) = closed.terminals.workspace.as_mut() {
+            host.discard_history();
+        }
         self.pending_closed_nmk
             .insert(closed.data.path, Arc::new(closed.data.nmk));
         // Live Panel：丢弃面板与连接，停止 md 轮询（否则重新打开时旧面板复活）。

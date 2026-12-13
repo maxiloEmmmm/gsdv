@@ -665,7 +665,7 @@ impl GsdvGuiApp {
             outline_tree_rects: BTreeMap::new(),
             outline_favorites_only: BTreeSet::new(),
 
-            markdown_diff_paste_since_ms: u128::from(current_unix_millis()),
+            markdown_diff_paste_since_ms: u128::from(gsdv_core::file_sink::now_ms()),
 
             spotlight_sidebar_collapsed: false,
 
@@ -1198,9 +1198,6 @@ fn egui_repaint_cause_label(cause: &egui::RepaintCause) -> &'static str {
     "egui.repaint_cause.other"
 }
 
-#[cfg(test)]
-#[path = "app_panel_test.rs"]
-mod app_panel_test;
 #[cfg(test)]
 #[path = "app_test.rs"]
 mod app_test;

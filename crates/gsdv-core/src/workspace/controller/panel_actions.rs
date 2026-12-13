@@ -317,3 +317,7 @@ impl WorkspaceController {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "panel_actions_test.rs"]
+mod panel_actions_test;

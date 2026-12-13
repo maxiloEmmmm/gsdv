@@ -124,8 +124,8 @@ impl WorkspaceRuntime {
         let repo = self.nmk_repo_path(index, repo);
         format!(
             "git -C {} show {commit}:{}",
-            shell_word(&repo.display().to_string()),
-            shell_word(&document.display().to_string())
+            crate::shell::shell_quote(&repo.display().to_string()),
+            crate::shell::shell_quote(&document.display().to_string())
         )
     }
 
@@ -135,7 +135,7 @@ impl WorkspaceRuntime {
         let repo = self.nmk_repo_path(index, repo);
         format!(
             "git -C {} ls-tree -r --name-only {commit} gsdv-spec",
-            shell_word(&repo.display().to_string())
+            crate::shell::shell_quote(&repo.display().to_string())
         )
     }
 
@@ -326,17 +326,5 @@ impl WorkspaceRuntime {
         };
         note.push_str(&format!("；{others}；{amend}"));
         note
-    }
-}
-
-/// Quote a word for a POSIX shell when it needs it. Example: "/w/a b" -> "'/w/a b'"; "/w/a" -> "/w/a".
-fn shell_word(word: &str) -> String {
-    if word
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || "/._-+:@%".contains(ch))
-    {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }

@@ -3,6 +3,8 @@
 # terminal regains focus (outline + workflow) must land on the workspace that owns the files, not on
 # the one that took its rail position. The workflow tree is the observable: its view redraws from the
 # refreshed tree. Nothing watches the disk, so the change stays invisible until that moment.
+# Closing also removes the workspace's shell history: beta's shell is running and a history file from an
+# earlier run exists, and neither the file nor a fresh copy written when the shell exits may remain.
 # Example: bash tests/e2e/third_party/tui_close_middle_workspace_refresh.sh target/debug/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -93,7 +95,14 @@ cat >"$fixture_home/bin/codex" <<'STUB'
 printf 'FIXTURE_AGENT_READY\n'
 exec cat
 STUB
-chmod +x "$fixture_home/bin/codex"
+# Workspace shell: reports its sidecar dir ($GWS) per workspace, then echoes input.
+cat >"$fixture_home/bin/workspace-shell" <<'STUB'
+#!/bin/sh
+printf '%s' "$GWS" >"$TMPDIR/gws-${PWD##*/}"
+printf 'FIXTURE_TERMINAL_READY\n'
+exec cat
+STUB
+chmod +x "$fixture_home/bin/codex" "$fixture_home/bin/workspace-shell"
 jq -n --arg root "$root" '{active:2, default_agent_kind:"codex",
   runtime_settings:{remote_server_enabled:false},
   workspaces:[
@@ -103,10 +112,21 @@ jq -n --arg root "$root" '{active:2, default_agent_kind:"codex",
 
 tmux -L "$socket" -f /dev/null new-session -d -x 120 -y 40 -s closemid \
   env -u GSDV_HOOK_ENDPOINT HOME="$fixture_home" XDG_RUNTIME_DIR="$scratch/runtime" TMPDIR="$scratch/runtime" \
-  GSDV_STORE_PATH="$scratch/store.json" PATH="$fixture_home/bin:$PATH" \
+  GSDV_STORE_PATH="$scratch/store.json" PATH="$fixture_home/bin:$PATH" SHELL="$fixture_home/bin/workspace-shell" \
   "$binary" tui --fps 60
 wait_label yes 'FIXTURE_AGENT_READY'
 wait_label yes 'ws/beta'
+
+# Start beta's shell, then plant the history an earlier run left behind; go back to gamma.
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[<0;2;2M\033[<0;2;2m'
+tui_quick_action "$socket" "$pane" Terminal
+wait_label yes 'FIXTURE_TERMINAL_READY'
+for _ in $(seq 1 250); do [[ -s "$scratch/runtime/gws-beta" ]] && break; sleep 0.04; done
+beta_history="$(cat "$scratch/runtime/gws-beta")/terminal.txt"
+printf 'earlier beta history\n' >"$beta_history"
+tui_quick_action "$socket" "$pane" Back
+tmux -L "$socket" send-keys -t "$pane" -l $'\033[<0;2;3M\033[<0;2;3m'
+wait_label yes 'FIXTURE_AGENT_READY'
 
 # Close beta (rail row 2): gamma moves from rail position 2 to 1.
 tmux -L "$socket" send-keys -t "$pane" -l $'\033[<2;2;2M\033[<2;2;2m'
@@ -116,6 +136,10 @@ wait_label yes "Close workspace 'ws/beta'?"
 click_label '[Confirm]'
 wait_label no 'ws/beta'
 store_is alpha gamma
+if [[ -e "$beta_history" ]]; then
+  printf 'Closed workspace kept its terminal history %s:\n%s\n' "$beta_history" "$(cat "$beta_history")" >&2
+  exit 1
+fi
 
 # Workflow of the active gamma: a project added on disk appears; alpha's does not.
 tui_quick_action "$socket" "$pane" Workflow
@@ -136,4 +160,4 @@ tmux -L "$socket" send-keys -t "$pane" -l $'\033[<0;2;1M\033[<0;2;1m'
 tui_quick_action "$socket" "$pane" Workflow
 wait_label yes 'alpha-late'
 stays_absent 'gamma-late'
-printf 'PASS: after closing the middle workspace, filesystem refreshes stay with their own workspace\n'
+printf 'PASS: closing the middle workspace drops its shell history; filesystem refreshes stay with their own workspace\n'

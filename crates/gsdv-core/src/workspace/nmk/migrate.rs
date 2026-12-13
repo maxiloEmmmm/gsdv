@@ -265,7 +265,11 @@ async fn check(
                     Some(branch) => branch,
                     None => {
                         return Ok(GitChecked::Blocked(
-                            "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M.".into(),
+                            crate::i18n::text(
+                                crate::data::load_app_language(),
+                                "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M.",
+                            )
+                            .into(),
                         ));
                     }
                 },

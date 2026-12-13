@@ -5,6 +5,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+/// 保存 rail 状态（无关闭中的 NMK、无全局默认值），测试专用。
+///
+/// 例：`save_workspace_store(&[ws], 0, false, false, &{}, false)` -> store 里只有 `ws`。
+fn save_workspace_store(
+    workspaces: &[WorkspaceViewData],
+    active: usize,
+    rail_collapsed: bool,
+    focus_filter_enabled: bool,
+    spotlight_agents: &BTreeMap<String, u8>,
+    spotlight_rank_mode: bool,
+) {
+    save_workspace_store_and_defaults(
+        workspaces,
+        active,
+        rail_collapsed,
+        focus_filter_enabled,
+        spotlight_agents,
+        spotlight_rank_mode,
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+}
+
 #[test]
 fn load_initial_gui_data_allows_zero_workspaces() {
     let _guard = ENV_LOCK.lock().unwrap();
@@ -288,7 +312,14 @@ fn refresh_workspace_outline_preserves_collapsed_selected_parent() {
     ));
     let mut workspace_data = test_workspace_data(workspace.clone(), Some(selected), outline);
 
-    refresh_workspace_outline(&mut workspace_data);
+    let (_, outline, selected_file) = refresh_workspace_outline_parts(
+        &workspace_data.path,
+        &workspace_data.attached_outline_dirs,
+        &workspace_data.outline,
+        workspace_data.selected_file.clone(),
+    );
+    workspace_data.outline = outline;
+    workspace_data.selected_file = selected_file;
 
     let src = find_outline_dir(&workspace_data.outline, Path::new("src")).unwrap();
     match src {
@@ -316,7 +347,14 @@ fn refresh_workspace_outline_preserves_collapsed_root() {
         outline,
     );
 
-    refresh_workspace_outline(&mut workspace_data);
+    let (_, outline, selected_file) = refresh_workspace_outline_parts(
+        &workspace_data.path,
+        &workspace_data.attached_outline_dirs,
+        &workspace_data.outline,
+        workspace_data.selected_file.clone(),
+    );
+    workspace_data.outline = outline;
+    workspace_data.selected_file = selected_file;
 
     match &workspace_data.outline[0] {
         OutlineNode::Root { expanded, .. } => assert!(!expanded),
@@ -985,7 +1023,7 @@ fn unparsable_store_is_backed_up_before_it_can_be_overwritten() {
 fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     use super::super::{
         nmk_model::{NmkTaskKind, nmk_requirements},
-        workflow::load_workflow_tree,
+        workflow_test::load_workflow_tree,
     };
     let _guard = ENV_LOCK.lock().unwrap();
     let root = test_root("nmk-store");
@@ -1087,7 +1125,8 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
     let mut latest = state.clone();
     latest.set_session(&step.id, AgentKind::Claude, "final-before-close".into());
     let closed = BTreeMap::from([(workspace.clone(), std::sync::Arc::new(latest))]);
-    save_workspace_store_with_nmk(&[], 0, false, false, &BTreeMap::new(), false, &closed).unwrap();
+    save_workspace_store_and_defaults(&[], 0, false, false, &BTreeMap::new(), false, &closed, None)
+        .unwrap();
     assert!(
         load_initial_gui_data(AgentKind::Codex)
             .workspaces
@@ -1119,4 +1158,23 @@ fn nmk_workflow_assignment_decision_and_provider_resume_survive_reload() {
         }
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// 验证 workspace sidecar 目录名与改用固定 SipHash 前（std `DefaultHasher`）逐位一致。
+///
+/// 这些值由旧实现算出；变了就会找不到已有的 `~/.gsdv/workspaces/<h>`。
+#[test]
+fn stable_path_hash_keeps_existing_directory_names() {
+    for (path, name) in [
+        ("/nonexistent/gsdv/ws", "e242cc1f8d488805"),
+        ("/", "cf1d3eb93fcb5a7a"),
+        ("/nonexistent/gsdv pin/with space", "f622b987885e397f"),
+        ("/nonexistent/gsdv-pin/中文", "3f1cd84b2bf7a6bc"),
+    ] {
+        assert_eq!(stable_path_hash(Path::new(path)), name, "{path}");
+    }
+    assert_eq!(
+        new_agent_id(Path::new("/nonexistent/gsdv/ws")),
+        "gsdv-e242cc1f8d488805"
+    );
 }

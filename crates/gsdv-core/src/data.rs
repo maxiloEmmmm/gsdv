@@ -5,6 +5,7 @@ pub enum ThemeMode {
     Light,
     Dark,
 }
+use crate::file_sink::now_ms;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
@@ -15,7 +16,6 @@ use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const HOME_OUTLINE_ROOT: &str = "~";
 const HOME_OUTLINE_DIRS: [&str; 3] = [".codex", ".agents", ".claude"];
@@ -941,17 +941,6 @@ pub fn load_workspace_memo(workspace_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Saves the workspace memo outside the JSON store so body text stays file-like.
-pub fn save_workspace_memo(workspace_path: &Path, memo: &str) -> Result<(), String> {
-    let Some(path) = workspace_memo_path(workspace_path) else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, memo).map_err(|error| error.to_string())
-}
-
 /// Deletes the standalone workspace memo file when a workspace is removed.
 pub fn delete_workspace_memo(workspace_path: &Path) -> Result<(), String> {
     let Some(path) = workspace_memo_path(workspace_path) else {
@@ -1265,18 +1254,6 @@ fn sanitize_agent_custom_quick_replies(value: &str) -> String {
         .join("\n")
 }
 
-pub fn refresh_workspace_outline(workspace: &mut WorkspaceViewData) {
-    let dir_states = outline_dir_states(&workspace.outline);
-    workspace.outline = build_outline_with_state(
-        &workspace.path,
-        &workspace.attached_outline_dirs,
-        dir_states,
-    );
-    if workspace.selected_file.is_none() {
-        workspace.selected_file = first_markdown_file(&workspace.outline);
-    }
-}
-
 /// Rebuilds outline data without cloning unrelated workspace UI state.
 ///
 /// Example: large Agent rows plus outline -> returns only path, outline, selected file.
@@ -1316,49 +1293,6 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
             attached_outline_dirs: Vec::new(),
         },
         agent_kind,
-    )
-}
-
-#[cfg(test)]
-pub fn save_workspace_store(
-    workspaces: &[WorkspaceViewData],
-    active: usize,
-    rail_collapsed: bool,
-    focus_filter_enabled: bool,
-    spotlight_agents: &BTreeMap<String, u8>,
-    spotlight_rank_mode: bool,
-) {
-    save_workspace_store_with_nmk(
-        workspaces,
-        active,
-        rail_collapsed,
-        focus_filter_enabled,
-        spotlight_agents,
-        spotlight_rank_mode,
-        &BTreeMap::new(),
-    )
-    .unwrap();
-}
-
-/// Atomically persist the rail and the latest closed workspace states, e.g. close A and reopen A after restart.
-pub fn save_workspace_store_with_nmk(
-    workspaces: &[WorkspaceViewData],
-    active: usize,
-    rail_collapsed: bool,
-    focus_filter_enabled: bool,
-    spotlight_agents: &BTreeMap<String, u8>,
-    spotlight_rank_mode: bool,
-    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
-) -> std::io::Result<()> {
-    save_workspace_store_and_defaults(
-        workspaces,
-        active,
-        rail_collapsed,
-        focus_filter_enabled,
-        spotlight_agents,
-        spotlight_rank_mode,
-        pending_closed_nmk,
-        None,
     )
 }
 
@@ -2441,17 +2375,16 @@ fn subagent_agent_id(project_dir: &Path, subagent_id: &str) -> String {
     format!("{}-{subagent_id}", new_agent_id(project_dir))
 }
 
+/// 路径的持久哈希：canonical 路径文本 + `0xFF` 的 SipHash-1-3（key 0,0）。
+///
+/// 与 Rust 1.x 的 `DefaultHasher` 对 `str` 的结果逐位相同（已有 `~/.gsdv/workspaces/<h>`
+/// 目录名由它生成），但不随 std 版本变化。例：`/nonexistent/gsdv/ws` -> `0xe242cc1f8d488805`。
 fn stable_state_key(path: &Path) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    normalize_path(path).to_string_lossy().hash(&mut hasher);
+    let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
+    hasher.write(normalize_path(path).to_string_lossy().as_bytes());
+    // `str::hash` 的前缀无歧义终止字节。
+    hasher.write(&[0xFF]);
     hasher.finish()
-}
-
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default()
 }
 
 fn load_store() -> StoreFile {
@@ -2486,10 +2419,7 @@ fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
             return None;
         }
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default();
+    let secs = now_ms() / 1000;
     let name = path.file_name()?.to_string_lossy().into_owned();
     let backup = path.with_file_name(format!("{name}.corrupt-{secs}"));
     fs::write(&backup, content).ok()?;
@@ -2501,7 +2431,8 @@ fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
 /// 直接 `fs::write` 会先截断再写：进程被杀、磁盘满或另一个 gsdv 进程同时读时会得到半截
 /// JSON，而 [`load_store`] 解析失败就回退默认值，下一次保存便把所有 workspace 与设置清空。
 /// 目标文件被设成只读时尊重它，返回 `PermissionDenied` 而不是用 rename 绕过。
-pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+/// 例：`(store, "{..}")` -> store 要么是旧内容、要么是完整新内容。
+pub fn write_file_atomic(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
     static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
@@ -2518,7 +2449,7 @@ pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
     let result = (|| {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(content.as_bytes())?;
+        file.write_all(content.as_ref())?;
         file.sync_all()?;
         fs::rename(&tmp, path)
     })();

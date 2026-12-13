@@ -35,8 +35,8 @@ fn chinese_text(source: &'static str) -> &'static str {
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv 以你的身份提交已验收的变更：请先在 git 中设置 user.name 和 user.email（git config --global user.name …），再在 M 中确认恢复。"
         }
-        "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M." => {
-            "共享目录处于 detached HEAD。请检出 NMK 要使用的分支，再在 M 中确认恢复。"
+        "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M." => {
+            "workspace 仓库处于 detached HEAD。请检出 NMK 之前使用的分支，再在 M 中确认恢复。"
         }
         "Awaiting reply" => "待确认",
         "Confirm recovery" => "确认恢复",
@@ -66,10 +66,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
             "未定默认分支：{repos}。在仓库 N 或工作区 N 用 spec edit 给 root.md 加一行 目标分支：<分支>，这次提交直接进该分支。"
         }
-        "Initialize a Git repository in {dir} (git init)." => {
-            "请在 {dir} 运行 git init，初始化当前目录。"
-        }
-        "Create the first Git commit in {dir}." => "请在 {dir} 创建首次 Git 提交。",
         "Add Agent" => "添加 Agent",
         "Add a project directory to start an agent session or browse Markdown." => {
             "添加项目目录，即可启动 Agent 会话或浏览 Markdown。"
@@ -86,7 +82,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Agent..." => "Agent…",
         "Agents" => "Agent 列表",
         "Apply" => "应用",
-        "Assign scheduler" => "指派调度",
         "Browse" => "浏览",
         "Change directory..." => "切换目录…",
         "Changes to project overrides restart this project’s NMK sessions." => {
@@ -103,7 +98,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Collapse other columns" => "折叠其他列",
         "Default" => "默认",
         "Delete folder" => "删除文件夹",
-        "Delete scheduler" => "删除调度",
         "Delete this workflow step and its children?" => "删除此步骤及其子步骤？",
         "Delete workflow project '{name}' and all tasks?" => "删除工作流项目“{name}”及其全部任务？",
         "Delete workflow task '{name}'?" => "删除工作流任务“{name}”？",
@@ -134,7 +128,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "NMK Settings" => "NMK 设置",
         "NMK Settings…" => "NMK 设置…",
         "Network Proxy" => "网络代理",
-        "New scheduler" => "新建调度",
         "New session" => "新会话",
         "No recent Helix targets" => "暂无最近的 Helix 目标",
         "Off" => "关",
@@ -371,7 +364,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Delete Failed" => "删除失败",
         "Cannot delete an outline root." => "不能删除 outline 根目录。",
         "Close workspace?" => "关闭工作区？",
-        "This workspace no longer exists." => "这个工作区已不存在。",
         "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted." => {
             "这会从 gsdv 移除该工作区，并删除 ~/.gsdv/workspaces/<workspace-hash>/memo.md 下的工作区备忘文件。项目目录本身不会被删除。"
         }
@@ -783,8 +775,8 @@ fn japanese_text(source: &'static str) -> &'static str {
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv は検収済みの変更をあなたとしてコミットします。git で user.name と user.email を設定し（git config --global user.name …）、M で復旧を確認してください。"
         }
-        "The shared directory is on a detached HEAD. Check out the branch NMK should work on, then confirm recovery in M." => {
-            "共有ディレクトリが detached HEAD です。NMK が使うブランチをチェックアウトし、M で復旧を確認してください。"
+        "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M." => {
+            "workspace のリポジトリが detached HEAD です。NMK が使っていたブランチをチェックアウトし、M で復旧を確認してください。"
         }
         "Awaiting reply" => "返信待ち",
         "Confirm recovery" => "復旧を確認",
@@ -814,10 +806,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "No default branch: {repos}. In its repository N or the workspace N, spec edit root.md to add a line 目标分支：<branch>; that commit lands on that branch." => {
             "既定ブランチ未定：{repos}。リポジトリ N かワークスペース N で spec edit により root.md に 目标分支：<ブランチ> の行を追加してください（そのコミットはそのブランチに入ります）。"
         }
-        "Initialize a Git repository in {dir} (git init)." => {
-            "{dir} で git init を実行してください。"
-        }
-        "Create the first Git commit in {dir}." => "{dir} で最初のコミットを作成してください。",
         "Add Agent" => "Agent を追加",
         "Add a project directory to start an agent session or browse Markdown." => {
             "プロジェクトディレクトリを追加すると、Agent セッションの開始や Markdown の閲覧ができます。"
@@ -834,7 +822,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Agent..." => "Agent…",
         "Agents" => "Agent 一覧",
         "Apply" => "適用",
-        "Assign scheduler" => "スケジューラを割り当て",
         "Browse" => "参照",
         "Change directory..." => "ディレクトリを変更…",
         "Changes to project overrides restart this project’s NMK sessions." => {
@@ -855,7 +842,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Collapse other columns" => "ほかの列を折りたたむ",
         "Default" => "既定",
         "Delete folder" => "フォルダを削除",
-        "Delete scheduler" => "スケジューラを削除",
         "Delete this workflow step and its children?" => "このステップと子ステップを削除しますか？",
         "Delete workflow project '{name}' and all tasks?" => {
             "プロジェクト「{name}」とすべてのタスクを削除しますか？"
@@ -892,7 +878,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "NMK Settings" => "NMK 設定",
         "NMK Settings…" => "NMK 設定…",
         "Network Proxy" => "ネットワークプロキシ",
-        "New scheduler" => "スケジューラを追加",
         "New session" => "新しいセッション",
         "No recent Helix targets" => "最近の Helix ターゲットはありません",
         "Off" => "オフ",
@@ -1139,7 +1124,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Delete Failed" => "削除に失敗しました",
         "Cannot delete an outline root." => "outline のルートは削除できません。",
         "Close workspace?" => "ワークスペースを閉じますか？",
-        "This workspace no longer exists." => "このワークスペースは存在しません。",
         "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted." => {
             "gsdv からこのワークスペースを削除し、~/.gsdv/workspaces/<workspace-hash>/memo.md のメモファイルも削除します。プロジェクトディレクトリ自体は削除されません。"
         }

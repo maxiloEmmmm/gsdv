@@ -33,6 +33,8 @@ g6 = { path = "../g6" }
 mermaid = { path = "../mermaid" }
 termchart = { path = "../termchart" }
 sha2 = "0.10"
+# SipHash-1-3 with fixed keys: the persisted workspace dir names (`stable_path_hash`).
+siphasher = "1.0.2"
 pulldown-cmark = { workspace = true }
 alacritty_terminal = "0.25.1"
 base64 = "0.22"

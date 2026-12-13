@@ -882,9 +882,6 @@ impl WorkspaceController {
             AppEvent::RemoteApiRequest(envelope) => {
                 self.handle_remote_api_envelope(envelope);
             }
-            AppEvent::RemoteAgentOutputClosed { target, session_id } => {
-                self.apply_remote_agent_output_closed(target, session_id);
-            }
             AppEvent::CheckFiles { ws, mode } => self.check_files(ws, mode),
             AppEvent::FilesChecked {
                 ws,
