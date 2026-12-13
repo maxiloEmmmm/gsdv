@@ -45,6 +45,10 @@ fn parse_markdown_does_not_treat_shell_paths_as_math_code() {
         panic!("expected paragraph");
     };
     assert!(spans.iter().all(|span| !span.style.code));
+    // `$HOME/.codex/a.md\n@$` would be inline math by pulldown's rules; the closing `$` is followed
+    // by a letter, so markdoc keeps both paths as their source text.
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(text, "@$HOME/.codex/a.md @$HOME/.codex/b.md");
 }
 
 #[test]

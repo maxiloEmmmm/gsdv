@@ -3,7 +3,7 @@
 //! 该模块只持有终端编辑草稿；真正保存仍通过 `TuiAppAction -> AppEvent` 进入 app 保存链。
 
 use super::*;
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Tag};
 
 /// Markdown 工作台对应的业务目标。
 ///
@@ -544,7 +544,7 @@ fn collect_markdown_image_paths(markdown: &str, markdown_file: Option<&Path>) ->
         return Vec::new();
     };
     let mut paths = Vec::new();
-    for event in Parser::new_ext(markdown, markdoc::options::parse_options()) {
+    for event in markdoc::parse::events(markdown) {
         if let Event::Start(Tag::Image { dest_url, .. }) = event
             && let Some(path) = local_image::resolve_markdown_image(markdown_file, &dest_url)
             && !paths.contains(&path)

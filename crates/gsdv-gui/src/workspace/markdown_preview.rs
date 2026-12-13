@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
     Ui, Vec2, text::LayoutJob,
 };
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InlineStyle {
@@ -383,7 +383,7 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
     let mut inline_style_stack = Vec::new();
 
     let events = markdoc::events::keep_field_line_breaks(markdoc::events::fix_task_items(
-        Parser::new_ext(markdown, markdoc::options::parse_options()).collect(),
+        markdoc::parse::events(markdown),
     ));
     for event in events {
         match event {
@@ -405,14 +405,12 @@ fn parse_flow(markdown: &str, chart_occurrences: &mut ChartOccurrences) -> Vec<M
                 style.code = true;
                 append_text(&mut stack, text.as_ref(), &style);
             }
-            Event::InlineMath(text) => append_text(&mut stack, text.as_ref(), &inline_style),
-            Event::DisplayMath(text) => append_block(
-                &mut stack,
-                MarkdownBlock::CodeBlock {
-                    language: Some("math".to_string()),
-                    text: text.to_string(),
-                },
-            ),
+            Event::InlineMath(text) => {
+                show_math_source(&mut stack, text.as_ref(), false, &inline_style)
+            }
+            Event::DisplayMath(text) => {
+                show_math_source(&mut stack, text.as_ref(), true, &inline_style)
+            }
             // CommonMark：软换行是一个空格（由预览按宽度折行），硬换行才换行。
             Event::SoftBreak => append_text(&mut stack, " ", &inline_style),
             Event::HardBreak => append_text(&mut stack, "\n", &inline_style),
@@ -525,7 +523,7 @@ fn start_tag(
         | Tag::DefinitionListTitle
         | Tag::DefinitionListDefinition
         | Tag::MetadataBlock(_)
-        // 以下由 parse_options 未开启的扩展产生，不会出现。
+        // 以下由 markdoc 未开启的扩展产生，不会出现。
         | Tag::ContainerBlock(..)
         | Tag::Highlight
         | Tag::Superscript
@@ -661,7 +659,7 @@ fn end_tag(
         | TagEnd::DefinitionListTitle
         | TagEnd::DefinitionListDefinition
         | TagEnd::MetadataBlock(_)
-        // 以下由 parse_options 未开启的扩展产生，不会出现。
+        // 以下由 markdoc 未开启的扩展产生，不会出现。
         | TagEnd::ContainerBlock(_)
         | TagEnd::Highlight
         | TagEnd::Superscript
@@ -730,6 +728,52 @@ fn append_text(stack: &mut [BlockContext], text: &str, style: &InlineStyle) {
             append_span_to_blocks(blocks, span)
         }
         _ => {}
+    }
+}
+
+/// 公式的临时显示（唯一接入点）：预览还不绘制公式，接入 texmath 时只替换本函数。现在原样显示
+/// LaTeX 源码，不丢文字：行内公式用行内代码样式；块公式是独立的代码样式块，出现在段落中间时
+/// 段落在此断开、后文另起段落；标题、表格单元格等放不下块的位置按行内代码样式。
+///
+/// 示例：`前文 $$\frac{a}{b}$$ 后文` -> 段落 `前文 ` + 代码块 `\frac{a}{b}` + 段落 ` 后文`；
+/// `面积 $x^2$` -> 段落 `面积 ` + 行内代码 `x^2`。
+fn show_math_source(
+    stack: &mut Vec<BlockContext>,
+    source: &str,
+    display: bool,
+    inline_style: &InlineStyle,
+) {
+    let block_parent = matches!(
+        stack.last(),
+        Some(
+            BlockContext::Paragraph(_)
+                | BlockContext::Document(_)
+                | BlockContext::Item(_)
+                | BlockContext::Quote(_)
+                | BlockContext::FootnoteDefinition { .. }
+        )
+    );
+    if !display || !block_parent {
+        let mut style = inline_style.clone();
+        style.code = true;
+        append_text(stack, source, &style);
+        return;
+    }
+    let block = MarkdownBlock::CodeBlock {
+        language: Some("math".to_string()),
+        text: source.to_string(),
+    };
+    // 段落里的块公式：先收起前文段落，块之后为后文开一个新段落（结束时为空则不输出）。
+    if let Some(BlockContext::Paragraph(_)) = stack.last() {
+        if let Some(BlockContext::Paragraph(spans)) = stack.pop()
+            && !spans.is_empty()
+        {
+            append_block(stack, paragraph_or_image(spans));
+        }
+        append_block(stack, block);
+        stack.push(BlockContext::Paragraph(Vec::new()));
+    } else {
+        append_block(stack, block);
     }
 }
 

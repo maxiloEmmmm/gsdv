@@ -30,12 +30,10 @@ pub struct ChartSource {
 ///
 /// 适用场景：`chart-check` 逐块检查。示例：第 3 行开始的 ```` ```chart ```` 块 -> `line: 4`。
 pub fn chart_sources(markdown: &str) -> Vec<ChartSource> {
-    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
     let mut out = Vec::new();
     let mut current: Option<ChartSource> = None;
-    for (event, range) in
-        Parser::new_ext(markdown, markdoc::options::parse_options()).into_offset_iter()
-    {
+    for (event, range) in markdoc::parse::events_with_offsets(markdown) {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if chart_block::is_chart_fence(&info) =>

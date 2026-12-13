@@ -8,7 +8,7 @@
 use super::model::PanelBlock;
 use super::protocol::BlockKind;
 use super::sync::markdown_text;
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use termframe::text::{ansi_display_width, display_width};
 
 /// 一列文字对应的 px。
@@ -217,8 +217,10 @@ fn table_natural(columns: &[u16]) -> u32 {
 
 /// Markdown 的固有宽度：段落取 min(最长段落, 下限)，代码块取最长行，表格取各列之和，
 /// ```` ```chart ```` 取 spec `width`（没有时取图表下限），mermaid / g6 取图下限。
+/// 公式与 TUI 一致按占位 `[公式@gui]` 计宽：行内公式在行内，块公式独占一行（标题、单元格里按行内）。
 ///
-/// 整篇解析，只在后台调用。示例：一段短文字 `"hi"` -> 16；带 `"width": 640` 的 ```` ```chart ```` -> 640。
+/// 整篇解析，只在后台调用。示例：一段短文字 `"hi"` -> 16；带 `"width": 640` 的 ```` ```chart ```` -> 640；
+/// `"$x$"` -> 10 列 = 80。
 pub fn markdown_natural(text: &str) -> u32 {
     let mut prose = 0_usize;
     let mut inline = 0_usize;
@@ -226,7 +228,10 @@ pub fn markdown_natural(text: &str) -> u32 {
     let mut code: Option<(String, String)> = None;
     let mut table: Option<Vec<usize>> = None;
     let mut cell: Option<(usize, usize)> = None;
-    for event in Parser::new_ext(text, markdoc::options::parse_options()) {
+    // 在标题里：块公式按行内计宽（与 TUI 渲染一致）。
+    let mut in_heading = false;
+    let math = display_width(markdoc::math::MATH_PLACEHOLDER);
+    for event in markdoc::parse::events(text) {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let info = match kind {
@@ -276,9 +281,26 @@ pub fn markdown_natural(text: &str) -> u32 {
                 None => inline += display_width(&label) + 3,
             },
             Event::Start(Tag::FootnoteDefinition(label)) => inline += display_width(&label) + 5,
+            Event::Start(Tag::Heading { .. }) => in_heading = true,
+            Event::InlineMath(_) => match cell.as_mut() {
+                Some((_, width)) => *width += math,
+                None => inline += math,
+            },
+            Event::DisplayMath(_) => match cell.as_mut() {
+                Some((_, width)) => *width += math,
+                None if in_heading => inline += math,
+                None => {
+                    prose = prose.max(inline).max(math);
+                    inline = 0;
+                }
+            },
             Event::SoftBreak => inline += 1,
-            Event::HardBreak
-            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => {
+            Event::End(TagEnd::Heading(_)) => {
+                prose = prose.max(inline);
+                inline = 0;
+                in_heading = false;
+            }
+            Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Item) => {
                 prose = prose.max(inline);
                 inline = 0;
             }
