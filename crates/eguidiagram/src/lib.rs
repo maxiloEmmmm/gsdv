@@ -7,6 +7,8 @@
 //!   （默认 `basis`）画平滑曲线与箭头；子图框；序列图的生命线、激活条、便签、片段。
 //!   配色由 [`Palette`] 决定（[`Palette::mermaid_default`] 与 mermaid 默认主题一致），图元自带的
 //!   填充 / 描边 / 文字颜色与 `theme_variables` 照用。
+//! - 动画：[`motion::Animator`] 是时间线；没有 GPU 时 [`cpu_anim::CpuAnim`] 持有它并按 [`motion::paint_frame`]
+//!   画每一帧（GPU 缓存场景没就绪时的 CPU 帧也走它），所以有没有 GPU 过渡都一样播。
 //! - 离屏（feature `offscreen`）：[`offscreen::Offscreen`] 跑一帧 egui、软件光栅出 PNG，对照工具
 //!   （`examples/compare.rs`）与快照测试用。
 //!
@@ -22,6 +24,7 @@
 
 #[cfg(feature = "offscreen")]
 pub mod compare;
+pub mod cpu_anim;
 pub mod curve;
 pub mod dash;
 #[cfg(feature = "gpu")]

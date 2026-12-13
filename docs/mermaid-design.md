@@ -536,7 +536,7 @@ one 叠到 three 下面再绕一条长回边）、fc201（`_one` 在 One 的顶�
 
 | 宿主 | 做法 |
 |---|---|
-| GUI 预览 / Live Panel md 块 | `markdown_diagram::render_diagram_block` 用 `eguidiagram::view::show`：适应宽度（正文 ≥ 10pt），放不下时可读尺寸浏览；小地图、冻结表头、单击取焦点、有焦点时滚轮 / 方向键、Ctrl/Cmd + 滚轮 / 捏合缩放、双击切换。浏览状态 `diagram_view::DiagramViews` 归 `MarkdownCharts`（标识同 chart：`fenced_block_id`，同位置编辑沿用），绘制只读副本，变化经 `MarkdownChartCommand::DiagramView`（AppEvent）合并；缩放变化让预览重新测量。不可见的块只按 `eguidiagram::view::height` 占位，不处理输入、不画 |
+| GUI 预览 / Live Panel md 块 | `markdown_diagram::render_diagram_block` 用 `eguidiagram::view::show`（有 GPU 设备时 `gpu::show_response`，见 §19）：适应宽度（正文 ≥ 10pt），放不下时可读尺寸浏览；小地图、冻结表头、单击取焦点、有焦点时滚轮 / 方向键、Ctrl/Cmd + 滚轮 / 捏合缩放、双击切换。浏览状态 `diagram_view::DiagramViews` 归 `MarkdownCharts`（标识同 chart：`fenced_block_id`，同位置编辑沿用），绘制只读副本，变化经 `MarkdownChartCommand::DiagramView`（AppEvent）合并；缩放变化让预览重新测量。不可见的块只按 `eguidiagram::view::height` 占位，不处理输入、不画 |
 | TUI 预览 / Live Panel md 块 | `tui/diagram.rs` 用 `termdiagram::view`：块高 ≤ 预览可见行数的 3/4，放不下时多一行提示；焦点、拖动、Esc 复用 `ChartPointer`（`route_diagram` / `route_diagram_key`，宿主按目标块是不是 mermaid 选映射）。面板 md 块的图也走这条路由（面板先把指针 / 按键交给它） |
 | `file=` | `termchart::source::resolve_file_block`（与 chart `file=` 同一沙箱：工作区 / Markdown 目录内的普通文件、2 MiB、不读 URL；块内还写了内容时报错）；GUI 在 Markdown 后台解析里读，TUI 在后台构建里读；读过的文件交给 `chart_watch`，改动后 GUI 重新解析文档、TUI 重建该块。面板没有 Markdown 路径，报 chart 同样的错误。`chart-check` / `validate` 经 `mermaid::validate::check_markdown_with` 解析 `file=` |
 

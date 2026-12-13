@@ -10,7 +10,8 @@ eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
 ```
 
 - `EguiMetrics`：egui 字形测量，实现 `vizshape::metrics::Metrics`（没有上下文时按字号估算）。
-- `outline`：形状轮廓，`clip_edges` 把边端点从外接矩形裁到轮廓上。
+- `outline`：`clip_edges` 把边端点从外接矩形裁到形状轮廓上（轮廓定义在 `vizshape::outline`，与 diagram 的 G6 端点共用）。
+- `view::show`：只浏览的 CPU 控件（平移、缩放、小地图、冻结表头），动画归宿主持有的 `cpu_anim::CpuAnim`。
 - feature `offscreen`：`offscreen::Offscreen` 跑一帧 egui、软件光栅出 PNG；`compare` 打与 mermaid 参考图的
   结构 / 像素分（`examples/compare.rs`，参考图见 `crates/mermaid/tools/mermaid-ref`）。
 
@@ -27,8 +28,9 @@ eguidiagram::paint(ui.painter(), &geom, tf, &eguidiagram::Style::mermaid());
   `Layout` 并把被拖的元素保持在落点直到重排的几何到达，折叠 / 展开设 `Collapse` / `Expand`）。tween、两份结构稳定的编译
   （`gpu::anim`，按实例下标配对，对不上的图元交叉淡化）、目标的静止场景都在后台建；过渡帧只写时间 + 派发 vizgpu
   `anim_mix`。边流动（`Geometry::flows`）是着色器虚线，每帧只写时间；节点呼吸 / 涟漪（`pulses`）是循环插值的环。
-  CPU 降级路径（`motion::paint_frame`）用 `Tween::frame_into` + 透明度、按相位切虚线、画环。`gpu::show_response` 与
-  `GraphResponse::next_frame` 给出下一帧的唤醒时间（闲时 `None`）；`Options::visible = false` 时循环不推进、不约下一帧。
+  CPU 路径（`motion::paint_frame`）用 `Tween::frame_into` + 透明度、按相位切虚线、画环；没有 GPU 时 `cpu_anim::CpuAnim`
+  持有时间线（`view::show`、`graph_view`），GPU 场景没就绪时的帧也走 `paint_frame`，所以有没有 GPU 过渡都一样播。
+  `gpu::show_response`、`CpuAnim::next_wake` 与 `GraphResponse::next_frame` 给出下一帧的唤醒时间（闲时 `None`）；`Options::visible = false` 时循环不推进、不约下一帧。
 
 ```sh
 cd crates/eguidiagram

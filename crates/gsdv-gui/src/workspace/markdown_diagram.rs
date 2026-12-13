@@ -268,17 +268,6 @@ impl AnimVisibility {
     }
 }
 
-/// CPU 浏览（mermaid 没有 GPU 设备）的唤醒：控件不返回唤醒时间，按几何有没有循环动效自己约（同画家的间隔）。
-///
-/// 示例：有流动的边且可见 -> `Some(now + 33ms)`；静止的图或不可见 -> `None`。
-pub(crate) fn cpu_wake(
-    geom: &vizshape::geom::Geometry,
-    visible: bool,
-    now: std::time::Instant,
-) -> Option<std::time::Instant> {
-    vizcomp::anim_clock::next_frame(now, None, eguidiagram::motion::looping(geom), visible)
-}
-
 /// 绘制一个图块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
 ///
 /// 有 `charts`（文档预览、Live Panel）时用浏览控件；状态变化收集成 `DiagramView` 命令，由宿主作为
@@ -387,8 +376,8 @@ struct Paint<'a> {
     shown: AnimVisibility,
 }
 
-/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。返回 egui 响应与下一帧的
-/// 唤醒时间（过渡中、或有流动且可见时才有）。
+/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。两条路径都从块的绘制缓存
+/// 取动画时间线，几何换了就过渡。返回 egui 响应与下一帧的唤醒时间（过渡中、或有流动且可见时才有）。
 fn show_mermaid(
     ui: &mut Ui,
     id: u64,
@@ -399,27 +388,26 @@ fn show_mermaid(
 ) -> (egui::Response, Option<std::time::Instant>) {
     let visible = paint.shown.visible();
     let opts = view_options(visible);
-    let cpu = |ui: &mut Ui, next: &mut DiagramView| {
-        let response =
-            eguidiagram::view::show(ui, &layout.geom, paint.style, &mut next.browse, &opts);
-        (
-            response,
-            cpu_wake(&layout.geom, visible, std::time::Instant::now()),
-        )
-    };
-    let Some(gpu) = paint.gpu.clone() else {
-        return cpu(ui, next);
-    };
     let views = charts.diagrams_mut();
-    let fresh = !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..)));
-    if fresh {
+    let Some(gpu) = paint.gpu.clone() else {
+        if !matches!(views.cache_mut(id), Some(DiagramCache::Cpu(..))) {
+            views.put_cache(id, DiagramCache::Cpu(Box::default()));
+        }
+        let Some(DiagramCache::Cpu(anim)) = views.cache_mut(id) else {
+            unreachable!("刚放入 CPU 时间线");
+        };
+        let response =
+            eguidiagram::view::show(ui, &layout.geom, paint.style, &mut next.browse, anim, &opts);
+        return (response, anim.next_wake());
+    };
+    if !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..))) {
         views.put_cache(
             id,
             DiagramCache::Gpu(Box::new(eguidiagram::gpu::GpuDiagram::new(gpu)), paint.key),
         );
     }
     let Some(DiagramCache::Gpu(cache, cached_key)) = views.cache_mut(id) else {
-        return cpu(ui, next);
+        unreachable!("刚放入 GPU 缓存");
     };
     if *cached_key != paint.key {
         // 换了主题 / 底色：场景按新配色重编译。
