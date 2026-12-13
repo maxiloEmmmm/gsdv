@@ -157,6 +157,14 @@ pub const TRIE_OP_SIZE: i32 = 500;
 /// §11 `dvi_buf_size`: size of the output buffer; must be a multiple of 8.
 pub const DVI_BUF_SIZE: i32 = 800;
 /// §11 `file_name_size`: file names shouldn't be longer than this.
+/// tex.web: 40. rtex: `maxint`, TeX Live's value (web2c's tex.ch: file
+/// names have no arbitrary maximum length; `name_of_file` is allocated
+/// for each name, §519/§523). PGF's file names reach 43 characters
+/// (`pgfmathfunctions.integerarithmetics.code.tex`).
+#[cfg(not(feature = "trip"))]
+pub const FILE_NAME_SIZE: i32 = i32::MAX;
+/// §11 `file_name_size` (tex.web: 40).
+#[cfg(feature = "trip")]
 pub const FILE_NAME_SIZE: i32 = 40;
 
 /// §12 `mem_bot`: smallest index in the `mem` array dumped by INITEX.

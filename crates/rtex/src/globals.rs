@@ -821,7 +821,7 @@ impl Globals {
             bad: 0,
             xord: PArray::new(0, 255, 0),
             xchr: PArray::new(0, 255, 0),
-            name_of_file: PArray::new(1, FILE_NAME_SIZE, b' '),
+            name_of_file: PArray::new(1, 1, b' '), // sized per name (files.rs, §519)
             name_length: 0,
             buffer: PArray::new(0, BUF_SIZE, 0),
             first: 0,
@@ -1211,11 +1211,15 @@ impl Globals {
             let c = self.xchr[i] as i32;
             self.xord[c] = i;
         }
-        // §23/§24 system-dependent: 8-bit input, as TeX Live and pdfTeX
-        // read it. Bytes 0o200..0o377 are legal input characters standing
-        // for themselves (LaTeX's UTF-8 support makes them active), while
-        // xchr, and so §49's printable test, stays as above.
-        for i in 0o200..=0o377 {
+        // §23/§24 system-dependent: every byte is a legal input character
+        // standing for itself, as TeX Live and pdfTeX read input (§23's
+        // "most permissive character set", web2c's tex.ch). Bytes
+        // 0o200..0o377 are LaTeX's UTF-8 (which makes them active); bytes
+        // 0..0o37 and 0o177 get their INITEX category codes (§232: tab is
+        // other_char until a format makes it a spacer, `^^?` stays
+        // invalid_char). PGF's sources contain tabs. xchr, and so §49's
+        // printable test, stays as above.
+        for i in (0..=0o37).chain(0o177..=0o377) {
             self.xord[i] = i;
         }
         // §74

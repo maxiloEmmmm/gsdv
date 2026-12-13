@@ -9,7 +9,8 @@ procedures and state transitions as they are, section by section. The
 e-TeX part — modes, module split, work status and the map of every
 etex.ch change block — is described in [`ETEX.md`](ETEX.md). rtex loads
 the unmodified LaTeX kernel and typesets formulas exactly as TeX does
-(section "LaTeX" below).
+(section "LaTeX" below), and runs the unmodified PGF/TikZ (section
+"PGF/TikZ").
 
 ## Porting principles
 
@@ -30,8 +31,10 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   `buf_size=200000`, `stack_size=10000`, `max_in_open=15`, `font_max=255`,
   `font_mem_size=8000000`, `param_size=10000`, `nest_size=500`,
   `max_strings=500000`, `pool_size=6250000`, `save_size=100000`,
-  `hash_size=100000`/`hash_prime=84991`, `max_halfword=0xFFFFFFF`; the
-  other constants keep tex.web's values. The cargo feature `trip` keeps
+  `hash_size=100000`/`hash_prime=84991`, `max_halfword=0xFFFFFFF`,
+  `file_name_size=maxint` (web2c's tex.ch: no maximum; `name_of_file`
+  is allocated for each name, §519/§523; PGF's file names reach 43
+  characters); the other constants keep tex.web's values. The cargo feature `trip` keeps
   tex.web's values everywhere except those tripman.tex prescribes
   (`mem_min=mem_bot=1`, `mem_top=mem_max=3000`, `error_line=64`,
   `half_error_line=32`, `max_print_line=72`). A feature is the single
@@ -108,12 +111,15 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   names it opens); the standard areas are `TeXinputs/`, `TeXfonts/`,
   `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
   system clock in UTC (§241); the first line may come from the command line
-  (§37); `xchr` is exactly §21–§23, and `xord` is §24 plus 8-bit input
-  as TeX Live and pdfTeX read it (§23 lets a system extend the input
-  set): bytes 128–255 are legal and stand for themselves, so LaTeX's
-  UTF-8 support (which makes them active) reads Unicode; bytes 0–31 and
-  127 still read as `invalid_code`, and §49's printable test is
-  unchanged, so a byte above 126 prints as `^^xx`; the terminal is
+  (§37); `xchr` is exactly §21–§23, and `xord` is §24 with every byte
+  legal input standing for itself, as TeX Live and pdfTeX read input
+  (§23's "most permissive character set", web2c's tex.ch): bytes 128–255
+  are LaTeX's UTF-8 (which makes them active), so LaTeX reads Unicode;
+  bytes 0–31 and 127 get their INITEX category codes (§232: a tab is
+  `other_char` until a format makes it a spacer, as LaTeX does; byte 127
+  stays `invalid_char`; PGF's sources contain tabs). §49's printable
+  test is unchanged, so a byte below 32 or above 126 prints as `^^xx`,
+  and §31 removes trailing spaces only; the terminal is
   stdout/stdin unless a host supplies it;
   the banner says `rtex` (§2 reserves `TeX` for systems that pass the trip
   test); §186 regards a `glue_set` as malformed (`?.?`) only when it is
@@ -410,11 +416,14 @@ directory itself rather than in `TeXinputs/`: LaTeX probes every file
 with `\openin` before it `\input`s it, and tex.web's `\openin` (§1275)
 opens the name as given, with no `TEX_area` fallback like `\input`'s
 (§537); latex.ltx undefines `\input@path`, which only texsys.cfg could
-set. TFM files are in `TeXfonts/` (§563). TeX Live's `language.dat` is
-left out (its 80 languages' patterns are not in the material), so
-hyphen.cfg falls back to `hyphen.tex` as `\language0`. The format holds
-18163 strings, 279747 memory words, 17686 multiletter control sequences
-and 28 fonts; it is built in about 0.3 s.
+set. TFM files are in `TeXfonts/` (§563). Of TeX Live's `language.dat`
+(80 languages whose patterns are not in the material) the tree keeps
+the head up to the english block (`english hyphen.tex` and its
+synonyms), so hyphen.cfg loads `hyphen.tex` as `\language0` and sets
+`\lefthyphenmin=2 \righthyphenmin=3` as in TeX Live's formats (its
+fallback without `language.dat` leaves them at 0, which hyphenates
+`tex-t`). The format holds 18170 strings, 279830 memory words, 17693
+multiletter control sequences and 28 fonts; it is built in about 0.3 s.
 
 What LaTeX needed of rtex:
 
@@ -458,3 +467,61 @@ Error: Unicode character α (U+03B1) not set up for use with LaTeX` (and
 likewise for `≤`, `°`, `温`), as pdfLaTeX does. The seven `valid-prefix`
 truncations typeset identically. 818 samples take about
 30 s with 8 jobs.
+
+## PGF/TikZ
+
+rtex runs CTAN's unmodified PGF/TikZ 3.1.12 (2026-08-01; the TDS tree in
+`~/.cache/gsdv-work/tex-ref/pgf/`, whose `SOURCE.txt` records the source
+and the license: the TeX code is LPPL 1.3c and/or GPL 2, the manual GNU
+FDL) on the LaTeX format above.
+
+**What rtex looks like to PGF.** In LaTeX, PGF takes the system driver
+`pgfsys-\Gin@driver` (`\pgfutil@guessdriver`, pgfutil-latex.def), and
+graphics.cfg chooses `dvips.def` for an engine that is neither pdfTeX in
+PDF mode (rtex has no `\pdfoutput`) nor XeTeX nor LuaTeX: rtex is a DVI
+engine, PGF loads `pgfsys-dvips.def`, expl3 `l3backend-dvips.def`. A
+document may set `\pgfsysdriver` before `\usepackage{tikz}`. The drivers
+that could capture PGF's drawing on rtex:
+
+| Driver | Drawing instructions | Primitives besides tex.web and e-TeX |
+|---|---|---|
+| `pgfsys-dvips.def` (PGF's choice) | `\special{ps:: …}`: PostScript, with PGF's own procedures (`pgfo`, `pgfs`, `pgfw`, …) defined in a `\special{! …}` page header; text boxes placed through PostScript's current point | none (`\special`, §1354); `\pdfsavepos`, `\pdflastxpos`, `\pdflastypos` only for `remember picture` (PGF tests `\ifx\pdfsavepos\@undefined`) |
+| `pgfsys-dvipdfmx.def` | `\special{pdf:code …}`: PDF content-stream operators (`m l c re h S f W n q Q cm w d J j g G rg RG`); text boxes between `pdf:btrans matrix …` and `pdf:etrans`; shadings, patterns and fadings as XObjects (`pdf:bxobj`, `pdf:put @resources`) | none |
+| `pgfsys-dvisvgm.def` | `\special{dvisvgm:raw …}`: SVG fragments with dvisvgm's placeholders (`{?x}`, `{?nl}`), bounding boxes through `dvisvgm:bbox` | none |
+| `pgfsys-pdftex.def` | pdfTeX in PDF mode (`\pdfoutput=1`): `\pdfliteral`, `\pdfxform`/`\pdfrefxform`/`\pdflastxform`, `\pdfobj`/`\pdfrefobj`/`\pdflastobj`, `\pdfsavepos`/`\pdflastxpos`/`\pdflastypos`, `\pdfpagewidth`/`\pdfpageheight`, `\pdfpageresources`, `\pdfximage`; with `\pdfoutput>0` graphics, color and expl3 switch to their pdfTeX backends too (`\pdfcolorstack`, …) | about 20, and pdfTeX's PDF writer behind them |
+
+So rtex needs no further pdfTeX primitive: the three DVI drivers produce
+only `\special` whatsits (§1341), which stay in the box tree; texmath
+reads their texts as §1368 `special_out` prints them. texmath's TikZ
+snapshot uses `pgfsys-dvipdfmx.def` (texmath README, "TikZ").
+
+**What PGF needed of rtex** (system-dependent parts of tex.web, set as
+TeX Live sets them; nothing PGF-specific):
+
+- tabs in the input: pgfrcs.code.tex indents with a tab, which tex.web's
+  §23 character set read as `invalid_code` (`! Text line contains an
+  invalid character`). Every byte is now legal input standing for
+  itself ("System-dependent choices" above);
+- file names longer than 40 characters
+  (`pgfmathfunctions.integerarithmetics.code.tex`): `file_name_size` is
+  `maxint`, TeX Live's value, with `name_of_file` allocated per name;
+- (the format, not rtex) `language.dat`'s english block, so that
+  `\lefthyphenmin=2 \righthyphenmin=3` as in TeX Live: TikZ nodes with
+  `text width` break and hyphenate paragraphs.
+
+No capacity was raised besides `file_name_size`. A document with TikZ,
+the 37 libraries of texmath's `TIKZ_PREAMBLE` and the largest corpus
+picture ends with 757 558 words of memory used (of 5 000 001), 37 204
+multiletter control sequences (of 100 000), 20 184 strings and 449 990
+string characters beyond the format's (of 481 830 and 5 931 333), and
+stack positions `100i,5n,104p,473b,734s`.
+
+`tests/e2e/third_party/rtex_tikz_corpus.sh` checks this: a TikZ document
+on disk (`&latex`; PGF's own driver choice must be `pgfsys-dvips.def`,
+no errors, one page of DVI), then texmath's acceptance on the TikZ
+corpus (texmath README, "TikZ"): 241/241 pictures with both
+`pgfsys-dvipdfmx.def` and `pgfsys-dvips.def` typeset, have the
+reference's wd/ht/dp to the sp, and the same glyphs, rules and specials
+(text and position in sp) as the reference's DVI, item by item. The
+reference is Tectonic (XeTeX) with the same pgf files and the driver
+forced (`~/.cache/gsdv-work/tex-ref/tikz/`, its README).

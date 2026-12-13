@@ -10,6 +10,10 @@ pub enum Mode {
     /// A display: `\[..\]`, or the source itself when it starts with a
     /// top-level display environment (`equation`, `align`, …).
     Display,
+    /// Text material in a line: `\hbox{..}`, e.g. a `tikzpicture`
+    /// environment. The space that the end of the source's last line
+    /// makes (§362) is taken off again with `\unskip`.
+    Text,
 }
 
 /// The placement the engine uses for one formula.
@@ -21,6 +25,8 @@ pub(crate) enum Placement {
     Display,
     /// `\setbox0\vbox{\hsize=\linewidth <zero skips> \noindent tex}`.
     Env,
+    /// `\setbox0\hbox{tex\unskip}`.
+    Text,
 }
 
 /// Top-level display environments placed as they are (the corpus
@@ -54,8 +60,10 @@ pub(crate) const FORMULA_FILE: &str = "texmathsrc.tex";
 /// `\begin{name}` for one of `TOP_ENVS`.
 /// Example: `("\\begin{align}a\\end{align}", Display)` -> `Env`.
 pub(crate) fn placement(source: &str, mode: Mode) -> Placement {
-    if mode == Mode::Inline {
-        return Placement::Inline;
+    match mode {
+        Mode::Inline => return Placement::Inline,
+        Mode::Text => return Placement::Text,
+        Mode::Display => {}
     }
     let s = source.trim_start();
     let env = s.strip_prefix("\\begin{").and_then(|rest| {
@@ -96,6 +104,9 @@ pub(crate) fn wrapper(p: Placement) -> (String, usize) {
             "\\setbox0\\vbox{\\hsize=\\linewidth \\texmathzeroskips \\noindent ",
             "\\texmathfence}",
         ),
+        // the fence expands to nothing, so `\unskip` removes the glue of
+        // the space that ends the source's last line (§362)
+        Placement::Text => ("\\setbox0\\hbox{", "\\texmathfence\\unskip}"),
     };
     let input_end = head.len() + input.len();
     (

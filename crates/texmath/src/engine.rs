@@ -128,7 +128,8 @@ impl Engine {
         if let Some(e) = classify(&records, &run, &mut |name| can_grow(g, name)) {
             return Err(e);
         }
-        Ok(extract(&self.g, self.g.box_(0)))
+        let b = self.g.box_(0);
+        Ok(extract(&mut self.g, b))
     }
 
     /// The value of LaTeX counter `name` (the `\count` register

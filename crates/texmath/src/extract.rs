@@ -14,10 +14,12 @@ use crate::mathbox::{
 
 /// Converts box `p` (an `hlist_node` or `vlist_node`, or `null` for a
 /// void box) into a [`MathBox`] with its reference point at `(0, 0)`.
+/// The tree is read first; then the texts of its specials are printed as
+/// §1368 `special_out` prints them, which borrows the string pool.
 /// Example: `extract(g, g.box_(0))` after `\setbox0\hbox{$x$}` -> an
 /// `HBox` holding the math list's `HBox`es and `Glyph`s.
-pub(crate) fn extract(g: &Globals, p: i32) -> MathBox {
-    let mut fonts = FontTable::default();
+pub(crate) fn extract(g: &mut Globals, p: i32) -> MathBox {
+    let mut tables = Tables::default();
     let root = if p == NULL {
         Node {
             kind: NodeKind::HBox,
@@ -29,24 +31,56 @@ pub(crate) fn extract(g: &Globals, p: i32) -> MathBox {
             children: Vec::new(),
         }
     } else {
-        box_node(g, p, 0, 0, &mut fonts)
+        box_node(g, p, 0, 0, &mut tables)
     };
+    let specials = tables
+        .specials
+        .iter()
+        .map(|&s| special_text(g, s))
+        .collect();
     MathBox {
         root,
-        fonts: fonts.fonts,
+        fonts: tables.fonts,
+        specials,
     }
 }
 
-/// The fonts met so far, in order of first use.
+/// §1368 `special_out` without the DVI: the text of special node `p`,
+/// printed into the string pool (`selector:=new_string`,
+/// `show_token_list` up to the pool's free space) and erased again.
+/// Example: the node of `\special{pdf:code 0 g}` -> `"pdf:code 0 g"`.
+fn special_text(g: &mut Globals, p: i32) -> String {
+    let old_setting = g.selector;
+    g.selector = NEW_STRING;
+    g.show_token_list(g.link(g.write_tokens(p)), NULL, POOL_SIZE - g.pool_ptr);
+    g.selector = old_setting;
+    let text: Vec<u8> = (g.str_start[g.str_ptr]..g.pool_ptr)
+        .map(|k| g.str_pool[k])
+        .collect();
+    g.pool_ptr = g.str_start[g.str_ptr]; // erase the string
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// The fonts and specials met so far, in order of first use.
 #[derive(Default)]
-struct FontTable {
+struct Tables {
     /// rtex's internal font number -> index into `fonts`.
     index: HashMap<i32, usize>,
     /// The fonts.
     fonts: Vec<Font>,
+    /// The special nodes (pointers into `mem`) in list order; their
+    /// texts become [`MathBox::specials`].
+    specials: Vec<i32>,
 }
 
-impl FontTable {
+impl Tables {
+    /// The index in [`MathBox::specials`] of special node `p`.
+    /// Example: the first special of a box -> `0`.
+    fn special(&mut self, p: i32) -> usize {
+        self.specials.push(p);
+        self.specials.len() - 1
+    }
+
     /// The index of internal font `f`, adding it on first use (§549:
     /// `font_name`, `font_dsize`, `font_size`).
     /// Example: first `cmr10` -> `0`.
@@ -70,11 +104,11 @@ impl FontTable {
 
 /// The node for box `p` at `(x, y)` with its contents.
 /// Example: an empty `\hbox{}` -> `HBox` without children.
-fn box_node(g: &Globals, p: i32, x: i32, y: i32, fonts: &mut FontTable) -> Node {
+fn box_node(g: &Globals, p: i32, x: i32, y: i32, tables: &mut Tables) -> Node {
     let (kind, children) = if g.type_(p) == VLIST_NODE {
-        (NodeKind::VBox, vlist(g, p, fonts))
+        (NodeKind::VBox, vlist(g, p, tables))
     } else {
-        (NodeKind::HBox, hlist(g, p, fonts))
+        (NodeKind::HBox, hlist(g, p, tables))
     };
     Node {
         kind,
@@ -103,12 +137,12 @@ fn leaf(kind: NodeKind, x: i32, y: i32, width: i32, height: i32, depth: i32) -> 
 /// The glyph node of character `c` (a quarterword) in font `f` at
 /// `(x, y)`, sized by its `char_info` (§554).
 /// Example: `x` of `cmmi10` -> `Glyph`, width `char_width`.
-fn glyph(g: &Globals, f: i32, c: i32, x: i32, y: i32, fonts: &mut FontTable) -> Node {
+fn glyph(g: &Globals, f: i32, c: i32, x: i32, y: i32, tables: &mut Tables) -> Node {
     let ci = g.char_info(f, c);
     let hd = height_depth(ci);
     leaf(
         NodeKind::Glyph {
-            font: fonts.get(g, f),
+            font: tables.get(g, f),
             code: qo(c) as u8,
         },
         x,
@@ -203,7 +237,7 @@ fn other_kind(t: i32) -> OtherKind {
 /// §619–§628 the contents of hlist box `this_box`, positioned as
 /// `hlist_out` moves `cur_h` along the baseline.
 /// Example: `\hbox{ab}` -> two glyphs at `x=0` and `x=width(a)`.
-fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
+fn hlist(g: &Globals, this_box: i32, tables: &mut Tables) -> Vec<Node> {
     let mut glue = GlueSetter::new(g, this_box);
     let mut out = Vec::new();
     let mut cur_h = 0;
@@ -211,7 +245,7 @@ fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
     while p != NULL {
         if g.is_char_node(p) {
             // §620
-            let n = glyph(g, g.font(p), g.character(p), cur_h, 0, fonts);
+            let n = glyph(g, g.font(p), g.character(p), cur_h, 0, tables);
             cur_h += n.width;
             out.push(n);
             p = g.link(p);
@@ -220,7 +254,7 @@ fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
         match g.type_(p) {
             HLIST_NODE | VLIST_NODE => {
                 // §623: a void list moves right only; both keep the node
-                let n = box_node(g, p, cur_h, g.shift_amount(p), fonts);
+                let n = box_node(g, p, cur_h, g.shift_amount(p), tables);
                 cur_h += n.width;
                 out.push(n);
             }
@@ -257,7 +291,7 @@ fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
                         n.height = g.height(lb);
                         n.depth = g.depth(lb);
                         n.children
-                            .push(box_node(g, lb, 0, g.shift_amount(lb), fonts));
+                            .push(box_node(g, lb, 0, g.shift_amount(lb), tables));
                     }
                 }
                 cur_h += wd;
@@ -270,9 +304,14 @@ fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
             LIGATURE_NODE => {
                 // §652 the ligature's character
                 let l = g.lig_char(p);
-                let n = glyph(g, g.font(l), g.character(l), cur_h, 0, fonts);
+                let n = glyph(g, g.font(l), g.character(l), cur_h, 0, tables);
                 cur_h += n.width;
                 out.push(n);
+            }
+            WHATSIT_NODE if g.subtype(p) == SPECIAL_NODE => {
+                // §622, §1366 out_what, §1368 at the current point
+                let s = tables.special(p);
+                out.push(leaf(NodeKind::Special(s), cur_h, 0, 0, 0, 0));
             }
             t => {
                 // math nodes move right by their width (§622, §1447)
@@ -289,7 +328,7 @@ fn hlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
 /// §629–§637 the contents of vlist box `this_box`, positioned as
 /// `vlist_out` moves `cur_v` down from the box's top.
 /// Example: `\vbox{\hbox{a}\hbox{b}}` -> two boxes, the second below the first.
-fn vlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
+fn vlist(g: &Globals, this_box: i32, tables: &mut Tables) -> Vec<Node> {
     let mut glue = GlueSetter::new(g, this_box);
     let mut out = Vec::new();
     let mut cur_v = -g.height(this_box); // top_edge
@@ -304,7 +343,7 @@ fn vlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
             HLIST_NODE | VLIST_NODE => {
                 // §632
                 cur_v += g.height(p);
-                out.push(box_node(g, p, g.shift_amount(p), cur_v, fonts));
+                out.push(box_node(g, p, g.shift_amount(p), cur_v, tables));
                 cur_v += g.depth(p);
             }
             RULE_NODE => {
@@ -331,7 +370,7 @@ fn vlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
                         }
                     } else {
                         n.children
-                            .push(box_node(g, lb, g.shift_amount(lb), g.height(lb), fonts));
+                            .push(box_node(g, lb, g.shift_amount(lb), g.height(lb), tables));
                     }
                 }
                 cur_v += size;
@@ -340,6 +379,11 @@ fn vlist(g: &Globals, this_box: i32, fonts: &mut FontTable) -> Vec<Node> {
             KERN_NODE => {
                 out.push(leaf(NodeKind::Kern, 0, cur_v, 0, 0, g.width(p)));
                 cur_v += g.width(p);
+            }
+            WHATSIT_NODE if g.subtype(p) == SPECIAL_NODE => {
+                // §631, §1366 out_what, §1368 at (left_edge, cur_v)
+                let s = tables.special(p);
+                out.push(leaf(NodeKind::Special(s), 0, cur_v, 0, 0, 0));
             }
             t => out.push(leaf(NodeKind::Other(other_kind(t)), 0, cur_v, 0, 0, 0)),
         }
