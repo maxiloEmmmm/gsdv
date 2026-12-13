@@ -17,34 +17,33 @@ use termchart::texture::{Stop, Texture};
 pub enum Paint {
     /// 纯色。
     Solid(Color32),
-    /// 渐变。
-    Gradient(Gradient),
+    /// 渐变与它的代表色（termchart [`Texture::representative_rgba`]，与终端同一条规则；已乘不透明度）。
+    Gradient(Gradient, Color32),
 }
 
 impl Paint {
-    /// 代表色（渐变取中间色）。
+    /// 代表色：实色本身；渐变取解析时记下的代表色（最后一个色标）。
+    ///
+    /// 示例：`parse_paint("l(90) 0:#fff 1:#1890ff", 1.0)?.color()` -> `#1890ff`。
     pub fn color(&self) -> Color32 {
         match self {
-            Paint::Solid(c) => *c,
-            Paint::Gradient(Gradient::Linear(_, s) | Gradient::Radial(_, _, s)) => {
-                Gradient::at(s, 0.5)
-            }
+            Paint::Solid(c) | Paint::Gradient(_, c) => *c,
         }
     }
 
-    /// 乘透明度。
+    /// 乘透明度（色标与代表色一起乘）。示例：`Solid(蓝).alpha(0.5)` -> 半透明蓝。
     pub fn alpha(&self, a: f32) -> Paint {
+        let stops = |s: &[(f32, Color32)]| -> Vec<(f32, Color32)> {
+            s.iter().map(|(t, c)| (*t, c.gamma_multiply(a))).collect()
+        };
         match self {
             Paint::Solid(c) => Paint::Solid(c.gamma_multiply(a)),
-            Paint::Gradient(Gradient::Linear(d, s)) => Paint::Gradient(Gradient::Linear(
-                *d,
-                s.iter().map(|(t, c)| (*t, c.gamma_multiply(a))).collect(),
-            )),
-            Paint::Gradient(Gradient::Radial(p, r, s)) => Paint::Gradient(Gradient::Radial(
-                *p,
-                *r,
-                s.iter().map(|(t, c)| (*t, c.gamma_multiply(a))).collect(),
-            )),
+            Paint::Gradient(Gradient::Linear(d, s), rep) => {
+                Paint::Gradient(Gradient::Linear(*d, stops(s)), rep.gamma_multiply(a))
+            }
+            Paint::Gradient(Gradient::Radial(p, r, s), rep) => {
+                Paint::Gradient(Gradient::Radial(*p, *r, stops(s)), rep.gamma_multiply(a))
+            }
         }
     }
 }
@@ -121,20 +120,26 @@ pub fn parse_paint(text: &str, alpha: f32) -> Option<Paint> {
             .collect();
         unmultiplied_stops(&raw)
     };
-    match Texture::parse(t)? {
-        Texture::Linear { angle, stops: s } => {
-            Some(Paint::Gradient(Gradient::Linear(angle as f32, stops(&s))))
-        }
+    let texture = Texture::parse(t)?;
+    let rep = texture
+        .representative_rgba()
+        .map_or(Color32::TRANSPARENT, |(c, a)| {
+            theme::rgba(c, f64::from(a as f32 * alpha))
+        });
+    match texture {
+        Texture::Linear { angle, stops: s } => Some(Paint::Gradient(
+            Gradient::Linear(angle as f32, stops(&s)),
+            rep,
+        )),
         Texture::Radial {
             cx,
             cy,
             r,
             stops: s,
-        } => Some(Paint::Gradient(Gradient::Radial(
-            pos2(cx as f32, cy as f32),
-            r.map(|v| v as f32),
-            stops(&s),
-        ))),
+        } => Some(Paint::Gradient(
+            Gradient::Radial(pos2(cx as f32, cy as f32), r.map(|v| v as f32), stops(&s)),
+            rep,
+        )),
         Texture::Pattern(_) => None,
     }
 }

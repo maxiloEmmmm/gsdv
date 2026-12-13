@@ -265,11 +265,21 @@ impl Texture {
         }
     }
 
-    /// 代表色（图例、tooltip、文字等只能用一种颜色的地方）：渐变取最后一个色标，图案取前景色。
+    /// 代表色（图例、tooltip、文字等只能用一种颜色的地方，终端与 eguichart 共用这一条规则）：渐变取最后一个
+    /// 色标（通常是主色），图案取第一个前景图形的颜色，没有前景时取背景。
+    ///
+    /// 示例：`l(90) 0:#fff 1:#1890ff` -> `Some(Rgb(0x18, 0x90, 0xff))`。
     pub fn representative(&self) -> Option<Rgb> {
+        self.representative_rgba().map(|c| c.0)
+    }
+
+    /// [`Texture::representative`] 连同那个颜色自己的不透明度（色标的 alpha、图形的填充 / 描边不透明度）。
+    ///
+    /// 示例：`l(0) 0:#fff 1:rgba(0, 0, 255, 0.5)` -> `Some((Rgb(0, 0, 255), 0.5))`。
+    pub fn representative_rgba(&self) -> Option<(Rgb, f64)> {
         match self {
             Texture::Linear { stops, .. } | Texture::Radial { stops, .. } => {
-                stops.last().map(|s| s.color)
+                stops.last().map(|s| (s.color, s.alpha))
             }
             Texture::Pattern(p) => p
                 .shapes
@@ -277,12 +287,12 @@ impl Texture {
                 .find_map(|s| match s {
                     PatternShape::Circle { fill, stroke, .. }
                     | PatternShape::Rect { fill, stroke, .. } => {
-                        fill.map(|f| f.0).or(stroke.map(|s| s.0))
+                        fill.or(stroke.map(|s| (s.0, s.1)))
                     }
-                    PatternShape::Path { stroke, .. } => Some(stroke.0),
-                    PatternShape::Image { image, .. } => image.as_ref().map(|i| i.average),
+                    PatternShape::Path { stroke, .. } => Some((stroke.0, stroke.1)),
+                    PatternShape::Image { image, .. } => image.as_ref().map(|i| (i.average, 1.0)),
                 })
-                .or(p.background.map(|b| b.0)),
+                .or(p.background),
         }
     }
 

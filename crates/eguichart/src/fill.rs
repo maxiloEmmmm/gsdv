@@ -65,7 +65,7 @@ impl GpuFill {
     /// 颜料的 GPU 版本：渐变直接用；实色时取只有 GPU 能画的 `extra`（图案等，CPU 路径画实色）。
     pub fn of(paint: Option<&Paint>, extra: Option<&Arc<GpuFill>>) -> Option<Arc<GpuFill>> {
         match paint? {
-            Paint::Gradient(g) => Some(GpuFill::gradient(g)),
+            Paint::Gradient(g, _) => Some(GpuFill::gradient(g)),
             Paint::Solid(_) => extra.cloned(),
         }
     }
