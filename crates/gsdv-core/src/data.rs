@@ -5,6 +5,7 @@ pub enum ThemeMode {
     Light,
     Dark,
 }
+use crate::file_sink::now_ms;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
@@ -15,7 +16,6 @@ use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use crate::file_sink::now_ms;
 
 const HOME_OUTLINE_ROOT: &str = "~";
 const HOME_OUTLINE_DIRS: [&str; 3] = [".codex", ".agents", ".claude"];

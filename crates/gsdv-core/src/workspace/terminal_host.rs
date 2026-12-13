@@ -416,7 +416,6 @@ impl WorkspaceTerminalHost {
 
 static TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 
-
 const TERMINAL_SCROLLBACK_HISTORY_LINES: usize = 2_000;
 
 pub const TERMINAL_BELL_FLASH_DURATION: Duration = Duration::from_millis(180);

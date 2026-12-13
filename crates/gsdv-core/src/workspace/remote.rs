@@ -26,14 +26,8 @@ use crate::web_assets::remote_web_asset;
 
 /// Actions emitted by the HTTP service for the workspace event drain.
 pub enum RemoteEvent {
-    ServerStarted {
-        generation: u64,
-        address: String,
-    },
-    ServerFailed {
-        generation: u64,
-        error: String,
-    },
+    ServerStarted { generation: u64, address: String },
+    ServerFailed { generation: u64, error: String },
     ApiRequest(RemoteApiEnvelope),
 }
 /// Return an error when the workspace queue closes, e.g. during shutdown.
@@ -622,7 +616,11 @@ async fn dispatch_remote_agent_session_subscription(
 /// Queues one validated Web key without blocking terminal output delivery.
 ///
 /// Example: `Enter` -> AppEvent handles the active terminal keyboard protocol.
-fn dispatch_remote_agent_key(state: &RemoteApiState, target: RemoteAgentTarget, key: TerminalRemoteKey) {
+fn dispatch_remote_agent_key(
+    state: &RemoteApiState,
+    target: RemoteAgentTarget,
+    key: TerminalRemoteKey,
+) {
     let (reply, _response) = oneshot::channel();
     let envelope = RemoteApiEnvelope {
         request: RemoteApiRequest::AgentKey(RemoteAgentKey { target, key }),
@@ -784,10 +782,10 @@ async fn send_remote_agent_output_ping(socket: &mut WebSocket) -> bool {
 fn remote_agent_output_message_is_pong(message: &Message) -> bool {
     match message {
         Message::Pong(_) => true,
-        Message::Text(text) => serde_json::from_str::<RemoteAgentOutputClientMessage>(
-            text.as_str(),
-        )
-        .is_ok_and(|message| message.message_type == "pong"),
+        Message::Text(text) => {
+            serde_json::from_str::<RemoteAgentOutputClientMessage>(text.as_str())
+                .is_ok_and(|message| message.message_type == "pong")
+        }
         _ => false,
     }
 }
