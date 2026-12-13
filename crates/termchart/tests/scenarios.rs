@@ -257,3 +257,101 @@ fn forked_prepare_on_another_thread_matches_in_place_append() {
         in_place.render(60, 16, &state, now).to_plain()
     );
 }
+
+/// 时间线 spec：点 + 居中的 text mark，`data` 与文字的 `style` 由调用方给。
+/// 例：`timeline_spec("[]", "{}")` -> 三条泳道、x 轴 1975–2019 的空时间线。
+fn timeline_spec(data: &str, text_style: &str) -> String {
+    format!(
+        r#"{{"type": "view", "title": "TeX 字体相关的时间线", "height": 288, "width": 1040,
+  "data": {data},
+  "encode": {{"x": "year", "y": "lane", "color": "lane"}},
+  "scale": {{"x": {{"domainMin": 1975, "domainMax": 2019}},
+             "y": {{"domain": ["TeX 本家", "通用字形格式", "数学字体新路线"]}}}},
+  "axis": {{"x": {{"title": "年份", "labelFormatter": "d"}}, "y": {{"title": null}}}},
+  "legend": false,
+  "children": [
+    {{"type": "point", "encode": {{"size": 6}}}},
+    {{"type": "text", "encode": {{"text": "event"}}, "style": {text_style}}}]}}"#
+    )
+}
+
+#[test]
+fn timeline_text_near_axes_stays_whole_and_keeps_axis_labels() {
+    let lanes = ["TeX 本家", "通用字形格式", "数学字体新路线"];
+    // y 轴每个类别标签那一行：`┤` 左边只有标签本身（文字没有写进坐标轴的列）。
+    let axis_intact = |text: &str| {
+        for lane in lanes {
+            let line = text
+                .lines()
+                .find(|l| l.contains('┤') && l.contains(lane))
+                .unwrap_or_else(|| panic!("y 轴标签 {lane} 被盖掉:\n{text}"));
+            assert_eq!(
+                line.split('┤').next().unwrap().trim(),
+                lane,
+                "y 轴标签那一行混进了文字:\n{text}"
+            );
+        }
+    };
+    // 用户报告的原 spec：1977 年的居中文字越过绘图区左边，曾把 "TeX 本家┤" 盖成 "TeX 本家n┤th"。
+    let reported = timeline_spec(
+        r#"[
+    {"year": 1977, "lane": "TeX 本家", "event": "Knuth 开始写 TeX", "dy": -14},
+    {"year": 1979, "lane": "TeX 本家", "event": "METAFONT 初版", "dy": 14},
+    {"year": 1982, "lane": "TeX 本家", "event": "TeX82：TFM / DVI", "dy": -14},
+    {"year": 1986, "lane": "TeX 本家", "event": "CM 定稿（卷 E）", "dy": 14},
+    {"year": 1984, "lane": "通用字形格式", "event": "PostScript + Type1", "dy": -14},
+    {"year": 1990, "lane": "通用字形格式", "event": "Type1 规范公开", "dy": 14},
+    {"year": 2016, "lane": "数学字体新路线", "event": "STIX Two", "dy": 14}]"#,
+        r#"{"dy": {"expr": "d.dy"}, "fontSize": 11, "textAlign": "center"}"#,
+    );
+    // 预览（80 列）与 TUI Live Panel（约 130 列）两种宽度。
+    for w in [80, 130] {
+        let text = chart(&reported)
+            .render(w, 18, &ChartState::default(), Instant::now())
+            .to_plain();
+        axis_intact(&text);
+    }
+    // 单独的文字：左边那条整块挪进绘图区；往下偏移到 x 轴上的那条收回绘图区最后一行。
+    let alone = timeline_spec(
+        r#"[{"year": 1976, "lane": "TeX 本家", "event": "Knuth 开始写 TeX"},
+    {"year": 2000, "lane": "数学字体新路线", "event": "STIX Two 数学字体"}]"#,
+        r#"{"dy": 80, "textAlign": "center"}"#,
+    );
+    for w in [80, 130] {
+        let text = chart(&alone)
+            .render(w, 18, &ChartState::default(), Instant::now())
+            .to_plain();
+        axis_intact(&text);
+        let rows: Vec<&str> = text.lines().collect();
+        let axis_row = rows
+            .iter()
+            .position(|l| l.contains('└'))
+            .unwrap_or_else(|| panic!("x 轴线被盖掉:\n{text}"));
+        assert!(
+            rows[axis_row].trim_start().starts_with("└┬"),
+            "x 轴线被盖掉:\n{text}"
+        );
+        assert!(
+            rows[axis_row + 1].contains("1975"),
+            "x 轴刻度被盖掉:\n{text}"
+        );
+        // 文字左端贴着绘图区左边（y 轴线那一列的右边）。
+        let col = |line: &str, pat: &str| {
+            unicode_width::UnicodeWidthStr::width(&line[..line.find(pat).unwrap()])
+        };
+        let knuth = rows
+            .iter()
+            .find(|l| l.contains("Knuth 开始写 TeX"))
+            .unwrap_or_else(|| panic!("文字不完整:\n{text}"));
+        assert_eq!(
+            col(knuth, "Knuth"),
+            col(rows[axis_row], "└") + 1,
+            "文字没贴着绘图区左边:\n{text}"
+        );
+        let stix = rows
+            .iter()
+            .position(|l| l.contains("STIX Two 数学字体"))
+            .unwrap_or_else(|| panic!("文字不完整:\n{text}"));
+        assert_eq!(stix + 1, axis_row, "文字应收回到 x 轴上一行:\n{text}");
+    }
+}

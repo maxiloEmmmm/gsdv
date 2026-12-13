@@ -263,6 +263,9 @@ pub struct DrawCtx<'a> {
     pub placements: &'a mut Vec<crate::image::ImagePlacement>,
     /// 合成之后的格级效果（放大文字、竖排文字）。
     pub effects: &'a mut crate::shape::Effects,
+    /// 视图的文字区（格，x, y, w, h，见 [`crate::model::ViewPlan::text_area`]）：
+    /// 锚点在区内的 text mark 收进这里，不压住坐标轴标签。
+    pub text_area: (i32, i32, i32, i32),
 }
 
 impl DrawCtx<'_> {

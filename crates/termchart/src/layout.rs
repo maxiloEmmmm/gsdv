@@ -659,6 +659,8 @@ fn facet_grid(
         .collect()
 }
 
+/// 布局一个视图：比例尺、坐标轴、图元、标签、图例、控件和文字区（格）。
+/// 例：100×30 的折线视图 -> 绘图区约 (6, 2, 92, 25)，左轴占前 6 列。
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::too_many_arguments)]
 fn layout_view(
@@ -1218,6 +1220,7 @@ fn layout_view(
             captions: Vec::new(),
             widgets: Vec::new(),
             style: Opt::Null,
+            text_area: rect,
         };
     }
     // 带比例尺对齐整格（见 `Scale::snap_to_cells`）：每个带宽度取整、起点取整，步长可以是小数。
@@ -1700,13 +1703,13 @@ fn layout_view(
             &mut labels,
         );
     }
-    // 数据标签留在绘图区里（直角坐标）：左边不压 y 轴标签、上边不压标题 / 图例 / y 轴标题、
-    // 下边不压 x 轴那一行；右边可以用到视图右边（绘图区右侧本来就留了空）。
-    // 极坐标的外部标签本来就放在绘图区外的留边里，按视图收。
-    // 没画坐标轴的一边（`axis: false`，常配合 `terminal.padding` 把标签放在留边里）不限制，
+    // 数据标签与 text mark 的文字区（终端里文字整格盖住坐标轴标签就读不出来）：直角坐标左边不压
+    // y 轴标签、上边不压标题 / 图例 / y 轴标题、下边不压 x 轴那一行、右边不压右侧副轴；没有副轴时
+    // 右边可以用到视图右边（绘图区右侧本来就留了空）。极坐标的外部标签本来就放在绘图区外的留边里，
+    // 按视图收。没画坐标轴的一边（`axis: false`，常配合 `terminal.padding` 把标签放在留边里）不限制，
     // 标签可以用到视图边缘；右侧竖向 slider / scrollbar 占的列不给标签。
     let vertical_widgets = widget_specs.iter().filter(|w| w.2).count() as i32;
-    let label_area = if kind.polar {
+    let text_area = if kind.polar {
         (vx, vy, vw, vh)
     } else {
         let (px, py, ph) = (plot_x as i32, plot_y as i32, plot_h as i32);
@@ -1716,10 +1719,14 @@ fn layout_view(
         };
         let left = if drawn("left") { px } else { vx };
         let bottom = if drawn("bottom") { py + ph } else { vy + vh };
-        let right = vx + vw - 2 * vertical_widgets;
+        let right = if drawn("right") {
+            (plot_x + plot_w) as i32
+        } else {
+            vx + vw - 2 * vertical_widgets
+        };
         (left, py, (right - left).max(1), (bottom - py).max(1))
     };
-    label_transforms(view, &mut labels, label_area, elements);
+    label_transforms(view, &mut labels, text_area, elements);
     // slider / scrollbar 控件的位置：横向的在 x 轴标签（和标题）下面，竖向的在右侧坐标轴之外。
     let mut widgets = Vec::new();
     {
@@ -1841,6 +1848,7 @@ fn layout_view(
         captions,
         widgets,
         style: view_style(view),
+        text_area,
     }
 }
 

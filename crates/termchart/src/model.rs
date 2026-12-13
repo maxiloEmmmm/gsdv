@@ -428,6 +428,9 @@ pub struct ViewPlan {
     /// 视图各区域的样式（G2 `viewStyle`：`viewFill`、`plotStroke`、`mainFill`、`contentFill`…，
     /// 以及主题的 `view`）。
     pub style: Opt,
+    /// 文字区（格）：x, y, w, h。数据标签与锚点在区内的 text mark 收进这里，不压住坐标轴标签、
+    /// 标题与图例（直角坐标是绘图区加右侧留边，没画坐标轴的一边到视图边；极坐标是视图）。
+    pub text_area: (i32, i32, i32, i32),
 }
 
 /// 视图标题（G2 `title`）：主标题一行、副标题一行。

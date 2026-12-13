@@ -1602,6 +1602,8 @@ impl Mark for Text {
         Resolution::Braille
     }
 
+    /// 画 text mark（终端）：按对齐、px 偏移放到格上；锚点在文字区里的文字块整块收进文字区，
+    /// 不压住坐标轴标签。例：y 轴旁 1977 年的居中文字 "Knuth 开始写 TeX" -> 左端贴着绘图区左边。
     fn draw(&self, el: &Element, ctx: &mut DrawCtx<'_>) {
         let (Some(text), Some(&p)) = (el.text.as_deref(), el.norm.first()) else {
             return;
@@ -1631,6 +1633,9 @@ impl Mark for Text {
         let angle = ctx.style("transform").str().map_or(0.0, |t| {
             crate::shape::parse_transform(t, (0.0, 0.0)).angle()
         }) + ctx.style("rotate").num().unwrap_or(0.0);
+        // 终端里文字整格盖住坐标轴标签：锚点在文字区里的文字整块收进文字区（见 `fit_text_block`）。
+        let area = ctx.text_area;
+        let fit = anchored_in(area, (x, y));
         let single = lines.len() == 1 && !wrap && ctx.style("background").bool() != Some(true);
         if single
             && let crate::shape::TextPlacement::Column { x: cx, y: cy, text } =
@@ -1652,13 +1657,31 @@ impl Mark for Text {
                 bg: None,
                 attrs: ctx.attrs,
             };
+            // 竖排：一行一个字，列宽取最宽的字。
+            let (cx, cy) = if fit {
+                let cols = text
+                    .chars()
+                    .filter_map(unicode_width::UnicodeWidthChar::width)
+                    .max()
+                    .unwrap_or(1);
+                let rows = text.chars().count();
+                let (cx, cy) = fit_text_block(
+                    area,
+                    (f64::from(cx), f64::from(cy), cols as f64, rows as f64),
+                );
+                (cx as i32, cy as i32)
+            } else {
+                (cx, cy)
+            };
             ctx.effects.vertical.push((cx, cy, text, style, el.id));
             return;
         }
-        // 大字号（统计卡片、饼图中心的数字）：放大两倍，占 2 × 宽度列、两行。
+        // 大字号（统计卡片、饼图中心的数字）：放大两倍，占 2 × 宽度列、两行；
+        // 收进文字区时放不下就按一行写。
         let big = single
             && el.texture.is_none()
-            && ctx.style("fontSize").num().unwrap_or(12.0) >= crate::shape::BIG_FONT;
+            && ctx.style("fontSize").num().unwrap_or(12.0) >= crate::shape::BIG_FONT
+            && !(fit && (width * 2.0 > f64::from(area.2) || 2 > area.3));
         let (width, scale) = if big {
             (width * 2.0, 2.0)
         } else {
@@ -1693,6 +1716,11 @@ impl Mark for Text {
             dy,
             sy,
         );
+        let (left, top) = if fit {
+            fit_text_block(area, (left, top, width, block))
+        } else {
+            (left, top)
+        };
         // G2 `connector`：从文字块边上连到数据点；`startMarker` 在文字一端、`endMarker` 在数据点。
         if ctx.style("connector").bool() == Some(true) {
             draw_text_connector(el, ctx, (x, y), (left, top, width, block));
@@ -1742,6 +1770,15 @@ impl Mark for Text {
                 "end" | "right" => left + width - lw,
                 _ => left + ((width - lw) / 2.0).floor(),
             };
+            // 收进文字区仍放不下（比文字区宽 / 高）：超出的行不画，超出的列截断加 `…`。
+            let row = top as i32 + k as i32;
+            let line = match fit.then_some(area) {
+                Some((_, ay, _, ah)) if row < ay || row >= ay + ah => continue,
+                Some((ax, _, aw, _)) if lx + lw > f64::from(ax + aw) => {
+                    crate::layout::truncate(&line, ax + aw - lx as i32)
+                }
+                _ => line,
+            };
             match el.texture.as_ref().filter(|_| bg.is_none()) {
                 // 渐变文字（G `fill: 'l(270) …'`）：每个字按它在文字块里的位置取色。
                 Some(texture) => {
@@ -1764,6 +1801,38 @@ impl Mark for Text {
             }
         }
     }
+}
+
+/// 锚点（格）是否在文字区 `(x, y, w, h)` 里（含边界：定义域最大值落在绘图区右 / 下边上）。
+/// 区外的锚点是故意放在留边里的标注，文字不挪。
+/// 例：区 (20, 1, 100, 14)，锚点 (22.5, 4.0) -> true；锚点 (5.0, 4.0) -> false。
+fn anchored_in((ax, ay, aw, ah): (i32, i32, i32, i32), (x, y): (f64, f64)) -> bool {
+    const EPS: f64 = 1e-6;
+    x >= f64::from(ax) - EPS
+        && x <= f64::from(ax + aw) + EPS
+        && y >= f64::from(ay) - EPS
+        && y <= f64::from(ay + ah) + EPS
+}
+
+/// 把文字块 `(left, top, w, h)`（格）整块平移进文字区 `(x, y, w, h)`，返回新的左上角：
+/// 终端一格只能有一个字，越过绘图区左边 / 下边的文字会和坐标轴标签互相盖掉（G2 里只是叠在一起）。
+/// 同 G2 `exceedAdjust`：哪边超出就往回挪多少。比文字区还宽 / 高时只把越过左边 / 上边的
+/// 起点挪回区内（不往上顶到别的文字上），尾部多出的部分由调用方裁掉。
+/// 例：区 (20, 1, 100, 14)，块 (14, 3, 16, 1) -> (20, 3)；块 (110, 14, 16, 1) -> (104, 14)；
+/// 块 (30, 5, 10, 20) -> (30, 5)。
+fn fit_text_block(
+    (ax, ay, aw, ah): (i32, i32, i32, i32),
+    (left, top, w, h): (f64, f64, f64, f64),
+) -> (f64, f64) {
+    let shift = |lo: f64, len: f64, a0: i32, alen: i32| {
+        let (a0, a1) = (f64::from(a0), f64::from(a0 + alen));
+        if len > a1 - a0 {
+            lo.max(a0)
+        } else {
+            lo.clamp(a0, a1 - len)
+        }
+    };
+    (shift(left, w, ax, aw), shift(top, h, ay, ah))
 }
 
 /// 文字位置 `base`（格）加 px 偏移后取整。几 px 的微调（< 4px）忽略；更大的偏移至少挪动一格
@@ -1816,7 +1885,8 @@ pub(crate) fn visual_geometry(ctx: &GeomCtx<'_>, out: &mut Vec<Geom>) -> bool {
 /// G2 text 的 `badge` 形状：气球形标记（`marker*` 样式）尖端指着数据点，文字在气球里。
 /// 终端里画成"上两行是带底色的文字块（左右各留一格），上一行是指向数据点的 `▼`"，
 /// 不压住数据点本身。底色取 `markerFill`（`markerFillOpacity` 与背景混合），文字色取
-/// `style.fill`，没有时按底色亮度选黑 / 白。
+/// `style.fill`，没有时按底色亮度选黑 / 白。文字块横向收进文字区。
+/// 例：数据点在 (30.5, 8.2)、文字 "max" -> 第 6 行 " max " 从第 28 列起，第 7 行第 30 列 `▼`。
 fn draw_badge(el: &Element, ctx: &mut DrawCtx<'_>, text: &str, (x, y): (f64, f64)) {
     let base = ctx
         .style("markerFill")
@@ -1839,6 +1909,12 @@ fn draw_badge(el: &Element, ctx: &mut DrawCtx<'_>, text: &str, (x, y): (f64, f64
     let w = unicode_width::UnicodeWidthStr::width(label.as_str()) as i32;
     let (col, row) = (x.floor() as i32, y.floor() as i32);
     let left = col - (w - 1) / 2;
+    // 文字块横向收进文字区（不压 y 轴标签）；`▼` 仍指着数据点。
+    let left = if anchored_in(ctx.text_area, (x, y)) {
+        fit_text_block(ctx.text_area, (f64::from(left), 0.0, f64::from(w), 0.0)).0 as i32
+    } else {
+        left
+    };
     let style = Style {
         fg: Some(fg),
         bg: Some(fill),
