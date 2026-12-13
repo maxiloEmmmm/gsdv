@@ -768,9 +768,10 @@ fn path_prim(
         }
         heads.push((marker, tip, dir));
     }
+    let radius = vizshape::curve::ROUNDED_RADIUS as f32 * scale;
     let routed = match role {
-        Role::Edge(_) if emit.stable => crate::curve::sample_stable(&pts, curve, 6.0 * scale),
-        Role::Edge(_) => crate::curve::sample(&pts, curve, 6.0 * scale),
+        Role::Edge(_) if emit.stable => crate::curve::sample_stable(&pts, curve, radius),
+        Role::Edge(_) => crate::curve::sample(&pts, curve, radius),
         _ => pts,
     };
     if let Some(f) = flow {

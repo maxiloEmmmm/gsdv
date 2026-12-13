@@ -12,6 +12,7 @@
 
 use crate::offscreen::Image;
 use egui::Color32;
+use vizshape::curve::ROUNDED_RADIUS;
 use vizshape::geom::{Curve, Geometry, Prim, Role, ShapeKind};
 
 /// 结构里的框。
@@ -178,7 +179,7 @@ impl Structure {
                     } else {
                         Curve::Linear
                     };
-                    let sampled = crate::curve::sample(&pts, curve, 6.0);
+                    let sampled = crate::curve::sample(&pts, curve, ROUNDED_RADIUS as f32);
                     let line = SLine {
                         kind: kind.into(),
                         points: resample(
@@ -338,8 +339,11 @@ pub fn title_hits(geom: &Geometry, metrics: &dyn vizshape::metrics::Metrics) -> 
                     .iter()
                     .map(|q| egui::pos2(q.x as f32, q.y as f32))
                     .collect();
-                let sampled =
-                    crate::curve::sample(&pts, crate::paint::edge_curve(geom, *role), 6.0);
+                let sampled = crate::curve::sample(
+                    &pts,
+                    crate::paint::edge_curve(geom, *role),
+                    ROUNDED_RADIUS as f32,
+                );
                 let flat: Vec<[f64; 2]> = sampled
                     .iter()
                     .map(|q| [f64::from(q.x), f64::from(q.y)])
