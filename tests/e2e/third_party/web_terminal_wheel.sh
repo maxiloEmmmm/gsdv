@@ -9,10 +9,14 @@ page_url="${2:?Served GSDV Web URL required}"
 target="$(curl --fail --silent --show-error -X PUT "$debug_url/json/new?about:blank")"
 target_id="$(jq -er .id <<< "$target")"
 target_ws="$(jq -er .webSocketDebuggerUrl <<< "$target")"
-coproc WHEEL_CDP { websocat -t -B 4194304 "$target_ws"; }
-cdp_pid="$WHEEL_CDP_PID"
-exec {cdp_read}<&"${WHEEL_CDP[0]}"
-exec {cdp_write}>&"${WHEEL_CDP[1]}"
+# Named FIFOs instead of coproc, which bash 3.2 (macOS /bin/bash) lacks.
+cdp_dir="$(mktemp -d)"
+mkfifo "$cdp_dir/send" "$cdp_dir/receive"
+websocat -t -B 4194304 "$target_ws" <"$cdp_dir/send" >"$cdp_dir/receive" &
+cdp_pid=$!
+exec 3>"$cdp_dir/send" 4<"$cdp_dir/receive"
+cdp_write=3
+cdp_read=4
 request_id=0
 cdp_response='{}'
 
@@ -21,6 +25,7 @@ cleanup() {
   curl --silent --max-time 2 "$debug_url/json/close/$target_id" >/dev/null || true
   kill "$cdp_pid" 2>/dev/null || true
   wait "$cdp_pid" 2>/dev/null || true
+  rm -rf "$cdp_dir"
 }
 trap cleanup EXIT
 
