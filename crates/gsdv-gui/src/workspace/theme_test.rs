@@ -1,4 +1,5 @@
 use super::*;
+use gsdv_core::workspace::palette::DARK;
 
 #[test]
 fn configure_defaults_to_dark_mode() {

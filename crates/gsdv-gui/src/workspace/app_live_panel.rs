@@ -67,20 +67,15 @@ impl GsdvGuiApp {
 
     fn spawn_live_panel_request(&self, request: LivePanelRequest) {
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
+        let fonts = self.egui_ctx.clone();
         let background = Arc::<str>::from(markdown_chart::background_hex(theme::bg()));
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
-            let fonts = repaint_ctx.clone();
             let event = gsdv_core::task::spawn_blocking(move || {
                 request.run_with_fonts(&background, fonts.as_ref())
             })
             .await;
             if let Ok(event) = event {
                 let _ = tx.send(AppEvent::LivePanelView(event));
-                if let Some(ctx) = repaint_ctx {
-                    repaint_controller.request_repaint(&ctx);
-                }
             }
         });
     }
@@ -226,8 +221,6 @@ impl GsdvGuiApp {
     ) {
         let path = crate::workspace::chart_image::resolve(base.as_deref(), &src);
         let tx = self.app_event_tx.clone();
-        let repaint_ctx = self.egui_ctx.clone();
-        let repaint_controller = self.repaint_controller.clone();
         gsdv_core::task::spawn_on(&self.ctl.workspace.background_runtime, async move {
             let result = match path {
                 Some(path) => gsdv_core::task::spawn_blocking(move || {
@@ -246,9 +239,6 @@ impl GsdvGuiApp {
                     result,
                 },
             ));
-            if let Some(ctx) = repaint_ctx {
-                repaint_controller.request_repaint(&ctx);
-            }
         });
     }
 
@@ -330,7 +320,7 @@ impl GsdvGuiApp {
         let screen = ui.ctx().content_rect();
         use crate::workspace::panel::protocol::PanelLayout;
         let modal = |layout| live_panel::placement_kind(layout, area) == PlacementKind::Modal;
-        let fit = app_panel::PanelModalFit {
+        let fit = shared::panel_actions::PanelModalFit {
             auto: modal(PanelLayout::Auto),
             right: modal(PanelLayout::Right),
             bottom: modal(PanelLayout::Bottom),

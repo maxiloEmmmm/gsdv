@@ -106,7 +106,6 @@ impl GsdvGuiApp {
             let fonts = self.math_rasters.fonts();
             let tx = self.app_event_tx.clone();
             let ctx = ctx.clone();
-            let repaint_controller = self.repaint_controller.clone();
             // 分离任务：句柄丢弃不影响运行，结果经事件回来。
             drop(gsdv_core::task::spawn_blocking_on(
                 &self.ctl.workspace.background_runtime,
@@ -116,7 +115,6 @@ impl GsdvGuiApp {
                         key: request.key,
                         raster,
                     });
-                    repaint_controller.request_repaint(&ctx);
                 },
             ));
         }

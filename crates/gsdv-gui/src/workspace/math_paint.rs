@@ -145,11 +145,6 @@ impl<'a, T> MathPaint<'a, T> {
         self.requests.into_inner()
     }
 
-    /// 字形图集的 transfer function（公式的光栅参数用它）。示例：亮色主题 -> 全局 style 的值。
-    pub(crate) fn transfer(&self) -> FontColorTransferFunction {
-        self.transfer
-    }
-
     /// 缓存里 `key` 的光栅结果（记下这一 pass 用过）。示例：图已光栅成太大 -> `Some(TooLarge { .. })`。
     pub(crate) fn raster(&self, key: &RasterKey) -> Option<&'a Raster> {
         self.rasters.get(key, self.pass)

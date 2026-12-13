@@ -107,10 +107,10 @@ impl GsdvGuiApp {
                     }));
             }
             OutlineAction::AttachDirectory => {
-                self.attach_outline_directory_from_dialog(ctx);
+                self.attach_outline_directory_from_dialog();
             }
             OutlineAction::RemoveAttachedDirectory(path) => {
-                self.remove_attached_outline_directory(ctx, path);
+                self.remove_attached_outline_directory(path);
             }
             OutlineAction::Rename(path) => {
                 let name = path
@@ -140,7 +140,7 @@ impl GsdvGuiApp {
                 );
             }
             OutlineAction::Reveal(path) => {
-                self.reveal_path(ctx, path);
+                self.reveal_path(path);
             }
             OutlineAction::ToggleFavorite(path) => {
                 self.toggle_outline_favorite(path);
@@ -150,7 +150,7 @@ impl GsdvGuiApp {
     }
 
     /// 选择一个外部目录并挂到当前 workspace outline。
-    pub(super) fn attach_outline_directory_from_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn attach_outline_directory_from_dialog(&mut self) {
         let start_dir = self
             .ctl
             .current_workspace()
@@ -188,7 +188,7 @@ impl GsdvGuiApp {
     }
 
     /// 从当前 workspace outline 移除附加目录记录，不删除目录本身。
-    pub(super) fn remove_attached_outline_directory(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(super) fn remove_attached_outline_directory(&mut self, path: PathBuf) {
         let Some(workspace) = self.ctl.current_workspace_mut() else {
             return;
         };
@@ -301,7 +301,7 @@ impl GsdvGuiApp {
     }
 
     /// 粘贴上次请求之后的 Markdown diff 上下文到当前 Agent 输入。
-    pub(super) fn paste_recent_markdown_diffs_to_agent(&mut self, ctx: &egui::Context) {
+    pub(super) fn paste_recent_markdown_diffs_to_agent(&mut self) {
         let Some(workspace) = self.ctl.current_workspace() else {
             return;
         };
@@ -320,7 +320,7 @@ impl GsdvGuiApp {
         }
         let since_ms = self.markdown_diff_paste_since_ms;
         self.markdown_diff_paste_since_ms = u128::from(gsdv_core::file_sink::now_ms());
-        self.spawn_recent_markdown_diff_prompt_task(ctx, workspace_root, recent_paths, since_ms);
+        self.spawn_recent_markdown_diff_prompt_task(workspace_root, recent_paths, since_ms);
     }
 
     /// 生成最近访问 Markdown modal 使用的 outline tree。
@@ -426,7 +426,7 @@ impl GsdvGuiApp {
         });
     }
 
-    pub(super) fn reveal_path(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(super) fn reveal_path(&mut self, path: PathBuf) {
         let absolute = self.resolve_outline_target(&path);
         self.ctl.spawn_reveal_path_task(absolute);
     }
@@ -446,5 +446,3 @@ impl GsdvGuiApp {
             .unwrap_or_else(|| path.to_path_buf())
     }
 }
-
-pub(super) use shared::document::*;

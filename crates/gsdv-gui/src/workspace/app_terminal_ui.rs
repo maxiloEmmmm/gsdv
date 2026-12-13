@@ -4,7 +4,6 @@
 
 use super::*;
 use egui_antd as ant;
-pub(super) use gsdv_core::workspace::model::files::helix_spec_needs_spawn;
 
 /// 返回终端启动中提示，适用于 host 异步创建但还没返回结果的窗口。
 pub(super) fn terminal_pending_message_for_kind(kind: TerminalSurfaceKind) -> &'static str {
@@ -96,14 +95,14 @@ impl GsdvGuiApp {
             self.agent_terminal_host_surface(ui, slot, None, false);
             return;
         }
-        self.ensure_terminal_host(ui.ctx(), kind);
+        self.ensure_terminal_host(kind);
         // The drawer owns keys only when it was on top at the input snapshot.
         let accept_input = kind == TerminalSurfaceKind::Workspace
             && matches!(self.frame_input_layer, Some((_, LayerKind::Terminal)))
             && !self.suppress_default_agent_input;
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         let request_focus = accept_input;
-        self.respawn_exited_terminal_host(ui.ctx(), kind);
+        self.respawn_exited_terminal_host(kind);
         let agent_slot = self
             .ctl
             .workspace
@@ -230,7 +229,7 @@ impl GsdvGuiApp {
             });
         }
         if let Some(reply) = quick_reply {
-            self.submit_agent_quick_reply(ui.ctx(), &agent_slot, reply);
+            self.submit_agent_quick_reply(&agent_slot, reply);
         }
         if let Some(output) = host_output
             && let Some(click) = output.output_click
@@ -281,7 +280,7 @@ impl GsdvGuiApp {
         let agent_shortcut_scope = self.agent_terminal_shortcut_scope();
         // 面板里的 mermaid 图拿着键盘时不抢回焦点；终端没焦点也就不读按键（见 `DesktopTerminal::ui`）。
         let request_focus = accept_input && !self.agent_terminal_yields_to_panel_diagram(ui.ctx());
-        self.respawn_exited_agent_terminal_host(ui.ctx(), &agent_slot);
+        self.respawn_exited_agent_terminal_host(&agent_slot);
         let spawn_key = TerminalSpawnKey {
             ws: self.ctl.active_workspace_id(),
             workspace_path: self
@@ -389,7 +388,7 @@ impl GsdvGuiApp {
             });
         }
         if let Some(reply) = quick_reply {
-            self.submit_active_agent_quick_reply(ui.ctx(), reply);
+            self.submit_active_agent_quick_reply(reply);
         }
         if let Some(action) = agent_tab_action {
             self.ctl.handle_agent_tab_action(action);
@@ -466,17 +465,13 @@ impl GsdvGuiApp {
         ctx.copy_text(text);
     }
 
-    pub(super) fn ensure_terminal_host(&mut self, ctx: &egui::Context, kind: TerminalSurfaceKind) {
+    pub(super) fn ensure_terminal_host(&mut self, kind: TerminalSurfaceKind) {
         self.ctl
             .spawn_terminal_host_for_workspace(self.ctl.active_workspace(), kind);
     }
 
     /// Recreates a terminal host after its child process exits.
-    pub(super) fn respawn_exited_terminal_host(
-        &mut self,
-        ctx: &egui::Context,
-        kind: TerminalSurfaceKind,
-    ) {
+    pub(super) fn respawn_exited_terminal_host(&mut self, kind: TerminalSurfaceKind) {
         let agent_slot = self
             .ctl
             .workspace
@@ -536,11 +531,7 @@ impl GsdvGuiApp {
     }
 
     /// Recreates one Agent terminal host after its child process exits.
-    pub(super) fn respawn_exited_agent_terminal_host(
-        &mut self,
-        ctx: &egui::Context,
-        agent_slot: &AgentSlotId,
-    ) {
+    pub(super) fn respawn_exited_agent_terminal_host(&mut self, agent_slot: &AgentSlotId) {
         let Some(hosts) = self
             .ctl
             .workspace
@@ -672,26 +663,17 @@ impl GsdvGuiApp {
     }
 
     /// 向当前 Agent slot 直接提交一条快捷回复。
-    pub(super) fn submit_active_agent_quick_reply(
-        &mut self,
-        ctx: &egui::Context,
-        text: &str,
-    ) -> bool {
+    pub(super) fn submit_active_agent_quick_reply(&mut self, text: &str) -> bool {
         let Some(slot_id) = self.ctl.focused_agent_slot(self.ctl.active_workspace()) else {
             return false;
         };
-        self.submit_agent_quick_reply(ctx, &slot_id, text)
+        self.submit_agent_quick_reply(&slot_id, text)
     }
 
     /// 向指定 Agent slot 直接提交一条快捷回复。
     ///
     /// 适用场景：Workflow Agent 不属于普通网格焦点。例：右键“继续” -> 当前 Workflow slot。
-    fn submit_agent_quick_reply(
-        &mut self,
-        ctx: &egui::Context,
-        slot_id: &AgentSlotId,
-        text: &str,
-    ) -> bool {
+    fn submit_agent_quick_reply(&mut self, slot_id: &AgentSlotId, text: &str) -> bool {
         self.ctl
             .ensure_agent_terminal_host(self.ctl.active_workspace(), slot_id);
         let active_index = self.ctl.active_workspace();
@@ -714,5 +696,3 @@ impl GsdvGuiApp {
         true
     }
 }
-
-pub(super) use shared::terminal_ui::*;

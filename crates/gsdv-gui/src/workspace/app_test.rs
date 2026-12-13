@@ -1,12 +1,15 @@
 use super::*;
-use crate::workspace::app::app_commands::normalize_helix_current_hook_data;
 use crate::workspace::app::app_dialogs::recent_helix_target_label;
-use crate::workspace::app::app_terminal_ui::helix_spec_needs_spawn;
+use crate::workspace::app::app_input::read_base_route_command_for_input;
 use crate::workspace::data::{
     OutlineRootKind, SubagentViewData, WorkflowAgentTarget, WorkflowAgentTargetKind,
 };
-use crate::workspace::hook;
+use gsdv_core::hook;
 use gsdv_core::workflow::WorkflowAgentBinding;
+use gsdv_core::workspace::controller::commands::normalize_helix_current_hook_data;
+use gsdv_core::workspace::extra_tools::{ExtraToolType, parse_extra_tool_metadata};
+use gsdv_core::workspace::model::files::helix_spec_needs_spawn;
+use std::{env, thread};
 
 /// Builds the default single main-agent row that loaded workspaces start with.
 fn test_agent_rows() -> Vec<crate::workspace::data::AgentRowViewData> {
@@ -1017,7 +1020,7 @@ fn ui_command_reader_keeps_event_consumption_separate_from_routing() {
     let input = key_input(egui::Key::T, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false),
         Some(UiCommand::ToggleWorkspaceTerminal)
     );
 }
@@ -1029,7 +1032,7 @@ fn ui_command_reader_accepts_editor_preview_toggle_shortcut() {
     let input = key_input(egui::Key::E, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false),
         Some(UiCommand::ToggleMarkdownEditorPreview)
     );
 }
@@ -1049,7 +1052,7 @@ fn editor_preview_toggle_shortcut_uses_event_modifiers_before_text_routing() {
     input.events.push(egui::Event::Text("e".to_string()));
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
+        read_ui_command(&input, false, false, false),
         Some(UiCommand::ToggleMarkdownEditorPreview)
     );
 }
@@ -1058,12 +1061,9 @@ fn editor_preview_toggle_shortcut_uses_event_modifiers_before_text_routing() {
 fn ui_command_reader_does_not_consume_escape_without_closeable_layer() {
     let input = key_input(egui::Key::Escape, egui::Modifiers::NONE);
 
+    assert_eq!(read_ui_command(&input, false, false, false), None);
     assert_eq!(
-        read_ui_command(&input, false, false, false, false, false),
-        None
-    );
-    assert_eq!(
-        read_ui_command(&input, true, false, false, false, false),
+        read_ui_command(&input, true, false, false),
         Some(UiCommand::CloseTopLayer)
     );
 }
@@ -1075,21 +1075,18 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     let input = key_input(egui::Key::X, modifiers);
 
     assert_eq!(
-        read_ui_command(&input, false, false, false, true, false),
+        read_ui_command(&input, false, true, false),
         Some(UiCommand::ToggleHelix)
     );
 
     let mut cut_input = egui::InputState::default();
     cut_input.events.push(egui::Event::Cut);
-    assert_eq!(
-        read_ui_command(&cut_input, false, false, false, true, false),
-        None
-    );
+    assert_eq!(read_ui_command(&cut_input, false, true, false), None);
 
     let mut cut_key_input = key_input(egui::Key::X, modifiers);
     cut_key_input.events.insert(0, egui::Event::Cut);
     assert_eq!(
-        read_ui_command(&cut_key_input, false, false, false, true, false),
+        read_ui_command(&cut_key_input, false, true, false),
         Some(UiCommand::ToggleHelix)
     );
 
@@ -1097,7 +1094,7 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     cut_only_input.modifiers = modifiers;
     cut_only_input.events.push(egui::Event::Cut);
     assert_eq!(
-        read_ui_command(&cut_only_input, false, false, false, true, false),
+        read_ui_command(&cut_only_input, false, true, false),
         Some(UiCommand::ToggleHelix)
     );
 
@@ -1105,7 +1102,7 @@ fn helix_shortcut_uses_key_chord_not_text_cut_event() {
     mac_cmd_modifiers.mac_cmd = true;
     let mac_cmd_input = key_input(egui::Key::X, mac_cmd_modifiers);
     assert_eq!(
-        read_ui_command(&mac_cmd_input, false, false, false, true, false),
+        read_ui_command(&mac_cmd_input, false, true, false),
         Some(UiCommand::ToggleHelix)
     );
 }
@@ -1164,12 +1161,18 @@ fn base_route_consumes_route_switching_shortcuts_before_agent_tab() {
         modifiers.alt = true;
         let input = key_input(key, modifiers);
 
-        assert_eq!(app.read_base_route_command(&input), Some(command));
+        assert_eq!(
+            read_base_route_command_for_input(&input, app.app_fullscreen),
+            Some(command)
+        );
     }
 
     let mut input = egui::InputState::default();
     input.events.push(egui::Event::Cut);
-    assert_eq!(app.read_base_route_command(&input), None);
+    assert_eq!(
+        read_base_route_command_for_input(&input, app.app_fullscreen),
+        None
+    );
 }
 
 /// 验证 Cmd/Alt+Z 可以切换 Outline 和 Work-flow tab。
@@ -1316,7 +1319,7 @@ fn base_route_switches_active_workspace_from_physical_num1() {
         let input = physical_key_input(egui::Key::Exclamationmark, egui::Key::Num1, modifiers);
 
         assert_eq!(
-            app.read_base_route_command(&input),
+            read_base_route_command_for_input(&input, app.app_fullscreen),
             Some(UiCommand::SwitchActiveWorkspace)
         );
     }
@@ -2821,7 +2824,7 @@ fn helix_toggle_closes_drawer() {
     });
     app.ctl.set_layer(LayerKind::Helix, Some(AppLayer::Helix));
 
-    app.toggle_helix_drawer(&egui::Context::default());
+    app.toggle_helix_drawer();
 
     assert!(!app.ctl.helix_drawer_is_open());
 }
@@ -2858,19 +2861,6 @@ fn terminal_error_hint_matches_surface_kind() {
         super::app_terminal_ui::terminal_error_hint_for_kind(TerminalSurfaceKind::Helix),
         "Check that the Helix executable `hx` is available."
     );
-}
-
-/// 取出事件循环里已排队的全部 AppEvent（测试中代替 `mpsc::Receiver::try_iter`）。
-fn collect_app_events(events: &mut uiloop::Runtime<AppEvent>) -> Vec<AppEvent> {
-    struct Collect(Vec<AppEvent>);
-    impl uiloop::Handler<AppEvent> for Collect {
-        fn handle(&mut self, event: AppEvent, _ctx: &mut uiloop::Ctx<'_, AppEvent>) {
-            self.0.push(event);
-        }
-    }
-    let mut collect = Collect(Vec::new());
-    events.drain(&mut collect, Duration::from_secs(1));
-    collect.0
 }
 
 /// 大图的场景（布局 + 细分）走后台：`BuildScene` 命令标记进行中，`ChartSceneReady` 只换入；

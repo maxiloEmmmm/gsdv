@@ -5,37 +5,11 @@
 
 use super::*;
 
-/// egui 截图请求的用途。
-#[derive(Debug, Clone)]
-pub(super) enum ScreenshotPurpose {
-    /// 普通截图：落盘并复制到剪贴板。
-    UserCapture {
-        /// 截图落盘路径。
-        path: PathBuf,
-    },
-}
-
 impl GsdvGuiApp {
-    /// 处理 input runtime 投递的截图结果。
+    /// 处理截图回调投递的结果：复制图片到剪贴板，并在后台落盘。
+    ///
+    /// 示例：`gsdv-…-agent-shortcut-1.png` + 窗口图像 -> 剪贴板有图，稍后 `ScreenshotSaved`。
     pub(super) fn handle_screenshot_captured(
-        &mut self,
-        ctx: &egui::Context,
-        purpose: Option<ScreenshotPurpose>,
-        image: Arc<egui::ColorImage>,
-    ) {
-        match purpose {
-            Some(ScreenshotPurpose::UserCapture { path }) => {
-                self.save_user_screenshot_capture(ctx, path, image);
-            }
-            None => {
-                let path = self.next_screenshot_path("event");
-                self.save_user_screenshot_capture(ctx, path, image);
-            }
-        }
-    }
-
-    /// 保存用户显式触发的截图，并复制图片到剪贴板。
-    fn save_user_screenshot_capture(
         &self,
         ctx: &egui::Context,
         path: PathBuf,
@@ -79,19 +53,15 @@ impl GsdvGuiApp {
     pub(super) fn request_egui_screenshot(&mut self, ctx: &egui::Context, source: &str) {
         let path = self.next_screenshot_path(source);
         let tx = self.app_event_tx.clone();
-        let purpose = ScreenshotPurpose::UserCapture { path };
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
             egui::ScreenshotCallback::new(move |image| {
-                let _ = tx.send(AppEvent::ScreenshotCaptured {
-                    purpose: Some(purpose),
-                    image,
-                });
+                let _ = tx.send(AppEvent::ScreenshotCaptured { path, image });
             }),
         ));
         self.ctl.request_app_repaint();
     }
 
-    pub(super) fn next_screenshot_path(&mut self, source: &str) -> PathBuf {
+    fn next_screenshot_path(&mut self, source: &str) -> PathBuf {
         self.screenshot_sequence = self.screenshot_sequence.saturating_add(1);
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)

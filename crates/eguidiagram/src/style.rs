@@ -348,7 +348,7 @@ impl Style {
 
     /// 字号角色（正文、小字、标题）：按 `font_size` 在 `f32` 里换算（`em × 0.86`、`em × 1.3`）。
     /// 布局（`diagram::metrics::Measured`）把它写进几何，绘制与测量再按 [`Style::font_px`] 取回同一个 `f32`。
-    /// 为什么用 `f32`：迁移前 egui 一侧一直按 `f32` 算档位，`f64` 的乘积在多数 em 下差一个 ulp。
+    /// 为什么用 `f32`：egui 绘制按 `f32` 取字号，`f64` 的乘积在多数 em 下差一个 ulp，测量与绘制会对不上。
     ///
     /// 示例：`font_size 16` -> 16 / 13.76 / 20.8（`f32` 乘积）。
     pub fn fonts(&self) -> FontRoles {

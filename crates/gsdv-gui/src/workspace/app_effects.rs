@@ -61,10 +61,12 @@ impl GsdvGuiApp {
                         .push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
                 }
                 Effect::Theme(mode) => theme::set_mode(ctx, mode),
-                Effect::WakeAfter(delay) => self.schedule_timed_update(ctx, delay),
+                // The store deadline is already in `next_update_delay`, which batch_end and
+                // finish_update_frame hand to the event loop: no second wake-up path.
+                Effect::WakeAfter(_) => {}
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::WorkspaceOpened(_) => {
-                    self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone())
+                    self.spawn_runtime_fonts_apply_task(self.font_settings.clone())
                 }
                 Effect::WorkspaceReset(ws) | Effect::WorkspaceClosed { ws, .. } => {
                     self.outline_tree_rects.remove(&ws);

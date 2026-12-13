@@ -5,7 +5,7 @@
 //!   （见 `markdown_diagram`）。布局与宽度、主题无关（GUI 按宽度整体缩放），按（语言、源码、字体）缓存，只改
 //!   其他段落时不重排。g6 图另外留下图模型（[`G6Model`]），交互里的拖动 / 折叠在后台重排（[`RelayoutJob`]）。
 //! - 绘制：[`paint`] 用主题派生的配色（白 / 深色表面、`#2563EB` 主色）调 `eguidiagram::paint`；浏览控件走 GPU
-//!   （`eguidiagram::gpu::show` / `graph_view::show_graph`，没有设备时 CPU）。
+//!   （`eguidiagram::gpu::show_response` / `graph_view::show_graph`，没有设备时 CPU）。
 
 use crate::workspace::theme::{self, ThemeMode};
 use eframe::egui::{self, FontFamily, Painter, vec2};
