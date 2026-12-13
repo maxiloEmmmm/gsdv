@@ -555,3 +555,116 @@ fn add_subagent_select_and_scroll_in_a_short_window() {
     frame(&mut app, escape());
     assert!(app.active_app_dialog().is_none());
 }
+
+/// Shared dialog skeletons paint their labels and route buttons. Example: typing edits the
+/// workflow draft in place; Cancel closes a confirm without a command.
+#[test]
+fn shared_dialog_forms_edit_drafts_and_close_on_cancel() {
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        active_workspace: 0,
+        workspaces: vec![test_workspace()],
+        rail_collapsed: false,
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+    });
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    app.ctl.app_language = AppLanguage::English;
+    let frame = |app: &mut GsdvGuiApp, events| {
+        overlay_output(
+            app,
+            &ctx,
+            events,
+            egui::Modifiers::NONE,
+            egui::vec2(1024.0, 768.0),
+        )
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            Some((
+                text.galley.text().to_owned(),
+                text.visual_bounding_rect().center(),
+            ))
+        })
+        .collect::<Vec<_>>()
+    };
+    let center = |labels: &[(String, egui::Pos2)], label: &str| {
+        labels
+            .iter()
+            .find(|(name, _)| name == label)
+            .unwrap_or_else(|| panic!("missing {label} in {labels:?}"))
+            .1
+    };
+    let click = |app: &mut GsdvGuiApp, pos| {
+        frame(app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        frame(app, vec![])
+    };
+
+    // Workflow key form: context row, focused key input edited in place.
+    app.ctl
+        .set_active_app_dialog(Some(AppDialog::WorkflowRenameTask {
+            task_path: PathBuf::from("/tmp/spec/ps/api/task-build.md"),
+            key: "build".into(),
+        }));
+    frame(&mut app, vec![]);
+    let labels = frame(&mut app, vec![]);
+    for label in ["Rename workflow task", "TASK", "KEY", "Save", "Cancel"] {
+        center(&labels, label);
+    }
+    frame(&mut app, vec![egui::Event::Text("x".into())]);
+    frame(&mut app, vec![]);
+    assert!(
+        matches!(app.active_app_dialog(), Some(AppDialog::WorkflowRenameTask { key, .. }) if key == "buildx"),
+        "workflow draft not edited in place"
+    );
+    let labels = frame(&mut app, vec![]);
+    click(&mut app, center(&labels, "Cancel"));
+    assert!(app.active_app_dialog().is_none());
+
+    // Confirm skeleton: the first button is rightmost; Cancel closes without a command.
+    app.ctl.set_active_app_dialog(Some(AppDialog::DeletePath {
+        path: PathBuf::from("docs/a.md"),
+        is_dir: false,
+    }));
+    frame(&mut app, vec![]);
+    let labels = frame(&mut app, vec![]);
+    center(&labels, "Delete markdown file?");
+    assert!(center(&labels, "Delete").x > center(&labels, "Cancel").x);
+    click(&mut app, center(&labels, "Cancel"));
+    assert!(app.active_app_dialog().is_none());
+
+    // Work-dir form: the Code variant keeps its own labels.
+    app.ctl
+        .set_active_app_dialog(Some(AppDialog::SetAgentHelixWorkDir {
+            index: 0,
+            slot: AgentSlotId::Main,
+            work_dir: String::new(),
+        }));
+    frame(&mut app, vec![]);
+    let labels = frame(&mut app, vec![]);
+    for label in [
+        "Code work-dir",
+        "CODE WORK-DIR (OPTIONAL)",
+        "Choose...",
+        "Save",
+    ] {
+        center(&labels, label);
+    }
+    click(&mut app, center(&labels, "Cancel"));
+    assert!(app.active_app_dialog().is_none());
+}

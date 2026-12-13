@@ -59,11 +59,11 @@ runtime (`app_input.rs`), off the drain:
   was snapshotted: image gallery, dialogs (App / Quick), extra tools, notifications,
   Helix drawer, workspace terminal drawer, Live Panel. A layer that owns the keyboard
   consumes or suppresses the key; it does not fall through to the workspace route.
+- In an NMK workspace only a short list of global commands is read; the NMK fields keep
+  their native editing keys.
 - With no owning layer, `read_base_route_command_for_input` handles global
   route-switching shortcuts (workspace terminal, notifications, agent/markdown toggle,
   Helix drawer, workspace switching). If it returns a command, that command wins.
-- In an NMK workspace only a short list of global commands is read; the NMK fields keep
-  their native editing keys.
 - Otherwise `input_runtime_workspace_route_action` dispatches by center mode: Agent or
   Editor / Preview.
 - Agent mode owns its embedded terminal: it decides whether a shortcut is consumed
