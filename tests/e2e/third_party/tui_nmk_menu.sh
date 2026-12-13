@@ -157,7 +157,7 @@ begin
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{tmp}/providers", 'LANG=en_US.UTF-8',
-         'TERM=xterm-256color', 'GSDV_NMK_WORKTREES=0']
+         'TERM=xterm-256color']
   env[env.index { |item| item.start_with?('PATH=') }] = "PATH=#{bin}" if git_entry
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '240', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
@@ -495,7 +495,7 @@ begin
   providers = File.join(tmp, 'reply-providers')
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
          "GSDV_STORE_PATH=#{reply_store}", "NMK_FIXTURE_DIR=#{providers}", 'LANG=en_US.UTF-8',
-         'TERM=xterm-256color', 'GSDV_NMK_WORKTREES=0']
+         'TERM=xterm-256color']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '200', '-y', '48', '-c', workspace, '-s', 'menu', "exec #{command}")
   repo_control = '[ ▤ ] >_'
