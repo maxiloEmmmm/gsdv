@@ -10,9 +10,9 @@ impl WorkspaceController {
         let Some(delay) = self.next_workspace_store_save_delay() else {
             return;
         };
+        // 未到期或写入中：截止时间已在 `next_update_delay` 里，由前端事件循环唤醒。
         if !delay.is_zero() {
             crate::perf_log::count("app.schedule_timed_update.store_debounce");
-            self.push_effect(Effect::WakeAfter(delay));
             return;
         }
         if self.workspace_store_save_pending
@@ -25,7 +25,6 @@ impl WorkspaceController {
             // 不能直接再开保存：短时间多次修改会把 writer 打爆。
             // 防止回归：大量 UI 状态变化导致同一 store 快照重复写盘。
             crate::perf_log::count("app.schedule_timed_update.store_in_flight");
-            self.push_effect(Effect::WakeAfter(WORKSPACE_STORE_SAVE_DEBOUNCE));
             return;
         }
         self.workspace.workspace_store_dirty_at = None;

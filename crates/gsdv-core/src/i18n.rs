@@ -360,7 +360,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Delete Failed" => "删除失败",
         "Cannot delete an outline root." => "不能删除 outline 根目录。",
         "Close workspace?" => "关闭工作区？",
-        "This workspace no longer exists." => "这个工作区已不存在。",
         "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted." => {
             "这会从 gsdv 移除该工作区，并删除 ~/.gsdv/workspaces/<workspace-hash>/memo.md 下的工作区备忘文件。项目目录本身不会被删除。"
         }
@@ -1117,7 +1116,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Delete Failed" => "削除に失敗しました",
         "Cannot delete an outline root." => "outline のルートは削除できません。",
         "Close workspace?" => "ワークスペースを閉じますか？",
-        "This workspace no longer exists." => "このワークスペースは存在しません。",
         "This removes the workspace from gsdv and deletes its workspace memo file under ~/.gsdv/workspaces/<workspace-hash>/memo.md. The project directory itself is not deleted." => {
             "gsdv からこのワークスペースを削除し、~/.gsdv/workspaces/<workspace-hash>/memo.md のメモファイルも削除します。プロジェクトディレクトリ自体は削除されません。"
         }

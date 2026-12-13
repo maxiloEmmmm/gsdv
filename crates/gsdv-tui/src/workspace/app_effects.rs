@@ -29,8 +29,6 @@ impl WorkspaceApp {
                 }
                 Effect::NmkModels(path) => self.open_nmk_settings_table(&path),
                 Effect::Theme(mode) => theme::set_mode(mode),
-                // TuiLoop::batch_end registers pending deadlines with uiloop.
-                Effect::WakeAfter(_) => {}
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::WorkspaceClosed { position, .. } => {
                     // Index-addressed native forms and confirmations follow the closed tab.

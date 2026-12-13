@@ -1199,9 +1199,6 @@ fn egui_repaint_cause_label(cause: &egui::RepaintCause) -> &'static str {
 }
 
 #[cfg(test)]
-#[path = "app_panel_test.rs"]
-mod app_panel_test;
-#[cfg(test)]
 #[path = "app_test.rs"]
 mod app_test;
 #[cfg(test)]
