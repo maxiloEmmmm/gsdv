@@ -25,16 +25,6 @@ const WORKSPACE_RECONNECT_MAX_DELAY_MS = 8000;
 const REMOTE_SHELL_VIEWPORT_HEIGHT_VAR = "--remote-shell-viewport-height";
 const SESSION_ROW_ESTIMATE_PX = 72;
 const SESSION_ROW_OVERSCAN = 6;
-/**
- * Session view palette, exposed to CSS as the --remote-terminal-* variables.
- */
-const DEFAULT_TERMINAL_PALETTE = {
-  foreground: "#e5e7eb",
-  background: "#0b0d10",
-  cursor: "#f8fafc",
-  muted: "#8b929c",
-  primary: "#3b82f6",
-};
 
 /**
  * Renders the remote terminal page layout.
@@ -537,7 +527,7 @@ export default defineComponent({
         selectAgent(first.workspace, first.row, first.col, first.agent);
       } else {
         activeTabId.value = null;
-        renderActiveTerminal();
+        refreshTabs();
       }
     }
 
@@ -562,7 +552,7 @@ export default defineComponent({
         selectAgent(first.workspace, first.row, first.col, first.agent);
       } else {
         activeTabId.value = null;
-        renderActiveTerminal();
+        refreshTabs();
       }
     }
 
@@ -650,7 +640,6 @@ export default defineComponent({
         hasLoadedInitialSession: false,
         decoder: new TextDecoder(),
         lineBuffer: "",
-        palette: { ...DEFAULT_TERMINAL_PALETTE },
         status: "Connecting to agent session...",
         error: "",
         draft: "",
@@ -674,38 +663,14 @@ export default defineComponent({
     }
 
     /**
-     * Clears terminal state before a fresh agent snapshot arrives.
-     */
-    function clearTerminal(tab, message) {
-      tab.events = [];
-      tab.eventIndexes = new Map();
-      tab.eventSerial = 0;
-      tab.questionnaireResults = new Map();
-      tab.pendingInputs = [];
-      tab.localInputSerial = 0;
-      tab.sessionActivity = null;
-      tab.decoder = new TextDecoder();
-      tab.lineBuffer = "";
-      tab.seek = 0;
-      tab.historyStartSeek = 0;
-      tab.historyLoading = false;
-      tab.historyError = "";
-      tab.initialEndSeek = 0;
-      tab.initialLoading = true;
-      tab.hasLoadedInitialSession = false;
-      tab.followOutput = true;
-      tab.scrollTop = 0;
-      tab.error = "";
-      tab.status = message;
-      refreshTabs();
-    }
-
-    /**
-     * Clears rendered history while preserving the current stream cursor.
+     * Empties a tab's rendered session, for a fresh load or after /clear.
      *
-     * Example: successful /clear at seek 42 -> empty view still reading from 42.
+     * A fresh load rewinds the stream cursor and shows the loading state;
+     * keepCursor keeps reading from the current seek.
+     * Example: (tab at seek 42, "Loading agent session...") -> empty view reading from 0.
+     * Example: (tab at seek 42, after /clear, { keepCursor: true }) -> empty view still reading from 42.
      */
-    function clearSessionView(tab, message) {
+    function resetSession(tab, message, { keepCursor = false } = {}) {
       tab.events = [];
       tab.eventIndexes = new Map();
       tab.eventSerial = 0;
@@ -715,11 +680,15 @@ export default defineComponent({
       tab.sessionActivity = null;
       tab.decoder = new TextDecoder();
       tab.lineBuffer = "";
+      if (!keepCursor) {
+        tab.seek = 0;
+        tab.initialEndSeek = 0;
+      }
       tab.historyStartSeek = 0;
       tab.historyLoading = false;
       tab.historyError = "";
-      tab.initialLoading = false;
-      tab.hasLoadedInitialSession = true;
+      tab.initialLoading = !keepCursor;
+      tab.hasLoadedInitialSession = keepCursor;
       tab.followOutput = true;
       tab.scrollTop = 0;
       tab.error = "";
@@ -941,7 +910,7 @@ export default defineComponent({
         tab.error = "";
         refreshTabs();
       } else {
-        clearTerminal(tab, "Connecting to agent session...");
+        resetSession(tab, "Connecting to agent session...");
       }
 
       const socket = new WebSocket(agentOutputUrl(tab));
@@ -1069,7 +1038,7 @@ export default defineComponent({
         !Number.isSafeInteger(seek) ||
         seek !== tab.seek;
       if (resetsSessionView) {
-        clearTerminal(tab, "Loading agent session...");
+        resetSession(tab, "Loading agent session...");
         tab.sessionId = sessionId;
         tab.seek = Number.isSafeInteger(seek) ? seek : 0;
         tab.historyStartSeek = tab.seek;
@@ -1539,7 +1508,7 @@ export default defineComponent({
         if (text === "/clear") {
           tab.awaitingSessionReset = true;
           tab.clearedSessionId = tab.sessionId;
-          clearSessionView(tab, "Waiting for the next prompt...");
+          resetSession(tab, "Waiting for the next prompt...", { keepCursor: true });
         }
         refreshTabs();
         return true;
@@ -1815,33 +1784,6 @@ export default defineComponent({
     }
 
     /**
-     * Returns the palette used by the currently rendered terminal tab.
-     */
-    function activeTerminalPalette() {
-      return activeTab()?.palette ?? DEFAULT_TERMINAL_PALETTE;
-    }
-
-    /**
-     * Exposes the active terminal palette as CSS custom properties.
-     */
-    function remotePaletteStyle(palette) {
-      return {
-        "--remote-terminal-fg": palette.foreground,
-        "--remote-terminal-bg": palette.background,
-        "--remote-terminal-cursor": palette.cursor,
-        "--remote-terminal-muted": palette.muted,
-        "--remote-terminal-primary": palette.primary,
-      };
-    }
-
-    /**
-     * Renders the currently active tab into the shared terminal output node.
-     */
-    function renderActiveTerminal() {
-      refreshTabs();
-    }
-
-    /**
      * Activates one open browser tab without opening duplicate sockets.
      */
     function activateAgentTab(tabId) {
@@ -1851,7 +1793,7 @@ export default defineComponent({
       activeTabId.value = tabId;
       const tab = activeTab();
       nextTick(async () => {
-        renderActiveTerminal();
+        refreshTabs();
         sessionVirtualizer.value.measure();
         await renderSessionMermaid(terminalOutputElement.value);
         if (terminalShouldFollowOutput(tab)) {
@@ -1925,7 +1867,7 @@ export default defineComponent({
         activeTabId.value = next?.id ?? null;
         nextTick(() => {
           const active = activeTab();
-          renderActiveTerminal();
+          refreshTabs();
           if (terminalShouldFollowOutput(active)) {
             scrollTerminalToBottom(active);
           } else {
@@ -2340,7 +2282,7 @@ export default defineComponent({
       observeVisualViewportSize();
       loadWorkspaceTree();
       connectWorkspaceSocket();
-      renderActiveTerminal();
+      refreshTabs();
     });
     onBeforeUnmount(cleanupRemoteShell);
 
@@ -2351,7 +2293,6 @@ export default defineComponent({
       const tab = activeTab();
       const binding = tab?.binding ?? null;
       const terminalBanner = tab?.error || (tab?.status === "dis" ? "dis" : "");
-      const palette = activeTerminalPalette();
       return (
       <div
         class={{
@@ -2360,7 +2301,6 @@ export default defineComponent({
           "remote-shell--spotlight-collapsed":
             spotlightMode.value && spotlightSidebarCollapsed.value,
         }}
-        style={remotePaletteStyle(palette)}
       >
         {spotlightMode.value ? (
           <aside class="remote-shell__spotlight-sidebar">

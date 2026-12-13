@@ -1,6 +1,6 @@
 # NMK 多仓库设计
 
-状态：设计稿，待用户拍板第 7 节后实施。工作区以 `WorkspaceId` 标识（按 controller M2 完成后的形态写）。代码位置相对 `crates/gsdv-core/src/`。
+状态：已实施（第 7 节按第 8 节拍板，第 9 节各阶段均已落地，之后的修订见第 10–22 节）；现行协议以 [nmk-workflow.md](nmk-workflow.md) 为准。第 1 节的行号是设计时的代码位置。工作区以 `WorkspaceId` 标识（按 controller M2 完成后的形态写）。代码位置相对 `crates/gsdv-core/src/`。
 
 贯穿示例：工作区 `/w/zettos`（不是 git 仓库）；仓库 `core/zettos-build`、`svc/zettos-task`；协同 task `zettos-task#a1b2/c3d4`（意图 `upload-retry`）引用 `zettos-build#c77e01` 与 `zettos-task#k3f9aa`；变更 c90（c77e01）、c91（k3f9aa，目标分支 `release/3.2`）；默认分支 `main`。
 
@@ -471,7 +471,7 @@ agent_env(kind=Agent, workspace)
 run_with_input(payload{hook_event_name: "UserPromptSubmit", prompt: "ok"})   // 普通 agent（没有 NMK token）
   新增：转发 Command::AgentPrompt{agent: $GSDV_AGENT_ID, prompt}            // Claude 的用户原文
 
--> crates/gsdv-core/src/workspace/spec_agent.rs（新增）
+-> crates/gsdv-core/src/workspace/nmk/spec_agent.rs（新增）
 func observe_input(ws=WorkspaceId(3), agent="a2", keys=[o,k,Enter], busy=false)
   line = inputs["a2"].feed(keys)                                 // 复用 workspace/nmk/draft.rs 的 Input 行缓冲
   Enter && !busy -> candidates["a2"] = Candidate{ at: now, text: "ok", reliable: true }
@@ -568,7 +568,7 @@ func render(profiles)
 | 类别 | 内容 |
 |---|---|
 | 删除 | `workflow::new_workflow_root`（工作区根占位）及 controller 的回退分支；`discover_nested_git_repo_paths(_in)`；`nmk_git::repo_root(workspace)` 的所有调用；`NmkTrunk` 与 `NmkState.trunk`、`integration`（转为按车道）；`TRUNK_ACTOR` 暂停、`Landed::Switched`、`Advanced::Switched`；`migrate.rs` preflight 中的「工作区根是仓库 / 分离 HEAD / 记 D3 主干」；只有一份的 `shared_dirty`；`lane.rs` 的 `SPEC_DIR` 与 `StepSpec.workspace`；`nmk_branch::branch_name`；`report` 的「只能指向 step」限制；多 M（`assignments`、`assign_manager`、新建 / 删除调度器的菜单）；文档中的 D3 |
-| 新增模块 | `workspace_repos.rs`（发现、名字索引）、`spec_refs.rs`（声明行与 References 解析、lint）、`spec_graph.rs`（图、解析、递归完成、进度、等待集合、意图查找）、`nmk_target.rs`（目标 / 默认 / 规格分支）、`spec_source.rs`（G1 的读写点）、`workspace/nmk/coord.rs`（部分的进度）、`workspace/spec_agent.rs`（普通 agent 的 spec 命令与 ok 校验） |
+| 新增模块 | `workspace_repos.rs`（发现、名字索引）、`spec_refs.rs`（声明行与 References 解析、lint）、`spec_graph.rs`（图、解析、递归完成、进度、等待集合、意图查找）、`nmk_target.rs`（目标 / 默认 / 规格分支）、`spec_source.rs`（G1 的读写点）、`workspace/nmk/coord.rs`（部分的进度）、`workspace/nmk/spec_agent.rs`（普通 agent 的 spec 命令与 ok 校验） |
 | 改模块 | `workflow.rs`、`nmk_model.rs`、`nmk_spec.rs`、`nmk_trunk.rs`（advance）、`nmk_branch.rs`（name、check_result）、`nmk_runs.rs`、`nmk_integration.rs`、`nmk_worktree.rs`、`nmk_audit.rs`、`nmk_profile.rs`、`nmk_profile_facts.rs`、`nmk_digest.rs`、`agent_status_hook.rs`、`workspace/nmk/{lane,spec,worktree,suite,result,queue,profile,migrate,block,mailbox,nodes,dispatch}.rs`、`dispatch/{show,notify,report}.rs`、`terminal_launch.rs`、`cli.rs`、`nmk_socket.rs` |
 | 命令 | `gsdv spec graph`、`gsdv spec add-step`、`gsdv spec submit`；工作区 N 的 `spec init / add-project / add-task / add-step`、`handoff`；`report` 的目标扩展；`notify` 的对象扩展；`show` 增加 `parts` |
 | 台账 | `NmkChange.base: LaneKey`；`NmkState.heads`、`trials`、`legacy_trunks`、`handoffs`、`multi_repo`；`NmkWorktree.repo` |

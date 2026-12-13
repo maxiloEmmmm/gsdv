@@ -6,8 +6,8 @@
 use super::*;
 use crate::workspace::nmk_model::{NmkAgentAction, NmkDefaults, NmkWorkspaceModels};
 use crate::workspace::terminal_host::{
-    TerminalTuiFrame, TerminalTuiMouseKind, TerminalTuiOutputMatch, TerminalTuiOutputSource,
-    TerminalTuiOutputState, TerminalTuiOutputWatch,
+    TerminalTuiFrame, TerminalTuiOutputMatch, TerminalTuiOutputSource, TerminalTuiOutputState,
+    TerminalTuiOutputWatch,
 };
 use anyhow::{Context, Result};
 use crossterm::event::{
@@ -132,6 +132,52 @@ pub(super) enum TerminalSurface {
         /// workspace 索引。
         index: usize,
     },
+}
+
+/// 占满底栏以上区域的单页嵌入终端：Terminal 页的 shell 或 Helix 页。
+///
+/// 适用场景：两页共用同步、绘制、按键与滚轮代码。示例：`Page::Helix` -> `Some(Helix)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageTerminal {
+    /// workspace terminal 页（shell）。
+    Workspace,
+    /// Helix 页。
+    Helix,
+}
+
+impl PageTerminal {
+    /// 当前页对应的单页终端。示例：`Page::Terminal` -> `Some(Workspace)`，`Page::Agents` -> `None`。
+    fn of(page: Page) -> Option<Self> {
+        match page {
+            Page::Terminal => Some(Self::Workspace),
+            Page::Helix => Some(Self::Helix),
+            Page::Agents | Page::Workflow | Page::Directory => None,
+        }
+    }
+
+    /// core 的 host 种类。示例：`Helix` -> `TerminalSurfaceKind::Helix`。
+    fn kind(self) -> TerminalSurfaceKind {
+        match self {
+            Self::Workspace => TerminalSurfaceKind::Workspace,
+            Self::Helix => TerminalSurfaceKind::Helix,
+        }
+    }
+
+    /// workspace `index` 上的鼠标 / 滚轮目标。示例：`(Helix, 2)` -> `TerminalSurface::Helix { index: 2 }`。
+    fn surface(self, index: usize) -> TerminalSurface {
+        match self {
+            Self::Workspace => TerminalSurface::Workspace { index },
+            Self::Helix => TerminalSurface::Helix { index },
+        }
+    }
+
+    /// host 还没输出时的占位文字。示例：`Helix` -> `Starting Helix...`。
+    fn starting_label(self) -> &'static str {
+        match self {
+            Self::Workspace => "Starting workspace terminal...",
+            Self::Helix => "Starting Helix...",
+        }
+    }
 }
 
 /// 把屏幕上的鼠标事件换成终端内 0 基格子（`origin` 是终端左上角），经 AppEvent 队列交给该终端。
@@ -512,46 +558,15 @@ pub(super) enum TuiAppAction {
         key: TerminalRemoteKey,
     },
     /// 使用现有 terminal mode 处理鼠标滚轮。
-    ScrollAgent {
-        /// workspace 索引。
-        index: usize,
-        /// Agent 槽位。
-        slot: AgentSlotId,
+    Scroll {
+        /// 目标终端。
+        surface: TerminalSurface,
         /// 正数向上、负数向下。
         delta: i32,
-        /// pane 内字符坐标。
+        /// 终端内零基字符坐标。
         pointer_cell: Option<(u16, u16)>,
     },
-    /// 使用现有 terminal mode 处理 workspace terminal 鼠标滚轮。
-    ScrollWorkspace {
-        /// workspace 索引。
-        index: usize,
-        /// 正数向上、负数向下。
-        delta: i32,
-        /// terminal 内字符坐标。
-        pointer_cell: Option<(u16, u16)>,
-    },
-    /// 使用现有 terminal mode 处理 Helix 鼠标滚轮。
-    ScrollHelix {
-        /// workspace 索引。
-        index: usize,
-        /// 正数向上、负数向下。
-        delta: i32,
-        /// Helix 内字符坐标。
-        pointer_cell: Option<(u16, u16)>,
-    },
-    /// 把主鼠标动作转发给 Helix terminal。
-    HelixMouse {
-        /// workspace 索引。
-        index: usize,
-        /// 按下、拖动或松开。
-        kind: TerminalTuiMouseKind,
-        /// Helix terminal 内零基字符列。
-        column: u16,
-        /// Helix terminal 内零基字符行。
-        row: u16,
-    },
-    /// 把一个鼠标事件按子程序的鼠标模式原样转给嵌入终端（目前是横向滚轮）。
+    /// 把一个鼠标事件按子程序的鼠标模式原样转给嵌入终端（横向滚轮、Helix 主键按下 / 拖动 / 松开）。
     TerminalMouse {
         /// 目标终端。
         surface: TerminalSurface,
@@ -602,7 +617,7 @@ impl WorkspaceApp {
     /// 应用 TUI 动作，所有可见业务状态仍由 AppEvent drain 修改。
     ///
     /// 适用场景：TUI 菜单确认。示例：`StopAgent -> stop_agent_slot`。
-    pub(super) fn apply_tui_action(&mut self, ctx: &FrontendWake, action: TuiAppAction) {
+    pub(super) fn apply_tui_action(&mut self, action: TuiAppAction) {
         match action {
             TuiAppAction::Acknowledge => {}
             TuiAppAction::ManageNmk(path, id, action) => self
@@ -828,7 +843,7 @@ impl WorkspaceApp {
                 value,
             } => {
                 self.ctl.switch_workspace(index);
-                self.add_tui_workflow_agent(ctx, index, binding, value);
+                self.add_tui_workflow_agent(index, binding, value);
             }
             TuiAppAction::DestroyWorkflowAgent { index, target } => {
                 self.ctl.destroy_workflow_agent(index, &target);
@@ -892,14 +907,14 @@ impl WorkspaceApp {
                 index,
                 column_id,
                 value,
-            } => self.add_tui_agent(ctx, index, column_id, value),
+            } => self.add_tui_agent(index, column_id, value),
             TuiAppAction::AddRowWithAgent {
                 index,
                 after_row,
                 value,
             } => {
                 if let Some(column_id) = self.ctl.add_agent_row(index, after_row) {
-                    self.add_tui_agent(ctx, index, column_id, value);
+                    self.add_tui_agent(index, column_id, value);
                 }
             }
             TuiAppAction::AddColumnWithAgent {
@@ -908,7 +923,7 @@ impl WorkspaceApp {
                 value,
             } => {
                 if let Some(column_id) = self.ctl.add_agent_column(index, row_index) {
-                    self.add_tui_agent(ctx, index, column_id, value);
+                    self.add_tui_agent(index, column_id, value);
                 }
             }
             TuiAppAction::RemoveRow { index, row_index } => {
@@ -1044,83 +1059,18 @@ impl WorkspaceApp {
                         .spec_agent_slot_input(index, &slot, b"\r");
                 }
                 self.ctl.ensure_agent_terminal_host(index, &slot);
-                if let Some(host) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.terminals)
-                    .and_then(|hosts| hosts.agents.get_mut(&slot))
-                    .and_then(|host_slot| host_slot.host.as_mut())
+                if let Some(host) = self.terminal_host_mut(&TerminalSurface::Agent { index, slot })
                 {
                     host.send_remote_key_direct(key);
                 }
             }
-            TuiAppAction::ScrollAgent {
-                index,
-                slot,
+            TuiAppAction::Scroll {
+                surface,
                 delta,
                 pointer_cell,
             } => {
-                if let Some(host) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.terminals)
-                    .and_then(|hosts| hosts.agents.get_mut(&slot))
-                    .and_then(|host_slot| host_slot.host.as_mut())
-                {
+                if let Some(host) = self.terminal_host_mut(&surface) {
                     host.scroll_direct(delta, pointer_cell);
-                }
-            }
-            TuiAppAction::ScrollWorkspace {
-                index,
-                delta,
-                pointer_cell,
-            } => {
-                if let Some(host) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.terminals)
-                    .and_then(|hosts| hosts.workspace.as_mut())
-                {
-                    host.scroll_direct(delta, pointer_cell);
-                }
-            }
-            TuiAppAction::ScrollHelix {
-                index,
-                delta,
-                pointer_cell,
-            } => {
-                if let Some(host) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.terminals)
-                    .and_then(|hosts| hosts.helix.as_mut())
-                {
-                    host.scroll_direct(delta, pointer_cell);
-                }
-            }
-            TuiAppAction::HelixMouse {
-                index,
-                kind,
-                column,
-                row,
-            } => {
-                if let Some(host) = self
-                    .ctl
-                    .workspace
-                    .slots
-                    .get_mut(index)
-                    .map(|slot| &mut slot.terminals)
-                    .and_then(|hosts| hosts.helix.as_mut())
-                {
-                    host.send_tui_primary_mouse_direct(kind, column, row);
                 }
             }
             TuiAppAction::TerminalMouse {
@@ -1130,31 +1080,7 @@ impl WorkspaceApp {
                 column,
                 row,
             } => {
-                let host = match surface {
-                    TerminalSurface::Agent { index, slot } => self
-                        .ctl
-                        .workspace
-                        .slots
-                        .get_mut(index)
-                        .map(|slot| &mut slot.terminals)
-                        .and_then(|hosts| hosts.agents.get_mut(&slot))
-                        .and_then(|host_slot| host_slot.host.as_mut()),
-                    TerminalSurface::Workspace { index } => self
-                        .ctl
-                        .workspace
-                        .slots
-                        .get_mut(index)
-                        .map(|slot| &mut slot.terminals)
-                        .and_then(|hosts| hosts.workspace.as_mut()),
-                    TerminalSurface::Helix { index } => self
-                        .ctl
-                        .workspace
-                        .slots
-                        .get_mut(index)
-                        .map(|slot| &mut slot.terminals)
-                        .and_then(|hosts| hosts.helix.as_mut()),
-                };
-                if let Some(host) = host {
+                if let Some(host) = self.terminal_host_mut(&surface) {
                     host.send_tui_mouse_direct(kind, modifiers, column, row);
                 }
             }
@@ -1207,6 +1133,26 @@ impl WorkspaceApp {
                 self.ctl.restart_open_terminal_hosts_for_network_settings();
                 self.ctl.request_app_repaint();
             }
+        }
+    }
+
+    /// 找到 TUI 动作指向的嵌入终端 host（未启动时为空）。
+    ///
+    /// 适用场景：滚轮、鼠标、特殊键、单页终端同步。示例：`Helix { index: 0 }` -> workspace 0 的 Helix host。
+    fn terminal_host_mut(
+        &mut self,
+        surface: &TerminalSurface,
+    ) -> Option<&mut WorkspaceTerminalHost> {
+        let index = match surface {
+            TerminalSurface::Agent { index, .. }
+            | TerminalSurface::Workspace { index }
+            | TerminalSurface::Helix { index } => *index,
+        };
+        let hosts = &mut self.ctl.workspace.slots.get_mut(index)?.terminals;
+        match surface {
+            TerminalSurface::Agent { slot, .. } => hosts.agents.get_mut(slot)?.host.as_mut(),
+            TerminalSurface::Workspace { .. } => hosts.workspace.as_mut(),
+            TerminalSurface::Helix { .. } => hosts.helix.as_mut(),
         }
     }
 
@@ -1277,13 +1223,7 @@ impl WorkspaceApp {
     /// 规范化 TUI 新 Agent 表单并复用现有新增逻辑。
     ///
     /// 适用场景：TUI 表单提交。示例：空 model -> None。
-    fn add_tui_agent(
-        &mut self,
-        ctx: &FrontendWake,
-        index: usize,
-        column_id: String,
-        value: TuiAgentFormValue,
-    ) {
+    fn add_tui_agent(&mut self, index: usize, column_id: String, value: TuiAgentFormValue) {
         let optional = |value: String| {
             let value = value.trim().to_string();
             (!value.is_empty()).then_some(value)
@@ -1322,7 +1262,6 @@ impl WorkspaceApp {
     /// 适用场景：Workflow 右键 Agent 后提交复用表单。例：Step -> task sidecar + terminal host。
     fn add_tui_workflow_agent(
         &mut self,
-        ctx: &FrontendWake,
         index: usize,
         binding: WorkflowAgentBinding,
         value: TuiAgentFormValue,
@@ -1441,11 +1380,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 origin: TerminalOutputClickOrigin::Tui,
             }) => {
                 if ws == self.app.ctl.active_workspace_id() {
-                    if let Some(path) = self.app.apply_classified_tui_terminal_output_click(
-                        self.ctx,
-                        click,
-                        helix_work_dir,
-                    ) {
+                    if let Some(path) = self
+                        .app
+                        .apply_classified_tui_terminal_output_click(click, helix_work_dir)
+                    {
                         let browser = &mut self.tui.directory_browser;
                         if browser.workspace != Some(ws) {
                             *browser = DirectoryBrowser::default();
@@ -1548,7 +1486,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                     &event,
                     AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Mode(..)))
                 ) && self.app.tui_nmk_active();
-                self.app.handle_app_event(self.ctx, event);
+                self.app.handle_app_event(event);
                 self.tui.dirty |= mode_checked
                     || leaving_nmk
                     || ((workflow_updated || selected_terminal_updated)
@@ -1556,7 +1494,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             }
         }
         // Core tails run before the next event or frame sees the new state.
-        self.app.apply_effects(self.ctx);
+        self.app.apply_effects();
     }
 
     fn batch_start(&mut self, _loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
@@ -1565,13 +1503,13 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
 
     /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
-        let (tui, app, ctx) = (&mut *self.tui, &mut *self.app, self.ctx);
+        let (tui, app) = (&mut *self.tui, &mut *self.app);
         tui.sync_spotlight_rank_target(app);
         tui.sync_image_gallery_layer(app);
         // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
         app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
-        tui.sync_layout_and_terminals(app, ctx);
+        tui.sync_layout_and_terminals(app);
         tui.sync_markdown_workbenches(app);
         tui.finish_pending_markdown_navigation(app);
         tui.request_markdown_images(app);
@@ -1582,7 +1520,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_busy_animation(app);
         // Sync passes above may call ctl methods directly; their effects land before the frame.
-        app.apply_effects(ctx);
+        app.apply_effects();
         // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
         if std::mem::take(&mut app.ctl.render_dirty) {
             tui.terminal_output_pending = true;
@@ -1634,7 +1572,7 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             self.fail(error, loop_ctx);
         }
         // Drawing may call ctl methods directly; their effects must not outlive the frame.
-        self.app.apply_effects(self.ctx);
+        self.app.apply_effects();
         debug_assert!(
             !self.app.ctl.has_effects(),
             "core effects must not outlive the frame"
@@ -2458,7 +2396,7 @@ impl TuiState {
     /// 根据现有 workspace row/col 或专注列表生成 pane，并只启动可见 Agent。
     ///
     /// 适用场景：每轮轻量同步。示例：切 tab -> 新 target 建 source。
-    fn sync_layout_and_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    fn sync_layout_and_terminals(&mut self, app: &mut WorkspaceApp) {
         if app.tui_nmk_active() {
             // The graph owns its conversations. Remove old pane hit targets before an idle
             // tick can recreate an Agent terminal or deliver keystrokes to a hidden pane.
@@ -2545,7 +2483,7 @@ impl TuiState {
                 }
                 let fingerprint = workflow::state_fingerprint(state);
                 self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
-                self.sync_visible_agent_terminals(app, ctx);
+                self.sync_visible_agent_terminals(app);
                 if fingerprint != self.workflow_fingerprint {
                     self.workflow_fingerprint = fingerprint;
                     self.dirty = true;
@@ -2559,20 +2497,12 @@ impl TuiState {
                 }
                 return;
             }
-            Page::Terminal => {
+            Page::Terminal | Page::Helix => {
                 if !self.visible_panes.is_empty() {
                     self.visible_panes.clear();
                     self.dirty = true;
                 }
-                self.sync_workspace_terminal(app, ctx);
-                return;
-            }
-            Page::Helix => {
-                if !self.visible_panes.is_empty() {
-                    self.visible_panes.clear();
-                    self.dirty = true;
-                }
-                self.sync_helix_terminal(app);
+                self.sync_page_terminal(app);
                 return;
             }
             Page::Agents => {}
@@ -2593,13 +2523,13 @@ impl TuiState {
             self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
         }
 
-        self.sync_visible_agent_terminals(app, ctx);
+        self.sync_visible_agent_terminals(app);
     }
 
     /// 同步当前可见 Agent pane 的 host、尺寸与远程输出缓存。
     ///
     /// 适用场景：普通 Agent 网格与 Workflow 工作台共用。例：切换目标 -> 创建对应缓存。
-    fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    fn sync_visible_agent_terminals(&mut self, app: &mut WorkspaceApp) {
         for pane in &self.visible_panes {
             app.ctl
                 .ensure_agent_terminal_host(pane.target.workspace_index, &pane.target.slot);
@@ -3069,36 +2999,34 @@ impl TuiState {
         }
     }
 
-    /// 创建或同步当前 workspace terminal 的输出 cache 与字符尺寸。
+    /// 创建或同步当前页单页终端（shell 或 Helix）的输出 cache 与字符尺寸。
     ///
-    /// 适用场景：进入 Terminal、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
-    fn sync_workspace_terminal(&mut self, app: &mut WorkspaceApp, ctx: &FrontendWake) {
+    /// 适用场景：进入 Terminal / Helix、resize 或切换 workspace。示例：120x40 -> PTY 120x39。
+    /// shell 在这里按需启动；Helix 由打开动作或文件点击启动。
+    fn sync_page_terminal(&mut self, app: &mut WorkspaceApp) {
+        let Some(which) = PageTerminal::of(app.tui_page()) else {
+            return;
+        };
         let index = app.ctl.active_workspace();
-        app.ctl
-            .spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
+        if which == PageTerminal::Workspace {
+            app.ctl
+                .spawn_terminal_host_for_workspace(index, TerminalSurfaceKind::Workspace);
+        }
         let terminal_cols = self.size.0.max(1);
         let terminal_lines = self.size.1.saturating_sub(1).max(1);
-        let Some(host) = app
-            .ctl
-            .workspace
-            .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.terminals)
-            .and_then(|hosts| hosts.workspace.as_mut())
-        else {
+        let Some(host) = app.terminal_host_mut(&which.surface(index)) else {
             return;
         };
         let host_id = host.id();
         let grid_size = (terminal_cols, terminal_lines);
         let replace = self
-            .workspace_terminal
-            .as_ref()
+            .page_terminal(which)
             .is_none_or(|cache| cache.workspace_index != index || cache.host_id != host_id);
         if replace {
             let source = host.tui_output_source();
             let output_watch = self.watch_terminal_output(&source);
             let (frame, output_state) = source.frame(0);
-            self.workspace_terminal = Some(WorkspaceTerminalCache {
+            *self.page_terminal_mut(which) = Some(WorkspaceTerminalCache {
                 workspace_index: index,
                 host_id,
                 source,
@@ -3112,7 +3040,7 @@ impl TuiState {
             self.dirty = true;
             return;
         }
-        if let Some(cache) = self.workspace_terminal.as_mut()
+        if let Some(cache) = self.page_terminal_mut(which).as_mut()
             && cache.grid_size != grid_size
         {
             host.resize_remote_grid(terminal_cols, terminal_lines);
@@ -3121,53 +3049,19 @@ impl TuiState {
         }
     }
 
-    /// 创建或同步当前 workspace Helix 的输出 cache 与字符尺寸。
-    ///
-    /// 适用场景：底栏打开 Helix 或文件点击完成。示例：120x40 -> Helix 120x39。
-    fn sync_helix_terminal(&mut self, app: &mut WorkspaceApp) {
-        let index = app.ctl.active_workspace();
-        let terminal_cols = self.size.0.max(1);
-        let terminal_lines = self.size.1.saturating_sub(1).max(1);
-        let Some(host) = app
-            .ctl
-            .workspace
-            .slots
-            .get_mut(index)
-            .map(|slot| &mut slot.terminals)
-            .and_then(|hosts| hosts.helix.as_mut())
-        else {
-            return;
-        };
-        let host_id = host.id();
-        let grid_size = (terminal_cols, terminal_lines);
-        let replace = self
-            .helix_terminal
-            .as_ref()
-            .is_none_or(|cache| cache.workspace_index != index || cache.host_id != host_id);
-        if replace {
-            let source = host.tui_output_source();
-            let output_watch = self.watch_terminal_output(&source);
-            let (frame, output_state) = source.frame(0);
-            self.helix_terminal = Some(WorkspaceTerminalCache {
-                workspace_index: index,
-                host_id,
-                source,
-                _output_watch: output_watch,
-                output_state,
-                frame,
-                grid_size,
-                scroll_offset: 0,
-            });
-            host.resize_remote_grid(terminal_cols, terminal_lines);
-            self.dirty = true;
-            return;
+    /// 单页终端的差量 cache。示例：`Helix` -> Helix 页 cache（未进入过时为空）。
+    fn page_terminal(&self, which: PageTerminal) -> Option<&WorkspaceTerminalCache> {
+        match which {
+            PageTerminal::Workspace => self.workspace_terminal.as_ref(),
+            PageTerminal::Helix => self.helix_terminal.as_ref(),
         }
-        if let Some(cache) = self.helix_terminal.as_mut()
-            && cache.grid_size != grid_size
-        {
-            host.resize_remote_grid(terminal_cols, terminal_lines);
-            cache.grid_size = grid_size;
-            self.dirty = true;
+    }
+
+    /// 单页终端 cache 槽位，可替换或原地修改。示例：`Workspace` -> `&mut workspace_terminal`。
+    fn page_terminal_mut(&mut self, which: PageTerminal) -> &mut Option<WorkspaceTerminalCache> {
+        match which {
+            PageTerminal::Workspace => &mut self.workspace_terminal,
+            PageTerminal::Helix => &mut self.helix_terminal,
         }
     }
 
@@ -3304,13 +3198,8 @@ impl TuiState {
             return;
         }
         self.nmk.unmount_terminal();
-        if matches!(app.tui_page(), Page::Terminal | Page::Helix) {
-            let cache = match app.tui_page() {
-                Page::Terminal => self.workspace_terminal.as_mut(),
-                Page::Helix => self.helix_terminal.as_mut(),
-                Page::Agents | Page::Workflow | Page::Directory => None,
-            };
-            if let Some(cache) = cache
+        if let Some(which) = PageTerminal::of(app.tui_page()) {
+            if let Some(cache) = self.page_terminal_mut(which).as_mut()
                 && cache.source.update(
                     &mut cache.output_state,
                     &mut cache.frame,
@@ -3641,17 +3530,12 @@ impl TuiState {
                         app.set_tui_page(Page::Agents);
                         self.dirty = true;
                     }
-                } else if app.tui_page() == Page::Terminal {
+                } else if let Some(which) = PageTerminal::of(app.tui_page()) {
                     if key.code == KeyCode::Enter {
-                        self.queue_workspace_terminal_bytes(app, vec![b'\r']);
-                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Workspace) {
-                        self.queue_workspace_terminal_bytes(app, bytes);
-                    }
-                } else if app.tui_page() == Page::Helix {
-                    if key.code == KeyCode::Enter {
-                        self.queue_helix_terminal_bytes(app, vec![b'\r']);
-                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Helix) {
-                        self.queue_helix_terminal_bytes(app, bytes);
+                        self.queue_page_terminal_bytes(app, which, vec![b'\r']);
+                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Page(which))
+                    {
+                        self.queue_page_terminal_bytes(app, which, bytes);
                     }
                 } else if key.code == KeyCode::Enter {
                     self.queue_terminal_key(app, TerminalRemoteKey::Enter);
@@ -3926,8 +3810,7 @@ impl TuiState {
                 .as_ref()
                 .and_then(|target| self.panes.get(target))
                 .map(|cache| &cache.source),
-            KeyTarget::Workspace => self.workspace_terminal.as_ref().map(|cache| &cache.source),
-            KeyTarget::Helix => self.helix_terminal.as_ref().map(|cache| &cache.source),
+            KeyTarget::Page(which) => self.page_terminal(which).map(|cache| &cache.source),
         };
         let modes = source
             .map(TerminalTuiOutputSource::key_modes)
@@ -3956,31 +3839,21 @@ impl TuiState {
         }));
     }
 
-    /// 把普通按键字节投递给当前 workspace terminal。
+    /// 把普通按键字节投递给当前 workspace 的单页终端。
     ///
-    /// 适用场景：Terminal 主视图。示例：输入 ls -> Workspace PTY。
-    fn queue_workspace_terminal_bytes(&mut self, app: &WorkspaceApp, bytes: Vec<u8>) {
-        if let Some(cache) = self.workspace_terminal.as_mut() {
+    /// 适用场景：Terminal / Helix 主视图。示例：Terminal 页输入 ls -> Workspace PTY；Helix 页输入 `i` -> 插入模式。
+    fn queue_page_terminal_bytes(
+        &mut self,
+        app: &WorkspaceApp,
+        which: PageTerminal,
+        bytes: Vec<u8>,
+    ) {
+        if let Some(cache) = self.page_terminal_mut(which).as_mut() {
             snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
         }
         app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
             ws: app.ctl.active_workspace_id(),
-            target: TerminalSurfaceKind::Workspace,
-            agent_slot: AgentSlotId::Main,
-            bytes,
-        }));
-    }
-
-    /// 把普通按键字节投递给当前 workspace 的 Helix。
-    ///
-    /// 适用场景：Helix 主视图。示例：输入 `i` -> 进入插入模式。
-    fn queue_helix_terminal_bytes(&mut self, app: &WorkspaceApp, bytes: Vec<u8>) {
-        if let Some(cache) = self.helix_terminal.as_mut() {
-            snap_terminal_to_live(&cache.source, &mut cache.scroll_offset, &mut cache.frame);
-        }
-        app.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
-            ws: app.ctl.active_workspace_id(),
-            target: TerminalSurfaceKind::Helix,
+            target: which.kind(),
             agent_slot: AgentSlotId::Main,
             bytes,
         }));
@@ -4043,12 +3916,8 @@ impl TuiState {
         if matches!(app.tui_page(), Page::Workflow | Page::Directory) {
             return;
         }
-        if app.tui_page() == Page::Terminal {
-            self.queue_workspace_terminal_bytes(app, text.into_bytes());
-            return;
-        }
-        if app.tui_page() == Page::Helix {
-            self.queue_helix_terminal_bytes(app, text.into_bytes());
+        if let Some(which) = PageTerminal::of(app.tui_page()) {
+            self.queue_page_terminal_bytes(app, which, text.into_bytes());
             return;
         }
         self.queue_terminal_bytes(app, text.into_bytes());
@@ -4261,12 +4130,8 @@ impl TuiState {
             self.handle_column_view_mouse(event, app);
             return;
         }
-        if app.tui_page() == Page::Terminal {
-            self.handle_workspace_terminal_mouse(event, app);
-            return;
-        }
-        if app.tui_page() == Page::Helix {
-            self.handle_helix_terminal_mouse(event, app);
+        if let Some(which) = PageTerminal::of(app.tui_page()) {
+            self.handle_page_terminal_mouse(which, event, app);
             return;
         }
         if matches!(event.kind, MouseEventKind::Moved) {
@@ -4335,44 +4200,13 @@ impl TuiState {
                         self.sidebar_scroll = self.sidebar_scroll.saturating_add(1);
                     }
                     self.dirty = true;
-                } else if let Some(pane) = self
-                    .visible_panes
-                    .iter()
-                    .find(|pane| pane_body_rect(pane).contains(event.column, event.row))
-                    .cloned()
-                {
-                    let body = pane_body_rect(&pane);
+                } else if let Some((surface, cell)) = self.agent_pane_at(event.column, event.row) {
                     let delta = if matches!(event.kind, MouseEventKind::ScrollUp) {
                         3
                     } else {
                         -3
                     };
-                    let terminal_owns_scroll = self
-                        .panes
-                        .get(&pane.target)
-                        .is_some_and(|cache| cache.frame.terminal_scroll);
-                    if terminal_owns_scroll {
-                        app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
-                            index: pane.target.workspace_index,
-                            slot: pane.target.slot.clone(),
-                            delta,
-                            pointer_cell: Some((
-                                event.column.saturating_sub(body.x),
-                                event.row.saturating_sub(body.y),
-                            )),
-                        }));
-                    } else if let Some(cache) = self.panes.get_mut(&pane.target) {
-                        cache.scroll_offset = if delta > 0 {
-                            cache.scroll_offset.saturating_add(delta as usize)
-                        } else {
-                            cache
-                                .scroll_offset
-                                .saturating_sub(delta.unsigned_abs() as usize)
-                        }
-                        .min(cache.frame.max_scroll_offset);
-                        cache.frame = cache.source.view(cache.scroll_offset);
-                        self.dirty = true;
-                    }
+                    self.scroll_terminal(app, surface, delta, cell);
                 }
             }
             _ => {}
@@ -4418,43 +4252,9 @@ impl TuiState {
             MouseEventKind::ScrollDown => 3_i32,
             _ => return,
         };
-        if let Some(pane) = self
-            .visible_panes
-            .iter()
-            .find(|pane| pane_body_rect(pane).contains(event.column, event.row))
-        {
-            let body = pane_body_rect(pane);
-            let delta = if matches!(event.kind, MouseEventKind::ScrollUp) {
-                3
-            } else {
-                -3
-            };
-            let terminal_owns_scroll = self
-                .panes
-                .get(&pane.target)
-                .is_some_and(|cache| cache.frame.terminal_scroll);
-            if terminal_owns_scroll {
-                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollAgent {
-                    index: pane.target.workspace_index,
-                    slot: pane.target.slot.clone(),
-                    delta,
-                    pointer_cell: Some((
-                        event.column.saturating_sub(body.x),
-                        event.row.saturating_sub(body.y),
-                    )),
-                }));
-            } else if let Some(cache) = self.panes.get_mut(&pane.target) {
-                cache.scroll_offset = if delta > 0 {
-                    cache.scroll_offset.saturating_add(delta as usize)
-                } else {
-                    cache
-                        .scroll_offset
-                        .saturating_sub(delta.unsigned_abs() as usize)
-                }
-                .min(cache.frame.max_scroll_offset);
-                cache.frame = cache.source.view(cache.scroll_offset);
-                self.dirty = true;
-            }
+        if let Some((surface, cell)) = self.agent_pane_at(event.column, event.row) {
+            // 终端滚轮正数向上；列视图的 `direction` 正数向下。
+            self.scroll_terminal(app, surface, -direction, cell);
             return;
         }
         let markdown_key = self.hit_regions.iter().rev().find_map(|region| {
@@ -4489,147 +4289,131 @@ impl TuiState {
         self.dirty = true;
     }
 
-    /// 处理 workspace terminal 的退出按钮和滚轮。
+    /// 处理单页终端（workspace terminal / Helix）的底栏按钮、鼠标动作和滚轮。
     ///
-    /// 适用场景：shell scrollback 或鼠标模式程序。示例：滚轮向上 -> ScrollWorkspace(+3)；
-    /// 横向滚轮 -> `TerminalMouse`（子程序开着鼠标上报时收到 66 / 67）。
-    fn handle_workspace_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
-        if let MouseEventKind::Down(MouseButton::Left) = event.kind {
-            let action = self.hit_regions.left_at(event.column, event.row).cloned();
-            if let Some(action) = action {
-                self.apply_hit_action(action, event.column, event.row, app);
-            }
-            return;
-        }
-        if matches!(
-            event.kind,
-            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
-        ) {
-            queue_terminal_mouse(
-                app,
-                TerminalSurface::Workspace {
-                    index: app.ctl.active_workspace(),
-                },
-                &event,
-                (0, 0),
-            );
-            return;
-        }
-        let delta = match event.kind {
-            MouseEventKind::ScrollUp => 3,
-            MouseEventKind::ScrollDown => -3,
-            _ => return,
+    /// 适用场景：shell scrollback、鼠标模式程序、Helix 定位与拖选。示例：滚轮向上 -> `scroll_terminal(+3)`；
+    /// 横向滚轮 -> `TerminalMouse`（子程序开着鼠标上报时收到 66 / 67）；Helix 左键点击第 8 行 -> 光标定位到第 8 行。
+    fn handle_page_terminal_mouse(
+        &mut self,
+        which: PageTerminal,
+        event: MouseEvent,
+        app: &mut WorkspaceApp,
+    ) {
+        let surface = which.surface(app.ctl.active_workspace());
+        // 只有 Helix 接收主键按下 / 拖动 / 松开（不带修饰键）；shell 页的左键只点底栏。
+        let helix = which == PageTerminal::Helix;
+        let primary = |row| MouseEvent {
+            row,
+            modifiers: KeyModifiers::empty(),
+            ..event
         };
-        let terminal_owns_scroll = self
-            .workspace_terminal
-            .as_ref()
-            .is_some_and(|cache| cache.frame.terminal_scroll);
-        if terminal_owns_scroll {
-            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollWorkspace {
-                index: app.ctl.active_workspace(),
-                delta,
-                pointer_cell: Some((event.column, event.row)),
-            }));
-        } else if let Some(cache) = self.workspace_terminal.as_mut() {
-            cache.scroll_offset = if delta > 0 {
-                cache.scroll_offset.saturating_add(delta as usize)
-            } else {
-                cache
-                    .scroll_offset
-                    .saturating_sub(delta.unsigned_abs() as usize)
-            }
-            .min(cache.frame.max_scroll_offset);
-            cache.frame = cache.source.view(cache.scroll_offset);
-            self.dirty = true;
-        }
-    }
-
-    /// 处理 Helix 的底栏按钮、鼠标动作和滚轮。
-    ///
-    /// 适用场景：Helix 鼠标模式。示例：左键点击第 8 行 -> 光标定位到第 8 行；横向滚轮 -> `TerminalMouse`。
-    fn handle_helix_terminal_mouse(&mut self, event: MouseEvent, app: &mut WorkspaceApp) {
         if let MouseEventKind::Down(MouseButton::Left) = event.kind {
             let action = self.hit_regions.left_at(event.column, event.row).cloned();
             if let Some(action) = action {
                 self.apply_hit_action(action, event.column, event.row, app);
-                self.helix_primary_mouse_down = false;
-                return;
-            }
-            if event.row < self.size.1.saturating_sub(1) {
+                if helix {
+                    self.helix_primary_mouse_down = false;
+                }
+            } else if helix && event.row < self.size.1.saturating_sub(1) {
                 self.helix_primary_mouse_down = true;
-                app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                    index: app.ctl.active_workspace(),
-                    kind: TerminalTuiMouseKind::Press,
-                    column: event.column,
-                    row: event.row,
-                }));
+                queue_terminal_mouse(app, surface, &primary(event.row), (0, 0));
             }
             return;
         }
-        let mouse_kind = match event.kind {
-            MouseEventKind::Drag(MouseButton::Left) if self.helix_primary_mouse_down => {
-                Some(TerminalTuiMouseKind::Drag)
-            }
-            MouseEventKind::Up(MouseButton::Left) if self.helix_primary_mouse_down => {
+        if helix
+            && self.helix_primary_mouse_down
+            && matches!(
+                event.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            )
+        {
+            if event.kind == MouseEventKind::Up(MouseButton::Left) {
                 self.helix_primary_mouse_down = false;
-                Some(TerminalTuiMouseKind::Release)
             }
-            _ => None,
-        };
-        if let Some(kind) = mouse_kind {
             // 触发条件：按下始于 Helix，但拖动或松开落到底栏。
             // 不能丢弃松开事件：Helix 会继续认为主键处于按下状态。
             // 防止回归：底栏仍由外层处理，同时 PTY 鼠标状态不会卡住。
             let row = event.row.min(self.size.1.saturating_sub(2));
-            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::HelixMouse {
-                index: app.ctl.active_workspace(),
-                kind,
-                column: event.column,
-                row,
-            }));
+            queue_terminal_mouse(app, surface, &primary(row), (0, 0));
             return;
         }
-        if matches!(
-            event.kind,
-            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
-        ) {
-            queue_terminal_mouse(
-                app,
-                TerminalSurface::Helix {
-                    index: app.ctl.active_workspace(),
-                },
-                &event,
-                (0, 0),
-            );
-            return;
-        }
-        let delta = match event.kind {
-            MouseEventKind::ScrollUp => 3,
-            MouseEventKind::ScrollDown => -3,
-            _ => return,
-        };
-        let terminal_owns_scroll = self
-            .helix_terminal
-            .as_ref()
-            .is_some_and(|cache| cache.frame.terminal_scroll);
-        if terminal_owns_scroll {
-            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::ScrollHelix {
-                index: app.ctl.active_workspace(),
-                delta,
-                pointer_cell: Some((event.column, event.row)),
-            }));
-        } else if let Some(cache) = self.helix_terminal.as_mut() {
-            cache.scroll_offset = if delta > 0 {
-                cache.scroll_offset.saturating_add(delta as usize)
-            } else {
-                cache
-                    .scroll_offset
-                    .saturating_sub(delta.unsigned_abs() as usize)
+        match event.kind {
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                queue_terminal_mouse(app, surface, &event, (0, 0));
             }
-            .min(cache.frame.max_scroll_offset);
-            cache.frame = cache.source.view(cache.scroll_offset);
-            self.dirty = true;
+            MouseEventKind::ScrollUp => {
+                self.scroll_terminal(app, surface, 3, (event.column, event.row));
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll_terminal(app, surface, -3, (event.column, event.row));
+            }
+            _ => {}
         }
+    }
+
+    /// 指针下的 Agent pane 及 pane 正文内零基格子（不在 pane 正文上为空）。
+    ///
+    /// 适用场景：Agent pane 的滚轮与横向滚轮。示例：正文从 (40, 3) 起，指针 (45, 5) -> `(Agent, (5, 2))`。
+    fn agent_pane_at(&self, column: u16, row: u16) -> Option<(TerminalSurface, (u16, u16))> {
+        let pane = self
+            .visible_panes
+            .iter()
+            .find(|pane| pane_body_rect(pane).contains(column, row))?;
+        let body = pane_body_rect(pane);
+        Some((
+            TerminalSurface::Agent {
+                index: pane.target.workspace_index,
+                slot: pane.target.slot.clone(),
+            },
+            (column.saturating_sub(body.x), row.saturating_sub(body.y)),
+        ))
+    }
+
+    /// 纵向滚轮交给嵌入终端：子程序接管滚动（鼠标模式 / alternate scroll）时经 `Scroll` 动作发给它，
+    /// 否则移动本地 scrollback（夹在可回看范围内）。
+    ///
+    /// 适用场景：Agent pane、Terminal、Helix。示例：shell 普通模式 delta=+3 -> 本地上翻 3 行；
+    /// Helix -> `Scroll { Helix, +3, cell }`。
+    fn scroll_terminal(
+        &mut self,
+        app: &WorkspaceApp,
+        surface: TerminalSurface,
+        delta: i32,
+        pointer_cell: (u16, u16),
+    ) {
+        let view = match &surface {
+            TerminalSurface::Agent { index, slot } => self
+                .panes
+                .get_mut(&AgentTarget {
+                    workspace_index: *index,
+                    slot: slot.clone(),
+                })
+                .map(|cache| (&cache.source, &mut cache.scroll_offset, &mut cache.frame)),
+            TerminalSurface::Workspace { .. } => self
+                .workspace_terminal
+                .as_mut()
+                .map(|cache| (&cache.source, &mut cache.scroll_offset, &mut cache.frame)),
+            TerminalSurface::Helix { .. } => self
+                .helix_terminal
+                .as_mut()
+                .map(|cache| (&cache.source, &mut cache.scroll_offset, &mut cache.frame)),
+        };
+        let Some((source, scroll_offset, frame)) = view else {
+            return;
+        };
+        if frame.terminal_scroll {
+            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::Scroll {
+                surface,
+                delta,
+                pointer_cell: Some(pointer_cell),
+            }));
+            return;
+        }
+        *scroll_offset = scroll_offset
+            .saturating_add_signed(delta as isize)
+            .min(frame.max_scroll_offset);
+        *frame = source.view(*scroll_offset);
+        self.dirty = true;
     }
 
     /// 指针下 Agent pane 的横向滚轮交给其子程序（没有 pane 时忽略）。
@@ -4637,23 +4421,11 @@ impl TuiState {
     /// 适用场景：Agents / Workflow 页的 Agent pane。示例：pane 正文从 (40, 3) 起，在 (45, 5) 横向右滚 ->
     /// `TerminalMouse { Agent, ScrollRight, column 5, row 2 }`。
     fn forward_agent_wheel_x(&self, event: &MouseEvent, app: &WorkspaceApp) {
-        let Some(pane) = self
-            .visible_panes
-            .iter()
-            .find(|pane| pane_body_rect(pane).contains(event.column, event.row))
-        else {
-            return;
-        };
-        let body = pane_body_rect(pane);
-        queue_terminal_mouse(
-            app,
-            TerminalSurface::Agent {
-                index: pane.target.workspace_index,
-                slot: pane.target.slot.clone(),
-            },
-            event,
-            (body.x, body.y),
-        );
+        if let Some((surface, (column, row))) = self.agent_pane_at(event.column, event.row) {
+            // pane 正文的左上角：指针坐标减去正文内格子。
+            let origin = (event.column - column, event.row - row);
+            queue_terminal_mouse(app, surface, event, origin);
+        }
     }
 
     /// 解析 Agent pane 字符坐标并投递输出点击动作。
@@ -6194,12 +5966,8 @@ impl TuiState {
                     );
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
-                Page::Terminal => {
-                    self.draw_workspace_terminal(&mut frame);
-                    self.draw_auxiliary_bottom(&mut frame, app);
-                }
-                Page::Helix => {
-                    self.draw_helix_terminal(&mut frame);
+                Page::Terminal | Page::Helix => {
+                    self.draw_page_terminal(&mut frame, app);
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
             }
@@ -6512,41 +6280,21 @@ impl TuiState {
         set_base_text(frame, bottom, self.size.0.saturating_sub(9), "[Ctrl+Q]", 8);
     }
 
-    /// 绘制当前 workspace terminal 的完整字符视口。
+    /// 绘制当前页单页终端（shell 或 Helix）的完整字符视口，不添加额外标题行。
     ///
-    /// 适用场景：Terminal 一级视图，不添加额外标题行。示例：shell 占满底栏以上区域。
-    fn draw_workspace_terminal(&mut self, frame: &mut [RenderLine]) {
-        let rect = TuiRect {
-            x: 0,
-            y: 0,
-            width: self.size.0,
-            height: self.size.1.saturating_sub(1),
-        };
-        let Some(cache) = self.workspace_terminal.as_mut() else {
-            set_base_text(frame, 0, 0, "Starting workspace terminal...", rect.width);
+    /// 适用场景：Terminal / Helix 一级视图。示例：shell 或编辑器占满底栏以上区域。
+    fn draw_page_terminal(&mut self, frame: &mut [RenderLine], app: &WorkspaceApp) {
+        let Some(which) = PageTerminal::of(app.tui_page()) else {
             return;
         };
-        let scroll_offset = cache.scroll_offset.min(cache.frame.max_scroll_offset);
-        if scroll_offset != cache.scroll_offset {
-            cache.scroll_offset = scroll_offset;
-            cache.frame = cache.source.view(scroll_offset);
-        }
-        draw_terminal_tui_frame(frame, rect, &cache.frame, None);
-        self.cursor_position = terminal_tui_cursor_position(rect, &cache.frame);
-    }
-
-    /// 绘制当前 workspace Helix 的完整字符视口。
-    ///
-    /// 适用场景：Helix 一级视图。示例：编辑器占满底栏以上区域。
-    fn draw_helix_terminal(&mut self, frame: &mut [RenderLine]) {
         let rect = TuiRect {
             x: 0,
             y: 0,
             width: self.size.0,
             height: self.size.1.saturating_sub(1),
         };
-        let Some(cache) = self.helix_terminal.as_mut() else {
-            set_base_text(frame, 0, 0, "Starting Helix...", rect.width);
+        let Some(cache) = self.page_terminal_mut(which).as_mut() else {
+            set_base_text(frame, 0, 0, which.starting_label(), rect.width);
             return;
         };
         let scroll_offset = cache.scroll_offset.min(cache.frame.max_scroll_offset);
@@ -7248,10 +6996,8 @@ struct PendingMarkdownNavigation {
 enum KeyTarget {
     /// 当前聚焦的 Agent pane。
     Agent,
-    /// workspace terminal。
-    Workspace,
-    /// workspace Helix。
-    Helix,
+    /// 当前页的单页终端（workspace terminal 或 Helix）。
+    Page(PageTerminal),
 }
 
 /// 输入时把正在查看历史的 viewport 跳回底部；已经跟随底部时什么都不做。
