@@ -134,6 +134,11 @@ impl GsdvGuiApp {
                                                         &app.math_rasters,
                                                         ui.ctx(),
                                                     );
+                                                    let tikz = MathPaint::new(
+                                                        &view.markdown_tikz,
+                                                        &app.math_rasters,
+                                                        ui.ctx(),
+                                                    );
                                                     let mut chart_ctx =
                                                         markdown_chart::ChartRenderContext::new(
                                                             &mut view.markdown_charts,
@@ -144,7 +149,7 @@ impl GsdvGuiApp {
                                                         markdown_preview::PreviewRenderContext {
                                                             charts: Some(&mut chart_ctx),
                                                             math: Some(&math),
-                                                            tikz: Some(&view.markdown_tikz),
+                                                            tikz: Some(&tikz),
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics
@@ -197,6 +202,7 @@ impl GsdvGuiApp {
                                                     (chart_commands, chart_next_frame) =
                                                         chart_ctx.finish();
                                                     math_requests = math.into_requests();
+                                                    math_requests.extend(tikz.into_requests());
                                                 }
                                             });
                                         let max_scroll_y = app

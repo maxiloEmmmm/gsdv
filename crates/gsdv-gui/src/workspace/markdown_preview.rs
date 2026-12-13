@@ -1,5 +1,4 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
-use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_paint::MathPaint;
 use crate::workspace::tikz_picture::Picture;
 use crate::workspace::{chart_block, math_block, math_inline, theme, tikz_block};
@@ -104,8 +103,8 @@ pub(crate) struct PreviewRenderContext<'a, 'c> {
     pub(crate) charts: Option<&'a mut ChartRenderContext<'c>>,
     /// 文档的公式排版结果、公式纹理与光栅请求收集。
     pub(crate) math: Option<&'a MathPaint<'c>>,
-    /// 文档的 TikZ 图排版结果（图序号见 `markdown_preview_tikz`）。
-    pub(crate) tikz: Option<&'a MarkdownMath<Picture>>,
+    /// 文档的 TikZ 图排版结果、图纹理与光栅请求收集（图序号见 `markdown_preview_tikz`）。
+    pub(crate) tikz: Option<&'a MathPaint<'c, Picture>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

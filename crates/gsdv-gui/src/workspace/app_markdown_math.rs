@@ -111,8 +111,7 @@ impl GsdvGuiApp {
             drop(gsdv_core::task::spawn_blocking_on(
                 &self.ctl.workspace.background_runtime,
                 move || {
-                    let raster =
-                        math_raster::rasterize(&fonts, &request.formula, request.params, &ctx);
+                    let raster = request.item.rasterize(&fonts, request.params, &ctx);
                     let _ = tx.send(AppEvent::MathRastered {
                         key: request.key,
                         raster,

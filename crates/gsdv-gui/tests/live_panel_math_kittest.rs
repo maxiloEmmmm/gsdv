@@ -24,7 +24,8 @@ const USES: &str = "f:\\R\\to\\R";
 /// - `set` on block 1 (`\R` becomes `\mathbb{R}^2`) re-typesets block 3: its strut gets wider;
 /// - `remove` of block 1 makes block 3 an error: its source in the danger color, no strut;
 /// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula;
-/// - a ```` ```tikz ```` md block gets its typeset picture area (TikZ thread, panel target).
+/// - a ```` ```tikz ```` md block gets its typeset picture area (TikZ thread, panel target), drawn
+///   with dark ink.
 ///
 /// Example: `$f:\R\to\R$` after `$\newcommand{\R}{\mathbb{R}}$` -> a strut in `Uses 3333 …`.
 #[test]
@@ -55,7 +56,7 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
         {"id": "uses", "type": "md", "text": format!("Uses 3333 ${USES}$ here")},
         {"id": "stream", "type": "md", "text": "Streamed 4444 $\\left( x$ tail"},
         {"id": "pic", "type": "md",
-         "text": "Picture 5555\n\n```tikz\n\\draw (0,0) rectangle (1,1);\n```\n"}]});
+         "text": "Picture 5555\n\n```tikz\n\\fill (0,0) rectangle (1,1);\n```\n"}]});
     send(&mut gui, &sandbox, layout);
 
     // 1. Block 3 typesets with block 1's definition (the first formula builds the LaTeX format).
@@ -105,17 +106,33 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
         strut_in(h, "Streamed 4444")
     });
 
-    // The TikZ block: one picture area of about 1 cm + the line width, at body scale (1.5).
+    // The TikZ block: one picture area of 1 cm (a filled square), at body scale (1.5).
     let picture = wait_for(&mut gui, "panel TikZ picture", 240, |h| {
         h.query_by_label("TikZ picture").map(|node| node.rect())
     });
     assert!(
-        (picture.width() - 43.3).abs() < 1.0 && (picture.height() - 43.3).abs() < 1.0,
+        (picture.width() - 42.7).abs() < 1.0 && (picture.height() - 42.7).abs() < 1.0,
         "panel picture area {picture:?}"
     );
     assert!(
-        find(&gui, "\\draw").is_none(),
+        find(&gui, "\\fill").is_none(),
         "the typeset TikZ block shows no source"
+    );
+    let drawn = wait_for(&mut gui, "panel TikZ texture", 30, |h| image_in(h, picture));
+    let image = gui.render().expect("wgpu frame");
+    let ppp = gui.ctx.pixels_per_point();
+    let mut ink = 0;
+    for y in (drawn.top() * ppp) as u32..(drawn.bottom() * ppp) as u32 {
+        for x in (drawn.left() * ppp) as u32..(drawn.right() * ppp) as u32 {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            if u32::from(r) + u32::from(g) + u32::from(b) < 3 * 100 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(
+        ink > 1000,
+        "panel picture has ink: {ink} dark px in {drawn:?}"
     );
 
     // 3. `set` on block 1: `\R` now has a superscript, block 3 is typeset again and wider.
