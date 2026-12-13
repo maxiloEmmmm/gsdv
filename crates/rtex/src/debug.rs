@@ -1,11 +1,13 @@
 //! [52] Debugging (tex.web §1338–§1339).
 //!
-//! `debug_help` is tex.web's `debug…gubed` code. It is compiled in every
-//! build because `succumb` (§93) and `error` (§84) test the cargo feature
-//! `debug` with `cfg!`, but it is only reached when that feature is on.
+//! `debug_help` is tex.web's `debug…gubed` code: it exists only with the
+//! cargo feature `debug`, like §165's debug globals and §167/§172
+//! (`check_mem`, `search_mem`) that it calls.
 
+#[cfg(feature = "debug")]
 use std::io::BufRead;
 
+#[cfg(feature = "debug")]
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -23,6 +25,7 @@ pub(crate) const POOL: &[&str] = &[];
 /// System-dependent: at end of file or on a non-number, where Pascal
 /// stops with a run-time error, this returns `-1`, which leaves
 /// `debug_help`. Example: input `"3 15\n"` -> `3`, then `15`.
+#[cfg(feature = "debug")]
 fn read_term_int() -> i32 {
     let stdin = std::io::stdin();
     let mut f = stdin.lock();
@@ -66,6 +69,7 @@ fn read_term_int() -> i32 {
     if negative { -(v as i32) } else { v as i32 }
 }
 
+#[cfg(feature = "debug")]
 impl Globals {
     /// §1338 `debug_help`: the `debug #` dialog reached by typing `D`
     /// after an error message (§84) or before `succumb` dies (§93).

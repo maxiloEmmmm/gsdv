@@ -45,29 +45,32 @@ match engine.typeset(r"\frac{a}{b}", Mode::Inline) {
   same snapshot once.
 
 Measured by the corpus run (release build, one machine): snapshot
-(format + preamble) ≈ 70 ms; a new engine ≈ 110 ms (the first clone also
-faults the snapshot's pages in); restoring an engine ≈ 40 ms; **typesetting
-one formula with a reused engine ≈ 0.06 ms** on average (1073 calls on the
-669 normal corpus samples, fonts already loaded). Timings are recorded by
-`texmath_corpus.sh`, not optimized.
+(format + preamble) ≈ 60 ms; a new engine ≈ 7 ms; restoring an engine
+≈ 6 ms; **typesetting one formula with a reused engine ≈ 0.05 ms** on
+average (1073 calls on the 669 normal corpus samples, fonts already
+loaded). Timings are recorded by `texmath_corpus.sh`, not optimized.
 
 ## Memory
 
-An engine is one rtex `Globals`, whose arrays have the sizes of rtex's
-LaTeX constant set (rtex README, "Two constant sets"): **about 126 MB
-(120 MiB) resident per engine**, measured as the growth of the process's
-resident set for a second engine. Nearly all of it is fixed-size arrays:
+An engine is one rtex `Globals`, whose arrays have the capacities of
+rtex's LaTeX constant set (rtex README, "Two constant sets"), about
+116 MB. An engine is a clone of the snapshot, and rtex's clone copies
+only the used parts of the four big arrays into fresh zero-fill pages
+(rtex README, "Memory of one engine"), so only those become resident:
+**7–10 MiB resident per engine**, measured as the growth of the
+process's resident set for a further engine (`texmath_corpus.sh`
+requires less than 30 MiB):
 
-| Array | Size |
-|---|---|
-| `font_info` (8 000 000 words) | 64 MB |
-| `mem` (5 000 000 words) | 40 MB |
-| `free`, `was_free` (debug bitmaps of `mem`, §165) | 10 MB |
-| `str_pool` + `str_start` | 8.25 MB |
-| `eqtb`, `hash`, `save_stack`, `buffer`, stacks | ≈ 4 MB |
+| Array | Capacity | Resident in an engine |
+|---|---|---|
+| `font_info` | 64 MB | 3.75 MB (469 260 words: 28 format fonts + preamble fonts) |
+| `mem` | 40 MB | 2.67 MB (333 816 words) |
+| `str_pool` + `str_start` | 8.25 MB | 0.46 MB |
+| `eqtb`, `hash`, `save_stack`, `buffer`, stacks, trie | ≈ 3.8 MB | ≈ 3.8 MB (copied whole) |
 
-The snapshot holds one more such state. Cloning copies all of it, which is
-what the restore time measures.
+The snapshot holds one more such state (10.5–10.8 MiB). Fonts and macros a
+formula loads or defines make its engine's pages resident as TeX writes
+them; a restore (`begin_document`, or a fatal error) gives them back.
 
 ## Placement
 

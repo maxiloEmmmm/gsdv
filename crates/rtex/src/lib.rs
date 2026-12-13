@@ -91,6 +91,7 @@ pub mod nest; // [16] §211–§219
 pub mod nodes; // [10] §133–§161
 pub mod pack; // [33] §644–§679
 pub mod packed; // [8] §110–§114
+pub mod paged; // host layer: arrays on zero-fill pages of their own
 pub mod page; // [45] §980–§1028
 pub mod pdftex; // pdftex.web §442–§450, §494–§498, §673–§708, §1537–§1584
 pub mod posthyph; // [41] §900–§918
@@ -100,6 +101,7 @@ pub mod save; // [19] §268–§288
 pub mod scan; // [26] §402–§463
 pub mod scanner; // [24] §332–§365
 pub mod shipout; // [32] §592–§643
+pub mod snapshot; // host interface: `Clone` of `Globals` (used ranges of the big arrays)
 pub mod strings; // [4] §38–§53
 pub mod syntax; // [21] §297–§299
 pub mod tfm; // [30] §539–§582
