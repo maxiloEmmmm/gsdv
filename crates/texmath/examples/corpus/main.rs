@@ -1,0 +1,518 @@
+//! Acceptance run of texmath on the formula corpus (driven by
+//! `tests/e2e/third_party/texmath_corpus.sh`).
+//!
+//! Usage: `corpus --corpus DIR --tree DIR --out DIR [--only ID,ID]`
+//! - `--corpus`: `corpus.jsonl` and `reference.jsonl` (XeTeX reference);
+//! - `--tree`: the LaTeX tree of `rtex_latex_format.sh` with `latex.fmt`;
+//!   its files and `TeXfonts/*.tfm` are loaded into memory;
+//! - `--out`: `summary.txt` and `results.jsonl` are written here.
+//!
+//! Example: `corpus --corpus ~/.cache/gsdv-work/tex-ref/corpus --tree
+//! latex-run/tree --out latex-run/texmath` -> summary, exit status 0 when
+//! accepted.
+
+mod json;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use texmath::{DEFAULT_PREAMBLE, Engine, MathBox, MathError, MemFiles, Mode, Snapshot};
+
+/// One corpus sample (`corpus.jsonl`).
+struct Sample {
+    /// Sample id, e.g. `llm-0001`.
+    id: String,
+    /// `group/kind`, e.g. `truncated/open-brace`.
+    category: String,
+    /// `llm`, `paper`, `llm-truncated`, `paper-truncated`, `llm-broken`.
+    style: String,
+    /// The formula's source.
+    tex: String,
+    /// `inline`, `display` or `env`.
+    wrap: String,
+}
+
+/// Width, height, depth in sp.
+type Dims = (i64, i64, i64);
+
+/// The reference's result for one sample (`reference.jsonl`).
+struct Reference {
+    /// The main box's dimensions, if XeTeX typeset it.
+    main: Option<Dims>,
+    /// `\hbox{$\displaystyle ..$}`'s dimensions, if measured.
+    display_hbox: Option<Dims>,
+    /// Why that measurement failed, if it did.
+    display_hbox_error: Option<String>,
+}
+
+/// texmath's result for one sample: the main formula and, for normal
+/// displays, the `\displaystyle` inline measurement.
+#[derive(Clone, PartialEq, Debug)]
+struct Outcome {
+    /// `typeset(tex, mode)`.
+    main: Result<MathBox, MathError>,
+    /// `typeset("\displaystyle " + tex, Inline)` when measured.
+    display_hbox: Option<Result<MathBox, MathError>>,
+}
+
+/// The four results of the classifier.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Class {
+    /// Typeset.
+    Ok,
+    /// `MathError::Incomplete`.
+    Incomplete,
+    /// `MathError::Error`.
+    Error,
+    /// `MathError::Fatal`.
+    Fatal,
+}
+
+/// The class of a result. Example: `Ok(_)` -> `Class::Ok`.
+fn class_of(r: &Result<MathBox, MathError>) -> Class {
+    match r {
+        Ok(_) => Class::Ok,
+        Err(MathError::Incomplete(_)) => Class::Incomplete,
+        Err(MathError::Error(_)) => Class::Error,
+        Err(MathError::Fatal(_)) => Class::Fatal,
+    }
+}
+
+/// Reads a JSON Lines file. Example: two lines -> two values.
+fn read_jsonl(path: &Path) -> Vec<json::Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| json::parse(l).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+        .collect()
+}
+
+/// The dimensions of a reference box object. Example: `{"wd_sp":1,..}` -> `(1,..)`.
+fn dims(v: Option<&json::Value>) -> Option<Dims> {
+    let v = v?;
+    Some((
+        v.get("wd_sp")?.as_i64()?,
+        v.get("ht_sp")?.as_i64()?,
+        v.get("dp_sp")?.as_i64()?,
+    ))
+}
+
+/// The dimensions of a typeset box. Example: `$x$` -> `(wd, ht, dp)`.
+fn box_dims(b: &MathBox) -> Dims {
+    (b.width() as i64, b.height() as i64, b.depth() as i64)
+}
+
+/// The TeX tree's files as TeX opens them: the top-level files (minus
+/// run artifacts and the format) and `TeXfonts/*.tfm`.
+/// Example: `tree/amsmath.sty` -> key `amsmath.sty`.
+fn load_tree(tree: &Path) -> MemFiles {
+    let mut files = MemFiles::new();
+    let mut add = |dir: &Path, prefix: &str| {
+        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let p = e.expect("dir entry").path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
+                .iter()
+                .any(|x| name.ends_with(x));
+            if p.is_file() && !skip {
+                let data = std::fs::read(&p).expect("read");
+                files.insert(format!("{prefix}{name}"), Arc::from(data));
+            }
+        }
+    };
+    add(tree, "");
+    add(&tree.join("TeXfonts"), "TeXfonts/");
+    files
+}
+
+/// Resident memory of this process in KiB (`ps -o rss=`). Example: `Some(120000)`.
+fn rss_kib() -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// The mode of a corpus placement. Example: `"inline"` -> `Mode::Inline`.
+fn mode_of(wrap: &str) -> Mode {
+    if wrap == "inline" {
+        Mode::Inline
+    } else {
+        Mode::Display
+    }
+}
+
+/// `true` for the normal (llm, paper) samples.
+fn is_normal(s: &Sample) -> bool {
+    s.style == "llm" || s.style == "paper"
+}
+
+/// Typesets one sample as the corpus reference measures it.
+/// Example: a normal display -> main box and `\displaystyle` hbox.
+fn run_sample(engine: &mut Engine, s: &Sample) -> Outcome {
+    let main = engine.typeset(&s.tex, mode_of(&s.wrap));
+    let display_hbox = (is_normal(s) && s.wrap == "display" && main.is_ok())
+        .then(|| engine.typeset(&format!("\\displaystyle {}", s.tex), Mode::Inline));
+    Outcome { main, display_hbox }
+}
+
+/// Short text of a result for reports. Example: `Err(Error(..))` -> `error: …`.
+fn describe(r: &Result<MathBox, MathError>) -> String {
+    match r {
+        Ok(b) => format!("ok wd={} ht={} dp={}", b.width(), b.height(), b.depth()),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// The expected class of a sample of the error groups.
+/// Example: `truncated/valid-prefix` -> `Ok`; `truncated/open-brace` -> `Incomplete`.
+fn expected_class(s: &Sample) -> Class {
+    if s.category == "truncated/valid-prefix" {
+        Class::Ok
+    } else if s.category.starts_with("truncated/") {
+        Class::Incomplete
+    } else {
+        Class::Error
+    }
+}
+
+/// Runs the acceptance: snapshot, sequential and fresh engines, the
+/// comparisons, the fatal checks, timings; writes the summary and exits
+/// with 0 when accepted.
+/// Example: `corpus --corpus C --tree T --out O` -> `O/summary.txt`, status 0.
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let corpus = PathBuf::from(arg("--corpus").expect("--corpus DIR"));
+    let tree = PathBuf::from(arg("--tree").expect("--tree DIR"));
+    let out = PathBuf::from(arg("--out").expect("--out DIR"));
+    let only: Vec<String> = arg("--only")
+        .map(|s| s.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    std::fs::create_dir_all(&out).expect("mkdir out");
+
+    let mut samples: Vec<Sample> = read_jsonl(&corpus.join("corpus.jsonl"))
+        .iter()
+        .map(|v| Sample {
+            id: v.get("id").and_then(|x| x.as_str()).unwrap().to_string(),
+            category: v
+                .get("category")
+                .and_then(|x| x.as_str())
+                .unwrap()
+                .to_string(),
+            style: v
+                .get("source_style")
+                .and_then(|x| x.as_str())
+                .unwrap()
+                .to_string(),
+            tex: v.get("tex").and_then(|x| x.as_str()).unwrap().to_string(),
+            wrap: v.get("wrap").and_then(|x| x.as_str()).unwrap().to_string(),
+        })
+        .collect();
+    if !only.is_empty() {
+        samples.retain(|s| only.contains(&s.id));
+    }
+    let refs: HashMap<String, Reference> = read_jsonl(&corpus.join("reference.jsonl"))
+        .iter()
+        .map(|v| {
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap().to_string();
+            let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            (
+                id,
+                Reference {
+                    main: if ok { dims(v.get("box")) } else { None },
+                    display_hbox: dims(v.get("display_hbox")),
+                    display_hbox_error: v
+                        .get("display_hbox_error")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                },
+            )
+        })
+        .collect();
+
+    // The snapshot: format and files from memory.
+    let files = load_tree(&tree);
+    let fmt: Arc<[u8]> = Arc::from(std::fs::read(tree.join("latex.fmt")).expect("latex.fmt"));
+    let t = Instant::now();
+    let snapshot = Arc::new(
+        Snapshot::new(fmt, files, DEFAULT_PREAMBLE).unwrap_or_else(|e| {
+            eprintln!("snapshot: {e}");
+            std::process::exit(2)
+        }),
+    );
+    let snapshot_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    // One engine's memory and the cost of restoring one. The first clone
+    // also brings the snapshot's untouched pages in; the second does not.
+    let rss0 = rss_kib();
+    let t = Instant::now();
+    let mut seq = Engine::new(snapshot.clone());
+    let new_ms = t.elapsed().as_secs_f64() * 1e3;
+    let rss1 = rss_kib();
+    let mut fresh = Engine::new(snapshot.clone());
+    let rss2 = rss_kib();
+    let restores = 10;
+    let t = Instant::now();
+    for _ in 0..restores {
+        seq.begin_document();
+    }
+    let restore_ms = t.elapsed().as_secs_f64() * 1e3 / restores as f64;
+
+    // Sequential: one engine for the whole corpus, in corpus order.
+    let mut seq_results: Vec<(Outcome, i32)> = Vec::new();
+    let mut normal_calls = 0usize;
+    let mut normal_secs = 0.0f64;
+    for s in &samples {
+        let counter = seq.counter("equation").unwrap_or(0);
+        let t = Instant::now();
+        let o = run_sample(&mut seq, s);
+        if is_normal(s) {
+            normal_secs += t.elapsed().as_secs_f64();
+            normal_calls += 1 + o.display_hbox.is_some() as usize;
+        }
+        seq_results.push((o, counter));
+    }
+
+    // Fresh: every sample in a new document, with the sequential run's
+    // equation counter (the one state a document legitimately carries).
+    let mut same = 0usize;
+    let mut differ: Vec<String> = Vec::new();
+    for (s, (o, counter)) in samples.iter().zip(&seq_results) {
+        fresh.begin_document();
+        if *counter != 0 {
+            fresh
+                .typeset(
+                    &format!("\\setcounter{{equation}}{{{counter}}}"),
+                    Mode::Inline,
+                )
+                .expect("setcounter");
+        }
+        let f = run_sample(&mut fresh, s);
+        if f == *o {
+            same += 1;
+        } else {
+            differ.push(format!(
+                "  {}: sequential {} / fresh {}",
+                s.id,
+                describe(&o.main),
+                describe(&f.main)
+            ));
+        }
+    }
+
+    // Normal samples: coverage and sizes.
+    let mut lines: Vec<String> = Vec::new();
+    let mut results = String::new();
+    let normal: Vec<(&Sample, &Outcome)> = samples
+        .iter()
+        .zip(seq_results.iter().map(|(o, _)| o))
+        .filter(|(s, _)| is_normal(s))
+        .collect();
+    let mut n_ok = 0;
+    let mut n_dims = 0;
+    let mut failures = Vec::new();
+    for (s, o) in &normal {
+        let r = &refs[&s.id];
+        let Ok(b) = &o.main else {
+            failures.push(format!("  {}: {}", s.id, describe(&o.main)));
+            continue;
+        };
+        n_ok += 1;
+        let mut good = r.main == Some(box_dims(b));
+        match (&o.display_hbox, &r.display_hbox, &r.display_hbox_error) {
+            (Some(Ok(h)), Some(want), _) => good &= box_dims(h) == *want,
+            (Some(Err(_)), None, Some(_)) => {}
+            (None, None, None) => {}
+            _ => good = false,
+        }
+        if good {
+            n_dims += 1;
+        } else {
+            failures.push(format!(
+                "  {}: sizes differ: main {:?} want {:?}; display-hbox {:?} want {:?}/{:?}",
+                s.id,
+                box_dims(b),
+                r.main,
+                o.display_hbox.as_ref().map(describe),
+                r.display_hbox,
+                r.display_hbox_error
+            ));
+        }
+    }
+    let total = normal.len();
+    lines.push(format!("normal samples: {total}"));
+    lines.push(format!("  typeset (Ok)                  : {n_ok}/{total}"));
+    lines.push(format!(
+        "  wd/ht/dp equal to reference   : {n_dims}/{total}"
+    ));
+    lines.push(format!(
+        "  sequential = fresh engine     : {same}/{} (all samples, box trees and errors)",
+        samples.len()
+    ));
+    for f in &failures {
+        lines.push(f.clone());
+    }
+    for d in &differ {
+        lines.push(d.clone());
+    }
+
+    // Truncated and broken samples: confusion matrix.
+    let mut trunc_error = 0;
+    for (title, styles) in [
+        ("truncated", &["llm-truncated", "paper-truncated"][..]),
+        ("broken", &["llm-broken"][..]),
+    ] {
+        let rows: Vec<(&Sample, &Outcome)> = samples
+            .iter()
+            .zip(seq_results.iter().map(|(o, _)| o))
+            .filter(|(s, _)| styles.contains(&s.style.as_str()))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let mut matrix: BTreeMap<(Class, Class), usize> = BTreeMap::new();
+        let mut wrong = Vec::new();
+        for (s, o) in &rows {
+            let want = expected_class(s);
+            let got = class_of(&o.main);
+            *matrix.entry((want, got)).or_default() += 1;
+            if title == "truncated" && matches!(got, Class::Error | Class::Fatal) {
+                trunc_error += 1;
+            }
+            if want != got {
+                wrong.push(format!(
+                    "  {} [{}] {:?} -> {:?}: {} | tex: {}",
+                    s.id,
+                    s.category,
+                    want,
+                    got,
+                    describe(&o.main),
+                    s.tex.replace('\n', "¶")
+                ));
+            }
+        }
+        lines.push(String::new());
+        lines.push(format!("{title} samples: {} (expected -> got)", rows.len()));
+        for ((w, g), n) in &matrix {
+            lines.push(format!("  {w:?} -> {g:?}: {n}"));
+        }
+        lines.push(format!("  misjudged: {}", wrong.len()));
+        lines.extend(wrong);
+        if title == "broken" {
+            let mut by_class: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+            for (s, o) in &rows {
+                if s.category == "broken/unicode" {
+                    by_class
+                        .entry(describe(&o.main))
+                        .or_default()
+                        .push(s.id.as_str());
+                }
+            }
+            lines.push("  unicode samples (8-bit input, LaTeX's UTF-8 handling):".to_string());
+            for (k, ids) in by_class {
+                lines.push(format!("    {}: {k}", ids.join(" ")));
+            }
+        }
+    }
+
+    // A fatal error resets the engine, and the next formula typesets.
+    lines.push(String::new());
+    let mut fatal_ok = true;
+    let mut e = Engine::new(snapshot.clone());
+    let defined = e
+        .typeset("\\newcommand\\R{\\mathbb{R}}", Mode::Inline)
+        .is_ok()
+        && e.typeset("x \\in \\R", Mode::Inline).is_ok();
+    lines.push(format!(
+        "document state: \\newcommand then use in the next formula: {defined}"
+    ));
+    fatal_ok &= defined;
+    for bad in ["\\def\\a{\\a\\a}\\a", "x \\csname @@end\\endcsname"] {
+        let r = e.typeset(bad, Mode::Inline);
+        let next = e.typeset("\\frac{a}{b}", Mode::Inline);
+        let after_reset = e.typeset("\\R^n", Mode::Inline);
+        let next_ok = matches!(&next, Ok(b) if Some(box_dims(b)) == refs.get("llm-0001").and_then(|r| r.main));
+        let reset = matches!(after_reset, Err(MathError::Error(_)));
+        let pass = class_of(&r) == Class::Fatal && next_ok && reset;
+        fatal_ok &= pass;
+        lines.push(format!(
+            "fatal {:?}: {} -> next \\frac{{a}}{{b}}: {}; \\R after reset: {} [{}]",
+            bad,
+            describe(&r),
+            describe(&next),
+            describe(&after_reset),
+            if pass { "pass" } else { "FAIL" }
+        ));
+    }
+
+    // Timing and memory.
+    lines.push(String::new());
+    lines.push(format!(
+        "snapshot (format + preamble)  : {snapshot_ms:.1} ms"
+    ));
+    lines.push(format!("new engine (clone)            : {new_ms:.1} ms"));
+    lines.push(format!(
+        "restore from snapshot (avg {restores}) : {restore_ms:.1} ms"
+    ));
+    if normal_calls > 0 {
+        lines.push(format!(
+            "typeset, reused engine        : {:.2} ms per formula ({} calls on normal samples)",
+            normal_secs * 1e3 / normal_calls as f64,
+            normal_calls
+        ));
+    }
+    if let (Some(a), Some(b), Some(c)) = (rss0, rss1, rss2) {
+        lines.push(format!(
+            "resident memory, first engine : {:.1} MiB (with the snapshot's pages it reads)",
+            b.saturating_sub(a) as f64 / 1024.0
+        ));
+        lines.push(format!(
+            "resident memory, each further : {:.1} MiB",
+            c.saturating_sub(b) as f64 / 1024.0
+        ));
+    }
+
+    for (s, (o, _)) in samples.iter().zip(&seq_results) {
+        let (kind, msg, pos) = match &o.main {
+            Ok(_) => ("ok", String::new(), 0),
+            Err(e) => {
+                let d = e.diagnostic();
+                let k = match class_of(&o.main) {
+                    Class::Incomplete => "incomplete",
+                    Class::Error => "error",
+                    _ => "fatal",
+                };
+                (k, d.message.clone(), d.position)
+            }
+        };
+        let dims = o.main.as_ref().ok().map(box_dims);
+        let _ = writeln!(
+            results,
+            "{{\"id\":{},\"category\":{},\"result\":{},\"message\":{},\"position\":{},\"dims\":{}}}",
+            json::quote(&s.id),
+            json::quote(&s.category),
+            json::quote(kind),
+            json::quote(&msg),
+            pos,
+            dims.map_or("null".to_string(), |(w, h, d)| format!("[{w},{h},{d}]"))
+        );
+    }
+    let text = lines.join("\n") + "\n";
+    std::fs::write(out.join("summary.txt"), &text).expect("summary");
+    std::fs::write(out.join("results.jsonl"), results).expect("results");
+    print!("{text}");
+
+    let accepted =
+        n_ok == total && n_dims == total && same == samples.len() && trunc_error == 0 && fatal_ok;
+    std::process::exit(if accepted { 0 } else { 1 });
+}
