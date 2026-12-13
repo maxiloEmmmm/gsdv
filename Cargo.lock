@@ -2159,6 +2159,7 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "crossterm",
  "diagram",
  "futures",
  "g6",

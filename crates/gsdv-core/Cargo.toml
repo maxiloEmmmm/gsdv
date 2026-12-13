@@ -24,6 +24,8 @@ serde_json = "1.0.145"
 tokio = { version = "1.48", features = ["fs", "macros", "io-util", "net", "process", "rt-multi-thread", "sync", "time"] }
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 termframe = { path = "../termframe", features = ["widgets", "term"] }
+# Only the event types that `termframe::input::encode_mouse` takes (same version and features as termframe).
+crossterm = "0.29"
 diagram = { path = "../diagram", features = ["term"] }
 g6 = { path = "../g6" }
 mermaid = { path = "../mermaid" }
