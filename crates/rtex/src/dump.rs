@@ -463,7 +463,7 @@ impl Globals {
         self.set_tracing_stats(0);
 
         // §1329 Close the format file
-        w_close(&mut self.fmt_file);
+        self.fs.w_close(&mut self.fmt_file);
     }
 
     /// §1303 `load_fmt_file`: reads the format file opened by

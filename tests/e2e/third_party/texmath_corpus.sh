@@ -1,8 +1,13 @@
 #!/bin/sh
 # texmath's formula sessions on the formula corpus. rtex_latex_format.sh
 # first builds latex.fmt with the rtex of this tree; the example
-# crates/texmath/examples/corpus then loads that format and the LaTeX tree
-# into memory (nothing is read from disk while typesetting) and checks:
+# crates/texmath/examples/corpus then loads the LaTeX tree into memory,
+# builds latex.fmt again there (in-memory INITEX, texmath::build_format,
+# timed) and typesets with it (nothing is read from or written to disk),
+# and checks:
+#   - the in-memory format and the disk-built one give the same results
+#     on all 818 samples (box trees and errors); the format words that
+#     differ (the time of the run) are reported;
 #   - the 669 normal samples typeset through Engine::typeset, and their
 #     box sizes (wd/ht/dp in sp, main box and, where the reference has it,
 #     the \displaystyle hbox) equal reference.jsonl;
@@ -14,6 +19,10 @@
 #     truncated sample may be an Error or Fatal;
 #   - a fatal formula (input stack overflow, an \end inside the formula)
 #     restores the engine, and the next formula typesets;
+#   - a watchdog thread stops \def\a{\a}\a through Engine::interrupt_handle
+#     after 200 ms (Fatal "Interruption (time limit)" within 2 s), the next
+#     \frac{a}{b} has the reference's size, and a stale signal raised
+#     between calls stops nothing;
 #   - timings (snapshot, restore, typeset with a reused engine), recorded;
 #   - resident memory: snapshot and first engine recorded; each further
 #     engine (a clone of the snapshot) must add less than 30 MiB.

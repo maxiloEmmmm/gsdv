@@ -902,7 +902,7 @@ impl Globals {
         self.scan_four_bit_int();
         let n = self.cur_val;
         if self.read_open[n as usize] != CLOSED {
-            a_close(&mut self.read_file[n]);
+            self.fs.a_close(&mut self.read_file[n]);
             self.read_open[n as usize] = CLOSED;
         }
         if c != 0 {

@@ -305,7 +305,7 @@ impl Globals {
                         self.write_out(p);
                     } else {
                         if self.write_open[j as usize] {
-                            a_close(&mut self.write_file[j]);
+                            self.fs.a_close(&mut self.write_file[j]);
                         }
                         if self.subtype(p) == CLOSE_NODE {
                             self.write_open[j as usize] = false;

@@ -137,11 +137,35 @@ above, which every E2E script runs.
   `b_open_in`, `w_open_in` look a name up in the engine's own in-memory
   files (`local`), then in files shared by every engine cloned from one
   snapshot (`shared`, an `Arc`), then on disk in `dir` (`None`: no disk).
-  The `*_open_out` routines write to disk or discard
-  (`OutputTarget::Discard`). The format comes through `w_open_in` like any
-  file, so §1303 `load_fmt_file` reads the host's bytes. `\pdffilesize`
-  looks files up the same way. Default: no memory files, disk in the
-  working directory.
+  The `*_open_out` routines write to disk, discard
+  (`OutputTarget::Discard`) or write into memory (`OutputTarget::Memory`,
+  an `io::MemOut` holding the name and the bytes); §28's close routines
+  are `FileSystem` methods too (`self.fs.a_close(&mut f)`), and closing an
+  in-memory output file makes it the engine's own file `local[name]`,
+  where later input and the host find it. So an INITEX run dumps its
+  format (§1302–§1329, closed by `w_close`) without touching the disk
+  (texmath's `build_format`). The format comes through `w_open_in` like
+  any file, so §1303 `load_fmt_file` reads the host's bytes.
+  `\pdffilesize` looks files up the same way. The in-memory files lie in
+  the working directory, so a leading `./` names the same file (§516 is
+  system-dependent; latex.ltx probes `./texsys.aux` right after writing
+  `texsys.aux`, and sets `\@currdir` from it). Default: no memory files,
+  disk in the working directory.
+- **Interrupts** (`Globals::interrupt_signal`, an
+  `Option<Arc<AtomicBool>>`): §96's `interrupt` is set by "some
+  system-dependent interrupt routine"; here another thread of the host
+  raises the signal, and `check_interrupt` (§96) turns it into
+  `interrupt:=1` and lowers it. TeX then goes its own way: §98
+  `pause_for_instructions` reports `! Interruption` in
+  `error_stop_mode`, and §83 asks the terminal; a host terminal without
+  lines is end of file, so §71 calls `fatal_error("End of file on the
+  terminal!")` and §93 `succumb` jumps out (§81). The check runs where
+  tex.web checks: §324 `end_token_list` (every macro expansion that
+  ends, including the stack conservation of §390, so `\def\a{\a}\a`
+  stops), §343 when a line ends, §1031 and the ligature loops. Only the
+  places that read `interrupt` see it, as with an operating system's
+  signal that arrives a little later. A clone (`Snapshot`) has no
+  signal: it never shares the original's; its host attaches one.
 - **Terminal** (`Globals::terminal`): `Terminal::Stdio`, or
   `Terminal::Host`, where §33's `t_open_in` reads the lines queued in
   `AlphaFile::TermLines` (none left: end of file) and `t_open_out` writes
@@ -267,7 +291,7 @@ takes 7 ms and restoring one 6 ms (110 ms and 40 ms before).
 | `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
 | `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 |
-| `host` | Host interface: file system, terminal, error records, `host_terminal_line` | §27, §33, §73, §82, §311–§313, §360 |
+| `host` | Host interface: file system (memory, disk or discarded output), terminal, error records, `host_terminal_line` | §27, §28, §33, §73, §82, §311–§313, §360 |
 | `paged` | Host layer: `PagedArray`, Pascal arrays on zero-fill pages of their own | — |
 | `snapshot` | Host interface: `Clone` of `Globals` (used ranges of the big arrays) | §116–§125, §164, §425, §566–§580, §38–§44, §1311–§1312 |
 

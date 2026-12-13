@@ -1,5 +1,7 @@
 //! [6] Reporting errors (tex.web §72–§98).
 
+use std::sync::atomic::Ordering;
+
 use crate::globals::Globals;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -357,8 +359,18 @@ impl Globals {
     }
 
     /// §96 `check_interrupt`: pause if the user has interrupted.
+    /// System-dependent: a raised `interrupt_signal` of the host is the
+    /// interrupt (`interrupt:=1`, the signal is lowered); §98 then reports
+    /// `Interruption` as for a user's.
+    /// Example: signal raised in an endless macro loop -> `! Interruption.`
     #[inline]
     pub fn check_interrupt(&mut self) {
+        if let Some(s) = &self.interrupt_signal {
+            // a plain load first: the signal is almost never raised
+            if s.load(Ordering::Relaxed) && s.swap(false, Ordering::Relaxed) {
+                self.interrupt = 1;
+            }
+        }
         if self.interrupt != 0 {
             self.pause_for_instructions();
         }

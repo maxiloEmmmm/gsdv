@@ -4,7 +4,9 @@
 //! Usage: `corpus --corpus DIR --tree DIR --out DIR [--only ID,ID]`
 //! - `--corpus`: `corpus.jsonl` and `reference.jsonl` (XeTeX reference);
 //! - `--tree`: the LaTeX tree of `rtex_latex_format.sh` with `latex.fmt`;
-//!   its files and `TeXfonts/*.tfm` are loaded into memory;
+//!   its files and `TeXfonts/*.tfm` are loaded into memory, the format is
+//!   built from them in memory (`build_format`) and compared with the
+//!   tree's disk-built `latex.fmt`, sample by sample;
 //! - `--out`: `summary.txt` and `results.jsonl` are written here.
 //!
 //! Example: `corpus --corpus ~/.cache/gsdv-work/tex-ref/corpus --tree
@@ -17,9 +19,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use texmath::{DEFAULT_PREAMBLE, Engine, MathBox, MathError, MemFiles, Mode, Snapshot};
+use texmath::{
+    DEFAULT_PREAMBLE, Engine, INTERRUPTED, MathBox, MathError, MemFiles, Mode, Snapshot,
+    build_format,
+};
 
 /// One corpus sample (`corpus.jsonl`).
 struct Sample {
@@ -41,6 +47,13 @@ type Dims = (i64, i64, i64);
 /// Gate: resident memory a further engine (a clone of the snapshot) may
 /// add, in MiB.
 const MAX_FURTHER_ENGINE_MIB: f64 = 30.0;
+
+/// When the watchdog of the interrupt check stops `\def\a{\a}\a`.
+const WATCHDOG_DELAY: Duration = Duration::from_millis(200);
+
+/// Gate: how long the interrupted call may take in all (the delay plus
+/// TeX's way to its next interrupt check and the restore).
+const MAX_INTERRUPTED_CALL: Duration = Duration::from_secs(2);
 
 /// The reference's result for one sample (`reference.jsonl`).
 struct Reference {
@@ -244,13 +257,22 @@ fn main() {
         })
         .collect();
 
-    // The snapshot: format and files from memory.
+    // The format, built in memory from the tree's files (INITEX
+    // `*latex.ltx`), next to the one rtex_latex_format.sh dumped on disk.
     let files = load_tree(&tree);
-    let fmt: Arc<[u8]> = Arc::from(std::fs::read(tree.join("latex.fmt")).expect("latex.fmt"));
+    let disk_fmt: Arc<[u8]> = Arc::from(std::fs::read(tree.join("latex.fmt")).expect("latex.fmt"));
+    let t = Instant::now();
+    let fmt = build_format(&files, "latex.ltx").unwrap_or_else(|e| {
+        eprintln!("in-memory format: {e}");
+        std::process::exit(2)
+    });
+    let format_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    // The snapshot: the in-memory format and files from memory.
     let rss_s = rss_kib();
     let t = Instant::now();
     let snapshot = Arc::new(
-        Snapshot::new(fmt, files, DEFAULT_PREAMBLE).unwrap_or_else(|e| {
+        Snapshot::new(fmt.clone(), files.clone(), DEFAULT_PREAMBLE).unwrap_or_else(|e| {
             eprintln!("snapshot: {e}");
             std::process::exit(2)
         }),
@@ -315,6 +337,30 @@ fn main() {
         }
     }
 
+    // The disk-built format: one engine for the whole corpus must give
+    // the in-memory format's results.
+    let disk_snapshot = Arc::new(
+        Snapshot::new(disk_fmt.clone(), files, DEFAULT_PREAMBLE).unwrap_or_else(|e| {
+            eprintln!("snapshot (disk format): {e}");
+            std::process::exit(2)
+        }),
+    );
+    let mut disk = Engine::new(disk_snapshot);
+    let mut disk_same = 0usize;
+    for (s, (o, _)) in samples.iter().zip(&seq_results) {
+        let d = run_sample(&mut disk, s);
+        if d == *o {
+            disk_same += 1;
+        } else {
+            differ.push(format!(
+                "  {}: in-memory format {} / disk format {}",
+                s.id,
+                describe(&o.main),
+                describe(&d.main)
+            ));
+        }
+    }
+
     // Normal samples: coverage and sizes.
     let mut lines: Vec<String> = Vec::new();
     let mut results = String::new();
@@ -363,6 +409,23 @@ fn main() {
     lines.push(format!(
         "  sequential = fresh engine     : {same}/{} (all samples, box trees and errors)",
         samples.len()
+    ));
+    // The formats may differ only in the words that hold the time of the
+    // run (§241 `\time`, `\day`, … in eqtb; the date in format_ident):
+    // none when both ran in the same minute.
+    let words_differ = if fmt.len() == disk_fmt.len() {
+        fmt.chunks(8)
+            .zip(disk_fmt.chunks(8))
+            .filter(|(a, b)| a != b)
+            .count()
+            .to_string()
+    } else {
+        format!("sizes {}/{}", fmt.len(), disk_fmt.len())
+    };
+    lines.push(format!(
+        "  in-memory = disk format       : {disk_same}/{} (all samples, box trees and errors; fmt {} bytes, words differing: {words_differ}, saved as latex-memory.fmt)",
+        samples.len(),
+        fmt.len()
     ));
     for f in &failures {
         lines.push(f.clone());
@@ -460,8 +523,40 @@ fn main() {
         ));
     }
 
+    // A watchdog interrupts an endless loop that uses no memory; the
+    // engine is restored, and a signal raised between calls is stale.
+    let frac = refs.get("llm-0001").and_then(|r| r.main);
+    let mut e = Engine::new(snapshot.clone());
+    let handle = e.interrupt_handle();
+    let t = Instant::now();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(WATCHDOG_DELAY);
+        handle.store(true, Ordering::Relaxed);
+    });
+    let r = e.typeset("\\def\\a{\\a}\\a", Mode::Inline);
+    let interrupted = t.elapsed();
+    watchdog.join().expect("watchdog");
+    let next = e.typeset("\\frac{a}{b}", Mode::Inline);
+    e.interrupt_handle().store(true, Ordering::Relaxed); // a late watchdog
+    let stale = e.typeset("\\frac{a}{b}", Mode::Inline);
+    let pass = matches!(&r, Err(MathError::Fatal(d)) if d.message == INTERRUPTED)
+        && interrupted < MAX_INTERRUPTED_CALL
+        && matches!(&next, Ok(b) if Some(box_dims(b)) == frac)
+        && matches!(&stale, Ok(b) if Some(box_dims(b)) == frac);
+    fatal_ok &= pass;
+    lines.push(format!(
+        "interrupt \\def\\a{{\\a}}\\a after {} ms: {} in {:.0} ms -> next \\frac{{a}}{{b}}: {}; after a stale signal: {} [{}]",
+        WATCHDOG_DELAY.as_millis(),
+        describe(&r),
+        interrupted.as_secs_f64() * 1e3,
+        describe(&next),
+        describe(&stale),
+        if pass { "pass" } else { "FAIL" }
+    ));
+
     // Timing and memory.
     lines.push(String::new());
+    lines.push(format!("format in memory (INITEX)     : {format_ms:.1} ms"));
     lines.push(format!(
         "snapshot (format + preamble)  : {snapshot_ms:.1} ms"
     ));
@@ -525,11 +620,13 @@ fn main() {
     let text = lines.join("\n") + "\n";
     std::fs::write(out.join("summary.txt"), &text).expect("summary");
     std::fs::write(out.join("results.jsonl"), results).expect("results");
+    std::fs::write(out.join("latex-memory.fmt"), &fmt).expect("fmt");
     print!("{text}");
 
     let accepted = n_ok == total
         && n_dims == total
         && same == samples.len()
+        && disk_same == samples.len()
         && trunc_error == 0
         && fatal_ok
         && memory_ok;

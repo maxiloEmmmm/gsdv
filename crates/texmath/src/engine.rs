@@ -3,6 +3,7 @@
 //! other in the same LaTeX document.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rtex::globals::Globals;
 use rtex::host::ErrorRecord;
@@ -24,14 +25,41 @@ pub struct Engine {
     snapshot: Arc<Snapshot>,
     /// This engine's own TeX state.
     g: Box<Globals>,
+    /// The interrupt signal of this engine (rtex's `interrupt_signal`),
+    /// attached to `g` again after every restore.
+    interrupt: Arc<AtomicBool>,
 }
+
+/// The message of a formula stopped through [`Engine::interrupt_handle`].
+pub const INTERRUPTED: &str = "Interruption (time limit)";
 
 impl Engine {
     /// A new engine at the start of a document (a clone of the snapshot).
     /// Example: `Engine::new(snapshot.clone())`.
     pub fn new(snapshot: Arc<Snapshot>) -> Engine {
-        let g = snapshot.globals.clone();
-        Engine { snapshot, g }
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let mut g = snapshot.globals.clone();
+        g.interrupt_signal = Some(interrupt.clone());
+        Engine {
+            snapshot,
+            g,
+            interrupt,
+        }
+    }
+
+    /// The handle by which another thread stops this engine's running
+    /// [`Engine::typeset`], e.g. a watchdog's time limit: storing `true`
+    /// makes TeX stop at its next interrupt check (§96, after at most a
+    /// few token-list ends; rtex's `interrupt_signal`), and the call
+    /// returns `MathError::Fatal` with the message [`INTERRUPTED`]; the
+    /// snapshot is restored as for every fatal error. `typeset` lowers the
+    /// signal when it starts, so a signal raised between two calls (a
+    /// late watchdog) never stops the next formula; the handle stays the
+    /// same over restores.
+    /// Example: a thread stores `true` 200 ms into `typeset("\\def\\a{\\a}\\a", ..)`
+    /// -> `Err(Fatal(d))` with `d.message == INTERRUPTED`.
+    pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
+        self.interrupt.clone()
     }
 
     /// Starts a new document: every definition, counter and font loaded
@@ -39,6 +67,7 @@ impl Engine {
     /// Example: after `\newcommand\R{x}`, `begin_document()` -> `\R` undefined.
     pub fn begin_document(&mut self) {
         self.g = self.snapshot.globals.clone();
+        self.g.interrupt_signal = Some(self.interrupt.clone()); // a clone has none
     }
 
     /// Typesets `source` as an inline formula (`\hbox{$..$}`) or a display
@@ -49,6 +78,10 @@ impl Engine {
     /// width 441558 sp; `typeset("\\frac{a}{", Mode::Inline)` ->
     /// `Err(Incomplete(..))`.
     pub fn typeset(&mut self, source: &str, mode: Mode) -> Result<MathBox, MathError> {
+        // stale: a signal (or an interrupt §96 had not yet acted on) was
+        // meant for an earlier call
+        self.interrupt.store(false, Ordering::Relaxed);
+        self.g.interrupt = 0;
         let src = Source::new(source);
         let (line, input_end) = wrapper(placement(source, mode));
         self.g
@@ -65,7 +98,16 @@ impl Engine {
         }
         if jumped.is_some() {
             let mut d = fatal_diagnostic(&records, &src, input_end);
-            if self.g.error_count == 100 {
+            if self.g.interrupt != 0 {
+                // §98 took the host's signal: its `error` asked the
+                // terminal, which has no line (§71, `Emergency stop`), so
+                // `interrupt:=0` was never reached. Locate the formula at
+                // the `Interruption` record.
+                if let Some(r) = records.iter().rfind(|r| r.message == "Interruption") {
+                    d = fatal_diagnostic(std::slice::from_ref(r), &src, input_end);
+                }
+                d.message = INTERRUPTED.to_string();
+            } else if self.g.error_count == 100 {
                 d.message = format!("That makes 100 errors; please try again ({})", d.message);
             }
             self.begin_document();

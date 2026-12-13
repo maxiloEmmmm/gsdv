@@ -8,6 +8,9 @@
 //! takes zero-fill pages of its own). The single owner of all TeX state is
 //! the one `Globals` value created by [`Globals::new`].
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use crate::paged::PagedArray;
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -133,6 +136,13 @@ pub struct Globals {
     pub interrupt: i32,
     /// §96 `OK_to_interrupt`: should interrupts be observed?
     pub ok_to_interrupt: bool,
+    /// System-dependent (§96, host interface): the signal by which
+    /// another thread of the host interrupts TeX, standing in for an
+    /// operating system's interrupt handler; `check_interrupt` turns a
+    /// raised signal into `interrupt:=1` and lowers it. `None`: no
+    /// interrupts (tex.web's default). A clone has `None` (it never
+    /// shares the original's signal).
+    pub interrupt_signal: Option<Arc<AtomicBool>>,
     /// §104 `arith_error`: has arithmetic overflow occurred recently?
     pub arith_error: bool,
     /// §104 `remainder`: amount subtracted to get an exact division.
@@ -845,6 +855,7 @@ impl Globals {
             use_err_help: false,
             interrupt: 0,
             ok_to_interrupt: false,
+            interrupt_signal: None,
             arith_error: false,
             remainder: 0,
             temp_ptr: 0,

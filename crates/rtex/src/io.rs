@@ -2,10 +2,12 @@
 //!
 //! Pascal file variables become Rust values: [`AlphaFile`] (text),
 //! [`ByteFile`] (`packed file of eight_bits`) and [`WordFile`]
-//! (`file of memory_word`). The open routines of §27 belong to the host's
-//! file system ([`crate::host::FileSystem`]); they and the close routines
-//! of §28 take the file explicitly because a Rust method on `Globals`
-//! cannot borrow one global file mutably while reading another global.
+//! (`file of memory_word`). The open routines of §27 and the close
+//! routines of §28 belong to the host's file system
+//! ([`crate::host::FileSystem`]: a closed in-memory output file becomes
+//! one of its files); they take the file explicitly because a Rust method
+//! on `Globals` cannot borrow one global file mutably while reading
+//! another global.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -74,6 +76,28 @@ impl MemIn {
     }
 }
 
+/// System-dependent (§27, host layer): an output file that the host
+/// keeps in memory ([`crate::host::OutputTarget::Memory`]): its name and
+/// the bytes written so far. §28's close routines hand it to the host's
+/// file system. Example: `a_open_out` of `"a.log"`, `write(b"x")` -> data `x`.
+#[derive(Clone, Debug)]
+pub struct MemOut {
+    /// The name TeX opened it with (`name_of_file`), e.g. `latex.fmt`.
+    pub path: String,
+    /// Everything written so far.
+    pub data: Vec<u8>,
+}
+
+impl MemOut {
+    /// An empty output file named `path`. Example: `MemOut::new("a.log")`.
+    pub fn new(path: &str) -> MemOut {
+        MemOut {
+            path: path.to_string(),
+            data: Vec::new(),
+        }
+    }
+}
+
 /// §25 `alpha_file`: a file that contains textual data.
 ///
 /// System-dependent (§27, §32, §33): a file is a disk file, an in-memory
@@ -91,6 +115,8 @@ pub enum AlphaFile {
     Mem(MemIn),
     /// A disk file opened by `a_open_out`.
     Out(BufWriter<File>),
+    /// An in-memory file opened by `a_open_out`.
+    MemOut(MemOut),
     /// An output file opened by `a_open_out` whose text is discarded.
     Discard,
     /// §32 `term_in` on stdin, opened by `t_open_in`.
@@ -113,6 +139,7 @@ impl Clone for AlphaFile {
         match self {
             AlphaFile::Closed => AlphaFile::Closed,
             AlphaFile::Mem(m) => AlphaFile::Mem(m.clone()),
+            AlphaFile::MemOut(m) => AlphaFile::MemOut(m.clone()),
             AlphaFile::Discard => AlphaFile::Discard,
             AlphaFile::TermIn => AlphaFile::TermIn,
             AlphaFile::TermLines(l) => AlphaFile::TermLines(l.clone()),
@@ -166,7 +193,7 @@ impl AlphaFile {
         let _ = match self {
             AlphaFile::Out(w) => w.write_all(bytes),
             AlphaFile::TermOut(w) => w.write_all(bytes),
-            AlphaFile::TermBuffer(b) => {
+            AlphaFile::TermBuffer(b) | AlphaFile::MemOut(MemOut { data: b, .. }) => {
                 b.extend_from_slice(bytes);
                 Ok(())
             }
@@ -216,6 +243,8 @@ pub enum ByteFile {
     },
     /// A disk file opened by `b_open_out`.
     Out(BufWriter<File>),
+    /// An in-memory file opened by `b_open_out`.
+    MemOut(MemOut),
     /// An output file opened by `b_open_out` whose bytes are discarded.
     Discard,
 }
@@ -232,6 +261,7 @@ impl Clone for ByteFile {
                 cur: *cur,
                 eof: *eof,
             },
+            ByteFile::MemOut(m) => ByteFile::MemOut(m.clone()),
             ByteFile::Discard => ByteFile::Discard,
             ByteFile::In { .. } | ByteFile::Out(_) => {
                 panic!("rtex: an open disk file cannot be cloned (keep files in memory)")
@@ -275,9 +305,14 @@ impl ByteFile {
         }
     }
     /// Pascal `write(f, bytes)` for output byte files.
+    /// Example: `write(&[247, 2])` appends two bytes.
     pub fn write(&mut self, bytes: &[u8]) {
-        if let ByteFile::Out(w) = self {
-            let _ = w.write_all(bytes);
+        match self {
+            ByteFile::Out(w) => {
+                let _ = w.write_all(bytes);
+            }
+            ByteFile::MemOut(m) => m.data.extend_from_slice(bytes),
+            _ => {}
         }
     }
 }
@@ -309,6 +344,9 @@ pub enum WordFile {
     },
     /// A disk file opened by `w_open_out`.
     Out(BufWriter<File>),
+    /// An in-memory file opened by `w_open_out` (a format dumped for the
+    /// host).
+    MemOut(MemOut),
     /// An output file opened by `w_open_out` whose words are discarded.
     Discard,
 }
@@ -325,6 +363,7 @@ impl Clone for WordFile {
                 cur: *cur,
                 eof: *eof,
             },
+            WordFile::MemOut(m) => WordFile::MemOut(m.clone()),
             WordFile::Discard => WordFile::Discard,
             WordFile::In { .. } | WordFile::Out(_) => {
                 panic!("rtex: an open disk file cannot be cloned (keep files in memory)")
@@ -366,10 +405,15 @@ impl WordFile {
             _ => true,
         }
     }
-    /// Pascal `f^:=w; put(f)`.
+    /// Pascal `f^:=w; put(f)`: eight bytes, little-endian.
+    /// Example: `put(MemoryWord(1))` appends `1,0,0,0,0,0,0,0`.
     pub fn put(&mut self, w: MemoryWord) {
-        if let WordFile::Out(o) = self {
-            let _ = o.write_all(&w.0.to_le_bytes());
+        match self {
+            WordFile::Out(o) => {
+                let _ = o.write_all(&w.0.to_le_bytes());
+            }
+            WordFile::MemOut(m) => m.data.extend_from_slice(&w.0.to_le_bytes()),
+            _ => {}
         }
     }
 }
@@ -391,28 +435,6 @@ pub enum InFile {
 pub fn file_path(name_of_file: &PArray<u8>, name_length: i32) -> String {
     let bytes: Vec<u8> = (1..=name_length).map(|k| name_of_file[k]).collect();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// §28 `a_close`: close a text file (flushing output first).
-pub fn a_close(f: &mut AlphaFile) {
-    f.flush();
-    *f = AlphaFile::Closed;
-}
-
-/// §28 `b_close`: close a binary file (flushing output first).
-pub fn b_close(f: &mut ByteFile) {
-    if let ByteFile::Out(w) = f {
-        let _ = w.flush();
-    }
-    *f = ByteFile::Closed;
-}
-
-/// §28 `w_close`: close a word file (flushing output first).
-pub fn w_close(f: &mut WordFile) {
-    if let WordFile::Out(w) = f {
-        let _ = w.flush();
-    }
-    *f = WordFile::Closed;
 }
 
 impl Globals {

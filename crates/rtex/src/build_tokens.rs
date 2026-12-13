@@ -417,13 +417,13 @@ impl Globals {
                 if self.input_ln(InFile::Read(m), false) {
                     self.read_open[m as usize] = NORMAL;
                 } else {
-                    a_close(&mut self.read_file[m]);
+                    self.fs.a_close(&mut self.read_file[m]);
                     self.read_open[m as usize] = CLOSED;
                 }
             } else {
                 // §486 Input the next line of read_file[m]
                 if !self.input_ln(InFile::Read(m), true) {
-                    a_close(&mut self.read_file[m]);
+                    self.fs.a_close(&mut self.read_file[m]);
                     self.read_open[m as usize] = CLOSED;
                     if self.align_state != 1000000 {
                         self.runaway();

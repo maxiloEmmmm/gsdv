@@ -228,10 +228,10 @@ impl Globals {
                 std::panic::panic_any(JumpOut(FINAL_END));
             }
             if !self.load_fmt_file() {
-                w_close(&mut self.fmt_file);
+                self.fs.w_close(&mut self.fmt_file);
                 std::panic::panic_any(JumpOut(FINAL_END));
             }
-            w_close(&mut self.fmt_file);
+            self.fs.w_close(&mut self.fmt_file);
             while self.cur_input.loc_field < self.cur_input.limit_field
                 && self.buffer[self.cur_input.loc_field] == b' ' as i32
             {
@@ -270,7 +270,7 @@ impl Globals {
         // §1378 Finish the extensions
         for k in 0..=15 {
             if self.write_open[k as usize] {
-                a_close(&mut self.write_file[k]);
+                self.fs.a_close(&mut self.write_file[k]);
             }
         }
         self.set_new_line_char(-1);
@@ -390,11 +390,11 @@ impl Globals {
             self.print(", ");
             self.print_int(self.dvi_offset + self.dvi_ptr);
             self.print(" bytes).");
-            b_close(&mut self.dvi_file);
+            self.fs.b_close(&mut self.dvi_file);
         }
         if self.log_opened {
             self.wlog_cr();
-            a_close(&mut self.log_file);
+            self.fs.a_close(&mut self.log_file);
             self.selector -= 2;
             if self.selector == TERM_ONLY {
                 self.print_nl("Transcript written on ");
