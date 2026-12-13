@@ -170,9 +170,6 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// 绘制输出：（裁剪区域，形状）。
 pub type Output = Vec<(Rect, Shape)>;
 
-/// 旧名字（[`TessSink`]）。
-pub type Canvas<'a> = TessSink<'a>;
-
 /// 批量画布：CPU 路径的 [`Sink`](crate::scene::Sink)（细分成 egui `Mesh` / `Shape`）。
 pub struct TessSink<'a> {
     /// 字体。
@@ -1697,7 +1694,7 @@ mod tests {
             .clear();
         let tops = |lh: Option<f64>| {
             let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
-            let mut canvas = Canvas::new(&ctx, TextMetrics::default(), 1.0, rect);
+            let mut canvas = TessSink::new(&ctx, TextMetrics::default(), 1.0, rect);
             canvas.with_line_height(lh, |c| {
                 c.text(
                     "a\nb",

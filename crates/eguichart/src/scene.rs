@@ -51,10 +51,6 @@ pub trait Sink<'a> {
     /// 动画标签：之后记录的图元属于哪个动画槽（[`crate::animate`]；0 = 不动画）。只有 [`SceneSink`]
     /// 开了标签时记录，其余 sink 忽略。
     fn set_tag(&mut self, _tag: u32) {}
-    /// 是否在记录动画标签（paint 据此关掉跨图元的合并，例如亚像素柱合成一列）。
-    fn tagging(&self) -> bool {
-        false
-    }
     /// 标签 `first..=last` 的图元合成一个画（亚像素柱合成一列；画出来的带 `first`）。只有记录标签的
     /// [`SceneSink`] 记下（交互状态：其中任何一个高亮，合成的那个就高亮）。
     fn alias_tags(&mut self, _first: u32, _last: u32) {}
@@ -623,9 +619,6 @@ impl<'a> Sink<'a> for SceneSink<'a> {
         if self.tag.is_some() {
             self.tag = Some(tag);
         }
-    }
-    fn tagging(&self) -> bool {
-        self.tag.is_some()
     }
     fn alias_tags(&mut self, first: u32, last: u32) {
         if self.tag.is_some() && last != first {

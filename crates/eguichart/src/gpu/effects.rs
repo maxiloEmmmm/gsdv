@@ -76,14 +76,6 @@ impl FxData {
 }
 
 impl GpuSceneData {
-    /// 解析阴影实例数。
-    pub fn shadow_count(&self) -> usize {
-        self.fx.shadows.len()
-    }
-    /// 离屏效果的块数（阴影、透明组；每块合成一次）。
-    pub fn fx_region_count(&self) -> usize {
-        self.fx.regions.len()
-    }
     /// 全部离屏块的局部范围的并（动画中的效果组：起点内容的范围）。
     pub(crate) fn fx_region_bounds(&self) -> Rect {
         self.fx

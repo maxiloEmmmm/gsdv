@@ -102,25 +102,6 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::default();
 }
 
-thread_local! {
-    /// 当前线程是否启用（探针对照用；默认启用）。
-    static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
-/// 当前线程启用 / 关掉 tooltip 文字缓存（探针做前后对照；关掉时与以前一样每段都交给 egui 排版）。
-///
-/// 例：`set_enabled(false)` → 之后这个线程构造的 [`TipFonts`] 原样转交。
-pub fn set_enabled(on: bool) {
-    ENABLED.with(|e| e.set(on));
-}
-
-/// 当前线程是否启用 tooltip 的缓存（文字与阴影网格共用这个开关）。
-///
-/// 例：默认 → `true`；`set_enabled(false)` 之后 → `false`。
-pub fn enabled() -> bool {
-    ENABLED.with(|e| e.get())
-}
-
 /// 当前线程的缓存统计。
 ///
 /// 例：悬停 400 帧之后 → `TipTextStats { composed: 800, shaped: 3, .. }`。
@@ -141,12 +122,6 @@ impl<'a> TipFonts<'a> {
     ///
     /// 例：`TipFonts::new(&ctx)` → 之后 `galley("12.5", 12.0, ..)` 不排版、按字符拼。
     pub fn new(inner: &'a dyn Fonts) -> Self {
-        if !ENABLED.with(|e| e.get()) {
-            return TipFonts {
-                inner,
-                active: false,
-            };
-        }
         let p = inner.galley(PROBE, 12.0, false, Color32::PLACEHOLDER);
         // 被包的实现不缓存（两次排同一段给出不同的 Arc）时，探针每帧都会变：关掉缓存，避免每帧清空。
         let caches = Arc::ptr_eq(&p, &inner.galley(PROBE, 12.0, false, Color32::PLACEHOLDER));

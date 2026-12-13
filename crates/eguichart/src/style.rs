@@ -3,7 +3,7 @@
 //!
 //! 移植自 AntV G2 v5（MIT）`runtime/plot.ts`、`shape/*`。
 
-use crate::canvas::{Cap, Gradient, lerp_color, unmultiplied_stops};
+use crate::canvas::{Cap, Gradient, unmultiplied_stops};
 use crate::theme;
 use egui::{Color32, pos2};
 use termchart::color::Rgb;
@@ -479,7 +479,3 @@ fn default_shape(kind: &str) -> &'static str {
     }
 }
 
-/// 状态样式（G2 `state`）：active / inactive / selected / unselected 的透明度与描边。
-pub fn state_fade(c: Color32, factor: f32) -> Color32 {
-    lerp_color(c, c.gamma_multiply(factor), 1.0)
-}

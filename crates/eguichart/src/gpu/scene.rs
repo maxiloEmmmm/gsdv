@@ -181,14 +181,6 @@ impl GpuSceneData {
         !self.fields.is_empty() || self.fx.has_any()
     }
 
-    /// 点实例数。
-    pub fn point_count(&self) -> usize {
-        self.points.len()
-    }
-    /// 线段实例数。
-    pub fn segment_count(&self) -> usize {
-        self.segments.len()
-    }
     /// 各 GPU buffer 的字节数（名称、字节；空的不列）。
     pub fn buffer_sizes(&self) -> Vec<(&'static str, u64)> {
         fn b<T>(v: &[T]) -> u64 {
@@ -237,22 +229,6 @@ impl GpuSceneData {
         Ok(())
     }
 
-    /// 圆角矩形实例数。
-    pub fn rect_count(&self) -> usize {
-        self.rects.len()
-    }
-    /// 扇形实例数。
-    pub fn sector_count(&self) -> usize {
-        self.sectors.len()
-    }
-    /// trail 段实例数。
-    pub fn trail_count(&self) -> usize {
-        self.trails.len()
-    }
-    /// 网格顶点数。
-    pub fn mesh_vertices(&self) -> usize {
-        self.mesh.vertices.len()
-    }
     /// 颜料统计（着色图元、渐变、图案）。
     pub fn paint_stats(&self) -> super::paint::PaintStats {
         self.paints.stats()

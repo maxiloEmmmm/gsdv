@@ -1195,11 +1195,6 @@ impl AnimBuffers {
     pub fn invalidate(&self) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (None, None);
     }
-
-    /// 已确认画出的毫秒数（测试）。
-    pub fn confirmed_ms(&self) -> Option<f32> {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).0
-    }
 }
 
 /// 一段 GPU 动画最多占用的 buffer 字节（起点 + 终点 + 记录 + 效果，约为实例字节的 3～4 倍）。超出时不播 GPU 动画

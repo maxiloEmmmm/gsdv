@@ -2,7 +2,7 @@
 //!
 //! 移植自 AntV G2 v5（MIT）。
 
-use crate::canvas::{Cap, Gradient, LineStyle};
+use crate::canvas::{Cap, LineStyle};
 use crate::fill::{GpuFill, PaintGeom, PaintPart};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
@@ -2060,11 +2060,6 @@ fn paint_funnel(
     if let Some(ls) = line_style(st) {
         stroke_styled(canvas, &poly, true, &ls, st);
     }
-}
-
-/// 线性渐变的便捷构造（两色）。
-pub fn two_stop(deg: f32, a: Color32, b: Color32) -> Gradient {
-    Gradient::Linear(deg, vec![(0.0, a), (1.0, b)])
 }
 
 #[cfg(test)]
