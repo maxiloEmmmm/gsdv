@@ -126,14 +126,20 @@ wait_for 'failed · exit 5'
 snapshot 03-failed-tab
 
 # 3. Default panel for a plain command with --panel: elapsed time, output tail, final status.
-gsdv_client watch --panel --id slow --title 'slow job' -- sh -c 'echo step-one; sleep 4; echo done' >"$tmp_dir/slow.out" &
+# The job waits for go files, so `running` is checked while it really runs (no timing race on a
+# loaded machine), and a line printed after the panel opened must stream in before the job ends.
+gsdv_client watch --panel --id slow --title 'slow job' -- sh -c "echo step-one; while [ ! -e '$tmp_dir/go' ]; do sleep 0.1; done; echo step-two; while [ ! -e '$tmp_dir/go2' ]; do sleep 0.1; done; echo done" >"$tmp_dir/slow.out" &
 watch_pid=$!
 wait_for 'slow job'
 wait_for 'step-one'
 wait_for 'running ·'
 snapshot 04-default-running
+touch "$tmp_dir/go"
+wait_for 'step-two'
+capture | grep -F 'running ·' >/dev/null || fail "job ended before step-two showed"
+touch "$tmp_dir/go2"
 wait "$watch_pid"
-[[ "$(cat "$tmp_dir/slow.out")" == $'step-one\ndone' ]] || fail "default panel stdout"
+[[ "$(cat "$tmp_dir/slow.out")" == $'step-one\nstep-two\ndone' ]] || fail "default panel stdout"
 wait_for 'done · exit 0'
 capture | grep -F 'exit 0' >/dev/null || fail "default status block"
 snapshot 05-default-done
