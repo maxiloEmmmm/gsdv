@@ -37,9 +37,13 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   `half_error_line=32`, `max_print_line=72`). A feature is the single
   source because these values size arrays and feed other compile-time
   constants.
-- **Pure Rust, no dependencies.** Only `std`. System-dependent parts
+- **Pure Rust, no dependencies.** Only `std` (and, for the big arrays'
+  pages, the C library's `mmap`/`munmap` that `std` links anyway;
+  "Memory of one engine"). System-dependent parts
   (§25–§37 file and terminal I/O, §241 date and time, §1340+ extensions)
-  use the standard library with tex.web semantics and nothing more.
+  use the standard library with tex.web semantics and nothing more; a
+  program that embeds rtex can supply files, terminal and error reports
+  itself (section "Host interface").
 - **References only in tests.** Expected outputs come from tex.web itself;
   Tectonic may be used as a cross-check in tests, never as a dependency.
 
@@ -88,8 +92,9 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   unwind with `std::panic::panic_any(errors::JumpOut(label))`;
   `Globals::tex_main` (§1332) catches it and continues at the label. Local
   `goto`s become labeled loops/blocks within the same function.
-- **Pascal `var` files.** `a_open_in(&mut file, path)` etc. take the file
-  and the name explicitly (§27/§28); `input_ln` names its file with
+- **Pascal `var` files.** `self.fs.a_open_in(&mut file, path)` etc. take
+  the file and the name explicitly (§27/§28; `fs` is the host's file
+  system, section "Host interface"); `input_ln` names its file with
   `io::InFile` (`TermIn`, `Input(i)`, `Read(i)`).
 - **Not yet ported code** calls `self.unported(N)` with the etex.web
   section number: a fatal stop that names the section, never silent output.
@@ -103,15 +108,96 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
   names it opens); the standard areas are `TeXinputs/`, `TeXfonts/`,
   `TeXformats/plain.fmt` (§514, §520); `fix_date_and_time` reads the
   system clock in UTC (§241); the first line may come from the command line
-  (§37); `xchr`/`xord` are exactly §21–§24 (bytes outside 32..126 read as
-  `invalid_code`, as tex.web specifies); the terminal is stdout/stdin;
+  (§37); `xchr` is exactly §21–§23, and `xord` is §24 plus 8-bit input
+  as TeX Live and pdfTeX read it (§23 lets a system extend the input
+  set): bytes 128–255 are legal and stand for themselves, so LaTeX's
+  UTF-8 support (which makes them active) reads Unicode; bytes 0–31 and
+  127 still read as `invalid_code`, and §49's printable test is
+  unchanged, so a byte above 126 prints as `^^xx`; the terminal is
+  stdout/stdin unless a host supplies it;
   the banner says `rtex` (§2 reserves `TeX` for systems that pass the trip
   test); §186 regards a `glue_set` as malformed (`?.?`) only when it is
   NaN, since the `int` view of an f64 `glue_ratio` (its low half) says
   nothing about its validity.
 - **`init`/`stat`/`debug`.** rtex is INITEX with statistics (`init…tini`
-  and `stat…tats` compiled in, as tripman requires); `debug…gubed` code is
-  behind the cargo feature `debug`.
+  and `stat…tats` compiled in, as tripman requires); `debug…gubed` code
+  (§165's globals `free`, `was_free`, `was_mem_end`, `was_lo_max`,
+  `was_hi_min`, `panicking`, §167 `check_mem`, §172 `search_mem`, §1338
+  `debug_help` and their calls) exists only with the cargo feature
+  `debug`.
+
+## Host interface
+
+A program that embeds rtex (`crates/texmath`) replaces the operating
+system's side of tex.web's system-dependent parts through
+`Globals` fields (`host.rs`); the defaults are the command-line behavior
+above, which every E2E script runs.
+
+- **Files** (`Globals::fs`, `host::FileSystem`): §27's `a_open_in`,
+  `b_open_in`, `w_open_in` look a name up in the engine's own in-memory
+  files (`local`), then in files shared by every engine cloned from one
+  snapshot (`shared`, an `Arc`), then on disk in `dir` (`None`: no disk).
+  The `*_open_out` routines write to disk or discard
+  (`OutputTarget::Discard`). The format comes through `w_open_in` like any
+  file, so §1303 `load_fmt_file` reads the host's bytes. `\pdffilesize`
+  looks files up the same way. Default: no memory files, disk in the
+  working directory.
+- **Terminal** (`Globals::terminal`): `Terminal::Stdio`, or
+  `Terminal::Host`, where §33's `t_open_in` reads the lines queued in
+  `AlphaFile::TermLines` (none left: end of file) and `t_open_out` writes
+  into `AlphaFile::TermBuffer`.
+- **Error records** (`Globals::record_errors`, `error_records`): every
+  error that starts with `print_err` (§73) becomes a `host::ErrorRecord`:
+  the message (what is printed from `print_err` up to `error`, §82, or up
+  to `show_context` or the next `print_err` for the few messages that do
+  not end in `error`), the help (§79's lines, or the `\errhelp` text of
+  §1283 printed nowhere and captured), and every line-reading input level
+  as `show_context` (§311–§313) finds it: terminal, `\read`, pseudo file
+  or file name, line number, `loc-start`, `limit-start`, and whether the
+  file has no further line. Printing is unchanged.
+- **Driving `main_control`**: `start_tex` is §1332–§1337 up to
+  `main_control` (`tex_main` = `start_tex`, `main_control`,
+  `final_cleanup` under `catch_jump`, which catches §81's `jump_out`).
+  `host_terminal_line` is §360's terminal step with a line given by the
+  host instead of `prompt_input`, so that a host can run `main_control`
+  once per line in batch mode (where §360 would stop with `*** (job
+  aborted, no legal \end found)`); the primitive `\end` with an empty page
+  returns from `main_control` (§1054).
+- **Snapshots** (`snapshot.rs`): `Globals` is `Clone` — the whole engine
+  state, for snapshot and restore. An open disk file cannot be
+  duplicated, so a clone requires every open file to be in memory or
+  discarded (cloning an open disk file panics). The clone copies only the
+  used ranges of the four big arrays (below).
+
+**Memory of one engine.** With the default (LaTeX) constants the arrays
+of a `Globals` have a capacity of about 116 MB (126 MB before the debug
+bitmaps left the default build), nearly all of it in four
+arrays sized for the largest job. These four are `PagedArray`s
+(`paged.rs`, host layer): a Pascal index range like `PArray`, on
+anonymous zero-fill pages of their own (`mmap`/`munmap` on macOS and
+64-bit Linux, `alloc_zeroed` elsewhere), so a page becomes resident only
+when TeX writes it, and a dropped engine gives its pages back. The
+allocator is not used for them because macOS's `calloc` reuses a freed
+large block from its cache and then writes zeros over all of it, which
+made each restored engine fully resident again. `Globals::clone` copies
+each of them over its used range only, into fresh pages; TeX writes
+every element outside that range before reading it, so the clone is the
+same state (the proof, range by range, with § references, is in
+`snapshot.rs`):
+
+| Array | Capacity | Copied by a clone | LaTeX snapshot (corpus preamble) |
+|---|---|---|---|
+| `font_info` | 8 000 001 words, 64 MB | `[0, fmem_ptr]` | 469 260 words, 3.75 MB |
+| `mem` | 5 000 001 words, 40 MB | `[mem_min, lo_mem_max]`, `[hi_mem_min, mem_end]` | 1 021 + 332 795 words, 2.67 MB |
+| `str_pool` | 6.25 MB | `[0, pool_ptr]` | 365 411 B, 0.37 MB |
+| `str_start` | 500 001 × 4 B, 2 MB | `[0, str_ptr]` | 21 519 × 4 B, 0.09 MB |
+| `free`, `was_free` (§165, debug) | 2 × 5 MB | only with the feature `debug` | 0 |
+| `eqtb`, `hash`, `save_stack`, `buffer`, `xeq_level`, stacks, trie | ≈ 3.8 MB | whole | ≈ 3.8 MB |
+
+`texmath_corpus.sh` measures the resident memory a further engine adds:
+7–10 MiB in two runs (119.5 MiB before; the script requires less than
+30 MiB); the snapshot itself takes 10.5–10.8 MiB. Creating an engine
+takes 7 ms and restoring one 6 ms (110 ms and 40 ms before).
 
 ## Module map
 
@@ -181,6 +267,9 @@ the unmodified LaTeX kernel and typesets formulas exactly as TeX does
 | `etex_sparse` | [53a] e-TeX: sparse arrays, mark classes | §1544–§1576 |
 | `etex_para` | [53a] e-TeX: last line fit, hyph codes, discards, penalties | §1577–§1601 |
 | `pdftex` | pdfTeX: `\expanded`, `\pdfstrcmp`, `\pdffilesize`, `\pdfelapsedtime`, `\pdfshellescape` | pdftex.web §442, §443, §450, §494–§498, §673, §680, §686, §687, §708, §1537, §1555, §1584 |
+| `host` | Host interface: file system, terminal, error records, `host_terminal_line` | §27, §33, §73, §82, §311–§313, §360 |
+| `paged` | Host layer: `PagedArray`, Pascal arrays on zero-fill pages of their own | — |
+| `snapshot` | Host interface: `Clone` of `Globals` (used ranges of the big arrays) | §116–§125, §164, §425, §566–§580, §38–§44, §1311–§1312 |
 
 ## Progress
 
@@ -339,7 +428,9 @@ the same size. The script reruns each mismatch with that branch forced
 and then gets the reference's dump byte for byte. The 61 truncated and
 88 broken samples fail exactly where the reference fails, with the same
 error message class, except the four raw UTF-8 samples: XeTeX reads them
-as Unicode, rtex's §21–§24 input conversion maps bytes above 126 to
-`invalid_code` (`Text line contains an invalid character`). The seven
-`valid-prefix` truncations typeset identically. 818 samples take about
+as Unicode characters and only warns about missing glyphs, while rtex
+reads 8-bit input and LaTeX's UTF-8 support reports `Package inputenc
+Error: Unicode character α (U+03B1) not set up for use with LaTeX` (and
+likewise for `≤`, `°`, `温`), as pdfLaTeX does. The seven `valid-prefix`
+truncations typeset identically. 818 samples take about
 30 s with 8 jobs.

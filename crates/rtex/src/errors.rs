@@ -65,6 +65,7 @@ impl Globals {
     pub fn print_err(&mut self, s: impl Into<PStr>) {
         // if interaction=error_stop_mode then wake_up_terminal (do_nothing)
         self.print_nl("! ");
+        self.begin_error_record(); // host: the message follows
         self.print(s);
     }
 
@@ -91,6 +92,7 @@ impl Globals {
     /// §82 `error`: completes the job of error reporting.
     /// Example: `print_err("x"); help(&[..]); error()` -> context + help.
     pub fn error(&mut self) {
+        self.end_error_record(true); // host: message, help and position
         if self.history < ERROR_MESSAGE_ISSUED {
             self.history = ERROR_MESSAGE_ISSUED;
         }
@@ -146,7 +148,8 @@ impl Globals {
                         self.show_context();
                         continue;
                     }
-                    b'D' if cfg!(feature = "debug") => {
+                    #[cfg(feature = "debug")]
+                    b'D' => {
                         self.debug_help();
                         continue;
                     }
@@ -301,7 +304,8 @@ impl Globals {
         if self.log_opened {
             self.error();
         }
-        if cfg!(feature = "debug") && self.interaction > BATCH_MODE {
+        #[cfg(feature = "debug")]
+        if self.interaction > BATCH_MODE {
             self.debug_help();
         }
         self.history = FATAL_ERROR_STOP;

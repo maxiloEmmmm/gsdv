@@ -8,7 +8,6 @@ use crate::theme;
 use egui::{Color32, pos2};
 use termchart::color::Rgb;
 use termchart::data::{Row, Table, Value};
-use termchart::expr::{Expr, RowScope};
 use termchart::model::{Element, MarkPrep};
 use termchart::opts::Opt;
 
@@ -205,56 +204,8 @@ fn split_top(s: &str) -> Vec<String> {
     out
 }
 
-/// 求值一个样式值：常量原样返回；表达式字符串、`{expr}`、闭包按数据行求值。
-pub fn eval(v: &Opt, row: Row<'_>, cache: &mut ExprCache) -> Opt {
-    match v {
-        Opt::Func(f) => value_opt(f(row, None)),
-        Opt::Obj(_) => match v.expr_src() {
-            Some(src) => match cache.get(src) {
-                Some(e) => value_opt(e.eval(&RowScope { row, value: None })),
-                None => Opt::Null,
-            },
-            None => v.clone(),
-        },
-        Opt::Str(s) if looks_like_expr(s) => match cache.get(s) {
-            Some(e) => match e.eval(&RowScope { row, value: None }) {
-                Value::Null => v.clone(),
-                r => value_opt(r),
-            },
-            None => v.clone(),
-        },
-        other => other.clone(),
-    }
-}
-
-fn looks_like_expr(s: &str) -> bool {
-    s.contains("d.") || s.contains('?') || s.starts_with("d[") || s.contains("=>")
-}
-
-fn value_opt(v: Value) -> Opt {
-    match v {
-        Value::Null => Opt::Null,
-        Value::Bool(b) => Opt::Bool(b),
-        Value::Num(n) => Opt::Num(n),
-        Value::Str(s) => Opt::Str(s),
-        Value::Time(t) => Opt::Num(t as f64),
-    }
-}
-
-/// 表达式解析缓存（同一份样式里的表达式只解析一次）。
-#[derive(Default)]
-pub struct ExprCache {
-    map: std::collections::HashMap<String, Option<Expr>>,
-}
-
-impl ExprCache {
-    fn get(&mut self, src: &str) -> Option<&Expr> {
-        self.map
-            .entry(src.to_string())
-            .or_insert_with(|| Expr::parse(src).ok())
-            .as_ref()
-    }
-}
+// 样式值逐行求值与终端共用一条路径（termchart `row_style`）。
+pub use termchart::row_style::{ExprCache, eval};
 
 /// G2 shape 的 colorAttribute：哪些 mark / 形状用颜色作填充、哪些作描边。
 fn color_attribute(kind: &str, shape: &str) -> &'static str {

@@ -24,8 +24,11 @@ pub fn install_jump_out_hook() {
 
 impl Globals {
     /// Runs `body` and returns the label it jumped to with `JumpOut`, or
-    /// `None` if it returned normally. Example: `jump_out` -> `Some(9998)`.
-    fn catch_jump(&mut self, body: impl FnOnce(&mut Globals)) -> Option<i32> {
+    /// `None` if it returned normally (§6, §81: where `goto end_of_TEX`
+    /// and `goto final_end` land). A host that calls `start_tex` and
+    /// `main_control` itself catches them here.
+    /// Example: `jump_out` -> `Some(9998)`.
+    pub fn catch_jump(&mut self, body: impl FnOnce(&mut Globals)) -> Option<i32> {
         match catch_unwind(AssertUnwindSafe(|| body(self))) {
             Ok(()) => None,
             Err(e) => match e.downcast::<JumpOut>() {
@@ -40,7 +43,11 @@ impl Globals {
     /// Returns `history`. Example: `tex_main(Some(b"story".to_vec()))`.
     pub fn tex_main(&mut self, command_line: Option<Vec<u8>>) -> i32 {
         self.command_line = command_line;
-        let jumped = self.catch_jump(|g| g.tex_start_to_end());
+        let jumped = self.catch_jump(|g| {
+            g.start_tex();
+            g.main_control(); // come to life
+            g.final_cleanup(); // prepare for death
+        });
         if jumped != Some(FINAL_END) {
             // end_of_TEX:
             let _ = self.catch_jump(|g| g.close_files_and_terminate());
@@ -51,11 +58,14 @@ impl Globals {
         self.history
     }
 
-    /// §1332 from `start_here` up to (not including) `end_of_TEX`;
-    /// `goto final_end` unwinds with `JumpOut(final_end)`.
-    fn tex_start_to_end(&mut self) {
+    /// §1332 from `start_here` up to `main_control` (§1337 included):
+    /// initializes, reads the first line, loads the format and sets
+    /// `history:=spotless`; `tex_main` then calls `main_control` and
+    /// `final_cleanup`. `goto final_end` unwinds with `JumpOut(final_end)`.
+    /// Example: first line `&latex story` -> format loaded, `story.tex` open.
+    pub fn start_tex(&mut self) {
         self.history = FATAL_ERROR_STOP; // in case we quit during initialization
-        self.term_out = AlphaFile::TermOut(std::io::BufWriter::new(std::io::stdout())); // t_open_out
+        self.t_open_out();
         if self.ready_already != 314159 {
             // §14, §111, §290, §522, §1249 Check the "constant" values for consistency
             self.bad = 0;
@@ -251,8 +261,6 @@ impl Globals {
             self.start_input(); // \input assumed
         }
         self.history = SPOTLESS; // ready to go!
-        self.main_control(); // come to life
-        self.final_cleanup(); // prepare for death
     }
 
     /// §1333 `close_files_and_terminate`: finishes the extensions, the

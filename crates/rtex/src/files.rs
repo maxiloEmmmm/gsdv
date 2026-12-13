@@ -160,13 +160,13 @@ impl Globals {
                 }
                 self.pack_buffered_name(0, self.cur_input.loc_field, j - 1); // try first without the system file area
                 let path = self.name_of_file_path();
-                if w_open_in(&mut self.fmt_file, &path) {
+                if self.fs.w_open_in(&mut self.fmt_file, &path) {
                     break 'found;
                 }
                 self.pack_buffered_name(FORMAT_AREA_LENGTH, self.cur_input.loc_field, j - 1);
                 // now try the system format file area
                 let path = self.name_of_file_path();
-                if w_open_in(&mut self.fmt_file, &path) {
+                if self.fs.w_open_in(&mut self.fmt_file, &path) {
                     break 'found;
                 }
                 self.wterm_ln(b"Sorry, I can't find that format; will try PLAIN.");
@@ -175,7 +175,7 @@ impl Globals {
             // now pull out all the stops: try for the system plain file
             self.pack_buffered_name(FORMAT_DEFAULT_LENGTH - FORMAT_EXT_LENGTH, 1, 0);
             let path = self.name_of_file_path();
-            if !w_open_in(&mut self.fmt_file, &path) {
+            if !self.fs.w_open_in(&mut self.fmt_file, &path) {
                 self.wterm_ln(b"I can't find the PLAIN format file!");
                 return false;
             }
@@ -288,7 +288,7 @@ impl Globals {
         self.pack_job_name(".log");
         loop {
             let path = self.name_of_file_path();
-            if a_open_out(&mut self.log_file, &path) {
+            if self.fs.a_open_out(&mut self.log_file, &path) {
                 break;
             }
             // §535 Try to get a different log file name
@@ -344,13 +344,13 @@ impl Globals {
             self.begin_file_reading(); // set up cur_file and new level of input
             let i = self.cur_input.index_field;
             let path = self.name_of_file_path();
-            if a_open_in(&mut self.input_file[i], &path) {
+            if self.fs.a_open_in(&mut self.input_file[i], &path) {
                 break;
             }
             if self.cur_area == self.s("") {
                 self.pack_file_name(self.cur_name, self.s(TEX_AREA), self.cur_ext);
                 let path = self.name_of_file_path();
-                if a_open_in(&mut self.input_file[i], &path) {
+                if self.fs.a_open_in(&mut self.input_file[i], &path) {
                     break;
                 }
             }
@@ -446,7 +446,7 @@ impl Globals {
             self.pack_job_name(".dvi");
             loop {
                 let path = self.name_of_file_path();
-                if b_open_out(&mut self.dvi_file, &path) {
+                if self.fs.b_open_out(&mut self.dvi_file, &path) {
                     break;
                 }
                 self.prompt_file_name("file name for output", ".dvi");

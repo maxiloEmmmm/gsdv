@@ -3,9 +3,12 @@
 //! Every `@<Global variables@>` fragment of tex.web becomes a field of
 //! [`Globals`] with the WEB name in snake_case; every procedure becomes a
 //! method `impl Globals` in the module of its chapter. Pascal arrays keep
-//! their index ranges through [`PArray`]. The single owner of all TeX
-//! state is the one `Globals` value created by [`Globals::new`].
+//! their index ranges through [`PArray`] (the four largest, `mem`,
+//! `font_info`, `str_pool` and `str_start`, through [`PagedArray`], which
+//! takes zero-fill pages of its own). The single owner of all TeX state is
+//! the one `Globals` value created by [`Globals::new`].
 
+use crate::paged::PagedArray;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -47,7 +50,12 @@ pub struct InStateRecord {
     pub name_field: i32,
 }
 
-/// Every global variable of tex.web (§13 … §1345).
+/// Every global variable of tex.web (§13 … §1345), plus the host
+/// interface of the system-dependent parts (`crate::host`).
+///
+/// `Clone` (snapshot.rs) duplicates the whole engine state (a snapshot);
+/// it needs every open file to be in memory or discarded, since an open
+/// disk file cannot be duplicated (`io::AlphaFile`'s `clone`).
 pub struct Globals {
     /// §13 `bad`: is some "constant" wrong?
     pub bad: i32,
@@ -75,9 +83,9 @@ pub struct Globals {
     /// line, consumed by `init_terminal`; `None` means prompt with `**`.
     pub command_line: Option<Vec<u8>>,
     /// §39 `str_pool`: the characters.
-    pub str_pool: PArray<u8>,
+    pub str_pool: PagedArray<u8>,
     /// §39 `str_start`: the starting pointers.
-    pub str_start: PArray<i32>,
+    pub str_start: PagedArray<i32>,
     /// §39 `pool_ptr`: first unused position in `str_pool`.
     pub pool_ptr: i32,
     /// §39 `str_ptr`: number of the current string being created.
@@ -132,7 +140,7 @@ pub struct Globals {
     /// §115 `temp_ptr`: a pointer variable for occasional emergency use.
     pub temp_ptr: i32,
     /// §116 `mem`: the big dynamic storage area.
-    pub mem: PArray<MemoryWord>,
+    pub mem: PagedArray<MemoryWord>,
     /// §116 `lo_mem_max`: the largest location of variable-size memory in use.
     pub lo_mem_max: i32,
     /// §116 `hi_mem_min`: the smallest location of one-word memory in use.
@@ -148,16 +156,22 @@ pub struct Globals {
     /// §124 `rover`: points to some node in the list of empties.
     pub rover: i32,
     /// §165 `free`: free cells (debug).
+    #[cfg(feature = "debug")]
     pub free: PArray<bool>,
     /// §165 `was_free`: previously free cells (debug).
+    #[cfg(feature = "debug")]
     pub was_free: PArray<bool>,
     /// §165 `was_mem_end`: previous `mem_end` (debug).
+    #[cfg(feature = "debug")]
     pub was_mem_end: i32,
     /// §165 `was_lo_max`: previous `lo_mem_max` (debug).
+    #[cfg(feature = "debug")]
     pub was_lo_max: i32,
     /// §165 `was_hi_min`: previous `hi_mem_min` (debug).
+    #[cfg(feature = "debug")]
     pub was_hi_min: i32,
     /// §165 `panicking`: do we want to check memory constantly? (debug)
+    #[cfg(feature = "debug")]
     pub panicking: bool,
     /// §173 `font_in_short_display`: an internal font number.
     pub font_in_short_display: i32,
@@ -317,7 +331,7 @@ pub struct Globals {
     /// §539 `tfm_file`.
     pub tfm_file: ByteFile,
     /// §549 `font_info`: the big collection of font data.
-    pub font_info: PArray<MemoryWord>,
+    pub font_info: PagedArray<MemoryWord>,
     /// §549 `fmem_ptr`: first unused word of `font_info`.
     pub fmem_ptr: i32,
     /// §549 `font_ptr`: largest internal font number in use.
@@ -772,6 +786,16 @@ pub struct Globals {
     pub epochseconds: i32,
     /// pdftex.web §680 `microseconds`: microseconds part of that time.
     pub microseconds: i32,
+    /// System-dependent (§27): where files are opened (`host::FileSystem`).
+    pub fs: FileSystem,
+    /// System-dependent (§32–§33): what the terminal is.
+    pub terminal: Terminal,
+    /// Host option: record every `print_err` error in `error_records`.
+    pub record_errors: bool,
+    /// The recorded errors, oldest first; the host drains them.
+    pub error_records: Vec<ErrorRecord>,
+    /// The message of the error being reported, while it is printed.
+    pub error_capture: Option<Vec<u8>>,
 }
 
 impl Globals {
@@ -796,8 +820,8 @@ impl Globals {
             term_in: AlphaFile::Closed,
             term_out: AlphaFile::Closed,
             command_line: None,
-            str_pool: PArray::new(0, POOL_SIZE, 0),
-            str_start: PArray::new(0, MAX_STRINGS, 0),
+            str_pool: PagedArray::zeroed(0, POOL_SIZE),
+            str_start: PagedArray::zeroed(0, MAX_STRINGS),
             pool_ptr: 0,
             str_ptr: 0,
             init_pool_ptr: 0,
@@ -824,7 +848,7 @@ impl Globals {
             arith_error: false,
             remainder: 0,
             temp_ptr: 0,
-            mem: PArray::new(MEM_MIN, MEM_MAX, MemoryWord(0)),
+            mem: PagedArray::zeroed(MEM_MIN, MEM_MAX),
             lo_mem_max: 0,
             hi_mem_min: 0,
             var_used: 0,
@@ -832,11 +856,17 @@ impl Globals {
             avail: 0,
             mem_end: 0,
             rover: 0,
+            #[cfg(feature = "debug")]
             free: PArray::new(MEM_MIN, MEM_MAX, false),
+            #[cfg(feature = "debug")]
             was_free: PArray::new(MEM_MIN, MEM_MAX, false),
+            #[cfg(feature = "debug")]
             was_mem_end: 0,
+            #[cfg(feature = "debug")]
             was_lo_max: 0,
+            #[cfg(feature = "debug")]
             was_hi_min: 0,
+            #[cfg(feature = "debug")]
             panicking: false,
             font_in_short_display: 0,
             depth_threshold: 0,
@@ -916,7 +946,7 @@ impl Globals {
             output_file_name: 0,
             log_name: 0,
             tfm_file: ByteFile::Closed,
-            font_info: PArray::new(0, FONT_MEM_SIZE, MemoryWord(0)),
+            font_info: PagedArray::zeroed(0, FONT_MEM_SIZE),
             fmem_ptr: 0,
             font_ptr: 0,
             font_check: PArray::new(FONT_BASE, FONT_MAX, MemoryWord(0)),
@@ -1133,6 +1163,11 @@ impl Globals {
             last_tokens_string: 0,
             epochseconds: 0,
             microseconds: 0,
+            fs: FileSystem::default(),
+            terminal: Terminal::Stdio,
+            record_errors: false,
+            error_records: Vec::new(),
+            error_capture: None,
         })
     }
 
@@ -1165,6 +1200,13 @@ impl Globals {
             let c = self.xchr[i] as i32;
             self.xord[c] = i;
         }
+        // §23/§24 system-dependent: 8-bit input, as TeX Live and pdfTeX
+        // read it. Bytes 0o200..0o377 are legal input characters standing
+        // for themselves (LaTeX's UTF-8 support makes them active), while
+        // xchr, and so §49's printable test, stays as above.
+        for i in 0o200..=0o377 {
+            self.xord[i] = i;
+        }
         // §74
         self.interaction = ERROR_STOP_MODE;
         // §77
@@ -1178,10 +1220,13 @@ impl Globals {
         self.interrupt = 0;
         self.ok_to_interrupt = true;
         // §166 (debug)
-        self.was_mem_end = MEM_MIN; // indicate that everything was previously free
-        self.was_lo_max = MEM_MIN;
-        self.was_hi_min = MEM_MAX;
-        self.panicking = false;
+        #[cfg(feature = "debug")]
+        {
+            self.was_mem_end = MEM_MIN; // indicate that everything was previously free
+            self.was_lo_max = MEM_MIN;
+            self.was_hi_min = MEM_MAX;
+            self.panicking = false;
+        }
         // §215
         self.nest_ptr = 0;
         self.max_nest_stack = 0;

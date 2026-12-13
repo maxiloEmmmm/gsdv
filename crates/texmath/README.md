@@ -1,0 +1,232 @@
+# texmath
+
+Formula typesetting sessions on [rtex](../rtex/README.md) and real LaTeX:
+give a formula's LaTeX source, get the exact box tree TeX builds — or an
+error that says whether the input is **unfinished** (a stream that has not
+been written to its end), **wrong**, or **fatal**. Pure Rust, no
+dependencies besides rtex.
+
+The use case is gsdv rendering formulas written by an LLM (formulas from
+papers are rewritten into LaTeX by the LLM too): the input is not under
+control and is often a stream cut in the middle.
+
+```rust
+let snapshot = Arc::new(Snapshot::new(latex_fmt, files, DEFAULT_PREAMBLE)?);
+let mut engine = Engine::new(snapshot.clone());
+match engine.typeset(r"\frac{a}{b}", Mode::Inline) {
+    Ok(b) => draw(b.draw_list(), &b.fonts),          // glyphs and rules in sp
+    Err(MathError::Incomplete(_)) => wait_for_more(),  // stream not finished
+    Err(MathError::Error(d)) => highlight(d.position, &d.message),
+    Err(MathError::Fatal(d)) => report(&d.message),    // engine already restored
+}
+```
+
+## Lifecycle
+
+- **Snapshot** (`Snapshot::new(fmt, files, preamble)`): once per process.
+  rtex loads the format (`latex.fmt` as dumped by rtex's INITEX, given as
+  bytes) and reads the preamble and `\begin{document}` in batch mode. All
+  input comes from `files` (`MemFiles`, keyed as TeX opens them:
+  `amsmath.sty`, `TeXfonts/cmr10.tfm`); nothing is read from or written to
+  disk, and no working directory is needed. The snapshot is read-only and
+  `Send + Sync`; share it with `Arc`.
+- **Engine** (`Engine::new(snapshot)`): one per document. It is a clone of
+  the snapshot; the formulas of one document (one LLM answer, one paper)
+  are typeset one after the other in the same LaTeX document, so a
+  `\newcommand` in one formula is defined in the next (as in MathJax) and
+  equation numbers count on.
+- **New document** (`begin_document`): restores the snapshot.
+- **Fatal errors** (Emergency stop, capacity exceeded, 100 errors, an
+  `\end` inside a formula, a formula that leaves the document's state
+  broken) restore the snapshot automatically; the call returns
+  `MathError::Fatal`. Definitions made since the snapshot are gone; a host
+  can carry counters over with `Engine::counter`.
+- **Parallel documents**: one engine per document, each restored from the
+  same snapshot once.
+
+Measured by the corpus run (release build, one machine): snapshot
+(format + preamble) ≈ 60 ms; a new engine ≈ 7 ms; restoring an engine
+≈ 6 ms; **typesetting one formula with a reused engine ≈ 0.05 ms** on
+average (1073 calls on the 669 normal corpus samples, fonts already
+loaded). Timings are recorded by `texmath_corpus.sh`, not optimized.
+
+## Memory
+
+An engine is one rtex `Globals`, whose arrays have the capacities of
+rtex's LaTeX constant set (rtex README, "Two constant sets"), about
+116 MB. An engine is a clone of the snapshot, and rtex's clone copies
+only the used parts of the four big arrays into fresh zero-fill pages
+(rtex README, "Memory of one engine"), so only those become resident:
+**7–10 MiB resident per engine**, measured as the growth of the
+process's resident set for a further engine (`texmath_corpus.sh`
+requires less than 30 MiB):
+
+| Array | Capacity | Resident in an engine |
+|---|---|---|
+| `font_info` | 64 MB | 3.75 MB (469 260 words: 28 format fonts + preamble fonts) |
+| `mem` | 40 MB | 2.67 MB (333 816 words) |
+| `str_pool` + `str_start` | 8.25 MB | 0.46 MB |
+| `eqtb`, `hash`, `save_stack`, `buffer`, stacks, trie | ≈ 3.8 MB | ≈ 3.8 MB (copied whole) |
+
+The snapshot holds one more such state (10.5–10.8 MiB). Fonts and macros a
+formula loads or defines make its engine's pages resident as TeX writes
+them; a restore (`begin_document`, or a fatal error) gives them back.
+
+## Placement
+
+Each formula is typeset exactly as the formula corpus's XeTeX reference
+measures it (corpus README, "参照的生成方法"), so that sizes compare
+sp for sp:
+
+| `Mode` / source | Box 0 |
+|---|---|
+| `Inline` | `\setbox0\hbox{$tex$}` |
+| `Display` | `\setbox0\vbox{\hsize=\linewidth` zero `\parskip` and display skips `\noindent \[tex\]}` |
+| `Display`, source starts with a top-level display environment (below) | `\setbox0\vbox{… \noindent tex}` (the environment as it is) |
+
+Top-level display environments: `equation`, `align`, `gather`,
+`multline`, `flalign`, `alignat`, `eqnarray` (also starred) and
+`subequations`; LaTeX starts them in a paragraph, not inside `\[ \]`.
+
+The formula is not pasted into the line: it is an in-memory file that the
+placement line reads with the primitive `\input`, so that TeX's own end of
+file marks where the formula ends (§362: a macro argument or definition
+running into it is a runaway, `File ended while scanning…`; a skipped
+conditional is `Incomplete \if…`). The placement line, which rtex reads as
+a terminal line given by the host (`Globals::host_terminal_line`), is
+
+```
+\setbox0\hbox{$\texmathinput texmathsrc $\texmathfence}\texmathclose\texmathend
+```
+
+- `\texmathfence` is an `\outer` macro that expands to nothing. A macro at
+  the formula's end that reads arguments past the placement's first
+  closing token stops at it (`Forbidden control sequence found`, §336)
+  instead of eating the rest of the line. It comes after that first token
+  (`$`, `\]`), so macros that look at the next token (amsmath's dots,
+  `\\`'s `*` and `[`) see what the reference has there.
+- `\texmathclose` closes every group the formula left open down to the
+  document's level (e-TeX's `\currentgrouplevel` and `\currentgrouptype`,
+  each group with its own closer: `}`, `\endgroup`, `$` or `$$`,
+  `\right.`; at most 200). TeX's recovery from `\end` cannot leave
+  internal vertical mode (§1054), so without it a group left open inside
+  the `\vbox` placement would let TeX read past the line.
+- `\texmathend` is the primitive `\end`: with an empty page it makes
+  `main_control` return (§1054), and the engine waits for the next line.
+
+After each formula the engine checks that the document is back at its
+top level (no input level, group, conditional, mode or page material left
+over, and the line read to its end); otherwise the formula is `Fatal`.
+
+The setup after `\begin{document}` also gives `\newcommand`,
+`\renewcommand`, `\providecommand`, `\newenvironment` and
+`\renewenvironment` MathJax's scoping: they define globally, although each
+formula is a box (a group). The kernel puts `\l@ngrel@x` before their
+`\def`s; it gains `\global` (latex.ltx `\@star@or@long`), and `\@xargdef`
+(commands with an optional argument) uses `\gdef`. `\def`, `\let` and
+`\DeclareRobustCommand` keep TeX's scoping.
+
+Input: tabs and carriage returns become blanks (offsets are kept; LaTeX
+gives `^^I` catcode 10, and `\r\n` ends a line). Bytes 128–255 are legal
+input characters (rtex's 8-bit input), so LaTeX's UTF-8 support handles
+Unicode: a character LaTeX knows typesets, others give LaTeX's
+`Unicode character … not set up for use with LaTeX` error.
+
+## MathBox
+
+`MathBox { root: Node, fonts: Vec<Font> }` is plain data. Every `Node`
+has a `kind` — `HBox`, `VBox`, `Glyph { font, code }`, `Rule`,
+`Glue { leaders }`, `Kern`, `Other(Math | Penalty | Whatsit | Mark |
+Insert | Adjust | Discretionary | Unset)` — a reference point `(x, y)`
+relative to its parent box's reference point, and `width`, `height`,
+`depth`, all in sp. Positions follow `hlist_out` and `vlist_out`
+(§619–§637): glue set with TeX's rounding of the running total
+(`cur_g`, `cur_glue`), `shift_amount`, running rule dimensions resolved;
+leaders are marked (`Leaders { kind, content }`, a box leader keeps its
+box as the glue's child) but not replicated. `x` grows to the right, `y`
+downwards; a node occupies `[x, x+width] × [y-height, y+depth]` (vertical
+glue and kerns: their top, extending `depth` down). Fonts carry the TFM
+name, design size and size.
+
+- `MathBox::draw_list()` flattens the tree into `DrawItem::Glyph { x, y,
+  font, code }` (baseline-left) and `DrawItem::Rule { x, y, width, height }`
+  (top-left) in absolute sp, in drawing order. Rules TeX would not draw
+  (non-positive width or total height) are left out; rule leaders are one
+  rule over their glue; box leaders are not replicated.
+- `MathBox::hit(x, y)` returns the innermost box, glyph or rule whose
+  rectangle contains the point (the one drawn last where siblings
+  overlap), with its absolute reference point and depth.
+
+TeX--XeT reversal (§1445–§1453) is not applied: LaTeX leaves
+`\TeXXeTstate` at 0.
+
+## MathError
+
+`Incomplete(Diagnostic)`, `Error(Diagnostic)`, `Fatal(Diagnostic)`; a
+`Diagnostic` has TeX's or LaTeX's `message`, its `help` lines and a
+`position`: the character offset in the source up to which TeX had read
+when it found the error (just after the offending token; a macro's
+argument is read whole, so an error inside `\text{…}` points after the
+argument; the source's length when the formula had been read completely).
+
+rtex records every error that starts with `print_err` (§73) with the
+input stack's line levels (`host::ErrorRecord`); the formula's file level
+gives line and column. The **first error** decides:
+
+1. Reported while TeX was still reading the formula, before its last
+   non-blank character: **Error**. No continuation can undo it.
+2. Reported at the formula's last non-blank character (the offending token
+   is the last one): **Incomplete** only for `Undefined control sequence`
+   when the source ends inside a control word (`\` and letters, nothing
+   after) whose name can still grow into a defined control sequence
+   (`\mat` → `\mathbf`; the hash table is searched, names that `\csname`
+   made `\relax` do not count). Otherwise **Error**: an extra `}`, the
+   wrong `\end{…}`, `&` out of place, a double superscript are wrong
+   whatever follows.
+3. Reported after the formula's file had ended, while TeX read the
+   placement's tokens: **Incomplete** when the message says that something
+   was still open or missing (`INCOMPLETE`): `File ended while scanning…`,
+   `Forbidden control sequence found while scanning…`, `Incomplete \if…`,
+   `Missing … inserted` (`}`, `{`, `$`, `\right.`, `\endcsname`, a number,
+   a delimiter, …), `Illegal unit of measure`, `Extra }, or forgotten …`,
+   `Argument of … has an extra }`, `Paragraph ended before…`, `Display
+   math should end with $$`, LaTeX's `\begin{…} … ended by \end{…}`.
+   Other messages: **Error**.
+4. Reported before the formula was opened: **Error** at offset 0.
+
+Without errors, the formula is **Incomplete** when `\texmathclose` had to
+close a group (an environment or brace group still open that the
+placement's own closers did not reach), or when the source ends with a
+lone `\` (which TeX reads as a control space); otherwise it typesets.
+
+## Acceptance (`tests/e2e/third_party/texmath_corpus.sh`)
+
+The script builds `latex.fmt` with this tree's rtex (`rtex_latex_format.sh`)
+and runs `examples/corpus` on the formula corpus (818 samples):
+
+- 669/669 normal samples typeset, and 669/669 have the reference's
+  wd/ht/dp to the sp (main box and, for displays, the `\displaystyle`
+  hbox; the 7 displays whose hbox fails in the reference fail here too);
+- one engine typesets all 818 samples in a row, and 818/818 results (box
+  trees and errors) equal those of a new engine from the snapshot given
+  the same equation counter;
+- truncated samples (61): 54 Incomplete, 7 Ok (the `valid-prefix` ones);
+  none is an Error;
+- broken samples (88): 80 Error, 8 Incomplete. The eight are prefixes of
+  valid formulas, which no classifier that sees only the text so far can
+  tell from a stream that is still being written: `\left` without
+  `\right` at the end (3), an argument missing at the very end
+  (`\frac{a}{b}\frac`, `\color{red}x\color`, `\cancelto{0}`,
+  `x + \sqrt[n]`), and `x \in \N` (`\N` may still grow into a defined
+  name). The four raw-Unicode samples are Errors: LaTeX's UTF-8 support
+  reads them and reports `Unicode character α (U+03B1) not set up for use
+  with LaTeX` (and likewise for `≤`, `°`, `温`);
+- `\def\a{\a\a}\a` (input stack overflow) and an `\end` inside a formula
+  are Fatal, after which the engine typesets the next formula and the
+  document's definitions are gone.
+
+## Limits
+
+- A formula that loops without using memory (`\def\a{\a}\a`) never
+  returns; there is no time budget.
+- Box leaders are not replicated in `draw_list`.

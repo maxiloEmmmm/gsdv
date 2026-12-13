@@ -523,6 +523,8 @@ fn element_style(
     (color, attrs, priority, tint)
 }
 
+/// 按 mark 顺序光栅化一个视图的图元（含动画、退场图元），text mark 带上视图的文字区。
+/// 例：散点 + 文字两个 mark -> 先合成点的盲文 / 字形，再写文字。
 #[allow(clippy::too_many_arguments)]
 fn draw_marks(
     plan: &Plan,
@@ -678,6 +680,8 @@ fn draw_marks(
                     images: frame.images,
                     placements: &mut placements,
                     effects: &mut effects,
+                    text_area: view.text_area,
+                    row_style: el.style.as_deref(),
                 };
                 // rough 渲染器（`style.roughness`，或者只有 rough 才有的 `fillStyle`）：手绘抖动的线与轮廓。
                 let rough = mark_opts

@@ -68,7 +68,8 @@ impl Globals {
                         self.check_interrupt();
                         Label::BigSwitch
                     } else {
-                        if cfg!(feature = "debug") && self.panicking {
+                        #[cfg(feature = "debug")]
+                        if self.panicking {
                             self.check_mem(false);
                         }
                         if self.tracing_commands() > 0 {

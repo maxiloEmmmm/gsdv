@@ -1,0 +1,8 @@
+[package]
+name = "texmath"
+version = "0.1.0"
+edition = "2024"
+description = "Formula typesetting sessions on rtex + LaTeX: a formula's source in, its exact box tree or a classified error out"
+
+[dependencies]
+rtex = { path = "../rtex" }
