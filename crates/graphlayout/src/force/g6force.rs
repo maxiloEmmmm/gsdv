@@ -13,8 +13,7 @@
 //! 质量默认按度数：度数 < 5 为 1，否则 `度数 × 5`。
 
 use super::{
-    BARNES_HUT_MIN, ClusterPull, Param, degrees, finish, initial_positions, iteration_cap,
-    node_sizes,
+    BARNES_HUT_MIN, ClusterPull, Param, finish, initial_positions, iteration_cap, node_sizes,
 };
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
@@ -148,7 +147,7 @@ impl Layout for ForceLayout {
         if n == 0 {
             return Ok(finish(graph, pos, &sizes, false, 0.0, c));
         }
-        let deg = degrees(graph);
+        let deg = graph.degrees();
         let mass: Vec<f64> = (0..n)
             .map(|i| {
                 let d = if deg[i] < 5 { 1.0 } else { deg[i] as f64 * 5.0 };

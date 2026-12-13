@@ -62,8 +62,10 @@ impl Rgb {
         named(&lower)
     }
 
-    /// 解析填充 / 描边值：普通颜色，或渐变（G2 `l(90) 0:#fff 1:#1890ff`、`r(...)`、
-    /// CSS `linear-gradient(...)`）。终端画不了渐变，取最后一个色标（通常是主色）。
+    /// 解析填充 / 描边值：普通颜色，或颜料串（[`crate::texture::Texture::parse`]：G2 `l(90) 0:#fff 1:#1890ff`、
+    /// `r(...)`、CSS 渐变）的代表色（[`crate::texture::Texture::representative`]：最后一个色标，通常是主色）。
+    ///
+    /// 示例：`"l(90) 0:#fff 1:#1890ff"` -> `Some(Rgb(0x18, 0x90, 0xff))`；`"red"` -> `Some(Rgb(255, 0, 0))`；`"x"` -> `None`。
     pub fn parse_paint(text: &str) -> Option<Rgb> {
         // 样式里的表达式源码每行都会先当颜色试一次：按文本缓存结果。
         thread_local! {
@@ -88,36 +90,7 @@ impl Rgb {
     }
 
     fn parse_paint_uncached(text: &str) -> Option<Rgb> {
-        if let Some(c) = Rgb::parse(text) {
-            return Some(c);
-        }
-        let body = text
-            .trim()
-            .split_once('(')
-            .filter(|(head, _)| head.contains("gradient"))
-            .map_or(text, |(_, rest)| rest.strip_suffix(')').unwrap_or(rest));
-        let mut tokens: Vec<String> = Vec::new();
-        let (mut depth, mut cur) = (0i32, String::new());
-        for ch in body.chars() {
-            match ch {
-                '(' => {
-                    depth += 1;
-                    cur.push(ch);
-                }
-                ')' => {
-                    depth -= 1;
-                    cur.push(ch);
-                }
-                ' ' | ',' if depth <= 0 => tokens.push(std::mem::take(&mut cur)),
-                _ => cur.push(ch),
-            }
-        }
-        tokens.push(cur);
-        tokens
-            .iter()
-            .map(|t| t.rsplit_once(':').map_or(t.as_str(), |(_, c)| c))
-            .filter_map(Rgb::parse)
-            .next_back()
+        Rgb::parse(text).or_else(|| crate::texture::Texture::parse(text)?.representative())
     }
 
     /// 颜色字符串里的透明度（`rgba(..., a)`、`#rrggbbaa`、`#rgba`），没有时为 `None`。

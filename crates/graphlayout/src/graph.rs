@@ -132,4 +132,65 @@ impl Graph {
         }
         Ok(())
     }
+
+    /// 无向邻接表（去掉自环与越界的边；多重边各记一次）。示例：边 `0 → 1` -> `[[1], [0]]`。
+    pub fn adjacency(&self) -> Vec<Vec<usize>> {
+        let n = self.nodes.len();
+        let mut adj = vec![Vec::new(); n];
+        for e in &self.edges {
+            if e.source < n && e.target < n && e.source != e.target {
+                adj[e.source].push(e.target);
+                adj[e.target].push(e.source);
+            }
+        }
+        adj
+    }
+
+    /// 每个节点的度数（入 + 出，多重边各算一次，自环不算）。与 @antv/layout 2.x 的 `GraphData.degree`
+    /// （`buildDegreeCache` 跳过 `source === target` 的边）一致——G6 v5 的布局（concentric 排序、force 的质量、
+    /// force-atlas2）都用它。注意它与两种 graphlib 都不同：@antv/graphlib 2.x 的 `getDegree` 把自环算 1 次，
+    /// dagre 的 graphlib（`nodeEdges`）算 2 次。
+    ///
+    /// 示例：边 `0 → 1`、`0 → 2`、`1 → 1` -> `[2, 1, 1]`。
+    pub fn degrees(&self) -> Vec<usize> {
+        let n = self.nodes.len();
+        let mut d = vec![0; n];
+        for e in &self.edges {
+            if e.source < n && e.target < n && e.source != e.target {
+                d[e.source] += 1;
+                d[e.target] += 1;
+            }
+        }
+        d
+    }
 }
+
+/// 邻接表 `adj` 上从 `src` 出发的 BFS 跳数，写进 `dist`（不可达为 `usize::MAX`）；`queue` 是复用的队列。
+///
+/// 示例：链 `0-1-2`、`src = 0` -> `dist = [0, 1, 2]`。
+pub fn bfs(
+    adj: &[Vec<usize>],
+    src: usize,
+    dist: &mut [usize],
+    queue: &mut std::collections::VecDeque<usize>,
+) {
+    dist.iter_mut().for_each(|d| *d = usize::MAX);
+    queue.clear();
+    if src >= dist.len() {
+        return;
+    }
+    dist[src] = 0;
+    queue.push_back(src);
+    while let Some(v) = queue.pop_front() {
+        for &u in &adj[v] {
+            if dist[u] == usize::MAX {
+                dist[u] = dist[v] + 1;
+                queue.push_back(u);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "graph_test.rs"]
+mod tests;

@@ -149,11 +149,8 @@ impl Timeline {
             }
         }
         // G2 把 update 动画的时长与缓动下发给所有后代；这里只需要缓动（时长由时间线决定）。
-        let easing = spec.get("easing").str().unwrap_or("quadInOut");
-        let easing = match easing {
-            "ease-in-out-sine" | "easeInOutSine" => "quadInOut",
-            other => other,
-        };
+        // G2 `timingKeyframe` 的默认缓动是 `ease-in-out-sine`。
+        let easing = spec.get("easing").str().unwrap_or("ease-in-out-sine");
         set_easing(&mut child, easing);
         Some(child)
     }

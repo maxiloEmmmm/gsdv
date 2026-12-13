@@ -2168,7 +2168,7 @@ fn draw_handle_icons(
         .opts
         .get("handleIconFill")
         .str()
-        .and_then(crate::mark::special::color_or_gradient)
+        .and_then(crate::color::Rgb::parse_paint)
         .unwrap_or(theme.color);
     let frame = crate::shape::PxFrame::screen(0.5);
     let mut drawn = false;
@@ -2307,7 +2307,7 @@ fn draw_brush_mask(
     let fill = o
         .get("maskFill")
         .str()
-        .and_then(crate::mark::special::color_or_gradient)
+        .and_then(crate::color::Rgb::parse_paint)
         .unwrap_or(Rgb(0x77, 0x77, 0x77));
     let alpha = o.get("maskOpacity").num().unwrap_or(0.3).clamp(0.0, 1.0);
     let page = theme.background.unwrap_or(Rgb(30, 30, 30));
@@ -2327,7 +2327,7 @@ fn draw_brush_mask(
         let color = o
             .get(&format!("maskHandle{key}Fill"))
             .str()
-            .and_then(crate::mark::special::color_or_gradient)
+            .and_then(crate::color::Rgb::parse_paint)
             .unwrap_or(theme.color);
         let ex = frame.unmap((f64::from(edge), 0.0)).0;
         let args = crate::shape::ShapeArgs {

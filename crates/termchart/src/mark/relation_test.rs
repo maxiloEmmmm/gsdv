@@ -79,3 +79,15 @@ fn ribbon_polygon_spans_both_ends() {
     let xs: Vec<f64> = poly.iter().map(|p| p.0).collect();
     assert!(xs.iter().any(|&x| x < 0.01) && xs.iter().any(|&x| x > 19.99));
 }
+
+#[test]
+fn force_positions_are_deterministic_and_keep_links_short() {
+    let links = [(0, 1), (1, 2), (2, 0), (3, 4)];
+    let layout = crate::opt! {};
+    let a = force_positions(6, &links, &layout);
+    assert_eq!(a, force_positions(6, &links, &layout));
+    let d = |i: usize, j: usize| ((a[i].0 - a[j].0).powi(2) + (a[i].1 - a[j].1).powi(2)).sqrt();
+    assert!(d(0, 1) < d(0, 5), "相连的节点比孤立节点更近");
+    let disjoint = force_positions(6, &links, &crate::opt! {"joint" => false});
+    assert!(disjoint.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
+}

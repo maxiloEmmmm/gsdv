@@ -7,7 +7,7 @@
 
 use crate::animate::{Anim, AnimInput, AnimIr, AnimSource};
 use crate::build::{self, ChartScene, SceneJob, SceneKey, SceneParams};
-use crate::canvas::{Canvas, Output};
+use crate::canvas::{Output, TessSink};
 use crate::layout::{LayoutOptions, layout};
 use crate::plan::Plan;
 use crate::text::{Fonts, TextMetrics};
@@ -480,7 +480,7 @@ impl Chart {
     }
 
     fn error_output(&self, fonts: &dyn Fonts, rect: Rect) -> Output {
-        let mut canvas = Canvas::new(fonts, self.options.metrics, 1.0, rect.expand(4096.0));
+        let mut canvas = TessSink::new(fonts, self.options.metrics, 1.0, rect.expand(4096.0));
         let text = match (self.inner.error(), &self.sc.build_error) {
             (Some(e), _) => Some(format!("图表配置错误 {e}")),
             (None, Some((_, e, _))) => Some(format!("图表构建失败 {e}")),
@@ -551,7 +551,7 @@ impl Chart {
             if state.pointer.is_none() && self.anim.next_frame(now).is_none() {
                 tip_fonts.warm();
             }
-            let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
+            let mut overlay = TessSink::new(&tip_fonts, self.options.metrics, ppp, rect);
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
             for (clip, shape) in overlay.finish() {
                 painter.with_clip_rect(clip).add(shape);
@@ -576,7 +576,7 @@ impl Chart {
         ppp: f32,
     ) -> Output {
         let tip_fonts = crate::tip_text::TipFonts::new(fonts);
-        let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
+        let mut overlay = TessSink::new(&tip_fonts, self.options.metrics, ppp, rect);
         if let Some(plan) = &self.plan {
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
         }
@@ -1021,11 +1021,6 @@ impl Chart {
             gpu_state: key.gpu_state,
             replays_enter: self.sc.replay_enter,
         })
-    }
-
-    /// 构建场景（[`SceneJob::build`] 的别名；在后台线程调用）。
-    pub fn build_scene(job: SceneJob, fonts: &dyn Fonts) -> ChartScene {
-        job.build(fonts)
     }
 
     /// 当前场景与正在播放的动画占用的 GPU buffer 字节数（没有 GPU 场景时 0；层缓存纹理另有全局预算）。
@@ -1507,7 +1502,7 @@ impl Chart {
             if state.pointer.is_none() && self.anim.next_frame(now).is_none() {
                 tip_fonts.warm();
             }
-            let mut overlay = Canvas::new(&tip_fonts, self.options.metrics, ppp, rect);
+            let mut overlay = TessSink::new(&tip_fonts, self.options.metrics, ppp, rect);
             crate::tooltip::paint_overlay(plan, state, &mut overlay, rect.min.to_vec2());
             for (clip, shape) in overlay.finish() {
                 painter.with_clip_rect(clip).add(shape);

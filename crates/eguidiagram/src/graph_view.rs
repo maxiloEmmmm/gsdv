@@ -15,7 +15,9 @@
 
 use crate::cpu_anim::CpuAnim;
 use crate::interact::{GraphIndex, Look, look_of, looks, restyle};
-use crate::motion::{Hold, paint_frame};
+use crate::motion::Hold;
+#[cfg(feature = "gpu")]
+use crate::motion::paint_frame;
 use crate::paint::Transform;
 use crate::style::Style;
 use crate::view::{Browse, Content, Options, minimap_items, show_with};

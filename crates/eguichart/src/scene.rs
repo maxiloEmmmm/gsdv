@@ -51,10 +51,6 @@ pub trait Sink<'a> {
     /// 动画标签：之后记录的图元属于哪个动画槽（[`crate::animate`]；0 = 不动画）。只有 [`SceneSink`]
     /// 开了标签时记录，其余 sink 忽略。
     fn set_tag(&mut self, _tag: u32) {}
-    /// 是否在记录动画标签（paint 据此关掉跨图元的合并，例如亚像素柱合成一列）。
-    fn tagging(&self) -> bool {
-        false
-    }
     /// 标签 `first..=last` 的图元合成一个画（亚像素柱合成一列；画出来的带 `first`）。只有记录标签的
     /// [`SceneSink`] 记下（交互状态：其中任何一个高亮，合成的那个就高亮）。
     fn alias_tags(&mut self, _first: u32, _last: u32) {}
@@ -165,36 +161,51 @@ impl<'a> dyn Sink<'a> + '_ {
 }
 
 /// 点标记的形状（G2 point 的全部 shape；hollow 版本由 [`Marker`] 的填充 / 描边表达）。
+/// GPU 实例里的形状号归 `vizgpu::instance::point_shape`（`gpu::scene` 换算）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
 pub enum MarkerShape {
     /// 圆（point / circle）。
-    Circle = 0,
+    Circle,
     /// 正方形（square / rect）。
-    Square = 1,
+    Square,
     /// 菱形。
-    Diamond = 2,
+    Diamond,
     /// 三角形（尖朝上）。
-    Triangle = 3,
+    Triangle,
     /// 三角形（尖朝下）。
-    TriangleDown = 4,
+    TriangleDown,
     /// 六边形。
-    Hexagon = 5,
+    Hexagon,
     /// 领结（两个相对的三角形）。
-    Bowtie = 6,
+    Bowtie,
     /// 竖线。
-    Line = 7,
+    Line,
     /// 叉（×）。
-    Cross = 8,
+    Cross,
     /// 工字（tick）。
-    Tick = 9,
+    Tick,
     /// 加号。
-    Plus = 10,
+    Plus,
     /// 横线（hyphen / dot / dash）。
-    Hyphen = 11,
+    Hyphen,
 }
 
 impl MarkerShape {
+    /// 填充类点形状名（去掉 `hollow` 前缀后，大小写不敏感）→ 形状；其余名字是圆。
+    ///
+    /// 示例：`"triangleDown"` -> `TriangleDown`；`"rect"` -> `Square`；`"star"` -> `Circle`。
+    pub fn from_name(name: &str) -> MarkerShape {
+        match name.to_ascii_lowercase().as_str() {
+            "square" | "rect" => MarkerShape::Square,
+            "diamond" => MarkerShape::Diamond,
+            "triangle" => MarkerShape::Triangle,
+            "triangledown" => MarkerShape::TriangleDown,
+            "hexagon" => MarkerShape::Hexagon,
+            "bowtie" => MarkerShape::Bowtie,
+            _ => MarkerShape::Circle,
+        }
+    }
+
     /// 线类形状（只描边）。
     pub fn is_line(self) -> bool {
         matches!(
@@ -623,9 +634,6 @@ impl<'a> Sink<'a> for SceneSink<'a> {
         if self.tag.is_some() {
             self.tag = Some(tag);
         }
-    }
-    fn tagging(&self) -> bool {
-        self.tag.is_some()
     }
     fn alias_tags(&mut self, first: u32, last: u32) {
         if self.tag.is_some() && last != first {

@@ -172,7 +172,7 @@ fn gradient_colours_blend_during_update_animation() {
         .render(&mut off, &mut c, W, H, &state, PPP)
         .expect("gpu");
     c.core_mut().set_spec(spec_of(&b));
-    // 默认 300 ms cubicInOut：150 ms 是进度 0.5。
+    // 默认 300 ms linear：150 ms 是进度 0.5。
     c.pin_animation(Some(150.0));
     let mid = goff
         .render(&mut off, &mut c, W, H, &state, PPP)
@@ -208,7 +208,7 @@ fn shadows_follow_the_bars_during_enter_animation() {
     let state = ChartState::default();
     let mut c = Chart::from_json(&shadow_bars("")).expect("spec");
     c.set_animate_enter(true);
-    // scaleInY（默认 300 ms cubicInOut）：150 ms 时柱长到一半。
+    // scaleInY（默认 300 ms linear）：150 ms 时柱长到一半。
     c.pin_animation(Some(150.0));
     let mid = goff
         .render(&mut off, &mut c, W, H, &state, PPP)

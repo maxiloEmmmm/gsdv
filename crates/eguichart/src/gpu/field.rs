@@ -597,16 +597,6 @@ impl GpuField {
         resolve
     }
 
-    /// 常驻的累积资源字节数（测试、诊断）。
-    #[allow(dead_code)]
-    pub(crate) fn scratch_bytes(&self) -> u64 {
-        self.scratch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map_or(0, |s| s.bytes)
-    }
-
     /// 分配累积资源（buffer 由 wgpu 清零，统一变量按尺寸写好）。
     fn scratch_for(&self, device: &wgpu::Device, px: [u32; 2]) -> Scratch {
         let p = &self.pipelines;

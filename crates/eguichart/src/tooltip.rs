@@ -393,7 +393,7 @@ thread_local! {
 fn paint_shadow(canvas: &mut dyn Sink<'_>, r: Rect) {
     let Some(ppp) = canvas
         .pixels_per_point()
-        .filter(|p| *p > 0.0 && canvas.alpha() >= 1.0 && crate::tip_text::enabled())
+        .filter(|p| *p > 0.0 && canvas.alpha() >= 1.0)
     else {
         for i in (1..=6).rev() {
             let (e, radius, color) = shadow_layer(i);

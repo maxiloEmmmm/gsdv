@@ -3,42 +3,17 @@
 //! 画廊、快照测试与基准都走这条路，和应用里看到的是同一套几何。
 
 use crate::chart::Chart;
-use crate::raster::raster_triangle;
-use egui::epaint::{ClippedPrimitive, Primitive};
+use egui::epaint::ClippedPrimitive;
 use egui::{
-    Color32, ColorImage, FontData, FontDefinitions, FontFamily, Pos2, Rect, TextureId, pos2, vec2,
+    Color32, ColorImage, FontData, FontDefinitions, FontFamily, Pos2, Rect, TextureId, vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use termchart::state::ChartState;
 
-/// RGBA8 图像（未预乘，sRGB）。
-#[derive(Debug, Clone)]
-pub struct Image {
-    /// 宽。
-    pub width: u32,
-    /// 高。
-    pub height: u32,
-    /// 像素（RGBA）。
-    pub rgba: Vec<u8>,
-}
-
-impl Image {
-    /// 写 PNG。
-    pub fn save_png(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let file = std::fs::File::create(path)?;
-        let w = std::io::BufWriter::new(file);
-        let mut enc = png::Encoder::new(w, self.width, self.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(std::io::Error::other)?;
-        writer
-            .write_image_data(&self.rgba)
-            .map_err(std::io::Error::other)?;
-        Ok(())
-    }
-}
+/// RGBA8 图像（未预乘，sRGB；与 eguidiagram 共用 `egui_kit::soft_raster` 的那一份）。
+pub use egui_kit::soft_raster::Image;
 
 /// 离屏渲染器。
 pub struct Offscreen {
@@ -172,82 +147,27 @@ impl Offscreen {
         self.rasterize(&prims, width, height, scale)
     }
 
+    /// 应用一帧的纹理变化，并记下每个纹理改过几次（GPU 离屏据此重新上传）。
+    ///
+    /// 示例：字体图集第一次上传 -> `textures` 多一张、`versions[id] == 1`。
     fn apply(&mut self, deltas: &egui::TexturesDelta) {
-        for (id, list) in &deltas.set {
+        for (id, _) in &deltas.set {
             *self.versions.entry(*id).or_default() += 1;
-            for delta in list.iter() {
-                let egui::ImageData::Color(img) = &delta.image;
-                let img: &ColorImage = img;
-                match delta.pos {
-                    None => {
-                        self.textures.insert(*id, img.clone());
-                    }
-                    Some([x, y]) => {
-                        if let Some(t) = self.textures.get_mut(id) {
-                            for row in 0..img.height() {
-                                for col in 0..img.width() {
-                                    let (tx, ty) = (x + col, y + row);
-                                    if tx < t.width() && ty < t.height() {
-                                        t[(tx, ty)] = img[(col, row)];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
+        egui_kit::soft_raster::apply_textures(&mut self.textures, deltas);
     }
 
+    /// 软件光栅（`egui_kit::soft_raster`），底色 [`Offscreen::clear`]。
+    ///
+    /// 示例：`rasterize(&prims, 640, 480, 2.0)` -> 1280×960 的图。
     fn rasterize(&self, prims: &[ClippedPrimitive], width: u32, height: u32, scale: f32) -> Image {
-        let (w, h) = (
-            (width as f32 * scale).round() as usize,
-            (height as f32 * scale).round() as usize,
-        );
-        // 预乘 RGBA（gamma 空间混合，与 egui-wgpu 画到非 sRGB 帧缓冲时一致），底色 `clear`（默认白）。
-        let [r, g, b, _] = self.clear.to_array();
-        let bg = [r, g, b].map(|c| f32::from(c) / 255.0);
-        let mut buf = vec![[bg[0], bg[1], bg[2], 1.0f32]; w * h];
-        for p in prims {
-            let Primitive::Mesh(mesh) = &p.primitive else {
-                continue;
-            };
-            let tex = self.textures.get(&mesh.texture_id);
-            let clip = Rect::from_min_max(
-                pos2(p.clip_rect.min.x * scale, p.clip_rect.min.y * scale),
-                pos2(p.clip_rect.max.x * scale, p.clip_rect.max.y * scale),
-            );
-            for tri in mesh.indices.chunks_exact(3) {
-                let v = [
-                    &mesh.vertices[tri[0] as usize],
-                    &mesh.vertices[tri[1] as usize],
-                    &mesh.vertices[tri[2] as usize],
-                ];
-                raster_triangle(&mut buf, w, h, clip, v, tex, scale);
-            }
-        }
-        let mut rgba = Vec::with_capacity(w * h * 4);
-        for px in buf {
-            let a = px[3].clamp(0.0, 1.0);
-            let un = |c: f32| {
-                if a > 0.0 {
-                    (c / a).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            };
-            rgba.extend_from_slice(&[
-                (un(px[0]) * 255.0).round() as u8,
-                (un(px[1]) * 255.0).round() as u8,
-                (un(px[2]) * 255.0).round() as u8,
-                (a * 255.0).round() as u8,
-            ]);
-        }
-        Image {
-            width: w as u32,
-            height: h as u32,
-            rgba,
-        }
+        egui_kit::soft_raster::rasterize(
+            prims,
+            &self.textures,
+            (width as f32, height as f32),
+            scale,
+            self.clear,
+        )
     }
 }
 

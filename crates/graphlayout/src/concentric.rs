@@ -4,7 +4,7 @@
 use crate::geom::Point;
 use crate::graph::{Graph, Layout, LayoutError, Positions};
 use crate::grid::pos_or;
-use crate::order::{Order, SortKey, arrange, degrees};
+use crate::order::{Order, SortKey, arrange};
 use crate::place::{finite, from_centers};
 
 /// 同心圆布局的参数（字段名对应 G6 的选项）。
@@ -86,7 +86,7 @@ impl Layout for ConcentricLayout {
         }
         let keys: Vec<f64> = match &self.values {
             Some(v) if v.len() == n => v.iter().map(|x| finite(*x)).collect(),
-            _ => degrees(graph).into_iter().map(|d| d as f64).collect(),
+            _ => graph.degrees().into_iter().map(|d| d as f64).collect(),
         };
         let order = arrange(
             graph,

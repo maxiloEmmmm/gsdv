@@ -39,8 +39,6 @@ pub mod offscreen;
 pub mod outline;
 pub mod paint;
 pub mod pulse;
-#[cfg(feature = "offscreen")]
-mod raster;
 pub mod style;
 pub mod view;
 

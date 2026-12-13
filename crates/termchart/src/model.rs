@@ -560,11 +560,7 @@ impl GridLine {
 impl AxisStyle {
     /// 从坐标轴选项读取。
     pub fn of(o: &crate::opts::Opt) -> AxisStyle {
-        let color = |k: &str| {
-            o.get(k)
-                .str()
-                .and_then(crate::mark::special::color_or_gradient)
-        };
+        let color = |k: &str| o.get(k).str().and_then(crate::color::Rgb::parse_paint);
         AxisStyle {
             line: color("lineStroke"),
             title: color("titleFill"),

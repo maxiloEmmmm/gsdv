@@ -16,38 +16,56 @@ use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, Vec2};
 use std::sync::{Arc, Mutex};
 use termchart::image::ImageStore;
+use vizgpu::anim::{MixParams, REC_FLOATS, fx, word};
 use wgpu::util::DeviceExt;
 
 /// 实例种类（[`super::scene::kind_counts`]：网格顶点、点、线段、矩形、扇形、trail、字形顶点）。
 const KINDS: usize = super::scene::INST_KINDS;
 
-/// 每种实例的字数与每个字的插值类型（0 取终点，1 f32 插值，2 颜色插值并乘透明度）。
-const LAYOUT: [(u32, &[u32]); KINDS] = [
-    // egui Vertex：pos(2) uv(2) color
-    (5, &[1, 1, 4, 0, 2]),
-    // PointInstance：center(2) radius stroke_width fill stroke shape（含相对颜料号，取终点的）
-    (7, &[1, 1, 1, 1, 2, 2, 0]),
-    // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
-    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 0, 3]),
-    // RectInstance：min(2) max(2) radius(4) stroke_width fill stroke paint
-    (12, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
-    // SectorInstance：center(2) bmin(2) bmax(2) geom(4) corner stroke_width fill stroke paint
-    (15, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]),
-    // TrailInstance：a(2) b(2) half_widths(2) color flags paint
-    (9, &[1, 1, 1, 1, 1, 1, 2, 0, 3]),
-    // GlyphVertex：pos(2) uv(2，图片图集的像素坐标，起点 / 终点编译的图集不同，取终点的) color paint
-    (6, &[1, 1, 0, 0, 2, 3]),
-];
+/// 每种实例的字数与每个字的插值类型（[`word`]）。
+const LAYOUT: [(u32, &[u32]); KINDS] = {
+    use word::{COLOR, END, LERP, PAINT, PAINT_F32};
+    [
+        // egui Vertex：pos(2) uv(2) color
+        (5, &[LERP, LERP, PAINT_F32, END, COLOR]),
+        // PointInstance：center(2) radius stroke_width fill stroke shape（含相对颜料号，取终点的）
+        (7, &[LERP, LERP, LERP, LERP, COLOR, COLOR, END]),
+        // SegmentInstance：a(2) b(2) prev(2) next(2) width color flags paint
+        (
+            12,
+            &[
+                LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, COLOR, END, PAINT,
+            ],
+        ),
+        // RectInstance：min(2) max(2) radius(4) stroke_width fill stroke paint
+        (
+            12,
+            &[
+                LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, COLOR, COLOR, PAINT,
+            ],
+        ),
+        // SectorInstance：center(2) bmin(2) bmax(2) geom(4) corner stroke_width fill stroke paint
+        (
+            15,
+            &[
+                LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, LERP, COLOR,
+                COLOR, PAINT,
+            ],
+        ),
+        // TrailInstance：a(2) b(2) half_widths(2) color flags paint
+        (9, &[LERP, LERP, LERP, LERP, LERP, LERP, COLOR, END, PAINT]),
+        // GlyphVertex：pos(2) uv(2，图片图集的像素坐标，起点 / 终点编译的图集不同，取终点的) color paint
+        (6, &[LERP, LERP, END, END, COLOR, PAINT]),
+    ]
+};
 
-/// 记录的效果字（`rec[3]`）加上它表示"带可见窗口"（§2.25：过渡文字的各段 galley）：`rec[10..12]` 是缓动进度的
-/// 窗口 [lo, hi)，窗口外的实例透明且移出裁剪体（`anim_mix.wgsl`）。窗口与 pathIn 的长度共用这两个字，文字没有 pathIn。
-const WINDOW_FLAG: f32 = 16.0;
-
-/// 给记录加上字形段的可见窗口（[`super::scene::ALWAYS`] 不加）。
+/// 给记录加上字形段的可见窗口（[`fx::WINDOW`]，§2.25：过渡文字的各段 galley；[`super::scene::ALWAYS`] 不加）：
+/// `rec[10..12]` 是缓动进度的窗口 [lo, hi)，窗口外的实例透明且移出裁剪体（`anim_mix.wgsl`）。窗口与 pathIn 的
+/// 长度共用这两个字，文字没有 pathIn。
 /// 例：`[.., fx 0, .., 0, 0]` + 窗口 [0.2, 0.4) → `[.., fx 16, .., 0.2, 0.4]`。
 fn with_window(mut r: Rec, w: [f32; 2]) -> Rec {
     if w != super::scene::ALWAYS {
-        r[3] += WINDOW_FLAG;
+        r[3] += fx::WINDOW as f32;
         r[10] = w[0];
         r[11] = w[1];
     }
@@ -55,7 +73,10 @@ fn with_window(mut r: Rec, w: [f32; 2]) -> Rec {
 }
 
 /// 一条动画记录（`anim_mix.wgsl` 的 `rec`）。
-type Rec = [f32; 12];
+type Rec = [f32; REC_FLOATS];
+
+// CPU 路径（不开 `gpu` feature 也要用）的缓动 LUT 与 vizgpu 的格式同宽，两条路径的进度逐位相同。
+const _: () = assert!(crate::animate::LUT_SIZE == vizgpu::anim::LUT_SIZE);
 
 /// 静止实例的记录（计算着色器直接取终点）。
 const STATIC_REC: Rec = [0.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
@@ -265,7 +286,7 @@ fn copy_paint_words(
     let stride = stride as usize;
     let src = words(to, kind, range);
     for (w, &ty) in types.iter().enumerate() {
-        if ty == 3 || ty == 4 {
+        if ty == word::PAINT || ty == word::PAINT_F32 {
             for (dst, s) in from.chunks_mut(stride).zip(src.chunks(stride)) {
                 dst[w] = s[w];
             }
@@ -832,22 +853,12 @@ fn path_s(
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Params {
-    time: f32,
-    count: u32,
-    stride: u32,
-    kind: u32,
-    types: [u32; 16],
-}
-
 struct KindBuffers {
     params: wgpu::Buffer,
     bind: wgpu::BindGroup,
     fx: wgpu::Buffer,
     count: u32,
-    base: Params,
+    base: MixParams,
 }
 
 /// 上传好的动画 buffer（随 [`GpuScene`] 共享）。
@@ -927,7 +938,7 @@ pub fn upload_with_state(
 ) -> (GpuScene, crate::canvas::Output) {
     let (mut scene, shapes) = GpuScene::upload_with_state(gpu, data, size, ppp, state);
     let device = &gpu.device;
-    let (pipeline, layout) = gpu.anim_mix();
+    let (pipeline, _) = gpu.anim_mix();
     let mut lut: Vec<f32> = ir.easings.iter().flatten().copied().collect();
     if lut.is_empty() {
         lut = crate::animate::lut("linear");
@@ -992,7 +1003,7 @@ pub fn upload_with_state(
         });
         let mut t = [0u32; 16];
         t[..types.len()].copy_from_slice(types);
-        let base = Params {
+        let base = MixParams {
             time: 0.0,
             count,
             stride,
@@ -1004,40 +1015,7 @@ pub fn upload_with_state(
             bytemuck::bytes_of(&base),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eguichart anim mix"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: from.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: to.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: rec.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: lut_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cur.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: fx.as_entire_binding(),
-                },
-            ],
-        });
+        let bind = gpu.anim_mix_bind([&params, &from, &to, &rec, &lut_buf, cur, &fx]);
         bytes += from.size() + to.size() + rec.size() + fx.size() + params.size();
         kinds[k] = Some(KindBuffers {
             params,
@@ -1162,7 +1140,7 @@ impl AnimBuffers {
         });
         pass.set_pipeline(&self.pipeline);
         for k in self.kinds.iter().flatten() {
-            let p = Params { time: ms, ..k.base };
+            let p = MixParams { time: ms, ..k.base };
             queue.write_buffer(&k.params, 0, bytemuck::bytes_of(&p));
             pass.set_bind_group(0, &k.bind, &[]);
             let groups = k.count.div_ceil(64);
@@ -1194,11 +1172,6 @@ impl AnimBuffers {
     /// 作废派发记录（下一次 `dispatch` 一定派发；计时用）。
     pub fn invalidate(&self) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (None, None);
-    }
-
-    /// 已确认画出的毫秒数（测试）。
-    pub fn confirmed_ms(&self) -> Option<f32> {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).0
     }
 }
 

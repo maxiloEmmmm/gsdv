@@ -117,7 +117,7 @@ UI 线程每帧: 一个 egui_wgpu::Callback（画家自己的 CallbackTrait）
 | 着色器虚线 | `SegmentInstance::flags` bit6（`instance::segment_flags::DASH`）：`paint` 字是路径起点到 `a` 的长度 s0（f32 位），`flags >> 8` 是颜料表里的虚线记录（`paint::dash_record`：`[实长, 空长, 速度, 0]`）；`segments.wgsl` 的 `seg_dash` | 片元按 `(s0 + 沿线距离 − 速度 × 时间) mod 周期` 取覆盖（1 物理像素抗锯齿，平头）。点线边、虚线轮廓、边流动都是整条线段实例——实例数不随长度变（过渡两份编译结构一致），流动每帧只写时间。状态描边覆盖不清这个 `paint` 字 |
 | 循环时间 | `StateGlobal::time`（原 `_pad`，f32 秒） | 虚线的流动时间；顶点阶段读出交给片元。随状态全局一起写（64 B，只在有流动时每帧变） |
 | 循环插值 | `anim_mix.wgsl` 效果字 bit5 `fx::LOOP`、bit6 `fx::ALTERNATE`；窗口标志改按位判断（`fx_word & 16`，图表的取值 0～3、+16 与之前等价） | 进度 = `(时间 − 延迟) / 时长` 取小数（往返时按两倍周期折返）：呼吸光晕、涟漪环的起止实例按循环时间插值 |
-| 画家用的出口 | `anim::MixParams`、`anim::word`（插值类型）、`anim::fx`、`LUT_SIZE`、`REC_FLOATS`、`ease_row`、`VizGpu::anim_mix_bind` | eguidiagram 的过渡与环直接用；eguichart 仍用自己的同构定义（不改） |
+| 画家用的出口 | `anim::MixParams`、`anim::word`（插值类型）、`anim::fx`、`LUT_SIZE`、`REC_FLOATS`、`ease_row`、`VizGpu::anim_mix_bind` | eguidiagram 的过渡与环、eguichart 的动画上传都直接用（格式只有 vizgpu 一个 owner） |
 
 画家一侧（eguidiagram）：
 

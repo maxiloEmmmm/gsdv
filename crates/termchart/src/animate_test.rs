@@ -341,24 +341,31 @@ fn morphing_resamples_shapes_with_different_point_counts() {
 }
 
 #[test]
-fn easing_names_follow_g2_and_css() {
-    assert_eq!(ease("linear", 0.3), 0.3);
+fn easing_names_follow_g() {
+    assert!((ease("linear", 0.3) - 0.3).abs() < 1e-6);
     for name in [
         "easeOutBounce",
-        "easing-out-bounce",
         "ease-in-out",
-        "cubicInOut",
         "ease",
         "steps(4)",
         "cubic-bezier(0.4, 0, 0.2, 1)",
         "easeInElastic",
-        "sinOut",
+        "out-in-sine",
+        "spring-out",
     ] {
         assert!((ease(name, 1.0) - 1.0).abs() < 1e-6, "{name}");
         assert!(ease(name, 0.0).abs() < 1e-6, "{name}");
     }
     assert_eq!(ease("steps(4)", 0.3), 0.25);
-    assert!(ease("ease-in", 0.5) < 0.5 && ease("ease-out", 0.5) > 0.5);
+    // G 的 ease-in 是 cubic-bezier(0.42, 0, 1, 1)（不是 t³）；ease-out 是它的翻转。
+    assert!((ease("ease-in", 0.5) - 0.3153).abs() < 1e-3);
+    assert!((ease("ease-out", 0.5) - 0.6847).abs() < 1e-3);
+    assert!((ease("in-out-cubic", 0.25) - 0.0625).abs() < 1e-6);
+    // G 表里没有的名字（d3 名、拼错的前缀）按 linear。
+    for name in ["cubicInOut", "easing-out-bounce", "sinOut", "wobble"] {
+        assert!((ease(name, 0.3) - 0.3).abs() < 1e-6, "{name}");
+    }
+    assert!(ease(DEFAULT_EASING, 0.25) < 0.1);
 }
 
 #[test]

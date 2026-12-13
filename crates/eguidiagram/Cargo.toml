@@ -10,7 +10,7 @@ categories = ["visualization", "gui"]
 [features]
 default = []
 # 离屏渲染：egui 细分 → 软件光栅 → PNG（对照工具、快照测试）。
-offscreen = ["dep:png", "egui/default_fonts"]
+offscreen = ["egui-kit/png", "egui/default_fonts"]
 # 开窗口的浏览演示（examples/browse.rs）。
 demo = ["dep:eframe", "egui/default_fonts"]
 # GPU 画家（vizgpu）：几何编译成实例、后台上传、每帧只写视图与状态（docs/g6-design.md §9）。
@@ -25,7 +25,6 @@ vizcomp = { path = "../vizcomp" }
 egui-kit = { path = "../egui-kit", features = ["keys-badge"] }
 unicode-width = "0.2"
 egui = { version = "0.38", default-features = false }
-png = { version = "0.18", optional = true }
 vizgpu = { path = "../vizgpu", optional = true }
 bytemuck = { version = "1.25", optional = true }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"], optional = true }

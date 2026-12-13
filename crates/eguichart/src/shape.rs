@@ -2,7 +2,7 @@
 //!
 //! 移植自 AntV G2 v5（MIT）。
 
-use crate::canvas::{Cap, Gradient, LineStyle};
+use crate::canvas::{Cap, LineStyle};
 use crate::fill::{GpuFill, PaintGeom, PaintPart};
 use crate::path::{self, Curve};
 use crate::plan::ViewPlan;
@@ -26,7 +26,7 @@ fn finite(p: Pos2) -> bool {
 pub fn fill_paint(canvas: &mut dyn Sink<'_>, pts: &[Pos2], paint: &Paint) {
     match paint {
         Paint::Solid(c) => canvas.fill(pts, *c),
-        Paint::Gradient(g) => canvas.fill_gradient(pts, g),
+        Paint::Gradient(g, _) => canvas.fill_gradient(pts, g),
     }
 }
 
@@ -141,7 +141,7 @@ pub fn shadow_of(o: &Opt, prefix: &str) -> Option<Shadow> {
     let color = match o.get(&key("Color")) {
         Opt::Str(s) => match crate::style::parse_paint(s, 1.0)? {
             Paint::Solid(c) => c,
-            Paint::Gradient(_) => return None,
+            Paint::Gradient(..) => return None,
         },
         _ => return None,
     };
@@ -503,7 +503,7 @@ fn paint_subpaths(el: &Element, st: &ElemStyle, view: &ViewPlan, canvas: &mut dy
                     canvas.fill_rings(&rings, c);
                 }
             }
-            Paint::Gradient(_) => {
+            Paint::Gradient(..) => {
                 for r in &rings {
                     fill_paint(canvas, r, f);
                 }
@@ -601,7 +601,7 @@ fn paint_rect_like(
             }
             return;
         }
-        if !matches!(fill, Some(Paint::Gradient(_)))
+        if !matches!(fill, Some(Paint::Gradient(..)))
             && ls.as_ref().is_none_or(|l| l.dash.is_empty())
             && let Some((r0, r1, a0, a1)) = sector_of(&pts, center)
         {
@@ -699,7 +699,7 @@ fn paint_rect_like(
         let stroke_fx = line_style(st).and_then(|_| stroke_fill(st));
         if fill_fx.is_some() || stroke_fx.is_some() {
             let outline = line_style(st).filter(|_| {
-                stroke_fx.is_some() || !st.dash.is_empty() || matches!(f, Paint::Gradient(_))
+                stroke_fx.is_some() || !st.dash.is_empty() || matches!(f, Paint::Gradient(..))
             });
             let mut parts = vec![PaintPart {
                 geom: PaintGeom::Rect {
@@ -759,7 +759,7 @@ fn paint_rect_cpu(
                 }
             }
         }
-        Some(Paint::Gradient(g)) => {
+        Some(Paint::Gradient(g, _)) => {
             canvas.fill_gradient(&rounded_rect_pts(r, radius), g);
             if let Some(ls) = line_style(st) {
                 canvas.stroke(&rounded_rect_pts(r, radius), true, &ls);
@@ -1004,7 +1004,7 @@ fn paint_line(
                 );
                 canvas.stroke(w, false, &ls);
             }
-        } else if let Some(Paint::Gradient(g)) = &st.stroke {
+        } else if let Some(Paint::Gradient(g, _)) = &st.stroke {
             let bbox = Rect::from_points(&line);
             // GPU：整条线逐像素查渐变（连接处是斜接）；CPU：每段按中点取色（与之前相同）。
             let part = PaintPart {
@@ -1337,15 +1337,7 @@ pub fn symbol_styled(
         }
         _ => {}
     }
-    let shape = match base.to_ascii_lowercase().as_str() {
-        "square" | "rect" => MarkerShape::Square,
-        "diamond" => MarkerShape::Diamond,
-        "triangle" => MarkerShape::Triangle,
-        "triangledown" => MarkerShape::TriangleDown,
-        "hexagon" => MarkerShape::Hexagon,
-        "bowtie" => MarkerShape::Bowtie,
-        _ => MarkerShape::Circle,
-    };
+    let shape = MarkerShape::from_name(base);
     // hollow 只描边（至少 1px）；实心的描边宽度为 0 时不描。
     let (fill, stroke) = if hollow {
         (None, Some((width.max(1.0), stroke_color)))
@@ -1545,15 +1537,7 @@ fn painted_point(
         return None;
     }
     let base = shape.strip_prefix("hollow").unwrap_or(shape);
-    let ms = match base.to_ascii_lowercase().as_str() {
-        "square" | "rect" => MarkerShape::Square,
-        "diamond" => MarkerShape::Diamond,
-        "triangle" => MarkerShape::Triangle,
-        "triangledown" => MarkerShape::TriangleDown,
-        "hexagon" => MarkerShape::Hexagon,
-        "bowtie" => MarkerShape::Bowtie,
-        _ => MarkerShape::Circle,
-    };
+    let ms = MarkerShape::from_name(base);
     let pts = marker_polygon(ms, c, r).unwrap_or_else(|| {
         (0..48)
             .map(|i| c + Vec2::angled(i as f32 / 48.0 * std::f32::consts::TAU) * r)
@@ -2060,11 +2044,6 @@ fn paint_funnel(
     if let Some(ls) = line_style(st) {
         stroke_styled(canvas, &poly, true, &ls, st);
     }
-}
-
-/// 线性渐变的便捷构造（两色）。
-pub fn two_stop(deg: f32, a: Color32, b: Color32) -> Gradient {
-    Gradient::Linear(deg, vec![(0.0, a), (1.0, b)])
 }
 
 #[cfg(test)]

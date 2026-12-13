@@ -2,16 +2,34 @@ use super::*;
 use crate::scene::MarkerShape;
 
 #[test]
-fn lut_matches_easing_and_default_is_cubic_in_out() {
-    let t = lut("cubicInOut");
-    for raw in [0.0f32, 0.1, 0.25, 0.5, 0.8, 1.0] {
-        let want = ease("cubicInOut", f64::from(raw)) as f32;
-        assert!((lut_at(&t, raw) - want).abs() < 2e-3, "{raw}");
+fn lut_samples_the_same_curve_as_termchart() {
+    // TUI（termchart 逐帧求值）与 GUI（eguichart CPU / GPU 查 LUT）用同一条曲线：采样点逐位相同，中间线性插值。
+    for name in [
+        termchart::animate::DEFAULT_EASING,
+        DEFAULT_EASING,
+        "ease",
+        "ease-in",
+        "ease-in-out",
+        "easeOutBounce",
+        "steps(4)",
+        "spring",
+        "cubicInOut",
+    ] {
+        let t = lut(name);
+        for (i, v) in t.iter().enumerate() {
+            let x = i as f64 / (LUT_SIZE - 1) as f64;
+            assert_eq!(*v, termchart::animate::ease(name, x) as f32, "{name} @ {i}");
+        }
+        for raw in [0.1f32, 0.3, 0.8] {
+            let want = termchart::animate::ease(name, f64::from(raw)) as f32;
+            assert!((lut_at(&t, raw) - want).abs() < 2e-3, "{name} @ {raw}");
+        }
     }
+    let t = lut(termchart::animate::DEFAULT_EASING);
     assert!((lut_at(&t, 0.5) - 0.5).abs() < 1e-6);
-    // CSS 名字按 cubic-bezier（G2），d3 名字交给 termchart。
-    assert!((ease("ease", 0.5) - 0.8024).abs() < 1e-3);
-    assert_eq!(ease("linear", 0.3), 0.3);
+    // GUI 照 G2：不写 easing 就是 linear（终端是 in-out-cubic）。
+    assert_eq!(DEFAULT_EASING, "linear");
+    assert!((lut_at(&lut(DEFAULT_EASING), 0.25) - 0.25).abs() < 1e-6);
 }
 
 #[test]

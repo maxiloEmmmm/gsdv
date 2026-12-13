@@ -316,7 +316,7 @@ impl Shadow {
     /// 从样式读取；没有 `shadowColor`，或者既没有模糊也没有偏移时为 `None`。
     pub fn from_style(style: &Opt) -> Option<Shadow> {
         let text = style.get("shadowColor").str()?;
-        let color = crate::mark::special::color_or_gradient(text)?;
+        let color = crate::color::Rgb::parse_paint(text)?;
         let alpha = Rgb::parse_alpha(text).unwrap_or(1.0) * 0.6;
         let num = |k: &str| style.get(k).num().unwrap_or(0.0);
         let (blur, dx, dy) = (
@@ -404,7 +404,7 @@ fn node_style(style: &Opt, inherited: f64, default_color: Rgb) -> NodeStyle {
     });
     let stroke = stroke_text
         .as_deref()
-        .and_then(crate::mark::special::color_or_gradient)
+        .and_then(crate::color::Rgb::parse_paint)
         .or_else(|| {
             // 只有线宽没有颜色：G 的默认描边是黑色，终端里用图元颜色。
             (fill.is_none() && num("lineWidth").is_some_and(|w| w > 0.0)).then_some(default_color)
@@ -713,7 +713,7 @@ impl Painter<'_> {
                 |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
             );
             let base = Paint::opaque(
-                crate::mark::special::color_or_gradient(fill).unwrap_or(self.color),
+                crate::color::Rgb::parse_paint(fill).unwrap_or(self.color),
                 self.priority,
                 self.element,
             )
@@ -798,7 +798,7 @@ impl Painter<'_> {
         let color = style
             .get("fill")
             .str()
-            .and_then(crate::mark::special::color_or_gradient)
+            .and_then(crate::color::Rgb::parse_paint)
             .unwrap_or(self.color);
         let alpha = inherited
             * self.opacity

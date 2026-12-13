@@ -15,7 +15,8 @@
 
 use crate::style::Rgb;
 
-/// 缓动（G / WAAPI 的缓动名，G6 `easing`）。`Copy`：每条轨道带一份，GPU 端按它采样成 LUT 行。
+/// 缓动（G / WAAPI 的缓动名：G2 `easing`、G6 `easing`；两者都原样交给 G 的 `animate`）。`Copy`：每条轨道带
+/// 一份，GPU 端按它采样成 LUT 行。全仓唯一的缓动实现（termchart / eguichart / g6 / eguidiagram 都用它）。
 ///
 /// 示例：`Ease::parse("linear") -> Some(Ease::Linear)`；`Ease::parse("cubic-bezier(0.25,0.46,0.45,0.94)")`
 /// -> `Some(Ease::Bezier([0.25, 0.46, 0.45, 0.94]))`；`Ease::Linear.at(0.5) -> 0.5`。
@@ -23,9 +24,17 @@ use crate::style::Rgb;
 pub enum Ease {
     /// 线性。
     Linear,
-    /// `cubic-bezier(x1, y1, x2, y2)`（`ease`、`ease-in`、`ease-out`、`ease-in-out` 也按 CSS 定义落到这里）。
+    /// `cubic-bezier(x1, y1, x2, y2)`（G 的 `ease` 也是这里：`cubic-bezier(0.25, 0.1, 0.25, 1)`）。
     Bezier([f32; 4]),
-    /// Penner 缓动族（`ease-in-sine`、`ease-out-cubic`、`ease-in-out-back` ……，G 的缓动表）。
+    /// CSS `steps(count, jump)`（G 的 `step` 与 `Steps`）：`jump` 0 = end、0.5 = middle、1 = start。
+    Steps {
+        /// 台阶数。
+        count: u32,
+        /// 每级先跳的比例（end 0、middle 0.5、start 1）。
+        jump: f32,
+    },
+    /// G 缓动表里的 `{in,out,in-out,out-in}-{族}`（`ease-in-sine`、`ease-out-cubic` ……），以及 `in` / `out` /
+    /// `in-out` / `out-in`（族 [`Penner::Css`]，G 的 `ease-in` 等）、`spring-*`。
     Penner {
         /// 曲线族。
         family: Penner,
@@ -34,9 +43,12 @@ pub enum Ease {
     },
 }
 
-/// Penner 缓动的曲线族（G `ease-{in,out,in-out}-{family}`）。
+/// Penner 缓动的曲线族（G `ease-{in,out,in-out,out-in}-{family}`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Penner {
+    /// G 的 `in`（`ease-in`）：`cubic-bezier(0.42, 0, 1, 1)`；`out` / `in-out` / `out-in` 由它按方向拼出
+    /// （所以 G 的 `ease-in-out` 不是 CSS 的 `cubic-bezier(0.42, 0, 0.58, 1)`）。
+    Css,
     /// sine。
     Sine,
     /// quad。
@@ -57,6 +69,8 @@ pub enum Penner {
     Elastic,
     /// bounce。
     Bounce,
+    /// spring（G 默认参数：质量 1、刚度 100、阻尼 10、初速 0.1）。
+    Spring,
 }
 
 /// 缓动方向。
@@ -68,15 +82,19 @@ pub enum EaseMode {
     Out,
     /// ease-in-out。
     InOut,
+    /// ease-out-in（前半段缓出、后半段缓入）。
+    OutIn,
 }
 
 impl Ease {
     /// G6 元素动画的默认缓动（`DEFAULT_ELEMENTS_ANIMATION_OPTIONS.easing`）。
     pub const G6_DEFAULT: Ease = Ease::Bezier([0.25, 0.46, 0.45, 0.94]);
 
-    /// 缓动名 → 缓动；不认识时 `None`（调用方给警告并用默认）。
+    /// 缓动名 → 缓动（G `parseEasingFunction` 的规则）；G 表里没有的名字 `None`。G 对不认识的名字用 `linear`：
+    /// 照 G 渲染的调用方（termchart / eguichart）`unwrap_or(Ease::Linear)`，G6 前端先给警告。
     ///
-    /// 示例：`"ease-in-sine"` -> `Penner { Sine, In }`；`"ease-cubic"`（G 的别名）-> `Penner { Cubic, InOut }`；`"x"` -> `None`。
+    /// 示例：`"ease-in-sine"` -> `Penner { Sine, In }`；`"ease-in"` -> `Penner { Css, In }`；`"steps(4)"` ->
+    /// `Steps { count: 4, jump: 0.0 }`；`"ease-cubic"`、`"cubicInOut"`（d3 名，G 表里没有）-> `None`。
     pub fn parse(name: &str) -> Option<Ease> {
         crate::motion_ease::parse(name)
     }

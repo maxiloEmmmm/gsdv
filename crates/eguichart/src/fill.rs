@@ -1,10 +1,11 @@
 //! GPU 颜料（docs/eguichart-gpu-design.md §3.4 渐变 / 图案两行，P4）：按像素着色的填充与描边。
 //!
-//! - CPU 路径能画的渐变（G2 `l(…)` / `r(…)`、CSS `linear-gradient`，[`Gradient`]）：CPU 路径照旧按 12 px 网格的
-//!   顶点色画，GPU 路径在片元里逐像素查 LUT（包围盒语义与 [`Gradient::color`] 相同）。
-//! - 只有 GPU 路径画的颜料（CPU 路径画代表色，PNG 逐字节不变）：G2 图案（`dots` / `lines` / `squares`、
-//!   自定义图形树、`p(a)url` 图片图案，termchart [`Texture::Pattern`]）、CSS `radial-gradient`、颜色比例尺值域里的
-//!   渐变（termchart [`Texture::Linear`] / [`Texture::Radial`]，G 的语义）、CSS `conic-gradient`（[`FillKind::Conic`]）。
+//! - CPU 路径能画的渐变（G2 `l(…)` / `r(…)`、CSS `linear-gradient` / `radial-gradient`，由 termchart
+//!   [`Texture::parse`] 解析成 [`Gradient`]）：CPU 路径照旧按 12 px 网格的顶点色画，GPU 路径在片元里逐像素查 LUT
+//!   （包围盒语义与 [`Gradient::color`] 相同）。
+//! - 只有 GPU 路径画的颜料（CPU 路径画代表色）：G2 图案（`dots` / `lines` / `squares`、自定义图形树、`p(a)url`
+//!   图片图案，termchart [`Texture::Pattern`]）、颜色比例尺值域里的渐变（termchart [`Texture::Linear`] /
+//!   [`Texture::Radial`]）、CSS `conic-gradient`（[`FillKind::Conic`]）。
 //!
 //! 图元通过 [`crate::scene::Sink::painted`] 交给 sink：[`crate::scene::SceneSink`] 记录成
 //! [`crate::scene::Prim::Painted`]（GPU 几何 + CPU 路径的图元），[`crate::canvas::TessSink`] 不认领、照旧画。
@@ -64,7 +65,7 @@ impl GpuFill {
     /// 颜料的 GPU 版本：渐变直接用；实色时取只有 GPU 能画的 `extra`（图案等，CPU 路径画实色）。
     pub fn of(paint: Option<&Paint>, extra: Option<&Arc<GpuFill>>) -> Option<Arc<GpuFill>> {
         match paint? {
-            Paint::Gradient(g) => Some(GpuFill::gradient(g)),
+            Paint::Gradient(g, _) => Some(GpuFill::gradient(g)),
             Paint::Solid(_) => extra.cloned(),
         }
     }
@@ -145,7 +146,7 @@ pub fn parse_conic(text: &str, alpha: f32) -> Option<GpuFill> {
         return None;
     }
     let body = s[open + 1..].trim_end().strip_suffix(')')?;
-    let parts = split_top(body);
+    let parts = termchart::texture::split_top(body);
     let mut first = 0;
     let mut start = 0.0f32;
     let mut center = pos2(0.5, 0.5);
@@ -255,25 +256,8 @@ fn angle(s: &str) -> Option<f32> {
     s.parse::<f32>().ok().map(f32::to_radians)
 }
 
-fn split_top(s: &str) -> Vec<&str> {
-    let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(&s[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&s[start..]);
-    out
-}
-
 /// 只有 GPU 能画的颜料（CPU 路径在这些情况下画实色代表色）：用户 `fill` / `stroke` 写了 conic 渐变，
-/// 或 termchart 解析出纹理（图案、图片图案、CSS 径向渐变、颜色比例尺值域里的渐变）而 CPU 路径没认出渐变。
+/// 或 termchart 解析出纹理（图案、图片图案、颜色比例尺值域里的渐变）而 CPU 路径没认出渐变。
 /// rough 渲染器的 `fillStyle`（termchart 在终端里用图案近似）不在这里：G2 的 rough 是另一套渲染器。
 /// 返回（填充、描边）。
 pub fn gpu_only(

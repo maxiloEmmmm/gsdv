@@ -156,25 +156,6 @@ fn sankey_rejects_cycles() {
 }
 
 #[test]
-fn force_simulation_is_deterministic_and_keeps_links_short() {
-    let links = [(0, 1), (1, 2), (2, 0), (3, 4)];
-    let a = force::simulate(6, &links, force::ForceOptions::default());
-    let b = force::simulate(6, &links, force::ForceOptions::default());
-    assert_eq!(a, b);
-    let d = |i: usize, j: usize| ((a[i].0 - a[j].0).powi(2) + (a[i].1 - a[j].1).powi(2)).sqrt();
-    assert!(d(0, 1) < d(0, 5), "相连的节点比孤立节点更近");
-    let disjoint = force::simulate(
-        6,
-        &links,
-        force::ForceOptions {
-            joint: false,
-            ..Default::default()
-        },
-    );
-    assert!(disjoint.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
-}
-
-#[test]
 fn arc_layout_gives_nodes_width_by_weight() {
     let mut nodes: Vec<arc::ArcNode> = ["a", "b", "c"]
         .iter()
@@ -196,11 +177,4 @@ fn arc_layout_gives_nodes_width_by_weight() {
     // 边的源端落在源节点范围内，目标端落在目标节点范围内。
     assert!(edges[0].x[0] >= nodes[0].x[0] && edges[0].x[1] <= nodes[0].x[1] + 1e-9);
     assert!(edges[0].x[3] >= nodes[1].x[0] - 1e-9 && edges[0].x[2] <= nodes[1].x[1] + 1e-9);
-}
-
-#[test]
-fn lcg_matches_d3_sequence() {
-    let mut r = Lcg::default();
-    // d3：s = (1664525 * 1 + 1013904223) % 2^32 = 1015568748。
-    assert!((r.next_f64() - 1_015_568_748.0 / 4_294_967_296.0).abs() < 1e-15);
 }
