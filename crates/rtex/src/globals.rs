@@ -1186,6 +1186,13 @@ impl Globals {
             let c = self.xchr[i] as i32;
             self.xord[c] = i;
         }
+        // §23/§24 system-dependent: 8-bit input, as TeX Live and pdfTeX
+        // read it. Bytes 0o200..0o377 are legal input characters standing
+        // for themselves (LaTeX's UTF-8 support makes them active), while
+        // xchr, and so §49's printable test, stays as above.
+        for i in 0o200..=0o377 {
+            self.xord[i] = i;
+        }
         // §74
         self.interaction = ERROR_STOP_MODE;
         // §77
