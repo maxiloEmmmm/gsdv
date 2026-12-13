@@ -2,6 +2,9 @@
 //! 在 160×48 画布上的实测，上限约为实测 p99 的 3 倍，防止回退。
 //!
 //! 运行：`cargo test -p termchart --release --test perf_gates`
+//!
+//! 关卡量的是延迟：测试框架默认并行跑测试，百万点的关卡会和别的关卡抢 CPU。每个关卡先拿 [`serial`] 的锁，
+//! 整个文件里同一时刻只跑一个，默认的 `cargo test` 也不用 `--test-threads=1`。
 
 #![cfg_attr(debug_assertions, allow(dead_code, unused_imports))]
 
@@ -12,6 +15,16 @@ mod ps;
 
 use std::time::{Duration, Instant};
 use termchart::{Chart, ChartState, Column, Input, Opt, Table, Value};
+
+/// 关卡之间互斥（见模块文档）。
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 拿到串行锁（前一个关卡 panic 留下的毒化不影响后面的关卡）。
+///
+/// 示例：`let _serial = serial();` 放在关卡开头，持有到关卡结束。
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const W: u16 = 160;
 const H: u16 = 48;
@@ -28,6 +41,7 @@ fn p99(mut v: Vec<Duration>) -> Duration {
 #[cfg(not(debug_assertions))]
 #[test]
 fn streaming_append_and_render_stays_under_4ms() {
+    let _serial = serial();
     let mut c = chart(r#"{"type":"line","encode":{"x":"t","y":"mbps","color":"stream"}}"#);
     c.set_x_window("t", Some(60.0));
     let mut samples = Vec::new();
@@ -56,6 +70,7 @@ fn streaming_append_and_render_stays_under_4ms() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn hover_rerender_stays_under_1200us() {
+    let _serial = serial();
     let mut c = chart(r#"{"type":"line","encode":{"x":"t","y":"mbps","color":"stream"}}"#);
     for second in 1..=60 {
         let rows = iperf3::parse_line(&iperf3::demo_line(second, 4), true);
@@ -86,6 +101,7 @@ fn hover_rerender_stays_under_1200us() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn top20_replace_and_render_stays_under_4ms() {
+    let _serial = serial();
     let mut c = chart(
         r#"{"type":"interval","encode":{"x":"name","y":"cpu","color":"name"},
         "transform":[{"type":"groupX","y":"sum"},{"type":"sortX","by":"y","reverse":true,"slice":20}],
@@ -112,6 +128,7 @@ fn top20_replace_and_render_stays_under_4ms() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn million_point_line_layout_and_render_stays_under_60ms() {
+    let _serial = serial();
     let n = 1_000_000;
     let mut table = Table::new();
     table.set_column("x", Column::Num((0..n).map(|i| i as f64).collect()));
@@ -141,6 +158,7 @@ fn million_point_line_layout_and_render_stays_under_60ms() {
 
 #[test]
 fn line_point_count_is_bounded_by_width_in_any_profile() {
+    let _serial = serial();
     let n = 200_000;
     let mut table = Table::new();
     table.set_column("x", Column::Num((0..n).map(|i| i as f64).collect()));
@@ -159,6 +177,7 @@ fn line_point_count_is_bounded_by_width_in_any_profile() {
 #[cfg(not(debug_assertions))]
 #[test]
 fn m4_pyramid_query_on_million_points_stays_under_5ms() {
+    let _serial = serial();
     use termchart::stat::{M4Pyramid, m4};
     let n = 1_000_000u32;
     let rows: Vec<u32> = (0..n).collect();
@@ -224,6 +243,7 @@ fn row_spec(rows: usize) -> String {
 #[cfg(not(debug_assertions))]
 #[test]
 fn json_spec_with_300k_rows_parses_and_prepares_under_400ms() {
+    let _serial = serial();
     let text = row_spec(300_000);
     let mut best = Duration::MAX;
     for _ in 0..3 {
