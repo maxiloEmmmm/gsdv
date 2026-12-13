@@ -28,7 +28,7 @@ use crate::workspace::diagram::{
 };
 use crate::workspace::diagram_view::{DiagramCache, DiagramView};
 use crate::workspace::markdown_chart::{ChartRenderContext, MarkdownChartCommand};
-use crate::workspace::markdown_preview::MarkdownBlock;
+use crate::workspace::markdown_preview::{MarkdownBlock, for_each_block, for_each_block_mut};
 use crate::workspace::{markdown_chart, theme};
 use eframe::egui::{self, Sense, Ui, UiBuilder, vec2};
 use eguidiagram::graph_view::{GraphView, Plugins};
@@ -103,34 +103,11 @@ pub(crate) fn collect_diagram_blocks<'a>(
     blocks: &'a [MarkdownBlock],
     out: &mut Vec<&'a DiagramBlock>,
 ) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Diagram(diagram) => out.push(diagram),
-            MarkdownBlock::List(list) => {
-                for item in &list.items {
-                    collect_diagram_blocks(&item.blocks, out);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => collect_diagram_blocks(children, out),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children() {
-                    collect_diagram_blocks(children, out);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block(blocks, &mut |block| {
+        if let MarkdownBlock::Diagram(diagram) = block {
+            out.push(diagram);
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -157,38 +134,13 @@ pub(crate) fn layout_blocks_themed(
     origin: Option<&Origin>,
     dark: bool,
 ) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Diagram(diagram) => {
-                let (layout, deps) = layout_one(diagram, ctx, origin, dark);
-                diagram.layout = Some(layout);
-                diagram.deps = deps;
-            }
-            MarkdownBlock::List(list) => {
-                for item in &mut list.items {
-                    layout_blocks_themed(&mut item.blocks, ctx, origin, dark);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => layout_blocks_themed(children, ctx, origin, dark),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children_mut() {
-                    layout_blocks_themed(children, ctx, origin, dark);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block_mut(blocks, &mut |block| {
+        if let MarkdownBlock::Diagram(diagram) = block {
+            let (layout, deps) = layout_one(diagram, ctx, origin, dark);
+            diagram.layout = Some(layout);
+            diagram.deps = deps;
         }
-    }
+    });
 }
 
 /// 一个块：先解析 `file=`（同步 IO），再布局。返回布局结果与读过的文件。
