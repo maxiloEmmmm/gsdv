@@ -104,8 +104,16 @@ pub(super) fn is_math_fence(info: &str) -> bool {
 /// 按文档顺序给全部公式（段与块，含列表、表格、引用、脚注、布局里的）编号 0、1、2……
 /// 示例：`$a$` 段落 + `$$b$$` 块 -> 段 0、块 1。
 pub(crate) fn number_math(blocks: &mut [MarkdownBlock]) {
-    let mut next = 0;
+    number_math_from(blocks, 0);
+}
+
+/// 从 `first` 起给全部公式重新编号，返回下一个序号：多份解析结果拼成一份公式文档时用
+/// （Live Panel 的 md 块按面板顺序接着编号）。
+/// 示例：两条公式的块、`first = 3` -> 序号 3、4，返回 5。
+pub(crate) fn number_math_from(blocks: &mut [MarkdownBlock], first: usize) -> usize {
+    let mut next = first;
     number_blocks(blocks, &mut next);
+    next
 }
 
 /// [`number_math`] 的递归部分。

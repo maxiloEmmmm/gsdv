@@ -9,6 +9,7 @@ mod gpu;
 mod gravity_lens;
 mod i18n;
 mod live_panel;
+mod live_panel_math;
 mod local_image;
 mod markdown_chart;
 mod markdown_diagram;

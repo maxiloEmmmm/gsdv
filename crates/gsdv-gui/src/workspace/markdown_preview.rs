@@ -1826,7 +1826,9 @@ mod layout;
 
 #[path = "markdown_preview_math.rs"]
 mod math;
-pub(crate) use math::{MathBlock, MathSource, MathSpan, collect_math, error_note};
+pub(crate) use math::{
+    MathBlock, MathSource, MathSpan, collect_math, error_note, number_math_from,
+};
 
 #[cfg(test)]
 #[path = "markdown_preview_test.rs"]
