@@ -136,9 +136,8 @@ fixture="$(jq -Rs . <<'JS'
         setTimeout(()=>{
           this.onopen?.();
           this.onmessage?.({data:JSON.stringify({
-            type:"snapshot",sequence:1,cols:80,screen_rows:24,
-            terminal_scroll:true,palette:{background:"#0b1016",foreground:"#e6edf3"},
-            rows:[{line_index:0,runs:[{text:"spotlight terminal",fg:"#e6edf3",bg:"#0b1016"}]}]
+            type:"session_reset",session_id:"spotlight-session",seek:0,
+            available_seek:0,agent_kind:"codex"
           })});
         },20);
       }
@@ -191,7 +190,7 @@ evaluate '(async()=>{
   if(getComputedStyle(document.querySelector(".remote-shell")).backgroundColor!=="rgb(11, 16, 22)") throw new Error("spotlight root is not dark");
 })()'
 
-evaluate '(async()=>{for(let i=0;i<100&&!document.querySelector(".remote-shell__terminal-output--interactive");i++)await new Promise(r=>setTimeout(r,20));if(!document.querySelector(".remote-shell__terminal-output--interactive"))throw new Error("interactive terminal snapshot did not arrive")})()'
+evaluate '(async()=>{const connected=()=>document.querySelector(".remote-shell__terminal-empty")?.textContent==="Agent session connected.";for(let i=0;i<100&&!connected();i++)await new Promise(r=>setTimeout(r,20));if(!connected())throw new Error("agent session stream did not connect")})()'
 evaluate '(async()=>{
   const trigger=document.querySelector("[aria-label=\"Terminal keys\"]");
   if(!trigger) throw new Error("terminal key trigger missing");
@@ -231,23 +230,6 @@ evaluate '(async()=>{
   trigger.click();
   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 })()'
-evaluate '(()=>{const rect=document.querySelector(".remote-shell__terminal-output").getBoundingClientRect();return {x:Math.floor(rect.left+rect.width/2),top:Math.floor(rect.top+rect.height*0.7),bottom:Math.floor(rect.top+rect.height*0.3)}})()'
-touch_x="$(jq -er '.result.result.value.x' <<<"$cdp_response")"
-touch_top="$(jq -er '.result.result.value.top' <<<"$cdp_response")"
-touch_bottom="$(jq -er '.result.result.value.bottom' <<<"$cdp_response")"
-touch_middle="$(((touch_top + touch_bottom) / 2))"
-evaluate '(async()=>{await new Promise(r=>setTimeout(r,50))})()'
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_top" '{type:"touchStart",touchPoints:[{id:1,x:$x,y:$y}]}')"
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_middle" '{type:"touchMove",touchPoints:[{id:1,x:$x,y:$y}]}')"
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_bottom" '{type:"touchMove",touchPoints:[{id:1,x:$x,y:$y}]}')"
-evaluate '(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));if(!spotlightFixture.agentMessages.some(message=>message.type==="scroll"&&message.lines<0))throw new Error("mobile swipe up did not scroll before touchend")})()'
-cdp Input.dispatchTouchEvent '{"type":"touchEnd","touchPoints":[]}'
-evaluate '(async()=>{await new Promise(r=>setTimeout(r,180))})()'
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_bottom" '{type:"touchStart",touchPoints:[{id:2,x:$x,y:$y}]}')"
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_middle" '{type:"touchMove",touchPoints:[{id:2,x:$x,y:$y}]}')"
-cdp Input.dispatchTouchEvent "$(jq -cn --argjson x "$touch_x" --argjson y "$touch_top" '{type:"touchMove",touchPoints:[{id:2,x:$x,y:$y}]}')"
-evaluate '(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));if(!spotlightFixture.agentMessages.some(message=>message.type==="scroll"&&message.lines>0))throw new Error("mobile swipe down did not scroll before touchend")})()'
-cdp Input.dispatchTouchEvent '{"type":"touchEnd","touchPoints":[]}'
 evaluate '(async()=>{
   const checkbox=document.querySelector(".remote-shell__spotlight-rank-mode input");
   if(checkbox.checked) throw new Error("rank mode unexpectedly enabled");
@@ -281,4 +263,4 @@ if [ -n "$screenshot_path" ]; then
   jq -er '.result.data' <<<"$cdp_response" | base64 --decode >"$screenshot_path"
 fi
 
-printf 'PASS: Web spotlight levels, terminal keys, rank following, reconnect, and mobile touch scrolling\n'
+printf 'PASS: Web spotlight levels, terminal keys, rank following, and reconnect\n'

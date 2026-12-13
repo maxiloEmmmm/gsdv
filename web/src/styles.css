@@ -224,10 +224,6 @@ textarea {
   scrollbar-gutter: stable;
 }
 
-.remote-shell__terminal-output--interactive {
-  touch-action: none;
-}
-
 .remote-shell__terminal-empty {
   max-width: 1600px;
   margin: 0 auto;
@@ -849,35 +845,6 @@ textarea {
   height: 1px;
   background: #25292e;
   content: "";
-}
-
-.remote-shell__terminal-row {
-  min-height: 20px;
-}
-
-.remote-shell__terminal-row--wrapped {
-  opacity: 0.98;
-}
-
-.remote-shell__terminal-run {
-  display: inline;
-  white-space: pre;
-}
-
-.remote-shell__terminal-run--bold {
-  font-weight: 700;
-}
-
-.remote-shell__terminal-run--italic {
-  font-style: italic;
-}
-
-.remote-shell__terminal-run--dim {
-  opacity: 0.65;
-}
-
-.remote-shell__terminal-run--strike {
-  text-decoration-line: line-through;
 }
 
 .remote-shell__terminal-banner {
