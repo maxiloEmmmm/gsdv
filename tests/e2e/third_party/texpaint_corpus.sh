@@ -7,8 +7,8 @@
 # CoreGraphics (texpaint_reference.py, PDF /Widths set to the exact TFM
 # widths, see there):
 #   - at 8 px/pt (the raster gate): coverage-weighted ink IoU >= 0.97 and
-#     ink bounding boxes (pixels >= 50%) within 1 px for every sample but
-#     the colour category (texmath's draw list carries no colour); the IoU
+#     ink bounding boxes (darkness >= 50%) within 1 px for
+#     every sample, colour layers included (ink per RGB channel); the IoU
 #     of 50% masks is reported, not gated (see MIN_SOFT_IOU in
 #     crates/texpaint/examples/render/main.rs); no glyph may be missing;
 #   - at 2.8 px/pt (a 14px body on a 2x display): render p50 < 0.3 ms per

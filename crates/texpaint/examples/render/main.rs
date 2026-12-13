@@ -11,14 +11,16 @@
 //!   their placement; otherwise the formulas given as arguments (inline);
 //! - `--box-glyphs`: draw glyphs as their TFM boxes (`BoxGlyphs`) instead
 //!   of their outlines;
-//! - `--out`: write `<id>.pgm` per formula (black ink on white) and, with
+//! - `--specials`: print every formula's `\special`s with their position;
+//! - `--out`: write `<id>.ppm` per formula (layers composited over white,
+//!   text colour black, `# ref X Y` = reference point) and, with
 //!   `--reference`, `<id>.diff.ppm` for the worst cases;
-//! - `--reference`: `<id>.pgm` reference rasters (`texpaint_reference.py`)
+//! - `--reference`: `<id>.ppm` reference rasters (`texpaint_reference.py`)
 //!   at the same `--px-per-pt`, scored by ink IoU (coverage-weighted, and
 //!   of the 50% masks) and ink bounding boxes;
-//! - `--gate-raster`: every scored formula (but the colour category, see
-//!   [`UNGATED_CATEGORIES`]) must reach a coverage-weighted IoU >= 0.97
-//!   and ink boxes within 1 px (see [`MIN_SOFT_IOU`]);
+//! - `--gate-raster`: every scored formula must reach a coverage-weighted
+//!   IoU >= 0.97 (per RGB channel, see `compare`) and ink boxes within
+//!   1 px (see [`MIN_SOFT_IOU`]);
 //! - `--gate-perf`: the median render time must stay under 0.3 ms;
 //! - `--px-per-pt`: pixels per TeX point (default 2.8).
 //!
@@ -27,7 +29,7 @@
 //! misses a requested gate.
 //!
 //! Example: `render --corpus tex-ref/corpus --px-per-pt 8 --reference /tmp/ref`
-//! -> `soft IoU >= 0.97: 660/660 …`.
+//! -> `soft IoU >= 0.97: 669/669 …`.
 
 mod compare;
 
@@ -38,7 +40,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use texmath::{Engine, Mode};
-use texpaint::{BoxGlyphs, Coverage, FontStore, GlyphSource, render};
+use texpaint::{BoxGlyphs, FontStore, GlyphSource, render};
 
 /// Largest image a formula may take, in pixels (16 Mpx).
 const MAX_PIXELS: usize = 1 << 24;
@@ -68,11 +70,8 @@ const BOX_AT: u8 = 128;
 /// Gate: median render time per formula.
 const MAX_P50: Duration = Duration::from_micros(300);
 
-/// Corpus categories scored but not gated: texmath's draw list has no
-/// colour (`\color`, `\colorbox` specials are dropped) and texpaint draws
-/// one-colour coverage, while the reference's ink depends on the colour
-/// (gray ink is half ink, a white `\fcolorbox` background none).
-const UNGATED_CATEGORIES: &[&str] = &["llm/color"];
+/// The corpus category whose scores are listed apart (colour layers).
+const COLOR_CATEGORY: &str = "llm/color";
 
 /// One formula to render.
 struct Sample {
@@ -110,19 +109,6 @@ fn read_corpus(dir: &Path) -> Vec<Sample> {
         .collect()
 }
 
-/// Writes a binary PGM with ink black on white and the reference point
-/// in a `# origin X Y` comment.
-/// Example: alpha `[0, 255]`, 2×1 -> `P5 # origin 0 1 2 1 255` + `[255, 0]`.
-fn write_pgm(path: &Path, c: &Coverage) {
-    let mut data = format!(
-        "P5\n# origin {} {}\n{} {}\n255\n",
-        c.origin.0, c.origin.1, c.width, c.height
-    )
-    .into_bytes();
-    data.extend(c.alpha.iter().map(|a| 255 - a));
-    std::fs::write(path, data).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-}
-
 /// Percentile of sorted durations in µs. Example: `pct(&v, 50)` -> median.
 fn pct(sorted: &[Duration], p: usize) -> f64 {
     sorted[(sorted.len() - 1) * p / 100].as_secs_f64() * 1e6
@@ -134,6 +120,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut corpus = None;
     let mut box_glyphs = false;
+    let mut print_specials = false;
     let mut out: Option<PathBuf> = None;
     let mut reference: Option<PathBuf> = None;
     let mut px_per_pt = 2.8f64;
@@ -146,6 +133,7 @@ fn main() {
             "--out" => out = it.next().map(PathBuf::from),
             "--reference" => reference = it.next().map(PathBuf::from),
             "--box-glyphs" => box_glyphs = true,
+            "--specials" => print_specials = true,
             "--px-per-pt" => px_per_pt = it.next().and_then(|v| v.parse().ok()).expect("number"),
             "--gate-raster" => gate_raster = true,
             "--gate-perf" => gate_perf = true,
@@ -176,12 +164,12 @@ fn main() {
     let mut engine = Engine::new(snapshot);
 
     let px_per_sp = px_per_pt / 65536.0;
-    let (mut typeset, mut empty, mut missing) = (0, 0, 0);
+    let (mut typeset, mut empty, mut missing, mut layers) = (0, 0, 0, 0);
     let mut bad: Vec<String> = Vec::new();
     let mut times = Vec::new();
     let mut pixels = 0u64;
     let mut scores: Vec<Scored> = Vec::new();
-    let mut kept: HashMap<String, Coverage> = HashMap::new();
+    let mut kept: HashMap<String, compare::Image> = HashMap::new();
     let mut no_reference = 0;
     for s in &samples {
         // Each reference sample is a document of its own (equation
@@ -196,6 +184,16 @@ fn main() {
         };
         typeset += 1;
         let draw = b.draw_list();
+        if print_specials {
+            for item in &draw {
+                if let texmath::DrawItem::Special { x, y, special } = item {
+                    println!(
+                        "{} special at ({x}, {y}) sp: {:?}",
+                        s.id, b.specials[*special]
+                    );
+                }
+            }
+        }
         let boxes;
         let glyphs: &dyn GlyphSource = match &store {
             Some(st) => st,
@@ -206,22 +204,28 @@ fn main() {
         };
         // Fonts are parsed on first use: the first render of a formula
         // that brings a new font is not representative; time the second.
-        let _ = render(&draw, &b.fonts, glyphs, px_per_sp, MAX_PIXELS);
+        let _ = render(&draw, &b, glyphs, px_per_sp, MAX_PIXELS);
         let t = Instant::now();
-        let c = match render(&draw, &b.fonts, glyphs, px_per_sp, MAX_PIXELS) {
-            Ok(c) => c,
+        let p = match render(&draw, &b, glyphs, px_per_sp, MAX_PIXELS) {
+            Ok(p) => p,
             Err(e) => {
                 bad.push(format!("  {}: {e}", s.id));
                 continue;
             }
         };
         times.push(t.elapsed());
-        pixels += c.width as u64 * c.height as u64;
-        missing += c.missing_glyphs;
-        if c.missing_glyphs > 0 {
-            bad.push(format!("  {}: {} glyphs missing", s.id, c.missing_glyphs));
+        layers += p.layers.len();
+        pixels += p
+            .layers
+            .iter()
+            .map(|l| l.coverage.width as u64 * l.coverage.height as u64)
+            .sum::<u64>();
+        missing += p.missing_glyphs;
+        if p.missing_glyphs > 0 {
+            bad.push(format!("  {}: {} glyphs missing", s.id, p.missing_glyphs));
         }
-        if c.alpha.iter().all(|&a| a == 0) {
+        let c = compare::composite(&p);
+        if c.rgb.iter().all(|&v| v == 255) {
             empty += 1;
             if !draw.is_empty() {
                 bad.push(format!("  {}: no ink from {} items", s.id, draw.len()));
@@ -230,14 +234,14 @@ fn main() {
         if let Some(o) = &out
             && c.width > 0
         {
-            write_pgm(&o.join(format!("{}.pgm", s.id)), &c);
+            compare::write_ppm(&o.join(format!("{}.ppm", s.id)), &c);
         }
         if let Some(dir) = &reference {
-            match compare::read_reference(&dir.join(format!("{}.pgm", s.id))) {
+            match compare::read_reference(&dir.join(format!("{}.ppm", s.id))) {
                 Some(r) => {
                     scores.push(Scored {
                         id: s.id.clone(),
-                        gated: !UNGATED_CATEGORIES.contains(&s.category.as_str()),
+                        color: s.category == COLOR_CATEGORY,
                         score: compare::score(&c, &r, MASK_AT, BOX_AT),
                     });
                     kept.insert(s.id.clone(), c);
@@ -248,7 +252,7 @@ fn main() {
     }
     times.sort();
     println!(
-        "typeset {typeset}/{} samples, empty {empty}, missing glyphs {missing}, glyphs from {}",
+        "typeset {typeset}/{} samples, empty {empty}, missing glyphs {missing}, layers {layers}, glyphs from {}",
         samples.len(),
         if store.is_some() {
             "Type 1 fonts"
@@ -273,7 +277,7 @@ fn main() {
         report_scores(&mut scores, no_reference, gate_raster, &mut bad);
         if let (Some(o), Some(dir)) = (&out, &reference) {
             for Scored { id, .. } in scores.iter().take(10) {
-                let r = compare::read_reference(&dir.join(format!("{id}.pgm"))).unwrap();
+                let r = compare::read_reference(&dir.join(format!("{id}.ppm"))).unwrap();
                 compare::write_diff(&o.join(format!("{id}.diff.ppm")), &kept[id], &r);
             }
         }
@@ -288,18 +292,18 @@ fn main() {
 struct Scored {
     /// Sample id.
     id: String,
-    /// Whether the raster gate applies (not an [`UNGATED_CATEGORIES`] sample).
-    gated: bool,
+    /// Whether it is a [`COLOR_CATEGORY`] sample (listed apart).
+    color: bool,
     /// The comparison.
     score: compare::Score,
 }
 
 /// Prints the score summary and the worst cases (sorting `scores` worst
-/// first); with `gate`, gated formulas missing a threshold go to `bad`.
-/// Example: 669 scores -> `gated 660: soft IoU >= 0.97: 660/660, …`.
+/// first); with `gate`, formulas missing a threshold go to `bad`.
+/// Example: 669 scores -> `gated 669: soft IoU >= 0.97: 669/669, …`.
 fn report_scores(scores: &mut [Scored], no_reference: usize, gate: bool, bad: &mut Vec<String>) {
     scores.sort_by(|a, b| a.score.soft_iou.total_cmp(&b.score.soft_iou));
-    let gated: Vec<&Scored> = scores.iter().filter(|s| s.gated).collect();
+    let gated: Vec<&Scored> = scores.iter().collect();
     let n = gated.len();
     let soft_ok = gated
         .iter()
@@ -350,11 +354,11 @@ fn report_scores(scores: &mut [Scored], no_reference: usize, gate: bool, bad: &m
             s.id, s.score.bbox_diff, s.score.iou
         );
     }
-    for s in scores.iter().filter(|s| !s.gated) {
+    for s in scores.iter().filter(|s| s.color) {
         let c = &s.score;
         println!(
-            "  not gated (colour): {}: IoU {:.4}, bbox diff {} px",
-            s.id, c.iou, c.bbox_diff
+            "  colour: {}: soft IoU {:.4}, IoU {:.4}, bbox diff {} px",
+            s.id, c.soft_iou, c.iou, c.bbox_diff
         );
     }
     if gate {

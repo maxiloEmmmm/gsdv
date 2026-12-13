@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use texmath::{DrawItem, Font};
+use texmath::{DrawItem, Font, MathBox, Node, NodeKind};
 use texpaint::{BoxGlyphs, GlyphSource, Path, Rasterizer, Transform, render};
 
 /// Deterministic pseudo-random numbers (linear congruential).
@@ -182,7 +182,20 @@ impl GlyphSource for WavyGlyphs {
 
 /// Per-formula render times (best of 3 runs each) and total pixels.
 fn time_corpus(corpus: &[Vec<DrawItem>], src: &impl GlyphSource) -> (Vec<Duration>, u64) {
-    let fonts = fonts();
+    // The box only carries the fonts here (no specials: one layer).
+    let b = MathBox {
+        root: Node {
+            kind: NodeKind::HBox,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            depth: 0,
+            children: Vec::new(),
+        },
+        fonts: fonts(),
+        specials: Vec::new(),
+    };
     let px_per_sp = 2.8 / PT as f64;
     let mut times = Vec::new();
     let mut pixels = 0u64;
@@ -191,7 +204,8 @@ fn time_corpus(corpus: &[Vec<DrawItem>], src: &impl GlyphSource) -> (Vec<Duratio
         let mut area = 0u64;
         for _ in 0..3 {
             let t = Instant::now();
-            let c = render(draw, &fonts, src, px_per_sp, 1 << 24).unwrap();
+            let p = render(draw, &b, src, px_per_sp, 1 << 24).unwrap();
+            let c = &p.layers[0].coverage;
             best = best.min(t.elapsed());
             area = c.width as u64 * c.height as u64;
         }

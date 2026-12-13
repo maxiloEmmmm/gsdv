@@ -1,5 +1,6 @@
 use super::*;
 use crate::box_glyphs::BoxGlyphs;
+use texmath::{Node, NodeKind};
 
 const PT: i32 = 65536;
 
@@ -9,6 +10,23 @@ fn font() -> Font {
         name: "cmmi10".into(),
         design_size: 10 * PT,
         size: 10 * PT,
+    }
+}
+
+/// A box carrying `fonts` and `specials` (the draw list is given apart).
+fn mbox(fonts: Vec<Font>, specials: &[&str]) -> MathBox {
+    MathBox {
+        root: Node {
+            kind: NodeKind::HBox,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            depth: 0,
+            children: Vec::new(),
+        },
+        fonts,
+        specials: specials.iter().map(|s| s.to_string()).collect(),
     }
 }
 
@@ -24,6 +42,13 @@ fn ink(c: &Coverage) -> f64 {
     c.alpha.iter().map(|&a| a as f64 / 255.0).sum()
 }
 
+/// The only layer of a painting without colour specials.
+fn single(p: Painting) -> Coverage {
+    assert_eq!(p.layers.len(), 1);
+    assert_eq!(p.layers[0].color, None);
+    p.layers.into_iter().next().unwrap().coverage
+}
+
 #[test]
 fn glyph_is_placed_at_its_fractional_position_with_y_flipped() {
     let px_per_sp = 2.0 / PT as f64; // 2 px per pt
@@ -33,11 +58,13 @@ fn glyph_is_placed_at_its_fractional_position_with_y_flipped() {
         font: 0,
         code: 1,
     }];
-    let c = render(&draw, &[font()], &source(), px_per_sp, 1 << 20).unwrap();
+    let b = mbox(vec![font()], &[]);
+    let p = render(&draw, &b, &source(), px_per_sp, 1 << 20).unwrap();
+    assert_eq!(p.missing_glyphs, 0);
+    let c = single(p);
     // Ink x 2.5..12.5 -> pixels 2..13; y -8.6..2 -> -9..2.
     assert_eq!((c.width, c.height), (11, 11));
     assert_eq!(c.origin, (-2, 9));
-    assert_eq!(c.missing_glyphs, 0);
     let w = c.width as usize;
     // Left column half covered, baseline row (y in [0,1) below origin) full.
     assert_eq!(c.alpha[5 * w], 128);
@@ -64,7 +91,8 @@ fn rules_and_glyphs_share_one_image() {
             code: 1,
         },
     ];
-    let c = render(&draw, &[font()], &source(), px_per_sp, 1 << 20).unwrap();
+    let b = mbox(vec![font()], &[]);
+    let c = single(render(&draw, &b, &source(), px_per_sp, 1 << 20).unwrap());
     // Rule -3..-2.5, glyph 0.7..6 -> y -3..6; x 0..20.
     assert_eq!((c.width, c.height), (20, 9));
     assert_eq!(c.origin, (0, 3));
@@ -74,7 +102,65 @@ fn rules_and_glyphs_share_one_image() {
 }
 
 #[test]
-fn missing_glyphs_are_counted_and_empty_formula_has_no_image() {
+fn color_specials_split_layers_in_paint_order() {
+    let px_per_sp = 1.0 / PT as f64;
+    let rule = |x: i32| DrawItem::Rule {
+        x: x * PT,
+        y: -PT,
+        width: 2 * PT,
+        height: PT,
+    };
+    let special = |i: usize| DrawItem::Special {
+        x: 0,
+        y: 0,
+        special: i,
+    };
+    // \fcolorbox-like: red frame, white background, black text, then the
+    // text colour again after the pops; a second red run is its own layer.
+    let b = mbox(
+        vec![font()],
+        &[
+            "color push rgb 1 0 0",
+            "color push gray 1",
+            "color push gray 0",
+            "color pop",
+            "ps: something",
+        ],
+    );
+    let draw = [
+        rule(0),
+        special(0),
+        rule(2),
+        special(1),
+        rule(4),
+        special(2),
+        rule(6),
+        rule(8),
+        special(3),
+        special(4),
+        special(3),
+        rule(10),
+        special(3),
+        special(3), // A stray pop leaves the text colour.
+        rule(12),
+    ];
+    let p = render(&draw, &b, &source(), px_per_sp, 1 << 20).unwrap();
+    let red = Some(Rgb {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+    });
+    let gray = |v| Some(Rgb { r: v, g: v, b: v });
+    let colors: Vec<Option<Rgb>> = p.layers.iter().map(|l| l.color).collect();
+    assert_eq!(colors, [None, red, gray(1.0), gray(0.0), red, None]);
+    // Each layer covers only its own ink, on the common pixel grid.
+    let black = &p.layers[3].coverage;
+    assert_eq!((black.width, black.height, black.origin), (4, 1, (-6, 1)));
+    assert_eq!(p.layers[5].coverage.origin, (-12, 1));
+}
+
+#[test]
+fn missing_glyphs_are_counted_and_empty_formula_has_no_layers() {
     let draw = [
         DrawItem::Glyph {
             x: 0,
@@ -89,10 +175,10 @@ fn missing_glyphs_are_counted_and_empty_formula_has_no_image() {
             code: 1,
         },
     ];
-    let c = render(&draw, &[font()], &source(), 1.0 / PT as f64, 1 << 20).unwrap();
-    assert_eq!(c.missing_glyphs, 2);
-    assert_eq!((c.width, c.height), (0, 0));
-    assert!(c.alpha.is_empty());
+    let b = mbox(vec![font()], &[]);
+    let p = render(&draw, &b, &source(), 1.0 / PT as f64, 1 << 20).unwrap();
+    assert_eq!(p.missing_glyphs, 2);
+    assert!(p.layers.is_empty());
 }
 
 #[test]
@@ -103,6 +189,7 @@ fn oversized_image_is_refused() {
         width: 4000 * PT,
         height: 4000 * PT,
     }];
-    let e = render(&draw, &[], &source(), 1.0 / PT as f64, 1 << 20).unwrap_err();
-    assert_eq!((e.width, e.height), (4000, 4000));
+    let b = mbox(Vec::new(), &[]);
+    let e = render(&draw, &b, &source(), 1.0 / PT as f64, 1 << 20).unwrap_err();
+    assert_eq!(e.pixels, 16_000_000);
 }

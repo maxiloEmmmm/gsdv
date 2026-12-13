@@ -33,7 +33,7 @@ use crate::path::{Path, PathOp, Point, Transform, cubic_point};
 ///
 /// 0.05 px keeps glyph-sized curves within about 1% of their area at
 /// about the cost of 0.2 px (twice the segments, but edges are a small
-/// part of the work: corpus p50 108 µs vs 117 µs at 2.8 px/pt).
+/// part of the work: corpus p50 113 µs vs 106 µs at 2.8 px/pt).
 pub const DEFAULT_TOLERANCE: f32 = 0.05;
 
 /// Upper limit of pieces per cubic, against absurd coordinates; past it
