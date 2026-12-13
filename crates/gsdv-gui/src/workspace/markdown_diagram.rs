@@ -6,7 +6,7 @@
 //!   `MarkdownParsed` / `DocumentLoaded` / Live Panel 的 `MarkdownParsed` 事件回到 UI 线程。所以 UI
 //!   线程从不解析、布局图或读文件，编辑后随重新解析刷新；`file=` 读过的文件交给 `chart_deps`，
 //!   改动后重新解析文档。
-//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show` 浏览（GPU 场景，
+//! - 绘制：正文里的一幅图，没有标题栏、按钮与边框。mermaid 用 `eguidiagram::gpu::show_response` 浏览（GPU 场景，
 //!   没有设备或场景还没编译好时 CPU）：默认适应宽度（正文不小于 10pt），放不下时按可读尺寸平移浏览；点右上角
 //!   `keys` 徽标才取得焦点（点 / 拖图本身不改焦点），有焦点时滚轮 / 方向键平移，Ctrl/Cmd + 滚轮缩放，双击切换适应宽度 / 原尺寸，小地图与时序图冻结表头。
 //!   g6 用 `eguidiagram::graph_view::show_graph`：同样的浏览，加上 G6 `behaviors`（没写时：拖画布、缩放、
@@ -28,13 +28,13 @@ use crate::workspace::diagram::{
 };
 use crate::workspace::diagram_view::{DiagramCache, DiagramView};
 use crate::workspace::markdown_chart::{ChartRenderContext, MarkdownChartCommand};
-use crate::workspace::markdown_preview::MarkdownBlock;
+use crate::workspace::markdown_preview::{MarkdownBlock, for_each_block, for_each_block_mut};
 use crate::workspace::{markdown_chart, theme};
 use eframe::egui::{self, Sense, Ui, UiBuilder, vec2};
 use eguidiagram::graph_view::{GraphView, Plugins};
 use std::sync::Arc;
 use termchart::source::{Dep, Origin};
-use vizcomp::graph::{Action, Behaviors, Elem, Topology};
+use vizcomp::graph::{Action, Elem, Topology};
 
 #[cfg(test)]
 /// 判断围栏 info 是否为 mermaid 块：第一个词是 `mermaid`。
@@ -103,34 +103,11 @@ pub(crate) fn collect_diagram_blocks<'a>(
     blocks: &'a [MarkdownBlock],
     out: &mut Vec<&'a DiagramBlock>,
 ) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Diagram(diagram) => out.push(diagram),
-            MarkdownBlock::List(list) => {
-                for item in &list.items {
-                    collect_diagram_blocks(&item.blocks, out);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => collect_diagram_blocks(children, out),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children() {
-                    collect_diagram_blocks(children, out);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block(blocks, &mut |block| {
+        if let MarkdownBlock::Diagram(diagram) = block {
+            out.push(diagram);
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -157,38 +134,13 @@ pub(crate) fn layout_blocks_themed(
     origin: Option<&Origin>,
     dark: bool,
 ) {
-    for block in blocks {
-        match block {
-            MarkdownBlock::Diagram(diagram) => {
-                let (layout, deps) = layout_one(diagram, ctx, origin, dark);
-                diagram.layout = Some(layout);
-                diagram.deps = deps;
-            }
-            MarkdownBlock::List(list) => {
-                for item in &mut list.items {
-                    layout_blocks_themed(&mut item.blocks, ctx, origin, dark);
-                }
-            }
-            MarkdownBlock::Quote(children)
-            | MarkdownBlock::FootnoteDefinition {
-                blocks: children, ..
-            } => layout_blocks_themed(children, ctx, origin, dark),
-            MarkdownBlock::Layout(layout) => {
-                for children in layout.children_mut() {
-                    layout_blocks_themed(children, ctx, origin, dark);
-                }
-            }
-            MarkdownBlock::Paragraph(_)
-            | MarkdownBlock::Heading { .. }
-            | MarkdownBlock::CodeBlock { .. }
-            | MarkdownBlock::Table(_)
-            | MarkdownBlock::Image { .. }
-            | MarkdownBlock::Chart(_)
-            | MarkdownBlock::Math(_)
-            | MarkdownBlock::Tikz(_)
-            | MarkdownBlock::Rule => {}
+    for_each_block_mut(blocks, &mut |block| {
+        if let MarkdownBlock::Diagram(diagram) = block {
+            let (layout, deps) = layout_one(diagram, ctx, origin, dark);
+            diagram.layout = Some(layout);
+            diagram.deps = deps;
         }
-    }
+    });
 }
 
 /// 一个块：先解析 `file=`（同步 IO），再布局。返回布局结果与读过的文件。
@@ -266,17 +218,6 @@ impl AnimVisibility {
     pub(crate) fn visible(self) -> bool {
         self == Self::Shown
     }
-}
-
-/// CPU 浏览（mermaid 没有 GPU 设备）的唤醒：控件不返回唤醒时间，按几何有没有循环动效自己约（同画家的间隔）。
-///
-/// 示例：有流动的边且可见 -> `Some(now + 33ms)`；静止的图或不可见 -> `None`。
-pub(crate) fn cpu_wake(
-    geom: &vizshape::geom::Geometry,
-    visible: bool,
-    now: std::time::Instant,
-) -> Option<std::time::Instant> {
-    vizcomp::anim_clock::next_frame(now, None, eguidiagram::motion::looping(geom), visible)
 }
 
 /// 绘制一个图块。高度只由布局结果、浏览状态与宽度决定（测量与虚拟化绘制一致）。
@@ -387,8 +328,8 @@ struct Paint<'a> {
     shown: AnimVisibility,
 }
 
-/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。返回 egui 响应与下一帧的
-/// 唤醒时间（过渡中、或有流动且可见时才有）。
+/// mermaid：GPU 浏览（有设备时，场景在后台编译，好之前这一帧 CPU），否则 CPU 浏览。两条路径都从块的绘制缓存
+/// 取动画时间线，几何换了就过渡。返回 egui 响应与下一帧的唤醒时间（过渡中、或有流动且可见时才有）。
 fn show_mermaid(
     ui: &mut Ui,
     id: u64,
@@ -399,27 +340,26 @@ fn show_mermaid(
 ) -> (egui::Response, Option<std::time::Instant>) {
     let visible = paint.shown.visible();
     let opts = view_options(visible);
-    let cpu = |ui: &mut Ui, next: &mut DiagramView| {
-        let response =
-            eguidiagram::view::show(ui, &layout.geom, paint.style, &mut next.browse, &opts);
-        (
-            response,
-            cpu_wake(&layout.geom, visible, std::time::Instant::now()),
-        )
-    };
-    let Some(gpu) = paint.gpu.clone() else {
-        return cpu(ui, next);
-    };
     let views = charts.diagrams_mut();
-    let fresh = !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..)));
-    if fresh {
+    let Some(gpu) = paint.gpu.clone() else {
+        if !matches!(views.cache_mut(id), Some(DiagramCache::Cpu(..))) {
+            views.put_cache(id, DiagramCache::Cpu(Box::default()));
+        }
+        let Some(DiagramCache::Cpu(anim)) = views.cache_mut(id) else {
+            unreachable!("刚放入 CPU 时间线");
+        };
+        let response =
+            eguidiagram::view::show(ui, &layout.geom, paint.style, &mut next.browse, anim, &opts);
+        return (response, anim.next_wake());
+    };
+    if !matches!(views.cache_mut(id), Some(DiagramCache::Gpu(..))) {
         views.put_cache(
             id,
             DiagramCache::Gpu(Box::new(eguidiagram::gpu::GpuDiagram::new(gpu)), paint.key),
         );
     }
     let Some(DiagramCache::Gpu(cache, cached_key)) = views.cache_mut(id) else {
-        return cpu(ui, next);
+        unreachable!("刚放入 GPU 缓存");
     };
     if *cached_key != paint.key {
         // 换了主题 / 底色：场景按新配色重编译。

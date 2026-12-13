@@ -21,7 +21,7 @@ mod math_paint;
 mod math_raster;
 mod math_service;
 use gsdv_core::nmk_canvas;
-pub(crate) use gsdv_core::{agent, data, file_sink, hook, nmk_model, workflow};
+pub(crate) use gsdv_core::{agent, data, file_sink, nmk_model, workflow};
 mod outline;
 pub(crate) use gsdv_core::panel;
 pub(crate) use gsdv_core::perf_log;

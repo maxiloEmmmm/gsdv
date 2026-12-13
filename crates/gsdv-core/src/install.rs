@@ -1,4 +1,5 @@
 //! Hook and skill installation shared by both frontend entry points.
+use crate::shell::shell_quote;
 use anyhow::{Context, Result};
 use serde_json::Map;
 use serde_json::Value;
@@ -935,10 +936,6 @@ fn windows_path_for_msys_shell(path: &Path) -> String {
         return format!("/{drive}/{rest}");
     }
     raw
-}
-
-pub fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

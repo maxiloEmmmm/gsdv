@@ -1,5 +1,5 @@
 use gsdv_core::workspace::controller as shared;
-use gsdv_core::workspace::remote::{RemoteAgentImage, RemoteApiResult, RemoteClipboard};
+use gsdv_core::workspace::remote::RemoteClipboard;
 use shared::AppEvent as WorkspaceEvent;
 use shared::lifecycle::*;
 use shared::{AppLayer, AppRoute, Page, ScopedLayer};
@@ -23,15 +23,12 @@ use crate::workspace::data::{
 use crate::workspace::i18n;
 use crate::workspace::local_image;
 use gsdv_core::workspace::agent_slots::AgentSlotId;
-use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;
 use gsdv_core::workspace::model::*;
-use gsdv_core::workspace::nmk::{NmkInput, Presentation, RuntimeEvent};
-use gsdv_core::workspace::terminal_sessions::WorkspaceTerminalHosts;
+use gsdv_core::workspace::nmk::{NmkInput, RuntimeEvent};
 
-use crate::workspace::repaint_gate;
 use crate::workspace::terminal_host::{
-    TerminalHost, TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind,
-    TerminalSurfaceKind, TerminalWorkspaceMetadata, WorkspaceTerminalHost,
+    TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind, TerminalSurfaceKind,
+    TerminalWorkspaceMetadata, WorkspaceTerminalHost,
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{
@@ -41,21 +38,13 @@ use crate::workspace::workflow::{
     workflow_trees_for_display,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, Read};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{env, fs};
-
-#[path = "app_overlay.rs"]
-mod app_overlay;
 
 #[path = "app_nmk.rs"]
 mod app_nmk;
-
-#[path = "app_panel.rs"]
-mod app_panel;
 
 #[path = "app_events.rs"]
 mod app_events;
@@ -63,28 +52,14 @@ mod app_events;
 #[path = "app_effects.rs"]
 mod app_effects;
 
-#[path = "app_commands.rs"]
-mod app_commands;
-
-mod app_extra_tools {}
-
-#[path = "app_agent.rs"]
-mod app_agent;
-
 use gsdv_core::workspace::agent_slots as app_chrome;
 
 use gsdv_core::workspace::markdown_outline as app_markdown;
-
-#[path = "app_local_image.rs"]
-mod app_local_image;
 
 use app_markdown::*;
 use gsdv_core::workspace::chart_deps;
 
 use shared::notifications as app_notifications;
-
-#[path = "app_remote_server.rs"]
-mod app_remote_server;
 
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
@@ -92,13 +67,8 @@ mod app_terminal_ui;
 #[path = "app_router.rs"]
 mod app_router;
 
-#[path = "app_workspace.rs"]
-mod app_workspace;
-
 #[path = "app_tasks.rs"]
 mod app_tasks;
-
-mod app_workflow {}
 
 #[path = "tui.rs"]
 mod tui_runtime;
@@ -108,9 +78,6 @@ pub use tui_runtime::run_tui;
 
 struct WorkspaceApp {
     ctl: shared::WorkspaceController,
-
-    /// app 主动 repaint 的无锁 FPS 控制器。
-    repaint_controller: repaint_gate::RepaintController,
 
     /// 唯一渲染状态事件发送端，后台结果和外部信号都必须投递到这里。
     app_event_tx: AppEventSender,
@@ -129,22 +96,18 @@ impl WorkspaceApp {
     fn attach_frontend_runtime(&mut self, ctx: &FrontendWake) {
         let window = ctx.clone();
         let clipboard = ctx.clone();
-        let repaint = self.repaint_controller.clone();
         self.ctl.port = shared::FrontendPort {
-            repaint: Arc::new(move || repaint.request_repaint(&window)),
+            repaint: Arc::new(move || window.request_repaint()),
             copy: Arc::new(move |text| clipboard.copy_text(text)),
             copy_image: None,
             clipboard: RemoteClipboard::System(ctx.clipboard.clone()),
         };
         let terminal_ctx = ctx.clone();
-        let repaint = self.repaint_controller.clone();
-        self.ctl.workspace.terminal_wake =
-            Some(Arc::new(move || repaint.request_repaint(&terminal_ctx)));
+        self.ctl.workspace.terminal_wake = Some(Arc::new(move || terminal_ctx.request_repaint()));
 
         let chart_ctx = ctx.clone();
-        let repaint = self.repaint_controller.clone();
         self.chart_deps
-            .set_wake(move || repaint.request_repaint(&chart_ctx));
+            .set_wake(move || chart_ctx.request_repaint());
         self.ctl.spawn_external_hook_server();
         for index in 0..self.ctl.workspace.slots.len() {
             self.ctl.workspace.restore_nmk_mode(index);
@@ -169,15 +132,12 @@ impl WorkspaceApp {
             crate::workspace::file_sink::start(background_runtime.handle());
         }
         let event_loop = uiloop::Runtime::<AppEvent>::new(uiloop::Config::default());
-        let repaint_controller = repaint_gate::RepaintController;
         let app_event_tx = event_loop.sender();
         let workspace_events = shared::AppEventSender(Arc::new({
             let tx = app_event_tx.clone();
             move |event| tx.send(AppEvent::Workspace(event))
         }));
         let mut app = Self {
-            repaint_controller,
-
             chart_deps: chart_deps::ChartDeps::new(background_runtime.clone(), {
                 let events = app_event_tx.clone();
                 move |owner, ids| {
@@ -214,12 +174,11 @@ enum AppEvent {
 
     /// TUI 前端的终端输入（键盘、鼠标、粘贴、尺寸变化）。
     ///
-    /// 由 TUI 输入监听线程投递，TUI 事件循环在交给 `handle_app_event` 之前自己消费；
-    /// GUI 不会产生这个事件。
+    /// 由 TUI 输入监听线程投递，TUI 事件循环在交给 `handle_app_event` 之前自己消费。
     TuiInput(crossterm::event::Event),
-    /// TUI 可见 terminal 有新输出（合并通知，处理时 reset）。GUI 不会产生。
+    /// TUI 可见 terminal 有新输出（合并通知，处理时 reset）。
     TuiTerminalOutput,
-    /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费；GUI 不会产生。
+    /// TUI Markdown 预览的 chart 块在后台构建完成。由 TUI 循环消费。
     TuiChartBuilt(tui_runtime::TuiChartBuilt),
     /// TUI 预览 / 面板 md 块里的 mermaid 图在后台排好。
     TuiDiagramBuilt(tui_runtime::TuiDiagramBuilt),
@@ -288,11 +247,6 @@ impl FrontendWake {
     }
 }
 
-impl From<InitialGuiData> for WorkspaceApp {
-    fn from(value: InitialGuiData) -> Self {
-        Self::new(value, AgentLaunchConfig::default())
-    }
-}
 impl WorkspaceApp {
     /// Send a frontend event (native, or a wrapped workspace event) to the single drain.
     ///

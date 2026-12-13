@@ -24,14 +24,16 @@
 //! Example: `tikz_corpus --corpus ~/.cache/gsdv-work/tex-ref/tikz --tree tikz/run/tree --out /tmp/t`.
 
 #[allow(dead_code)]
-#[path = "../../texmath/examples/corpus/json.rs"]
-mod json;
+#[path = "../../texmath/examples/common/support.rs"]
+mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use texmath::{Engine, MathBox, MathError, MemFiles, Mode, Snapshot, TIKZ_PREAMBLE, pgf};
+use texmath::{Engine, MathBox, MathError, Mode, Snapshot, TIKZ_PREAMBLE, pgf};
+
+use support::{describe, load_tree, mib, read_jsonl, rss_kib};
 
 /// One corpus sample (`corpus.jsonl`).
 struct Sample {
@@ -43,12 +45,9 @@ struct Sample {
 
 /// Reads `DIR/corpus.jsonl`. Example: 241 lines -> 241 samples.
 fn read_corpus(dir: &Path) -> Vec<Sample> {
-    let path = dir.join("corpus.jsonl");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v = json::parse(l).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    read_jsonl(&dir.join("corpus.jsonl"))
+        .iter()
+        .map(|v| {
             let s = |k: &str| v.get(k).and_then(|x| x.as_str()).expect(k).to_string();
             Sample {
                 id: s("id"),
@@ -58,59 +57,9 @@ fn read_corpus(dir: &Path) -> Vec<Sample> {
         .collect()
 }
 
-/// The disk tree's files as TeX opens them: top-level files (minus run
-/// artifacts and formats) and `TeXfonts/*.tfm`.
-/// Example: `tree/tikz.sty` -> key `tikz.sty`.
-fn load_tree(tree: &Path) -> MemFiles {
-    let mut files = MemFiles::new();
-    let mut add = |dir: &Path, prefix: &str| {
-        for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let p = e.expect("dir entry").path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            let skip = [".log", ".fot", ".aux", ".dvi", ".fmt"]
-                .iter()
-                .any(|x| name.ends_with(x));
-            if p.is_file() && !skip {
-                let data = std::fs::read(&p).expect("read");
-                files.insert(format!("{prefix}{name}"), Arc::from(data));
-            }
-        }
-    };
-    add(tree, "");
-    add(&tree.join("TeXfonts"), "TeXfonts/");
-    files
-}
-
-/// Resident memory of this process in KiB (`ps -o rss=`). Example: `Some(120000)`.
-fn rss_kib() -> Option<u64> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-}
-
-/// MiB between two `rss_kib` readings. Example: `(Some(1024), Some(3072))` -> `"2.0"`.
-fn mib(a: Option<u64>, b: Option<u64>) -> String {
-    match (a, b) {
-        (Some(a), Some(b)) => format!("{:.1}", (b as f64 - a as f64) / 1024.0),
-        _ => "?".to_string(),
-    }
-}
-
 /// Milliseconds since `t`. Example: 1.5 ms elapsed -> `1.5`.
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
-}
-
-/// One line of a result. Example: `Err(Error(d))` -> `"Error: Undefined control sequence"`.
-fn describe(r: &Result<MathBox, MathError>) -> String {
-    match r {
-        Ok(b) => format!("Ok {} {} {}", b.width(), b.height(), b.depth()),
-        Err(MathError::Incomplete(d)) => format!("Incomplete: {}", d.message),
-        Err(MathError::Error(d)) => format!("Error: {}", d.message),
-        Err(MathError::Fatal(d)) => format!("Fatal: {}", d.message),
-    }
 }
 
 /// `mean p50 p95 max` of timings in ms. Example: `[1, 2, 3]` -> `"mean 2.00 p50 2.00 p95 3.00 max 3.00"`.

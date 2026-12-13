@@ -1,9 +1,9 @@
 //! 检查 Markdown 里的 ```` ```mermaid ```` 块，或单独的 .mmd 文件。
 //!
 //! ```sh
-//! cargo run -q -p termdiagram --example validate -- docs/plan.md            # 检查每个 mermaid 块
-//! cargo run -q -p termdiagram --example validate -- --strict a.md --render  # 警告也算失败，打印预览
-//! cargo run -q -p termdiagram --example validate -- flow.mmd --width 60
+//! cargo run -q -p mermaid --example validate -- docs/plan.md            # 检查每个 mermaid 块
+//! cargo run -q -p mermaid --example validate -- --strict a.md --render  # 警告也算失败，打印预览
+//! cargo run -q -p mermaid --example validate -- flow.mmd --width 60
 //! ```
 //!
 //! 退出码：有错误（或 `--strict` 下有警告）时为 1。termchart 的 `validate` 示例也会检查 mermaid 块。

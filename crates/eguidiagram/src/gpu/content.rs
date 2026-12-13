@@ -1,4 +1,4 @@
-//! 浏览控件的 GPU 内容（mermaid 与其他只浏览、不交互的图）：[`show`] 与 [`crate::view::show`] 相同的浏览，
+//! 浏览控件的 GPU 内容（mermaid 与其他只浏览、不交互的图）：[`show_response`] 与 [`crate::view::show`] 相同的浏览，
 //! 内容走 GPU 场景（编译好之前、没有设备或设备丢失时这一帧走 CPU 形状）。GPU / CPU 对照见 `examples/gpu_parity.rs`
 //! （mermaid 语料 715 张：差 > 32 级的像素平均 0.05%、最差 0.77%），所以 mermaid 可以直接切到这里。
 //!
@@ -83,22 +83,8 @@ pub struct ShowResponse {
     pub gpu: bool,
 }
 
-/// 浏览控件，内容走 GPU（同 [`crate::view::show`] 的输入、小地图、焦点、冻结表头）。动画的唤醒时间见
-/// [`show_response`] 或 [`GpuDiagram::next_wake`]。
-///
-/// 示例：`eguidiagram::gpu::show(ui, &geom, &style, &mut browse, &mut gpu, &Options::default())`。
-pub fn show(
-    ui: &mut Ui,
-    geom: &Arc<Geometry>,
-    style: &Style,
-    browse: &mut Browse,
-    gpu: &mut GpuDiagram,
-    opts: &Options,
-) -> Response {
-    show_response(ui, geom, style, browse, gpu, opts).response
-}
-
-/// 同 [`show`]，另外返回下一帧的唤醒时间。换几何前宿主可以 [`GpuDiagram::set_cause`]（默认 `Data`）。
+/// 浏览控件，内容走 GPU（同 [`crate::view::show`] 的输入、小地图、焦点、冻结表头），另外返回下一帧的唤醒
+/// 时间。换几何前宿主可以 [`GpuDiagram::set_cause`]（默认 `Data`）。
 ///
 /// 示例：`let r = gpu::show_response(ui, &geom, &style, &mut browse, &mut gpu, &opts);`
 /// `if let Some(t) = r.next_frame { ctx.request_repaint_after(t - Instant::now()) }`。

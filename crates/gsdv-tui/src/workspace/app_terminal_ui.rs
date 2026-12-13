@@ -10,7 +10,6 @@ impl WorkspaceApp {
     /// 适用场景：TUI 点击文件引用。示例：`.md` -> Dir，`.rs` -> Helix。
     pub(super) fn apply_classified_tui_terminal_output_click(
         &mut self,
-        ctx: &FrontendWake,
         click: TerminalOutputClick,
         helix_work_dir: Option<PathBuf>,
     ) -> Option<PathBuf> {
@@ -34,5 +33,3 @@ impl WorkspaceApp {
         None
     }
 }
-
-pub(super) use shared::terminal_ui::*;

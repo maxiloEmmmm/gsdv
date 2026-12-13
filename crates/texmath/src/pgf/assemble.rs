@@ -6,6 +6,7 @@ use super::content::parse_ops;
 use super::model::Op;
 use super::special::{Special, parse_special};
 use crate::DrawItem;
+use crate::dvips_color::ColorSpecial;
 
 /// The kind of an open container, with what its op needs at the end.
 enum Kind {
@@ -175,8 +176,19 @@ fn special_item(stack: &mut Vec<Frame>, x: i32, y: i32, text: &str) {
             y: dy,
             name: name.to_string(),
         }),
-        Special::ColorPush(c) => top.ops.push(Op::ColorPush(c)),
-        Special::ColorPop => top.ops.push(Op::ColorPop),
+        Special::Color(c) => {
+            // A color not understood (a dvips name) is reported; its push
+            // still pushes, so that the matching pop leaves the outer color.
+            if matches!(c, ColorSpecial::Push(None) | ColorSpecial::Set(None)) {
+                top.ops.push(Op::Unsupported(text.trim().to_string()));
+            }
+            match c {
+                ColorSpecial::Push(c) => top.ops.push(Op::ColorPush(c)),
+                ColorSpecial::Pop => top.ops.push(Op::ColorPop),
+                ColorSpecial::Set(Some(c)) => top.ops.push(Op::ColorSet(c)),
+                ColorSpecial::Set(None) => {}
+            }
+        }
         Special::Unsupported(t) => top.ops.push(Op::Unsupported(t)),
     }
 }

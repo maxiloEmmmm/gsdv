@@ -11,3 +11,7 @@ miniz_oxide = { version = "0.8", default-features = false, features = ["with-all
 
 [build-dependencies]
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[dev-dependencies]
+# examples: corpus.jsonl (texmath/examples/common/support.rs).
+serde_json = "1"

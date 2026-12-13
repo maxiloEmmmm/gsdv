@@ -4,8 +4,9 @@ use diagram::LayoutOptions;
 use diagram::geom::{Curve, Geometry, Prim, Rect, ShapeKind, Symbol};
 use diagram::metrics::PixelMetrics;
 use egui::{Color32, Shape};
-use eguidiagram::outline::{clip_edges, distance_to_outline, node_outline};
+use eguidiagram::outline::clip_edges;
 use eguidiagram::{Palette, Style, Transform, shapes};
+use vizshape::outline::{distance_to_outline, node_outline};
 
 /// 解析 + egui 布局（测试用）。示例：`"flowchart LR\nA-->B"` -> 两个节点一条边的几何。
 fn layout_src(

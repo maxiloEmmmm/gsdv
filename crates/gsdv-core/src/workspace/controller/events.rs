@@ -207,11 +207,6 @@ pub enum AppEvent {
     RemoteServerFailed { generation: u64, error: String },
     /// remote HTTP API 通过唯一队列请求 GUI 状态或 agent 侧效果。
     RemoteApiRequest(remote::RemoteApiEnvelope),
-    /// remote Agent 输出 WebSocket 关闭后清理占用状态。
-    RemoteAgentOutputClosed {
-        target: remote::RemoteAgentTarget,
-        session_id: u64,
-    },
     /// 明确时机（焦点回来、切换视图、agent 写文件或一轮结束、刷新图标）检查一个 workspace 的文件。
     CheckFiles {
         /// 被检查的 workspace。

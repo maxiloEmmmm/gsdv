@@ -260,11 +260,6 @@ impl GpuScene {
         self.anim.as_ref().map_or(0.0, |a| a.total)
     }
 
-    /// 有循环动效的环。示例：几何有 `pulses` 的静止场景 -> `true`。
-    pub fn has_pulses(&self) -> bool {
-        self.pulses.is_some()
-    }
-
     /// 每帧要推进的循环（流动虚线或环）。示例：只有静止点线的图 -> `false`。
     pub fn looping(&self) -> bool {
         self.flowing || self.pulses.is_some()

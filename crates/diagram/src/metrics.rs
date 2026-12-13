@@ -365,7 +365,7 @@ impl LayoutMetrics for Measured<'_> {
     }
 }
 
-/// 近似的像素度量：字宽按字号估算（拉丁字母 0.6 em，CJK 1 em）。GUI 后端应换成真实的字形测量，
+/// 近似的像素度量：字宽 = 显示宽度（CJK 算 2）× 字号 × 0.56（粗体 0.62）。GUI 后端应换成真实的字形测量，
 /// 这里用于测试与没有字体时的预览。
 #[derive(Debug, Clone)]
 pub struct PixelMetrics {
@@ -450,7 +450,7 @@ impl Metrics for PixelMetrics {
 }
 
 impl LayoutMetrics for PixelMetrics {
-    /// 示例：`PixelMetrics::new(16.0).fonts()` -> 16 / 13.76 / 20.8（`f64` 换算，与迁移前的档位一致）。
+    /// 示例：`PixelMetrics::new(16.0).fonts()` -> 16 / 13.76 / 20.8（`f64` 换算）。
     fn fonts(&self) -> FontRoles {
         FontRoles::scaled(self.font_px)
     }

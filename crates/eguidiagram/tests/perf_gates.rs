@@ -89,9 +89,11 @@ fn frames(src: &str) -> Vec<f64> {
     // 字体在第一帧之后才可用（布局要量字）。
     let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
     let style = eguidiagram::Style::mermaid();
-    let geom =
-        eguidiagram::layout::layout(&mermaid::parse(src).unwrap(), Some(&ctx), &style).unwrap();
+    let geom = std::sync::Arc::new(
+        eguidiagram::layout::layout(&mermaid::parse(src).unwrap(), Some(&ctx), &style).unwrap(),
+    );
     let mut state = Browse::default();
+    let mut anim = eguidiagram::cpu_anim::CpuAnim::default();
     let size = vec2(720.0, 560.0);
     let center = Pos2::new(360.0, 280.0);
     let mut times = Vec::new();
@@ -136,7 +138,14 @@ fn frames(src: &str) -> Vec<f64> {
         };
         let t = Instant::now();
         let out = ctx.run_ui(raw, |ui| {
-            show(ui, &geom, &style, &mut state, &Options::default());
+            show(
+                ui,
+                &geom,
+                &style,
+                &mut state,
+                &mut anim,
+                &Options::default(),
+            );
         });
         let _ = ctx.tessellate(out.shapes, 1.0);
         if i >= 10 {

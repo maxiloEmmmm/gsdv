@@ -288,11 +288,16 @@ pub enum Op {
         pattern: Option<Box<Pattern>>,
     },
     /// `color push …` (dvips color special): pushes the color on the
-    /// color stack and makes it the fill and stroke color.
-    ColorPush(Color),
+    /// color stack and makes it the fill and stroke color; `None` (a
+    /// color not understood) pushes the stack's top again (black when
+    /// the stack is empty) and leaves fill and stroke as they are.
+    ColorPush(Option<Color>),
     /// `color pop`: drops the stack's top; the new top (black when the
     /// stack is empty) becomes the fill and stroke color.
     ColorPop,
+    /// `color …` without push: replaces the stack's top (pushes it on an
+    /// empty stack) and makes it the fill and stroke color.
+    ColorSet(Color),
     /// A character of a TeX font, baseline-left at `(x, y)`.
     Glyph {
         /// sp, right of the container's origin.

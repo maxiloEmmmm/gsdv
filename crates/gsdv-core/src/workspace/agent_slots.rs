@@ -1,6 +1,5 @@
 use crate::data::{self, WorkspaceActivity, WorkspaceViewData};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 /// Identifies the main agent or one named subagent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentSlotId {
@@ -74,14 +73,6 @@ pub fn workspace_effective_activity(workspace: &WorkspaceViewData) -> WorkspaceA
         return WorkspaceActivity::Idle;
     }
     WorkspaceActivity::Unknown
-}
-
-/// 返回当前 Unix 毫秒，适用于轻量 UI 排序时间戳。
-pub fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or_default()
 }
 
 /// Chooses the Helix workdir for a terminal-detected file.

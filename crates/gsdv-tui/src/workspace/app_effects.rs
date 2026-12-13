@@ -10,7 +10,7 @@ impl WorkspaceApp {
     /// Apply every pending core effect to the terminal state, oldest first.
     ///
     /// Example: `NmkNotice("/r", "git too old")` while `/r` is open -> dismissable confirm layer.
-    pub(super) fn apply_effects(&mut self, ctx: &FrontendWake) {
+    pub(super) fn apply_effects(&mut self) {
         for effect in self.ctl.take_effects() {
             match effect {
                 // The TUI paints no toasts: both kinds get the same dismissable notice; the
@@ -28,9 +28,7 @@ impl WorkspaceApp {
                     }
                 }
                 Effect::NmkModels(path) => self.open_nmk_settings_table(&path),
-                Effect::Theme(mode) => theme::set_mode(ctx, mode),
-                // TuiLoop::batch_end registers pending deadlines with uiloop.
-                Effect::WakeAfter(_) => {}
+                Effect::Theme(mode) => theme::set_mode(mode),
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::WorkspaceClosed { position, .. } => {
                     // Index-addressed native forms and confirmations follow the closed tab.

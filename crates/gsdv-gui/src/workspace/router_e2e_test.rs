@@ -64,7 +64,6 @@ fn root_router_restores_painted_workspace_pages() {
     right.path = base.join("right");
     fs::create_dir_all(&left.path).unwrap();
     fs::create_dir_all(&right.path).unwrap();
-    let left_path = left.path.clone();
     let right_path = right.path.clone();
     let mut app = GsdvGuiApp::from(InitialGuiData {
         active_workspace: 0,

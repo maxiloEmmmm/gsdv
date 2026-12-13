@@ -1,10 +1,23 @@
 use super::workflow::{
-    WorkflowMutationRequest, WorkflowSaveRequest, apply_workflow_mutation, load_workflow_tree,
-    save_workflow_step_editor, workflow_step_editor_from_node, workflow_task_editor_from_node,
+    SpecRead, WorkflowMutationRequest, WorkflowSaveRequest, WorkflowTree, apply_workflow_mutation,
+    load_workspace_workflow, save_workflow_step_editor, workflow_step_editor_from_node,
+    workflow_task_editor_from_node,
 };
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 加载单仓库 workspace 的 workflow tree（先惰性迁移旧结构），测试专用。
+///
+/// 例：`/w`（`gsdv-spec/a1b2.root.md`）-> id `a1b2` 的树。
+pub(crate) fn load_workflow_tree(workspace_root: &Path) -> Result<WorkflowTree, String> {
+    let read = SpecRead {
+        rel: PathBuf::new(),
+        root: workspace_root.to_path_buf(),
+        migrate: true,
+    };
+    load_workspace_workflow(workspace_root, &[read]).map(|(tree, _)| tree)
+}
 
 /// 验证 workflow task 会按二级 checkbox heading 解析扁平 step。
 #[test]

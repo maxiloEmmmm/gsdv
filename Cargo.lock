@@ -1921,7 +1921,6 @@ dependencies = [
  "graphlayout",
  "serde_json",
  "termchart",
- "termdiagram",
  "vizcomp",
  "vizshape",
 ]
@@ -2166,6 +2165,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "siphasher",
  "termchart",
  "termframe",
  "tokio",
@@ -2225,7 +2225,6 @@ dependencies = [
  "diagram",
  "g6",
  "gsdv-core",
- "image",
  "markdoc",
  "mermaid",
  "panegrid",
@@ -5073,6 +5072,7 @@ name = "texbundle"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
+ "serde_json",
  "texmath",
 ]
 
@@ -5081,6 +5081,7 @@ name = "texmath"
 version = "0.1.0"
 dependencies = [
  "rtex",
+ "serde_json",
 ]
 
 [[package]]

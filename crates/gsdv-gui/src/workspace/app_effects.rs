@@ -61,10 +61,9 @@ impl GsdvGuiApp {
                         .push_toast(format!("NMK · {name}: {message}"), ToastLevel::Error);
                 }
                 Effect::Theme(mode) => theme::set_mode(ctx, mode),
-                Effect::WakeAfter(delay) => self.schedule_timed_update(ctx, delay),
                 Effect::CheckChartFiles(mode) => self.chart_deps.check(mode),
                 Effect::WorkspaceOpened(_) => {
-                    self.spawn_runtime_fonts_apply_task(ctx, self.font_settings.clone())
+                    self.spawn_runtime_fonts_apply_task(self.font_settings.clone())
                 }
                 Effect::WorkspaceReset(ws) | Effect::WorkspaceClosed { ws, .. } => {
                     self.outline_tree_rects.remove(&ws);

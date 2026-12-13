@@ -135,7 +135,7 @@ NMK 只看提交：用户没提交的东西对 K、Suite 和试用树都不存�
 - **一个 K 同一时间只有一个活动变更。** 派给手里已有活动变更的 K 的工作进入该 K 的队列（按派工顺序；同一变更重复派工保持原位），`dispatch` 返回 `queued_behind`。活动变更交付或失效、且该 K 不在轮次中时，下一个才生效：worktree 换到那个分支，K 的会话不变。切换前未提交的改动由 gsdv 提交为 `wip (gsdv)` 留在原分支上。排队中的变更不能 `progress`、`result`、`ask`、`ask-n`。
 - 同一个变更进入新 plan（amend、退回）时，gsdv 在 K 的 worktree 里把主干合入分支；合并留下冲突标记时 K 另收到一条说明。
 - 同时存在的 worktree 上限 `GSDV_NMK_MAX_WORKTREES`（默认 6，试用树不计入）。超限时回收一个空闲 K 的 worktree（没有未完成派工、没在提交、没在忙，运行中的还要空闲满 `GSDV_NMK_EVICT_IDLE_SECS`，默认 120），工作留在分支上；没有可回收的就排队，状态显示排队位置。K 停放时同样删除其 worktree 和 `TMPDIR`。
-- 没有私有 worktree 的 K（非 git 工作区、`GSDV_NMK_WORKTREES=0`）直接在共享目录工作，没有分支、Suite 和试用树，验收只记台账。
+- 非 git 工作区里的 K 没有私有 worktree，直接在共享目录工作，没有分支、Suite 和试用树，验收只记台账。
 
 ## 交付、试用与合入
 

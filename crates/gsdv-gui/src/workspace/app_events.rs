@@ -306,8 +306,6 @@ impl GsdvGuiApp {
             terminal_input_target,
             terminal_surface_owns_input,
             terminal_kitty_keyboard_protocol,
-            repaint_ctx: ctx.clone(),
-            repaint_controller: self.repaint_controller.clone(),
             pomodoro_enabled: self.ctl.runtime_settings.pomodoro_enabled,
             pomodoro_phase: self.ctl.pomodoro.phase,
         })
@@ -343,7 +341,7 @@ impl GsdvGuiApp {
         host.is_some_and(GuiTerminalHost::kitty_keyboard_protocol_enabled)
     }
 
-    /// 测试辅助：在预算内排空 AppEvent 队列（生产路径走 uiloop `begin_frame`）。
+    /// 测试辅助：在预算内排空 AppEvent 队列（生产路径走 uiloop `EguiFrames::logic` / `begin_ui`）。
     ///
     /// 适用场景：单元测试投递事件后同步消费。示例：DocumentLoaded -> 文档内容就绪。
     #[cfg(test)]
@@ -387,11 +385,8 @@ impl GsdvGuiApp {
                     .and_then(|view| view.requirements.iter().find(|row| row.id == id))
                     .and_then(|row| row.markdown_target());
                 match target {
-                    Some(target) => self.request_workflow_target_with_mode(
-                        ctx,
-                        target,
-                        WorkflowTargetOpenMode::NmkStep,
-                    ),
+                    Some(target) => self
+                        .request_workflow_target_with_mode(target, WorkflowTargetOpenMode::NmkStep),
                     None => {
                         self.ctl
                             .handle_workspace_event(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(
@@ -405,7 +400,7 @@ impl GsdvGuiApp {
                 self.ctl
                     .handle_workspace_event(WorkspaceEvent::ProcessPendingSettingsSideEffects);
                 // The font branch is desktop state: it runs in the same event, after the shared pass.
-                self.process_pending_font_settings(ctx);
+                self.process_pending_font_settings();
             }
             AppEvent::Workspace(event) => self.ctl.handle_workspace_event(event),
             // TUI 循环在这里之前已经消费；GUI 不产生，直接忽略。
@@ -590,8 +585,8 @@ impl GsdvGuiApp {
                     );
                 }
             },
-            AppEvent::ScreenshotCaptured { purpose, image } => {
-                self.handle_screenshot_captured(ctx, purpose, image);
+            AppEvent::ScreenshotCaptured { path, image } => {
+                self.handle_screenshot_captured(ctx, path, image);
             }
             AppEvent::SetWorkspaceActionsVisible(visible) => {
                 if visible != self.ctl.layer_id(LayerKind::WorkspaceActions).is_some() {
@@ -620,7 +615,7 @@ impl GsdvGuiApp {
             }
 
             AppEvent::WorkspaceAction(path, action) => {
-                self.handle_workspace_action(ctx, &path, action);
+                self.handle_workspace_action(&path, action);
             }
 
             AppEvent::ProcessPendingMarkdownReparse => {

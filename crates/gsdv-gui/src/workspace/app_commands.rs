@@ -14,12 +14,6 @@ impl GsdvGuiApp {
         self.frame_input_layer.is_none() && !self.suppress_default_agent_input
     }
 
-    /// 测试兼容入口，只解析传入的输入快照。
-    #[cfg(test)]
-    pub(super) fn read_base_route_command(&self, input: &egui::InputState) -> Option<UiCommand> {
-        read_base_route_command_for_input(input, self.app_fullscreen)
-    }
-
     pub(super) fn dispatch_ui_command(&mut self, ctx: &egui::Context, command: UiCommand) {
         self.suppress_default_agent_input = true;
         match command {
@@ -45,13 +39,13 @@ impl GsdvGuiApp {
             UiCommand::ToggleWorkspaceTerminal => self.route_to_workspace_terminal_drawer(),
             UiCommand::ToggleNotifications => self.toggle_notifications(),
             UiCommand::ToggleRecentMarkdownOutline => self.toggle_recent_markdown_outline_dialog(),
-            UiCommand::ToggleOutlineWorkflowTab => self.toggle_outline_workflow_tab(ctx),
-            UiCommand::ToggleWorkflowQuickModal => self.toggle_workflow_quick_modal(ctx),
+            UiCommand::ToggleOutlineWorkflowTab => self.toggle_outline_workflow_tab(),
+            UiCommand::ToggleWorkflowQuickModal => self.toggle_workflow_quick_modal(),
             UiCommand::SetOutlinePanelCollapsed(collapsed) => {
                 self.set_outline_panel_collapsed(collapsed)
             }
             UiCommand::PasteRecentMarkdownDiffsToAgent => {
-                self.paste_recent_markdown_diffs_to_agent(ctx);
+                self.paste_recent_markdown_diffs_to_agent();
             }
             UiCommand::ToggleExtraTools => self.toggle_extra_tools(),
             UiCommand::ToggleRecentAgentHelixTargets => {
@@ -65,9 +59,9 @@ impl GsdvGuiApp {
             UiCommand::SetCenterMode(mode) => self.set_center_mode(mode),
             UiCommand::ToggleHelix => {
                 self.ctl.close_notifications_without_restore();
-                self.toggle_helix_drawer(ctx);
+                self.toggle_helix_drawer();
             }
-            UiCommand::AddWorkspace => self.add_workspace_from_dialog(ctx),
+            UiCommand::AddWorkspace => self.add_workspace_from_dialog(),
             UiCommand::OpenSettings => self.ctl.set_active_app_dialog(Some(AppDialog::Settings)),
             UiCommand::SwitchActiveWorkspace => self.switch_active_workspace_forward(),
             UiCommand::SwitchInactiveWorkspace => self.switch_inactive_workspace_forward(),
@@ -191,7 +185,7 @@ impl GsdvGuiApp {
     }
 
     /// 切换当前工作区的 Helix 抽屉，例如关闭的抽屉 -> 打开工作区根目录。
-    pub(super) fn toggle_helix_drawer(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_helix_drawer(&mut self) {
         if self.ctl.helix_drawer_is_open() {
             self.ctl.set_layer(LayerKind::Helix, None);
             self.queue_frontend_event(AppEvent::Workspace(
@@ -216,11 +210,7 @@ impl GsdvGuiApp {
     }
 
     /// 从最近列表重新打开 Agent Helix 目标。
-    pub(super) fn open_recent_agent_helix_target(
-        &mut self,
-        ctx: &egui::Context,
-        target: RecentHelixTarget,
-    ) {
+    pub(super) fn open_recent_agent_helix_target(&mut self, target: RecentHelixTarget) {
         let spec = HelixLaunchSpec {
             workdir: target.workdir,
             file: target.file,
@@ -229,5 +219,3 @@ impl GsdvGuiApp {
         self.ctl.open_terminal_file_helix_drawer(spec);
     }
 }
-
-pub(super) use shared::commands::*;

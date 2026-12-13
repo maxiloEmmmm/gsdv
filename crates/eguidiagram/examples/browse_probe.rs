@@ -13,10 +13,12 @@
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, vec2,
 };
+use eguidiagram::cpu_anim::CpuAnim;
 use eguidiagram::offscreen::Offscreen;
 use eguidiagram::view::{Browse, Options, show};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// 一个按键按下 + 松开。
 ///
@@ -72,9 +74,11 @@ struct Probe {
     /// 外观。
     style: eguidiagram::Style,
     /// 图。
-    geom: vizshape::geom::Geometry,
+    geom: Arc<vizshape::geom::Geometry>,
     /// 浏览状态（宿主持有）。
     state: Browse,
+    /// 动画（宿主持有）。
+    anim: CpuAnim,
     /// 窗口尺寸。
     size: (f32, f32),
     /// 时间（秒）。
@@ -92,7 +96,7 @@ impl Probe {
     fn frame(&mut self, events: Vec<Event>) -> eguidiagram::offscreen::Image {
         self.time += 0.05;
         let (geom, style) = (&self.geom, &self.style);
-        let state = &mut self.state;
+        let (state, anim) = (&mut self.state, &mut self.anim);
         let mut rect = self.rect;
         let mut page_y = self.page_y;
         let img = self.off.run(self.size, events, self.time, |ui| {
@@ -102,7 +106,7 @@ impl Probe {
                     .show(ui, |ui| {
                         ui.heading("Browse probe");
                         ui.label("Text above the diagram. The wheel scrolls this page until the diagram is focused.");
-                        rect = show(ui, geom, style, state, &Options::default()).rect;
+                        rect = show(ui, geom, style, state, anim, &Options::default()).rect;
                         for i in 0..12 {
                             ui.label(format!("Text below the diagram, line {i}."));
                         }
@@ -160,8 +164,9 @@ fn main() {
     let mut p = Probe {
         off,
         style,
-        geom,
+        geom: Arc::new(geom),
         state: Browse::default(),
+        anim: CpuAnim::default(),
         size,
         time: 0.0,
         rect: egui::Rect::NOTHING,
@@ -283,7 +288,7 @@ fn main() {
             // 只量 egui 一帧（输入 + 布局 + 生成形状 + 细分），不含软件光栅。
             p.time += 0.05;
             let (geom, style) = (&p.geom, &p.style);
-            let state = &mut p.state;
+            let (state, anim) = (&mut p.state, &mut p.anim);
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     Pos2::ZERO,
@@ -295,7 +300,7 @@ fn main() {
             };
             let out = p.off.ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    show(ui, geom, style, state, &Options::default());
+                    show(ui, geom, style, state, anim, &Options::default());
                 });
             });
             let _ = p.off.ctx.tessellate(out.shapes, 1.0);

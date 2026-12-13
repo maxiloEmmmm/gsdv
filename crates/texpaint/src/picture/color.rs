@@ -10,8 +10,8 @@ pub type Rgb = [f32; 3];
 pub const BLACK: Rgb = [0.0, 0.0, 0.0];
 
 /// The RGB of a device color; CMYK as PostScript converts it on an RGB
-/// device (PLRM §7.2.4, `r = 1 - min(1, c + k)`), the conversion TeX's
-/// color specials and `crate::color` use. Components are clamped.
+/// device (PLRM §7.2.4, `r = 1 - min(1, c + k)`), also for formula
+/// colors (`crate::color`). Components are clamped.
 /// Example: `Cmyk(0, 0, 1, 0)` -> `[1, 1, 0]`; `Gray(0.5)` -> `[0.5; 3]`.
 pub fn rgb(c: &Color) -> Rgb {
     let u = |v: f64| v.clamp(0.0, 1.0) as f32;
