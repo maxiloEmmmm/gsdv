@@ -17,17 +17,24 @@ Markdown 预览（TUI + GUI）与 Live Panel 集成，见 §11。库优先轮（
 
 ## 2. 总体架构
 
+crate 分层与依赖见 §13.1；下表是各职责现在所在的文件（最初都在 `crates/mermaid` 一个 crate 里）。
+
 ```text
-src/source.rs      预处理：大小上限、frontmatter（title / config 警告）、%%{init}%% 指令、图类型；行号不变
-src/flowchart/     parse.rs（手写扫描器）→ Flowchart AST；layered.rs（Sugiyama 核心）；layout.rs（子图：原子递归 / 复合展开、通道走线）；layered/compound.rs（复合图分层、排序、坐标）
-src/sequence/      解析与布局（参与者列、消息行、激活条、便签、片段）
-src/geom.rs        几何 IR：Shape / Path / Text，与后端无关
-src/metrics.rs     Metrics trait（量文字、节点外框、间距）；CellMetrics（字符格）、PixelMetrics（近似像素）
-src/render.rs      IR → 字符格（Grid）；框线方向位合并
-src/grid.rs        字符格画布：宽字符、方向位合并成 ┬ ┼ 等
-src/check.rs       布局自检（测试、gallery、validate 共用）
-src/validate.rs    Markdown 里 mermaid 块的检查（termchart 的 validate 也调用）
-src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧）
+mermaid/src/source.rs           预处理：大小上限、frontmatter（title / config 警告）、%%{init}%% 指令、图类型；行号不变
+mermaid/src/flowchart/          parse.rs（手写扫描器）→ Flowchart 模型；shapes.rs（形状表）、edge_id.rs、flow.rs（边流动）
+mermaid/src/sequence/           序列图解析
+mermaid/src/validate.rs         Markdown 里 mermaid 块的检查（termchart 的 validate 也调用；通用部分在 diagram/validate.rs）
+diagram/src/flowchart/          图模型；layout.rs（子图：原子递归 / 复合展开，调用 graphlayout 分层与通道走线）
+diagram/src/sequence/           序列图模型与布局（参与者列、消息行、激活条、便签、片段）、check.rs（布局自检）
+diagram/src/metrics.rs          LayoutMetrics（间距、形状尺寸）；CellLayout（字符格）、PixelMetrics / Measured（像素）
+diagram/src/check.rs            flowchart 布局自检（测试、gallery、validate 共用）
+diagram/src/term.rs             TermDiagram（feature term：按宽度缓存、自动收紧）
+diagram/tests/perf_gates.rs     性能关卡
+graphlayout/src/layered.rs      Sugiyama 核心；layered/compound.rs（复合图分层、排序、坐标）、layered/channel.rs（通道走线）
+vizshape/src/geom.rs            几何 IR：Shape / Path / Text，与后端无关（diagram::geom 重导出）
+vizshape/src/metrics.rs         文字度量 Metrics trait
+termdiagram/src/render.rs       IR → 字符格（Grid）；框线方向位合并
+termdiagram/src/grid.rs         字符格画布：宽字符、方向位合并成 ┬ ┼ 等
 ```
 
 ## 3. 解析
@@ -171,9 +178,9 @@ src/lib.rs         parse / layout / TermDiagram（按宽度缓存、自动收紧
   字符格对齐）零问题。解析错误都来自 mermaid 自己"应当报错"的测试用例。
 - 单元测试：每个语法特性、布局不变量（四个方向的层序、无重叠、边接边框、子图包含成员、轨道不重叠、
   确定性）、上限。
-- 性能关卡：`tests/perf_gates.rs`（release）：200 节点 flowchart、200 节点 / 20 子图的复合图、300 条消息
+- 性能关卡：`crates/diagram/tests/perf_gates.rs`（release）：200 节点 flowchart、200 节点 / 20 子图的复合图、300 条消息
   sequenceDiagram 布局 < 50ms。
-- 稳健性：`tests/robustness.rs`（release）：种子变异 + 随机记号串，不 panic、单例 < 250ms、输出有界（§12.6）。
+- 稳健性：`crates/mermaid/tests/robustness.rs`（release）：种子变异 + 随机记号串，不 panic、单例 < 250ms、输出有界（§12.6）。
 - 与 mermaid 的保真度：`eguidiagram` 的 `compare` 对照（§12.2）。
 
 ## 10. 已知限制
