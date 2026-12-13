@@ -1,6 +1,8 @@
 use crate::workspace::markdown_chart::{self, ChartBlock, ChartOccurrences, ChartRenderContext};
+use crate::workspace::markdown_math::MarkdownMath;
 use crate::workspace::math_paint::MathPaint;
-use crate::workspace::{chart_block, math_block, math_inline, theme};
+use crate::workspace::tikz_picture::Picture;
+use crate::workspace::{chart_block, math_block, math_inline, theme, tikz_block};
 use crate::workspace::{local_image, local_image::LocalImageRef};
 use eframe::egui::{
     self, Align, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Stroke, TextFormat,
@@ -91,15 +93,19 @@ pub(crate) enum MarkdownBlock {
     Layout(layout::LayoutBlock),
     /// 块公式（`$$…$$`、```` ```math ````，见 `markdown_preview_math`）。
     Math(MathBlock),
+    /// ```` ```tikz ```` 图块（见 `markdown_preview_tikz`、`tikz_block`）。
+    Tikz(TikzBlock),
 }
 
-/// 预览绘制用到的派生状态。都为 `None` 时 chart 块按代码块显示、公式显示源码（例如 workflow 片段预览）。
+/// 预览绘制用到的派生状态。都为 `None` 时 chart 块按代码块显示、公式与 TikZ 图显示源码（例如 workflow 片段预览）。
 #[derive(Default)]
 pub(crate) struct PreviewRenderContext<'a, 'c> {
     /// chart / 图表块的状态与命令收集。
     pub(crate) charts: Option<&'a mut ChartRenderContext<'c>>,
     /// 文档的公式排版结果、公式纹理与光栅请求收集。
     pub(crate) math: Option<&'a MathPaint<'c>>,
+    /// 文档的 TikZ 图排版结果（图序号见 `markdown_preview_tikz`）。
+    pub(crate) tikz: Option<&'a MarkdownMath<Picture>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -180,6 +186,7 @@ fn collect_image_sources<'a>(blocks: &'a [MarkdownBlock], sources: &mut Vec<&'a 
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
+            | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -213,6 +220,7 @@ pub(crate) fn collect_chart_blocks<'a>(blocks: &'a [MarkdownBlock], out: &mut Ve
             | MarkdownBlock::Image { .. }
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
+            | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -260,6 +268,7 @@ pub(crate) fn decorate_images(
             | MarkdownBlock::Chart(_)
             | MarkdownBlock::Diagram(_)
             | MarkdownBlock::Math(_)
+            | MarkdownBlock::Tikz(_)
             | MarkdownBlock::Rule => {}
         }
     }
@@ -400,6 +409,7 @@ fn parse_markdown(markdown: &str) -> Vec<MarkdownBlock> {
         parsed_blocks
     };
     math::number_math(&mut blocks);
+    tikz::number_tikz_from(&mut blocks, 0);
     blocks
 }
 
@@ -604,6 +614,7 @@ fn end_tag(
                         MarkdownBlock::Chart(chart_occurrences.block(&info, text))
                     }
                     Some(info) if math::is_math_fence(&info) => math::math_block(text),
+                    Some(info) if markdoc::tikz::is_tikz_fence(&info) => tikz::tikz_block(text),
                     Some(info) if crate::workspace::markdown_diagram::is_diagram_fence(&info) => {
                         MarkdownBlock::Diagram(
                             crate::workspace::markdown_diagram::DiagramBlock::new(
@@ -935,6 +946,9 @@ fn render_blocks_range(
             MarkdownBlock::Math(block) => {
                 math_block::render_math_block(ui, block, BODY_SIZE, width, mode, ctx.math);
             }
+            MarkdownBlock::Tikz(block) => {
+                tikz_block::render_tikz_block(ui, block, BODY_SIZE, width, mode, ctx.tikz);
+            }
         }
 
         let mut block_bottom = (ui.cursor().top() - origin_y).max(block_top);
@@ -962,6 +976,7 @@ fn block_spacing(block: &MarkdownBlock) -> f32 {
         MarkdownBlock::Image { .. }
         | MarkdownBlock::Chart(_)
         | MarkdownBlock::Diagram(_)
+        | MarkdownBlock::Tikz(_)
         | MarkdownBlock::Layout(_) => 12.0,
         MarkdownBlock::Quote(_)
         | MarkdownBlock::FootnoteDefinition { .. }
@@ -1833,6 +1848,10 @@ mod math;
 pub(crate) use math::{
     MathBlock, MathSource, MathSpan, collect_math, error_note, number_math_from, too_large_note,
 };
+
+#[path = "markdown_preview_tikz.rs"]
+mod tikz;
+pub(crate) use tikz::{TikzBlock, collect_tikz, number_tikz_from};
 
 #[cfg(test)]
 #[path = "markdown_preview_test.rs"]

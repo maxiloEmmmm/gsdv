@@ -49,15 +49,19 @@ impl GsdvGuiApp {
         self.submit_live_panel_math();
     }
 
-    /// 把面板公式文档的工作交给排版服务：关掉 / 切走的面板 forget，新任务提交（Live Panel 引擎）。
-    /// 示例：md 块里 `$x$` 解析完 -> 提交 `LivePanel { 面板 }` 的 `[x]`。
+    /// 把面板公式文档与图文档的工作交给排版服务：关掉 / 切走的面板在两个服务里 forget，新任务各自提交。
+    /// 示例：md 块里 `$x$` 解析完 -> 提交 `LivePanel { 面板 }` 的 `[x]`；有 ```` ```tikz ```` -> 也提交图任务。
     fn submit_live_panel_math(&mut self) {
         let work = self.live_panel_view.take_math_work();
         for target in work.forget {
+            self.tikz.forget(target.clone());
             self.math.forget(target);
         }
         if let Some(job) = work.job {
             self.math.submit(job);
+        }
+        if let Some(job) = work.tikz_job {
+            self.tikz.submit(job);
         }
     }
 

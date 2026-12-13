@@ -148,6 +148,7 @@ fn render_wake(
                 &mut markdown_preview::PreviewRenderContext {
                     charts: Some(&mut chart_ctx),
                     math: None,
+                    tikz: None,
                 },
             );
             wake = chart_ctx.finish().1;
