@@ -98,6 +98,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[path = "app_overlay.rs"]
 mod app_overlay;
 
+#[path = "app_dialog_forms.rs"]
+mod app_dialog_forms;
 #[path = "app_dialogs.rs"]
 mod app_dialogs;
 
