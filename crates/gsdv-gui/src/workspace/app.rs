@@ -1146,16 +1146,6 @@ impl GsdvGuiApp {
             .end_ui(&mut event_loop, self.ctl.render_dirty);
         self.event_loop = Some(event_loop);
     }
-
-    /// 调度业务 deadline 唤醒，最终 repaint 仍由无参 FPS 闸门消费。
-    pub(super) fn schedule_timed_update(&self, ctx: &egui::Context, duration: Duration) {
-        crate::workspace::perf_log::count("app.schedule_timed_update");
-        // 触发条件：store debounce、poll、动画等业务 deadline 尚未到期。
-        // 不能直接走 request_repaint：否则会按 FPS 空转等待长 deadline。
-        // 防止回归：后台空闲时仍以 30fps 唤醒导致风扇升高。
-        self.repaint_controller
-            .request_timed_update(ctx, duration.max(self.ctl.max_repaint_interval()));
-    }
 }
 
 /// 返回运行时 FPS 配置日志桶，适用于确认内存设置是否等于 store。
