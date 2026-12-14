@@ -180,13 +180,8 @@ impl<Values: Clone> AsyncFormState<Values> {
 
     /// Store all ordered messages and project the strongest onto the synchronous FormState API.
     fn store_messages(&mut self, field: &str, issues: Vec<FormIssue>) {
-        let strongest = [
-            InputStatus::Error,
-            InputStatus::Warning,
-            InputStatus::Normal,
-        ]
-        .into_iter()
-        .find_map(|status| issues.iter().find(|issue| issue.status == status));
+        // The first issue of the strongest severity, keeping rule order for the message list.
+        let strongest = issues.iter().min_by_key(|issue| issue.severity());
         if let Some(issue) = strongest {
             self.form.issues.insert(field.to_owned(), issue.clone());
             self.messages.insert(field.to_owned(), issues);

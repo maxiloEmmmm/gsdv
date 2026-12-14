@@ -894,10 +894,6 @@ fn validate_rules(
         .iter()
         .filter_map(|rule| rule(values, value, dependencies))
         .collect();
-    issues.sort_by_key(|issue| match issue.status {
-        InputStatus::Error => 0,
-        InputStatus::Warning => 1,
-        InputStatus::Normal => 2,
-    });
+    issues.sort_by_key(FormIssue::severity);
     issues
 }

@@ -47,6 +47,17 @@ pub struct FormIssue {
     pub message: String,
 }
 
+impl FormIssue {
+    /// Rank feedback for display, strongest first. Example: Error -> 0, Warning -> 1, Normal -> 2.
+    pub(super) fn severity(&self) -> u8 {
+        match self.status {
+            InputStatus::Error => 0,
+            InputStatus::Warning => 1,
+            InputStatus::Normal => 2,
+        }
+    }
+}
+
 /// A controlled string field within the caller's typed form model.
 pub struct FormField<'a, Values> {
     /// Stable field key used for validation and dependencies.
