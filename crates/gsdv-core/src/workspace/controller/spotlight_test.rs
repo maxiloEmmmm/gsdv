@@ -38,6 +38,7 @@ fn rank_controller() -> (WorkspaceController, String) {
             focus_filter_enabled: false,
             spotlight_agents,
             spotlight_rank_mode: true,
+            store_error: None,
         },
         crate::agent::AgentLaunchConfig::default(),
         ThemeMode::Light,

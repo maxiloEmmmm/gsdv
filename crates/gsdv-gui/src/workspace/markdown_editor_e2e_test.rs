@@ -55,6 +55,7 @@ fn markdown_editor_workspace_round_trip() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
