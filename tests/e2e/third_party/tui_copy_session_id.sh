@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The Agent's Quick actions offer "Copy session ID": with a recorded session it sends exactly that
 # id through OSC 52 (read back from tmux, which turns OSC 52 into a paste buffer with
-# set-clipboard on); after "New session" clears it, only a dimmed "Copy session ID (after chat)"
-# tile is left, and clicking it copies nothing and keeps the palette open.
+# set-clipboard on) and toasts "Session ID copied"; after "New session" clears it, only a dimmed
+# "Copy session ID (after chat)" tile is left, and clicking it copies nothing, shows no toast and
+# keeps the palette open.
 # Private tmux server, HOME and GSDV_STORE_PATH; a stub `codex` stands in for the Agent.
 # Example: bash tests/e2e/third_party/tui_copy_session_id.sh [gsdv binary]
 set -euo pipefail
@@ -41,6 +42,17 @@ wait_label() {
     sleep 0.04
   done
   fail "expected $label"
+}
+
+# Await absence of a rendered label, e.g. wait_gone 'Session ID copied' once the toast expired.
+wait_gone() {
+  local label=$1 cells
+  for _ in $(seq 1 300); do
+    cells=$(tmux -L "$socket" capture-pane -p -t "$pane") || break
+    [[ "$cells" != *"$label"* ]] && return 0
+    sleep 0.04
+  done
+  fail "$label still shown"
 }
 
 # Print the newest tmux paste buffer (what the TUI copied through OSC 52), or nothing.
@@ -89,6 +101,8 @@ for _ in $(seq 1 100); do
 done
 [[ "$(copied)" == "$session_id" ]] || fail "copied '$(copied)', expected '$session_id'"
 tmux -L "$socket" delete-buffer
+wait_label 'Session ID copied'
+wait_gone 'Session ID copied'
 
 # 2. New session clears the id: only the dimmed "(after chat)" tile is left and it does nothing.
 open_agent_actions
@@ -112,7 +126,9 @@ styled=$(tmux -L "$socket" capture-pane -p -e -t "$pane" | sed -n "${row}p")
 tui_click_palette_tile "$socket" "$pane" 'Quick actions' 'Copy session ID ('
 sleep 0.5
 [[ -z "$(copied)" ]] || fail "the disabled tile copied '$(copied)'"
+screen=$(tmux -L "$socket" capture-pane -p -t "$pane")
+[[ "$screen" != *'Session ID copied'* ]] || fail 'the disabled tile showed the copied toast'
 tui_capture "$socket" "$pane"
 tui_palette_tile 'Quick actions' 'Copy session ID (' || fail 'clicking the disabled tile closed the palette'
-echo "PASS: Copy session ID sent '$session_id' over OSC 52; without a session the dimmed" \
-  "'(after chat)' tile copies nothing and keeps Quick actions open"
+echo "PASS: Copy session ID sent '$session_id' over OSC 52 with the 'Session ID copied' toast;" \
+  "without a session the dimmed '(after chat)' tile copies nothing and keeps Quick actions open"
