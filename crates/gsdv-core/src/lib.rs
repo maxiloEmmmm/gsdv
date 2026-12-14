@@ -62,6 +62,8 @@ pub mod install;
 pub mod panel;
 pub mod perf_log;
 pub mod pty_events;
+#[cfg(unix)]
+pub mod pty_reaper;
 pub mod terminal_launch;
 
 pub mod diagram_block;
