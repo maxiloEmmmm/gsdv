@@ -97,9 +97,8 @@ Markdown 是不可信输入。默认：源码 256 KiB、2 000 个节点、5 000 
 cd crates/mermaid
 cargo run -q --example render -- a.mmd --width 80         # 渲染 .mmd 或 .md 里的每个 mermaid 块
 cargo run -q --example render -- a.mmd --dump             # 打印几何 IR
-cargo run -q --example validate -- --strict doc.md        # 检查 mermaid 块（错误 / 警告 / 布局自检）
 cargo run --release --example gallery -- <dir-of-mmd>... --out /tmp/gallery --widths 100,60
-cd ../termchart && cargo run -q --example validate -- --strict doc.md   # 同时检查 ```chart 与 ```mermaid
+cd ../termchart && cargo run -q --example validate -- --strict doc.md   # 检查 ```chart / ```mermaid / ```g6 块（错误 / 警告 / 布局自检）
 ```
 
 `gallery` 对每个文件按各宽度渲染出 `.txt` / `.ansi` 快照，统计解析成功 / 警告 / 错误 / panic，并对每个

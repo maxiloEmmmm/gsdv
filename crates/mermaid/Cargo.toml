@@ -27,7 +27,3 @@ name = "render"
 
 [[example]]
 name = "gallery"
-
-[[example]]
-name = "validate"
-required-features = ["validate"]
