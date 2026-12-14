@@ -89,6 +89,8 @@ agent_hook() {
     # shellcheck disable=SC1091
     source "$scratch/agent.env"
     set +a
+    # gsdv blanks these for its Agents; a runner started from Codex / Claude must not leak them.
+    unset CODEX_THREAD_ID CLAUDE_PID
     printf '%s' "$1" | "$binary" agent-status-hook
   )
 }

@@ -749,7 +749,7 @@ impl WorkspaceController {
     pub fn spawn_terminal_host_task(
         &mut self,
         key: TerminalSpawnKey,
-        workspace: TerminalWorkspaceMetadata,
+        mut workspace: TerminalWorkspaceMetadata,
     ) {
         // NMK agents start through their provider runtime when opened. Route restores and
         // deferred work must not start a hidden legacy Agent for this workspace.
@@ -768,6 +768,15 @@ impl WorkspaceController {
         }
         if !slot.terminal_spawns.insert(key.clone()) {
             return;
+        }
+        // From here on only this process's hook reports count for the slot.
+        if key.kind == TerminalSurfaceKind::Agent {
+            let host_slot = slot
+                .terminals
+                .agents
+                .entry(key.agent_slot.clone())
+                .or_default();
+            workspace.launch_id = Some(host_slot.begin_launch());
         }
         let agent_launch = self.workspace.agent_launch.clone();
         let network_settings = self.workspace.network_settings.clone();
@@ -821,6 +830,11 @@ impl WorkspaceController {
                 TerminalSurfaceKind::Agent => {
                     let slot = hosts.agents.entry(key.agent_slot).or_default();
                     if slot.manually_stopped {
+                        return;
+                    }
+                    // A restart or reconfigure after this spawn began reset the slot: drop the
+                    // stale process, and the next ensure starts one with the current settings.
+                    if !slot.accepts_launch(host.launch_id.as_deref().unwrap_or("")) {
                         return;
                     }
                     slot.host = Some(host);

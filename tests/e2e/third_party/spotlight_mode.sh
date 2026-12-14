@@ -41,6 +41,8 @@ touch "$marker"
 
 cat >"$test_home/bin/codex" <<'SH'
 #!/bin/sh
+# gsdv takes status only from the Agent's current launch: hand its id to the hook sender.
+printf '%s' "$GSDV_AGENT_LAUNCH" >"$HOME/agent-launch"
 printf 'isolated spotlight agent\n'
 while IFS= read -r line; do
   printf 'input: %s\n' "$line"
@@ -162,11 +164,18 @@ done
 hook_script="$test_home/.gsdv/hooks/agent-status-hook"
 [ -x "$hook_script" ]
 
-# Sends one real installed hook payload to the isolated app socket.
+for _ in $(seq 1 100); do
+  [ -s "$test_home/agent-launch" ] && break
+  sleep 0.05
+done
+[ -s "$test_home/agent-launch" ]
+
+# Sends one real installed hook payload to the isolated app socket, as the Agent's own process.
 send_hook() {
   local payload="$1"
-  printf '%s' "$payload" | env \
+  printf '%s' "$payload" | env -u CLAUDE_PID -u CODEX_THREAD_ID \
     GSDV_AGENT_ID=fixture-agent \
+    GSDV_AGENT_LAUNCH="$(cat "$test_home/agent-launch")" \
     GSDV_WORKSPACE_DIR="$workspace" \
     GSDV_HOOK_ENDPOINT="$hook_endpoint" \
     "$hook_script"

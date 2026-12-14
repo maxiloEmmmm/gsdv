@@ -32,6 +32,14 @@ pub struct AgentStatusHookData {
     /// Claude `UserPromptSubmit` 的用户原文（普通 agent 的 ok 校验用）；其他事件没有。
     #[serde(default)]
     pub prompt: Option<String>,
+    /// `GSDV_AGENT_LAUNCH` of the reporting process, e.g. "4242-7"; empty from a process gsdv
+    /// did not launch or an older hook build.
+    #[serde(default)]
+    pub launch: String,
+    /// The reporting Claude process and its parent, e.g. [4242, 4100]; empty for Codex and
+    /// older hook builds.
+    #[serde(default)]
+    pub agent_pids: Vec<u32>,
 }
 
 /// `agent.files` hook payload: an agent wrote files or ended its turn.

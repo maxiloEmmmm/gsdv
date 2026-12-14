@@ -34,6 +34,12 @@ fn run_with_input(input: &str) -> Result<()> {
     if agent_id.is_empty() {
         return Ok(());
     }
+    // A CLI the Agent ran in its shell (`codex exec`, `claude -p`) inherits GSDV_AGENT_ID too;
+    // its session and turns are not the Agent's.
+    let shell_thread = env::var(crate::terminal_launch::CODEX_THREAD_ID_ENV).unwrap_or_default();
+    if nested_in_codex_shell(&shell_thread, &payload) {
+        return Ok(());
+    }
     let workspace_dir = env::var("GSDV_WORKSPACE_DIR").unwrap_or_default();
     let event = payload
         .get("hook_event_name")
@@ -60,6 +66,18 @@ fn run_with_input(input: &str) -> Result<()> {
     };
     notify_agent_status(agent_id, &workspace_dir, status, &payload);
     Ok(())
+}
+
+/// Whether the reporting CLI was started from a Codex shell command rather than by gsdv: Codex
+/// gives those commands its thread id in `CODEX_THREAD_ID`, gsdv blanks it for its Agents.
+///
+/// Example: "t-outer", session "t-inner" -> true; "", any -> false; "t1", session "t1" -> false.
+fn nested_in_codex_shell(shell_thread: &str, payload: &Value) -> bool {
+    let session = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    !shell_thread.is_empty() && shell_thread != session
 }
 
 /// Bind a Claude session or forward turn activity. Example: Stop -> busy=false.
@@ -122,6 +140,20 @@ fn notify_agent_files(workspace_dir: &str, paths: &[String]) {
         crate::hook::send_hook_event(&endpoint, crate::hook::AGENT_FILES_KEY, &data.to_string());
 }
 
+/// The Claude process running this hook and its parent: Claude gives its hooks its own pid in
+/// `CLAUDE_PID`. The parent covers a `claude` wrapper script that did not `exec`.
+/// gsdv's Agent is one of them; a Claude the Agent started has a shell in between.
+///
+/// Example: "4242" whose parent is 4100 -> [4242, 4100]; "" (Codex, older Claude) -> [].
+fn claude_pids(claude_pid: &str) -> Vec<u32> {
+    let Ok(pid) = claude_pid.trim().parse::<u32>() else {
+        return Vec::new();
+    };
+    std::iter::once(pid)
+        .chain(crate::process_parent::parent_pid(pid))
+        .collect()
+}
+
 /// 通过 app hook socket/pipe 直接通知 GUI 状态变化。
 fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, payload: &Value) {
     let status = match status {
@@ -134,6 +166,10 @@ fn notify_agent_status(agent_id: &str, workspace_dir: &str, status: HookStatus, 
         "workspace": workspace_dir,
         "status": status,
         "session_id": payload.get("session_id").and_then(Value::as_str).unwrap_or(""),
+        // Lets gsdv drop reports from an older process of the same slot.
+        "launch": env::var(crate::terminal_launch::AGENT_LAUNCH_ENV).unwrap_or_default(),
+        // Lets gsdv tell its Claude from a `claude -p` that Claude ran in its shell.
+        "agent_pids": claude_pids(&env::var(crate::terminal_launch::CLAUDE_PID_ENV).unwrap_or_default()),
     });
     // Claude's user message of a new turn: the plain agent's `ok` check reads it (2.11).
     if payload.get("hook_event_name").and_then(Value::as_str) == Some("UserPromptSubmit")

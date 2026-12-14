@@ -105,7 +105,7 @@ impl WorkspaceController {
     /// 应用 socket 直达的 Agent 状态变化。
     pub fn apply_agent_status_hook_data(&mut self, status: AgentStatusHookData) {
         // Old globally installed hooks can still send classic status from NMK processes.
-        // These scoped ids must never replace the classic workspace session through cwd fallback.
+        // NMK nodes report through their own socket; these scoped ids feed nothing here.
         if self
             .workspace
             .slots
@@ -117,6 +117,24 @@ impl WorkspaceController {
                     && self.workspace.nmk_node_exists(index, &status.agent_id)
             })
         {
+            return;
+        }
+        // Only the slot's current process may report: a replaced process that still runs (or
+        // is still exiting), or a CLI the Agent ran in its shell, must not overwrite the session
+        // the slot resumes next.
+        if let Some((index, slot)) = self.agent_slot_by_agent_id(&status.agent_id)
+            && !self.workspace.slots[index]
+                .terminals
+                .agents
+                .get(&slot)
+                .map_or(status.launch.is_empty(), |host| {
+                    host.accepts_report(&status.launch, &status.agent_pids)
+                })
+        {
+            hook::hook_info(format_args!(
+                "agent.status ignored launch={} pids={:?} agent={}",
+                status.launch, status.agent_pids, status.agent_id
+            ));
             return;
         }
         let activity = workspace_activity_from_hook_status(&status.status);
@@ -139,7 +157,6 @@ impl WorkspaceController {
             }
             crate::data::WorkspaceActivity::Error | crate::data::WorkspaceActivity::Unknown => {}
         }
-        let normalized_workspace = workspace_path.canonicalize().unwrap_or(workspace_path);
         let mut render_changed = false;
         let mut session_changed = false;
         let mut workflow_sidecars = BTreeSet::new();
@@ -171,12 +188,7 @@ impl WorkspaceController {
                 }
                 continue;
             }
-            let workspace_matches = workspace
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| workspace.path.clone())
-                == normalized_workspace;
-            if workspace.agent_id != status.agent_id && !workspace_matches {
+            if workspace.agent_id != status.agent_id {
                 continue;
             }
             if workspace.activity != activity {
@@ -201,6 +213,26 @@ impl WorkspaceController {
             self.sync_spotlight_hook_activity(&status.agent_id, activity);
             self.request_app_repaint();
         }
+    }
+    /// The workspace and slot whose Agent has this hook id.
+    ///
+    /// Example: the main Agent of workspace 1 -> Some((1, Main)); an unknown id -> None.
+    fn agent_slot_by_agent_id(&self, agent_id: &str) -> Option<(usize, AgentSlotId)> {
+        self.workspace
+            .slots
+            .iter()
+            .map(|slot| &slot.data)
+            .enumerate()
+            .find_map(|(index, workspace)| {
+                if workspace.agent_id == agent_id {
+                    return Some((index, AgentSlotId::Main));
+                }
+                workspace
+                    .subagents
+                    .iter()
+                    .find(|subagent| subagent.agent_id == agent_id)
+                    .map(|subagent| (index, AgentSlotId::Subagent(subagent.id.clone())))
+            })
     }
     /// Handles commands requested from the Agent tab context menu.
     pub fn handle_agent_tab_action(&mut self, action: AgentTabAction) {

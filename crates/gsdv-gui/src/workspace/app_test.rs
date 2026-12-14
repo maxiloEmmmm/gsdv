@@ -1602,6 +1602,8 @@ fn agent_status_hook_data_updates_main_agent_without_file_refresh() {
         status: "busy".to_string(),
         session_id: "session-main".to_string(),
         prompt: None,
+        launch: String::new(),
+        agent_pids: Vec::new(),
     });
 
     assert_eq!(
@@ -1652,11 +1654,76 @@ fn agent_status_hook_data_updates_subagent_without_file_refresh() {
         status: "idle".to_string(),
         session_id: "session-sub".to_string(),
         prompt: None,
+        launch: String::new(),
+        agent_pids: Vec::new(),
     });
 
     let subagent = &app.ctl.workspace.slots[0].data.subagents[0];
     assert_eq!(subagent.activity, WorkspaceActivity::Idle);
     assert_eq!(subagent.session_id.as_deref(), Some("session-sub"));
+}
+
+/// Only the slot's current process may report: an older launch, a report without a launch once
+/// the slot was launched, and another agent id in the same workspace all change nothing.
+#[test]
+fn agent_status_hook_data_accepts_only_the_current_launch_of_its_agent() {
+    let mut workspace = test_workspace();
+    workspace.path = app_test_root("agent_status_launch");
+    workspace.agent_id = "agent-main".to_string();
+    let mut app = GsdvGuiApp::from(InitialGuiData {
+        focus_filter_enabled: false,
+        spotlight_agents: BTreeMap::new(),
+        spotlight_rank_mode: false,
+        active_workspace: 0,
+        workspaces: vec![workspace],
+        rail_collapsed: false,
+        store_error: None,
+    });
+    let path = app.ctl.workspace.slots[0].data.path.display().to_string();
+    let report = |agent_id: &str, launch: &str, session_id: &str| AgentStatusHookData {
+        agent_id: agent_id.to_string(),
+        workspace: path.clone(),
+        status: "busy".to_string(),
+        session_id: session_id.to_string(),
+        prompt: None,
+        launch: launch.to_string(),
+        agent_pids: Vec::new(),
+    };
+    let older = app.ctl.workspace.slots[0]
+        .terminals
+        .agents
+        .entry(AgentSlotId::Main)
+        .or_default()
+        .begin_launch();
+    let current = app.ctl.workspace.slots[0]
+        .terminals
+        .agents
+        .entry(AgentSlotId::Main)
+        .or_default()
+        .begin_launch();
+
+    app.ctl
+        .apply_agent_status_hook_data(report("agent-main", &older, "session-old"));
+    app.ctl
+        .apply_agent_status_hook_data(report("agent-main", "", "session-unlabeled"));
+    app.ctl
+        .apply_agent_status_hook_data(report("agent-elsewhere", "", "session-same-path"));
+    assert_eq!(app.ctl.workspace.slots[0].data.session_id, None);
+    assert_eq!(
+        app.ctl.workspace.slots[0].data.activity,
+        WorkspaceActivity::Unknown
+    );
+
+    app.ctl
+        .apply_agent_status_hook_data(report("agent-main", &current, "session-current"));
+    assert_eq!(
+        app.ctl.workspace.slots[0].data.session_id.as_deref(),
+        Some("session-current")
+    );
+    assert_eq!(
+        app.ctl.workspace.slots[0].data.activity,
+        WorkspaceActivity::Busy
+    );
 }
 
 /// Verifies Agent tab local handling does not steal base route shortcuts.

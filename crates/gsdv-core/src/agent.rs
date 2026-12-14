@@ -91,16 +91,24 @@ impl AgentIntegration for CodexIntegration {
         "codex"
     }
 
+    /// Codex CLI args for one gsdv terminal. Example: Some("t1") ->
+    /// `--no-daemon resume --dangerously-bypass-approvals-and-sandbox t1`.
+    ///
+    /// `--no-daemon` keeps the session in this process: Codex 0.174+ otherwise runs it in the
+    /// user's shared background server, whose hooks get that server's environment (no
+    /// `GSDV_AGENT_ID`), so gsdv never learns the session id and a later Resume starts anew.
     fn args(&self, session_id: Option<&str>) -> Vec<String> {
+        let mut args = vec!["--no-daemon".to_string()];
         if let Some(session_id) = session_id.filter(|value| !value.is_empty()) {
-            vec![
+            args.extend([
                 "resume".to_string(),
                 "--dangerously-bypass-approvals-and-sandbox".to_string(),
                 session_id.to_string(),
-            ]
+            ]);
         } else {
-            vec!["--dangerously-bypass-approvals-and-sandbox".to_string()]
+            args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
         }
+        args
     }
 }
 

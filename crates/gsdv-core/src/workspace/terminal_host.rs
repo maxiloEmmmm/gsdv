@@ -48,6 +48,9 @@ pub struct WorkspaceTerminalHost {
     pub activity: WorkspaceActivity,
     pub helix_spec: Option<HelixLaunchSpec>,
     pub launched_with_resume: bool,
+    /// Launch id this Agent slot process got (`GSDV_AGENT_LAUNCH`), e.g. Some("4242-7"); None for
+    /// NMK nodes, shells and Helix.
+    pub launch_id: Option<String>,
     pub backend: TerminalBackend,
     /// Pending input for an NMK CLI that has not yet installed its terminal mode.
     startup_input: Vec<NodeTerminalInput>,
@@ -168,9 +171,8 @@ impl WorkspaceTerminalHost {
             env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
             match workspace.agent_kind {
                 AgentKind::Codex => {
-                    // The daemon belongs to the user's other Codex sessions. An embedded
-                    // server inherits this node's socket, capability, and working directory.
-                    args.splice(0..0, ["--no-daemon".to_owned()]);
+                    // `--no-daemon` comes from `CodexIntegration::args`: the embedded server
+                    // inherits this node's socket, capability, and working directory.
                     if agent_session_id.is_none() {
                         args.splice(
                             0..0,
@@ -270,6 +272,7 @@ impl WorkspaceTerminalHost {
                 remote_output_tx: remote_output_tx.clone(),
                 tui_output_tx: tui_output_tx.clone(),
                 initial_history,
+                runtime: runtime_handle.clone(),
             },
             env,
         )?;
@@ -327,6 +330,7 @@ impl WorkspaceTerminalHost {
             activity: workspace.activity,
             helix_spec: None,
             launched_with_resume,
+            launch_id: workspace.launch_id.clone(),
             backend,
             runtime_state,
             runtime_theme_mode,
@@ -372,6 +376,7 @@ impl WorkspaceTerminalHost {
                 remote_output_tx: remote_output_tx.clone(),
                 tui_output_tx: tui_output_tx.clone(),
                 initial_history: None,
+                runtime: runtime_handle.clone(),
             },
             terminal_env(workspace, TerminalSurfaceKind::Helix, network_settings),
         )?;
@@ -402,6 +407,7 @@ impl WorkspaceTerminalHost {
             activity: WorkspaceActivity::Unknown,
             helix_spec: Some(spec),
             launched_with_resume: false,
+            launch_id: None,
             backend,
             runtime_state,
             runtime_theme_mode,
@@ -662,7 +668,21 @@ pub struct TerminalBackend {
     repaint_enabled: Arc<AtomicBool>,
     /// 终端本地动画和 PTY 事件共用的 FPS 控制器。
     wake: TerminalWake,
+    /// What ends the child when this terminal closes: the PTY reader thread and the runtime the
+    /// stop runs on; taken by the first shutdown. Off Unix alacritty's hangup is all there is.
+    #[cfg(unix)]
+    child_stop: Option<(PtyReader, Handle)>,
+    /// Pid of the program started in the PTY (a session leader, so also its process group).
+    #[cfg(unix)]
+    child_pid: u32,
 }
+
+/// PTY reader thread of one terminal; it returns the event loop that owns the PTY and its child.
+#[cfg(unix)]
+type PtyReader = std::thread::JoinHandle<(
+    EventLoop<tty::Pty, TerminalEventProxy>,
+    alacritty_terminal::event_loop::State,
+)>;
 
 impl Drop for TerminalBackend {
     fn drop(&mut self) {
@@ -701,6 +721,8 @@ struct BackendSettings {
     tui_output_tx: watch::Sender<u64>,
     /// 子进程输出前先写入模拟器的历史文本快照。
     initial_history: Option<String>,
+    /// Runtime that ends the child after the terminal closes.
+    runtime: Handle,
 }
 
 /// Minimal terminal dimensions implementation accepted by alacritty.
@@ -1890,6 +1912,8 @@ impl TerminalBackend {
         let runtime_size = Arc::new(Mutex::new(size));
         let pty = tty::new(&pty_config, size.into(), id)?;
         #[cfg(unix)]
+        let child_pid = pty.child().id();
+        #[cfg(unix)]
         let startup_tty = settings
             .check_input_mode
             .then(|| pty.file().try_clone().map(Arc::new))
@@ -1916,11 +1940,18 @@ impl TerminalBackend {
         }
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
-        let _pty_thread = event_loop.spawn();
+        let pty_thread = event_loop.spawn();
+        // Off Unix the thread is detached: alacritty hangs up the child when it ends.
+        #[cfg(not(unix))]
+        drop((pty_thread, settings.runtime));
 
         Ok(Self {
             #[cfg(unix)]
             startup_tty,
+            #[cfg(unix)]
+            child_stop: Some((pty_thread, settings.runtime)),
+            #[cfg(unix)]
+            child_pid,
             id,
             term,
             notifier,
@@ -1958,9 +1989,16 @@ impl TerminalBackend {
             .map_err(|_| "agent terminal input channel is closed".to_string())
     }
 
-    /// host drop 时通知 PTY reader 退出。
-    fn shutdown(&self) {
+    /// Stop the PTY reader and make sure the child ends, on host drop or a user stop.
+    ///
+    /// Example: a child that ignores SIGHUP -> its group gets SIGKILL 2 s later; a second call
+    /// does nothing.
+    fn shutdown(&mut self) {
         let _ = self.notifier.0.send(Msg::Shutdown);
+        #[cfg(unix)]
+        if let Some((reader, runtime)) = self.child_stop.take() {
+            crate::pty_reaper::reap(&runtime, self.child_pid, reader);
+        }
     }
 
     /// 应用已经计算好的 terminal 尺寸。
@@ -2233,6 +2271,16 @@ impl WorkspaceTerminalHost {
 
     pub fn launched_with_resume(&self) -> bool {
         self.launched_with_resume
+    }
+
+    /// Pid of the program this terminal started, e.g. the Agent CLI; None off Unix.
+    ///
+    /// Example: a host running `claude` as pid 4242 -> Some(4242).
+    pub fn child_pid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        return Some(self.backend.child_pid);
+        #[cfg(not(unix))]
+        return None;
     }
 
     pub fn has_exited(&self) -> bool {
