@@ -19,6 +19,7 @@ fn controller() -> WorkspaceController {
             focus_filter_enabled: false,
             spotlight_agents: BTreeMap::new(),
             spotlight_rank_mode: false,
+            store_error: None,
         },
         crate::agent::AgentLaunchConfig::default(),
         ThemeMode::Light,

@@ -10,6 +10,7 @@ fn app_with_workspace() -> GsdvGuiApp {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,

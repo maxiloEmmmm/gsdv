@@ -8,6 +8,9 @@ pub enum AppEvent {
     NmkPresentation(Presentation),
     /// Report asynchronous snapshot completion, e.g. ENOSPC -> pause workflow dispatch.
     WorkspaceStoreSaved(Result<(), String>),
+    /// The store file could not be read at start: it is kept as is and nothing is saved this
+    /// session, e.g. "~/.gsdv/store: unknown variant `merged` … at line 3 column 20".
+    StoreUnreadable(String),
     /// Change the desktop layout in drain, e.g. choose Spotlight from the rail.
     SetSpotlight(bool),
     /// Reorder the Spotlight list in drain, as a leader change can navigate to another workspace.

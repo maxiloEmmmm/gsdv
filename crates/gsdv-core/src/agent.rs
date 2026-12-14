@@ -234,7 +234,8 @@ impl AgentLaunchConfig {
         if !config.kind_explicit {
             config.kind = crate::data::load_default_agent_kind().unwrap_or_else(|| {
                 let kind = crate::workspace::model::default_agent_kind_from_available_commands();
-                crate::data::save_default_agent_kind(kind);
+                // An unreadable store refuses the write and is reported once at start.
+                let _ = crate::data::save_default_agent_kind(kind);
                 kind
             });
         }

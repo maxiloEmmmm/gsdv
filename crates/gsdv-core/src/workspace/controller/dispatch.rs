@@ -519,6 +519,10 @@ impl WorkspaceController {
             AppEvent::Nmk(event) => self.workspace.handle(event),
             AppEvent::NmkPresentation(event) => self.apply_nmk_presentation(event),
             AppEvent::WorkspaceStoreSaved(result) => self.workspace_store_saved(result),
+            AppEvent::StoreUnreadable(reason) => {
+                self.store_unreadable = Some(reason);
+                self.mark_render_dirty();
+            }
             AppEvent::RequestLocalImage { path, gallery } => {
                 self.request_local_image(path, gallery);
             }

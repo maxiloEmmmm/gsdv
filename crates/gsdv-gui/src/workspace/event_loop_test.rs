@@ -194,6 +194,7 @@ fn sim_app(sim: &EframeSim) -> GsdvGuiApp {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     // 不读用户设置里的番茄钟等定时功能，只保留确定的帧率。
     app.ctl.runtime_settings = RuntimeSettings {
@@ -420,6 +421,7 @@ fn expired_toasts_are_removed_by_event_not_by_paint() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "old".into(),

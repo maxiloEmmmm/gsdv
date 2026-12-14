@@ -61,7 +61,7 @@ fn default_agent_kind_round_trips_through_store() {
 
     assert_eq!(load_default_agent_kind(), None);
 
-    save_default_agent_kind(AgentKind::Claude);
+    save_default_agent_kind(AgentKind::Claude).unwrap();
 
     assert_eq!(load_default_agent_kind(), Some(AgentKind::Claude));
 
@@ -167,7 +167,7 @@ fn theme_mode_round_trips_through_store() {
 
     assert_eq!(load_theme_mode(), None);
 
-    save_theme_mode(ThemeMode::Light);
+    save_theme_mode(ThemeMode::Light).unwrap();
 
     assert_eq!(load_theme_mode(), Some(ThemeMode::Light));
 
@@ -189,7 +189,7 @@ fn app_language_round_trips_through_store() {
 
     assert_eq!(load_app_language(), AppLanguage::English);
 
-    save_app_language(AppLanguage::Japanese);
+    save_app_language(AppLanguage::Japanese).unwrap();
 
     assert_eq!(load_app_language(), AppLanguage::Japanese);
 
@@ -235,7 +235,7 @@ fn font_settings_round_trips_through_store() {
             fallback_system_path: None,
         },
     };
-    save_font_settings(&settings);
+    save_font_settings(&settings).unwrap();
 
     assert_eq!(load_font_settings(), settings);
 
@@ -379,7 +379,7 @@ fn network_settings_round_trip_through_store() {
         no_proxy: "example.com 127.0.0.1/8,.internal".to_string(),
         mirror_proxy_protocol: false,
     };
-    save_network_settings(&settings);
+    save_network_settings(&settings).unwrap();
 
     let loaded = load_network_settings();
     assert_eq!(loaded, settings);
@@ -432,7 +432,7 @@ fn network_settings_preserve_local_proxy() {
         no_proxy: String::new(),
         mirror_proxy_protocol: false,
     };
-    save_network_settings(&settings);
+    save_network_settings(&settings).unwrap();
 
     let loaded = load_network_settings();
 
@@ -986,32 +986,65 @@ fn atomic_store_write_respects_read_only_store() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// 坏 store 以前被静默当成空 store，下一次保存就清空所有 workspace；现在先留副本。
+/// 读不了的 store（这里是旧台账：字符串形式的 `waits_for` 与 `"merged"`）保持原样：载入、设置保存、
+/// workspace 保存之后文件逐字节不变，两种保存都返回 Err，`store_error` 带路径与行列；目录里不多出副本。
 #[test]
-fn unparsable_store_is_backed_up_before_it_can_be_overwritten() {
+fn unreadable_store_is_kept_byte_identical_and_every_save_is_refused() {
     let _guard = ENV_LOCK.lock().unwrap();
-    let root = test_root("corrupt_store");
+    let root = test_root("unreadable_store");
+    let workspace = root.join("ws");
+    fs::create_dir_all(&workspace).unwrap();
     let store = root.join("store");
-    fs::write(&store, "{\"active\":0,\"workspaces\":[{\"path\":").unwrap();
+    let change = serde_json::json!({
+        "source_n": "n-ws", "manager": "m1", "kind": "development", "text": "old",
+        "workers": ["k1"], "results": {"k1": "done"},
+        "merges": {"k1": {"merged": {"files": ["a.rs"]}}},
+        "blocks": [{"id": 1, "action": "land", "reason": "wait", "since": 0, "waits_for": "c7"}]
+    });
+    let original = serde_json::to_string_pretty(&serde_json::json!({
+        "active": 0, "theme_mode": "dark",
+        "workspaces": [{"path": workspace, "nmk": {"enabled": true, "changes": {"c1": change}}}]
+    }))
+    .unwrap();
+    fs::write(&store, &original).unwrap();
     unsafe {
         env::set_var("GSDV_STORE_PATH", &store);
     }
+
     let data = load_initial_gui_data(AgentKind::Codex);
+    let settings = save_theme_mode(ThemeMode::Light);
+    let mut open = test_workspace_data(workspace.clone(), None, Vec::new());
+    open.session_id = Some("session-new".into());
+    let workspaces = save_workspace_store_and_defaults(
+        &[open],
+        0,
+        false,
+        false,
+        &BTreeMap::new(),
+        false,
+        &BTreeMap::new(),
+        None,
+    );
     unsafe {
         env::remove_var("GSDV_STORE_PATH");
     }
+
     assert!(data.workspaces.is_empty());
-    let backups: Vec<_> = fs::read_dir(&root)
+    let reason = data.store_error.expect("the reason is reported");
+    assert!(reason.contains(&store.display().to_string()), "{reason}");
+    assert!(
+        reason.contains("line") && reason.contains("column"),
+        "{reason}"
+    );
+    assert!(settings.is_err(), "the settings save wrote the store");
+    assert!(workspaces.is_err(), "the workspace save wrote the store");
+    assert_eq!(fs::read_to_string(&store).unwrap(), original);
+    let names: Vec<_> = fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("store.corrupt-"))
+        .filter(|name| name.starts_with("store"))
         .collect();
-    assert_eq!(backups.len(), 1, "{backups:?}");
-    assert!(
-        fs::read_to_string(root.join(&backups[0]))
-            .unwrap()
-            .contains("workspaces")
-    );
+    assert_eq!(names, ["store"], "no copy beside the kept file");
     let _ = fs::remove_dir_all(root);
 }
 

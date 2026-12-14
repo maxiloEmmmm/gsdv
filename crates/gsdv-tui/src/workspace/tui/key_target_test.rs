@@ -67,6 +67,7 @@ fn app_with_two_columns(tag: &str) -> (WorkspaceApp, AgentTarget, AgentTarget) {
         focus_filter_enabled: false,
         spotlight_agents: spotlight,
         spotlight_rank_mode: false,
+        store_error: None,
     };
     let mut app = WorkspaceApp::new(data, AgentLaunchConfig::default());
     app.set_tui_page(Page::Agents);

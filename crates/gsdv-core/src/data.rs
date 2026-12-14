@@ -327,6 +327,9 @@ pub struct InitialGuiData {
     pub spotlight_agents: BTreeMap<String, u8>,
     /// Whether spotlight follows the first Agent whenever ordering changes.
     pub spotlight_rank_mode: bool,
+    /// Why the store file could not be read, with its path and the parser's line and column;
+    /// the file is then kept as is and nothing is saved this session.
+    pub store_error: Option<String>,
 }
 
 /// 应用界面语言，适用于全局 GUI 文案切换。
@@ -806,8 +809,15 @@ struct OutlineFavoritesFile {
     favorites: BTreeSet<PathBuf>,
 }
 
+/// Restore the rail from the store; an unreadable store starts empty and says why.
+///
+/// Example: store with workspace /a -> workspaces [/a], store_error None; store with an old
+/// `"merged"` status -> workspaces [], store_error Some("…/store: unknown variant `merged` …").
 pub fn load_initial_gui_data(default_agent_kind: AgentKind) -> InitialGuiData {
-    let stored = load_store();
+    let (stored, store_error) = match read_store() {
+        Ok(stored) => (stored, None),
+        Err(reason) => (StoreFile::default(), Some(reason)),
+    };
     let workspaces = stored
         .workspaces
         .into_iter()
@@ -850,6 +860,7 @@ pub fn load_initial_gui_data(default_agent_kind: AgentKind) -> InitialGuiData {
         focus_filter_enabled: stored.focus_filter_enabled,
         spotlight_agents,
         spotlight_rank_mode: stored.spotlight_rank_mode,
+        store_error,
     }
 }
 
@@ -1066,112 +1077,55 @@ pub fn stable_path_hash(path: &Path) -> String {
     format!("{:x}", stable_state_key(path))
 }
 
-pub fn save_default_agent_kind(agent_kind: AgentKind) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.default_agent_kind = Some(agent_kind);
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+/// Saves the agent a new workspace starts with, e.g. Claude.
+///
+/// Example: `save_default_agent_kind(Claude)` -> store `default_agent_kind: "claude"`; unreadable store -> Err.
+pub fn save_default_agent_kind(agent_kind: AgentKind) -> std::io::Result<()> {
+    update_store(|store| store.default_agent_kind = Some(agent_kind))
 }
 
-pub fn save_theme_mode(theme_mode: ThemeMode) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.theme_mode = Some(theme_mode);
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+/// Saves the app theme.
+///
+/// Example: `save_theme_mode(Dark)` -> store `theme_mode: "dark"`; unreadable store -> Err.
+pub fn save_theme_mode(theme_mode: ThemeMode) -> std::io::Result<()> {
+    update_store(|store| store.theme_mode = Some(theme_mode))
 }
 
 /// 保存所有 workspace 共享的界面语言。
-pub fn save_app_language(language: AppLanguage) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.language = language;
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+///
+/// 例：`save_app_language(Chinese)` -> store `language: "chinese"`；store 读不了 -> Err。
+pub fn save_app_language(language: AppLanguage) -> std::io::Result<()> {
+    update_store(|store| store.language = language)
 }
 
 /// 保存全局 outline 收藏，适用于 Home Root 下的 Markdown。
-pub fn save_global_outline_favorites(favorites: &BTreeSet<PathBuf>) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.outline_global_favorites = favorites.clone();
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+///
+/// 例：`{~/notes.md}` -> store `outline_global_favorites`；store 读不了 -> Err。
+pub fn save_global_outline_favorites(favorites: &BTreeSet<PathBuf>) -> std::io::Result<()> {
+    update_store(|store| store.outline_global_favorites = favorites.clone())
 }
 
-pub fn save_network_settings(network_settings: &NetworkSettings) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.network_settings = network_settings.clone();
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+/// Saves the proxy settings shared by every workspace.
+///
+/// Example: proxy `http://p:8080` -> store `network_settings.proxy`; unreadable store -> Err.
+pub fn save_network_settings(network_settings: &NetworkSettings) -> std::io::Result<()> {
+    update_store(|store| store.network_settings = network_settings.clone())
 }
 
 /// Saves runtime behavior knobs shared across all workspaces.
-pub fn save_runtime_settings(runtime_settings: &RuntimeSettings) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.runtime_settings = sanitize_runtime_settings(runtime_settings.clone());
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+///
+/// Example: max_frame_rate 45 -> store `runtime_settings.max_frame_rate: 45`; unreadable store -> Err.
+pub fn save_runtime_settings(runtime_settings: &RuntimeSettings) -> std::io::Result<()> {
+    update_store(|store| {
+        store.runtime_settings = sanitize_runtime_settings(runtime_settings.clone())
+    })
 }
 
-pub fn save_font_settings(font_settings: &FontSettings) {
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = load_store();
-    store.font_settings = font_settings.clone();
-    if let Ok(content) = serde_json::to_string_pretty(&store) {
-        let _ = write_file_atomic(&path, &content);
-    }
+/// Saves terminal, editor and preview fonts.
+///
+/// Example: terminal 13pt -> store `font_settings.terminal.size: 13.0`; unreadable store -> Err.
+pub fn save_font_settings(font_settings: &FontSettings) -> std::io::Result<()> {
+    update_store(|store| store.font_settings = font_settings.clone())
 }
 
 /// Clamps loaded runtime settings so old or edited stores cannot disable UI wakeups.
@@ -1273,18 +1227,44 @@ pub(crate) fn save_workspace_store_and_defaults(
     pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
     defaults: Option<&super::nmk_model::NmkDefaults>,
 ) -> std::io::Result<()> {
-    let _guard = store_write_guard();
-    let path = gsdv_store_path()
-        .ok_or_else(|| std::io::Error::other("workspace store path unavailable"))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    update_store(|store| {
+        let existing_store = std::mem::take(store);
+        *store = workspace_store_snapshot(
+            existing_store,
+            workspaces,
+            active,
+            rail_collapsed,
+            focus_filter_enabled,
+            spotlight_agents,
+            spotlight_rank_mode,
+            pending_closed_nmk,
+            defaults,
+        );
+    })?;
+    for workspace in workspaces {
+        save_workspace_subagents(workspace);
+        save_workspace_outline_favorites(&workspace.path, &workspace.outline_favorites);
+        let _ = save_workspace_recent_markdowns(&workspace.path, &workspace.recent_markdowns);
     }
-    // Preserve archives on read failure: writing a default snapshot here could destroy closed sessions.
-    let existing_store: StoreFile = match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).map_err(std::io::Error::other)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoreFile::default(),
-        Err(error) => return Err(error),
-    };
+    Ok(())
+}
+
+/// The store after a workspace save: rail state and open workspaces from memory, everything
+/// else (settings, closed NMK ledgers not reopened) kept from the file.
+///
+/// Example: file {theme: dark, workspaces: [a]} + open [b] -> {theme: dark, workspaces: [b]}.
+#[allow(clippy::too_many_arguments)]
+fn workspace_store_snapshot(
+    existing_store: StoreFile,
+    workspaces: &[WorkspaceViewData],
+    active: usize,
+    rail_collapsed: bool,
+    focus_filter_enabled: bool,
+    spotlight_agents: &BTreeMap<String, u8>,
+    spotlight_rank_mode: bool,
+    pending_closed_nmk: &BTreeMap<PathBuf, std::sync::Arc<super::nmk_model::NmkState>>,
+    defaults: Option<&super::nmk_model::NmkDefaults>,
+) -> StoreFile {
     let mut closed_nmk = existing_store.closed_nmk;
     closed_nmk.extend(
         pending_closed_nmk
@@ -1294,7 +1274,7 @@ pub(crate) fn save_workspace_store_and_defaults(
     for workspace in workspaces {
         closed_nmk.remove(&workspace.path);
     }
-    let store = StoreFile {
+    StoreFile {
         nmk_defaults: defaults.cloned().unwrap_or(existing_store.nmk_defaults),
         closed_nmk,
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
@@ -1335,15 +1315,7 @@ pub(crate) fn save_workspace_store_and_defaults(
                 attached_outline_dirs: workspace.attached_outline_dirs.clone(),
             })
             .collect(),
-    };
-    let content = serde_json::to_string_pretty(&store).map_err(std::io::Error::other)?;
-    write_file_atomic(&path, &content)?;
-    for workspace in workspaces {
-        save_workspace_subagents(workspace);
-        save_workspace_outline_favorites(&workspace.path, &workspace.outline_favorites);
-        let _ = save_workspace_recent_markdowns(&workspace.path, &workspace.recent_markdowns);
     }
-    Ok(())
 }
 
 /// 将 subagent 数据保存到 workspace 独立 sidecar 文件。
@@ -2321,43 +2293,73 @@ fn stable_state_key(path: &Path) -> u64 {
     hasher.finish()
 }
 
+/// Read the store for a getter: an unreadable file (see [`read_store`]) gives defaults and is
+/// logged once per path; writes never use this, they go through [`update_store`].
+///
+/// Example: store `{"theme_mode":"dark"}` -> theme Dark; `{"workspaces":[{"nmk":{…"merged"…}}]}` -> defaults.
 fn load_store() -> StoreFile {
-    let Some(path) = gsdv_store_path() else {
-        return StoreFile::default();
-    };
-    let Ok(content) = fs::read_to_string(&path) else {
-        return StoreFile::default();
-    };
-    match serde_json::from_str(&content) {
-        Ok(store) => store,
-        Err(_) => {
-            // 读到坏 store（手改出错、旧版本非原子写到一半）时下一次保存会用默认值覆盖它：
-            // 先留一份副本，workspace 列表与设置还能手工找回。
-            if !content.trim().is_empty() {
-                backup_corrupt_store(&path, &content);
-            }
-            StoreFile::default()
-        }
-    }
+    read_store().unwrap_or_default()
 }
 
-/// 把无法解析的 store 复制到 `store.corrupt-<unix 秒>`（每个进程每个路径只备份一次）。
-fn backup_corrupt_store(path: &Path, content: &str) -> Option<PathBuf> {
-    static BACKED_UP: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-    {
-        let mut backed_up = BACKED_UP.lock().ok()?;
-        if !backed_up
-            .get_or_insert_with(HashSet::new)
-            .insert(path.to_path_buf())
-        {
-            return None;
+/// Strictly read the store file: a missing path or file, or one holding only whitespace, is an
+/// empty store; any other read or parse failure is Err with the path and the parser's reason
+/// (line and column), logged once per path for the process.
+///
+/// Example: `{"workspaces":[{"path":` -> Err("…/store: EOF while parsing a value at line 1 column 28").
+fn read_store() -> Result<StoreFile, String> {
+    let Some(path) = gsdv_store_path() else {
+        return Ok(StoreFile::default());
+    };
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StoreFile::default());
         }
+        Err(error) => return Err(store_unreadable(&path, &error.to_string())),
+    };
+    if content.trim().is_empty() {
+        return Ok(StoreFile::default());
     }
-    let secs = now_ms() / 1000;
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let backup = path.with_file_name(format!("{name}.corrupt-{secs}"));
-    fs::write(&backup, content).ok()?;
-    Some(backup)
+    serde_json::from_str(&content).map_err(|error| store_unreadable(&path, &error.to_string()))
+}
+
+/// Format why the store cannot be read and log it once per path for the process.
+///
+/// Example: (~/.gsdv/store, "unknown variant `merged` … at line 3 column 20") ->
+/// "~/.gsdv/store: unknown variant `merged` … at line 3 column 20".
+fn store_unreadable(path: &Path, reason: &str) -> String {
+    static LOGGED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    let message = format!("{}: {reason}", path.display());
+    let first = LOGGED
+        .lock()
+        .map(|mut logged| {
+            logged
+                .get_or_insert_with(HashSet::new)
+                .insert(path.to_path_buf())
+        })
+        .unwrap_or(false);
+    if first {
+        log::error!("store unreadable, kept as is and never saved this session: {message}");
+    }
+    message
+}
+
+/// The only writer of the store file: read it strictly, apply `edit`, write it atomically.
+/// A file that cannot be read is left byte-for-byte untouched and the edit is refused, so no
+/// save can put defaults over a store this version does not understand.
+///
+/// Example: theme save on a store with an old `"merged"` ledger status -> Err(reason), file unchanged.
+fn update_store(edit: impl FnOnce(&mut StoreFile)) -> std::io::Result<()> {
+    let _guard = store_write_guard();
+    let path = gsdv_store_path()
+        .ok_or_else(|| std::io::Error::other("workspace store path unavailable"))?;
+    let mut store = read_store().map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    edit(&mut store);
+    let content = serde_json::to_string_pretty(&store).map_err(std::io::Error::other)?;
+    write_file_atomic(&path, &content)
 }
 
 /// 原子写文件：写同目录临时文件、fsync 后 rename 覆盖。
