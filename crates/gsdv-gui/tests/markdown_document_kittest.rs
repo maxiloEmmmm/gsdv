@@ -47,10 +47,7 @@ fn outline_and_workspace_switch_documents_and_reload_keeps_the_cursor() {
     std::fs::write(beta.join("README.md"), "# Beta 2222\n").unwrap();
     sandbox.stub("codex", "#!/bin/sh\nexec cat >/dev/null\n");
     sandbox.stub("claude", "#!/bin/sh\nexec cat >/dev/null\n");
-    let workspace = |path: &std::path::Path, id: &str| {
-        json!({"path": path, "agent_kind": "codex", "agent_id": id,
-               "selected_file": "README.md"})
-    };
+    let workspace = |path: &std::path::Path, id: &str| json!({"path": path, "agent_kind": "codex", "agent_id": id});
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},

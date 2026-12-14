@@ -48,8 +48,7 @@ fn preview_with_200_inline_formulas_keeps_steady_frames() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "mathperf",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "mathperf"}]
     }));
 
     let mut gui = sandbox.launch_wgpu_system_fonts();

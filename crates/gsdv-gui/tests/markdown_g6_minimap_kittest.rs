@@ -206,8 +206,7 @@ fn write_graph(sandbox: &Sandbox, workspace: &std::path::Path) {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": workspace, "agent_kind": "codex", "agent_id": "g6mini",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": workspace, "agent_kind": "codex", "agent_id": "g6mini"}]
     }));
 }
 
