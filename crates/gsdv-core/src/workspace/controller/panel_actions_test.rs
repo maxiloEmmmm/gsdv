@@ -1,5 +1,6 @@
 //! Tests for the bounded Markdown read and data-URL write used by Live Panels.
 use super::*;
+#[cfg(unix)]
 use crate::hook;
 use std::fs;
 

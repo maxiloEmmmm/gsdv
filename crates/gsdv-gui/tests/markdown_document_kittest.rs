@@ -2,6 +2,10 @@
 //! file, bold closes beside full-width CJK punctuation, formulas are typeset in place of their
 //! source, and a reload of the open file keeps the editor cursor.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

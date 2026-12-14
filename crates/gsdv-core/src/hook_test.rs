@@ -1,8 +1,10 @@
 use super::*;
 
-/// 测试用临时目录（结束时删除）。
+/// 测试用临时目录（结束时删除）；只有 Unix 的权限与链接测试用它。
+#[cfg(unix)]
 struct TestDir(PathBuf);
 
+#[cfg(unix)]
 impl TestDir {
     fn new(name: &str) -> Self {
         let nanos = std::time::SystemTime::now()
@@ -22,6 +24,7 @@ impl TestDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

@@ -2,6 +2,10 @@
 //! fonts gsdv embeds (texbundle's `THIRD_PARTY.md` and every license text), so they ship with the
 //! binary and a user can read them.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

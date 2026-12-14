@@ -937,7 +937,6 @@ pub fn tour_examples(ui: &mut Ui, styled: bool) {
     if saved > 0 {
         typography(ui, TextKind::Body, format!("Saved {saved}"));
     }
-    let purple = color(0xcdc1ff);
     let frame = Frame::new()
         .fill(if use_function {
             Color32::from_rgba_unmultiplied(205, 193, 255, 204)

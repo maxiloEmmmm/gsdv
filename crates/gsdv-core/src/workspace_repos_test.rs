@@ -18,6 +18,15 @@ fn temp(name: &str) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
+/// 建指向目录 `target` 的符号链接 `link`（Windows 要开发者模式或管理员权限）。
+/// 例：`symlink_dir(root/app, root/link)` -> `root/link` 是链接。
+fn symlink_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
 /// 在 `dir` 跑一条与用户配置隔离的 git 命令。例：`git(dir, &["init", "-q"])`。
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -98,7 +107,7 @@ fn discover_skips_hidden_symlinked_and_artifact_dirs() {
     init(&root, ".cache/hidden");
     init(&root, "node_modules/dep");
     init(&root, "target/out");
-    std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+    symlink_dir(&real, &root.join("link"));
 
     let repos = discover(&root);
 

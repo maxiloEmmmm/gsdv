@@ -11,6 +11,8 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 
+// The gallery module also holds demos this test does not drive.
+#[allow(dead_code)]
 #[path = "../gallery/demos/tabs_popup.rs"]
 mod tabs_popup;
 
