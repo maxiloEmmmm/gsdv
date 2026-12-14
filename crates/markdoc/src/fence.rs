@@ -3,6 +3,20 @@
 use crate::layout;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 
+/// 只在 GUI 里绘制的围栏块（```` ```tikz ````、```` ```typst ````）在终端里代替整块的一行占位文字；
+/// 其他围栏 `None`。TUI 渲染与 Live Panel 宽度测量都按它决定，两处一致。
+///
+/// 示例：`"tikz"` -> `Some("[TikZ@gui]")`；`"typst"` -> `Some("[Typst@gui]")`；`"rust"` -> `None`。
+pub fn gui_only_placeholder(info: &str) -> Option<&'static str> {
+    if crate::tikz::is_tikz_fence(info) {
+        Some(crate::tikz::TIKZ_PLACEHOLDER)
+    } else if crate::typst::is_typst_fence(info) {
+        Some(crate::typst::TYPST_PLACEHOLDER)
+    } else {
+        None
+    }
+}
+
 /// 文档中的一个围栏代码块（未经渲染器筛选），用于宿主在后台预处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FencedSource {

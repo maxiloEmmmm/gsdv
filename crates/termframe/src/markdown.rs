@@ -1,7 +1,7 @@
 //! Markdown 转带类型的终端行（pulldown-cmark），带解析缓存。
 //!
 //! 支持标题、段落、引用、代码块、有序/无序/任务列表、链接地址、行内代码、公式（粗体 `[公式@gui]` 占位）、
-//! TikZ 图块（```` ```tikz ````，独占一行粗体 `[TikZ@gui]` 占位）、分隔线，
+//! TikZ 图块与 Typst 块（```` ```tikz ```` / ```` ```typst ````，独占一行粗体 `[TikZ@gui]` / `[Typst@gui]` 占位）、分隔线，
 //! 按显示宽度折行（宽字符不切半）。
 //!
 //! 自定义围栏块：实现 [`FencedBlockRenderer`] 可以接管指定语言的围栏代码块（例如 ```` ```chart ````），
@@ -15,7 +15,6 @@ use markdoc::events::{fix_task_items, keep_field_line_breaks, task_marker};
 use markdoc::fence::Occurrences;
 use markdoc::layout;
 use markdoc::math::MATH_PLACEHOLDER;
-use markdoc::tikz::TIKZ_PLACEHOLDER;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_width::UnicodeWidthChar;
 
@@ -232,10 +231,10 @@ fn flow_lines(
                     out.flush(kind);
                     in_code = false;
                     kind = LineKind::Body;
-                    // TikZ 图块：终端不绘制，独占一行粗体占位（规则归 markdoc::tikz）。
-                    if markdoc::tikz::is_tikz_fence(&info) {
+                    // TikZ 图块、Typst 块：终端不绘制，独占一行粗体占位（规则归 markdoc::fence）。
+                    if let Some(placeholder) = markdoc::fence::gui_only_placeholder(&info) {
                         out.current.push_str(&" ".repeat(out.hang));
-                        push_bold(&mut out.current, TIKZ_PLACEHOLDER);
+                        push_bold(&mut out.current, placeholder);
                         out.flush(kind);
                         continue;
                     }
@@ -625,7 +624,7 @@ pub const BOLD_START: char = '\u{2}';
 /// 行内粗体片段的结束标记，见 [`BOLD_START`]。
 pub const BOLD_END: char = '\u{3}';
 
-/// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、TikZ 占位 [`TIKZ_PLACEHOLDER`]）。
+/// 在文字流里追加一段粗体文字（公式占位 [`MATH_PLACEHOLDER`]、GUI 图块占位 `[TikZ@gui]` / `[Typst@gui]`）。
 ///
 /// 示例：`("面积 ", "[公式@gui]")` -> `"面积 \u{2}[公式@gui]\u{3}"`（绘制为 `面积 ` + 粗体 `[公式@gui]`）。
 fn push_bold(current: &mut String, text: &str) {

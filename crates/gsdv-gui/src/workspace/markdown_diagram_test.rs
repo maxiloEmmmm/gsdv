@@ -149,6 +149,8 @@ fn render_wake(
                     charts: Some(&mut chart_ctx),
                     math: None,
                     tikz: None,
+                    typst: None,
+                    typst_notice: None,
                 },
             );
             wake = chart_ctx.finish().1;

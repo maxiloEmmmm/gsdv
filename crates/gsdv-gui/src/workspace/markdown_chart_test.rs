@@ -195,6 +195,8 @@ fn render_once(
                     charts: Some(&mut chart_ctx),
                     math: None,
                     tikz: None,
+                    typst: None,
+                    typst_notice: None,
                 },
             );
             commands = chart_ctx.finish().0;
@@ -381,6 +383,8 @@ fn wheel_over_chart(spec: &str, modifiers: egui::Modifiers) -> (f32, Vec<Markdow
                                 charts: Some(&mut chart_ctx),
                                 math: None,
                                 tikz: None,
+                                typst: None,
+                                typst_notice: None,
                             },
                         );
                         commands.extend(chart_ctx.finish().0.into_iter().map(|(_, c)| c));

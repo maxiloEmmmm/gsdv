@@ -29,6 +29,19 @@ texmath = { path = "../texmath" }
 texbundle = { path = "../texbundle" }
 # Formula glyph outlines (Type 1) rasterized into coverage images for the formula textures.
 texpaint = { path = "../texpaint" }
+# ```typst blocks: the protocol of the `gsdv-typst` sidecar process (std only). Typst itself is
+# never linked into gsdv: typst_process starts the sidecar on demand (crates/gsdv-typst).
+typst-protocol = { path = "../typst-protocol" }
+# Typst component download (typst_install): HTTPS via reqwest on rustls with the ring provider and
+# the OS trust store (rustls-platform-verifier); system proxy settings honored. No native-tls
+# (no OpenSSL at runtime on Linux), no aws-lc (C build). ring also verifies the manifest's Ed25519
+# signature and the archive's SHA-256. The archive is a .tar.gz: tar without its default `xattr`
+# feature (extended attributes such as quarantine are never restored), flate2's Rust backend.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17.14"
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.9"
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"

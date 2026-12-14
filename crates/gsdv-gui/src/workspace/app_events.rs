@@ -426,6 +426,7 @@ impl GsdvGuiApp {
                 self.sync_document_charts(index);
                 self.sync_document_math(index);
                 self.sync_document_tikz(index);
+                self.sync_document_typst(index);
                 self.request_document_local_images(index);
             }
             AppEvent::MarkdownChartPrepared {
@@ -496,6 +497,8 @@ impl GsdvGuiApp {
                 reason,
             } => self.apply_math_unavailable(target, generation, reason),
             AppEvent::Tikz(output) => self.apply_tikz_output(output),
+            AppEvent::Typst(output) => self.apply_typst_output(output),
+            AppEvent::TypstComponent(status) => self.apply_typst_component(status),
             AppEvent::MathRaster(requests) => self.apply_math_raster(requests),
             AppEvent::MathRastered { key, raster } => self.apply_math_rastered(key, raster),
 
@@ -538,9 +541,10 @@ impl GsdvGuiApp {
                         view.editor = Default::default();
                         // 新文档的图不从上一篇的同序号图过渡。
                         view.markdown_charts.forget_diagrams();
-                        // 也不沿用上一篇同序号公式、图的旧结果。
+                        // 也不沿用上一篇同序号公式、图、Typst 块的旧结果。
                         view.markdown_math = Default::default();
                         view.markdown_tikz = Default::default();
+                        view.markdown_typst = Default::default();
                         document.text = text;
                         true
                     }
@@ -560,6 +564,7 @@ impl GsdvGuiApp {
                 self.sync_document_charts(index);
                 self.sync_document_math(index);
                 self.sync_document_tikz(index);
+                self.sync_document_typst(index);
                 self.request_document_local_images(index);
             }
 

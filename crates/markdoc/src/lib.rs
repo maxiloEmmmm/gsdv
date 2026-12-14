@@ -6,6 +6,7 @@
 //! - [`layout`]：报告布局（`:::: row` / `::: col` / `::: box`）的布局树与列宽分配。
 //! - [`math`]：公式在终端里的占位文字。
 //! - [`tikz`]：```` ```tikz ```` 围栏（TikZ 图块）：识别、交给 TeX 的源码、终端占位文字。
+//! - [`typst`]：```` ```typst ```` 围栏（Typst 块）：识别、终端占位文字。
 
 #![warn(missing_docs)]
 
@@ -16,3 +17,4 @@ pub mod math;
 mod options;
 pub mod parse;
 pub mod tikz;
+pub mod typst;
