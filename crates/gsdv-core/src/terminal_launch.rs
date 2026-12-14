@@ -52,6 +52,9 @@ pub struct TerminalWorkspaceMetadata {
     pub continue_change: Option<String>,
     /// Last known Agent activity shown by terminal chrome.
     pub activity: WorkspaceActivity,
+    /// Launch id of the slot process this metadata starts, exported as `GSDV_AGENT_LAUNCH`,
+    /// e.g. Some("4242-7"); None for NMK nodes and non-Agent terminals.
+    pub launch_id: Option<String>,
 }
 
 impl TerminalWorkspaceMetadata {
@@ -74,6 +77,7 @@ impl TerminalWorkspaceMetadata {
             continue_sessions: Vec::new(),
             continue_change: None,
             activity: workspace.activity,
+            launch_id: None,
         }
     }
 
@@ -218,6 +222,13 @@ pub fn terminal_working_directory(
     workspace.path.clone()
 }
 
+/// Env var with the launch id of an Agent slot process, e.g. `GSDV_AGENT_LAUNCH=4242-7`.
+pub const AGENT_LAUNCH_ENV: &str = "GSDV_AGENT_LAUNCH";
+/// Env var Codex gives the commands its shell tool runs: the id of the thread running them.
+pub const CODEX_THREAD_ID_ENV: &str = "CODEX_THREAD_ID";
+/// Env var Claude gives its hooks and shell commands: the pid of that Claude process.
+pub const CLAUDE_PID_ENV: &str = "CLAUDE_PID";
+
 pub fn terminal_env(
     workspace: &TerminalWorkspaceMetadata,
     kind: TerminalSurfaceKind,
@@ -256,6 +267,15 @@ pub fn terminal_env(
     );
     if kind == TerminalSurfaceKind::Agent {
         env.insert("GSDV_AGENT_ID".to_string(), workspace.agent_id.clone());
+        // Hook reports carry it, so gsdv can tell this process from an older one of the slot.
+        if let Some(launch) = &workspace.launch_id {
+            env.insert(AGENT_LAUNCH_ENV.to_string(), launch.clone());
+        }
+        // The status hook reads these as "a CLI nested in an Agent's shell". Blank the ones
+        // gsdv itself inherited (started from a Codex or Claude shell), so this Agent's own
+        // hooks still count; Codex and Claude set them again for what they start.
+        env.insert(CODEX_THREAD_ID_ENV.to_string(), String::new());
+        env.insert(CLAUDE_PID_ENV.to_string(), String::new());
         // `gsdv spec add-step|submit` capability; the user's `ok` still has to open the turn.
         env.insert(
             crate::workspace::nmk::SPEC_TOKEN_ENV.to_string(),

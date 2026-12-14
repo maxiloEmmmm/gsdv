@@ -48,6 +48,9 @@ pub struct WorkspaceTerminalHost {
     pub activity: WorkspaceActivity,
     pub helix_spec: Option<HelixLaunchSpec>,
     pub launched_with_resume: bool,
+    /// Launch id this Agent slot process got (`GSDV_AGENT_LAUNCH`), e.g. Some("4242-7"); None for
+    /// NMK nodes, shells and Helix.
+    pub launch_id: Option<String>,
     pub backend: TerminalBackend,
     /// Pending input for an NMK CLI that has not yet installed its terminal mode.
     startup_input: Vec<NodeTerminalInput>,
@@ -327,6 +330,7 @@ impl WorkspaceTerminalHost {
             activity: workspace.activity,
             helix_spec: None,
             launched_with_resume,
+            launch_id: workspace.launch_id.clone(),
             backend,
             runtime_state,
             runtime_theme_mode,
@@ -403,6 +407,7 @@ impl WorkspaceTerminalHost {
             activity: WorkspaceActivity::Unknown,
             helix_spec: Some(spec),
             launched_with_resume: false,
+            launch_id: None,
             backend,
             runtime_state,
             runtime_theme_mode,
@@ -2266,6 +2271,16 @@ impl WorkspaceTerminalHost {
 
     pub fn launched_with_resume(&self) -> bool {
         self.launched_with_resume
+    }
+
+    /// Pid of the program this terminal started, e.g. the Agent CLI; None off Unix.
+    ///
+    /// Example: a host running `claude` as pid 4242 -> Some(4242).
+    pub fn child_pid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        return Some(self.backend.child_pid);
+        #[cfg(not(unix))]
+        return None;
     }
 
     pub fn has_exited(&self) -> bool {
