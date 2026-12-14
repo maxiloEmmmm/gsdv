@@ -168,9 +168,8 @@ impl WorkspaceTerminalHost {
             env.insert("GSDV_NMK_MANAGED_HOOK".into(), "1".into());
             match workspace.agent_kind {
                 AgentKind::Codex => {
-                    // The daemon belongs to the user's other Codex sessions. An embedded
-                    // server inherits this node's socket, capability, and working directory.
-                    args.splice(0..0, ["--no-daemon".to_owned()]);
+                    // `--no-daemon` comes from `CodexIntegration::args`: the embedded server
+                    // inherits this node's socket, capability, and working directory.
                     if agent_session_id.is_none() {
                         args.splice(
                             0..0,

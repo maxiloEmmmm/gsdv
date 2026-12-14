@@ -5,6 +5,7 @@ fn codex_args_resume_non_empty_session() {
     assert_eq!(
         AgentKind::Codex.args(Some("abc123")),
         vec![
+            "--no-daemon".to_string(),
             "resume".to_string(),
             "--dangerously-bypass-approvals-and-sandbox".to_string(),
             "abc123".to_string(),
@@ -12,7 +13,10 @@ fn codex_args_resume_non_empty_session() {
     );
     assert_eq!(
         AgentKind::Codex.args(None),
-        vec!["--dangerously-bypass-approvals-and-sandbox".to_string()]
+        vec![
+            "--no-daemon".to_string(),
+            "--dangerously-bypass-approvals-and-sandbox".to_string()
+        ]
     );
 }
 
@@ -64,7 +68,8 @@ fn codex_resume_args_include_explicit_cwd_before_subcommand() {
 
     assert_eq!(args[0], "-C");
     assert_eq!(args[1], root.display().to_string());
-    assert_eq!(args[2], "resume");
+    assert_eq!(args[2], "--no-daemon");
+    assert_eq!(args[3], "resume");
 }
 
 #[test]
