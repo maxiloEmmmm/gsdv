@@ -737,7 +737,7 @@ E2E：`tui_diagram_anim.sh`（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流�
 |---|---|---|
 | 显示 | 写了插件就常显 | 同；代替浏览自带的小地图（同一张图上只有一个） |
 | 容器 | `size`（240×160）、`position`（`parsePlacement`：`x = 比例 × (画布宽 − 宽)`）、`containerStyle`（白底、1px `#ddd`） | 同；CSS 只画 `background` / `backgroundColor` 与 `border` / `borderWidth` / `borderColor` / `borderStyle` |
-| 缩略图 | 复制每个元素的主图形（`shape: "key"`，边 → combo → 节点），相机按 `padding` 内缩后等比适应 `getBounds('elements')`，图心对容器中心 | 同一份 GPU 场景用缩略图的视图再画一次（`DiagramPaint::key_shapes_only`：不画文字、文字底色、循环动效的环；同一帧号，vizgpu 分到另一个视图槽）；没有 GPU 时画去掉文字的几何（按几何缓存）。适应的是整张几何（标题、图例在里面） |
+| 缩略图 | 复制每个元素的主图形（`shape: "key"`，边 → combo → 节点），相机按 `padding` 内缩后等比适应 `getBounds('elements')`，图心对容器中心 | 同一份 GPU 场景用缩略图的视图再画一次（`DiagramPaint::key_shapes_only`：不画文字、文字底色、循环动效的环；同一帧号，vizgpu 分到另一个视图槽）；没有 GPU 时画去掉文字的几何（按几何缓存）。两条路径都是主视图的等比缩小、线宽一起缩（G6 的 `lineWidth` 是世界单位）：GPU 重放主视图档位编好的场景，CPU 按主视图缩放生成形状再整体缩放（`paint::thumbnail_shapes`）；最细线宽下限（缩放 0.6）只按主视图的缩放算一次，不按缩略图的缩放再套一次。适应的是整张几何（标题、图例在里面） |
 | 遮罩 | 主视图可见区域换到缩略图上，夹进容器；`maskStyle`（`rgba(0,0,0,0.1)`、1px `#ddd`） | 同 |
 | 拖遮罩 | 遮罩跟着指针、夹在容器里，主视图按遮罩实际移动 / 缩略图缩放平移（`translateBy`），不看 behaviors | 同（`vizcomp::minimap_plugin::Layout::drag` → `Nav::Scroll`，不经内容的行为过滤） |
 | 点 / 拖容器其余地方、在上面滚轮 | 容器是盖在画布上的 DOM，事件到不了画布：什么也不发生 | 同：容器与遮罩是图之上的两个 egui 区域（后登记的在上面），指针在上面时图不悬停、不点选、不缩放 |
@@ -779,7 +779,7 @@ E2E：`tui_diagram_anim.sh`（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流�
 - kittest `gsdv-gui/tests/markdown_g6_minimap_kittest.rs`（wgpu）：Markdown 预览里一张 24 个节点、约 2900px 宽的图，
   不浏览就有 240×160 的 `minimap`，遮罩在里面且比容器窄，像素里有白底与蓝色节点；拖遮罩 80px：遮罩跟着移动、缩略图
   左边的图像素变了（主视图平移）；在容器上遮罩以外的地方拖：遮罩不动。默认走 GPU（标签不是 egui 文字），
-  `GSDV_CHART_GPU=0` 走 CPU，两条都过。
+  `GSDV_CHART_GPU=0` 走 CPU，两条都过；之后再开另一条路径，两条路径缩略图里边的墨量（每像素边长的暗度和）都接近 G6 的 `1px × k`，且彼此相差不超过约 35%（修之前 CPU 是 GPU 的 7.7 倍）。
 - tmux `tests/e2e/third_party/tui_g6.sh`：没写插件的宽图默认没有小地图；写了插件（`maskStyle` 红边）的同一张图不按
   `m` 就有，可见区域是红色；点它不选中元素；键盘模式下 `m` 关掉。
 

@@ -256,14 +256,14 @@ fn color32((c, a): minimap_plugin::Color) -> Color32 {
 }
 
 /// 画 G6 minimap：容器底 → 内容的主图形（[`Content::minimap_shapes`]，裁剪到容器）→ 容器边框 → 遮罩。
-/// `origin` 是视口左上角在屏幕上的位置，`bg` 是图的底色（深色主题下没写样式时用它）。
+/// `origin` 是视口左上角在屏幕上的位置，`bg` 是图的底色（深色主题下没写样式时用它），`main_scale` 是主视图的缩放。
 ///
 /// 示例：默认插件、浅色 -> 白底 `#ddd` 边的 240×160 框，遮罩是 10% 黑的半透明框。
 fn paint_g6_minimap(
     painter: &Painter,
     origin: Pos2,
     m: &minimap_plugin::Layout,
-    (plugin, pad, bg): (&minimap_plugin::Plugin, f64, Color32),
+    (plugin, pad, bg, main_scale): (&minimap_plugin::Plugin, f64, Color32, f32),
     content: &mut dyn Content,
 ) {
     let dark = is_dark(bg);
@@ -288,6 +288,7 @@ fn paint_g6_minimap(
     content.minimap_shapes(
         &painter.with_clip_rect(c.intersect(painter.clip_rect())),
         tf,
+        main_scale,
     );
     if let Some((w, col)) = cs.border {
         painter.rect_stroke(
@@ -474,9 +475,10 @@ pub trait Content {
     }
 
     /// G6 minimap 插件的缩略图内容：按 `tf`（内容坐标 → 缩略图；画家已裁剪到容器）画元素的主图形，不画标签。
+    /// 缩略图是主视图（缩放 `main_scale`）的等比缩小，线宽也一样（`paint::thumbnail_shapes`）。
     /// 默认不画（只有图控件会开这个插件）。
-    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform) {
-        let _ = (painter, tf);
+    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform, main_scale: f32) {
+        let _ = (painter, tf, main_scale);
     }
 
     /// 这一帧的浏览操作（默认原样）：图交互在这里拦下按在元素上的拖动、加上画布平移等。
@@ -586,7 +588,7 @@ pub fn paint_view_with(
     if let Some(m) = g6_minimap_layout(geom, opts, view, &frame)
         && let Some(plugin) = &opts.g6_minimap
     {
-        paint_g6_minimap(&painter, rect.min, &m, (plugin, pad, pal.bg), content);
+        paint_g6_minimap(&painter, rect.min, &m, (plugin, pad, pal.bg, s), content);
     }
     if minimap_alpha > 0.0
         && let Some(m) = minimap_layout(view, &frame, opts, gutters)
