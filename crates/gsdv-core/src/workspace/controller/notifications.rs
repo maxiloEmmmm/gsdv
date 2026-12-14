@@ -1,6 +1,33 @@
 use super::*;
-/// toast 显示时长。
+/// Info / Success toast 显示时长。
 pub const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+/// Warning / Error toast 显示时长：需要读完原因，停留更久。
+pub const TOAST_ATTENTION_LIFETIME: Duration = Duration::from_secs(8);
+
+/// 按等级取 toast 寿命，GUI 与 TUI 共用同一规则。
+///
+/// Example: `Success` -> 4 s；`Warning` / `Error` -> 8 s。
+pub fn toast_lifetime(level: ToastLevel) -> Duration {
+    match level {
+        ToastLevel::Info | ToastLevel::Success => TOAST_LIFETIME,
+        ToastLevel::Warning | ToastLevel::Error => TOAST_ATTENTION_LIFETIME,
+    }
+}
+
+impl Toast {
+    /// 距到期的剩余时间，已到期为零。
+    ///
+    /// Example: Warning created 3 s before `now` -> 5 s；Success created 5 s before -> 0。
+    pub fn remaining(&self, now: Instant) -> Duration {
+        toast_lifetime(self.level).saturating_sub(now.saturating_duration_since(self.created_at))
+    }
+    /// 是否已到期、应由 `ExpireToast` 移除。
+    ///
+    /// Example: Success created 4 s before `now` -> true；Error created 4 s before -> false。
+    pub fn expired(&self, now: Instant) -> bool {
+        self.remaining(now).is_zero()
+    }
+}
 
 /// Shared notifications operations for a workspace event loop.
 impl WorkspaceController {

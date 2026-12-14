@@ -180,9 +180,7 @@ impl GsdvGuiApp {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ProcessExtraTools));
         }
         let now = Instant::now();
-        for (id, _) in self.ctl.toasts().take_while(|(_, toast)| {
-            now.duration_since(toast.created_at) >= app_notifications::TOAST_LIFETIME
-        }) {
+        for (id, _) in self.ctl.toasts().filter(|(_, toast)| toast.expired(now)) {
             self.queue_frontend_event(AppEvent::Workspace(WorkspaceEvent::ExpireToast(id)));
         }
     }

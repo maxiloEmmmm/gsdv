@@ -163,7 +163,7 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
     let old_id = app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
         level: gsdv_core::workspace::model::ToastLevel::Success,
-        created_at: Instant::now() - app_notifications::TOAST_LIFETIME,
+        created_at: Instant::now() - shared::notifications::TOAST_LIFETIME,
     }));
     let new_id = app.ctl.push_global_layer(AppLayer::Toast(Toast {
         message: "same text".into(),
