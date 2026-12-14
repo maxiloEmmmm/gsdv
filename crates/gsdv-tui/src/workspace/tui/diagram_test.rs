@@ -234,24 +234,6 @@ const TREE: &str = r#"{"data": {"id": "app", "children": [
  "layout": {"type": "indented", "direction": "LR", "indent": 60, "getHeight": {"expr": "16"}, "getWidth": {"expr": "16"}}}"#;
 
 #[test]
-fn edited_blocks_keep_their_identity_by_position_and_language() {
-    use DiagramLang::{G6, Mermaid};
-    // 改了内容：同一段里同语言的第 k 个块认回旧块。
-    let pairs = pair_blocks(&[(1, Mermaid), (2, Mermaid)], &[(1, Mermaid), (3, Mermaid)]);
-    assert_eq!(pairs, HashMap::from([(3, 2)]));
-    // 前面插入新块、旧块没变：没有配对。
-    assert!(pair_blocks(&[(1, Mermaid)], &[(9, Mermaid), (1, Mermaid)]).is_empty());
-    // 插入一块并改了后面的块：锚点分段，插入的新块不会抢走后面块的身份。
-    let pairs = pair_blocks(
-        &[(1, Mermaid), (2, Mermaid)],
-        &[(9, G6), (1, Mermaid), (3, Mermaid)],
-    );
-    assert_eq!(pairs, HashMap::from([(3, 2)]));
-    // 换了语言：是新块。
-    assert!(pair_blocks(&[(1, Mermaid)], &[(2, G6)]).is_empty());
-}
-
-#[test]
 fn rewriting_a_drawn_block_transitions_from_the_current_frame() {
     let md = format!("```mermaid\n{FLOW}```\n");
     let mut blocks = ChartBlocks::default();

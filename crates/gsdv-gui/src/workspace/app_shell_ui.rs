@@ -4,6 +4,10 @@
 //! 具体 route surface 继续交给各自模块。
 
 use super::*;
+use crate::workspace::workflow::{
+    workflow_copy_path, workflow_merge_default_title, workflow_selected_task,
+    workflow_selected_tree,
+};
 
 impl GsdvGuiApp {
     pub(super) fn bottom_bar(&mut self, ui: &mut Ui) {
@@ -947,7 +951,7 @@ impl GsdvGuiApp {
             self.workflow_agent_context_items(ui, tree, &root_target, agent_action);
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path")).clicked()
             {
-                *copy_path = Some(workflow_root_copy_path(tree));
+                *copy_path = workflow_copy_path(tree, &root_target);
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open root.md"))
@@ -1018,7 +1022,7 @@ impl GsdvGuiApp {
             self.workflow_agent_context_items(ui, tree, &project_target, agent_action);
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path")).clicked()
             {
-                *copy_path = Some(workflow_project_copy_path(tree, project));
+                *copy_path = workflow_copy_path(tree, &project_target);
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open project"))
@@ -1064,7 +1068,6 @@ impl GsdvGuiApp {
                 self.render_workflow_task_node(
                     ui,
                     tree,
-                    project,
                     task,
                     selected,
                     target,
@@ -1081,7 +1084,6 @@ impl GsdvGuiApp {
         &self,
         ui: &mut Ui,
         tree: &WorkflowTree,
-        project: &WorkflowProjectNode,
         task: &WorkflowTaskNode,
         selected: Option<&WorkflowSelectionTarget>,
         target: &mut Option<WorkflowSelectionTarget>,
@@ -1093,7 +1095,7 @@ impl GsdvGuiApp {
             task_path: task.path.clone(),
         };
         let selected = workflow_task_is_selected(task, selected);
-        let done = workflow_task_done(task);
+        let done = task.progress().complete();
         let (response, _) = workflow_tree_row(
             ui,
             1,
@@ -1110,7 +1112,7 @@ impl GsdvGuiApp {
             self.workflow_agent_context_items(ui, tree, &task_target, agent_action);
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path")).clicked()
             {
-                *copy_path = Some(workflow_task_copy_path(tree, project, task));
+                *copy_path = workflow_copy_path(tree, &task_target);
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Rename task"))
@@ -1162,7 +1164,6 @@ impl GsdvGuiApp {
         context_dialog: &mut Option<AppDialog>,
         merge_step_paths: &mut Option<Vec<Vec<usize>>>,
         copy_path: &mut Option<String>,
-        path_parts: &[String],
         language: AppLanguage,
         agent_action: &mut Option<WorkflowAgentUiAction>,
     ) {
@@ -1170,8 +1171,6 @@ impl GsdvGuiApp {
             task_path: task.path.clone(),
             step_path: step.path.clone(),
         };
-        let mut step_path_parts = path_parts.to_vec();
-        step_path_parts.push(step.title.clone());
         let step_selected = selected_step_paths.contains(&step.path);
         let selected = step_selected || selected_target == Some(&step_target);
         let (response, _) = workflow_tree_row(
@@ -1196,7 +1195,7 @@ impl GsdvGuiApp {
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(language, "Copy path")).clicked() {
-                *copy_path = Some(workflow_path_from_parts(&step_path_parts));
+                *copy_path = workflow_copy_path(tree, &step_target);
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(language, "Rename step")).clicked() {
@@ -2266,7 +2265,7 @@ impl GsdvGuiApp {
         else {
             return;
         };
-        let Some((repo_path, project_label, task)) = self.current_workflow_task_context() else {
+        let Some(task) = self.current_workflow_task_context() else {
             empty_document_panel(
                 ui,
                 i18n::text(self.ctl.app_language, "Select a workflow task."),
@@ -2332,8 +2331,6 @@ impl GsdvGuiApp {
                                     &mut context_dialog,
                                     &mut merge_step_paths,
                                     &mut copy_path,
-                                    &repo_path,
-                                    &project_label,
                                     self.ctl.app_language,
                                     &mut agent_action,
                                 );
@@ -2439,7 +2436,7 @@ impl GsdvGuiApp {
         let task_context = self.current_workflow_task_context();
         let selected_step_paths = task_context
             .as_ref()
-            .and_then(|(_, _, task)| {
+            .and_then(|task| {
                 self.ctl
                     .workspace
                     .slots
@@ -2480,7 +2477,7 @@ impl GsdvGuiApp {
                 });
                 strip.empty();
                 strip.cell(|ui| {
-                    if let Some((repo_path, project_label, task)) = task_context.as_ref() {
+                    if let Some(task) = task_context.as_ref() {
                         workflow_task_step_tree_panel(
                             self,
                             ui,
@@ -2493,8 +2490,6 @@ impl GsdvGuiApp {
                             &mut context_dialog,
                             &mut merge_step_paths,
                             &mut copy_path,
-                            repo_path,
-                            project_label,
                             self.ctl.app_language,
                             &mut agent_action,
                         );
@@ -2527,7 +2522,7 @@ impl GsdvGuiApp {
         } else if let Some(dialog) = context_dialog {
             self.ctl.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {
-            if let Some((_, _, task)) = task_context.as_ref() {
+            if let Some(task) = task_context.as_ref() {
                 let title = workflow_merge_default_title(task, &step_paths);
                 self.ctl
                     .set_active_app_dialog(Some(AppDialog::WorkflowMergeSteps {
@@ -2560,7 +2555,7 @@ impl GsdvGuiApp {
         } else if let Some(target) = target {
             self.request_workflow_quick_target(target);
         } else if let Some(step_select) = step_select
-            && let Some((_, _, task)) = task_context.as_ref()
+            && let Some(task) = task_context.as_ref()
         {
             self.apply_workflow_step_selection(task, step_select);
         }
@@ -2713,33 +2708,19 @@ impl GsdvGuiApp {
         self.ctl.request_app_repaint();
     }
 
-    /// 返回当前 workflow task 工作台对应的项目名和 task 节点。
-    fn current_workflow_task_context(&self) -> Option<(PathBuf, String, WorkflowTaskNode)> {
+    /// 返回当前 workflow task 工作台对应的 task 节点。
+    ///
+    /// 适用场景：选中 Task 或其 Step 时绘制 step tree。例：Step `[0,1]` -> 所属 task 的克隆。
+    fn current_workflow_task_context(&self) -> Option<WorkflowTaskNode> {
         let state = self
             .ctl
             .workspace
             .slots
             .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)?;
-        let selected = state.selected.as_ref()?;
-        let task_path = match selected {
-            WorkflowSelectionTarget::Task { task_path }
-            | WorkflowSelectionTarget::Step { task_path, .. } => task_path,
-            WorkflowSelectionTarget::WorkspaceRoot { .. }
-            | WorkflowSelectionTarget::Project { .. } => {
-                return None;
-            }
-        };
-        workflow_trees(state.tree.as_ref()?).find_map(|tree| {
-            tree.projects.iter().find_map(|project| {
-                project
-                    .tasks
-                    .iter()
-                    .find(|task| task.path == *task_path)
-                    .cloned()
-                    .map(|task| (tree.repo_path.clone(), project.label.clone(), task))
-            })
-        })
+        let selected = state.selected.as_ref();
+        let tree = workflow_selected_tree(state.tree.as_ref()?, selected)?;
+        workflow_selected_task(tree, selected).cloned()
     }
 
     /// 绘制 workflow task 说明编辑器。
@@ -3387,14 +3368,9 @@ fn workflow_task_step_tree_panel(
     context_dialog: &mut Option<AppDialog>,
     merge_step_paths: &mut Option<Vec<Vec<usize>>>,
     copy_path: &mut Option<String>,
-    repo_path: &Path,
-    project_label: &str,
     language: AppLanguage,
     agent_action: &mut Option<WorkflowAgentUiAction>,
 ) {
-    let mut path_parts = workflow_repo_copy_parts(repo_path);
-    path_parts.push(project_label.to_string());
-    path_parts.push(task.label.clone());
     egui_antd::AntScrollArea::vertical()
         .id_salt(("workflow-task-step-tree", task.path.clone()))
         .max_height(ui.available_height().max(1.0))
@@ -3423,7 +3399,6 @@ fn workflow_task_step_tree_panel(
                     context_dialog,
                     merge_step_paths,
                     copy_path,
-                    &path_parts,
                     language,
                     agent_action,
                 );
@@ -3471,15 +3446,6 @@ fn workflow_step_path_range(
         .iter()
         .map(|step| step.path.clone())
         .collect()
-}
-
-/// 返回合并弹窗默认标题。
-fn workflow_merge_default_title(task: &WorkflowTaskNode, step_paths: &[Vec<usize>]) -> String {
-    step_paths
-        .first()
-        .and_then(|path| task.steps.iter().find(|step| step.path == *path))
-        .map(|step| step.title.clone())
-        .unwrap_or_else(|| "merged-step".to_string())
 }
 
 /// Render a workflow node with an independent expansion target. Example: clicking the caret only collapses the project.
@@ -3540,27 +3506,3 @@ fn workflow_task_is_selected(
         | None => false,
     }
 }
-
-/// 判断 task 下所有可勾选 step 是否都已完成。
-fn workflow_task_done(task: &WorkflowTaskNode) -> bool {
-    let (has_checkable, all_checked) = workflow_steps_done_state(&task.steps);
-    has_checkable && all_checked
-}
-
-/// 汇总 step 子树中的 checkbox 完成状态。
-fn workflow_steps_done_state(steps: &[WorkflowStepNode]) -> (bool, bool) {
-    let mut has_checkable = false;
-    let mut all_checked = true;
-    for step in steps {
-        if step.checkable {
-            has_checkable = true;
-            all_checked &= step.checked;
-        }
-        let (child_has_checkable, child_all_checked) = workflow_steps_done_state(&step.children);
-        has_checkable |= child_has_checkable;
-        all_checked &= child_all_checked;
-    }
-    (has_checkable, all_checked)
-}
-
-pub(super) use gsdv_core::workspace::workflow_paths::*;

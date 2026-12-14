@@ -306,9 +306,10 @@ impl WorkspaceController {
         entries.sort_by_key(spotlight_agent_sort_rank);
         entries
     }
-    /// Selects a new first Agent only when rank mode observes a leader change.
+    /// Selects a new first Agent only when rank mode observes a leader change. The single owner
+    /// of "follow the leader" for GUI and TUI; following never adds a history entry.
     ///
-    /// Example: level-1 Agent stops before current level-2 leader -> switch once.
+    /// Example: level-1 Agent stops before current level-2 leader -> switch once (`Nav::Replace`).
     pub fn reconcile_spotlight_leader(&mut self) {
         if !self.spotlight_rank_mode {
             self.spotlight_leader_agent_id = None;
@@ -331,7 +332,8 @@ impl WorkspaceController {
         if self.router.current().spotlight
             && let Some(entry) = leader
         {
-            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot);
+            // 跟随首位不写路由历史：Back 回到用户自己选过的 Agent。
+            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot, Nav::Replace);
         }
     }
     /// Selects the first spotlight Agent when the current target is no longer a member.
@@ -343,18 +345,25 @@ impl WorkspaceController {
         if entries.iter().any(|entry| {
             entry.workspace_index == self.active_workspace() && entry.slot == current_slot
         }) {
-            self.prepare_spotlight_workspace(self.active_workspace(), current_slot);
+            self.prepare_spotlight_workspace(self.active_workspace(), current_slot, Nav::Push);
             return;
         }
         if let Some(entry) = entries.first() {
-            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
+            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone(), Nav::Push);
         }
     }
-    /// Routes Agent input and terminal rendering to one spotlight entry.
+    /// Routes Agent input and terminal rendering to one spotlight entry; `nav` says whether the
+    /// workspace switch is a history entry.
     ///
-    /// Example: click Agent from workspace 2 -> workspace 2 main terminal owns input.
-    pub fn prepare_spotlight_workspace(&mut self, workspace_index: usize, slot: AgentSlotId) {
-        self.activate_workspace_route(workspace_index);
+    /// Example: click Agent from workspace 2 (`Nav::Push`) -> workspace 2 main terminal owns input;
+    /// rank mode follows a new leader with `Nav::Replace` (Back skips it).
+    pub fn prepare_spotlight_workspace(
+        &mut self,
+        workspace_index: usize,
+        slot: AgentSlotId,
+        nav: Nav,
+    ) {
+        self.activate_workspace_route(workspace_index, nav);
         self.replace_workspace_page(workspace_index, CenterMode::Agent);
         if let Some(workspace) = self
             .workspace
@@ -386,3 +395,7 @@ impl WorkspaceController {
         self.set_active_agent_slot(workspace_index, slot);
     }
 }
+
+#[cfg(test)]
+#[path = "spotlight_test.rs"]
+mod spotlight_test;

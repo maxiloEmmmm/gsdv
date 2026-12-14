@@ -2,42 +2,13 @@
 //!
 //! 导航只消费已经加载的 WorkflowTree；文件读取、保存和弹窗继续走既有 AppEvent 链。
 
-use super::app_shell_ui::{
-    WorkflowStepSelect, workflow_project_copy_path, workflow_root_copy_path,
-    workflow_task_copy_path,
-};
+use super::app_shell_ui::WorkflowStepSelect;
 use super::*;
-
-/// 单行递归 checkbox 进度。
-///
-/// 适用场景：Repo、Project、Task 背景进度。示例：3/5 -> 60%。
-#[derive(Clone, Copy, Default)]
-struct WorkflowColumnProgress {
-    /// 已完成 checkbox 数。
-    done: usize,
-    /// checkbox 总数。
-    total: usize,
-}
-
-impl WorkflowColumnProgress {
-    /// 返回背景填充比例。
-    ///
-    /// 适用场景：部分完成行。示例：1/4 -> 0.25。
-    fn ratio(self) -> f32 {
-        if self.total == 0 {
-            0.0
-        } else {
-            self.done as f32 / self.total as f32
-        }
-    }
-
-    /// 判断是否存在 checkbox 且全部完成。
-    ///
-    /// 适用场景：整行绿色。示例：4/4 -> true。
-    fn complete(self) -> bool {
-        self.total > 0 && self.done == self.total
-    }
-}
+use crate::workspace::workflow::{
+    WorkflowProgress, workflow_copy_path, workflow_merge_default_title, workflow_selected_project,
+    workflow_selected_task, workflow_selected_tree, workflow_selection_is_busy,
+    workflow_target_in_tree,
+};
 
 impl GsdvGuiApp {
     /// Render the loaded repository or project Markdown in NMK, e.g. the root document.
@@ -52,7 +23,7 @@ impl GsdvGuiApp {
         else {
             return;
         };
-        let tree = workflow_column_selected_tree(tree, Some(target)).unwrap_or(tree);
+        let tree = workflow_selected_tree(tree, Some(target)).unwrap_or(tree);
         let Some((path, text)) = workflow_column_selected_document(tree, Some(target)) else {
             return;
         };
@@ -94,10 +65,9 @@ impl GsdvGuiApp {
             return;
         };
 
-        let selected_tree =
-            workflow_column_selected_tree(&tree, selected.as_ref()).unwrap_or(&tree);
-        let selected_project = workflow_column_selected_project(selected_tree, selected.as_ref());
-        let selected_task = workflow_column_selected_task(selected_tree, selected.as_ref());
+        let selected_tree = workflow_selected_tree(&tree, selected.as_ref()).unwrap_or(&tree);
+        let selected_project = workflow_selected_project(selected_tree, selected.as_ref());
+        let selected_task = workflow_selected_task(selected_tree, selected.as_ref());
         let selected_step_paths = self
             .ctl
             .workspace
@@ -141,10 +111,8 @@ impl GsdvGuiApp {
             .map(|slot| &slot.data)
             .map(|workspace| {
                 workspace
-                    .subagents
-                    .iter()
-                    .filter(|agent| agent.activity == WorkspaceActivity::Busy)
-                    .filter_map(|agent| agent.workflow_target.clone())
+                    .busy_workflow_targets()
+                    .cloned()
                     .collect::<BTreeSet<_>>()
             })
             .unwrap_or_default();
@@ -254,7 +222,7 @@ impl GsdvGuiApp {
             self.ctl.set_active_app_dialog(Some(dialog));
         } else if let Some(step_paths) = merge_step_paths {
             if let Some(task) = selected_task {
-                let title = workflow_column_merge_title(task, &step_paths);
+                let title = workflow_merge_default_title(task, &step_paths);
                 self.ctl
                     .set_active_app_dialog(Some(AppDialog::WorkflowMergeSteps {
                         task_path: task.path.clone(),
@@ -309,9 +277,9 @@ impl GsdvGuiApp {
                 let response = workflow_column_progress_row(
                     ui,
                     &label,
-                    workflow_column_tree_progress(repo),
-                    workflow_column_target_in_tree(repo, selected),
-                    workflow_target_is_busy(repo, &repo_target, busy_workflow_agent_targets),
+                    repo.progress(),
+                    selected.is_some_and(|selected| workflow_target_in_tree(repo, selected)),
+                    workflow_selection_is_busy(repo, &repo_target, busy_workflow_agent_targets),
                 );
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
@@ -326,7 +294,7 @@ impl GsdvGuiApp {
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
-                        *copy_path = Some(workflow_root_copy_path(repo));
+                        *copy_path = workflow_copy_path(repo, &repo_target);
                         ui.close();
                     }
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open root.md"))
@@ -385,9 +353,10 @@ impl GsdvGuiApp {
                 let response = workflow_column_progress_row(
                     ui,
                     &project.label,
-                    workflow_column_project_progress(project),
-                    workflow_column_target_in_project(project, selected),
-                    workflow_target_is_busy(tree, &project_target, busy_workflow_agent_targets),
+                    project.progress(),
+                    workflow_selected_project(tree, selected)
+                        .is_some_and(|current| current.root_path == project.root_path),
+                    workflow_selection_is_busy(tree, &project_target, busy_workflow_agent_targets),
                 );
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
@@ -402,7 +371,7 @@ impl GsdvGuiApp {
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
-                        *copy_path = Some(workflow_project_copy_path(tree, project));
+                        *copy_path = workflow_copy_path(tree, &project_target);
                         ui.close();
                     }
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Open project"))
@@ -484,9 +453,10 @@ impl GsdvGuiApp {
                 let response = workflow_column_progress_row(
                     ui,
                     &task.label,
-                    workflow_column_task_progress(task),
-                    workflow_column_target_in_task(task, selected),
-                    workflow_target_is_busy(tree, &task_target, busy_workflow_agent_targets),
+                    task.progress(),
+                    workflow_selected_task(tree, selected)
+                        .is_some_and(|current| current.path == task.path),
+                    workflow_selection_is_busy(tree, &task_target, busy_workflow_agent_targets),
                 );
                 egui_antd::context_menu(ui, &response, |ui| {
                     workflow_agent_menu_items(
@@ -501,7 +471,7 @@ impl GsdvGuiApp {
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Copy path"))
                         .clicked()
                     {
-                        *copy_path = Some(workflow_task_copy_path(tree, project, task));
+                        *copy_path = workflow_copy_path(tree, &task_target);
                         ui.close();
                     }
                     if egui_antd::menu_action(ui, i18n::text(self.ctl.app_language, "Rename task"))
@@ -565,17 +535,10 @@ impl GsdvGuiApp {
         destroy_agent_target: &mut Option<WorkflowSelectionTarget>,
     ) {
         workflow_column_frame(ui, "Step", |ui| {
-            let (Some(project), Some(task)) = (project, task) else {
+            let (Some(_), Some(task)) = (project, task) else {
                 workflow_column_empty(ui, "-");
                 return;
             };
-            let mut path_parts = if tree.repo_path.as_os_str().is_empty() {
-                Vec::new()
-            } else {
-                vec![display_path(&tree.repo_path)]
-            };
-            path_parts.push(project.label.clone());
-            path_parts.push(task.label.clone());
             workflow_column_step_rows(
                 ui,
                 task,
@@ -588,7 +551,6 @@ impl GsdvGuiApp {
                 context_dialog,
                 merge_step_paths,
                 copy_path,
-                &path_parts,
                 self.ctl.app_language,
                 tree,
                 workflow_agent_targets,
@@ -611,7 +573,7 @@ impl GsdvGuiApp {
         if self.workflow_agent_workbench_surface(ui, tree, selected) {
             return;
         }
-        if workflow_column_selected_task(tree, selected).is_some() {
+        if workflow_selected_task(tree, selected).is_some() {
             StripBuilder::new(ui)
                 .size(Size::remainder())
                 .size(Size::exact(8.0))
@@ -673,7 +635,7 @@ fn workflow_column_separator(ui: &mut Ui) {
 fn workflow_column_progress_row(
     ui: &mut Ui,
     label: &str,
-    progress: WorkflowColumnProgress,
+    progress: WorkflowProgress,
     selected: bool,
     busy: bool,
 ) -> egui::Response {
@@ -736,7 +698,6 @@ fn workflow_column_step_rows(
     context_dialog: &mut Option<AppDialog>,
     merge_step_paths: &mut Option<Vec<Vec<usize>>>,
     copy_path: &mut Option<String>,
-    path_parts: &[String],
     language: AppLanguage,
     tree: &WorkflowTree,
     workflow_agent_targets: &BTreeSet<data::WorkflowAgentTarget>,
@@ -771,13 +732,15 @@ fn workflow_column_step_rows(
                 selected: row_selected,
                 icon,
                 color: step.checked.then(theme::success),
-                trailing: workflow_target_is_busy(tree, &step_target, busy_workflow_agent_targets)
-                    .then_some("Busy"),
+                trailing: workflow_selection_is_busy(
+                    tree,
+                    &step_target,
+                    busy_workflow_agent_targets,
+                )
+                .then_some("Busy"),
                 ..Default::default()
             },
         );
-        let mut step_parts = path_parts.to_vec();
-        step_parts.push(step.title.clone());
         egui_antd::context_menu(ui, &response, |ui| {
             workflow_agent_menu_items(
                 ui,
@@ -796,7 +759,7 @@ fn workflow_column_step_rows(
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(language, "Copy path")).clicked() {
-                *copy_path = Some(step_parts.join(" > "));
+                *copy_path = workflow_copy_path(tree, &step_target);
                 ui.close();
             }
             if egui_antd::menu_action(ui, i18n::text(language, "Rename step")).clicked() {
@@ -843,7 +806,6 @@ fn workflow_column_step_rows(
             context_dialog,
             merge_step_paths,
             copy_path,
-            &step_parts,
             language,
             tree,
             workflow_agent_targets,
@@ -852,35 +814,6 @@ fn workflow_column_step_rows(
             destroy_agent_target,
         );
     }
-}
-
-/// 判断目标自身或任一后代是否存在 Busy Workflow Agent。
-///
-/// 适用场景：上级没有 Agent 也必须冒泡显示 Busy。例：Step Busy -> Task/Project/Repo Busy。
-fn workflow_target_is_busy(
-    tree: &WorkflowTree,
-    selection: &WorkflowSelectionTarget,
-    busy_targets: &BTreeSet<data::WorkflowAgentTarget>,
-) -> bool {
-    let Some(binding) = crate::workspace::workflow::workflow_agent_binding(tree, selection) else {
-        return false;
-    };
-    busy_targets.iter().any(|busy| {
-        if busy.repo_path != binding.target.repo_path || busy.repo_id != binding.target.repo_id {
-            return false;
-        }
-        match binding.target.kind {
-            data::WorkflowAgentTargetKind::Repo => true,
-            data::WorkflowAgentTargetKind::Project => busy.project_id == binding.target.project_id,
-            data::WorkflowAgentTargetKind::Task => {
-                busy.project_id == binding.target.project_id
-                    && busy.task_id == binding.target.task_id
-            }
-            data::WorkflowAgentTargetKind::Step => busy == &binding.target,
-            // NMK-only kind; never bound to a Workflow Agent.
-            data::WorkflowAgentTargetKind::Workspace => false,
-        }
-    })
 }
 
 /// 绘制所有 Workflow 层级共用的 Agent / Destroy Agent 菜单项。
@@ -946,149 +879,6 @@ fn workflow_column_empty(ui: &mut Ui, text: &str) {
     egui_antd::typography(ui, egui_antd::TextKind::Secondary, text);
 }
 
-/// 汇总 repo checkbox 进度。
-///
-/// 适用场景：Repo 行。示例：多个 project 合并统计。
-fn workflow_column_tree_progress(tree: &WorkflowTree) -> WorkflowColumnProgress {
-    tree.projects
-        .iter()
-        .fold(WorkflowColumnProgress::default(), |mut total, project| {
-            let progress = workflow_column_project_progress(project);
-            total.done += progress.done;
-            total.total += progress.total;
-            total
-        })
-}
-
-/// 汇总 project checkbox 进度。
-///
-/// 适用场景：Project 行。示例：多个 task 合并统计。
-fn workflow_column_project_progress(project: &WorkflowProjectNode) -> WorkflowColumnProgress {
-    project
-        .tasks
-        .iter()
-        .fold(WorkflowColumnProgress::default(), |mut total, task| {
-            let progress = workflow_column_task_progress(task);
-            total.done += progress.done;
-            total.total += progress.total;
-            total
-        })
-}
-
-/// 汇总 task checkbox 进度。
-///
-/// 适用场景：Task 行。示例：嵌套 step 递归统计。
-fn workflow_column_task_progress(task: &WorkflowTaskNode) -> WorkflowColumnProgress {
-    workflow_column_steps_progress(&task.steps)
-}
-
-/// 递归汇总 step checkbox 进度。
-///
-/// 适用场景：父子 step。示例：非 checkbox 标题不计入总数。
-fn workflow_column_steps_progress(steps: &[WorkflowStepNode]) -> WorkflowColumnProgress {
-    let mut result = WorkflowColumnProgress::default();
-    for step in steps {
-        if step.checkable {
-            result.total += 1;
-            result.done += usize::from(step.checked);
-        }
-        let children = workflow_column_steps_progress(&step.children);
-        result.done += children.done;
-        result.total += children.total;
-    }
-    result
-}
-
-/// 返回 target 所属 repo。
-///
-/// 适用场景：选中任意层级后保持 Repo 列高亮。
-fn workflow_column_selected_tree<'a>(
-    root: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowTree> {
-    workflow_trees(root).find(|tree| workflow_column_target_in_tree(tree, target))
-}
-
-/// 判断 target 是否属于 repo。
-///
-/// 适用场景：Repo 行选中态。示例：task path 命中该 repo。
-fn workflow_column_target_in_tree(
-    tree: &WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> bool {
-    target.is_some_and(|target| match target {
-        WorkflowSelectionTarget::WorkspaceRoot { root_path } => root_path == &tree.root_path,
-        WorkflowSelectionTarget::Project { root_path } => tree
-            .projects
-            .iter()
-            .any(|project| &project.root_path == root_path),
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => tree
-            .projects
-            .iter()
-            .flat_map(|project| &project.tasks)
-            .any(|task| &task.path == task_path),
-    })
-}
-
-/// 返回 target 所属 project。
-///
-/// 适用场景：Task 列数据源。示例：step -> 父 project。
-fn workflow_column_selected_project<'a>(
-    tree: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowProjectNode> {
-    tree.projects
-        .iter()
-        .find(|project| workflow_column_target_in_project(project, target))
-}
-
-/// 判断 target 是否属于 project。
-///
-/// 适用场景：Project 行选中态。示例：task path 命中。
-fn workflow_column_target_in_project(
-    project: &WorkflowProjectNode,
-    target: Option<&WorkflowSelectionTarget>,
-) -> bool {
-    target.is_some_and(|target| match target {
-        WorkflowSelectionTarget::Project { root_path } => root_path == &project.root_path,
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => {
-            project.tasks.iter().any(|task| &task.path == task_path)
-        }
-        WorkflowSelectionTarget::WorkspaceRoot { .. } => false,
-    })
-}
-
-/// 返回 target 所属 task。
-///
-/// 适用场景：Step 列和工作台。示例：step -> 父 task。
-fn workflow_column_selected_task<'a>(
-    tree: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowTaskNode> {
-    tree.projects
-        .iter()
-        .flat_map(|project| &project.tasks)
-        .find(|task| workflow_column_target_in_task(task, target))
-}
-
-/// 判断 target 是否属于 task。
-///
-/// 适用场景：Task 行选中态。示例：step task_path 相同 -> true。
-fn workflow_column_target_in_task(
-    task: &WorkflowTaskNode,
-    target: Option<&WorkflowSelectionTarget>,
-) -> bool {
-    target.is_some_and(|target| match target {
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => task_path == &task.path,
-        WorkflowSelectionTarget::WorkspaceRoot { .. } | WorkflowSelectionTarget::Project { .. } => {
-            false
-        }
-    })
-}
-
 /// 返回 root/project 对应的 Markdown 文件与内容。
 ///
 /// 适用场景：最右只读工作台。示例：Project -> project root.md。
@@ -1115,31 +905,4 @@ fn workflow_column_selected_document<'a>(
 /// 适用场景：Rename task dialog。示例：task-build.md -> build。
 fn workflow_column_task_key(task: &WorkflowTaskNode) -> String {
     task.label.clone()
-}
-
-/// 返回多选 step 合并默认标题。
-///
-/// 适用场景：Merge steps dialog。示例：首个 step 标题作为默认值。
-fn workflow_column_merge_title(task: &WorkflowTaskNode, paths: &[Vec<usize>]) -> String {
-    paths
-        .first()
-        .and_then(|path| workflow_column_step_at_path(&task.steps, path))
-        .map(|step| step.title.clone())
-        .unwrap_or_else(|| "merged-step".to_string())
-}
-
-/// 按索引路径返回递归 step。
-///
-/// 适用场景：合并标题和选择恢复。示例：`[1,0]` -> 第二个父项的首个子项。
-fn workflow_column_step_at_path<'a>(
-    steps: &'a [WorkflowStepNode],
-    path: &[usize],
-) -> Option<&'a WorkflowStepNode> {
-    let (head, tail) = path.split_first()?;
-    let step = steps.get(*head)?;
-    if tail.is_empty() {
-        Some(step)
-    } else {
-        workflow_column_step_at_path(&step.children, tail)
-    }
 }

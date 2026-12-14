@@ -3,14 +3,6 @@
 use super::*;
 pub(super) use gsdv_core::workspace::model::workflow::*;
 
-/// 子仓库的 Workflow 逻辑路径使用斜杠。例：`services\\api` → `services/api`。
-fn workflow_repo_copy_parts(repo_path: &Path) -> Vec<String> {
-    (!repo_path.as_os_str().is_empty())
-        .then(|| repo_path.to_string_lossy().replace('\\', "/"))
-        .into_iter()
-        .collect()
-}
-
 impl GsdvGuiApp {
     /// 绘制通用 Workflow Agent 右键菜单项。
     ///
@@ -385,7 +377,9 @@ impl GsdvGuiApp {
         );
     }
 
-    /// 返回当前选中 workflow 节点的逻辑路径。
+    /// 返回当前选中 workflow 节点的可复制路径（规则归 core `workflow_copy_path`）。
+    ///
+    /// 适用场景：Cmd+C / `UiCommand::CopyWorkflowPath`。例：选中 Step -> `gsdv-spec/ps/p/t.md#c77e01`。
     fn selected_workflow_copy_path(&self) -> Option<String> {
         if !self.workflow_copy_context_active() {
             return None;
@@ -396,36 +390,10 @@ impl GsdvGuiApp {
             .slots
             .get(self.ctl.active_workspace())
             .map(|slot| &slot.workflow)?;
-        let selected = state.selected.as_ref()?;
-        let tree = state.tree.as_ref()?;
-        match selected {
-            WorkflowSelectionTarget::WorkspaceRoot { root_path } => workflow_trees(tree)
-                .find(|tree| tree.root_path == *root_path)
-                .map(|tree| {
-                    let mut parts = workflow_repo_copy_parts(&tree.repo_path);
-                    parts.push("root.md".to_string());
-                    workflow_copy_path_from_parts(&parts)
-                }),
-            WorkflowSelectionTarget::Project { root_path } => {
-                workflow_trees(tree).find_map(|tree| {
-                    tree.projects
-                        .iter()
-                        .find(|project| project.root_path == *root_path)
-                        .map(|project| {
-                            let mut parts = workflow_repo_copy_parts(&tree.repo_path);
-                            parts.push(project.label.clone());
-                            workflow_copy_path_from_parts(&parts)
-                        })
-                })
-            }
-            WorkflowSelectionTarget::Task { task_path } => {
-                workflow_task_copy_path_from_tree(tree, task_path)
-            }
-            WorkflowSelectionTarget::Step {
-                task_path,
-                step_path,
-            } => workflow_step_copy_path_from_tree(tree, task_path, step_path),
-        }
+        crate::workspace::workflow::workflow_copy_path(
+            state.tree.as_ref()?,
+            state.selected.as_ref()?,
+        )
     }
 
     /// 判断当前 UI 是否允许复制 workflow selection 路径。
@@ -523,55 +491,4 @@ fn workflow_target_task_path(target: &WorkflowSelectionTarget) -> Option<&Path> 
             None
         }
     }
-}
-
-/// 从 workflow tree 里生成 task 的复制路径。
-fn workflow_task_copy_path_from_tree(tree: &WorkflowTree, task_path: &Path) -> Option<String> {
-    workflow_trees(tree).find_map(|tree| {
-        tree.projects.iter().find_map(|project| {
-            project
-                .tasks
-                .iter()
-                .find(|task| task.path == task_path)
-                .map(|task| {
-                    let mut parts = workflow_repo_copy_parts(&tree.repo_path);
-                    parts.push(project.label.clone());
-                    parts.push(task.label.clone());
-                    workflow_copy_path_from_parts(&parts)
-                })
-        })
-    })
-}
-
-/// 从 workflow tree 里生成 step 的复制路径。
-fn workflow_step_copy_path_from_tree(
-    tree: &WorkflowTree,
-    task_path: &Path,
-    step_path: &[usize],
-) -> Option<String> {
-    workflow_trees(tree).find_map(|tree| {
-        tree.projects.iter().find_map(|project| {
-            project.tasks.iter().find_map(|task| {
-                if task.path != task_path {
-                    return None;
-                }
-                let mut parts = workflow_repo_copy_parts(&tree.repo_path);
-                parts.push(project.label.clone());
-                parts.push(task.label.clone());
-                parts.extend(workflow_step_titles_at_path(&task.steps, step_path)?);
-                Some(workflow_copy_path_from_parts(&parts))
-            })
-        })
-    })
-}
-
-/// 返回 step 路径上的各级 step 标题。
-fn workflow_step_titles_at_path(nodes: &[WorkflowStepNode], path: &[usize]) -> Option<Vec<String>> {
-    let (first, rest) = path.split_first()?;
-    let node = nodes.get(*first)?;
-    let mut titles = vec![node.title.clone()];
-    if !rest.is_empty() {
-        titles.extend(workflow_step_titles_at_path(&node.children, rest)?);
-    }
-    Some(titles)
 }

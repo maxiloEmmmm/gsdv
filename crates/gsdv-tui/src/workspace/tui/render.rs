@@ -81,29 +81,6 @@ fn mix_rgb(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     )
 }
 
-/// 生成 pane 布局的低成本比较摘要。
-///
-/// 适用场景：避免每轮无意义重绘。示例：tab 变化 -> 不同字符串。
-pub(super) fn pane_layout_fingerprint(panes: &[PaneLayout]) -> String {
-    panes
-        .iter()
-        .map(|pane| {
-            format!(
-                "{}:{:?}:{}:{}:{}:{}:{}:{}",
-                pane.target.workspace_index,
-                pane.target.slot,
-                pane.rect.x,
-                pane.rect.y,
-                pane.rect.width,
-                pane.rect.height,
-                pane.row_index,
-                pane.column_index
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
 /// 返回响应终端宽度的 sidebar 宽度。
 ///
 /// 适用场景：窄 SSH 终端。示例：80 cols -> 19。

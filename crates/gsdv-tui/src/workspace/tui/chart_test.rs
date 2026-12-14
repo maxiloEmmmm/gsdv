@@ -26,10 +26,10 @@ fn ready(blocks: &mut ChartBlocks, markdown: &str) -> Vec<u64> {
         );
     }
     // 静态断言：跳过 enter 动画（动画测试自己打开）。
-    for entry in blocks.entries.values_mut() {
+    for entry in blocks.blocks.entries.values_mut() {
         entry.enter_pending = false;
     }
-    blocks.order.clone()
+    blocks.blocks.order.clone()
 }
 
 fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
@@ -111,7 +111,7 @@ fn sync_detects_chart_fences_and_ignores_other_code() {
     let mut blocks = ChartBlocks::default();
     let markdown = format!("{}```json\n{{}}\n```\n", doc(&[BAR, "{}"]));
     assert!(blocks.sync(&markdown));
-    assert_eq!(blocks.order.len(), 2);
+    assert_eq!(blocks.blocks.order.len(), 2);
     assert!(!blocks.sync(&markdown), "unchanged text is not rescanned");
     assert_eq!(blocks.take_requests().len(), 2);
     assert!(
@@ -124,11 +124,11 @@ fn sync_detects_chart_fences_and_ignores_other_code() {
 fn editing_other_text_keeps_chart_and_interaction_state() {
     let mut blocks = ChartBlocks::default();
     let ids = ready(&mut blocks, &doc(&[BAR]));
-    blocks.entries.get_mut(&ids[0]).unwrap().state.locked = true;
+    blocks.blocks.entries.get_mut(&ids[0]).unwrap().state.locked = true;
     blocks.sync(&format!("{}\nmore text", doc(&[BAR])));
     assert!(blocks.take_requests().is_empty());
-    assert!(blocks.entries[&ids[0]].state.locked);
-    assert!(blocks.entries[&ids[0]].chart().is_some());
+    assert!(blocks.blocks.entries[&ids[0]].state.locked);
+    assert!(blocks.blocks.entries[&ids[0]].chart().is_some());
 }
 
 #[test]
@@ -137,9 +137,9 @@ fn editing_chart_in_place_morphs_existing_chart() {
     let ids = ready(&mut blocks, &doc(&[BAR]));
     let edited = BAR.replace("\"v\":5", "\"v\":9");
     blocks.sync(&doc(&[&edited]));
-    let new_id = blocks.order[0];
+    let new_id = blocks.blocks.order[0];
     assert_ne!(new_id, ids[0]);
-    let entry = &blocks.entries[&new_id];
+    let entry = &blocks.blocks.entries[&new_id];
     assert!(
         entry.updating,
         "old chart is kept until the new one is ready"
@@ -147,7 +147,7 @@ fn editing_chart_in_place_morphs_existing_chart() {
     assert!(entry.chart().is_some());
     // 旧图表先渲染一帧（有旧布局），再装入新结果。
     let now = Instant::now() + Duration::from_secs(5);
-    let entry = blocks.entries.get_mut(&new_id).unwrap();
+    let entry = blocks.blocks.entries.get_mut(&new_id).unwrap();
     if let ChartBody::Ready(chart) = &mut entry.body {
         chart.render(40, 10, &ChartState::default(), now);
     }
@@ -157,7 +157,7 @@ fn editing_chart_in_place_morphs_existing_chart() {
         new_id,
         crate::workspace::chart_block::build_chart(&requests[0].1, None),
     );
-    let entry = blocks.entries.get_mut(&new_id).unwrap();
+    let entry = blocks.blocks.entries.get_mut(&new_id).unwrap();
     let ChartBody::Ready(chart) = &mut entry.body else {
         panic!("chart ready");
     };
@@ -174,7 +174,7 @@ fn stale_build_results_for_removed_blocks_are_dropped() {
     blocks.sync(&doc(&[BAR]));
     let (id, source) = blocks.take_requests().remove(0);
     blocks.sync("no charts");
-    assert!(blocks.entries.is_empty());
+    assert!(blocks.blocks.entries.is_empty());
     assert!(!blocks.apply_built(
         id,
         crate::workspace::chart_block::build_chart(&source, None),
@@ -272,14 +272,35 @@ fn render_is_cached_until_size_or_state_changes() {
     let mut cache = termframe::markdown::MarkdownCache::default();
     let rect = TuiRect::new(0, 0, 50, 30);
     draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
-    let first = blocks.entries[&ids[0]].rendered.as_ref().unwrap().rows[0].clone();
+    let first = blocks.blocks.entries[&ids[0]]
+        .rendered
+        .as_ref()
+        .unwrap()
+        .rows[0]
+        .clone();
     assert!(!blocks.animating(), "animate:false has no frames");
     draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
-    let again = blocks.entries[&ids[0]].rendered.as_ref().unwrap().rows[0].clone();
+    let again = blocks.blocks.entries[&ids[0]]
+        .rendered
+        .as_ref()
+        .unwrap()
+        .rows[0]
+        .clone();
     assert!(Arc::ptr_eq(&first, &again), "cache hit reuses encoded rows");
-    blocks.entries.get_mut(&ids[0]).unwrap().state.pointer = Some((5, 5));
+    blocks
+        .blocks
+        .entries
+        .get_mut(&ids[0])
+        .unwrap()
+        .state
+        .pointer = Some((5, 5));
     draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
-    let changed = blocks.entries[&ids[0]].rendered.as_ref().unwrap().rows[0].clone();
+    let changed = blocks.blocks.entries[&ids[0]]
+        .rendered
+        .as_ref()
+        .unwrap()
+        .rows[0]
+        .clone();
     assert!(!Arc::ptr_eq(&first, &changed), "state change re-renders");
 }
 
@@ -288,14 +309,19 @@ fn enter_animation_schedules_frames_only_while_visible() {
     let mut blocks = ChartBlocks::default();
     let markdown = doc(&[BAR]);
     let ids = ready(&mut blocks, &markdown);
-    blocks.entries.get_mut(&ids[0]).unwrap().enter_pending = true;
+    blocks
+        .blocks
+        .entries
+        .get_mut(&ids[0])
+        .unwrap()
+        .enter_pending = true;
     let now = Instant::now();
     assert!(!blocks.start_visible_enters(now), "not on screen yet");
     let mut cache = termframe::markdown::MarkdownCache::default();
     let rect = TuiRect::new(0, 0, 50, 30);
     // 第一次出现：内容区留空，batch_end 才开始动画。
     draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
-    assert!(blocks.entries[&ids[0]].rendered.is_none());
+    assert!(blocks.blocks.entries[&ids[0]].rendered.is_none());
     assert!(blocks.start_visible_enters(Instant::now()));
     draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut 0);
     assert!(blocks.animating());
@@ -315,7 +341,11 @@ fn partially_scrolled_chart_draws_only_visible_raster_rows() {
     let mut scroll = 5;
     let (lines, hits) = draw_preview(&mut blocks, &mut cache, &markdown, rect, &mut scroll);
     assert_eq!(scroll, 5);
-    let rows = &blocks.entries[&ids[0]].rendered.as_ref().unwrap().rows;
+    let rows = &blocks.blocks.entries[&ids[0]]
+        .rendered
+        .as_ref()
+        .unwrap()
+        .rows;
     assert_eq!(rows.len(), 8);
     // 滚动 5：画布第 3 行出现在 rect 顶部，画布剩下 5 行可见，之后是正文。
     for screen in 0..5 {
@@ -574,7 +604,7 @@ fn legend_click_filters_series() {
         TuiRect::new(0, 0, 60, 40),
         &mut 0,
     );
-    let entry = &blocks.entries[&ids[0]];
+    let entry = &blocks.blocks.entries[&ids[0]];
     let ChartBody::Ready(chart) = &entry.body else {
         panic!("ready");
     };
@@ -591,7 +621,7 @@ fn legend_click_filters_series() {
     let (x, y) = legend.expect("legend rendered");
     let (reacted, changed) = blocks.handle_input(ids[0], ChartInput::Click(x, y));
     assert!(reacted && changed);
-    assert!(!blocks.entries[&ids[0]].state.hidden.is_empty());
+    assert!(!blocks.blocks.entries[&ids[0]].state.hidden.is_empty());
 }
 
 /// 临时目录里的文档：一个 `file=` 块（spec 读 CSV，相对 spec 文件）和一个内联 spec + fetch CSV 的块。
@@ -625,7 +655,7 @@ fn ready_with_origin(
         blocks.apply_built_meta(request.id, result, &meta);
         deps.push((request.id, meta.deps));
     }
-    for entry in blocks.entries.values_mut() {
+    for entry in blocks.blocks.entries.values_mut() {
         entry.enter_pending = false;
     }
     deps
@@ -640,10 +670,10 @@ fn file_and_fetch_references_render_with_spec_size_and_inline_errors() {
     };
     let mut blocks = ChartBlocks::default();
     ready_with_origin(&mut blocks, &markdown, &origin);
-    let ids = blocks.order.clone();
+    let ids = blocks.blocks.order.clone();
     assert_eq!(ids.len(), 3);
-    assert!(blocks.entries[&ids[0]].chart().is_some());
-    assert!(blocks.entries[&ids[1]].chart().is_some());
+    assert!(blocks.blocks.entries[&ids[0]].chart().is_some());
+    assert!(blocks.blocks.entries[&ids[1]].chart().is_some());
     // 文件里的 height（128px = 8 行）决定块高度，块内容是空的。
     let renderer = TuiChartRenderer {
         workbench: "directory",
@@ -697,21 +727,21 @@ fn changed_data_file_rebuilds_block_with_update_animation() {
     assert_eq!(file_deps.len(), 2, "spec file + data file");
     assert!(!termchart::source::deps_changed(&file_deps));
     let now = Instant::now() + Duration::from_secs(5);
-    if let ChartBody::Ready(chart) = &mut blocks.entries.get_mut(&id).unwrap().body {
+    if let ChartBody::Ready(chart) = &mut blocks.blocks.entries.get_mut(&id).unwrap().body {
         chart.render(40, 10, &ChartState::default(), now);
     }
     std::fs::write(dir.join("data/v.csv"), "g,v\na,9\nb,1\n").unwrap();
     assert!(termchart::source::deps_changed(&file_deps));
     assert!(blocks.files_changed(id));
     assert!(
-        blocks.entries[&id].updating,
+        blocks.blocks.entries[&id].updating,
         "old chart stays until rebuilt"
     );
     let requests = blocks.take_build_requests();
     assert_eq!(requests.len(), 1);
     let (result, meta) = requests[0].build(Some(&origin), "#0b1016");
     blocks.apply_built_meta(id, result, &meta);
-    let ChartBody::Ready(chart) = &mut blocks.entries.get_mut(&id).unwrap().body else {
+    let ChartBody::Ready(chart) = &mut blocks.blocks.entries.get_mut(&id).unwrap().body else {
         panic!("chart ready");
     };
     chart.render(40, 10, &ChartState::default(), now);

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// 保存 rail 状态（无关闭中的 NMK、无全局默认值），测试专用。
 ///
@@ -1177,4 +1177,31 @@ fn stable_path_hash_keeps_existing_directory_names() {
         new_agent_id(Path::new("/nonexistent/gsdv/ws")),
         "gsdv-e242cc1f8d488805"
     );
+}
+
+/// 旧 store 里的 `terminal` 中心视图按 Agent 载入（终端已不是中心视图）。
+#[test]
+fn terminal_center_mode_loads_as_agent() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let root = test_root("terminal_center_mode");
+    let workspace = root.join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let store = root.join("store.json");
+    let json = serde_json::json!({
+        "active": 0,
+        "workspaces": [{"path": workspace, "center_mode": "terminal"}]
+    });
+    fs::write(&store, json.to_string()).unwrap();
+    unsafe {
+        env::set_var("GSDV_STORE_PATH", &store);
+    }
+
+    let data = load_initial_gui_data(AgentKind::Codex);
+
+    assert_eq!(data.workspaces[0].center_mode, CenterMode::Agent);
+    assert_eq!(data.workspaces[0].previous_center_mode, CenterMode::Agent);
+    unsafe {
+        env::remove_var("GSDV_STORE_PATH");
+    }
+    let _ = fs::remove_dir_all(root);
 }

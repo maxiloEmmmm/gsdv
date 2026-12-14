@@ -32,7 +32,7 @@ impl WorkspaceController {
         let Some(index) = self.workspace.slot_index(context.workspace) else {
             return;
         };
-        self.activate_workspace_route(index);
+        self.activate_workspace_route(index, Nav::Push);
         self.replace_workspace_page(index, context.center_mode);
         self.workspace.slots[index].data.previous_center_mode = context.previous_center_mode;
         // 有新抽屉时保留它的实例和栈位置；仅在旧抽屉被临时收起时恢复。

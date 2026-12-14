@@ -1,6 +1,5 @@
 use super::*;
 use crate::workspace::markdown_preview;
-use DiagramLang::{G6, Mermaid};
 
 /// 解析并布局一篇文档（没有字体上下文：按估算字宽排）。
 fn laid(md: &str) -> Vec<MarkdownBlock> {
@@ -41,27 +40,6 @@ fn cached_model(views: &mut DiagramViews, id: u64) -> Option<usize> {
         DiagramCache::Graph { model, .. } => Some(*model),
         DiagramCache::Gpu(..) | DiagramCache::Cpu(..) => None,
     }
-}
-
-#[test]
-fn edited_block_inherits_the_same_language_block_at_its_position() {
-    let old = [(1, G6), (2, Mermaid), (3, G6)];
-    // 改了第二个 g6 块与 mermaid 块：锚点 1 之后的段里各自对到同语言、已消失的旧块。
-    assert_eq!(
-        inherit(&old, &[(1, G6), (20, Mermaid), (30, G6)]),
-        vec![(20, 2), (30, 3)]
-    );
-    // 在前面插入一个新的 g6 块：旧块标识都还在，新块按首次显示画。
-    assert!(inherit(&old, &[(9, G6), (1, G6), (2, Mermaid), (3, G6)]).is_empty());
-    // 前面插入新块、同时改了最后一个：插入的块在锚点 1 之前的段（那里没有消失的旧块），改过的块认回 3。
-    assert_eq!(
-        inherit(&old, &[(9, G6), (1, G6), (2, Mermaid), (30, G6)]),
-        vec![(30, 3)]
-    );
-    // 删掉第一个 g6 块、改了最后那个：改过的块在锚点 2 之后，认回同一段的 3（不是被删的 1）。
-    assert_eq!(inherit(&old, &[(2, Mermaid), (30, G6)]), vec![(30, 3)]);
-    // 语言变了不认：mermaid 块改成 g6 块是新块。
-    assert!(inherit(&[(2, Mermaid)], &[(20, G6)]).is_empty());
 }
 
 #[test]

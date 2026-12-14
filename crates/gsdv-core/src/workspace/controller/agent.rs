@@ -36,6 +36,67 @@ pub fn normalized_agent_fast_mode_value(kind: AgentKind, fast_mode: Option<bool>
     kind.supports_fast_mode().then_some(fast_mode).flatten()
 }
 
+/// Normalized fields of a new Agent (ordinary subagent or Workflow Agent), one rule for GUI and TUI.
+///
+/// Example: form `name=" reviewer "`, `model=""` -> `name: "reviewer"`, `model: None`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewAgentSpec {
+    /// Tab label, trimmed.
+    pub name: String,
+    /// Agent CLI.
+    pub kind: AgentKind,
+    /// Model override; `None` keeps the CLI default.
+    pub model: Option<String>,
+    /// Provider override; only for kinds that support providers.
+    pub model_provider: Option<String>,
+    /// Reasoning effort; only a level the kind supports.
+    pub effort: Option<String>,
+    /// Codex fast mode; `None` for other kinds.
+    pub fast_mode: Option<bool>,
+    /// Agent working directory override.
+    pub work_dir: Option<PathBuf>,
+    /// Code lookup (Helix) directory override.
+    pub helix_work_dir: Option<PathBuf>,
+    /// Session to resume.
+    pub session_id: Option<String>,
+}
+
+impl NewAgentSpec {
+    /// Normalize the raw strings of an add-agent form.
+    ///
+    /// Example: `(" r ", Codex, "", " p ", " high ", Some(true), "", "", " s1 ")` ->
+    /// `name "r"`, `model None`, `provider Some("p")`, `effort Some("high")`, `fast Some(true)`,
+    /// `session Some("s1")`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_form(
+        name: &str,
+        kind: AgentKind,
+        model: &str,
+        model_provider: &str,
+        effort: &str,
+        fast_mode: Option<bool>,
+        work_dir: &str,
+        helix_work_dir: &str,
+        session_id: &str,
+    ) -> Self {
+        let helix_work_dir = helix_work_dir.trim();
+        let session_id = session_id.trim();
+        Self {
+            name: name.trim().to_string(),
+            kind,
+            model: normalized_agent_model_value(model),
+            model_provider: normalized_agent_model_provider_value(kind, model_provider),
+            effort: normalized_agent_effort_value(kind, Some(effort)),
+            fast_mode: normalized_agent_fast_mode_value(kind, fast_mode),
+            work_dir: normalized_agent_work_dir_value(work_dir),
+            helix_work_dir: (!helix_work_dir.is_empty())
+                .then(|| data::normalize_stored_helix_work_dir(Some(PathBuf::from(helix_work_dir))))
+                .flatten(),
+            session_id: (!session_id.is_empty()).then(|| session_id.to_string()),
+        }
+    }
+}
+
 /// Shared agent operations for a workspace event loop.
 impl WorkspaceController {
     /// Returns the selected agent slot for the active workspace.
@@ -914,3 +975,7 @@ impl WorkspaceController {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "agent_test.rs"]
+mod agent_test;

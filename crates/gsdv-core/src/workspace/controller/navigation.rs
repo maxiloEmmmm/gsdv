@@ -56,11 +56,16 @@ impl WorkspaceController {
             ..AppRoute::remembered(index, &self.workspace.slots)
         }
     }
-    /// 访问工作区上次停留的页面。例如 A / Editor -> B / Editor。
-    pub fn activate_workspace_route(&mut self, index: usize) {
+    /// 访问工作区上次停留的页面；`nav` 决定是否写入历史。
+    ///
+    /// 例：A / Editor + `(B, Nav::Push)` -> B / Editor，Back 回到 A；`Nav::Replace` 时 Back 不经过 A。
+    pub fn activate_workspace_route(&mut self, index: usize, nav: Nav) {
         if index < self.workspace.slots.len() {
             let route = self.remembered_workspace_route(index);
-            self.router.push(route);
+            match nav {
+                Nav::Push => self.router.push(route),
+                Nav::Replace => self.router.replace(route),
+            };
             self.enter_nmk_workspace();
             // 切回工作区时它的 NMK 全局视图可能又可见了。
             self.wake_overviews();
@@ -166,4 +171,15 @@ impl WorkspaceController {
             self.notification_return_context = None;
         }
     }
+}
+
+/// 路由切换时历史怎么记。
+///
+/// 例：用户点选 -> `Push`（可后退）；Spotlight 等级模式跟随首位 -> `Replace`（不写历史）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nav {
+    /// 新增一条历史。
+    Push,
+    /// 替换当前历史项。
+    Replace,
 }

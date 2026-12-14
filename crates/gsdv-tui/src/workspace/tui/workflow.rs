@@ -1,6 +1,7 @@
 //! TUI 只读 Workflow 浏览器与轻量 Markdown 渲染。
 
 use super::*;
+use crate::workspace::workflow::workflow_step_node_at_path;
 use std::borrow::Cow;
 
 /// TUI Workflow 浏览器的持久帧状态。
@@ -54,68 +55,6 @@ pub(super) fn sync_browser(
     }
 }
 
-/// 生成可比较的 Workflow 浏览状态摘要。
-///
-/// 适用场景：后台 tree 刷新后标记 TUI dirty。示例：新增 task -> fingerprint 变化。
-pub(super) fn state_fingerprint(state: Option<&WorkflowUiState>) -> String {
-    let Some(state) = state else {
-        return "missing".to_string();
-    };
-    let mut value = format!(
-        "{}:{:?}:{}:{:?}:{:?}",
-        state.loading,
-        state.load_error,
-        state.tree.is_some(),
-        state.active_agent_target,
-        state.notices,
-    );
-    if let Some(tree) = state.tree.as_ref() {
-        append_tree_fingerprint(&mut value, tree);
-    }
-    value
-}
-
-/// 递归追加一棵 tree 的低成本内容摘要。
-///
-/// 适用场景：文件 watcher 更新正文但节点数量不变。示例：task 文本变更 -> 长度摘要变化。
-fn append_tree_fingerprint(value: &mut String, tree: &WorkflowTree) {
-    value.push_str(&format!(
-        "|{}:{}:{}",
-        tree.repo_path.display(),
-        tree.content.len(),
-        tree.projects.len()
-    ));
-    for project in &tree.projects {
-        value.push_str(&format!(
-            ":{}:{}:{}",
-            project.key,
-            project.content.len(),
-            project.tasks.len()
-        ));
-        for task in &project.tasks {
-            value.push_str(&format!(
-                ":{}:{}:{}",
-                task.path.display(),
-                task.desc.len(),
-                workflow_step_content_len(&task.steps)
-            ));
-        }
-    }
-    for child in &tree.sub_workflows {
-        append_tree_fingerprint(value, child);
-    }
-}
-
-/// 汇总 step tree 的正文长度用于刷新摘要。
-///
-/// 适用场景：正文变化但节点数量不变。示例：修改 step desc -> fingerprint 变化。
-fn workflow_step_content_len(steps: &[WorkflowStepNode]) -> usize {
-    steps
-        .iter()
-        .map(|step| step.title.len() + step.desc.len() + workflow_step_content_len(&step.children))
-        .sum()
-}
-
 /// 把主 repo 与子 repo Workflow 展平为可选目标序列。
 ///
 /// 适用场景：键盘上下移动选择。示例：root -> project -> task 依次排列。
@@ -157,23 +96,7 @@ fn selected_step<'a>(
     if task_path != &task.path {
         return None;
     }
-    workflow_step_at_path(&task.steps, step_path)
-}
-
-/// 按索引路径递归查找 step。
-///
-/// 适用场景：解析后的 step tree 使用 Vec 索引作为稳定帧内定位。示例：[0,1] -> 首个父节点第二个子节点。
-pub(super) fn workflow_step_at_path<'a>(
-    steps: &'a [WorkflowStepNode],
-    path: &[usize],
-) -> Option<&'a WorkflowStepNode> {
-    let (first, rest) = path.split_first()?;
-    let step = steps.get(*first)?;
-    if rest.is_empty() {
-        Some(step)
-    } else {
-        workflow_step_at_path(&step.children, rest)
-    }
+    workflow_step_node_at_path(&task.steps, step_path)
 }
 
 /// 返回当前选择对应的完整 Markdown 文档。

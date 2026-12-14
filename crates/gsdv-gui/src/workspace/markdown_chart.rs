@@ -347,8 +347,12 @@ pub(crate) struct ChartEntry {
     seen: u64,
 }
 
-impl ChartEntry {
-    fn new(source: Arc<str>, info: Arc<str>) -> Self {
+impl markdoc::fence::BlockEntry for ChartEntry {
+    /// （原文，围栏 info）。
+    type Block = (Arc<str>, Arc<str>);
+
+    /// 新块等待构建。示例：`fresh((spec, "chart"))` -> `ChartBody::Pending`、未派发。
+    fn fresh((source, info): Self::Block) -> Self {
         Self {
             spec_len: source.len(),
             source,
@@ -362,6 +366,21 @@ impl ChartEntry {
         }
     }
 
+    /// 原文被改动：旧图表与交互状态沿用到新结果到达。
+    ///
+    /// 示例：已画出的块改了数据 -> `updating = true`、重新派发；还没画出的 -> 回到 Pending。
+    fn renew(&mut self, (source, info): Self::Block) {
+        self.updating = self.is_ready();
+        if !self.updating {
+            self.body = ChartBody::Pending;
+        }
+        self.source = source;
+        self.info = info;
+        self.requested = None;
+    }
+}
+
+impl ChartEntry {
     /// 测试辅助：交互状态。示例：点图例后 -> 过滤集合非空。
     #[cfg(test)]
     pub(crate) fn ui_state(&self) -> &ChartUiState {
@@ -456,10 +475,8 @@ pub(crate) enum ChartSceneOwner {
 /// 一个文档里的全部 chart 块（`DocumentState` 拥有）。
 #[derive(Default)]
 pub(crate) struct MarkdownCharts {
-    /// 文档顺序的块标识。
-    order: Vec<u64>,
-    /// 标识 -> 状态。
-    entries: HashMap<u64, ChartEntry>,
+    /// 文档顺序的 chart 块及其状态。
+    blocks: markdoc::fence::BlockSet<ChartEntry>,
     /// 文档内图表共用的图片缓存。
     images: ChartImages,
     /// 同一文档里 ```` ```mermaid ```` / ```` ```g6 ```` 块的状态（与 chart 块共用同步、命令与 `file=` 观察）。
@@ -469,7 +486,7 @@ pub(crate) struct MarkdownCharts {
 impl std::fmt::Debug for MarkdownCharts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MarkdownCharts")
-            .field("order", &self.order)
+            .field("order", &self.blocks.order)
             .finish_non_exhaustive()
     }
 }
@@ -484,46 +501,25 @@ impl MarkdownCharts {
         let mut sources = Vec::new();
         markdown_preview::collect_chart_blocks(blocks, &mut sources);
         let order: Vec<u64> = sources.iter().map(|block| block.id).collect();
-        if order == self.order {
+        let pairs = markdoc::fence::pair_by_position(&self.blocks.order, &order);
+        let blocks = sources
+            .into_iter()
+            .map(|block| (block.id, (block.source.clone(), block.info.clone())))
+            .collect();
+        if !self.blocks.sync(blocks, &pairs) {
             return diagrams_changed;
         }
-        for (index, block) in sources.into_iter().enumerate() {
-            if self.entries.contains_key(&block.id) {
-                continue;
-            }
-            let replaced = self
-                .order
-                .get(index)
-                .filter(|old| !order.contains(old))
-                .and_then(|old| self.entries.remove(old));
-            let entry = match replaced {
-                Some(mut entry) => {
-                    entry.updating = entry.is_ready();
-                    if !entry.updating {
-                        entry.body = ChartBody::Pending;
-                    }
-                    entry.source = block.source.clone();
-                    entry.info = block.info.clone();
-                    entry.requested = None;
-                    entry
-                }
-                None => ChartEntry::new(block.source.clone(), block.info.clone()),
-            };
-            self.entries.insert(block.id, entry);
-        }
-        self.entries.retain(|id, _| order.contains(id));
-        self.order = order;
         true
     }
 
     /// 块的围栏 info（构建时解析 `file=`）。
     pub(crate) fn info(&self, id: u64) -> Option<Arc<str>> {
-        self.entries.get(&id).map(|entry| entry.info.clone())
+        self.blocks.entries.get(&id).map(|entry| entry.info.clone())
     }
 
     /// 块是否还在文档里。
     pub(crate) fn contains(&self, id: u64) -> bool {
-        self.entries.contains_key(&id) || self.diagrams.contains(id)
+        self.blocks.entries.contains_key(&id) || self.diagrams.contains(id)
     }
 
     /// 换了一篇文档：丢掉图块的状态与绘制缓存（新文档的图不从上一篇的图过渡，g6 按首次显示播 enter）。
@@ -570,7 +566,7 @@ impl MarkdownCharts {
     /// 块引用的外部文件变了：沿用旧图表（标成更新中），下次绘制重新派发构建，结果到达时播放
     /// update 动画——与原文被编辑相同。块已消失时返回 `false`。
     pub(crate) fn files_changed(&mut self, id: u64) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return false;
         };
         entry.updating = entry.is_ready();
@@ -581,20 +577,20 @@ impl MarkdownCharts {
     #[cfg(test)]
     /// 块状态。
     pub(crate) fn entry(&self, id: u64) -> Option<&ChartEntry> {
-        self.entries.get(&id)
+        self.blocks.entries.get(&id)
     }
 
     #[cfg(test)]
     /// 文档顺序的块标识。
     pub(crate) fn ids(&self) -> &[u64] {
-        &self.order
+        &self.blocks.order
     }
 
     /// 标记开始用 `background` 构建；已经在构建（或已完成）时返回 `None`，否则返回要构建的源码。
     ///
     /// 适用场景：`Prepare` 命令去重。示例：同一帧两次 Prepare -> 只派发一次。
     pub(crate) fn begin_prepare(&mut self, id: u64, background: &Arc<str>) -> Option<Arc<str>> {
-        let entry = self.entries.get_mut(&id)?;
+        let entry = self.blocks.entries.get_mut(&id)?;
         if entry.prepared_for(background) {
             return None;
         }
@@ -609,7 +605,7 @@ impl MarkdownCharts {
         background: &str,
         result: Result<PreparedChart, String>,
     ) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return false;
         };
         if !entry.prepared_for(background) {
@@ -653,7 +649,7 @@ impl MarkdownCharts {
             // 图块：缩放变了时块高度跟着变（浏览控件的高度随缩放）。
             return self.diagrams.set(id, *view);
         }
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return false;
         };
         match command {
@@ -681,7 +677,7 @@ impl MarkdownCharts {
 
 impl MarkdownCharts {
     fn ready_chart(&mut self, id: u64) -> Option<&mut eguichart::Chart> {
-        match &mut self.entries.get_mut(&id)?.body {
+        match &mut self.blocks.entries.get_mut(&id)?.body {
             ChartBody::Ready(chart) => Some(&mut chart.chart),
             ChartBody::Pending | ChartBody::Failed(_) => None,
         }
@@ -717,6 +713,7 @@ impl MarkdownCharts {
     /// 适用场景：app 处理 `MarkdownChartCommand::LoadImages`。示例：同一地址第二次 -> 空。
     pub(crate) fn request_images(&mut self, id: u64, srcs: Vec<String>) -> Vec<String> {
         let chart = self
+            .blocks
             .entries
             .get_mut(&id)
             .and_then(|entry| match &mut entry.body {
@@ -736,7 +733,7 @@ impl MarkdownCharts {
             return false;
         };
         let mut provided = false;
-        for entry in self.entries.values_mut() {
+        for entry in self.blocks.entries.values_mut() {
             if let ChartBody::Ready(chart) = &mut entry.body {
                 let before = chart.chart.image_sources().len();
                 chart_image::provide_if_missing(&mut chart.chart, src, &image);
@@ -858,6 +855,7 @@ impl<'a> ChartRenderContext<'a> {
         };
         let mut charts: Vec<(u64, u64, u64)> = self
             .charts
+            .blocks
             .entries
             .iter()
             .filter_map(|(id, e)| match &e.body {
@@ -919,7 +917,7 @@ pub(crate) fn render_chart_block(
     ctx: &mut ChartRenderContext<'_>,
 ) {
     let background = ctx.background.clone();
-    if let Some(entry) = ctx.charts.entries.get(&block.id)
+    if let Some(entry) = ctx.charts.blocks.entries.get(&block.id)
         && !entry.prepared_for(&background)
     {
         ctx.push(block.id, MarkdownChartCommand::Prepare { background });
@@ -937,7 +935,7 @@ fn render_body(
     mode: theme::ThemeMode,
     ctx: &mut ChartRenderContext<'_>,
 ) {
-    let Some(entry) = ctx.charts.entries.get_mut(&block.id) else {
+    let Some(entry) = ctx.charts.blocks.entries.get_mut(&block.id) else {
         // 块还没同步（解析结果刚到）：按图表尺寸占位，避免高度跳动。
         let size = chart_body_size(block.size, width);
         ui.allocate_exact_size(size, Sense::hover());

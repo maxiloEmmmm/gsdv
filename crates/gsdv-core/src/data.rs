@@ -113,6 +113,18 @@ pub struct WorkspaceViewData {
     pub memo: String,
 }
 
+impl WorkspaceViewData {
+    /// Workflow 目标中当前 Busy 的 Agent 绑定。
+    ///
+    /// 适用场景：Workflow 行 Busy 冒泡的输入。例：一个 Busy Step Agent -> 迭代出它的目标。
+    pub fn busy_workflow_targets(&self) -> impl Iterator<Item = &WorkflowAgentTarget> {
+        self.subagents
+            .iter()
+            .filter(|agent| agent.activity == WorkspaceActivity::Busy)
+            .filter_map(|agent| agent.workflow_target.as_ref())
+    }
+}
+
 /// Persisted and runtime metadata for one visible Agent row.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AgentRowViewData {
@@ -781,7 +793,9 @@ struct StoredWorkspace {
     attached_outline_dirs: Vec<PathBuf>,
 }
 
-/// 读取历史 center mode，适用于旧 store 里还残留 recent 的场景。
+/// 读取历史 center mode：旧 store 里的 `recent` 与 `terminal`（终端已不是中心视图）都按 Agent 载入。
+///
+/// 例：`"terminal" -> Some(Agent)`；`"editor" -> Some(Editor)`。
 fn deserialize_center_mode_option<'de, D>(deserializer: D) -> Result<Option<CenterMode>, D::Error>
 where
     D: Deserializer<'de>,
@@ -792,7 +806,7 @@ where
     };
     match value.as_str() {
         "agent" => Ok(Some(CenterMode::Agent)),
-        "terminal" => Ok(Some(CenterMode::Terminal)),
+        "terminal" => Ok(Some(CenterMode::Agent)),
         "editor" => Ok(Some(CenterMode::Editor)),
         "preview" => Ok(Some(CenterMode::Preview)),
         "recent" => Ok(Some(CenterMode::Agent)),
@@ -2569,4 +2583,4 @@ pub fn workspace_terminal_history_path(workspace_path: &Path) -> Option<PathBuf>
 
 #[cfg(test)]
 #[path = "data_test.rs"]
-mod data_test;
+pub(crate) mod data_test;

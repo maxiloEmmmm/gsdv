@@ -17,7 +17,7 @@ use shared::LayerKind;
 
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
-    self, AppLanguage, CenterMode, InitialGuiData, NetworkSettings, OutlineNode, WorkspaceActivity,
+    self, AppLanguage, InitialGuiData, NetworkSettings, OutlineNode, WorkspaceActivity,
     WorkspaceViewData,
 };
 use crate::workspace::i18n;
@@ -27,15 +27,14 @@ use gsdv_core::workspace::model::*;
 use gsdv_core::workspace::nmk::{NmkInput, RuntimeEvent};
 
 use crate::workspace::terminal_host::{
-    TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind, TerminalSurfaceKind,
-    TerminalWorkspaceMetadata, WorkspaceTerminalHost,
+    TerminalOutputClick, TerminalRemoteKey, TerminalSurfaceKind, TerminalWorkspaceMetadata,
+    WorkspaceTerminalHost,
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{
-    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget,
-    WorkflowStepNode, WorkflowTaskNode, WorkflowTree, workflow_projects_for_display,
-    workflow_steps_for_display, workflow_tasks, workflow_tasks_for_display, workflow_trees,
-    workflow_trees_for_display,
+    WorkflowAgentBinding, WorkflowMutationRequest, WorkflowSelectionTarget, WorkflowStepNode,
+    WorkflowTaskNode, WorkflowTree, workflow_projects_for_display, workflow_steps_for_display,
+    workflow_tasks, workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
 };
 
 use std::collections::BTreeSet;
@@ -116,16 +115,7 @@ impl WorkspaceApp {
     }
 
     /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
-    fn new(mut value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
-        for workspace in &mut value.workspaces {
-            if workspace.center_mode == CenterMode::Terminal {
-                workspace.center_mode = CenterMode::Agent;
-            }
-            if workspace.previous_center_mode == CenterMode::Terminal {
-                workspace.previous_center_mode = CenterMode::Agent;
-            }
-        }
-
+    fn new(value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
         let background_runtime = Arc::new(build_background_runtime());
         if !cfg!(test) {
             // Log and NMK journal lines queued since startup are written from here on.

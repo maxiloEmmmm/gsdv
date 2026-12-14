@@ -10,7 +10,6 @@
 
 use super::*;
 use crate::workspace::chart_block;
-use std::collections::HashMap;
 use std::sync::Arc;
 use termchart::{Chart, ChartState, Input as ChartInput, Key as ChartKey};
 use termframe::markdown::{FencedBlock, FencedBlockRenderer};
@@ -110,8 +109,12 @@ pub(super) struct ChartEntry {
     enter_pending: bool,
 }
 
-impl ChartEntry {
-    fn new(source: Arc<str>, info: Arc<str>) -> Self {
+impl markdoc::fence::BlockEntry for ChartEntry {
+    /// （原文，围栏 info）。
+    type Block = (Arc<str>, Arc<str>);
+
+    /// 新块等待构建。示例：`fresh((spec, "chart"))` -> `ChartBody::Pending`、未派发。
+    fn fresh((source, info): Self::Block) -> Self {
         Self {
             spec_len: source.len(),
             source,
@@ -127,6 +130,21 @@ impl ChartEntry {
         }
     }
 
+    /// 原文在同一位置被改动：保留旧图表与交互状态，新结果到达时播放 update 动画。
+    ///
+    /// 示例：已画出的块改了数据 -> `updating = true`、重新派发构建；还没画出的 -> 回到 Pending。
+    fn renew(&mut self, (source, info): Self::Block) {
+        self.updating = matches!(self.body, ChartBody::Ready(_));
+        if !self.updating {
+            self.body = ChartBody::Pending;
+        }
+        self.source = source;
+        self.info = info;
+        self.requested = false;
+    }
+}
+
+impl ChartEntry {
     fn chart(&self) -> Option<&Chart> {
         match &self.body {
             ChartBody::Ready(chart) => Some(chart),
@@ -140,10 +158,8 @@ impl ChartEntry {
 pub(super) struct ChartBlocks {
     /// 上次同步的文本哈希。
     text_hash: Option<u64>,
-    /// 文档顺序的块标识。
-    order: Vec<u64>,
-    /// 标识 -> 状态。
-    pub entries: HashMap<u64, ChartEntry>,
+    /// 文档顺序的 chart 块及其状态。
+    pub blocks: markdoc::fence::BlockSet<ChartEntry>,
     /// 影响块高度的状态（源码视图、错误）变化计数，参与 Markdown 解析缓存键。
     layout_generation: u64,
     /// 同一文档里的 ```` ```mermaid ```` 块（共用同步、绘制钩子与指针路由）。
@@ -153,7 +169,7 @@ pub(super) struct ChartBlocks {
 impl std::fmt::Debug for ChartBlocks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChartBlocks")
-            .field("order", &self.order)
+            .field("order", &self.blocks.order)
             .field("layout_generation", &self.layout_generation)
             .finish_non_exhaustive()
     }
@@ -180,37 +196,17 @@ impl ChartBlocks {
             .filter(|block| chart_block::is_chart_fence(&block.info))
             .collect();
         let order: Vec<u64> = sources.iter().map(|block| block.id).collect();
-        if order == self.order {
+        let pairs = markdoc::fence::pair_by_position(&self.blocks.order, &order);
+        let blocks = sources
+            .into_iter()
+            .map(|block| {
+                let info: Arc<str> = Arc::from(block.info.trim());
+                (block.id, (Arc::from(block.source), info))
+            })
+            .collect();
+        if !self.blocks.sync(blocks, &pairs) {
             return diagrams_changed;
         }
-        for (index, block) in sources.into_iter().enumerate() {
-            if self.entries.contains_key(&block.id) {
-                continue;
-            }
-            let source: Arc<str> = Arc::from(block.source);
-            let info: Arc<str> = Arc::from(block.info.trim());
-            let replaced = self
-                .order
-                .get(index)
-                .filter(|old| !order.contains(old))
-                .and_then(|old| self.entries.remove(old));
-            let entry = match replaced {
-                Some(mut entry) => {
-                    entry.updating = matches!(entry.body, ChartBody::Ready(_));
-                    if !entry.updating {
-                        entry.body = ChartBody::Pending;
-                    }
-                    entry.source = source;
-                    entry.info = info;
-                    entry.requested = false;
-                    entry
-                }
-                None => ChartEntry::new(source, info),
-            };
-            self.entries.insert(block.id, entry);
-        }
-        self.entries.retain(|id, _| order.contains(id));
-        self.order = order;
         self.layout_generation = self.layout_generation.wrapping_add(1);
         true
     }
@@ -227,8 +223,8 @@ impl ChartBlocks {
     /// 取出尚未派发的后台构建请求。
     pub(super) fn take_build_requests(&mut self) -> Vec<ChartRequest> {
         let mut requests = Vec::new();
-        for id in &self.order {
-            if let Some(entry) = self.entries.get_mut(id)
+        for id in &self.blocks.order {
+            if let Some(entry) = self.blocks.entries.get_mut(id)
                 && !entry.requested
             {
                 entry.requested = true;
@@ -245,7 +241,7 @@ impl ChartBlocks {
     /// 块引用的外部文件变了：沿用旧图表，重新派发构建，结果到达时播放 update 动画（与编辑原文相同）。
     /// 块已消失时返回 `false`。
     pub(super) fn files_changed(&mut self, id: u64) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             // mermaid 块的 `file=`：沿用旧图，重新派发构建。
             return self.diagrams.files_changed(id);
         };
@@ -266,7 +262,7 @@ impl ChartBlocks {
         result: Result<Chart, String>,
         meta: &ChartBuildMeta,
     ) -> bool {
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return false;
         };
         let was_failed = matches!(entry.body, ChartBody::Failed(_));
@@ -331,12 +327,12 @@ impl ChartBlocks {
 
     /// chart 或 mermaid 块是否还在。
     pub(super) fn contains(&self, id: u64) -> bool {
-        self.entries.contains_key(&id) || self.diagrams.contains(id)
+        self.blocks.entries.contains_key(&id) || self.diagrams.contains(id)
     }
 
     /// 把输入交给图表并应用产生的动作（mermaid 块：横向滚动）。返回 (是否产生了动作, 状态是否变化)。
     pub(super) fn handle_input(&mut self, id: u64, input: ChartInput) -> (bool, bool) {
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(entry) = self.blocks.entries.get_mut(&id) else {
             return self.diagrams.handle_input(id, input);
         };
         let ChartBody::Ready(chart) = &entry.body else {
@@ -368,14 +364,16 @@ impl ChartBlocks {
 
     /// 宿主直接修改交互状态（例如取消单击产生的零长度框选）。
     pub(super) fn apply_action(&mut self, id: u64, action: termchart::Action) -> bool {
-        self.entries
+        self.blocks
+            .entries
             .get_mut(&id)
             .is_some_and(|entry| entry.state.apply(action))
     }
 
     /// 可见图表与图块（mermaid / g6 的过渡、循环动效）里最早的动画帧时间。
     pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
-        self.entries
+        self.blocks
+            .entries
             .values()
             .filter(|entry| entry.visible)
             .filter_map(|entry| entry.chart()?.next_frame(now))
@@ -387,7 +385,7 @@ impl ChartBlocks {
     ///
     /// 唤醒时间由 [`next_frame`](Self::next_frame) 交给循环；出帧频率受 `--fps` 上限约束。
     pub(super) fn animating(&self) -> bool {
-        self.entries.values().any(|entry| {
+        self.blocks.entries.values().any(|entry| {
             entry.visible
                 && entry
                     .rendered
@@ -401,7 +399,7 @@ impl ChartBlocks {
     /// 在 `batch_end` 调用（不在绘制路径里改动画时钟）；等待期间图表内容区留空一帧。
     pub(super) fn start_visible_enters(&mut self, now: Instant) -> bool {
         let mut started = false;
-        for entry in self.entries.values_mut() {
+        for entry in self.blocks.entries.values_mut() {
             if entry.visible
                 && entry.enter_pending
                 && let ChartBody::Ready(chart) = &mut entry.body
@@ -419,7 +417,7 @@ impl ChartBlocks {
 
     /// 新一帧开始前清可见标记（绘制时重新标记）。
     pub(super) fn begin_frame(&mut self) {
-        for entry in self.entries.values_mut() {
+        for entry in self.blocks.entries.values_mut() {
             entry.visible = false;
         }
         self.diagrams.begin_frame();
@@ -875,7 +873,7 @@ const FOCUS_HINT: &str = " wheel zoom · ←→↑↓ · Enter ";
 impl TuiChartRenderer<'_> {
     fn content_rows(&self, id: u64, source: &str, width: u16) -> u16 {
         let max_rows = self.viewport_rows;
-        match self.charts.entries.get(&id) {
+        match self.charts.blocks.entries.get(&id) {
             Some(ChartEntry {
                 body: ChartBody::Failed(message),
                 info,
@@ -913,7 +911,7 @@ impl TuiChartRenderer<'_> {
         }
         let content_height = block.height;
         let focused = self.focused == Some(block.id);
-        let Some(entry) = self.charts.entries.get_mut(&block.id) else {
+        let Some(entry) = self.charts.blocks.entries.get_mut(&block.id) else {
             return;
         };
         match &mut entry.body {
@@ -1078,7 +1076,7 @@ impl FencedBlockRenderer for TuiChartRenderer<'_> {
             self.draw_diagram(lines, block, area, skip);
             return;
         }
-        if let Some(entry) = self.charts.entries.get_mut(&block.id) {
+        if let Some(entry) = self.charts.blocks.entries.get_mut(&block.id) {
             entry.visible = true;
         }
         if area.height > 0 {

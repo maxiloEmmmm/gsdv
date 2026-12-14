@@ -15,7 +15,7 @@ fn render(width: u16) -> Vec<String> {
             crate::workspace::chart_block::build_chart(&source, Some("#0b1016")),
         );
     }
-    for entry in blocks.entries.values_mut() {
+    for entry in blocks.blocks.entries.values_mut() {
         entry.enter_pending = false;
     }
     let rect = TuiRect {

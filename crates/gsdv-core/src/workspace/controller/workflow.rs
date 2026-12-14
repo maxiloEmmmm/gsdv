@@ -13,37 +13,13 @@ impl WorkspaceController {
         tree: &WorkflowTree,
         selection: &WorkflowSelectionTarget,
     ) -> bool {
-        let Some(binding) = crate::workflow::workflow_agent_binding(tree, selection) else {
-            return false;
-        };
-        self.workspace
+        let busy = self
+            .workspace
             .slots
             .get(self.active_workspace())
-            .map(|slot| &slot.data)
             .into_iter()
-            .flat_map(|workspace| workspace.subagents.iter())
-            .filter(|agent| agent.activity == WorkspaceActivity::Busy)
-            .filter_map(|agent| agent.workflow_target.as_ref())
-            .any(|busy| {
-                if busy.repo_path != binding.target.repo_path
-                    || busy.repo_id != binding.target.repo_id
-                {
-                    return false;
-                }
-                match binding.target.kind {
-                    data::WorkflowAgentTargetKind::Repo => true,
-                    data::WorkflowAgentTargetKind::Project => {
-                        busy.project_id == binding.target.project_id
-                    }
-                    data::WorkflowAgentTargetKind::Task => {
-                        busy.project_id == binding.target.project_id
-                            && busy.task_id == binding.target.task_id
-                    }
-                    data::WorkflowAgentTargetKind::Step => busy == &binding.target,
-                    // NMK-only kind; never bound to a Workflow Agent.
-                    data::WorkflowAgentTargetKind::Workspace => false,
-                }
-            })
+            .flat_map(|slot| slot.data.busy_workflow_targets());
+        crate::workflow::workflow_selection_is_busy(tree, selection, busy)
     }
     /// 在 Workflow Agent 首次 host 创建成功后发送且只发送一次固定提示词。
     ///
@@ -221,20 +197,11 @@ impl WorkspaceController {
     /// 创建不进入普通 Agent 网格的 Workflow Agent 并启动现有 terminal host。
     ///
     /// 适用场景：AddSubagent 面板带 pending Workflow binding 提交。例：Task -> task sidecar + host。
-    #[allow(clippy::too_many_arguments)]
     pub fn add_workflow_agent(
         &mut self,
         index: usize,
         binding: WorkflowAgentBinding,
-        name: String,
-        agent_kind: AgentKind,
-        agent_model: Option<String>,
-        agent_model_provider: Option<String>,
-        agent_effort: Option<String>,
-        agent_fast_mode: Option<bool>,
-        agent_work_dir: Option<PathBuf>,
-        helix_work_dir: Option<PathBuf>,
-        session_id: Option<String>,
+        spec: NewAgentSpec,
     ) {
         let Some(workspace) = self
             .workspace
@@ -251,17 +218,18 @@ impl WorkspaceController {
         {
             return;
         }
+        let resume = spec.session_id.is_some();
         let mut agent = data::new_subagent(
             &workspace.path,
-            name,
-            agent_kind,
-            agent_model,
-            agent_model_provider,
-            agent_effort,
-            agent_fast_mode,
-            agent_work_dir,
-            helix_work_dir,
-            session_id.clone(),
+            spec.name,
+            spec.kind,
+            spec.model,
+            spec.model_provider,
+            spec.effort,
+            spec.fast_mode,
+            spec.work_dir,
+            spec.helix_work_dir,
+            spec.session_id,
         );
         let agent_scope = crate::workflow::workflow_agent_workspace_scope(&workspace.path);
         let id = crate::workflow::workflow_agent_runtime_id(&agent_scope, &binding.target);
@@ -269,7 +237,7 @@ impl WorkspaceController {
         agent.agent_id = id.clone();
         agent.workflow_target = Some(binding.target.clone());
         agent.workflow_sidecar_path = Some(binding.sidecar_path.clone());
-        agent.bootstrap_pending = session_id.is_none();
+        agent.bootstrap_pending = !resume;
         workspace.subagents.push(agent);
         if let Some(state) = self
             .workspace

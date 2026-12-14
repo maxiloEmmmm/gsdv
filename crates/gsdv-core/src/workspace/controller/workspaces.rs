@@ -108,7 +108,7 @@ impl WorkspaceController {
             self.router.replace(route);
             self.enter_nmk_workspace();
         } else {
-            self.activate_workspace_route(index);
+            self.activate_workspace_route(index, Nav::Push);
         }
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
@@ -236,7 +236,7 @@ impl WorkspaceController {
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
                 self.workspace.restore_nmk_mode(index);
-                self.activate_workspace_route(index);
+                self.activate_workspace_route(index, Nav::Push);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                 // 同一 id 换了 root，路由不变：显式检查新目录建立版本戳。
@@ -308,27 +308,16 @@ impl WorkspaceController {
     }
     pub fn switch_workspace(&mut self, index: usize) {
         if index < self.workspace.slots.len() && index != self.active_workspace() {
-            self.activate_workspace_route(index);
+            self.activate_workspace_route(index, Nav::Push);
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             self.persist_workspaces();
         }
     }
-    /// Adds a named subagent to a workspace and selects it.
-    pub fn add_subagent(
-        &mut self,
-        index: usize,
-        column_id: String,
-        name: String,
-        agent_kind: AgentKind,
-        agent_model: Option<String>,
-        agent_model_provider: Option<String>,
-        agent_effort: Option<String>,
-        agent_fast_mode: Option<bool>,
-        agent_work_dir: Option<PathBuf>,
-        helix_work_dir: Option<PathBuf>,
-        session_id: Option<String>,
-    ) {
+    /// Adds a named subagent to a workspace column and selects it.
+    ///
+    /// Example: `add_subagent(0, "col-1", NewAgentSpec::from_form("reviewer", ..))` -> new tab focused.
+    pub fn add_subagent(&mut self, index: usize, column_id: String, spec: NewAgentSpec) {
         let Some(workspace) = self
             .workspace
             .slots
@@ -339,15 +328,15 @@ impl WorkspaceController {
         };
         let subagent = data::new_subagent(
             &workspace.path,
-            name,
-            agent_kind,
-            agent_model,
-            agent_model_provider,
-            agent_effort,
-            agent_fast_mode,
-            agent_work_dir,
-            helix_work_dir,
-            session_id,
+            spec.name,
+            spec.kind,
+            spec.model,
+            spec.model_provider,
+            spec.effort,
+            spec.fast_mode,
+            spec.work_dir,
+            spec.helix_work_dir,
+            spec.session_id,
         );
         let slot = AgentSlotId::Subagent(subagent.id.clone());
         let column_slot = slot.to_column_slot();

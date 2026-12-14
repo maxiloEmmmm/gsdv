@@ -174,6 +174,11 @@ wait_label no '[⋯]'
 
 tmux -L "$socket" send-keys -t "$pane" F2
 wait_label yes 'Rank'
+# Alt+Down moves the Spotlight target through core focus; keys typed right after reach that Agent.
+tmux -L "$socket" send-keys -t "$pane" M-Down
+tmux -L "$socket" send-keys -t "$pane" -l 'spotlight-typed'
+tmux -L "$socket" send-keys -t "$pane" Enter
+wait_label yes 'spotlight-typed'
 tui_quick_action "$socket" "$pane" Dir
 wait_label yes 'Root'
 tui_quick_action "$socket" "$pane" Workflow
