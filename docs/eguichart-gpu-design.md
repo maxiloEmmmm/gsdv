@@ -593,7 +593,7 @@ crates/eguichart/tests/gpu_parity.rs   （feature "gpu"；没有 adapter 时打�
 能不能在测试 / CI 里跑：
 
 - **这台机器能跑**：探针已经证明 wgpu 在 macOS 上不用窗口就能拿到 Metal adapter 并完成离屏渲染。
-- 仓库现在的 CI（`.github/workflows/nightly-release.yml`、`windows-artifact.yml`）只做 `make build` 和发布，不跑测试。
+- 仓库现在的 CI（`.github/workflows/nightly-release.yml`）只做 `make build` 和发布，不跑测试。
   以后加测试 CI 时：
   - macOS runner 有 Metal（虚拟化 GPU），可以跑；
   - Linux runner 没有 GPU，可以装 mesa 的 lavapipe（Vulkan 软件实现，wgpu 自己的 CI 就是这么做的），

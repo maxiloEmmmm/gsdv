@@ -39,7 +39,7 @@ New UI work should follow the design assets in `docs/design/`: white/light surfa
 ## Project Structure
 
 - `src/bin/gsdv-gui.rs`: desktop and CLI entrypoint.
-- `crates/gsdv-tui/`: standalone terminal frontend and executable used by `make run-tui`.
+- `crates/gsdv-tui/`: terminal frontend library, run as `gsdv tui` (`make run-tui`).
 - `crates/gsdv-core/`: shared workspace services, NMK, Git CLI, PTY and workflow.
 - `crates/gsdv-gui/src/workspace/app.rs`: app shell, workspace rail, outline, routes, dialogs, editor, preview, terminal surfaces.
 - `crates/gsdv-core/src/data.rs`: initial workspace data, store persistence, outline loading.
