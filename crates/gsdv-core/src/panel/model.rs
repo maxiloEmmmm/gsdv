@@ -1391,6 +1391,35 @@ fn remove_block(blocks: &mut Vec<PanelBlock>, id: &str) -> bool {
         .any(|block| remove_block(&mut block.children, id))
 }
 
+/// 面板状态点的语义色；前端只把它映射成自己的颜色，语义只在 [`state_tone`] 决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateTone {
+    /// 运行中（有运行状态或仍有生产者）。
+    Primary,
+    /// 正常结束：`status ok`，或生产者正常退出。
+    Success,
+    /// 生产者异常断开（watch 被杀、崩溃）。
+    Warning,
+    /// `status failed`。
+    Danger,
+    /// 没有运行状态的静态内容。
+    Muted,
+}
+
+/// 面板状态 -> 状态点语义色，TUI 与 GUI 共用。
+///
+/// 示例：Interrupted -> `Warning`；`status failed` -> `Danger`；`status ok` 或 Ended -> `Success`；
+/// `status running` 或 Live -> `Primary`；无状态的 Static -> `Muted`。
+pub fn state_tone(panel: &Panel) -> StateTone {
+    match (&panel.status, panel.lifecycle) {
+        (_, Lifecycle::Interrupted) => StateTone::Warning,
+        (Some((RunState::Failed, _)), _) => StateTone::Danger,
+        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended) => StateTone::Success,
+        (Some((RunState::Running, _)), _) | (None, Lifecycle::Live) => StateTone::Primary,
+        (None, Lifecycle::Static) => StateTone::Muted,
+    }
+}
+
 /// 面板标题栏状态文字：运行中 / 已结束 · 成功 / 失败 · 用时。
 pub fn status_label(panel: &Panel, now: Instant) -> String {
     if panel.lifecycle == Lifecycle::Static && panel.status.is_none() {

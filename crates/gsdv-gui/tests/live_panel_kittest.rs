@@ -1,7 +1,8 @@
 //! GUI E2E: a Live Panel sent over the hook socket (`gsdv panel` protocol) docks beside the Agent
 //! chat, renders bold beside full-width CJK punctuation, scrolls its wide canvas sideways under
-//! the wheel and from its edge arrows, and hides / shows from the keyboard without the Agent
-//! terminal receiving those keys.
+//! the wheel and from its edge arrows, hides / shows from the keyboard without the Agent
+//! terminal receiving those keys, and colors the status dot by the panel's state (interrupted ->
+//! warning, finished -> success).
 
 // Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
 // and talks to the app's Unix hook socket.
@@ -15,6 +16,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use std::sync::mpsc;
+use std::time::Duration;
 
 /// Label of the arrow that pages the canvas left.
 const LEFT: &str = "Scroll panel left";
@@ -26,6 +28,61 @@ const RIGHT: &str = "Scroll panel right";
 /// Example: `edge(&h, RIGHT)` -> `Some(rect)` while canvas waits to the right of the view.
 fn edge(harness: &Harness<'static, Gui>, label: &str) -> Option<Rect> {
     harness.query_by_label(label).map(|node| node.rect())
+}
+
+/// Fill of the status badge dot painted just left of the text containing `needle`.
+///
+/// Example: `status_dot(&h, "interrupted")` -> `Some(warning)` for a killed producer's panel.
+fn status_dot(harness: &Harness<'static, Gui>, needle: &str) -> Option<egui::Color32> {
+    /// Walk nested shapes and keep the fill of a 3-point dot on the label's row, left of it.
+    ///
+    /// Example: `Vec([Circle(r 3 @ label.left - 8)])` -> `Some(fill)`.
+    fn walk(shape: &egui::Shape, label: Rect, out: &mut Option<egui::Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, label, out)),
+            egui::Shape::Circle(dot)
+                if dot.radius == 3.0
+                    && (label.min.y..=label.max.y).contains(&dot.center.y)
+                    && (label.min.x - 16.0..label.min.x).contains(&dot.center.x) =>
+            {
+                *out = Some(dot.fill);
+            }
+            _ => {}
+        }
+    }
+    let label = find(harness, needle)?;
+    let mut out = None;
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, label, &mut out);
+    }
+    out
+}
+
+/// Theme token as an egui color. Example: `palette::warning()` -> the light theme's amber.
+fn token(value: gsdv_core::workspace::palette::Rgba) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(value.r(), value.g(), value.b(), value.a())
+}
+
+/// Open a streaming (`gsdv watch`-style) producer for `panel` and send its layout.
+///
+/// Example: `producer(&socket, "killed", "Killed run")` -> panel "Killed run" running; dropping the
+/// connection without `bye` interrupts it, `finish()` ends it cleanly.
+fn producer(socket: &str, panel: &str, title: &str) -> gsdv_core::panel::client::PanelConnection {
+    let hello = gsdv_core::panel::client::PanelHello {
+        scope: None,
+        panel: panel.into(),
+        producer: "watch".into(),
+        oneshot: false,
+        cwd: None,
+        ack: false,
+    };
+    let mut connection =
+        gsdv_core::panel::client::PanelConnection::connect(socket, &hello, Duration::from_secs(5))
+            .expect("panel producer connects");
+    connection
+        .send_events(&[json!({"op": "layout", "title": title, "layout": "right"})])
+        .expect("panel layout");
+    connection
 }
 
 /// Font sizes of every painted text section whose run equals `needle`.
@@ -194,6 +251,32 @@ fn live_panel_docks_scrolls_sideways_and_toggles_without_reaching_the_agent() {
     assert!(
         received.is_empty(),
         "panel keys reached the Agent PTY: {received:?}"
+    );
+
+    // Status dot colors come from the shared state tone: a producer that disconnects without
+    // `bye` is interrupted (warning); one that reports `status ok` and says bye is done (success).
+    let socket = endpoint.display().to_string();
+    drop(producer(&socket, "killed", "Killed run"));
+    let dot = wait_for(&mut gui, "interrupted status dot", 20, |h| {
+        status_dot(h, "interrupted")
+    });
+    assert_eq!(
+        dot,
+        token(gsdv_core::workspace::palette::warning()),
+        "interrupted dot is the warning color"
+    );
+    let mut finished = producer(&socket, "finished", "Finished run");
+    finished
+        .send_events(&[json!({"op": "status", "state": "ok", "text": "exit 0"})])
+        .expect("panel status");
+    finished.finish().expect("panel bye");
+    let dot = wait_for(&mut gui, "finished status dot", 20, |h| {
+        status_dot(h, "done · exit 0")
+    });
+    assert_eq!(
+        dot,
+        token(gsdv_core::workspace::palette::success()),
+        "finished dot is the success color"
     );
     close(gui);
 }

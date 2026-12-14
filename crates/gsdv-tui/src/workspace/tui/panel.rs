@@ -9,8 +9,10 @@ use crate::workspace::panel::canvas::{
     CanvasMetrics, LayoutViewports, PanelViewport, PanelViewports,
 };
 use crate::workspace::panel::host::{PanelAppEvent, PanelUiCommand};
-use crate::workspace::panel::model::{BlockBuffer, Lifecycle, Panel, PanelBlock, status_label};
-use crate::workspace::panel::protocol::{BlockKind, PanelLayout, RunState, StepState, Tone};
+use crate::workspace::panel::model::{
+    BlockBuffer, Panel, PanelBlock, StateTone, state_tone, status_label,
+};
+use crate::workspace::panel::protocol::{BlockKind, PanelLayout, StepState, Tone};
 use crate::workspace::panel::sync::{
     DEFAULT_CHART_WINDOW, PanelChartInput, adopt_or_new, block_key, chart_row, hash_value,
     markdown_text, walk_blocks,
@@ -1234,13 +1236,16 @@ fn draw_block(
     }
 }
 
-/// 状态点颜色。
-fn state_color(panel: &Panel) -> (u8, u8, u8) {
-    match (&panel.status, panel.lifecycle) {
-        (_, Lifecycle::Interrupted) => WARN,
-        (Some((RunState::Failed, _)), _) => BAD,
-        (Some((RunState::Ok, _)), _) | (_, Lifecycle::Ended | Lifecycle::Static) => GOOD,
-        _ => ACCENT,
+/// 状态点颜色：core 的语义色映射到终端色。
+///
+/// 示例：Interrupted -> `WARN`；无状态的 Static -> `muted`（Markdown 调色板的弱化色）。
+fn state_color(panel: &Panel, muted: (u8, u8, u8)) -> (u8, u8, u8) {
+    match state_tone(panel) {
+        StateTone::Primary => ACCENT,
+        StateTone::Success => GOOD,
+        StateTone::Warning => WARN,
+        StateTone::Danger => BAD,
+        StateTone::Muted => muted,
     }
 }
 
@@ -1349,7 +1354,7 @@ pub(super) fn draw_panel(
             .fg(if active {
                 (255, 255, 255)
             } else {
-                state_color(tab)
+                state_color(tab, palette.muted)
             })
             .bg(bg);
         termframe::frame::styled_text(frame, inner.y, x + column, "●", dot_style);
@@ -1391,7 +1396,7 @@ pub(super) fn draw_panel(
     ));
     // 状态行。
     let status = status_label(panel, now);
-    let mut status_segments = vec![(status, style(state_color(panel), false))];
+    let mut status_segments = vec![(status, style(state_color(panel, palette.muted), false))];
     if panel.invalid_updates > 0 {
         let error = panel.last_error.as_deref().unwrap_or("");
         status_segments.push((

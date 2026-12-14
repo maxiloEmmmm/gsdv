@@ -215,7 +215,7 @@ desktop egui GUI ─────────┘
 Important properties:
 
 - terminal processes are embedded directly with `alacritty_terminal`
-- `make run-tui` builds the standalone `gsdv-tui` package with `crossterm` input and ANSI output
+- `gsdv tui` (`make run-tui`) runs the terminal frontend from `gsdv-tui` with `crossterm` input and ANSI output
 - `gsdv-gui` owns the desktop frontend, including `egui`, `eframe` and GPU rendering
 - each frontend runs its own `AppEvent` queue and uses the workspace, PTY and NMK logic in `gsdv-core`
 - slow IO and CPU work stay outside the event drain

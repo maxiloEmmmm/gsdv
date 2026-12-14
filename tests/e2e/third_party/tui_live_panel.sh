@@ -5,7 +5,8 @@
 # commands opening nothing, one-shot `gsdv panel` incl. `--md-file` refresh, modal Esc, tabs,
 # exit-code and stdout fidelity, the two-way canvas (declared `width`, Shift+wheel / horizontal
 # wheel scrolling, `‹` / `›` edge indicators that page on click), natural block widths in a narrow panel (nothing squeezed, a wider terminal shows
-# more) and the viewport the one-shot commands report.
+# more), the viewport the one-shot commands report, and status colors (done -> success,
+# failed -> danger, interrupted -> warning).
 # Example: bash tests/e2e/third_party/tui_live_panel.sh [binary] [capture-dir]
 set -euo pipefail
 
@@ -55,6 +56,20 @@ wait_for() {
     sleep 0.025
   done
   fail "timed out waiting for $1"
+}
+
+# `wait_colored <r;g;b> <text>`: wait until <text> is painted with that truecolor foreground
+# (other SGR parameters and sequences may sit between the color and the text).
+# Example: wait_colored '251;191;36' 'interrupted'.
+wait_colored() {
+  local esc=$'\033'
+  local pattern="38;2;$1(;[0-9;:]*)?m(${esc}\\[[0-9;:]*m)*$2"
+  for _ in $(seq 1 400); do
+    tmux -L "$socket_name" capture-pane -p -e -t "$target" | grep -E -- "$pattern" >/dev/null && return 0
+    sleep 0.025
+  done
+  tmux -L "$socket_name" capture-pane -p -e -t "$target" | grep -F -- "$2" | cat -v >&2 || true
+  fail "$2 not painted in rgb($1)"
 }
 
 wait_gone() {
@@ -107,6 +122,8 @@ set -e
 wait_for 'Benchmark demo'
 wait_for '24 / 24'
 wait_for 'done · exit 0'
+# Finished OK -> success green.
+wait_colored '34;197;94' 'done · exit 0'
 snapshot 02-bench
 screen="$(capture)"
 for needle in 'throughput' 'p50 latency' 'ok case 24' '[×]'; do
@@ -123,6 +140,8 @@ set -e
 [[ "$code" == 5 ]] || fail "exit code passthrough: $code"
 wait_for 'Failing run'
 wait_for 'failed · exit 5'
+# Failed -> danger red.
+wait_colored '248;113;113' 'failed · exit 5'
 snapshot 03-failed-tab
 
 # 3. Default panel for a plain command with --panel: elapsed time, output tail, final status.
@@ -218,6 +237,8 @@ children="$(pgrep -P "$killed_pid" || true)"
 kill -KILL "$killed_pid"
 [[ -n "$children" ]] && kill $children 2>/dev/null || true
 wait_for 'interrupted'
+# Interrupted -> warning amber (not danger red).
+wait_colored '251;191;36' 'interrupted'
 snapshot 09-interrupted
 
 # 7. Canvas: blocks with a declared `width` extend the panel to the right; the one-shot command
