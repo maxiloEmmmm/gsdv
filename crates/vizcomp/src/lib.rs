@@ -17,6 +17,7 @@
 //! - [`graph`]：图交互（G6 behaviors：拖动画布 / 元素、单击选中、悬停激活、折叠展开、聚焦、框选 / 套索）的状态机。
 //! - [`keys_badge`]：可交互图右上角键盘模式徽标的文字（进入 / 退出键盘模式的唯一入口；位置与绘制归各后端）。
 //! - [`minimap`]：图比视口大时角上的缩略图与可见区域框（vizshape 图形）、点小地图跳转。
+//! - [`minimap_plugin`]：G6 `minimap` 插件（常显的固定尺寸缩略图、遮罩、拖遮罩平移主视图）的布局与迁移。
 //! - [`anim_clock`]：示意图动画的时钟（过渡起止、循环相位、下一帧唤醒）。
 //! - [`viewport`]：x / y 视口窗口的状态迁移（滚轮 / 键盘缩放、slider / scrollbar 拖动、框选组合、初始窗口）。
 //!
@@ -38,6 +39,7 @@ pub mod interact;
 pub mod keys_badge;
 pub mod legend;
 pub mod minimap;
+pub mod minimap_plugin;
 pub mod pan_zoom;
 pub mod place;
 pub mod scalar;
