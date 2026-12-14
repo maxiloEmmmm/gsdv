@@ -74,6 +74,7 @@ use crate::workspace::terminal_host::{
 };
 use crate::workspace::theme;
 use crate::workspace::tikz_picture;
+use crate::workspace::typst_component;
 use crate::workspace::typst_doc;
 use crate::workspace::typst_process;
 use crate::workspace::typst_sidecar;
@@ -438,6 +439,9 @@ struct GsdvGuiApp {
     /// Typst 块编译服务（Typst 进程的唯一 owner，`typst_process`）；编译结果经 `AppEvent::Typst` 回来，
     /// 纹理像素经 `TypstProcess::render` 按需请求。
     typst: typst_process::TypstProcess,
+    /// Typst 组件（`gsdv-typst`）还没就绪时 Typst 块上方的提示（下载进度、不可用原因）；就绪时 `None`。
+    /// 只由 `AppEvent::TypstComponent` 更新（来源：`typst_component` 的启动检查 / 下载任务）。
+    typst_notice: Option<String>,
     /// 公式纹理缓存（预览与 Live Panel 共用的 64 MB LRU）；光栅请求经 `AppEvent::MathRaster`，
     /// 结果经 `AppEvent::MathRastered` 回来。
     math_rasters: math_raster::MathRasters,
@@ -658,6 +662,13 @@ impl GsdvGuiApp {
         }));
         let input_runtime_tx =
             spawn_input_runtime(background_runtime.handle().clone(), app_event_tx.clone());
+        // Typst 组件：后台检查本地安装，缺了就下载（不阻塞启动，状态经 AppEvent 回来）。
+        typst_component::start(&background_runtime, {
+            let events = app_event_tx.clone();
+            Box::new(move |status| {
+                let _ = events.send(AppEvent::TypstComponent(status));
+            })
+        });
         let ctl = shared::WorkspaceController::new(
             value,
             agent_launch,
@@ -734,6 +745,7 @@ impl GsdvGuiApp {
                     })
                 },
             ),
+            typst_notice: typst_component::ComponentStatus::Checking.notice(),
             math_rasters: math_raster::MathRasters::default(),
             repaint_controller,
 
@@ -859,6 +871,8 @@ enum AppEvent {
     },
     /// 一份 TikZ 图排版任务完成或资源不可用（`texmath-tikz` 线程）：按归属合并进文档的图状态。
     Tikz(math_service::MathOutput<tikz_picture::Picture>),
+    /// Typst 组件的检查 / 下载状态变了（`typst_component` 任务）：更新块上方的提示，就绪时重新提交 Typst 块。
+    TypstComponent(typst_component::ComponentStatus),
     /// 一份 Typst 块编译任务完成或组件不可用（Typst 进程的 owner）：按归属合并进文档的 Typst 块状态。
     Typst(math_service::MathOutput<typst_doc::TypstDoc>),
     /// 一次绘制里可见、还没有纹理的公式：去重后派到 blocking 池光栅。

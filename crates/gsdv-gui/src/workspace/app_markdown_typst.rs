@@ -32,6 +32,28 @@ impl GsdvGuiApp {
         });
     }
 
+    /// `TypstComponent` 处理：存下块上方的提示（就绪时清掉），提示变了时让预览重新测量（块高变了）；
+    /// 变成就绪时重新同步全部文档与 Live Panel 的 Typst 块（报过“不可用”的会重新提交）。
+    /// 示例：`Downloading(42)` -> 块上方 “Typst component downloading 42%”；`Ready` -> 块被编译、画出。
+    pub(super) fn apply_typst_component(&mut self, status: typst_component::ComponentStatus) {
+        let ready = status == typst_component::ComponentStatus::Ready;
+        let notice = status.notice();
+        if notice != self.typst_notice {
+            self.typst_notice = notice;
+            for view in self.docs.values_mut() {
+                invalidate_preview_metrics(view);
+            }
+            self.ctl.render_dirty = true;
+        }
+        if ready {
+            for index in 0..self.ctl.workspace.slots.len() {
+                self.sync_document_typst(index);
+            }
+            self.live_panel_view.resync_math();
+            self.submit_live_panel_math();
+        }
+    }
+
     /// `Typst` 处理：编译结果按键合并，资源不可用时记下原因（当前代数）；有可见变化时让预览重新测量
     /// （块高变了）。
     /// 示例：文档的块编好 -> 下一帧画出块大小的纸卡片；编译出错 -> 错误框加源码。

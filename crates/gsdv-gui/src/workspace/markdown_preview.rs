@@ -110,6 +110,8 @@ pub(crate) struct PreviewRenderContext<'a, 'c> {
     pub(crate) tikz: Option<&'a MathPaint<'c, Picture>>,
     /// 文档的 Typst 块编译结果、纹理与光栅请求收集（块序号见 `markdown_preview_typst`）。
     pub(crate) typst: Option<&'a MathPaint<'c, TypstDoc>>,
+    /// Typst 组件还没就绪时块上方的提示（下载进度、不可用原因，`ComponentStatus::notice`）。
+    pub(crate) typst_notice: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -958,7 +960,15 @@ fn render_blocks_range(
                 tikz_block::render_tikz_block(ui, block, BODY_SIZE, width, mode, ctx.tikz);
             }
             MarkdownBlock::Typst(block) => {
-                typst_block::render_typst_block(ui, block, BODY_SIZE, width, mode, ctx.typst);
+                typst_block::render_typst_block(
+                    ui,
+                    block,
+                    BODY_SIZE,
+                    width,
+                    mode,
+                    ctx.typst,
+                    ctx.typst_notice,
+                );
             }
         }
 

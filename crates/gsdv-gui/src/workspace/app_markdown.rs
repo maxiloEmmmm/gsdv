@@ -156,6 +156,9 @@ impl GsdvGuiApp {
                                                             math: Some(&math),
                                                             tikz: Some(&tikz),
                                                             typst: Some(&typst),
+                                                            typst_notice: app
+                                                                .typst_notice
+                                                                .as_deref(),
                                                         };
                                                     let needs_metrics = view
                                                         .markdown_preview_metrics

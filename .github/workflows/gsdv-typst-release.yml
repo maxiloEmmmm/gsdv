@@ -1,0 +1,180 @@
+name: gsdv-typst component
+
+# Builds the Typst sidecar (crates/gsdv-typst) that gsdv downloads on first start, and publishes
+# it to the GitHub Release `gsdv-typst-p<protocol_version>`: one .tar.gz per target, manifest.json
+# (protocol and Typst version, sha256 and size per asset) and manifest.json.sig (raw Ed25519
+# signature over manifest.json, private key in the secret GSDV_TYPST_SIGNING_KEY as PKCS#8 PEM).
+# gsdv verifies the signature with the public key in
+# crates/gsdv-gui/src/workspace/typst_release.rs, then the archive's sha256.
+# The release is a prerelease so the scheduled gsdv release never takes it for its "latest".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - "crates/gsdv-typst/**"
+      - "crates/typst-protocol/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gsdv-typst-release
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Protocol version
+    runs-on: ubuntu-latest
+    outputs:
+      protocol: ${{ steps.meta.outputs.protocol }}
+      tag: ${{ steps.meta.outputs.tag }}
+      typst: ${{ steps.meta.outputs.typst }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read versions
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u32 = \([0-9][0-9]*\);.*/\1/p' crates/typst-protocol/src/lib.rs)"
+          typst="$(grep -A1 '^name = "typst"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+          test -n "$protocol" && test -n "$typst"
+          echo "protocol=$protocol" >> "$GITHUB_OUTPUT"
+          echo "tag=gsdv-typst-p$protocol" >> "$GITHUB_OUTPUT"
+          echo "typst=$typst" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            exe: ""
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            exe: ""
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: ""
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            exe: ""
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: ".exe"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build gsdv-typst
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add "${{ matrix.target }}"
+          cargo build --release --locked \
+            --manifest-path crates/gsdv-typst/Cargo.toml \
+            --bin gsdv-typst --target "${{ matrix.target }}"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="dist/stage"
+          mkdir -p "$stage"
+          cp "target/${{ matrix.target }}/release/gsdv-typst${{ matrix.exe }}" "$stage/"
+          cp crates/gsdv-typst/THIRD_PARTY.md "$stage/"
+          # The font licenses typst-assets ships (OFL, GUST, GPL font exception, …) go along.
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          notice="$(find "$cargo_home/registry/src" -path '*typst-assets-${{ needs.meta.outputs.typst }}/NOTICE' | head -n 1)"
+          test -n "$notice"
+          cp "$notice" "$stage/NOTICE-typst-assets"
+          tar -C "$stage" -czf "dist/gsdv-typst-${{ matrix.target }}.tar.gz" \
+            "gsdv-typst${{ matrix.exe }}" THIRD_PARTY.md NOTICE-typst-assets
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gsdv-typst-${{ matrix.target }}
+          path: dist/gsdv-typst-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Sign and publish
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "${{ needs.meta.outputs.protocol }}" "${{ needs.meta.outputs.typst }}" <<'PY'
+          import hashlib, json, pathlib, sys
+          protocol, typst = int(sys.argv[1]), sys.argv[2]
+          assets = {}
+          for path in sorted(pathlib.Path("dist").glob("gsdv-typst-*.tar.gz")):
+              target = path.name[len("gsdv-typst-"):-len(".tar.gz")]
+              data = path.read_bytes()
+              assets[target] = {"file": path.name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+          expected = {"aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
+                      "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
+          assert set(assets) == expected, sorted(assets)
+          manifest = {"protocol_version": protocol, "typst_version": typst, "assets": assets}
+          pathlib.Path("dist/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          cat dist/manifest.json
+
+      - name: Sign manifest.json
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.GSDV_TYPST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY"
+          umask 077
+          key="$RUNNER_TEMP/gsdv-typst-signing.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in dist/manifest.json -out dist/manifest.json.sig
+          test "$(wc -c < dist/manifest.json.sig)" -eq 64
+          # The secret must be the key whose public half gsdv embeds.
+          public="$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')"
+          embedded="$(sed -n '/pub(crate) const PUBLIC_KEY/,/^\];/p' crates/gsdv-gui/src/workspace/typst_release.rs \
+            | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/0x//' | tr -d '\n')"
+          rm -f "$key"
+          if [ "$public" != "$embedded" ]; then
+            echo "GSDV_TYPST_SIGNING_KEY does not match typst_release::PUBLIC_KEY" >&2
+            exit 1
+          fi
+
+      - name: Publish to ${{ needs.meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "gsdv-typst (protocol ${{ needs.meta.outputs.protocol }})" \
+              --notes "Typst sidecar component for gsdv (Typst ${{ needs.meta.outputs.typst }}). gsdv downloads it on first start and verifies manifest.json.sig."
+          fi
+          # Archives first, the signed manifest last: a client never sees a manifest whose
+          # archives are not uploaded yet.
+          gh release upload "$TAG" dist/gsdv-typst-*.tar.gz --clobber
+          gh release upload "$TAG" dist/manifest.json dist/manifest.json.sig --clobber

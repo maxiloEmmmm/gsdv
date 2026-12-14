@@ -717,7 +717,7 @@ impl LivePanelView {
 
     /// 按面板顺序重新编号 md 块里的公式与图并同步两份文档；键列表变了时记下排版任务（覆盖未取走的旧任务）。
     /// 示例：块 1 的 `\newcommand` 改了 -> 块 1 起的公式换键，任务等 app 取走。
-    fn resync_math(&mut self) {
+    pub(crate) fn resync_math(&mut self) {
         let Some(math) = self.math.as_mut() else {
             return;
         };
@@ -1366,6 +1366,8 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub mode: theme::ThemeMode,
     /// app 的公式与 TikZ 图纹理缓存（只读；缺的纹理经 [`PanelRenderOutput::math_requests`] 请求）。
     pub math_rasters: &'a MathRasters,
+    /// Typst 组件还没就绪时块上方的提示（app 的 `typst_notice`）。
+    pub typst_notice: Option<&'a str>,
 }
 
 /// 面板状态点颜色。
@@ -1912,6 +1914,7 @@ fn render_markdown(
         math: math.as_ref(),
         tikz: tikz.as_ref(),
         typst: typst.as_ref(),
+        typst_notice: ctx.typst_notice,
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();

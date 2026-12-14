@@ -53,7 +53,7 @@ impl GsdvGuiApp {
     /// 新任务各自提交。
     /// 示例：md 块里 `$x$` 解析完 -> 提交 `LivePanel { 面板 }` 的 `[x]`；有 ```` ```tikz ```` / ```` ```typst ````
     /// -> 也提交图 / Typst 任务。
-    fn submit_live_panel_math(&mut self) {
+    pub(super) fn submit_live_panel_math(&mut self) {
         let work = self.live_panel_view.take_math_work();
         for target in work.forget {
             self.tikz.forget(target.clone());
@@ -386,6 +386,7 @@ impl GsdvGuiApp {
             now: Instant::now(),
             mode: theme::current_mode(),
             math_rasters: &self.math_rasters,
+            typst_notice: self.typst_notice.as_deref(),
         };
         let Some(panels) = self
             .ctl
@@ -502,6 +503,7 @@ impl GsdvGuiApp {
             now: Instant::now(),
             mode: theme::current_mode(),
             math_rasters: &self.math_rasters,
+            typst_notice: self.typst_notice.as_deref(),
         };
         let open = modal.show(
             ctx,

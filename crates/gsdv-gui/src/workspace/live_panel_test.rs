@@ -658,6 +658,7 @@ fn render_frame(
             now: Instant::now(),
             mode: theme::ThemeMode::Light,
             math_rasters: &crate::workspace::math_raster::MathRasters::default(),
+            typst_notice: None,
         };
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 900.0));
         render_panel(ui, rect, view, panels, panel, &render_ctx, &mut out);
@@ -965,6 +966,7 @@ fn large_table_renders_only_visible_rows() {
                 now: Instant::now(),
                 mode: theme::ThemeMode::Light,
                 math_rasters: &crate::workspace::math_raster::MathRasters::default(),
+                typst_notice: None,
             };
             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 900.0));
             render_panel(ui, rect, &mut view, &panels, panel, &render_ctx, &mut out);

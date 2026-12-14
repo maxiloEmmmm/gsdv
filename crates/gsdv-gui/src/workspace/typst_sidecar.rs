@@ -1,8 +1,8 @@
 //! 常驻侧车后端 [`Sidecar`]：一个 `gsdv-typst` 子进程，在它的 stdin / stdout 上按 `typst-protocol` 一问一答。
 //!
 //! - 可执行文件（[`component_path`]）：环境变量 [`BIN_ENV`]，否则
-//!   `~/.gsdv/components/typst/<protocol_version>/gsdv-typst`（只查找，不下载）；不存在时
-//!   [`BackendError::NotInstalled`]。
+//!   `~/.gsdv/components/typst/<protocol_version>/gsdv-typst`（`typst_install`；下载归 `typst_component`）；
+//!   不存在时 [`BackendError::NotInstalled`]。
 //! - 第一次 [`TypstBackend::compile`] 时启动，读到握手（协议版本必须相同）才算就绪；进程退出、读写出错、
 //!   回答对不上时丢掉进程（`kill_on_drop`），这一块报错，下一块重新启动。
 //! - 全部 IO 是 tokio 异步的（没有线程）；时限、空闲关闭由 `typst_process` 的 owner 决定，它调用
@@ -12,6 +12,7 @@ use crate::workspace::typst_backend::{
     BackendError, BlockRequest, BlockResult, Compiled, CompiledPage, TypstBackend,
 };
 use crate::workspace::typst_doc::{TypstDiagnostic, TypstError};
+use crate::workspace::typst_install::{binary_in, install_dir};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -22,9 +23,6 @@ use typst_protocol::{Diagnostic, Handshake, Outcome, PROTOCOL_VERSION, Request, 
 
 /// 指定侧车可执行文件的环境变量（测试、开发时用）。示例：`GSDV_TYPST_BIN=target/release-fast/gsdv-typst`。
 pub(crate) const BIN_ENV: &str = "GSDV_TYPST_BIN";
-
-/// 侧车可执行文件的文件名。
-const BIN_NAME: &str = "gsdv-typst";
 
 /// 运行中的侧车进程与它的管道。
 struct Running {
@@ -108,13 +106,7 @@ pub(crate) fn component_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(BIN_ENV) {
         return Some(PathBuf::from(path));
     }
-    let home = crate::workspace::data::home_gsdv_dir()?;
-    Some(
-        home.join("components")
-            .join("typst")
-            .join(PROTOCOL_VERSION.to_string())
-            .join(format!("{BIN_NAME}{}", std::env::consts::EXE_SUFFIX)),
-    )
+    Some(binary_in(&install_dir()?))
 }
 
 /// 找到可执行文件、启动侧车、读握手（协议版本必须是 [`PROTOCOL_VERSION`]）。

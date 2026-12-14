@@ -19,6 +19,7 @@ const ERROR_TITLE: &str = "typst error";
 const LANGUAGE: &str = "typst";
 
 /// 画一个 Typst 块；`size` 是正文字号（每 Typst pt = 字号 / 10 point），`typst` 为 `None` 时按代码块显示源码。
+/// 块编不出来是因为组件不可用时，提示用 `notice`（组件的下载进度 / 不可用原因），没有时用编译服务给的原因。
 /// 示例：编好的 `$ sum_(k=1)^n k $`（正文 15pt）-> 白纸卡片上居中的公式；`#foo` -> 错误框
 /// `error: unknown variable: foo` / `line 1, col 2` 加源码。
 pub(crate) fn render_typst_block(
@@ -28,6 +29,7 @@ pub(crate) fn render_typst_block(
     width: f32,
     mode: theme::ThemeMode,
     typst: Option<&MathPaint<'_, TypstDoc>>,
+    notice: Option<&str>,
 ) {
     let Some(typst) = typst else {
         render_code_block(ui, Some(LANGUAGE), &block.source, width, mode);
@@ -52,7 +54,7 @@ pub(crate) fn render_typst_block(
             render_code_block(ui, Some(LANGUAGE), &block.source, width, mode);
         }
         MathView::Unavailable(reason) => {
-            render_notice(ui, reason, width, mode);
+            render_notice(ui, notice.unwrap_or(reason), width, mode);
             ui.add_space(4.0);
             render_code_block(ui, Some(LANGUAGE), &block.source, width, mode);
         }

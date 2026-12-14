@@ -150,6 +150,7 @@ fn render_wake(
                     math: None,
                     tikz: None,
                     typst: None,
+                    typst_notice: None,
                 },
             );
             wake = chart_ctx.finish().1;

@@ -95,7 +95,8 @@ pub(crate) fn chain_key(prev: FormulaKey, source: &str, mode: Mode) -> FormulaKe
 }
 
 impl<T: Typeset> MarkdownMath<T> {
-    /// 按新解析出的项（文档顺序）同步；键列表变了时返回 `(代数, 待排项)`，否则 `None`。
+    /// 按新解析出的项（文档顺序）同步；键列表变了、或当前代数报告过资源不可用时返回 `(代数, 待排项)`，
+    /// 否则 `None`。
     /// 键沿文档链下去（[`Typeset::CHAINED`]）或只看本项源码。
     /// 示例：第一次 `[x^2]` -> `Some((1, [x^2]))`；同样内容再来一次 -> `None`。
     pub(crate) fn sync(&mut self, sources: &[MathSource]) -> Option<(u64, Vec<MathFormula>)> {
@@ -117,7 +118,8 @@ impl<T: Typeset> MarkdownMath<T> {
                 .iter()
                 .zip(&self.slots)
                 .all(|(formula, slot)| formula.key == slot.key);
-        if same {
+        // 资源不可用（例如 Typst 组件还没装好）时同样的内容也重新提交：组件就绪后的同步会把块编出来。
+        if same && self.unavailable.is_none() {
             return None;
         }
         let mut old = std::mem::take(&mut self.slots).into_iter();

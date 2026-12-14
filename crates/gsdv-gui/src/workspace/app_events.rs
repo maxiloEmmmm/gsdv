@@ -498,6 +498,7 @@ impl GsdvGuiApp {
             } => self.apply_math_unavailable(target, generation, reason),
             AppEvent::Tikz(output) => self.apply_tikz_output(output),
             AppEvent::Typst(output) => self.apply_typst_output(output),
+            AppEvent::TypstComponent(status) => self.apply_typst_component(status),
             AppEvent::MathRaster(requests) => self.apply_math_raster(requests),
             AppEvent::MathRastered { key, raster } => self.apply_math_rastered(key, raster),
 

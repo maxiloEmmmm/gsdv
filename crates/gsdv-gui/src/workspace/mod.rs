@@ -34,8 +34,11 @@ mod tikz_block;
 mod tikz_picture;
 mod typst_backend;
 mod typst_block;
+mod typst_component;
 mod typst_doc;
+mod typst_install;
 mod typst_process;
+mod typst_release;
 mod typst_sidecar;
 
 pub use app::{new_app, run};
