@@ -684,8 +684,11 @@ impl WorkspaceApp {
                 workspace_index,
                 slot,
             } => {
-                self.ctl
-                    .prepare_spotlight_workspace(workspace_index, slot.clone());
+                self.ctl.prepare_spotlight_workspace(
+                    workspace_index,
+                    slot.clone(),
+                    shared::Nav::Push,
+                );
                 self.ctl.ensure_agent_terminal_host(workspace_index, &slot);
             }
             TuiAppAction::ToggleWorkspaceFocus(index) => self.ctl.toggle_workspace_focus(index),
@@ -725,7 +728,8 @@ impl WorkspaceApp {
                     // 触发条件：Spotlight pane 指向非当前 workspace 的 Agent。
                     // 不能丢弃点击：pane 已可见且用户明确点击了它的输出。
                     // 先复用跨 workspace 定位，防止分类结果因 active 不同被忽略。
-                    self.ctl.prepare_spotlight_workspace(index, slot.clone());
+                    self.ctl
+                        .prepare_spotlight_workspace(index, slot.clone(), shared::Nav::Push);
                 }
                 match click {
                     TerminalOutputClick::PathCandidate(click) => {
@@ -2066,8 +2070,6 @@ struct TuiState {
     last_busy_frame_at: Option<Instant>,
     /// 上次绘制的番茄剩余分钟数，用于避免常驻 TUI 每秒输出。
     last_pomodoro_minute: Option<u64>,
-    /// 当前键盘输入目标。
-    focused_target: Option<AgentTarget>,
     /// 当前 Agent 输出 hover token。
     output_hover: Option<AgentOutputHover>,
     /// 每个已见 pane 的 terminal diff cache。
@@ -2133,7 +2135,6 @@ impl TuiState {
             busy_frame: 0,
             last_busy_frame_at: None,
             last_pomodoro_minute: None,
-            focused_target: None,
             output_hover: None,
             panes: BTreeMap::new(),
             workspace_terminal: None,
@@ -2246,7 +2247,7 @@ impl TuiState {
     /// 等级模式只在最高优先级停止 Agent 变化时切换 TUI 目标。
     ///
     /// 适用场景：专注模式后台状态变化。示例：全部活跃 -> 保持当前 Agent。
-    fn sync_spotlight_rank_target(&mut self, app: &WorkspaceApp) {
+    fn sync_spotlight_rank_target(&mut self, app: &mut WorkspaceApp) {
         if app.tui_page() != Page::Agents
             || !app.ctl.router.current().spotlight
             || !app.ctl.spotlight_rank_mode
@@ -2270,10 +2271,14 @@ impl TuiState {
             return;
         }
         self.spotlight_rank_leader_agent_id = Some(leader.agent_id);
-        self.focused_target = Some(AgentTarget {
-            workspace_index: leader.workspace_index,
-            slot: leader.slot,
-        });
+        // 跟随首位不写路由历史：Back 回到用户自己选过的 Agent。
+        app.ctl.prepare_spotlight_workspace(
+            leader.workspace_index,
+            leader.slot.clone(),
+            shared::Nav::Replace,
+        );
+        app.ctl
+            .ensure_agent_terminal_host(leader.workspace_index, &leader.slot);
         self.dirty = true;
     }
 
@@ -2365,7 +2370,6 @@ impl TuiState {
                     self.visible_panes = next;
                     self.dirty = true;
                 }
-                self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
                 self.sync_visible_agent_terminals(app);
                 return;
             }
@@ -2392,14 +2396,6 @@ impl TuiState {
             self.layout_restore_regions = next.restore_regions;
             self.dirty = true;
         }
-        if self
-            .focused_target
-            .as_ref()
-            .is_none_or(|target| !self.visible_panes.iter().any(|pane| &pane.target == target))
-        {
-            self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
-        }
-
         self.sync_visible_agent_terminals(app);
     }
 
@@ -2463,12 +2459,41 @@ impl TuiState {
         }
     }
 
+    /// 键盘输入目标，从 core 状态派生（TUI 不另存焦点）。
+    ///
+    /// Workflow 页：工作台里的 Workflow Agent；Spotlight：core 当前 Agent（属于 Spotlight 成员时，
+    /// 与 GUI 侧栏选中规则相同）；普通网格：core `agent_focus` 指向的 pane。
+    /// 例：Spotlight 下 Alt+Down 选了 B -> `Some(B)`；普通网格焦点在 (0, 1) -> 该 pane 的 Agent。
+    fn key_target(&self, app: &WorkspaceApp) -> Option<AgentTarget> {
+        if app.tui_page() == Page::Workflow {
+            return self.visible_panes.first().map(|pane| pane.target.clone());
+        }
+        if app.ctl.router.current().spotlight {
+            let target = AgentTarget {
+                workspace_index: app.ctl.active_workspace(),
+                slot: app.ctl.active_agent_slot(),
+            };
+            return app
+                .ctl
+                .spotlight_agents()
+                .iter()
+                .any(|entry| {
+                    entry.workspace_index == target.workspace_index && entry.slot == target.slot
+                })
+                .then_some(target);
+        }
+        self.visible_panes
+            .iter()
+            .find(|pane| self.pane_is_focused(app, pane))
+            .map(|pane| pane.target.clone())
+    }
+
     /// 判断 pane 是否是 workspace 记录的唯一输入焦点。
     ///
     /// 适用场景：同一 Agent 可出现在多个 pane，不能用 AgentTarget 猜焦点。示例：重复 target -> 仅 row/column 匹配项为 true。
     fn pane_is_focused(&self, app: &WorkspaceApp, pane: &PaneLayout) -> bool {
         if app.ctl.router.current().spotlight || app.tui_page() == Page::Workflow {
-            return self.focused_target.as_ref() == Some(&pane.target);
+            return self.key_target(app).as_ref() == Some(&pane.target);
         }
         app.ctl
             .workspace
@@ -2962,20 +2987,12 @@ impl TuiState {
         let body = self.panel_split_body(app, body);
         if app.ctl.router.current().spotlight {
             let spotlight_agents = app.ctl.spotlight_agents();
-            let target = self
-                .focused_target
-                .clone()
-                .filter(|target| {
-                    spotlight_agents.iter().any(|entry| {
-                        entry.workspace_index == target.workspace_index && entry.slot == target.slot
-                    })
+            let target = self.key_target(app).or_else(|| {
+                spotlight_agents.first().map(|entry| AgentTarget {
+                    workspace_index: entry.workspace_index,
+                    slot: entry.slot.clone(),
                 })
-                .or_else(|| {
-                    spotlight_agents.first().map(|entry| AgentTarget {
-                        workspace_index: entry.workspace_index,
-                        slot: entry.slot.clone(),
-                    })
-                });
+            });
             return AgentPaneLayout {
                 panes: target
                     .map(|target| PaneLayout {
@@ -3303,7 +3320,8 @@ impl TuiState {
                 } else if app.tui_page() == Page::Workflow && !self.visible_panes.is_empty() {
                     if key.code == KeyCode::Enter {
                         self.queue_terminal_key(app, TerminalRemoteKey::Enter);
-                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
+                    } else if let Some(bytes) = self.terminal_key_bytes(app, key, KeyTarget::Agent)
+                    {
                         self.queue_terminal_bytes(app, bytes);
                     }
                     app.queue_frontend_event(AppEvent::Workspace(
@@ -3319,7 +3337,8 @@ impl TuiState {
                 } else if let Some(which) = PageTerminal::of(app.tui_page()) {
                     if key.code == KeyCode::Enter {
                         self.queue_page_terminal_bytes(app, which, vec![b'\r']);
-                    } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Page(which))
+                    } else if let Some(bytes) =
+                        self.terminal_key_bytes(app, key, KeyTarget::Page(which))
                     {
                         self.queue_page_terminal_bytes(app, which, bytes);
                     }
@@ -3328,7 +3347,7 @@ impl TuiState {
                     app.queue_frontend_event(AppEvent::Workspace(
                         WorkspaceEvent::PomodoroInputDetected,
                     ));
-                } else if let Some(bytes) = self.terminal_key_bytes(key, KeyTarget::Agent) {
+                } else if let Some(bytes) = self.terminal_key_bytes(app, key, KeyTarget::Agent) {
                     self.queue_terminal_bytes(app, bytes);
                     app.queue_frontend_event(AppEvent::Workspace(
                         WorkspaceEvent::PomodoroInputDetected,
@@ -3338,6 +3357,29 @@ impl TuiState {
             _ => {}
         }
         Ok(false)
+    }
+
+    /// F2 / 侧栏按钮：开关 Spotlight。键盘目标跟随 core 当前 Agent；它不是 Spotlight 成员时
+    /// 换到第一个成员（不写历史），保证可见的 pane 就是按键目标。
+    ///
+    /// 例：当前 Agent 已加入 Spotlight -> 仍是它；没加入 -> 第一个成员。
+    fn toggle_spotlight(&mut self, app: &mut WorkspaceApp) {
+        app.ctl
+            .set_spotlight_route(!app.ctl.router.current().spotlight);
+        self.spotlight_rank_leader_agent_id = None;
+        if app.ctl.router.current().spotlight
+            && self.key_target(app).is_none()
+            && let Some(entry) = app.ctl.spotlight_agents().into_iter().next()
+        {
+            app.ctl.prepare_spotlight_workspace(
+                entry.workspace_index,
+                entry.slot.clone(),
+                shared::Nav::Replace,
+            );
+            app.ctl
+                .ensure_agent_terminal_host(entry.workspace_index, &entry.slot);
+        }
+        self.dirty = true;
     }
 
     /// 处理无浮层时的 TUI 全局按键。
@@ -3351,18 +3393,7 @@ impl TuiState {
             return false;
         }
         if key.code == KeyCode::F(2) {
-            app.ctl
-                .set_spotlight_route(!app.ctl.router.current().spotlight);
-            self.spotlight_rank_leader_agent_id = None;
-            self.focused_target = if app.ctl.router.current().spotlight {
-                app.ctl.spotlight_agents().first().map(|entry| AgentTarget {
-                    workspace_index: entry.workspace_index,
-                    slot: entry.slot.clone(),
-                })
-            } else {
-                None
-            };
-            self.dirty = true;
+            self.toggle_spotlight(app);
             return false;
         }
         if !app.tui_nmk_active()
@@ -3382,7 +3413,6 @@ impl TuiState {
         match key.code {
             KeyCode::Esc => {
                 app.set_tui_page(Page::Agents);
-                self.focused_target = None;
             }
             KeyCode::Up | KeyCode::Down => {
                 let Some(tree) = app
@@ -3528,71 +3558,75 @@ impl TuiState {
     /// 在当前左侧列表中前后切换 Agent。
     ///
     /// 适用场景：Alt+Up/Down。示例：当前第二项 + Down -> 第三项。
-    fn cycle_agent(&mut self, app: &WorkspaceApp, forward: bool) {
-        if !app.ctl.router.current().spotlight {
-            if self.visible_panes.is_empty() {
-                return;
-            }
-            let current = self
-                .visible_panes
-                .iter()
-                .position(|pane| self.pane_is_focused(app, pane))
-                .unwrap_or(0);
-            let next = if forward {
-                (current + 1) % self.visible_panes.len()
-            } else {
-                (current + self.visible_panes.len() - 1) % self.visible_panes.len()
-            };
-            let pane = self.visible_panes[next].clone();
-            self.focused_target = Some(pane.target.clone());
-            app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SelectAgent {
-                workspace_index: pane.target.workspace_index,
-                row_index: pane.row_index,
-                column_index: pane.column_index,
-                slot: pane.target.slot,
-            }));
-            self.dirty = true;
-            return;
-        }
-        let targets = if app.ctl.router.current().spotlight {
+    fn cycle_agent(&mut self, app: &mut WorkspaceApp, forward: bool) {
+        let spotlight = app.ctl.router.current().spotlight;
+        let targets: Vec<(AgentTarget, usize, usize)> = if spotlight {
             app.ctl
                 .spotlight_agents()
                 .into_iter()
-                .map(|entry| AgentTarget {
-                    workspace_index: entry.workspace_index,
-                    slot: entry.slot,
+                .map(|entry| {
+                    let target = AgentTarget {
+                        workspace_index: entry.workspace_index,
+                        slot: entry.slot,
+                    };
+                    (target, 0, 0)
                 })
-                .collect::<Vec<_>>()
+                .collect()
         } else {
             self.visible_panes
                 .iter()
-                .map(|pane| pane.target.clone())
-                .collect::<Vec<_>>()
+                .map(|pane| (pane.target.clone(), pane.row_index, pane.column_index))
+                .collect()
         };
         if targets.is_empty() {
             return;
         }
-        let current = self
-            .focused_target
-            .as_ref()
-            .and_then(|target| targets.iter().position(|item| item == target))
-            .unwrap_or(0);
+        let current = if spotlight {
+            let key_target = self.key_target(app);
+            targets
+                .iter()
+                .position(|(target, ..)| Some(target) == key_target.as_ref())
+        } else {
+            self.visible_panes
+                .iter()
+                .position(|pane| self.pane_is_focused(app, pane))
+        }
+        .unwrap_or(0);
         let next = if forward {
             (current + 1) % targets.len()
         } else {
             (current + targets.len() - 1) % targets.len()
         };
-        self.focused_target = Some(targets[next].clone());
+        let (target, row_index, column_index) = targets[next].clone();
+        // 在本批内生效：同一批里随后的按键已经发给新目标。
+        app.apply_tui_action(if spotlight {
+            TuiAppAction::SelectSpotlightAgent {
+                workspace_index: target.workspace_index,
+                slot: target.slot,
+            }
+        } else {
+            TuiAppAction::SelectAgent {
+                workspace_index: target.workspace_index,
+                row_index,
+                column_index,
+                slot: target.slot,
+            }
+        });
         self.dirty = true;
     }
 
     /// 把普通按键字节投递到现有 terminal AppEvent 路径。
     ///
     /// 适用场景：TUI 无菜单输入。示例：`h` -> 当前 Agent PTY。
-    fn terminal_key_bytes(&self, key: KeyEvent, target: KeyTarget) -> Option<Vec<u8>> {
+    fn terminal_key_bytes(
+        &self,
+        app: &WorkspaceApp,
+        key: KeyEvent,
+        target: KeyTarget,
+    ) -> Option<Vec<u8>> {
+        let agent = self.key_target(app);
         let source = match target {
-            KeyTarget::Agent => self
-                .focused_target
+            KeyTarget::Agent => agent
                 .as_ref()
                 .and_then(|target| self.panes.get(target))
                 .map(|cache| &cache.source),
@@ -3606,7 +3640,7 @@ impl TuiState {
 
     /// 把普通按键字节投递给当前聚焦的 Agent。
     fn queue_terminal_bytes(&mut self, app: &WorkspaceApp, bytes: Vec<u8>) {
-        let Some(target) = self.focused_target.clone() else {
+        let Some(target) = self.key_target(app) else {
             return;
         };
         if let Some(cache) = self.panes.get_mut(&target) {
@@ -3649,7 +3683,7 @@ impl TuiState {
     ///
     /// 适用场景：Codex 开启 kitty keyboard protocol。示例：Enter -> CSI 13u。
     fn queue_terminal_key(&mut self, app: &WorkspaceApp, key: TerminalRemoteKey) {
-        let Some(target) = self.focused_target.clone() else {
+        let Some(target) = self.key_target(app) else {
             return;
         };
         if let Some(cache) = self.panes.get_mut(&target) {
@@ -4518,7 +4552,6 @@ impl TuiState {
                 row_index,
                 column_index,
             } => {
-                self.focused_target = Some(target.clone());
                 let action = if app.ctl.router.current().spotlight {
                     TuiAppAction::SelectSpotlightAgent {
                         workspace_index: target.workspace_index,
@@ -4532,7 +4565,8 @@ impl TuiState {
                         slot: target.slot,
                     }
                 };
-                app.queue_frontend_event(AppEvent::TuiAction(action));
+                // 在本批内生效：点击后同一批里的按键已经发给新目标。
+                app.apply_tui_action(action);
                 self.dirty = true;
             }
             HitAction::WorkspaceMenu(index) => self.open_workspace_menu(x, y, app, index),
@@ -4562,13 +4596,7 @@ impl TuiState {
                 }));
                 self.dirty = true;
             }
-            HitAction::ToggleSpotlight => {
-                app.ctl
-                    .set_spotlight_route(!app.ctl.router.current().spotlight);
-                self.spotlight_rank_leader_agent_id = None;
-                self.focused_target = None;
-                self.dirty = true;
-            }
+            HitAction::ToggleSpotlight => self.toggle_spotlight(app),
             HitAction::ToggleSpotlightRankMode => {
                 app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetSpotlightRankMode(
                     !app.ctl.spotlight_rank_mode,
@@ -4623,7 +4651,6 @@ impl TuiState {
             }
             HitAction::ExitAuxiliaryView => {
                 app.set_tui_page(Page::Agents);
-                self.focused_target = None;
                 self.dirty = true;
             }
             HitAction::SelectWorkflow(target) => {
@@ -5859,6 +5886,7 @@ impl TuiState {
             self.sidebar_scroll = 0;
         } else if app.ctl.router.current().spotlight {
             let entries = app.ctl.spotlight_agents();
+            let key_target = self.key_target(app);
             self.sidebar_scroll = self
                 .sidebar_scroll
                 .min(entries.len().saturating_sub(available.max(1)));
@@ -5873,7 +5901,7 @@ impl TuiState {
                     workspace_index: entry.workspace_index,
                     slot: entry.slot.clone(),
                 };
-                let selected = self.focused_target.as_ref() == Some(&target);
+                let selected = key_target.as_ref() == Some(&target);
                 let status = status_marker(entry.activity, entry.manually_stopped, self.busy_frame);
                 let prefix = if selected { "›" } else { " " };
                 draw_navigation_row(
@@ -7707,3 +7735,8 @@ fn form_choice(form: &FormDialog, index: usize) -> usize {
         _ => 0,
     }
 }
+
+// Unix-only: the stub `codex` on PATH is a `/bin/sh` script.
+#[cfg(all(test, unix))]
+#[path = "tui/key_target_test.rs"]
+mod key_target_test;

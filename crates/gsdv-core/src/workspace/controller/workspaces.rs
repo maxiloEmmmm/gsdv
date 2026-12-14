@@ -108,7 +108,7 @@ impl WorkspaceController {
             self.router.replace(route);
             self.enter_nmk_workspace();
         } else {
-            self.activate_workspace_route(index);
+            self.activate_workspace_route(index, Nav::Push);
         }
         self.ensure_active_workspace_visible();
         self.mark_extra_tools_scan_due();
@@ -236,7 +236,7 @@ impl WorkspaceController {
                 self.apply_workspace_directory_fields(index, *directory);
                 self.reset_workspace_runtime_for_directory_change(index);
                 self.workspace.restore_nmk_mode(index);
-                self.activate_workspace_route(index);
+                self.activate_workspace_route(index, Nav::Push);
                 self.mark_extra_tools_scan_due();
                 self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                 // 同一 id 换了 root，路由不变：显式检查新目录建立版本戳。
@@ -308,7 +308,7 @@ impl WorkspaceController {
     }
     pub fn switch_workspace(&mut self, index: usize) {
         if index < self.workspace.slots.len() && index != self.active_workspace() {
-            self.activate_workspace_route(index);
+            self.activate_workspace_route(index, Nav::Push);
             self.mark_extra_tools_scan_due();
             self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
             self.persist_workspaces();

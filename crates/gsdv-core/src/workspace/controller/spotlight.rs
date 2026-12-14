@@ -331,7 +331,7 @@ impl WorkspaceController {
         if self.router.current().spotlight
             && let Some(entry) = leader
         {
-            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot);
+            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot, Nav::Push);
         }
     }
     /// Selects the first spotlight Agent when the current target is no longer a member.
@@ -343,18 +343,25 @@ impl WorkspaceController {
         if entries.iter().any(|entry| {
             entry.workspace_index == self.active_workspace() && entry.slot == current_slot
         }) {
-            self.prepare_spotlight_workspace(self.active_workspace(), current_slot);
+            self.prepare_spotlight_workspace(self.active_workspace(), current_slot, Nav::Push);
             return;
         }
         if let Some(entry) = entries.first() {
-            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone());
+            self.prepare_spotlight_workspace(entry.workspace_index, entry.slot.clone(), Nav::Push);
         }
     }
-    /// Routes Agent input and terminal rendering to one spotlight entry.
+    /// Routes Agent input and terminal rendering to one spotlight entry; `nav` says whether the
+    /// workspace switch is a history entry.
     ///
-    /// Example: click Agent from workspace 2 -> workspace 2 main terminal owns input.
-    pub fn prepare_spotlight_workspace(&mut self, workspace_index: usize, slot: AgentSlotId) {
-        self.activate_workspace_route(workspace_index);
+    /// Example: click Agent from workspace 2 (`Nav::Push`) -> workspace 2 main terminal owns input;
+    /// rank mode follows a new leader with `Nav::Replace` (Back skips it).
+    pub fn prepare_spotlight_workspace(
+        &mut self,
+        workspace_index: usize,
+        slot: AgentSlotId,
+        nav: Nav,
+    ) {
+        self.activate_workspace_route(workspace_index, nav);
         self.replace_workspace_page(workspace_index, CenterMode::Agent);
         if let Some(workspace) = self
             .workspace

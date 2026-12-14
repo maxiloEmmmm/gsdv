@@ -333,7 +333,7 @@ impl WorkspaceController {
         match result {
             FileMutationResult::CreateMarkdown { target, result, .. } => match result {
                 Ok(()) => {
-                    self.activate_workspace_route(index);
+                    self.activate_workspace_route(index, Nav::Push);
                     self.queue_app_event(AppEvent::SyncTerminalEventRepaintFlags);
                     self.spawn_outline_refresh_tasks(BTreeSet::from([index]));
                     self.open_file_now(target);
@@ -914,7 +914,7 @@ impl WorkspaceController {
                         .map(|slot| &slot.data)
                         .position(|ws| ws.path == workspace)
                 {
-                    self.prepare_spotlight_workspace(index, slot);
+                    self.prepare_spotlight_workspace(index, slot, Nav::Push);
                     if let Some(action) = action {
                         self.handle_agent_tab_action(action);
                     }

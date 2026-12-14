@@ -68,6 +68,7 @@ pub mod document;
 pub mod pomodoro;
 pub use pomodoro::*;
 pub mod navigation;
+pub use navigation::Nav;
 pub mod panel_actions;
 pub mod remote_server;
 pub use panel_actions::*;
