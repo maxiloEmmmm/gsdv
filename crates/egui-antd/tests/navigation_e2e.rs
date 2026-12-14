@@ -4,7 +4,10 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf, time::Duration};
 use egui_antd::gallery as ui;
 
 use egui::{Color32, Key, Role, Ui, pos2};
-use egui_antd::{BreadcrumbEvent, BreadcrumbItem, BreadcrumbOptions, breadcrumb_with};
+use egui_antd::{
+    BreadcrumbEvent, BreadcrumbItem, BreadcrumbOptions, DropdownSelection, MenuPresentation,
+    TabBarExtras, breadcrumb_with,
+};
 use egui_antd::{
     Button, IconStyle, MenuEntry, OfficialIcon, TextKind, dropdown, inline_menu, menu, pagination,
     steps, tabs, typography,
@@ -15,16 +18,13 @@ use egui_antd::{
     StepItem, StepStatus, StepsOptions, StepsOrientation, StepsTitlePlacement, StepsType,
     StepsVariant, steps_with,
 };
-use egui_antd::{
-    TabBarExtras, TabBarSlot, TabEvent, TabItem, TabKind, TabPlacement, TabsOptions, tabs_with,
-    tabs_with_extras,
-};
+use egui_antd::{TabBarSlot, TabEvent, TabItem, TabKind, TabPlacement, TabsOptions, tabs_with};
 use egui_antd::{active_anchor, anchor_with_active};
 use egui_antd::{active_anchor_with_offsets, anchor_horizontal, scroll_to_anchor_with_offset};
 
 use egui_antd::{
     CarouselAutoplay, CarouselChanges, CarouselCommand, CarouselDotPlacement, CarouselEasing,
-    CarouselEffect, CarouselOptions, carousel_with, carousel_with_command,
+    CarouselEffect, CarouselOptions, carousel_with,
 };
 use egui_kittest::{
     Harness,
@@ -49,7 +49,7 @@ fn tabs_reserve_extra_content_outside_the_overflow_viewport() {
                 ];
                 let mut refresh = false;
                 let mut export = false;
-                let (_, event) = tabs_with_extras(
+                let (_, event) = tabs_with(
                     ui,
                     &items,
                     Some(selected),
@@ -133,6 +133,7 @@ fn tabs_place_the_strip_around_the_panel() {
                         placement: *placement,
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, key| {
                         typography(
                             ui,
@@ -221,6 +222,7 @@ fn tabs_reveal_vertical_overflow_selection() {
                         placement: TabPlacement::Start,
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, key| typography(ui, TextKind::Body, key),
                 );
                 if let Some(TabEvent::Select(key)) = event {
@@ -260,7 +262,7 @@ fn tabs_inherit_provider_size_and_keep_a_middle_override() {
         .with_theme(egui::Theme::Light)
         .build_ui(|ui| {
             white_surface(ui);
-            ConfigProvider::new(Theme::LIGHT).show_configured(
+            ConfigProvider::new(Theme::LIGHT).show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 ComponentTokens::default(),
@@ -278,6 +280,7 @@ fn tabs_inherit_provider_size_and_keep_a_middle_override() {
                             kind: TabKind::Card,
                             ..Default::default()
                         },
+                        TabBarExtras::default(),
                         |_, _| {},
                     );
                     tabs_with(
@@ -289,6 +292,7 @@ fn tabs_inherit_provider_size_and_keep_a_middle_override() {
                             size: Some(Size::Middle),
                             ..Default::default()
                         },
+                        TabBarExtras::default(),
                         |_, _| {},
                     );
                 },
@@ -419,6 +423,7 @@ fn tabs_edit_cards_and_skip_disabled_tabs() {
                         hide_add: *hide_add,
                         ..TabsOptions::default()
                     },
+                    TabBarExtras::default(),
                     |ui, key| {
                         typography(ui, TextKind::Body, format!("Content of tab {key}"));
                     },
@@ -758,6 +763,7 @@ fn inline_menu_collapse_preserves_open_keys_and_activates_submenus() {
                         collapsed_trigger: *trigger,
                         ..Default::default()
                     },
+                    MenuPresentation::default(),
                 );
                 if let Some(next) = changes.selection {
                     *selected = next.selected_keys;
@@ -907,6 +913,7 @@ fn inline_menu_emits_paths_and_controlled_selection_changes() {
                     selected,
                     open,
                     *options,
+                    MenuPresentation::default(),
                 );
                 if *accept {
                     if let Some(next) = &changes.open_keys {
@@ -1167,7 +1174,12 @@ fn dropdown_context_menu_anchors_to_the_pointer_and_skips_disabled_items() {
                         trigger: DropdownTrigger::ContextMenu,
                         ..DropdownOptions::default()
                     },
-                ) {
+                    None,
+                    DropdownSelection::None,
+                    None,
+                )
+                .item
+                {
                     *selected = Some(index);
                 }
             },
@@ -1231,7 +1243,11 @@ fn dropdown_hover_owns_the_gap_and_closes_after_leaving() {
                     arrow: true,
                     ..DropdownOptions::default()
                 },
-            );
+                None,
+                DropdownSelection::None,
+                None,
+            )
+            .item;
         });
     gallery.run_steps(3);
     let trigger = gallery.get_by_label("Actions").rect();
@@ -1255,7 +1271,7 @@ fn dropdown_hover_owns_the_gap_and_closes_after_leaving() {
 fn dropdown_custom_popup_places_menu_and_footer_inside_the_same_surface() {
     use egui_antd::{
         DropdownItem, DropdownOpenSource, DropdownOptions, DropdownSelection, DropdownTrigger,
-        dropdown_with_popup,
+        dropdown_on,
     };
 
     let mut gallery = Harness::builder()
@@ -1265,7 +1281,7 @@ fn dropdown_custom_popup_places_menu_and_footer_inside_the_same_surface() {
             |ui, (done, selected, closed_by)| {
                 white_surface(ui);
                 let trigger = ui.add(Button::new("Custom popup"));
-                let changes = dropdown_with_popup(
+                let changes = dropdown_on(
                     ui,
                     &trigger,
                     &[
@@ -1281,7 +1297,7 @@ fn dropdown_custom_popup_places_menu_and_footer_inside_the_same_surface() {
                     },
                     None,
                     DropdownSelection::None,
-                    |ui, menu| {
+                    Some(&mut |ui, menu| {
                         menu(ui);
                         let width = ui.min_size().x;
                         let (separator, _) =
@@ -1297,7 +1313,7 @@ fn dropdown_custom_popup_places_menu_and_footer_inside_the_same_surface() {
                                 ui.close();
                             }
                         });
-                    },
+                    }),
                 );
                 if let Some(item) = changes.item {
                     *selected = Some(item);
@@ -1346,7 +1362,7 @@ fn dropdown_custom_popup_places_menu_and_footer_inside_the_same_surface() {
 fn dropdown_controlled_requests_open_and_selection_changes() {
     use egui_antd::{
         DropdownItem, DropdownOpenChange, DropdownOpenSource, DropdownOptions, DropdownSelection,
-        DropdownTrigger, dropdown_controlled,
+        DropdownTrigger, dropdown_on,
     };
 
     let mut gallery = Harness::builder()
@@ -1363,7 +1379,7 @@ fn dropdown_controlled_requests_open_and_selection_changes() {
                 } else {
                     DropdownSelection::Single(selected.first().copied())
                 };
-                let update = dropdown_controlled(
+                let update = dropdown_on(
                     ui,
                     &trigger,
                     &[DropdownItem::new("Edit"), DropdownItem::new("Copy")],
@@ -1371,8 +1387,9 @@ fn dropdown_controlled_requests_open_and_selection_changes() {
                         triggers: Some(&[DropdownTrigger::Hover, DropdownTrigger::Click]),
                         ..Default::default()
                     },
-                    *open,
+                    Some(*open),
                     selection,
+                    None,
                 );
                 if let Some(change) = update.open_change {
                     changes.push(change);
@@ -1792,6 +1809,7 @@ fn breadcrumb_custom_separators_links_and_menu() {
                         separator: "",
                         ..BreadcrumbOptions::default()
                     },
+                    |_| None,
                 ) {
                     *event = Some(selection);
                 }
@@ -1857,6 +1875,7 @@ fn breadcrumb_resolves_route_segments_and_keeps_literal_href() {
                         params: &[("id", "7")],
                         ..Default::default()
                     },
+                    |_| None,
                 ) {
                     *event = Some(selection);
                 }
@@ -1984,6 +2003,7 @@ fn breadcrumb_grouped_menu_resolves_nested_leaf_destination() {
                     params: &[("id", "7")],
                     ..Default::default()
                 },
+                |_| None,
             ) {
                 if let Some(click) = changes.click {
                     assert_eq!(index, 1);
@@ -2102,6 +2122,7 @@ fn steps_draw_error_details_and_respect_disabled_state() {
                         initial: 4,
                         ..StepsOptions::default()
                     },
+                    None,
                 ) {
                     *current = next;
                 }
@@ -2191,6 +2212,7 @@ fn steps_render_progress_outlined_dots_and_inline_help() {
                         variant: StepsVariant::Outlined,
                         ..StepsOptions::default()
                     },
+                    None,
                 ) {
                     *active = next;
                 }
@@ -2290,6 +2312,7 @@ fn steps_collapse_hidden_ranges_and_place_the_title_below() {
                         },
                         ..StepsOptions::default()
                     },
+                    None,
                 ) {
                     *current = next;
                 }
@@ -2344,8 +2367,10 @@ fn carousel_drag_and_keyboard_respect_vertical_placement_and_bounds() {
                         speed: Duration::from_millis(100),
                         ..CarouselOptions::default()
                     },
+                    None,
                     draw_demo_slide,
-                );
+                )
+                .0;
             },
             0_usize,
         );
@@ -2402,8 +2427,10 @@ fn carousel_autoplay_resumes_with_a_fade_after_hover() {
                         }),
                         ..CarouselOptions::default()
                     },
+                    None,
                     draw_demo_slide,
-                );
+                )
+                .0;
             },
             0_usize,
         );
@@ -2463,7 +2490,7 @@ fn carousel_programmatic_transitions_and_configurable_dots() {
                         before_change,
                         after_change,
                     },
-                ) = carousel_with_command(
+                ) = carousel_with(
                     ui,
                     egui::Id::unique("programmatic-carousel"),
                     3,
@@ -2573,7 +2600,7 @@ fn carousel_adapts_height_and_applies_scroll_easing() {
         .build_ui_state(
             |ui, (page, command)| {
                 white_surface(ui);
-                carousel_with_command(
+                carousel_with(
                     ui,
                     egui::Id::unique("adaptive-carousel"),
                     2,

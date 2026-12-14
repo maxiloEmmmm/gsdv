@@ -5,7 +5,7 @@
 ```rust
 use egui::{Id, Ui};
 use egui_antd::{Button, DialogAction, DialogFooter, DialogOptions, DrawerPlacement,
-                TextKind, drawer_with, modal_with, typography};
+                DrawerPresentation, TextKind, drawer_with, modal_with, typography};
 use uiloop::{OverlayId, OverlayStack};
 
 /// 业务上可打开的浮层，例如编辑用户 42，再确认是否保存。
@@ -54,6 +54,7 @@ impl Users {
         let result = drawer_with(ctx, Id::unique("users/editor"), &mut drawer_open,
             "Edit user", DrawerPlacement::Right,
             DialogOptions { keyboard: !modal_open, ..Default::default() },
+            DrawerPresentation::default(),
             |ui| ui.add(Button::primary("Save edits")).clicked());
         if let (Some((id, &Layer::EditUser(user))), Some(result)) = (drawer, result) {
             if result.action.is_some() {
@@ -65,7 +66,7 @@ impl Users {
         let result = modal_with(ctx, Id::unique("users/confirm-save"), &mut modal_open,
             "Save edits?", DialogOptions { footer: Some(DialogFooter::default()),
                                           ..Default::default() },
-            |ui| { typography(ui, TextKind::Body, "Save changes to this user?"); });
+            |ui| { typography(ui, TextKind::Body, "Save changes to this user?"); }, None);
         if let (Some((id, _)), Some(action)) = (confirm, result.and_then(|r| r.action)) {
             self.events.push(match action {
                 DialogAction::Confirm => Event::Save(id),

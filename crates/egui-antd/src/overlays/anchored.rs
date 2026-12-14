@@ -64,7 +64,7 @@ pub struct PopupInsetShadow {
 }
 
 /// Show a configurable Tooltip. Example: pass `Some(&mut open)` to synchronize visibility with a caller.
-pub fn tooltip_with_behavior(
+pub fn tooltip_with(
     response: Response,
     text: &str,
     fill: Color32,
@@ -134,7 +134,7 @@ pub fn tooltip_content_with(
 }
 
 /// Show an interactive Popover. Example: a hover panel can contain a button that calls `ui.close()`.
-pub fn popover_with_behavior<R>(
+pub fn popover_on<R>(
     ui: &Ui,
     anchor: &Response,
     options: PopupOptions,

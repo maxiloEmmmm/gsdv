@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             ..Default::default()
         },
         |ui, editor| {
-            editor.field_with(
+            editor.field(
                 ui,
                 FormPathField {
                     id: id.with("invite"),

@@ -355,17 +355,8 @@ pub struct BreadcrumbPaint<'a> {
     pub active: bool,
 }
 
-/// Paint a breadcrumb and return a requested navigation. Example: a link yields its href.
-pub fn breadcrumb_with<'a>(
-    ui: &mut Ui,
-    trail: &[BreadcrumbItem<'a>],
-    options: BreadcrumbOptions<'_>,
-) -> Option<BreadcrumbEvent<'a>> {
-    breadcrumb_with_render(ui, trail, options, |_| None)
-}
-
 /// Paint a breadcrumb with custom titles. Example: return a router link using the joined path segments.
-pub fn breadcrumb_with_render<'a>(
+pub fn breadcrumb_with<'a>(
     ui: &mut Ui,
     trail: &[BreadcrumbItem<'a>],
     options: BreadcrumbOptions<'_>,

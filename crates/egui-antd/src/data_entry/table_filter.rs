@@ -4,7 +4,7 @@ use egui::{Id, Key, Popup, PopupCloseBehavior, Ui};
 
 use crate::{
     Button, ButtonColor, ButtonVariant, IconStyle, Input, OfficialIcon, Size, checkbox,
-    checkbox_mixed, radio, selection::picker_popup_frame,
+    checkbox_with, radio, selection::picker_popup_frame,
 };
 
 use super::data_text;
@@ -325,7 +325,15 @@ impl<Row> TableFilter<'_, Row> {
                             let mut all = !group.is_empty() && matches == group.len();
                             let partial = matches > 0 && !all;
                             let label = format!("Select all {}", node.label);
-                            if checkbox_mixed(ui, &label, &mut all, partial).changed() {
+                            if checkbox_with(
+                                ui,
+                                &label,
+                                &mut all,
+                                partial,
+                                crate::CheckboxStyle::default(),
+                            )
+                            .changed()
+                            {
                                 if all {
                                     selected.extend(group.into_iter().map(str::to_owned));
                                 } else {

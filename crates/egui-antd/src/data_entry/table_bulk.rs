@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, hash::Hash};
 use egui::{Role, Sense, Ui, WidgetInfo, vec2};
 
 use crate::{
-    DropdownItem, DropdownOptions, DropdownTrigger, IconColors, IconStyle, OfficialIcon, Theme,
-    dropdown_on,
+    DropdownItem, DropdownOptions, DropdownSelection, DropdownTrigger, IconColors, IconStyle,
+    OfficialIcon, Theme, dropdown_on,
 };
 
 use super::{Table, TableSelection, TableState};
@@ -142,7 +142,11 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
                     trigger: DropdownTrigger::Hover,
                     ..DropdownOptions::default()
                 },
+                None,
+                DropdownSelection::None,
+                None,
             )
+            .item
             .map(|index| &actions[index])
         })
         .inner

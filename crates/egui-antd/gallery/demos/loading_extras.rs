@@ -1,8 +1,8 @@
 use egui::{Color32, FontId, Frame, Id, Margin, Rect, Stroke, Ui};
 use egui_antd::{
-    IconColors, IconStyle, ListyOptions, OfficialIcon, Size, SkeletonAppearance, SkeletonAvatar,
-    SkeletonOptions, SkeletonTokens, SpinOptions, SpinTokens, Theme, avatar, listy_with,
-    paint_text, skeleton_loading, skeleton_with, spin_with, switch, typography_link,
+    IconColors, IconStyle, ListyOptions, ListyViewport, OfficialIcon, Size, SkeletonAppearance,
+    SkeletonAvatar, SkeletonOptions, SkeletonTokens, SpinOptions, SpinTokens, Theme, avatar,
+    listy_with, paint_text, skeleton_loading, skeleton_with, spin_with, switch, typography_link,
 };
 
 /// Draw the animated Spin examples. Example: custom indicators include a 48-point icon.
@@ -135,16 +135,11 @@ fn skeleton_list(ui: &mut Ui, loaded: &mut bool) {
     ui.add_space(8.0);
     let theme = Theme::current(ui);
     let height = if *loaded { 150.0 } else { 140.0 };
-    listy_with(
-        ui,
-        Id::new("loading articles"),
-        3,
-        ListyOptions {
+    listy_with(ui, Id::new("loading articles"), 3, ListyOptions {
             viewport_height: 460.0,
             row_height: height,
             ..Default::default()
-        },
-        |ui, index| {
+        }, ListyViewport::default(), |ui, index| {
             Frame::new().inner_margin(Margin::symmetric(24, 16)).show(ui, |ui| {
             skeleton_loading(ui, !*loaded, SkeletonOptions {
                 avatar: Some(SkeletonAvatar::default()), active: true, ..Default::default()
@@ -167,8 +162,7 @@ fn skeleton_list(ui: &mut Ui, loaded: &mut bool) {
                 });
             });
         });
-        },
-    );
+        }).y;
 }
 
 /// Find the outlined Ant Design artwork. Example: `icon("loading")`.

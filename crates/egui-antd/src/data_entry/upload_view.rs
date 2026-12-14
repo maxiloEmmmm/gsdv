@@ -91,13 +91,18 @@ pub enum UploadView<'a> {
 
 /// Options shared by all upload views.
 #[derive(Clone, Copy, Default)]
-pub struct UploadViewOptions {
+pub struct UploadViewOptions<'a> {
     /// Visual and clipboard settings.
     pub presentation: UploadPresentation,
     /// Allow reordering the files by dragging.
     pub sortable: bool,
     /// Show download actions for eligible files.
     pub downloadable: bool,
+    /// Intake policy for dropped files and clipboard images. None matches `UploadOptions::accept`.
+    pub accept: Option<UploadAccept<'a>>,
+    /// Metadata and icons per file, such as ` (1.2 MB)` after the name or a `star` remove glyph.
+    /// Extra text joins the filename's accessible description. None keeps the standard row.
+    pub file_presentation: Option<&'a dyn Fn(&UploadFile) -> UploadFilePresentation<'a>>,
 }
 
 /// Interactions emitted while drawing an upload view.
@@ -120,71 +125,22 @@ pub struct UploadViewOutput {
 }
 
 impl Upload<'_> {
-    /// Draw one upload and collect its interactions. Example: a button can emit Browse or a file ID to download.
-    pub fn show_view(
-        &self,
-        ui: &mut Ui,
-        view: UploadView<'_>,
-        options: UploadViewOptions,
-    ) -> UploadViewOutput {
-        self.show_view_with_accept(ui, view, options, self.default_accept())
-    }
-
-    /// Apply an intake policy to dropped files and clipboard images.
-    pub fn show_view_with_accept(
-        &self,
-        ui: &mut Ui,
-        view: UploadView<'_>,
-        options: UploadViewOptions,
-        accept: UploadAccept<'_>,
-    ) -> UploadViewOutput {
-        self.show_view_with_accept_and_file_presentation(ui, view, options, accept, |_| {
-            UploadFilePresentation::default()
-        })
-    }
-
-    /// Draw file metadata inline with each name. Example: return " (1.2 MB)" for a completed transfer.
+    /// Draw one upload and collect its interactions.
     ///
-    /// The extra text is included in the filename's accessible description.
-    pub fn show_view_with_extra<'a>(
+    /// Example: `UploadView::Button { label: "Upload" }` with `downloadable: true` -> Browse in
+    /// `output.action` or the clicked file ID in `output.download`.
+    pub fn show_with(
         &self,
         ui: &mut Ui,
         view: UploadView<'_>,
-        options: UploadViewOptions,
-        mut extra: impl FnMut(&UploadFile) -> Option<&'a str>,
+        options: UploadViewOptions<'_>,
     ) -> UploadViewOutput {
-        self.show_view_with_file_presentation(ui, view, options, |file| UploadFilePresentation {
-            extra: extra(file),
-            ..Default::default()
-        })
-    }
-
-    /// Pick metadata and icons by file. Example: use `star` as the remove icon for one file.
-    pub fn show_view_with_file_presentation<'a>(
-        &self,
-        ui: &mut Ui,
-        view: UploadView<'_>,
-        options: UploadViewOptions,
-        presentation: impl FnMut(&UploadFile) -> UploadFilePresentation<'a>,
-    ) -> UploadViewOutput {
-        self.show_view_with_accept_and_file_presentation(
-            ui,
-            view,
-            options,
-            self.default_accept(),
-            presentation,
-        )
-    }
-
-    /// Render individually styled files with a custom intake policy.
-    pub fn show_view_with_accept_and_file_presentation<'a>(
-        &self,
-        ui: &mut Ui,
-        view: UploadView<'_>,
-        options: UploadViewOptions,
-        accept: UploadAccept<'_>,
-        mut presentation: impl FnMut(&UploadFile) -> UploadFilePresentation<'a>,
-    ) -> UploadViewOutput {
+        let accept = options.accept.unwrap_or_else(|| self.default_accept());
+        let mut presentation = |file: &UploadFile| {
+            options
+                .file_presentation
+                .map_or_else(UploadFilePresentation::default, |present| present(file))
+        };
         let mut output = UploadViewOutput::default();
         let retry_id = self.id.with("retry");
         ui.data_mut(|data| data.remove::<Id>(retry_id));

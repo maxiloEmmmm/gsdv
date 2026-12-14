@@ -7,8 +7,8 @@ use std::{
 
 use egui::{Context, Event, Id, RawInput, Rect, Ui, pos2, vec2};
 use egui_antd::{
-    Table, TableColumn, TableColumnPin, TableExpansion, TableFilter, TableFilterPanel,
-    TableHeaderGroup, TableSelection, TableState, TableSummary, TableSummaryCell,
+    Table, TableBody, TableColumn, TableColumnPin, TableExpansion, TableFilter, TableFilterPanel,
+    TableHeaderGroup, TableOptions, TableSelection, TableState, TableSummary, TableSummaryCell,
     TableSummaryPlacement, TableTree, TableViewport, TableViewportExpansion, TableViewportFeatures,
     TextKind, typography,
 };
@@ -102,43 +102,49 @@ fn measure_tree(linked: bool, scrolling: bool, grouped: bool) -> Vec<(Sample, us
                 ..Default::default()
             },
             |ui| {
-                let output = table.show_tree_with_viewport_features(
-                    ui,
-                    &mut state,
-                    &TableViewport {
-                        height: 320.0,
-                        row_height: 55.0,
-                        pins: &[TableColumnPin::Start],
-                        row_numbers: false,
-                        span: None,
-                        max_row_span: 1,
-                        scroll_to_row: None,
-                    },
-                    &TableSelection::default(),
-                    TableTree {
-                        children: |row| {
-                            TREE_CHILDREN.with(|count| count.set(count.get() + 1));
-                            &row.children
+                let output = table
+                    .show_with(
+                        ui,
+                        &mut state,
+                        TableOptions {
+                            selection: TableSelection::default(),
+                            body: TableBody::Virtual {
+                                viewport: &TableViewport {
+                                    height: 320.0,
+                                    row_height: 55.0,
+                                    pins: &[TableColumnPin::Start],
+                                    row_numbers: false,
+                                    span: None,
+                                    max_row_span: 1,
+                                    scroll_to_row: None,
+                                },
+                                features: if grouped {
+                                    TableViewportFeatures {
+                                        headers: &[TableHeaderGroup {
+                                            title: "Organization",
+                                            columns: 0..1,
+                                            children: &[],
+                                        }],
+                                        summary: Some(&summary),
+                                        ..TableViewportFeatures::default()
+                                    }
+                                } else {
+                                    TableViewportFeatures::default()
+                                },
+                                tree: Some(TableTree {
+                                    children: |row| {
+                                        TREE_CHILDREN.with(|count| count.set(count.get() + 1));
+                                        &row.children
+                                    },
+                                    expanded: &mut expanded,
+                                    column: 0,
+                                    indent: 15.0,
+                                    linked: linked,
+                                }),
+                            },
                         },
-                        expanded: &mut expanded,
-                        column: 0,
-                        indent: 15.0,
-                    },
-                    linked,
-                    if grouped {
-                        TableViewportFeatures {
-                            headers: &[TableHeaderGroup {
-                                title: "Organization",
-                                columns: 0..1,
-                                children: &[],
-                            }],
-                            summary: Some(&summary),
-                            ..TableViewportFeatures::default()
-                        }
-                    } else {
-                        TableViewportFeatures::default()
-                    },
-                );
+                    )
+                    .viewport;
                 assert!(!output.visible_rows.is_empty());
                 if scrolling && frame > 7 {
                     assert!(output.visible_rows.start > 0);
@@ -445,16 +451,58 @@ fn measure_trajectory(
                     detail_height: 60.0,
                 };
                 if let Some(row_index) = &row_index {
-                    table.show_indexed_expandable_with_viewport(
-                        ui, &mut state, &options, &selection, expansion, row_index,
-                    );
+                    table
+                        .show_with(
+                            ui,
+                            &mut state,
+                            TableOptions {
+                                selection: selection,
+                                body: TableBody::Virtual {
+                                    viewport: &options,
+                                    features: TableViewportFeatures {
+                                        expansion: Some(expansion),
+                                        index: Some(row_index),
+                                        ..Default::default()
+                                    },
+                                    tree: None,
+                                },
+                            },
+                        )
+                        .viewport;
                 } else {
-                    table.show_expandable_with_viewport(
-                        ui, &mut state, &options, &selection, expansion,
-                    );
+                    table
+                        .show_with(
+                            ui,
+                            &mut state,
+                            TableOptions {
+                                selection: selection,
+                                body: TableBody::Virtual {
+                                    viewport: &options,
+                                    features: TableViewportFeatures {
+                                        expansion: Some(expansion),
+                                        ..Default::default()
+                                    },
+                                    tree: None,
+                                },
+                            },
+                        )
+                        .viewport;
                 }
             } else {
-                table.show_with_viewport(ui, &mut state, &options);
+                table
+                    .show_with(
+                        ui,
+                        &mut state,
+                        TableOptions {
+                            selection: TableSelection::default(),
+                            body: TableBody::Virtual {
+                                viewport: &options,
+                                features: Default::default(),
+                                tree: None,
+                            },
+                        },
+                    )
+                    .viewport;
             }
         });
         let primitives = context.tessellate(frame.shapes, frame.pixels_per_point);

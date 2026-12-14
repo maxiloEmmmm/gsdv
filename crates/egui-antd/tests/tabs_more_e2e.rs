@@ -2,9 +2,9 @@ use std::{cell::Cell, env, fs, path::Path};
 
 use egui::{Color32, Key, Rect, RectAlign, Role, Sense, Ui, WidgetInfo, vec2};
 use egui_antd::{
-    ComponentTokens, ConfigProvider, IconStyle, OfficialIcon, PopupTrigger, PopupType, TabEvent,
-    TabItem, TabKind, TabsMore, TabsOptions, TabsTokens, TextKind, Theme, ThemeMetrics, tabs_with,
-    typography, with_popup_z_index,
+    ComponentDefaults, ComponentTokens, ConfigProvider, IconStyle, OfficialIcon, PopupTrigger,
+    PopupType, TabBarExtras, TabEvent, TabItem, TabKind, TabsMore, TabsOptions, TabsTokens,
+    TextKind, Theme, ThemeMetrics, tabs_with, typography, with_popup_z_index,
 };
 use egui_kittest::{
     Harness,
@@ -211,10 +211,11 @@ fn tabs_more_z_index_orders_paint_and_pointer_hits() {
                         }),
                         ..Default::default()
                     };
-                    ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                    ConfigProvider::new(Theme::LIGHT).show_with(
                         &mut cell,
                         metrics,
                         tokens,
+                        ComponentDefaults::default(),
                         |ui| {
                             let ctx = ui.ctx().clone();
                             let picked = &*picked;
@@ -495,6 +496,7 @@ fn tabs_more_removes_hidden_editable_items_without_selecting() {
                         },
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, key| typography(ui, TextKind::Body, format!("Panel: {key}")),
                 );
                 match event {
@@ -553,6 +555,7 @@ fn example(ui: &mut Ui, active: &mut &'static str, more: TabsMore<'_>) {
             more,
             ..Default::default()
         },
+        TabBarExtras::default(),
         |ui, key| {
             let label = items.iter().find(|item| item.key == key).unwrap().label;
             typography(ui, TextKind::Body, format!("Panel: {label}"));

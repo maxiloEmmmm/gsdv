@@ -90,6 +90,7 @@ pub fn image(
         },
         preview,
         ImageOptions::default(),
+        ImagePreviewPresentation::default(),
     )
 }
 
@@ -360,26 +361,8 @@ impl ImageViewerOptions {
     }
 }
 
-/// Display a loaded thumbnail and manage the configured preview.
-pub fn image_with(
-    ui: &mut Ui,
-    id: Id,
-    item: ImagePreviewItem<'_>,
-    preview: &mut bool,
-    options: ImageOptions,
-) -> Response {
-    image_presented(
-        ui,
-        id,
-        item,
-        preview,
-        options,
-        ImagePreviewPresentation::default(),
-    )
-}
-
 /// Configure preview presentation. Example: choose a blurred mask and a toolbar containing Reset.
-pub fn image_presented(
+pub fn image_with(
     ui: &mut Ui,
     id: Id,
     item: ImagePreviewItem<'_>,
@@ -451,27 +434,8 @@ pub struct ImageContent<'a> {
     pub label: &'a str,
 }
 
-/// Display a caller-owned image source and its loading or failure state.
-/// Example: failed with a fallback texture shows the fallback until the source changes.
-pub fn image_content(
-    ui: &mut Ui,
-    id: Id,
-    content: ImageContent<'_>,
-    preview: &mut bool,
-    options: ImageOptions,
-) -> Response {
-    image_content_presented(
-        ui,
-        id,
-        content,
-        preview,
-        options,
-        ImagePreviewPresentation::default(),
-    )
-}
-
 /// Apply the configured preview presentation to loaded and fallback textures.
-pub fn image_content_presented(
+pub fn image_content(
     ui: &mut Ui,
     id: Id,
     content: ImageContent<'_>,
@@ -484,7 +448,7 @@ pub fn image_content_presented(
         ImageSource::Failed => content.fallback,
         ImageSource::Loading(_) => None,
     } {
-        return image_presented(
+        return image_with(
             ui,
             id,
             ImagePreviewItem {
@@ -670,29 +634,18 @@ pub fn image_preview_group(
     items: &[ImagePreviewItem<'_>],
     current: &mut Option<usize>,
 ) -> Response {
-    image_preview_group_with(ui, id, items, current, ImageGroupOptions::default())
-}
-
-/// Open a controlled group with shared preview options. Example: `preview: false` makes all images passive.
-pub fn image_preview_group_with(
-    ui: &mut Ui,
-    id: Id,
-    items: &[ImagePreviewItem<'_>],
-    current: &mut Option<usize>,
-    options: ImageGroupOptions<'_>,
-) -> Response {
-    image_preview_group_presented(
+    image_preview_group_with(
         ui,
         id,
         items,
         current,
-        options,
+        ImageGroupOptions::default(),
         ImagePreviewPresentation::default(),
     )
 }
 
 /// Render a group with a custom toolbar or a blurred mask. Example: a toolbar can show image two with `Show(1)`.
-pub fn image_preview_group_presented(
+pub fn image_preview_group_with(
     ui: &mut Ui,
     id: Id,
     items: &[ImagePreviewItem<'_>],
@@ -1910,35 +1863,26 @@ impl QrCode {
 
     /// Draw a square QR code. Example: `code.show(ui, 150.0)`.
     pub fn show(&self, ui: &mut Ui, size: f32) -> Response {
-        self.show_with(ui, size, QrCodeOptions::default())
+        self.show_with(ui, size, QrCodeOptions::default(), None, None)
     }
 
-    /// Draw a controlled QRCode. Example: the response changes when the expired panel requests refresh.
-    pub fn show_with(&self, ui: &mut Ui, size: f32, options: QrCodeOptions) -> Response {
-        self.show_with_icon(ui, size, options, None)
-    }
-
-    /// Draw a QRCode with an optional center mark. Example: choose H correction for a visible mark.
-    pub fn show_with_icon(
+    /// Draw a controlled QRCode with an optional center mark and status cover.
+    /// Example: choose H correction for a visible mark; the response changes when the
+    /// expired panel requests refresh.
+    ///
+    /// `status_render` replaces the loading, expired or scanned cover. Return `true` from a
+    /// retry button to mark the response changed. None keeps the standard cover.
+    pub fn show_with(
         &self,
         ui: &mut Ui,
         size: f32,
         options: QrCodeOptions,
         icon: Option<QrCodeIcon>,
+        status_render: Option<&mut dyn FnMut(&mut Ui, QrCodeStatus) -> bool>,
     ) -> Response {
-        self.show_presented(ui, size, options, icon, qr_status)
-    }
-
-    /// Render custom content over a loading, expired or scanned code.
-    /// Example: return `true` from a retry button to mark the QRCode response changed.
-    pub fn show_with_status(
-        &self,
-        ui: &mut Ui,
-        size: f32,
-        options: QrCodeOptions,
-        icon: Option<QrCodeIcon>,
-        render: impl FnOnce(&mut Ui, QrCodeStatus) -> bool,
-    ) -> Response {
+        let Some(render) = status_render else {
+            return self.show_presented(ui, size, options, icon, qr_status);
+        };
         let layout_id = ui.next_auto_id().with(("QR status", options.status as u8));
         self.show_presented(ui, size, options, icon, |ui, rect, options| {
             // Measure the caller's layout once per frame and recenter it when its height changes.

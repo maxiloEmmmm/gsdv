@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 use egui::{Align, Align2, Color32, Key, Rect, Stroke, Ui, Vec2, vec2};
 use egui_antd::{
     Button, CustomIcon, IconStyle, OfficialIcon, SegmentedContent, SegmentedItem, SegmentedOptions,
-    SegmentedPresentation, Size, ThemeMetrics, segmented, segmented_presented, segmented_with,
+    SegmentedPresentation, Size, ThemeMetrics, segmented, segmented_with,
 };
 use egui_kittest::{
     Harness,
@@ -87,6 +87,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                                 disabled: true,
                                 ..Default::default()
                             },
+                            SegmentedPresentation::default(),
                         );
                         let items = PERIODS.map(|label| SegmentedItem {
                             label,
@@ -98,6 +99,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                             &items,
                             &mut state.selected[1],
                             SegmentedOptions::default(),
+                            SegmentedPresentation::default(),
                         );
                     }
                     "size" => {
@@ -115,6 +117,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                                         size: Some(size),
                                         ..Default::default()
                                     },
+                                    SegmentedPresentation::default(),
                                 )
                                 .rect,
                             );
@@ -134,6 +137,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                                     round: true,
                                     ..Default::default()
                                 },
+                                SegmentedPresentation::default(),
                             )
                             .rect,
                         );
@@ -169,7 +173,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                                 paint: &draw_calendar,
                             })
                         };
-                        segmented_presented(
+                        segmented_with(
                             ui,
                             &items,
                             &mut state.selected[0],
@@ -186,6 +190,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                             &glyphs([("", "bars"), ("", "appstore")]),
                             &mut state.selected[0],
                             SegmentedOptions::default(),
+                            SegmentedPresentation::default(),
                         );
                     }
                     "with-name" => {
@@ -208,7 +213,7 @@ fn scene(demo: &'static str) -> Harness<'static, State> {
                                 |ui| {
                                     ui.set_width(width);
                                     state.tracks.push(
-                                        segmented_presented(
+                                        segmented_with(
                                             ui,
                                             &items,
                                             &mut state.selected[index],
@@ -321,7 +326,7 @@ fn rich_segments(ui: &mut Ui, state: &mut State, portrait: &CustomIcon) {
         })
     };
     state.tracks.push(
-        segmented_presented(
+        segmented_with(
             ui,
             &users,
             &mut state.selected[0],
@@ -366,7 +371,7 @@ fn rich_segments(ui: &mut Ui, state: &mut State, portrait: &CustomIcon) {
         })
     };
     state.tracks.push(
-        segmented_presented(
+        segmented_with(
             ui,
             &items,
             &mut state.selected[1],

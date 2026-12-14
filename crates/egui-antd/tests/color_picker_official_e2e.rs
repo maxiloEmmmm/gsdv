@@ -7,8 +7,8 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Color32, Key, Pos2, Rect, pos2, vec2};
 use egui_antd::{
-    ColorFormat, ColorPickerOptions, ColorPickerTrigger, Theme, color_picker_optional,
-    color_picker_with,
+    ColorFormat, ColorPickerOptions, ColorPickerTrigger, ComponentDefaults, ComponentTokens, Theme,
+    color_picker_optional, color_picker_with,
 };
 use egui_kittest::{
     Harness,
@@ -378,9 +378,11 @@ fn color_fixture<S: 'static>(
                             motion: false,
                             ..egui_antd::ThemeMetrics::NORMAL
                         };
-                        egui_antd::ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                        egui_antd::ConfigProvider::new(Theme::LIGHT).show_with(
                             ui,
                             metrics,
+                            ComponentTokens::current(ui),
+                            ComponentDefaults::default(),
                             |ui| draw(ui, state),
                         );
                     });

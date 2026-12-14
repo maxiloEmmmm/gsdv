@@ -2,8 +2,9 @@ use std::{env, fs, path::Path};
 
 use egui::{Color32, Key, Rect, Role, vec2};
 use egui_antd::{
-    Button, ComponentTokens, ConfigProvider, Size, TabEvent, TabItem, TabKind, TabPlacement,
-    TabsOptions, TabsTokens, TextKind, Theme, ThemeMetrics, tabs_with, typography,
+    Button, ComponentDefaults, ComponentTokens, ConfigProvider, Size, TabBarExtras, TabEvent,
+    TabItem, TabKind, TabPlacement, TabsOptions, TabsTokens, TextKind, Theme, ThemeMetrics,
+    tabs_with, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -26,35 +27,42 @@ fn tabs_vertical_panels_crossfade_without_retaining_old_controls() {
                 };
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                ConfigProvider::new(Theme::LIGHT).show_with_metrics(ui, metrics, |ui| {
-                    let (_, event) = tabs_with(
-                        ui,
-                        &[TabItem::new("a", "Alpha"), TabItem::new("b", "Bravo")],
-                        Some(active),
-                        TabsOptions {
-                            placement: *placement,
-                            animate_panel: true,
-                            ..Default::default()
-                        },
-                        |ui, selected| {
-                            let (_, panel) = ui.allocate_space(vec2(180.0, 64.0));
-                            ui.painter().rect_filled(
-                                panel,
-                                0,
-                                if selected == "a" { ALPHA } else { BRAVO },
-                            );
-                            ui.add(Button::new(if selected == "a" {
-                                "Alpha action"
-                            } else {
-                                "Bravo action"
-                            }));
-                        },
-                    );
-                    if let Some(TabEvent::Select(key)) = event {
-                        *active = key;
-                        ui.ctx().request_repaint();
-                    }
-                });
+                ConfigProvider::new(Theme::LIGHT).show_with(
+                    ui,
+                    metrics,
+                    ComponentTokens::current(ui),
+                    ComponentDefaults::default(),
+                    |ui| {
+                        let (_, event) = tabs_with(
+                            ui,
+                            &[TabItem::new("a", "Alpha"), TabItem::new("b", "Bravo")],
+                            Some(active),
+                            TabsOptions {
+                                placement: *placement,
+                                animate_panel: true,
+                                ..Default::default()
+                            },
+                            TabBarExtras::default(),
+                            |ui, selected| {
+                                let (_, panel) = ui.allocate_space(vec2(180.0, 64.0));
+                                ui.painter().rect_filled(
+                                    panel,
+                                    0,
+                                    if selected == "a" { ALPHA } else { BRAVO },
+                                );
+                                ui.add(Button::new(if selected == "a" {
+                                    "Alpha action"
+                                } else {
+                                    "Bravo action"
+                                }));
+                            },
+                        );
+                        if let Some(TabEvent::Select(key)) = event {
+                            *active = key;
+                            ui.ctx().request_repaint();
+                        }
+                    },
+                );
             },
             ("a", false, TabPlacement::Start),
         );
@@ -133,6 +141,7 @@ fn tabs_sizes_match_ant_for_horizontal_and_vertical_strips() {
                                     size: Some(size),
                                     ..Default::default()
                                 },
+                                TabBarExtras::default(),
                                 |_, _| {},
                             );
                         }
@@ -193,12 +202,13 @@ fn tabs_inherit_and_apply_component_size_tokens() {
                 }),
                 ..Default::default()
             };
-            ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+            ConfigProvider::new(Theme::LIGHT).show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 tokens,
+                ComponentDefaults::default(),
                 |ui| {
-                    ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                    ConfigProvider::new(Theme::LIGHT).show_with(
                         ui,
                         ThemeMetrics::NORMAL,
                         ComponentTokens {
@@ -208,6 +218,7 @@ fn tabs_inherit_and_apply_component_size_tokens() {
                             }),
                             ..Default::default()
                         },
+                        ComponentDefaults::default(),
                         |ui| {
                             for (index, (kind, size, placement)) in
                                 size_cases().into_iter().enumerate()
@@ -247,6 +258,7 @@ fn tabs_inherit_and_apply_component_size_tokens() {
                                         placement,
                                         ..Default::default()
                                     },
+                                    TabBarExtras::default(),
                                     |ui, _| {
                                         typography(
                                             ui,
@@ -343,10 +355,11 @@ fn tabs_apply_directional_margins_to_the_strip_and_following_headings() {
                 }),
                 ..Default::default()
             };
-            ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+            ConfigProvider::new(Theme::LIGHT).show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 tokens,
+                ComponentDefaults::default(),
                 |ui| {
                     for (index, placement) in
                         [TabPlacement::Top, TabPlacement::Bottom, TabPlacement::Start]
@@ -371,6 +384,7 @@ fn tabs_apply_directional_margins_to_the_strip_and_following_headings() {
                                 placement,
                                 ..Default::default()
                             },
+                            TabBarExtras::default(),
                             |ui, _| {
                                 typography(ui, TextKind::Body, format!("Selected panel {index}"))
                             },

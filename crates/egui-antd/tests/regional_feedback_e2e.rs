@@ -138,6 +138,7 @@ fn modal_updates_default_locale_and_prefers_explicit_footer() {
                                 "A localized modal uses the provider language.",
                             );
                         },
+                        None,
                     ) {
                         state.3 = result.action;
                     }
@@ -194,6 +195,7 @@ fn open_modal_follows_application_locale_after_scoped_components() {
                         ..Default::default()
                     },
                     |_| {},
+                    None,
                 );
             },
             true,
@@ -233,6 +235,7 @@ fn modal_top_inset_ignores_viewport_height() {
                     |ui| {
                         typography(ui, TextKind::Body, "The dialog keeps its top inset.");
                     },
+                    None,
                 );
             },
             (true, false),
@@ -404,6 +407,7 @@ fn modal_waits_for_host_and_supports_disabled_footer_actions() {
                         },
                     );
                 },
+                None,
             ) && result.action == Some(DialogAction::Confirm)
             {
                 state.1 += 1;
@@ -472,6 +476,7 @@ fn modal_switches_responsive_width_and_leaves_viewport_margins() {
                 |ui| {
                     typography(ui, TextKind::Body, "some contents...");
                 },
+                None,
             );
         },
         true,
@@ -792,9 +797,7 @@ fn modal_status_dialogs_match_actions_and_geometry() {
 /// Compare a pending array footer, injected actions, and localized defaults across both modal kinds.
 #[test]
 fn modal_custom_footers_and_locale_dispatch_actions() {
-    use egui_antd::{
-        Button, ConfirmOptions, modal_confirm, modal_confirm_with_footer, modal_with_footer,
-    };
+    use egui_antd::{Button, ConfirmOptions, modal_confirm, modal_confirm_with_footer, modal_with};
     /// Frame state for one independently opened example.
     #[derive(Default)]
     struct State {
@@ -849,7 +852,7 @@ fn modal_custom_footers_and_locale_dispatch_actions() {
                     }
                 };
                 let pending = s.submitted > 0;
-                let footer = |ui: &mut Ui| {
+                let mut footer = |ui: &mut Ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if mode == 0 {
@@ -883,9 +886,15 @@ fn modal_custom_footers_and_locale_dispatch_actions() {
                     .inner
                 };
                 let result = match mode {
-                    0 | 1 => {
-                        modal_with_footer(ui.ctx(), id, &mut s.open, title, dialog, body, footer)
-                    }
+                    0 | 1 => modal_with(
+                        ui.ctx(),
+                        id,
+                        &mut s.open,
+                        title,
+                        dialog,
+                        body,
+                        Some(&mut footer),
+                    ),
                     2 => {
                         let mut options = ConfirmOptions::confirm();
                         options.dialog.modal_motion = false;
@@ -906,7 +915,7 @@ fn modal_custom_footers_and_locale_dispatch_actions() {
                             confirm_loading: false,
                         });
                         if mode == 3 {
-                            modal_with(ui.ctx(), id, &mut s.open, title, dialog, body)
+                            modal_with(ui.ctx(), id, &mut s.open, title, dialog, body, None)
                         } else {
                             let mut options = ConfirmOptions::confirm();
                             options.dialog.modal_motion = false;
@@ -1007,7 +1016,7 @@ fn modal_drag_handle_stays_inside_viewport() {
             typography(ui, TextKind::Body, "Just don't learn physics at school and your life will be full of magic and miracles.");
             ui.add_space(22.0);
             typography(ui, TextKind::Body, "Day before yesterday I saw a rabbit, and yesterday a deer, and today, you.");
-        });
+        }, None);
     }, true);
     h.run_steps(4);
     let panel = |h: &Harness<'_, bool>| egui::AreaState::load(&h.ctx, id).unwrap().rect();
@@ -1113,7 +1122,7 @@ fn modal_host_controls_scoped_context_and_timed_stack() {
 /// Compare the official centered gradient and section-styled modal; submit opens a second modal.
 #[test]
 fn modal_semantic_surfaces_support_sections_and_gradient() {
-    use egui_antd::{Button, ModalStyle, modal_with_footer};
+    use egui_antd::{Button, ModalStyle, modal_with};
     /// Render the official modal body in both variants for the section comparison.
     fn body(ui: &mut Ui) {
         for line in [
@@ -1153,7 +1162,7 @@ fn modal_semantic_surfaces_support_sections_and_gradient() {
                     ..Default::default()
                 };
                 let mut submit = false;
-                modal_with_footer(
+                modal_with(
                     ui.ctx(),
                     Id::unique("styled function modal"),
                     &mut open[1],
@@ -1166,7 +1175,7 @@ fn modal_semantic_surfaces_support_sections_and_gradient() {
                         ..Default::default()
                     },
                     body,
-                    |ui| {
+                    Some(&mut |ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let submit_button =
                                 Button::primary("Submit").style(egui_antd::ButtonStyle {
@@ -1179,7 +1188,7 @@ fn modal_semantic_surfaces_support_sections_and_gradient() {
                                 .then_some(DialogAction::Cancel)
                         })
                         .inner
-                    },
+                    }),
                 );
                 if submit {
                     open[0] = true;
@@ -1205,6 +1214,7 @@ fn modal_semantic_surfaces_support_sections_and_gradient() {
                         ..Default::default()
                     },
                     body,
+                    None,
                 );
             },
             [false; 2],

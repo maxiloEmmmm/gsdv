@@ -60,19 +60,6 @@ struct ActivePreview {
 }
 
 impl Upload<'_> {
-    /// Render a picture list. Example: resolve thumbnails from a map keyed by each `UploadFile::id`.
-    pub fn show_pictures(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        layout: UploadPictureLayout,
-        picture: impl Fn(Id) -> Option<UploadPicture>,
-    ) -> Option<UploadAction> {
-        self.show_picture_list(ui, label, layout, picture, None, &mut |_| {
-            UploadFilePresentation::default()
-        })
-    }
-
     /// Draw the selected picture geometry and dispatch its actions.
     pub(super) fn show_picture_list(
         &self,

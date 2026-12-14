@@ -3,8 +3,8 @@ use std::{env, fs, path::PathBuf, time::Duration};
 use egui::{Align2, Color32, FontId, Key, Response, Ui, pos2, vec2};
 use egui_antd::{
     CarouselArrow, CarouselArrowState, CarouselBreakpoint, CarouselCommand, CarouselDotPlacement,
-    CarouselOptions, CarouselTokens, ComponentTokens, ConfigProvider, Theme, ThemeMetrics,
-    carousel_with_command,
+    CarouselOptions, CarouselTokens, ComponentDefaults, ComponentTokens, ConfigProvider, Theme,
+    ThemeMetrics, carousel_with,
 };
 use egui_kittest::{
     Harness,
@@ -59,7 +59,7 @@ fn carousel_test(state: State) -> Harness<'static, State> {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     let mut draw = |ui: &mut Ui| {
                         state.drawn.clear();
-                        let (_, changes) = carousel_with_command(
+                        let (_, changes) = carousel_with(
                             ui,
                             egui::Id::unique("multiple-carousel"),
                             COLORS.len(),
@@ -110,7 +110,7 @@ fn carousel_test(state: State) -> Harness<'static, State> {
                         }
                     };
                     if state.custom_tokens {
-                        ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                        ConfigProvider::new(Theme::LIGHT).show_with(
                             ui,
                             ThemeMetrics::current(ui),
                             ComponentTokens {
@@ -122,6 +122,7 @@ fn carousel_test(state: State) -> Harness<'static, State> {
                                 }),
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             draw,
                         );
                     } else {

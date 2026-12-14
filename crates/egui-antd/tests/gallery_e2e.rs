@@ -1175,17 +1175,19 @@ fn nested_component_tokens_inherit_individual_properties() {
         ..Default::default()
     };
     let mut app = Harness::builder().with_size([400.0, 180.0]).build_ui(|ui| {
-        ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+        ConfigProvider::new(Theme::LIGHT).show_with(
             ui,
             ThemeMetrics::NORMAL,
             inherited,
+            egui_antd::ComponentDefaults::default(),
             |ui| {
                 ui.add(Button::primary("Publish"))
                     .accessible_name("Parent button");
-                ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     local,
+                    egui_antd::ComponentDefaults::default(),
                     |ui| {
                         ui.add(Button::primary("Publish"))
                             .accessible_name("Child button");

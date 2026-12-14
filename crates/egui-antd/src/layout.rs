@@ -937,12 +937,16 @@ pub fn layout_sider(
     sider: impl FnOnce(&mut Ui),
     content: impl FnOnce(&mut Ui),
 ) -> LayoutSiderOutput {
+    // The default trigger points away from the side the Sider is placed on.
     layout_sider_with(
         ui,
         collapsed,
         height,
         options,
-        SiderTrigger::default(),
+        LayoutSiderBehavior {
+            reverse_arrow: Some(options.end),
+            ..Default::default()
+        },
         sider,
         content,
     )
@@ -975,42 +979,9 @@ impl Default for SiderTrigger<'_> {
     }
 }
 
-/// Draw a controlled Sider with a configurable trigger.
-/// Example: `SiderTrigger::Hidden` leaves collapse under the caller's control.
-pub fn layout_sider_with(
-    ui: &mut Ui,
-    collapsed: &mut bool,
-    height: f32,
-    options: LayoutSiderOptions,
-    trigger_style: SiderTrigger<'_>,
-    sider: impl FnOnce(&mut Ui),
-    content: impl FnOnce(&mut Ui),
-) -> LayoutSiderOutput {
-    let reverse_arrow = options.end
-        ^ matches!(
-            &trigger_style,
-            SiderTrigger::Default {
-                reverse_arrow: true
-            }
-        );
-    layout_sider_configured(
-        ui,
-        collapsed,
-        height,
-        options,
-        LayoutSiderBehavior {
-            reverse_arrow: Some(reverse_arrow),
-            trigger: trigger_style,
-            ..Default::default()
-        },
-        sider,
-        content,
-    )
-}
-
 /// Arrange a Sider with caller-owned or local collapse state.
 /// Example: initialize the local state to `true` for a default-collapsed Sider.
-pub fn layout_sider_configured(
+pub fn layout_sider_with(
     ui: &mut Ui,
     local_collapsed: &mut bool,
     height: f32,
@@ -1468,34 +1439,15 @@ pub fn splitter(
         fraction,
         height,
         SplitterOptions::default(),
+        SplitterPresentation::default(),
         left,
         right,
     )
 }
 
-/// Show two panels with independent bounds. Example: a lazy vertical split changes on release.
-pub fn splitter_with(
-    ui: &mut Ui,
-    fraction: &mut f32,
-    height: f32,
-    options: SplitterOptions,
-    first: impl FnOnce(&mut Ui),
-    second: impl FnOnce(&mut Ui),
-) -> Response {
-    splitter_presented(
-        ui,
-        fraction,
-        height,
-        options,
-        SplitterPresentation::default(),
-        first,
-        second,
-    )
-}
-
 /// Draw two resizable panels with host events and a custom grip.
 /// Example: a double-click event can ask the host to restore a saved size.
-pub fn splitter_presented(
+pub fn splitter_with(
     ui: &mut Ui,
     fraction: &mut f32,
     height: f32,
@@ -1730,7 +1682,15 @@ pub fn splitter_panels(
     options: MultiSplitterOptions,
     contents: impl FnMut(usize, &mut Ui),
 ) -> Response {
-    splitter_panels_with_collapse(ui, panels, height, options, &[], contents)
+    splitter_panels_with(
+        ui,
+        panels,
+        height,
+        options,
+        &[],
+        SplitterPresentation::default(),
+        contents,
+    )
 }
 
 /// Control when a panel's collapse and restore arrows are visible.
@@ -1756,31 +1716,8 @@ pub struct SplitterPanelCollapse {
     pub visibility: SplitterCollapseVisibility,
 }
 
-/// Draw a Splitter with per-panel collapse controls. Example: `start: true` folds through the preceding separator.
-///
-/// The options slice follows panel order. Panels beyond its length have folding disabled.
-/// A folded panel reports a zero fraction, and restoration uses the previous size when possible.
-pub fn splitter_panels_with_collapse(
-    ui: &mut Ui,
-    panels: &mut [SplitterPanel],
-    height: f32,
-    options: MultiSplitterOptions,
-    collapse: &[SplitterPanelCollapse],
-    contents: impl FnMut(usize, &mut Ui),
-) -> Response {
-    splitter_panels_presented(
-        ui,
-        panels,
-        height,
-        options,
-        collapse,
-        SplitterPresentation::default(),
-        contents,
-    )
-}
-
 /// Draw a multi-panel Splitter with custom grips and events. Example: inspect the second separator's resize.
-pub fn splitter_panels_presented(
+pub fn splitter_panels_with(
     ui: &mut Ui,
     panels: &mut [SplitterPanel],
     height: f32,

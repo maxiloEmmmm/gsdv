@@ -2,10 +2,11 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Color32, Event, Id, Key, Modifiers, PointerButton, Pos2, Vec2, emath::RectAlign, pos2};
 use egui_antd::{
-    Button, ComponentTokens, ConfigProvider, DialogOptions, Feedback, FeedbackEventKind,
-    FeedbackOptions, MessageOptions, MessageTokens, NoticePlacement, NotificationOptions,
-    NotificationPresentation, NotificationTokens, PopupBehavior, PopupOptions, PopupType, Status,
-    Theme, ThemeMetrics, modal_with, tooltip_content_with, typography, with_popup_z_index,
+    Button, ComponentDefaults, ComponentTokens, ConfigProvider, DialogOptions, Feedback,
+    FeedbackEventKind, FeedbackOptions, MessageOptions, MessageTokens, NoticePlacement,
+    NotificationOptions, NotificationPresentation, NotificationTokens, PopupBehavior, PopupOptions,
+    PopupType, Status, Theme, ThemeMetrics, modal_with, tooltip_content_with, typography,
+    with_popup_z_index,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use image::RgbaImage;
@@ -68,9 +69,9 @@ fn feedback_popup_order_changes_pixels_and_pointer_target_across_frames() {
                             ..Default::default()
                         },
                     );
-                    state.feedback.notification_presented(
+                    state.feedback.notification_with(
                         ui.ctx(),
-                        notification,
+                        Some(notification),
                         Status::Info,
                         "Notification",
                         "Detailed notification",
@@ -93,7 +94,7 @@ fn feedback_popup_order_changes_pixels_and_pointer_target_across_frames() {
                 };
                 let mut metrics = ThemeMetrics::NORMAL;
                 metrics.motion = false;
-                ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     metrics,
                     ComponentTokens {
@@ -109,6 +110,7 @@ fn feedback_popup_order_changes_pixels_and_pointer_target_across_frames() {
                         }),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
                         let mut show = || {
                             state
@@ -274,6 +276,7 @@ fn tooltip_and_modal_use_default_and_scoped_instance_stacking() {
                             typography(ui, egui_antd::TextKind::Body, "Dialog contents");
                             ui.set_min_height(135.0);
                         },
+                        None,
                     );
                 };
                 if let Some(z) = state.modal_z {

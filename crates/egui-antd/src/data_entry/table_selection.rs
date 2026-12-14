@@ -22,6 +22,15 @@ pub struct TableSelection<Row> {
     pub disabled: Option<fn(&Row) -> bool>,
 }
 
+impl<Row> Clone for TableSelection<Row> {
+    /// Copy the mode and predicate. Example: one selection reused by two tables.
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Row> Copy for TableSelection<Row> {}
+
 impl<Row> Default for TableSelection<Row> {
     /// Enable the original checkbox behavior. Example: all rows can be selected.
     fn default() -> Self {

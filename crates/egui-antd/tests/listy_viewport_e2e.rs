@@ -4,8 +4,8 @@ use egui::{
     Color32, Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, Ui, pos2, vec2,
 };
 use egui_antd::{
-    ListyGroup, ListyOptions, ListyScrollAlign, ListyScrollTo, ListyViewport, TextKind,
-    listy_viewport, typography,
+    ListyGroup, ListyOptions, ListyScrollAlign, ListyScrollTo, ListyViewport, TextKind, listy_with,
+    typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -33,7 +33,7 @@ fn listy_pans_wide_rows_and_aligns_item_and_group_keys() {
                     .with_clip_rect(canvas)
                     .rect_filled(canvas, 0.0, Color32::WHITE);
                 state.2 = 0;
-                state.1 = listy_viewport(
+                state.1 = listy_with(
                     ui,
                     ui.make_persistent_id("wide virtual rows"),
                     100_000,

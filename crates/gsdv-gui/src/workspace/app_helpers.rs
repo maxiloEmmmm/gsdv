@@ -527,7 +527,7 @@ pub(super) fn pomodoro_peek_orbit_text_positions(
 
 /// 使用 Tag 显示状态，例如绿色的运行中标签。
 pub(super) fn badge(ui: &mut Ui, text: &str, color: Color32) {
-    ant::tag_presented(
+    ant::tag_with(
         ui,
         text,
         ant::TagOptions::default(),

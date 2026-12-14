@@ -4,8 +4,8 @@ use egui::{Color32, Key, Role, pos2};
 use egui_antd::{
     Button, DropdownItem, DropdownMenuOptions, DropdownOpenSource, DropdownOptions,
     DropdownPopupState, DropdownTrigger, MenuAdornment, MenuEntry, MenuItemPresentation,
-    MenuPresentation, Size, TabItem, TabsMore, TabsMorePopup, TabsOptions, TextKind, ThemeMetrics,
-    dropdown_menu, dropdown_with_popup_state, tabs_with, typography,
+    MenuPresentation, Size, TabBarExtras, TabItem, TabsMore, TabsMorePopup, TabsOptions, TextKind,
+    ThemeMetrics, dropdown_menu, dropdown_with_popup_state, tabs_with, typography,
 };
 use egui_kittest::{
     Harness,
@@ -371,6 +371,7 @@ fn dropdown_owned_content_survives_rejected_close_and_scopes_nested_popups() {
                             },
                             ..Default::default()
                         },
+                        TabBarExtras::default(),
                         |_, _| {},
                     );
                 });

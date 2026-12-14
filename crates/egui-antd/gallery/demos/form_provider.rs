@@ -155,6 +155,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 ..Default::default()
             },
             |ui| forms.show(ui, "userForm", &user_form, options),
+            None,
         );
 
         for event in forms.take_events() {

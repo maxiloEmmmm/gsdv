@@ -70,26 +70,7 @@ impl<'a, Row> TableExpansion<'a, Row> {
 
 impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
     /// Render caller-controlled detail rows. Example: inserting a row key before rendering opens its details.
-    pub fn show_expandable(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        expanded: &mut BTreeSet<Key>,
-        options: TableExpansion<'_, Row>,
-    ) -> bool {
-        self.show_expandable_with_behavior(
-            ui,
-            state,
-            selection,
-            expanded,
-            options,
-            TableExpansionBehavior::default(),
-        )
-    }
-
-    /// Render details with custom row interaction. Example: hide the disclosure column for click-to-expand rows.
-    pub fn show_expandable_with_behavior(
+    pub(super) fn show_expandable(
         &self,
         ui: &mut Ui,
         state: &mut TableState<Key>,

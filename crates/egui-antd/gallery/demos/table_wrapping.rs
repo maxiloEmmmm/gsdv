@@ -1,8 +1,8 @@
 use egui::{Id, Ui};
 use egui_antd::{
-    Button, Table, TableColumn, TableRowHeights, TableScrollAlignment, TableScrollTo,
-    TableSelection, TableState, TableVariableRows, TableViewport, TableViewportFeatures, TextKind,
-    table_text_height, typography, typography_inline,
+    Button, Table, TableBody, TableColumn, TableOptions, TableRowHeights, TableScrollAlignment,
+    TableScrollTo, TableSelection, TableState, TableVariableRows, TableViewport,
+    TableViewportFeatures, TextKind, table_text_height, typography, typography_inline,
 };
 
 /// Records and stable viewport geometry for the gallery's variable row height table.
@@ -102,31 +102,37 @@ impl WrappingTable {
             selectable: false,
             page_size: None,
         }
-        .show_viewport_features(
+        .show_with(
             ui,
             &mut self.table,
-            &TableViewport {
-                height: 340.0,
-                row_height: 55.0,
-                pins: &[],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
-            },
-            &TableSelection::default(),
-            TableViewportFeatures {
-                bordered: true,
-                variable_rows: Some(TableVariableRows {
-                    heights: &mut self.heights,
-                    revision: self.revision,
-                    measure: &|ui, key, widths| {
-                        table_text_height(ui, TextKind::Body, note(*key), widths[1]) + 33.0
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 340.0,
+                        row_height: 55.0,
+                        pins: &[],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
                     },
-                }),
-                scroll_to: jump,
-                ..Default::default()
+                    features: TableViewportFeatures {
+                        bordered: true,
+                        variable_rows: Some(TableVariableRows {
+                            heights: &mut self.heights,
+                            revision: self.revision,
+                            measure: &|ui, key, widths| {
+                                table_text_height(ui, TextKind::Body, note(*key), widths[1]) + 33.0
+                            },
+                        }),
+                        scroll_to: jump,
+                        ..Default::default()
+                    },
+                    tree: None,
+                },
             },
-        );
+        )
+        .viewport;
     }
 }

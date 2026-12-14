@@ -6,8 +6,8 @@ use egui_antd::{
     GridJustify, GridRowOptions, Input, LayoutSiderBehavior, LayoutSiderOptions, MasonryItem,
     SiderCollapseChange, SiderCollapseSource, SiderTrigger, SiderZeroWidthTriggerStyle, Size,
     SpaceAddonOptions, SpaceCompactOptions, Theme, affix_in_scroll, divider_with,
-    divider_with_title, grid_row, layout_sider, layout_sider_configured, layout_sider_with,
-    masonry_with, space_addon, space_compact, space_with,
+    divider_with_title, grid_row, layout_sider, layout_sider_with, masonry_with, space_addon,
+    space_compact, space_with,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -1142,7 +1142,10 @@ fn layout_sider_custom_and_hidden_triggers() {
                     &mut state.0,
                     166.0,
                     OPTIONS,
-                    trigger,
+                    LayoutSiderBehavior {
+                        trigger: trigger,
+                        ..Default::default()
+                    },
                     |ui| state.2 = ui.max_rect(),
                     |ui| {
                         ui.add(Button::new("Document"));
@@ -1197,8 +1200,11 @@ fn layout_sider_reverses_default_arrow() {
                         collapsible: true,
                         ..Default::default()
                     },
-                    SiderTrigger::Default {
-                        reverse_arrow: *reverse,
+                    LayoutSiderBehavior {
+                        trigger: SiderTrigger::Default {
+                            reverse_arrow: *reverse,
+                        },
+                        ..Default::default()
                     },
                     |_| {},
                     |_| {},
@@ -1248,7 +1254,7 @@ fn layout_sider_reports_responsive_and_trigger_sources_independently() {
                         egui::Color32::WHITE,
                     );
                 };
-                let output = layout_sider_configured(
+                let output = layout_sider_with(
                     ui,
                     &mut local,
                     166.0,

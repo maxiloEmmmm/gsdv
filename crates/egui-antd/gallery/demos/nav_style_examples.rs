@@ -3,10 +3,10 @@ use std::{borrow::Cow, collections::BTreeSet};
 use egui::{Color32, Frame, Rect, Stroke, Ui, pos2, vec2};
 use egui_antd::{
     BreadcrumbContent, BreadcrumbItem, BreadcrumbOptions, BreadcrumbRender, BreadcrumbRenderTarget,
-    ComponentTokens, ConfigProvider, IconStyle, InlineMenuOptions, MenuEntry, OfficialIcon,
-    StepItem, StepsOptions, StepsType, TabBar, TabEvent, TabItem, TabKind, TabPlacement,
-    TabsOptions, TabsTokens, TextKind, Theme, affix_in_scroll, breadcrumb_with_render,
-    inline_menu_with, steps_with, tabs_with, typography,
+    ComponentDefaults, ComponentTokens, ConfigProvider, IconStyle, InlineMenuOptions, MenuEntry,
+    MenuPresentation, OfficialIcon, StepItem, StepsOptions, StepsType, TabBar, TabBarExtras,
+    TabEvent, TabItem, TabKind, TabPlacement, TabsOptions, TabsTokens, TextKind, Theme,
+    affix_in_scroll, breadcrumb_with, inline_menu_with, steps_with, tabs_with, typography,
 };
 
 /// Resolve an RGB token. Example: #1890ff is the blue styling sample.
@@ -57,6 +57,7 @@ pub fn steps_styles(ui: &mut Ui) {
                     content_italic: kind == StepsType::Default,
                     ..Default::default()
                 },
+                None,
             );
         });
         ui.add_space(12.0);
@@ -116,7 +117,7 @@ pub fn tabs_case(ui: &mut Ui, example: usize) {
                     .fill(Color32::from_gray(249))
                     .show(ui, |ui| bar.default_bar(ui));
             };
-            ConfigProvider::new(Theme::current(ui)).show_with_tokens(
+            ConfigProvider::new(Theme::current(ui)).show_with(
                 ui,
                 egui_antd::ThemeMetrics::current(ui),
                 ComponentTokens {
@@ -128,6 +129,7 @@ pub fn tabs_case(ui: &mut Ui, example: usize) {
                     }),
                     ..Default::default()
                 },
+                ComponentDefaults::default(),
                 |ui| {
                     tabs_sample(
                         ui,
@@ -190,27 +192,34 @@ fn tabs_sample(ui: &mut Ui, scope: &str, options: TabsOptions<'_>, icons: bool, 
                 .flatten(),
             ..TabItem::new(key, label)
         });
-        let (_, event) = tabs_with(ui, &items, Some(active), options, |ui, key| {
-            Frame::new()
-                .fill(if styled {
-                    color(0xeaf9ff)
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .inner_margin(if styled { 16 } else { 0 })
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    typography(
-                        ui,
-                        TextKind::Body,
-                        if icons {
-                            format!("Tab {key}")
-                        } else {
-                            format!("Content of Tab Pane {key}")
-                        },
-                    );
-                });
-        });
+        let (_, event) = tabs_with(
+            ui,
+            &items,
+            Some(active),
+            options,
+            TabBarExtras::default(),
+            |ui, key| {
+                Frame::new()
+                    .fill(if styled {
+                        color(0xeaf9ff)
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .inner_margin(if styled { 16 } else { 0 })
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        typography(
+                            ui,
+                            TextKind::Body,
+                            if icons {
+                                format!("Tab {key}")
+                            } else {
+                                format!("Content of Tab Pane {key}")
+                            },
+                        );
+                    });
+            },
+        );
         if let Some(TabEvent::Select(key)) = event {
             active = key;
             ui.ctx().request_repaint();
@@ -258,7 +267,7 @@ pub fn breadcrumb_styles(ui: &mut Ui) {
                 ui.set_min_width(ui.available_width());
                 let font = egui_antd::ThemeMetrics::current(ui).font(egui_antd::Size::Middle);
                 let painter = ui.painter().clone();
-                breadcrumb_with_render(
+                breadcrumb_with(
                     ui,
                     &entries[..count],
                     BreadcrumbOptions::default(),
@@ -395,6 +404,7 @@ pub fn menu_cases(ui: &mut Ui, styled: bool) {
                                     width: Some(width),
                                     ..Default::default()
                                 },
+                                egui_antd::MenuPresentation::default(),
                             );
                         } else {
                             inline_accordion(ui, "styled inline", &menus, width);
@@ -433,6 +443,7 @@ fn inline_accordion(ui: &mut Ui, scope: &str, entries: &[MenuEntry<'_>], width: 
             width,
             ..Default::default()
         },
+        MenuPresentation::default(),
     );
     if let Some(selection) = action.selection {
         selected = selection.selected_keys;

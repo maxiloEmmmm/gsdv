@@ -2,10 +2,10 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 use egui::{Id, Ui};
 use egui_antd::{
-    Button, SwitchOptions, Table, TableColumn, TableColumnPin, TableExpansion, TableRowIndex,
-    TableScrollAlignment, TableScrollTo, TableSelection, TableSelectionMode, TableSpan, TableState,
-    TableViewport, TableViewportExpansion, TableViewportFeatures, TextKind, segmented, switch_with,
-    typography,
+    Button, SwitchOptions, Table, TableBody, TableColumn, TableColumnPin, TableExpansion,
+    TableOptions, TableRowIndex, TableScrollAlignment, TableScrollTo, TableSelection,
+    TableSelectionMode, TableSpan, TableState, TableViewport, TableViewportExpansion,
+    TableViewportFeatures, TextKind, segmented, switch_with, typography,
 };
 
 /// Record for the Ant Design virtual table example.
@@ -225,35 +225,41 @@ pub fn virtual_list(ui: &mut Ui, id: Id) {
         selectable: !demo.expandable,
         page_size: None,
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut demo.table,
-        &TableViewport {
-            height: 400.0,
-            row_height: 55.0,
-            pins: if demo.fixed {
-                &[
-                    Start, Start, Start, Scroll, Scroll, Scroll, Scroll, Scroll, End,
-                ]
-            } else {
-                &[]
+        TableOptions {
+            selection: TableSelection {
+                mode: TableSelectionMode::Radio,
+                ..Default::default()
             },
-            row_numbers: false,
-            span: merged.then_some(span as fn(&Record, usize, usize) -> TableSpan),
-            max_row_span: if merged { 4 } else { 1 },
-            scroll_to_row: None,
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 400.0,
+                    row_height: 55.0,
+                    pins: if demo.fixed {
+                        &[
+                            Start, Start, Start, Scroll, Scroll, Scroll, Scroll, Scroll, End,
+                        ]
+                    } else {
+                        &[]
+                    },
+                    row_numbers: false,
+                    span: merged.then_some(span as fn(&Record, usize, usize) -> TableSpan),
+                    max_row_span: if merged { 4 } else { 1 },
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    bordered: demo.bordered,
+                    expansion: expandable,
+                    index,
+                    scroll_to: go_to,
+                    ..Default::default()
+                },
+                tree: None,
+            },
         },
-        &TableSelection {
-            mode: TableSelectionMode::Radio,
-            ..Default::default()
-        },
-        TableViewportFeatures {
-            bordered: demo.bordered,
-            expansion: expandable,
-            index,
-            scroll_to: go_to,
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
     ui.data_mut(|data| data.insert_temp(id, demo));
 }

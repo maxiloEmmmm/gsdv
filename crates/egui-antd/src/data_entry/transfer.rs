@@ -9,7 +9,7 @@ use egui::{
 
 use crate::{
     Button, ButtonColor, ButtonVariant, IconColors, IconStyle, Input, OfficialIcon, Size, Theme,
-    ThemeMetrics, checkbox_mixed, selection::picker_popup_frame,
+    ThemeMetrics, checkbox_with, selection::picker_popup_frame,
 };
 
 use super::{data_text, icon_button, row_id};
@@ -595,73 +595,24 @@ impl<'a, Key> TransferSearch<'a, Key> {
 impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
     /// Draw the lists and report moves. Example: checking a row alone returns false.
     pub fn show(&self, ui: &mut Ui, state: &mut TransferState<Key>) -> bool {
-        self.show_change(ui, state).is_some()
-    }
-
-    /// Draw and report the direction and keys of a move. Example: removing an assigned item emits Source.
-    pub fn show_change(
-        &self,
-        ui: &mut Ui,
-        state: &mut TransferState<Key>,
-    ) -> Option<TransferChange<Key>> {
-        self.show_presented(ui, state, TransferPresentation::default())
-    }
-
-    /// Draw and report a move with explicit presentation options. Example: set a warning border.
-    pub fn show_presented(
-        &self,
-        ui: &mut Ui,
-        state: &mut TransferState<Key>,
-        presentation: TransferPresentation<'_, Key>,
-    ) -> Option<TransferChange<Key>> {
-        self.show_rendered(ui, state, presentation, TransferRendering::default())
-    }
-
-    /// Draw custom item labels and pane footers. Example: display a record's icon beside its name.
-    pub fn show_rendered(
-        &self,
-        ui: &mut Ui,
-        state: &mut TransferState<Key>,
-        presentation: TransferPresentation<'_, Key>,
-        rendering: TransferRendering<'_, Key>,
-    ) -> Option<TransferChange<Key>> {
-        self.show_with_events(ui, state, presentation, rendering, None)
-            .movement
-    }
-
-    /// Draw custom lists and report state changes. Example: a page click marks the affected pane.
-    pub fn show_with_events(
-        &self,
-        ui: &mut Ui,
-        state: &mut TransferState<Key>,
-        presentation: TransferPresentation<'_, Key>,
-        rendering: TransferRendering<'_, Key>,
-        custom_list: Option<&mut TransferListRenderer<'_, Key>>,
-    ) -> TransferEvents<Key> {
-        self.show_with_list_renderers(
+        self.show_with(
             ui,
             state,
-            presentation,
-            rendering,
-            custom_list,
+            TransferPresentation::default(),
+            TransferRendering::default(),
+            None,
             [None, None],
         )
+        .movement
+        .is_some()
     }
 
-    /// Replace individual pane bodies. Example: a source tree and the standard target list.
-    pub fn show_with_panes(
-        &self,
-        ui: &mut Ui,
-        state: &mut TransferState<Key>,
-        presentation: TransferPresentation<'_, Key>,
-        rendering: TransferRendering<'_, Key>,
-        panes: [Option<&mut TransferListRenderer<'_, Key>>; 2],
-    ) -> TransferEvents<Key> {
-        self.show_with_list_renderers(ui, state, presentation, rendering, None, panes)
-    }
-
-    /// Apply the group's disabled state and route optional renderers to the panes.
-    fn show_with_list_renderers(
+    /// Draw with presentation, custom rows and pane renderers, and report every event.
+    ///
+    /// Example: `.show_with(ui, state, presentation, rendering, None, [None, None]).movement`
+    /// -> the direction and keys of a move. `custom_list` replaces both lists; `panes`
+    /// replaces the source or target list only.
+    pub fn show_with(
         &self,
         ui: &mut Ui,
         state: &mut TransferState<Key>,
@@ -1091,7 +1042,7 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
             let mixed = checked > 0 && checked < enabled;
             if header
                 .add_enabled_ui(enabled > 0, |ui| {
-                    checkbox_mixed(ui, "", &mut all, mixed)
+                    checkbox_with(ui, "", &mut all, mixed, crate::CheckboxStyle::default())
                         .accessible_name(format!("Select all {title}"))
                 })
                 .inner

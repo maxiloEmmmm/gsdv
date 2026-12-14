@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf, time::Instant};
 
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Role, TouchPhase, vec2};
-use egui_antd::{OptionItem, SelectOptions, select_multiple};
+use egui_antd::{OptionItem, SelectMode, SelectOptions, select_with};
 use egui_kittest::{Harness, kittest::Queryable};
 
 /// Construct a searchable list with the official large-list example's initial selection.
@@ -17,12 +17,12 @@ fn fixture(labels: &[String]) -> Harness<'_, Vec<usize>> {
         .collect();
     Harness::builder().with_size([740.0, 610.0]).build_ui_state(
         move |ui, selected| {
-            select_multiple(
+            select_with(
                 ui,
                 ui.make_persistent_id("large-select"),
                 "Options",
                 &choices,
-                selected,
+                SelectMode::Multiple(selected),
                 SelectOptions {
                     show_search: true,
                     ..Default::default()

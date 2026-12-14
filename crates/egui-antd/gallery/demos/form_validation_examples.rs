@@ -83,7 +83,7 @@ pub(super) fn warning(ui: &mut Ui, id: Id) {
         &mut state,
         FormLayoutOptions::default(),
         |ui, editor| {
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "URL", URL, &[url_required, url_warning, url_length]),
                 |ui, label, status, value| {

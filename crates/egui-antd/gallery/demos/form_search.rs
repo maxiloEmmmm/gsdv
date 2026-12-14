@@ -1,8 +1,8 @@
 use egui::{Align, Frame, Id, Layout, Margin, Ui, vec2};
 use egui_antd::{
     Button, ButtonVariant, FormAction, FormEvent, FormIssue, FormLayoutOptions, FormPathEditor,
-    FormPathSegment, FormPathState, FormValue, Input, OptionItem, SelectOptions,
-    SelectPresentation, TextKind, Theme, form_paths_with_actions, grid, select_inline, typography,
+    FormPathSegment, FormPathState, FormValue, Input, OptionItem, SelectMode, SelectOptions,
+    SelectPresentation, TextKind, Theme, form_paths_with_actions, grid, select_with, typography,
 };
 
 use FormPathSegment::Key;
@@ -103,23 +103,26 @@ fn draw_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, index: usize
     if index % 3 == 1 {
         let mut field = super::field(id, &label, &path, &[]);
         field.required = true;
-        editor.field_with(ui, field, |ui, _, status, value| {
+        editor.field(ui, field, |ui, _, status, value| {
             let mut selection = Some(usize::from(value.and_then(FormValue::as_text) == Some("2")));
             let long = "long".repeat(70);
             let choices = [long.as_str(), "222"].map(|label| OptionItem {
                 label,
                 enabled: true,
             });
-            let response = select_inline(
+            let response = select_with(
                 ui,
                 id.with(index),
                 &label,
                 &choices,
-                &mut selection,
-                SelectOptions::default(),
-                SelectPresentation {
-                    status,
-                    field_width: Some(width),
+                SelectMode::Single(&mut selection),
+                SelectOptions {
+                    show_label: false,
+                    presentation: SelectPresentation {
+                        status,
+                        field_width: Some(width),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );
@@ -129,7 +132,7 @@ fn draw_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, index: usize
             (response, value)
         });
     } else {
-        editor.field_with(
+        editor.field(
             ui,
             super::field(id, &label, &path, &[require_input]),
             |ui, label_id, status, value| {

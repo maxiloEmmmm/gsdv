@@ -5,7 +5,7 @@ use egui_antd::{
     DropdownTrigger, IconColors, IconStyle, InlineMenuOptions, MENU_OVERFLOW_KEY, MenuAdornment,
     MenuEntry, MenuExpandContext, MenuItemPresentation, MenuOptions, MenuOrientation,
     MenuPopupContext, MenuPresentation, MenuTheme, MenuTooltip, OfficialIcon, PopupOptions,
-    TextKind, inline_menu_presented, inline_menu_with, menu_presented, menu_with, typography,
+    TextKind, inline_menu_with, menu_with, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -86,6 +86,7 @@ fn harness(trigger: DropdownTrigger) -> Harness<'static, MenuState> {
                         collapsed_trigger: state.trigger,
                         ..Default::default()
                     },
+                    MenuPresentation::default(),
                 );
                 if let Some(click) = changes.click {
                     state.path = click.key_path;
@@ -341,7 +342,7 @@ fn presented_menu_wraps_and_replaces_nested_popups() {
             |ui, (open, last)| {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                let changes = menu_presented(
+                let changes = menu_with(
                     ui,
                     egui::Id::unique("presented-menu"),
                     PRESENTED_ENTRIES,
@@ -428,7 +429,7 @@ fn presented_menu_delays_only_pointer_transitions() {
         .with_step_dt(0.025)
         .with_theme(egui::Theme::Light)
         .build_ui(|ui| {
-            menu_presented(
+            menu_with(
                 ui,
                 egui::Id::unique("delayed-menu"),
                 ENTRIES,
@@ -482,7 +483,7 @@ fn presented_menu_renders_collapsed_hint_and_overflow_icon() {
             |ui, (hint, more)| {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                inline_menu_presented(
+                inline_menu_with(
                     ui,
                     egui::Id::unique("hint-menu"),
                     PRESENTED_ENTRIES,
@@ -515,7 +516,7 @@ fn presented_menu_renders_collapsed_hint_and_overflow_icon() {
                     more.set(true);
                     presented_expand(ui, state);
                 };
-                menu_presented(
+                menu_with(
                     ui,
                     egui::Id::unique("icon-menu"),
                     PRESENTED_ENTRIES,
@@ -643,6 +644,7 @@ fn controlled_menu(width: f32, keys: &[&str]) -> Harness<'static, ControlledMenu
                         open_keys: Some(&state.keys),
                         ..Default::default()
                     },
+                    MenuPresentation::default(),
                 );
                 if let Some(keys) = changes.open_keys {
                     if state.accept {
@@ -758,6 +760,7 @@ fn normal_harness(orientation: MenuOrientation, width: f32) -> Harness<'static, 
                         width: Some(width),
                         ..Default::default()
                     },
+                    MenuPresentation::default(),
                 );
                 if let Some(keys) = changes.open_keys {
                     state.open_keys = keys;

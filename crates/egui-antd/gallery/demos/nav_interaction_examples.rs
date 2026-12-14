@@ -6,9 +6,9 @@ use egui::{
 use egui_antd::{
     AffixOptions, AnchorAffixOptions, AnchorItem, BreadcrumbEvent, BreadcrumbItem,
     BreadcrumbOptions, Button, ButtonVariant, DropdownMenuOptions, DropdownOptions,
-    DropdownTrigger, IconPlacement, IconStyle, MenuEntry, OfficialIcon, Size, TextKind,
-    ThemeMetrics, active_anchor_with_offsets, affix_in_scroll, anchor_items, breadcrumb_with,
-    dropdown_menu, paint_text, scroll_to_anchor_with_offset, typography,
+    DropdownTrigger, IconPlacement, IconStyle, MenuEntry, OfficialIcon, Size, TabBarExtras,
+    TextKind, ThemeMetrics, active_anchor_with_offsets, affix_in_scroll, anchor_items,
+    breadcrumb_with, dropdown_menu, paint_text, scroll_to_anchor_with_offset, typography,
 };
 
 /// Show explicit placement controls. Example: the start tab bar is left of its content.
@@ -53,6 +53,7 @@ pub fn tabs_placement_sample(ui: &mut Ui) {
             placement: placements[placement],
             ..Default::default()
         },
+        TabBarExtras::default(),
         |ui, key| typography(ui, TextKind::Body, format!("Content of Tab {key}")),
     ) {
         active = key;
@@ -79,7 +80,7 @@ struct MenuModeSample {
 pub fn menu_mode_sample(ui: &mut Ui) {
     use egui_antd::{
         DividerOptions, InlineMenuOptions, MenuOptions, MenuPresentation, MenuTheme, divider_with,
-        inline_menu_presented, menu_presented, switch,
+        inline_menu_with, menu_with, switch,
     };
 
     let id = ui.make_persistent_id("official Menu mode");
@@ -164,7 +165,7 @@ pub fn menu_mode_sample(ui: &mut Ui) {
         ..Default::default()
     };
     let changes = if state.vertical {
-        menu_presented(
+        menu_with(
             ui,
             id,
             &entries,
@@ -176,7 +177,7 @@ pub fn menu_mode_sample(ui: &mut Ui) {
             presentation,
         )
     } else {
-        inline_menu_presented(
+        inline_menu_with(
             ui,
             id,
             &entries,
@@ -405,6 +406,7 @@ pub fn breadcrumb_sample(ui: &mut Ui, with_params: bool) -> Option<BreadcrumbEve
                 params: &[("id", "1")],
                 ..Default::default()
             },
+            |_| None,
         )
     } else {
         breadcrumb_with(
@@ -416,6 +418,7 @@ pub fn breadcrumb_sample(ui: &mut Ui, with_params: bool) -> Option<BreadcrumbEve
                 BreadcrumbItem::page("An Application"),
             ],
             BreadcrumbOptions::default(),
+            |_| None,
         )
     }
 }
@@ -558,7 +561,7 @@ pub fn dropdown_items(ui: &mut Ui) {
 
 /// Show hover and click variants of the semantic Dropdown styling.
 pub fn dropdown_styles(ui: &mut Ui) {
-    use egui_antd::{DropdownItem, DropdownSelection, dropdown_with_popup};
+    use egui_antd::{DropdownItem, DropdownSelection, dropdown_on};
     let items = [
         DropdownItem::new("Profile"),
         DropdownItem {
@@ -573,7 +576,7 @@ pub fn dropdown_styles(ui: &mut Ui) {
     ];
     for (label, primary) in [("Object Style", false), ("Function Style", true)] {
         let response = trigger(ui, label, primary);
-        dropdown_with_popup(
+        dropdown_on(
             ui,
             &response,
             &items,
@@ -587,7 +590,7 @@ pub fn dropdown_styles(ui: &mut Ui) {
             },
             None,
             DropdownSelection::None,
-            |ui, menu| {
+            Some(&mut |ui, menu| {
                 Frame::new()
                     .fill(Color32::WHITE)
                     .inner_margin(2)
@@ -601,7 +604,7 @@ pub fn dropdown_styles(ui: &mut Ui) {
                         },
                     ))
                     .show(ui, |ui| menu(ui));
-            },
+            }),
         );
         ui.add_space(20.0);
     }

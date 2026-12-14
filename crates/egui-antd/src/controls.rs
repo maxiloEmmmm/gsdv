@@ -17,20 +17,19 @@ use crate::{
 
 /// Toggle a boolean check. Example: `checkbox(ui, "Subscribe", &mut enabled)`.
 pub fn checkbox(ui: &mut Ui, label: &str, checked: &mut bool) -> Response {
-    checkbox_mixed(ui, label, checked, false)
+    checkbox_with(ui, label, checked, false, CheckboxStyle::default())
 }
 
-/// Draw a checked, unchecked or mixed selection. Example: a partially checked page shows a blue square.
-pub fn checkbox_mixed(ui: &mut Ui, label: &str, checked: &mut bool, mixed: bool) -> Response {
-    checkbox_state(
-        ui,
-        label,
-        checked,
-        mixed,
-        ui.is_enabled(),
-        None,
-        CheckboxStyle::default(),
-    )
+/// Draw a checked, unchecked or mixed selection with local colors.
+/// Example: a partially checked page shows a blue square; `style.radius` rounds the box.
+pub fn checkbox_with(
+    ui: &mut Ui,
+    label: &str,
+    checked: &mut bool,
+    mixed: bool,
+    style: CheckboxStyle,
+) -> Response {
+    checkbox_state(ui, label, checked, mixed, ui.is_enabled(), None, style)
 }
 
 /// Local checkbox colors and corner radius.
@@ -44,16 +43,6 @@ pub struct CheckboxStyle {
     pub checked_fill: Option<Color32>,
     /// Label color, which the caller may update with the value.
     pub text: Option<Color32>,
-}
-
-/// Paint a styled checkbox while preserving normal mouse and keyboard behavior.
-pub fn checkbox_with_style(
-    ui: &mut Ui,
-    label: &str,
-    checked: &mut bool,
-    style: CheckboxStyle,
-) -> Response {
-    checkbox_state(ui, label, checked, false, ui.is_enabled(), None, style)
 }
 
 /// Paint a checkbox with the caller's interaction state. Example: a disabled group item stays visible.
@@ -1653,25 +1642,9 @@ pub fn segmented(ui: &mut Ui, choices: &[&str], selected: &mut usize) -> Respons
     )
 }
 
-/// Draw a segmented control with optional icons and disabled choices. Example: `vertical: true` stacks the items.
-pub fn segmented_with(
-    ui: &mut Ui,
-    choices: &[SegmentedItem<'_>],
-    selected: &mut usize,
-    options: SegmentedOptions,
-) -> Response {
-    segmented_presented(
-        ui,
-        choices,
-        selected,
-        options,
-        SegmentedPresentation::default(),
-    )
-}
-
 /// Draw a Segmented with custom option content or scoped styling.
 /// Example: a rich option keeps the same keyboard and pointer semantics as a text option.
-pub fn segmented_presented(
+pub fn segmented_with(
     ui: &mut Ui,
     choices: &[SegmentedItem<'_>],
     selected: &mut usize,
@@ -1945,7 +1918,14 @@ fn render_segmented<'a>(
                 .tooltip_background
                 .and_then(|resolve| resolve(index))
             {
-                crate::tooltip_with(target, help, fill, Default::default());
+                crate::tooltip_with(
+                    target,
+                    help,
+                    fill,
+                    Default::default(),
+                    crate::PopupBehavior::default(),
+                    None,
+                );
             } else {
                 tooltip(target, help);
             }

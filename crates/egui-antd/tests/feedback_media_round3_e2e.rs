@@ -2,9 +2,10 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Color32, Key, Role, Stroke, Ui, vec2};
 use egui_antd::{
-    Button, ConfigProvider, IconPlacement, IconStyle, Input, OfficialIcon, PopupOptions,
-    PopupTrigger, QrCode, QrCodeCorrection, QrCodeIcon, QrCodeOptions, QrCodeStatus, Theme,
-    WatermarkLine, WatermarkOptions, popover_on, segmented, watermark, watermark_with,
+    Button, ConfigProvider, IconPlacement, IconStyle, ImagePreviewPresentation, Input,
+    OfficialIcon, PopupBehavior, PopupOptions, PopupTrigger, QrCode, QrCodeCorrection, QrCodeIcon,
+    QrCodeOptions, QrCodeStatus, TagPresentation, Theme, WatermarkLine, WatermarkOptions,
+    popover_on, segmented, watermark, watermark_with,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -40,6 +41,7 @@ fn official_qr_raster_and_vector() {
                                     preview: false,
                                     ..Default::default()
                                 },
+                                ImagePreviewPresentation::default(),
                             );
                         });
                 }
@@ -101,6 +103,8 @@ fn official_qr_colors_and_styles() {
                                     background: Some(background),
                                     ..Default::default()
                                 },
+                                None,
+                                None,
                             );
                         }
                     } else {
@@ -111,7 +115,7 @@ fn official_qr_colors_and_styles() {
                             (Color32::from_rgb(24, 144, 255), false),
                             (Color32::from_rgb(255, 77, 79), true),
                         ] {
-                            code.show_with_icon(
+                            code.show_with(
                                 ui,
                                 160.0,
                                 QrCodeOptions {
@@ -128,6 +132,7 @@ fn official_qr_colors_and_styles() {
                                     ..Default::default()
                                 },
                                 (marked && texture.is_none()).then(|| ant_icon(40.0)),
+                                None,
                             );
                         }
                     }
@@ -176,11 +181,12 @@ fn official_qr_size() {
             ui.add_space(8.0);
             QrCode::with_error_correction(URL.as_bytes(), QrCodeCorrection::H)
                 .unwrap()
-                .show_with_icon(
+                .show_with(
                     ui,
                     *size,
                     QrCodeOptions::default(),
                     Some(ant_icon(*size / 4.0)),
+                    None,
                 );
         },
         160.0,
@@ -285,6 +291,8 @@ fn official_qr_status() {
                                 refresh: true,
                                 ..Default::default()
                             },
+                            None,
+                            None,
                         )
                         .changed();
                 }
@@ -313,6 +321,8 @@ fn official_qr_popover() {
                     trigger: PopupTrigger::Hover,
                     ..Default::default()
                 },
+                PopupBehavior::default(),
+                None,
                 |ui| {
                     QrCode::new(b"https://ant.design").unwrap().show_with(
                         ui,
@@ -321,6 +331,8 @@ fn official_qr_popover() {
                             bordered: false,
                             ..Default::default()
                         },
+                        None,
+                        None,
                     );
                 },
             );
@@ -343,7 +355,13 @@ fn official_qr_download() {
         move |ui, state: &mut usize| {
             let code = QrCode::with_error_correction(URL.as_bytes(), QrCodeCorrection::H).unwrap();
             segmented(ui, &["canvas", "svg"], state);
-            code.show_with_icon(ui, 160.0, QrCodeOptions::default(), Some(ant_icon(40.0)));
+            code.show_with(
+                ui,
+                160.0,
+                QrCodeOptions::default(),
+                Some(ant_icon(40.0)),
+                None,
+            );
             ui.add_space(8.0);
             if ui.add(Button::primary("Download")).clicked() {
                 if *state == 0 {
@@ -699,7 +717,7 @@ fn assert_changed_watermark(
 #[test]
 fn official_tag_status() {
     use egui_antd::{
-        DividerOptions, TagOptions, TagPresentation, TagVariant, divider_with, tag_presented,
+        DividerOptions, TagOptions, TagPresentation, TagVariant, divider_with, tag_with,
     };
 
     let mut harness = canvas(
@@ -726,7 +744,7 @@ fn official_tag_status() {
                         ("error", "close-circle", Some(&theme.error)),
                         ("default", "clock-circle", None),
                     ] {
-                        tag_presented(
+                        tag_with(
                             ui,
                             label,
                             TagOptions {
@@ -765,7 +783,12 @@ fn official_tag_drag_reorder() {
                     let id = egui::Id::unique(("tag drag", tag));
                     let response = ui
                         .dnd_drag_source(id, index, |ui| {
-                            tag_with(ui, &format!("Tag {tag}"), Default::default());
+                            tag_with(
+                                ui,
+                                &format!("Tag {tag}"),
+                                Default::default(),
+                                TagPresentation::default(),
+                            );
                         })
                         .response;
                     if let Some(from) = response.dnd_release_payload::<usize>() {
@@ -844,6 +867,7 @@ fn official_tag_add_remove() {
                                 close_label: Some(&name),
                                 ..Default::default()
                             },
+                            TagPresentation::default(),
                         )
                     };
                     let clicked = if opacity < 1.0 {
@@ -956,7 +980,7 @@ fn paint_exiting_tag(ui: &mut Ui, label: &str, remaining: f32) {
 fn official_tag_semantic_styles() {
     use egui_antd::{
         CheckableTagGroupStyle, CheckableTagOption, CheckableTagSelection, CheckableTagStyle,
-        TagOptions, TagPresentation, TagVariant, checkable_tag_group_styled, tag_presented,
+        TagOptions, TagPresentation, TagVariant, checkable_tag_group_styled, tag_with,
     };
 
     let mut harness = canvas(
@@ -981,7 +1005,7 @@ fn official_tag_semantic_styles() {
                     ),
                 ] {
                     let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
-                    tag_presented(
+                    tag_with(
                         ui,
                         label,
                         TagOptions {
@@ -1060,8 +1084,7 @@ fn official_tag_semantic_styles() {
 #[test]
 fn official_image_style_frame() {
     use egui_antd::{
-        ImageOptions, ImagePreviewItem, ImagePreviewPresentation, ImageThumbnailStyle,
-        image_presented,
+        ImageOptions, ImagePreviewItem, ImagePreviewPresentation, ImageThumbnailStyle, image_with,
     };
 
     let mut harness = canvas(
@@ -1070,7 +1093,7 @@ fn official_image_style_frame() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 for (index, texture) in [&*color, &*muted].into_iter().enumerate() {
-                    image_presented(
+                    image_with(
                         ui,
                         egui::Id::unique(("styled image", index)),
                         ImagePreviewItem {
@@ -1151,7 +1174,7 @@ fn styled_image_textures(ctx: &egui::Context) -> (egui::TextureHandle, egui::Tex
 #[test]
 fn official_image_custom_render() {
     use egui_antd::{
-        ImageOptions, ImagePreviewItem, ImagePreviewPresentation, ImageToolbarInfo, image_presented,
+        ImageOptions, ImagePreviewItem, ImagePreviewPresentation, ImageToolbarInfo, image_with,
     };
 
     let mut harness = canvas(
@@ -1177,7 +1200,7 @@ fn official_image_custom_render() {
                 }
             };
             let mut no_toolbar = |_: &mut Ui, _: ImageToolbarInfo<'_>| None;
-            image_presented(
+            image_with(
                 ui,
                 egui::Id::unique("custom preview"),
                 ImagePreviewItem {
@@ -1275,6 +1298,7 @@ fn official_image_nested_modals() {
                                         },
                                         &mut state.3,
                                         Default::default(),
+                                        egui_antd::ImagePreviewPresentation::default(),
                                     );
                                     egui_antd::divider(ui, None);
                                     image_preview_group(
@@ -1284,10 +1308,13 @@ fn official_image_nested_modals() {
                                         &mut state.2,
                                     );
                                 },
+                                None,
                             );
                         },
+                        None,
                     );
                 },
+                None,
             );
         },
         (None, [false; 3], None, false),

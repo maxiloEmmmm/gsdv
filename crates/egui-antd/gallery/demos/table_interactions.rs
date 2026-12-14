@@ -2,8 +2,8 @@ use egui::{Id, Ui};
 use egui_antd::{
     BadgeContent, BadgeOptions, BadgeStatus, Button, ButtonColor, ButtonVariant,
     DropdownMenuOptions, IconPlacement, IconStyle, MenuEntry, OfficialIcon, PopconfirmAction,
-    PopconfirmOptions, PopupBehavior, PopupOptions, PopupTrigger, Table, TableColumn,
-    TableExpansion, TablePresentation, TableSelection, TableState, TableViewport,
+    PopconfirmOptions, PopupBehavior, PopupOptions, PopupTrigger, Table, TableBody, TableColumn,
+    TableExpansion, TableOptions, TablePresentation, TableSelection, TableState, TableViewport,
     TableViewportExpansion, TableViewportFeatures, TextKind, badge_with, dropdown_menu,
     popconfirm_on, table_editable_text, typography,
 };
@@ -29,11 +29,7 @@ pub fn shared_columns(ui: &mut Ui, id: Id) {
         column("Description", 180.0, |_, _| {}),
         column("Address", 220.0, |_, _| {}),
     ];
-    table(id, &rows, &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
+    table(id, &rows, &columns).show_with(ui, &mut TableState::default(), TableOptions { selection: TableSelection::default(), body: TableBody::Paged(TablePresentation {
             column_align: Some(egui::Align::Center),
             column_align_overrides: &[None, None, Some(egui::Align::Min)],
             column_text: Some(|index, row| match index {
@@ -46,8 +42,7 @@ pub fn shared_columns(ui: &mut Ui, id: Id) {
             }),
             column_ellipsis: true,
             ..Default::default()
-        },
-    );
+        }) }).row_move;
 }
 
 /// Pending values for one editable row.
@@ -89,114 +84,123 @@ pub fn editable_rows(ui: &mut Ui, id: Id) {
     let mut apply = None;
     let mut grid = table(id.with("grid"), &rows, &columns);
     grid.page_size = Some(10);
-    grid.show_with_presentation(
+    grid.show_with(
         ui,
         &mut state,
-        &TableSelection::default(),
-        TablePresentation {
-            bordered: true,
-            render_cell: Some(&mut |ui, index, row| {
-                if let Some(edit) = draft.as_mut().filter(|edit| edit.key == row.key) {
-                    let field_width = (columns[index].width.unwrap_or(100.0) - 32.0).max(48.0);
-                    match index {
-                        0 => row_text_input(ui, "name", &mut edit.name, field_width, edit.checked),
-                        1 => {
-                            let error = edit.checked && edit.age.is_none();
-                            ui.vertical(|ui| {
-                                egui_antd::input_number_optional(
-                                    ui,
-                                    "age",
-                                    &mut edit.age,
-                                    0.0..=150.0,
-                                    egui_antd::InputNumberFieldOptions {
-                                        hide_label: true,
-                                        width: field_width.min(90.0),
-                                        status: if error {
-                                            egui_antd::InputStatus::Error
-                                        } else {
-                                            egui_antd::InputStatus::Normal
-                                        },
-                                        ..Default::default()
-                                    },
-                                );
-                                if error {
-                                    row_input_error(ui, "age");
-                                }
-                            });
-                        }
-                        2 => row_text_input(
-                            ui,
-                            "address",
-                            &mut edit.address,
-                            field_width,
-                            edit.checked,
-                        ),
-                        _ => {
-                            let (save, cancel) = ui
-                                .horizontal(|ui| {
-                                    let save = ui.add(row_action("Save")).clicked();
-                                    let trigger = ui.add(row_action("Cancel"));
-                                    let cancel = popconfirm_on(
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Paged(TablePresentation {
+                bordered: true,
+                render_cell: Some(&mut |ui, index, row| {
+                    if let Some(edit) = draft.as_mut().filter(|edit| edit.key == row.key) {
+                        let field_width = (columns[index].width.unwrap_or(100.0) - 32.0).max(48.0);
+                        match index {
+                            0 => row_text_input(
+                                ui,
+                                "name",
+                                &mut edit.name,
+                                field_width,
+                                edit.checked,
+                            ),
+                            1 => {
+                                let error = edit.checked && edit.age.is_none();
+                                ui.vertical(|ui| {
+                                    egui_antd::input_number_optional(
                                         ui,
-                                        &trigger,
-                                        "Sure to cancel?",
-                                        PopconfirmOptions::default(),
-                                        PopupOptions {
-                                            trigger: PopupTrigger::Click,
+                                        "age",
+                                        &mut edit.age,
+                                        0.0..=150.0,
+                                        egui_antd::InputNumberFieldOptions {
+                                            hide_label: true,
+                                            width: field_width.min(90.0),
+                                            status: if error {
+                                                egui_antd::InputStatus::Error
+                                            } else {
+                                                egui_antd::InputStatus::Normal
+                                            },
                                             ..Default::default()
                                         },
-                                        PopupBehavior::default(),
-                                        None,
-                                    ) == Some(PopconfirmAction::Confirm);
-                                    (save, cancel)
-                                })
-                                .inner;
-                            if save {
-                                edit.checked = true;
-                                if let Some(age) = edit.age
-                                    && !edit.name.is_empty()
-                                    && !edit.address.is_empty()
-                                {
-                                    apply = Some(Person {
-                                        key: row.key,
-                                        name: edit.name.clone(),
-                                        age: age as usize,
-                                        address: edit.address.clone(),
-                                    });
-                                    draft = None;
-                                }
-                                ui.request_repaint();
+                                    );
+                                    if error {
+                                        row_input_error(ui, "age");
+                                    }
+                                });
                             }
-                            if cancel {
-                                draft = None;
-                                ui.request_repaint();
+                            2 => row_text_input(
+                                ui,
+                                "address",
+                                &mut edit.address,
+                                field_width,
+                                edit.checked,
+                            ),
+                            _ => {
+                                let (save, cancel) = ui
+                                    .horizontal(|ui| {
+                                        let save = ui.add(row_action("Save")).clicked();
+                                        let trigger = ui.add(row_action("Cancel"));
+                                        let cancel = popconfirm_on(
+                                            ui,
+                                            &trigger,
+                                            "Sure to cancel?",
+                                            PopconfirmOptions::default(),
+                                            PopupOptions {
+                                                trigger: PopupTrigger::Click,
+                                                ..Default::default()
+                                            },
+                                            PopupBehavior::default(),
+                                            None,
+                                        ) == Some(PopconfirmAction::Confirm);
+                                        (save, cancel)
+                                    })
+                                    .inner;
+                                if save {
+                                    edit.checked = true;
+                                    if let Some(age) = edit.age
+                                        && !edit.name.is_empty()
+                                        && !edit.address.is_empty()
+                                    {
+                                        apply = Some(Person {
+                                            key: row.key,
+                                            name: edit.name.clone(),
+                                            age: age as usize,
+                                            address: edit.address.clone(),
+                                        });
+                                        draft = None;
+                                    }
+                                    ui.request_repaint();
+                                }
+                                if cancel {
+                                    draft = None;
+                                    ui.request_repaint();
+                                }
                             }
                         }
+                        true
+                    } else if index == 3 {
+                        if ui
+                            .add(row_action("Edit").enabled(draft.is_none()))
+                            .accessible_name(format!("Edit row {}", row.key))
+                            .clicked()
+                        {
+                            draft = Some(RowDraft {
+                                key: row.key,
+                                name: row.name.clone(),
+                                age: Some(row.age as f64),
+                                address: row.address.clone(),
+                                checked: false,
+                            });
+                            ui.request_repaint();
+                        }
+                        true
+                    } else {
+                        false
                     }
-                    true
-                } else if index == 3 {
-                    if ui
-                        .add(row_action("Edit").enabled(draft.is_none()))
-                        .accessible_name(format!("Edit row {}", row.key))
-                        .clicked()
-                    {
-                        draft = Some(RowDraft {
-                            key: row.key,
-                            name: row.name.clone(),
-                            age: Some(row.age as f64),
-                            address: row.address.clone(),
-                            checked: false,
-                        });
-                        ui.request_repaint();
-                    }
-                    true
-                } else {
-                    false
-                }
+                }),
+                ..Default::default()
             }),
-            ..Default::default()
         },
-    );
+    )
+    .row_move;
     if state.page != previous_page {
         draft = None;
     }
@@ -264,15 +268,19 @@ pub fn density(ui: &mut Ui, id: Id) {
         (egui_antd::Size::Small, "Small size table"),
     ] {
         typography(ui, TextKind::Strong, label);
-        table(id.with(label), &rows, &columns).show_with_presentation(
-            ui,
-            &mut TableState::default(),
-            &TableSelection::default(),
-            TablePresentation {
-                size: Some(size),
-                ..Default::default()
-            },
-        );
+        table(id.with(label), &rows, &columns)
+            .show_with(
+                ui,
+                &mut TableState::default(),
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Paged(TablePresentation {
+                        size: Some(size),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .row_move;
         ui.add_space(12.0);
     }
 }
@@ -321,27 +329,31 @@ pub fn custom_empty(ui: &mut Ui, id: Id) {
     let mut state = ui
         .data_mut(|data| data.remove_temp::<TableState<usize>>(id.with("filters")))
         .unwrap_or_default();
-    table(id.with("grid"), if empty { &[] } else { &rows }, &columns).show_with_presentation(
-        ui,
-        &mut state,
-        &TableSelection::default(),
-        TablePresentation {
-            bordered: true,
-            render_empty: Some(&mut |ui| {
-                ui.set_max_width(566.0);
-                egui_antd::empty_with(
-                    ui,
-                    Some("No Data"),
-                    egui_antd::EmptyIllustration::Default,
-                    |_, _| {},
-                    Some(|ui: &mut Ui| {
-                        toggle |= ui.add(Button::primary("Toggle Data")).clicked();
+    table(id.with("grid"), if empty { &[] } else { &rows }, &columns)
+        .show_with(
+            ui,
+            &mut state,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    bordered: true,
+                    render_empty: Some(&mut |ui| {
+                        ui.set_max_width(566.0);
+                        egui_antd::empty_with(
+                            ui,
+                            Some("No Data"),
+                            egui_antd::EmptyIllustration::Default,
+                            |_, _| {},
+                            Some(|ui: &mut Ui| {
+                                toggle |= ui.add(Button::primary("Toggle Data")).clicked();
+                            }),
+                        );
                     }),
-                );
-            }),
-            ..Default::default()
-        },
-    );
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     if toggle {
         state.clear_filters();
         ui.data_mut(|data| data.insert_temp(id, !empty));
@@ -418,64 +430,68 @@ pub fn editable(ui: &mut Ui, id: Id) {
     ];
     let mut edit = None;
     let mut delete = None;
-    table(id.with("grid"), &state.rows, &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            bordered: true,
-            render_cell: Some(&mut |ui, column_index, row| match column_index {
-                0 => {
-                    let label = format!("Edit {}", row.key);
-                    let cell_id = ui.make_persistent_id("editable name");
-                    let top = ui.next_widget_position();
-                    let hit = egui::Rect::from_min_size(
-                        top - egui::vec2(16.0, 16.0),
-                        egui::vec2(width, 64.0),
-                    );
-                    if let Some(text) = table_editable_text(
-                        ui,
-                        cell_id,
-                        &label,
-                        &row.name,
-                        (columns[0].width.unwrap_or(0.0) - 32.0).max(56.0),
-                        ui.rect_contains_pointer(hit),
-                        |text| text.is_empty().then(|| "name is required.".to_owned()),
-                    ) {
-                        edit = Some((row.key, text));
-                    }
-                    true
-                }
-                3 => {
-                    let trigger = ui
-                        .add(
-                            Button::new("Delete")
-                                .color(ButtonColor::Primary)
-                                .variant(ButtonVariant::Link),
-                        )
-                        .accessible_name(format!("Delete {}", row.key));
-                    let action = popconfirm_on(
-                        ui,
-                        &trigger,
-                        "Sure to delete?",
-                        PopconfirmOptions::default(),
-                        PopupOptions {
-                            trigger: PopupTrigger::Click,
-                            ..Default::default()
-                        },
-                        PopupBehavior::default(),
-                        None,
-                    );
-                    if action == Some(PopconfirmAction::Confirm) {
-                        delete = Some(row.key);
-                    }
-                    true
-                }
-                _ => false,
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("grid"), &state.rows, &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    bordered: true,
+                    render_cell: Some(&mut |ui, column_index, row| match column_index {
+                        0 => {
+                            let label = format!("Edit {}", row.key);
+                            let cell_id = ui.make_persistent_id("editable name");
+                            let top = ui.next_widget_position();
+                            let hit = egui::Rect::from_min_size(
+                                top - egui::vec2(16.0, 16.0),
+                                egui::vec2(width, 64.0),
+                            );
+                            if let Some(text) = table_editable_text(
+                                ui,
+                                cell_id,
+                                &label,
+                                &row.name,
+                                (columns[0].width.unwrap_or(0.0) - 32.0).max(56.0),
+                                ui.rect_contains_pointer(hit),
+                                |text| text.is_empty().then(|| "name is required.".to_owned()),
+                            ) {
+                                edit = Some((row.key, text));
+                            }
+                            true
+                        }
+                        3 => {
+                            let trigger = ui
+                                .add(
+                                    Button::new("Delete")
+                                        .color(ButtonColor::Primary)
+                                        .variant(ButtonVariant::Link),
+                                )
+                                .accessible_name(format!("Delete {}", row.key));
+                            let action = popconfirm_on(
+                                ui,
+                                &trigger,
+                                "Sure to delete?",
+                                PopconfirmOptions::default(),
+                                PopupOptions {
+                                    trigger: PopupTrigger::Click,
+                                    ..Default::default()
+                                },
+                                PopupBehavior::default(),
+                                None,
+                            );
+                            if action == Some(PopconfirmAction::Confirm) {
+                                delete = Some(row.key);
+                            }
+                            true
+                        }
+                        _ => false,
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     if let Some((key, name)) = edit
         && let Some(row) = state.rows.iter_mut().find(|row| row.key == key)
     {
@@ -542,31 +558,35 @@ fn sortable_with_handle(ui: &mut Ui, id: Id, handle: bool) {
         columns[2].width = Some(85.0);
         columns[3].width = Some((width - 230.0).max(120.0));
     }
-    let moved = table(id.with("grid"), &rows, &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            drag_rows: true,
-            drag_handle_column: handle.then_some(0),
-            render_cell: Some(&mut |ui, index, row| {
-                if handle {
-                    return false;
-                }
-                if index == 1 {
-                    return false;
-                }
-                ui.set_max_width(columns[index].width.unwrap_or(0.0) - 32.0);
-                if index == 0 {
-                    text(ui, &row.name);
-                } else {
-                    text(ui, &row.address);
-                }
-                true
-            }),
-            ..Default::default()
-        },
-    );
+    let moved = table(id.with("grid"), &rows, &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    drag_rows: true,
+                    drag_handle_column: handle.then_some(0),
+                    render_cell: Some(&mut |ui, index, row| {
+                        if handle {
+                            return false;
+                        }
+                        if index == 1 {
+                            return false;
+                        }
+                        ui.set_max_width(columns[index].width.unwrap_or(0.0) - 32.0);
+                        if index == 0 {
+                            text(ui, &row.name);
+                        } else {
+                            text(ui, &row.address);
+                        }
+                        true
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     if let Some(moved) = moved
         && let Some(source) = rows.iter().position(|row| row.key == moved.source)
         && let Some(target) = rows.iter().position(|row| row.key == moved.target)
@@ -637,39 +657,47 @@ pub fn nested(ui: &mut Ui, id: Id) {
         selectable: false,
         page_size: None,
     }
-    .show_expandable(
+    .show_with(
         ui,
         &mut TableState::default(),
-        &TableSelection::default(),
-        &mut expanded,
-        TableExpansion::new(&|ui, parent: &usize| {
-            let mut state = ui
-                .data_mut(|data| {
-                    data.remove_temp::<TableState<usize>>(id.with(("child sort", parent)))
-                })
-                .unwrap_or_default();
-            let children = [parent * 10 + 1, parent * 10 + 2];
-            let columns = [TableColumn {
-                title: "Upgrade",
-                width: Some(200.0),
-                cell: |ui, row: &usize| text(ui, format!("Upgrade {}.{}", row / 10, row % 10)),
-                sort: Some(usize::cmp),
-                sort_priority: None,
-                filter: None,
-            }];
-            Table {
-                id: id.with(("child table", parent)),
-                rows: &children,
-                columns: &columns,
-                row_key: |row| *row,
-                row_label: |row| format!("Upgrade {}.{}", row / 10, row % 10),
-                selectable: false,
-                page_size: None,
-            }
-            .show(ui, &mut state);
-            ui.data_mut(|data| data.insert_temp(id.with(("child sort", parent)), state));
-        }),
-    );
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Expandable {
+                expanded: &mut expanded,
+                expansion: TableExpansion::new(&|ui, parent: &usize| {
+                    let mut state = ui
+                        .data_mut(|data| {
+                            data.remove_temp::<TableState<usize>>(id.with(("child sort", parent)))
+                        })
+                        .unwrap_or_default();
+                    let children = [parent * 10 + 1, parent * 10 + 2];
+                    let columns = [TableColumn {
+                        title: "Upgrade",
+                        width: Some(200.0),
+                        cell: |ui, row: &usize| {
+                            text(ui, format!("Upgrade {}.{}", row / 10, row % 10))
+                        },
+                        sort: Some(usize::cmp),
+                        sort_priority: None,
+                        filter: None,
+                    }];
+                    Table {
+                        id: id.with(("child table", parent)),
+                        rows: &children,
+                        columns: &columns,
+                        row_key: |row| *row,
+                        row_label: |row| format!("Upgrade {}.{}", row / 10, row % 10),
+                        selectable: false,
+                        page_size: None,
+                    }
+                    .show(ui, &mut state);
+                    ui.data_mut(|data| data.insert_temp(id.with(("child sort", parent)), state));
+                }),
+                behavior: Default::default(),
+            },
+        },
+    )
+    .expansion_changed;
     ui.data_mut(|data| data.insert_temp(id, expanded));
 }
 
@@ -717,35 +745,41 @@ pub fn nested_production(ui: &mut Ui, id: Id) {
             selectable: false,
             page_size: None,
         }
-        .show_viewport_features(
+        .show_with(
             ui,
             &mut TableState::default(),
-            &TableViewport {
-                height: row_height * 3.0 + detail_height * expanded.len() as f32,
-                row_height,
-                pins: &[],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: row_height * 3.0 + detail_height * expanded.len() as f32,
+                        row_height,
+                        pins: &[],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        cell_padding: (index > 0).then_some(8.0),
+                        expansion: Some(TableViewportExpansion {
+                            expanded: &mut expanded,
+                            detail_height,
+                            options: TableExpansion::new(&|ui, row| {
+                                production_detail(ui, table_id.with(row))
+                            }),
+                        }),
+                        pagination: Some(egui_antd::TablePaginationPlacement {
+                            top: None,
+                            bottom: Some(egui::Align::Max),
+                        }),
+                        ..Default::default()
+                    },
+                    tree: None,
+                },
             },
-            &TableSelection::default(),
-            TableViewportFeatures {
-                cell_padding: (index > 0).then_some(8.0),
-                expansion: Some(TableViewportExpansion {
-                    expanded: &mut expanded,
-                    detail_height,
-                    options: TableExpansion::new(&|ui, row| {
-                        production_detail(ui, table_id.with(row))
-                    }),
-                }),
-                pagination: Some(egui_antd::TablePaginationPlacement {
-                    top: None,
-                    bottom: Some(egui::Align::Max),
-                }),
-                ..Default::default()
-            },
-        );
+        )
+        .viewport;
         ui.data_mut(|data| data.insert_temp(table_id, expanded));
     }
 }
@@ -830,13 +864,16 @@ fn production_detail(ui: &mut Ui, id: Id) {
         selectable: false,
         page_size: None,
     }
-    .show_with_presentation(
+    .show_with(
         ui,
         &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            row_dividers: true,
-            ..Default::default()
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Paged(TablePresentation {
+                row_dividers: true,
+                ..Default::default()
+            }),
         },
-    );
+    )
+    .row_move;
 }

@@ -10,7 +10,7 @@ use crate::InputStatus;
 
 use super::super::form::{
     FormAction, FormFeedback, FormItemOptions, FormLayoutOptions, FormPresentation, form_actions,
-    form_input_item_with_messages, form_with_layout,
+    form_input_item_with, form_with_layout,
 };
 use super::{ControlledForm, FormEvent, FormIssue, FormState, FormTrigger};
 
@@ -180,13 +180,8 @@ impl<Values: Clone> AsyncFormState<Values> {
 
     /// Store all ordered messages and project the strongest onto the synchronous FormState API.
     fn store_messages(&mut self, field: &str, issues: Vec<FormIssue>) {
-        let strongest = [
-            InputStatus::Error,
-            InputStatus::Warning,
-            InputStatus::Normal,
-        ]
-        .into_iter()
-        .find_map(|status| issues.iter().find(|issue| issue.status == status));
+        // The first issue of the strongest severity, keeping rule order for the message list.
+        let strongest = issues.iter().min_by_key(|issue| issue.severity());
         if let Some(issue) = strongest {
             self.form.issues.insert(field.to_owned(), issue.clone());
             self.messages.insert(field.to_owned(), issues);
@@ -395,7 +390,7 @@ impl<Values: Clone> ControlledForm<'_, Values> {
                 let response = ui
                     .push_id(field.name, |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
-                            form_input_item_with_messages(
+                            form_input_item_with(
                                 ui,
                                 field.label,
                                 value,
@@ -407,6 +402,7 @@ impl<Values: Clone> ControlledForm<'_, Values> {
                                 },
                                 layout,
                                 &messages,
+                                None,
                             )
                         })
                         .inner

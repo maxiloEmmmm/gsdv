@@ -15,8 +15,7 @@ mod anchored;
 mod confirm;
 mod modal_style;
 pub use anchored::{
-    PopupBehavior, PopupInsetShadow, popover_with_behavior, tooltip_content_with,
-    tooltip_with_behavior,
+    PopupBehavior, PopupInsetShadow, popover_on, tooltip_content_with, tooltip_with,
 };
 pub use confirm::{ConfirmOptions, modal_confirm, modal_confirm_with_footer};
 pub use modal_style::ModalStyle;
@@ -64,21 +63,6 @@ pub fn tooltip(response: Response, text: &str) -> Response {
         text,
         Color32::from_gray(46),
         PopupOptions::default(),
-    )
-}
-
-/// Attach a colored and positioned tooltip. Example: `tooltip_with(anchor, "Help", Color32::BLUE, options)`.
-pub fn tooltip_with(
-    response: Response,
-    text: &str,
-    fill: Color32,
-    options: PopupOptions,
-) -> Response {
-    tooltip_with_behavior(
-        response,
-        text,
-        fill,
-        options,
         PopupBehavior::default(),
         None,
     )
@@ -95,18 +79,10 @@ pub fn popover<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) 
             trigger: PopupTrigger::Click,
             ..Default::default()
         },
+        PopupBehavior::default(),
+        None,
         content,
     )
-}
-
-/// Attach rich popup content to a caller-provided anchor. Example: `popover_on(ui, &anchor, options, draw_actions)`.
-pub fn popover_on<R>(
-    ui: &Ui,
-    anchor: &Response,
-    options: PopupOptions,
-    content: impl FnOnce(&mut Ui) -> R,
-) -> Option<R> {
-    popover_with_behavior(ui, anchor, options, PopupBehavior::default(), None, content)
 }
 
 /// Aim a painted popup arrow at its anchor. Example: a popup below a trigger points up.
@@ -684,11 +660,23 @@ pub fn modal<R>(
     title: &str,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    modal_with(ctx, id, open, title, DialogOptions::default(), content).map(|result| result.inner)
+    modal_with(
+        ctx,
+        id,
+        open,
+        title,
+        DialogOptions::default(),
+        content,
+        None,
+    )
+    .map(|result| result.inner)
 }
 
 /// Draw a configurable modal and report its closing action. Example: an accepted footer returns `Confirm`.
 /// Keep calling it while closed to show the exit.
+///
+/// `footer` replaces the standard buttons; returning an action from it closes the dialog with
+/// that action. Example: `Some(&mut |ui| ui.button("Done").clicked().then_some(DialogAction::Confirm))`.
 pub fn modal_with<R>(
     ctx: &Context,
     id: Id,
@@ -696,31 +684,9 @@ pub fn modal_with<R>(
     title: &str,
     options: DialogOptions<'_>,
     content: impl FnOnce(&mut Ui) -> R,
+    footer: Option<&mut dyn FnMut(&mut Ui) -> Option<DialogAction>>,
 ) -> Option<DialogResult<R>> {
-    modal_panel(ctx, id, open, title, options, None, None, content)
-}
-
-/// Paint a modal with a footer that can capture host state.
-/// Example: two submit buttons can share a pending flag while a Return button cancels.
-pub fn modal_with_footer<R>(
-    ctx: &Context,
-    id: Id,
-    open: &mut bool,
-    title: &str,
-    options: DialogOptions<'_>,
-    content: impl FnOnce(&mut Ui) -> R,
-    mut footer: impl FnMut(&mut Ui) -> Option<DialogAction>,
-) -> Option<DialogResult<R>> {
-    modal_panel(
-        ctx,
-        id,
-        open,
-        title,
-        options,
-        None,
-        Some(&mut footer),
-        content,
-    )
+    modal_panel(ctx, id, open, title, options, None, footer, content)
 }
 
 /// Share mask, positioning, motion and focus between regular and status dialogs.
@@ -968,22 +934,30 @@ pub fn modal_loading<R>(
         options.footer = None;
         options.footer_render = None;
     }
-    modal_with(ctx, id, open, title, options, |ui| {
-        if loading {
-            crate::skeleton_with(
-                ui,
-                crate::SkeletonOptions {
-                    active: true,
-                    title: false,
-                    rows: Some(4),
-                    ..Default::default()
-                },
-            );
-            None
-        } else {
-            Some(content(ui))
-        }
-    })
+    modal_with(
+        ctx,
+        id,
+        open,
+        title,
+        options,
+        |ui| {
+            if loading {
+                crate::skeleton_with(
+                    ui,
+                    crate::SkeletonOptions {
+                        active: true,
+                        title: false,
+                        rows: Some(4),
+                        ..Default::default()
+                    },
+                );
+                None
+            } else {
+                Some(content(ui))
+            }
+        },
+        None,
+    )
 }
 
 /// Paint and hit-test an unscaled mask beneath the panel. Example: alpha 0 still blocks background clicks.
@@ -1170,36 +1144,15 @@ pub fn drawer<R>(
             size: 378.0,
             ..Default::default()
         },
+        DrawerPresentation::default(),
         content,
     )
     .map(|result| result.inner)
 }
 
-/// Draw a dialog against the selected edge. Keep calling it while closed to show the exit.
-pub fn drawer_with<R>(
-    ctx: &Context,
-    id: Id,
-    open: &mut bool,
-    title: &str,
-    placement: DrawerPlacement,
-    options: DialogOptions<'_>,
-    content: impl FnOnce(&mut Ui) -> R,
-) -> Option<DialogResult<R>> {
-    drawer_presented(
-        ctx,
-        id,
-        open,
-        title,
-        placement,
-        options,
-        DrawerPresentation::default(),
-        content,
-    )
-}
-
 /// Draw a Drawer within host bounds or with a controlled child push.
 /// Example: set child_open when the nested Drawer opens and give each Drawer its own ID.
-pub fn drawer_presented<R>(
+pub fn drawer_with<R>(
     ctx: &Context,
     id: Id,
     open: &mut bool,
@@ -1235,20 +1188,29 @@ pub fn drawer_loading<R>(
     loading: bool,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<DialogResult<Option<R>>> {
-    drawer_with(ctx, id, open, title, placement, options, |ui| {
-        if loading {
-            crate::skeleton_with(
-                ui,
-                crate::SkeletonOptions {
-                    active: true,
-                    ..Default::default()
-                },
-            );
-            None
-        } else {
-            Some(content(ui))
-        }
-    })
+    drawer_with(
+        ctx,
+        id,
+        open,
+        title,
+        placement,
+        options,
+        DrawerPresentation::default(),
+        |ui| {
+            if loading {
+                crate::skeleton_with(
+                    ui,
+                    crate::SkeletonOptions {
+                        active: true,
+                        ..Default::default()
+                    },
+                );
+                None
+            } else {
+                Some(content(ui))
+            }
+        },
+    )
 }
 
 /// Show a Drawer with a controlled draggable edge. Example: dragging a right drawer left increases its size.
@@ -2282,19 +2244,7 @@ impl Default for TourOptions<'_> {
 
 /// Render the active step in the center of the viewport. Example: `tour(ctx, id, &mut step, &steps)`.
 pub fn tour(ctx: &Context, id: Id, active: &mut Option<usize>, steps: &[TourStep<'_>]) {
-    tour_with(ctx, id, active, steps, TourOptions::default());
-}
-
-/// Highlight the active target and guide the user through the configured steps.
-/// Example: `TourOptions { targets: &[Some(button_rect)], ..Default::default() }`.
-pub fn tour_with(
-    ctx: &Context,
-    id: Id,
-    active: &mut Option<usize>,
-    steps: &[TourStep<'_>],
-    options: TourOptions<'_>,
-) {
-    tour_presented(ctx, id, active, steps, options, &[]);
+    tour_with(ctx, id, active, steps, TourOptions::default(), &[]);
 }
 
 /// Per-step presentation for guided tours.
@@ -2378,7 +2328,7 @@ pub enum TourEvent {
 
 /// Draw a tour with step-specific presentation and return its navigation event.
 /// Example: the last step's primary action returns `TourEvent::Finished`.
-pub fn tour_presented(
+pub fn tour_with(
     ctx: &Context,
     id: Id,
     active: &mut Option<usize>,

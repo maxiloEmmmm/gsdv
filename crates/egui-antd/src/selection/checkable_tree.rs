@@ -7,7 +7,7 @@ use super::{
     paint_tree_focus, picker_option_with_color, picker_popup_frame, picker_scroll_with,
     select_field_presented, tree_focus, tree_key, tree_switcher,
 };
-use crate::{InputVariant, Size, TextKind, Theme, ThemeMetrics, checkbox_mixed, typography};
+use crate::{InputVariant, Size, TextKind, Theme, ThemeMetrics, checkbox_with, typography};
 
 /// Render a standalone checkable Tree. Example: checking Root adds the paths to its enabled leaves.
 pub fn tree_checkable(
@@ -1209,8 +1209,14 @@ fn draw_row(
         let checkbox = ui
             .push_id(node_id, |ui| {
                 ui.add_enabled_ui(check_enabled, |ui| {
-                    checkbox_mixed(ui, "", &mut full, check.partial)
-                        .accessible_name(format!("Check {label}"))
+                    checkbox_with(
+                        ui,
+                        "",
+                        &mut full,
+                        check.partial,
+                        crate::CheckboxStyle::default(),
+                    )
+                    .accessible_name(format!("Check {label}"))
                 })
                 .inner
             })

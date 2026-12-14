@@ -11,14 +11,15 @@ use std::{
 
 use egui::{Color32, Id, Key, Rect, Role, Ui, vec2};
 use egui_antd::{
-    AsyncFormField, AsyncFormState, Button, ConfigProvider, ControlledForm, FormEvent,
-    FormFeedback, FormField, FormIssue, FormItemOptions, FormLabelTooltip, FormLayout,
-    FormLayoutOptions, FormPresentation, FormRequiredMark, FormRequiredTag, FormState, FormTrigger,
-    FormValidationMode, FormValidationRequest, IconStyle, InputStatus, InputVariant, OfficialIcon,
-    PopupTrigger, Size, Theme, ThemeMetrics, Upload, UploadAccept, UploadAcceptFilter,
-    UploadAction, UploadFile, UploadFilePresentation, UploadItemActions, UploadOptions,
-    UploadPicture, UploadPictureLayout, UploadPresentation, UploadRejectionReason, UploadStatus,
-    UploadView, UploadViewOptions,
+    AsyncFormField, AsyncFormState, Button, ComponentDefaults, ComponentTokens, ConfigProvider,
+    ControlledForm, FormEvent, FormFeedback, FormField, FormIssue, FormItemOptions,
+    FormLabelTooltip, FormLayout, FormLayoutOptions, FormPathField, FormPathSegment, FormPathState,
+    FormPresentation, FormRequiredMark, FormRequiredTag, FormState, FormTrigger,
+    FormValidationMode, FormValidationRequest, FormValue, IconStyle, InputStatus, InputVariant,
+    OfficialIcon, PopupTrigger, Size, Theme, ThemeMetrics, Upload, UploadAccept,
+    UploadAcceptFilter, UploadAction, UploadFile, UploadFilePresentation, UploadItemActions,
+    UploadOptions, UploadPicture, UploadPictureLayout, UploadPresentation, UploadRejectionReason,
+    UploadStatus, UploadView, UploadViewOptions,
 };
 use egui_kittest::{
     Harness,
@@ -561,12 +562,14 @@ fn form_feedback_animates_validation_and_retains_help_and_extra() {
                         state.2 = !state.2;
                     }
                 });
-                ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics {
                         motion: state.2,
                         ..ThemeMetrics::NORMAL
                     },
+                    ComponentTokens::current(ui),
+                    ComponentDefaults::default(),
                     |ui| {
                         let feedback = state.1;
                         egui_antd::form_input_item(
@@ -690,7 +693,7 @@ fn form_label_custom_required_tags_and_tooltip_follow_form_state() {
                             tooltip.popup.trigger = PopupTrigger::Click;
                             tooltip.popup.placement = egui::RectAlign::RIGHT;
                             tooltip.behavior.triggers = &[];
-                            egui_antd::form_input_item_presented(
+                            egui_antd::form_input_item_with(
                                 ui,
                                 "Field B",
                                 &mut state.2,
@@ -787,7 +790,7 @@ fn form_item_shows_multiple_messages_and_respects_help_override() {
                 if ui.add(Button::new("Use custom help")).clicked() {
                     state.1 = true;
                 }
-                egui_antd::form_input_item_with_messages(
+                egui_antd::form_input_item_with(
                     ui,
                     "Password",
                     &mut state.0,
@@ -803,6 +806,7 @@ fn form_item_shows_multiple_messages_and_respects_help_override() {
                         (InputStatus::Error, "Use at least eight characters"),
                         (InputStatus::Error, "Include a number"),
                     ],
+                    None,
                 );
             },
             (String::new(), false),
@@ -856,19 +860,20 @@ fn upload_extra_stays_inline_and_preserves_file_actions() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_extra(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
                         downloadable: true,
+                        file_presentation: Some(&|file| UploadFilePresentation {
+                            extra: Some(if file.status == UploadStatus::Error {
+                                " (650 KB)"
+                            } else {
+                                " (1.2 MB)"
+                            }),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    },
-                    |file| {
-                        Some(if file.status == UploadStatus::Error {
-                            " (650 KB)"
-                        } else {
-                            " (1.2 MB)"
-                        })
                     },
                 );
                 if result.download.is_some() {
@@ -926,26 +931,26 @@ fn upload_renders_custom_icons_and_keeps_file_actions() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_file_presentation(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
+                        file_presentation: Some(&|file| {
+                            if state.0 && file.id == custom_file {
+                                UploadFilePresentation {
+                                    remove_icon: OfficialIcon::find("star", IconStyle::Outlined),
+                                    download_icon: OfficialIcon::find(
+                                        "cloud-download",
+                                        IconStyle::Outlined,
+                                    ),
+                                    ..Default::default()
+                                }
+                            } else {
+                                UploadFilePresentation::default()
+                            }
+                        }),
                         downloadable: true,
                         ..Default::default()
-                    },
-                    |file| {
-                        if state.0 && file.id == custom_file {
-                            UploadFilePresentation {
-                                remove_icon: OfficialIcon::find("star", IconStyle::Outlined),
-                                download_icon: OfficialIcon::find(
-                                    "cloud-download",
-                                    IconStyle::Outlined,
-                                ),
-                                ..Default::default()
-                            }
-                        } else {
-                            UploadFilePresentation::default()
-                        }
                     },
                 );
                 if let Some(UploadAction::Remove(id)) = result.action {
@@ -1055,18 +1060,18 @@ fn upload_item_renderer_keeps_native_actions_and_picture_previews() {
                     enabled: true,
                     options: UploadOptions::default(),
                 };
-                let output = upload.show_view_with_file_presentation(
+                let output = upload.show_with(
                     ui,
                     view,
                     UploadViewOptions {
+                        file_presentation: Some(&|file| UploadFilePresentation {
+                            file_icon: (file.id == file_id)
+                                .then(|| OfficialIcon::find("file-pdf", IconStyle::TwoTone))
+                                .flatten(),
+                            render_item: Some(&render),
+                            ..Default::default()
+                        }),
                         downloadable: true,
-                        ..Default::default()
-                    },
-                    |file| UploadFilePresentation {
-                        file_icon: (file.id == file_id)
-                            .then(|| OfficialIcon::find("file-pdf", IconStyle::TwoTone))
-                            .flatten(),
-                        render_item: Some(&render),
                         ..Default::default()
                     },
                 );
@@ -1156,15 +1161,15 @@ fn upload_text_download_reserves_space_and_dispatches_through_picture_views() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_file_presentation(
+                .show_with(
                     ui,
                     view,
                     UploadViewOptions {
+                        file_presentation: Some(&|_| UploadFilePresentation {
+                            download_text: Some("Download"),
+                            ..Default::default()
+                        }),
                         downloadable: true,
-                        ..Default::default()
-                    },
-                    |_| UploadFilePresentation {
-                        download_text: Some("Download"),
                         ..Default::default()
                     },
                 );
@@ -1235,7 +1240,7 @@ fn upload_retry_routes_the_failed_id_to_the_host() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
@@ -3066,7 +3071,14 @@ fn draw_upload(ui: &mut Ui, state: &mut UploadDemo) {
         enabled: true,
         options: UploadOptions::default(),
     }
-    .show_button(ui, "Click to Upload");
+    .show_with(
+        ui,
+        UploadView::Button {
+            label: "Click to Upload",
+        },
+        UploadViewOptions::default(),
+    )
+    .action;
     match action {
         Some(UploadAction::Browse) => state.browses += 1,
         Some(UploadAction::Remove(id)) => state.files.retain(|file| file.id != id),
@@ -3281,10 +3293,13 @@ fn upload_presentation_routes_paste_without_opening_dialog() {
                     enabled: true,
                     options: UploadOptions::default(),
                 };
-                if matches!(
-                    upload.presentation(
-                        ui,
-                        UploadPresentation {
+                let output = upload.show_with(
+                    ui,
+                    UploadView::Button {
+                        label: "Paste picture",
+                    },
+                    UploadViewOptions {
+                        presentation: UploadPresentation {
                             show_list: state.0,
                             open_file_dialog_on_click: false,
                             pastable: true,
@@ -3294,13 +3309,14 @@ fn upload_presentation_routes_paste_without_opening_dialog() {
                             progress_color: Some(Color32::from_rgb(82, 196, 26)),
                             ..Default::default()
                         },
-                        |upload, ui| upload.show_button_with_download(ui, "Paste picture", |_| {}),
-                    ),
-                    Some(UploadAction::Browse)
-                ) {
+                        downloadable: true,
+                        ..Default::default()
+                    },
+                );
+                if matches!(output.action, Some(UploadAction::Browse)) {
                     state.1 += 1;
                 }
-                if let Some(image) = upload.take_pasted_image(ui) {
+                if let Some(image) = output.pasted_image {
                     state.2 += image.pixels().len();
                 }
             },
@@ -3388,23 +3404,23 @@ fn upload_custom_intake_filters_native_drops_and_paste() {
                         ..Default::default()
                     },
                 }
-                .show_view_with_accept(
+                .show_with(
                     ui,
                     UploadView::Dragger,
                     UploadViewOptions {
+                        accept: Some(UploadAccept {
+                            format: ".png",
+                            filter: UploadAcceptFilter::Custom(&|name, mime| {
+                                name.starts_with("report-")
+                                    || (allow_paste && mime == Some("image/png"))
+                            }),
+                        }),
                         presentation: UploadPresentation {
                             pastable: true,
                             open_file_dialog_on_click: false,
                             ..Default::default()
                         },
                         ..Default::default()
-                    },
-                    UploadAccept {
-                        format: ".png",
-                        filter: UploadAcceptFilter::Custom(&|name, mime| {
-                            name.starts_with("report-")
-                                || (allow_paste && mime == Some("image/png"))
-                        }),
                     },
                 );
                 if let Some(UploadAction::Dropped(selection)) = output.action {
@@ -3585,4 +3601,114 @@ fn has_ink(image: &RgbaImage, rect: Rect) -> bool {
             red.min(green).min(blue) < 200
         })
     })
+}
+
+/// Rank feedback the same way in every form state: rules returning Normal then Warning show the Warning.
+/// Example: `[Normal "Looks fine", Warning "Consider a longer name"]` -> Warning for typed, path and async forms.
+#[test]
+fn form_states_rank_warning_over_earlier_normal() {
+    let normal = || FormIssue {
+        status: InputStatus::Normal,
+        message: "Looks fine".into(),
+    };
+    let warning = || FormIssue {
+        status: InputStatus::Warning,
+        message: "Consider a longer name".into(),
+    };
+
+    // Typed model: the warning from the second rule replaces the earlier neutral note.
+    let mut typed = FormState::new(Profile::default());
+    typed.validate_field(&FormField {
+        name: "name",
+        label: "Account",
+        required: false,
+        value: |profile: &mut Profile| &mut profile.name,
+        rules: &[
+            |_| {
+                Some(FormIssue {
+                    status: InputStatus::Normal,
+                    message: "Looks fine".into(),
+                })
+            },
+            |_| {
+                Some(FormIssue {
+                    status: InputStatus::Warning,
+                    message: "Consider a longer name".into(),
+                })
+            },
+        ],
+        trigger: FormTrigger::Change,
+        dependencies: &[],
+    });
+    assert_eq!(typed.issues.get("name"), Some(&warning()));
+
+    // Path model: the strongest issue comes first and all messages are kept.
+    let mut paths = FormPathState::new(FormValue::Object(Default::default()));
+    let field = FormPathField {
+        id: Id::unique("path-name"),
+        path: &[FormPathSegment::Key("name")],
+        label: "Account",
+        required: false,
+        rules: &[
+            |_, _, _| {
+                Some(FormIssue {
+                    status: InputStatus::Normal,
+                    message: "Looks fine".into(),
+                })
+            },
+            |_, _, _| {
+                Some(FormIssue {
+                    status: InputStatus::Warning,
+                    message: "Consider a longer name".into(),
+                })
+            },
+        ],
+        trigger: FormTrigger::Change,
+        dependencies: &[],
+        preserve: false,
+    };
+    assert_eq!(paths.validate_field(&field), Some(warning()));
+    assert_eq!(paths.issues(field.id), [warning(), normal()]);
+
+    // Async model: results keep rule order and the projected field issue is the warning.
+    let mut harness = Harness::builder()
+        .with_theme(egui::Theme::Light)
+        .with_size([600.0, 245.0])
+        .with_step_dt(0.01)
+        .build_ui_state(
+            draw_async_profile,
+            AsyncProfile {
+                context: egui::Context::default(),
+                form: AsyncFormState::new(Profile::default()),
+                requests: Vec::new(),
+                events: Vec::new(),
+                outdated: 0,
+                mode: FormValidationMode::All,
+            },
+        );
+    harness
+        .get_by_role_and_label(Role::TextInput, "Account")
+        .click();
+    harness.step();
+    harness
+        .get_by_role_and_label(Role::TextInput, "Account")
+        .type_text("A");
+    harness.run_steps(105);
+    let mut requests = std::mem::take(&mut harness.state_mut().requests);
+    assert_eq!(requests.len(), 2);
+    requests.sort_by_key(|request| request.rule);
+    let mut requests = requests.into_iter();
+    let first = requests.next().expect("first rule");
+    assert!(finish_profile_request(&mut harness, first, Some(normal())));
+    let second = requests.next().expect("second rule");
+    assert!(finish_profile_request(
+        &mut harness,
+        second,
+        Some(warning())
+    ));
+    harness.run_steps(3);
+    let form = &harness.state().form;
+    assert_eq!(form.form.issues.get("name"), Some(&warning()));
+    assert_eq!(form.messages("name"), [normal(), warning()]);
+    harness.get_by_label("Consider a longer name");
 }
