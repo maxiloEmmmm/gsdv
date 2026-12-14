@@ -783,16 +783,6 @@ async fn drain_terminal_runtime_events_owned(mut drainer: TerminalRuntimeDrainer
 
 /// 处理单个原始 PTY event，并只向 AppEvent 投递粗粒度 UI 通知。
 fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEvent) {
-    if drainer.kind == TerminalSurfaceKind::Agent
-        && std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
-    {
-        eprintln!(
-            "[gsdv][agent-esc][runtime-drainer] id={} kind={:?} pty_event={}",
-            drainer.id,
-            drainer.kind,
-            pty_event_kind(&event)
-        );
-    }
     match event {
         PtyEvent::Wakeup => {
             crate::perf_log::count("terminal.drain.wakeup");

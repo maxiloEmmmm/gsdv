@@ -184,6 +184,29 @@ pub fn parse_state(src: &str, limits: &Limits, overrides: &Overrides) -> Result<
             }
         }
     }
+    // minimap：缩略图画元素的主图形（`shape: "key"`）；别的图形与 `filter`（JS 回调）画不出来。
+    if let Some(Value::Array(items)) = top.get("plugins") {
+        for (i, item) in items.iter().enumerate() {
+            let Value::Object(o) = item else { continue };
+            if o.get("type").and_then(Value::as_str) != Some("minimap") {
+                continue;
+            }
+            if o.contains_key("filter") {
+                warnings.push_at(
+                    WarningKind::Ignored,
+                    format!("/plugins/{i}/filter"),
+                    "minimap `filter` is not supported; every element is shown",
+                );
+            }
+            if o.get("shape").is_some_and(|s| s.as_str() != Some("key")) {
+                warnings.push_at(
+                    WarningKind::Ignored,
+                    format!("/plugins/{i}/shape"),
+                    "minimap `shape` other than `key` is not supported; using `key`",
+                );
+            }
+        }
+    }
     let theme = match top.get("theme") {
         Some(Value::String(t)) if t == "dark" => &DARK,
         Some(Value::String(t)) if t == "light" => &LIGHT,

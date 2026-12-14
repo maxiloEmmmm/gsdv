@@ -20,8 +20,8 @@ pub struct DiagramPaint {
     pub zoom: f32,
     /// 帧号（同一帧的多个回调按视图分槽）。
     pub frame: u64,
-    /// 不画文字（小地图）。
-    pub skip_glyphs: bool,
+    /// 只画元素的主图形（G6 minimap 的 `shape: "key"`）：不画文字、文字底色与循环动效的环。
+    pub key_shapes_only: bool,
     /// 这一帧的动画时钟（过渡毫秒数、循环时间）。
     pub clock: Clock,
     /// `prepare` 认领的视图槽。
@@ -43,7 +43,7 @@ impl DiagramPaint {
             origin,
             zoom,
             frame,
-            skip_glyphs: false,
+            key_shapes_only: false,
             clock: Clock::default(),
             slot: AtomicUsize::new(0),
         }
@@ -113,7 +113,10 @@ impl egui_wgpu::CallbackTrait for DiagramPaint {
             0.0,
             1.0,
         );
-        self.scene
-            .draw(pass, self.slot.load(Ordering::Relaxed), self.skip_glyphs);
+        self.scene.draw(
+            pass,
+            self.slot.load(Ordering::Relaxed),
+            self.key_shapes_only,
+        );
     }
 }

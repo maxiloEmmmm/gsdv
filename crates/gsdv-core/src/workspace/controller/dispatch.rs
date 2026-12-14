@@ -68,14 +68,6 @@ impl WorkspaceController {
     /// 再 drain terminal 内部队列，只能更新 app 级轻量状态。
     pub fn apply_terminal_runtime_event(&mut self, event: TerminalRuntimeEvent) {
         crate::perf_log::count(terminal_runtime_app_event_label(event.kind));
-        if std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
-            && let Some((workspace_index, slot)) = self.agent_terminal_slot_by_id(event.id)
-        {
-            eprintln!(
-                "[gsdv][agent-esc][app-event-runtime] workspace={} slot={:?} id={} kind={:?}",
-                workspace_index, slot, event.id, event.kind
-            );
-        }
         if event.kind == TerminalRuntimeEventKind::Output {
             self.record_agent_terminal_output(event.id);
         }
@@ -492,19 +484,6 @@ impl WorkspaceController {
             TerminalSurfaceKind::Helix => hosts.helix.as_mut(),
         };
         if let Some(host) = host {
-            if target == TerminalSurfaceKind::Agent
-                && bytes.contains(&0x1b)
-                && std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
-            {
-                eprintln!(
-                    "[gsdv][agent-esc][app-event-write] workspace={} slot={:?} target={:?} host={} bytes={:?}",
-                    workspace_index,
-                    agent_slot,
-                    target,
-                    host.id(),
-                    bytes
-                );
-            }
             host.write_bytes(&bytes);
         }
     }

@@ -912,8 +912,8 @@ enum AppEvent {
     },
     /// egui 截图回调投递的截图完成事件。
     ScreenshotCaptured {
-        /// 截图落盘路径（请求时已分配）。
-        path: PathBuf,
+        /// 截图落盘路径（请求时已分配）；未启用 store 时为 `None`，只复制到剪贴板。
+        path: Option<PathBuf>,
         /// 截到的窗口图像。
         image: Arc<egui::ColorImage>,
     },
@@ -951,8 +951,6 @@ struct InputRuntimeRequest {
     active_workspace: WorkspaceId,
     /// 输入快照对应的 active agent slot。
     active_agent_slot: AgentSlotId,
-    /// 当前 active Agent 是否处于 Busy 状态。
-    active_agent_busy: bool,
     /// 当前 workspace center mode。
     center_mode: CenterMode,
     /// app 是否处于 F11 全屏模式。

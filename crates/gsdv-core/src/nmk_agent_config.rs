@@ -128,7 +128,7 @@ impl RoleModels {
     }
 }
 
-/// Project settings of one role, e.g. M runs Claude with model "opus-5.5".
+/// Project settings of one role, e.g. M runs Claude with model "claude-opus-5-5".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoleSetting {
@@ -277,7 +277,10 @@ impl From<SavedModels> for NmkWorkspaceModels {
                     effort = effort.or(shared_claude);
                 }
                 // Format 0 stored every built-in model; those mean "inherit".
-                let builtin = saved.format_version == 0 && model == default_model(role, kind);
+                // `opus-5.5` was the old built-in Claude name (not a CLI model id).
+                let builtin = saved.format_version == 0
+                    && (model == default_model(role, kind)
+                        || (kind == AgentKind::Claude && model == LEGACY_CLAUDE_DEFAULT));
                 *setting.models.get_mut(kind) = ModelSetting {
                     model: if builtin { String::new() } else { model },
                     effort,
@@ -288,10 +291,15 @@ impl From<SavedModels> for NmkWorkspaceModels {
     }
 }
 
-/// Model used without an override, e.g. Codex K selects gpt-6.2-sol.
+/// Built-in Claude model name stored by format-0 settings; the Claude CLI
+/// rejects it ("Model opus-5.5 isn't recognized"), so it only marks "inherit".
+const LEGACY_CLAUDE_DEFAULT: &str = "opus-5.5";
+
+/// Model used without an override, e.g. Codex K selects gpt-6.2-sol,
+/// Claude selects "claude-opus-5-5" (a full model id the Claude CLI accepts).
 pub fn default_model(role: NmkRole, kind: AgentKind) -> &'static str {
     match (kind, role) {
-        (AgentKind::Claude, _) => "opus-5.5",
+        (AgentKind::Claude, _) => "claude-opus-5-5",
         (AgentKind::Codex, NmkRole::K) => "gpt-6.2-sol",
         (AgentKind::Codex, _) => "gpt-6.2-astra",
     }
@@ -328,7 +336,7 @@ impl NmkWorkspaceModels {
         self.role(Self::role_of(id)).agent
     }
 
-    /// Resolve a role's base model. Example: Claude K -> opus-5.5.
+    /// Resolve a role's base model. Example: Claude K -> claude-opus-5-5.
     pub fn model<'a>(&'a self, id: &str, kind: AgentKind, defaults: &'a NmkDefaults) -> &'a str {
         let role = Self::role_of(id);
         let value = self.role(role).models.get(kind).model.trim();

@@ -12,14 +12,16 @@ impl GsdvGuiApp {
     pub(super) fn handle_screenshot_captured(
         &self,
         ctx: &egui::Context,
-        path: PathBuf,
+        path: Option<PathBuf>,
         image: Arc<egui::ColorImage>,
     ) {
         // 触发条件：用户在 Agent 等界面触发截图复制。
         // 不能只保存文件：系统剪贴板需要显式写入图片命令。
         // 防止快捷键截图后只能找到文件、无法直接粘贴图片。
         ctx.copy_image((*image).clone());
-        self.spawn_screenshot_save_task(path, image);
+        if let Some(path) = path {
+            self.spawn_screenshot_save_task(path, image);
+        }
     }
 
     pub(super) fn toggle_markdown_editor_preview(&mut self) {
@@ -61,7 +63,10 @@ impl GsdvGuiApp {
         self.ctl.request_app_repaint();
     }
 
-    fn next_screenshot_path(&mut self, source: &str) -> PathBuf {
+    /// 分配下一张截图的路径，适用于快捷键截图。
+    ///
+    /// 示例：Agent 界面 + `hotkey` -> `~/.gsdv/screenshots/gsdv-<ms>-agent-hotkey-1.png`；未启用 store -> `None`。
+    fn next_screenshot_path(&mut self, source: &str) -> Option<PathBuf> {
         self.screenshot_sequence = self.screenshot_sequence.saturating_add(1);
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -77,9 +82,9 @@ impl GsdvGuiApp {
                 CenterMode::Preview => "preview",
             })
             .unwrap_or("empty");
-        screenshot_dir().join(format!(
+        Some(screenshot_dir()?.join(format!(
             "gsdv-{millis}-{mode}-{source}-{}.png",
             self.screenshot_sequence
-        ))
+        )))
     }
 }

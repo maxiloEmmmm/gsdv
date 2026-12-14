@@ -44,7 +44,7 @@ K 的每行数量随右侧区域宽度调整。打开 Agent 后，右侧显示�
 
 TUI 有待确认的决定或待验收的交付时，Workflow 和当前 Agent 或 M/K 显示在上半屏。下半屏左侧每个来源 N 一条标签，标出待回复总数。点击标签打开该 N 的原生终端。顶部先按编号显示待答问题，问题答完后显示待验收的变更和轮次。追问或先跑 smoke 时保留当前问题。N 登记回复或验收结论后，下方立即显示该 N 的下一项。F7 可收起终端，标签仍可重开。所有 N 的待回复处理完后，工作区恢复全高。
 
-「NMK 设置」是一张表：项目部分为 N、M、K 各一行，列为 Agent、模型、推理强度和 Codex Provider（Claude 行显示 `-`）；全局默认部分同样按 N、M、K 分行，分别给出 Codex 和 Claude 的模型与推理强度，另有全局 Agent、全局 Codex Provider 和 Suite 并发数。`D` 表示继承下一级：项目 → 全局 → 内置。内置模型 Codex N、M 为 `gpt-6.2-astra`，K 为 `gpt-6.2-sol`，Claude 为 `opus-5.5`；内置推理强度 Codex N、M 为 `xhigh`，其余为 `high`。推理强度只有 `medium`、`high`、`xhigh` 三档，Claude 没有 `xhigh`。角色切换 Agent 时，另一种 Agent 的设置保留在表里。点列头可以一次设置所有适用的角色。Codex 开启 Fast。台账里的设置按角色存成数组（`format_version: 2`），旧的平铺字段在读取时迁移。
+「NMK 设置」是一张表：项目部分为 N、M、K 各一行，列为 Agent、模型、推理强度和 Codex Provider（Claude 行显示 `-`）；全局默认部分同样按 N、M、K 分行，分别给出 Codex 和 Claude 的模型与推理强度，另有全局 Agent、全局 Codex Provider 和 Suite 并发数。`D` 表示继承下一级：项目 → 全局 → 内置。内置模型 Codex N、M 为 `gpt-6.2-astra`，K 为 `gpt-6.2-sol`，Claude 为 `claude-opus-5-5`（Claude CLI 认可的完整模型名）；内置推理强度 Codex N、M 为 `xhigh`，其余为 `high`。推理强度只有 `medium`、`high`、`xhigh` 三档，Claude 没有 `xhigh`。角色切换 Agent 时，另一种 Agent 的设置保留在表里。点列头可以一次设置所有适用的角色。Codex 开启 Fast。台账里的设置按角色存成数组（`format_version: 2`），旧的平铺字段在读取时迁移。
 
 节点用哪种 Agent 依次取：用户在节点右键菜单的选择、M 派工时的 `--provider`、角色设置、全局 Agent、工作区 Agent。两种选择分开保存，M 派工不会覆盖用户的右键选择。
 

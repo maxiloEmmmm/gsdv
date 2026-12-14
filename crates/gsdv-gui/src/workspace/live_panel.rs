@@ -21,11 +21,9 @@ use crate::workspace::math_service::{FormulaKey, FormulaResult, TypesetResult};
 use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
 use crate::workspace::panel::host::PanelUiCommand;
 use crate::workspace::panel::model::{
-    BlockBuffer, ChartRows, Lifecycle, Panel, PanelBlock, WorkspacePanels, status_label,
+    BlockBuffer, ChartRows, Panel, PanelBlock, StateTone, WorkspacePanels, state_tone, status_label,
 };
-use crate::workspace::panel::protocol::{
-    BlockKind, ChartBlock, PanelLayout, RunState, StepState, Tone,
-};
+use crate::workspace::panel::protocol::{BlockKind, ChartBlock, PanelLayout, StepState, Tone};
 pub(crate) use crate::workspace::panel::sync::block_key;
 use crate::workspace::panel::sync::{
     PanelChartInput, chart_row, hash_text, hash_value, markdown_text, walk_blocks,
@@ -1370,13 +1368,16 @@ pub(crate) struct PanelRenderCtx<'a> {
     pub typst_notice: Option<&'a str>,
 }
 
-/// 面板状态点颜色。
+/// 面板状态点颜色：core 的语义色映射到主题色。
+///
+/// 示例：Interrupted -> `theme::warning()`；`status ok` -> `theme::success()`。
 pub(crate) fn state_color(panel: &Panel) -> Color32 {
-    match (&panel.status, panel.lifecycle) {
-        (_, Lifecycle::Interrupted) | (Some((RunState::Failed, _)), _) => theme::danger(),
-        (Some((RunState::Ok, _)), _) => theme::success(),
-        (_, Lifecycle::Ended | Lifecycle::Static) => theme::muted(),
-        _ => theme::primary(),
+    match state_tone(panel) {
+        StateTone::Primary => theme::primary(),
+        StateTone::Success => theme::success(),
+        StateTone::Warning => theme::warning(),
+        StateTone::Danger => theme::danger(),
+        StateTone::Muted => theme::muted(),
     }
 }
 
