@@ -177,7 +177,7 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
             },
             ..Default::default()
         };
-        ConfigProvider::new(Theme::current(ui)).show_configured(
+        ConfigProvider::new(Theme::current(ui)).show_with(
             ui,
             ThemeMetrics::current(ui),
             ComponentTokens::default(),
@@ -303,6 +303,7 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                                     },
                                     ..Default::default()
                                 },
+                                egui_antd::DatePickerBehavior::default(),
                             );
                         },
                     );
@@ -387,7 +388,7 @@ fn range_field(
         error,
         layout,
         |ui, _, status| {
-            egui_antd::date_range_picker_configured(
+            egui_antd::date_range_picker_with(
                 ui,
                 id,
                 ["Start date", "End date"],

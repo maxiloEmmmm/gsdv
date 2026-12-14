@@ -4,8 +4,7 @@ use egui_antd::{
     MultiSplitterOptions, RadioButtonItem, RadioGroupOptions, SplitterCollapseVisibility,
     SplitterEventKind, SplitterOptions, SplitterOrientation, SplitterPanel, SplitterPanelCollapse,
     SplitterPresentation, SwitchOptions, TextKind, Theme, flex_items, radio_group,
-    splitter_panels_presented, splitter_panels_with_collapse, splitter_with, switch_with,
-    typography,
+    splitter_panels_with, splitter_with, switch_with, typography,
 };
 
 /// Sizes owned by the controlled and double-click reset demos.
@@ -78,7 +77,7 @@ impl SplitterExamples {
                     .fill(background)
                     .shadow(splitter_shadow())
                     .show(ui, |ui| {
-                        egui_antd::splitter_presented(
+                        egui_antd::splitter_with(
                             ui,
                             &mut self.styled[0],
                             200.0,
@@ -107,6 +106,7 @@ impl SplitterExamples {
                             &mut self.styled[1],
                             200.0,
                             SplitterOptions::default(),
+                            SplitterPresentation::default(),
                             |ui| panel_text(ui, "First"),
                             |ui| panel_text(ui, "Second"),
                         );
@@ -164,12 +164,13 @@ impl SplitterExamples {
                 }; 3];
                 self.collapsible[0].minimum = 0.2;
                 splitter_surface(ui, |ui| {
-                    splitter_panels_with_collapse(
+                    splitter_panels_with(
                         ui,
                         &mut self.collapsible,
                         200.0,
                         MultiSplitterOptions::default(),
                         &collapse,
+                        SplitterPresentation::default(),
                         |index, ui| panel_text(ui, ["First", "Second", "Third"][index]),
                     );
                 });
@@ -193,6 +194,7 @@ impl SplitterExamples {
                             collapsible: [true, false],
                             ..Default::default()
                         },
+                        SplitterPresentation::default(),
                         |ui| panel_text(ui, "Left"),
                         |ui| {
                             splitter_with(
@@ -203,6 +205,7 @@ impl SplitterExamples {
                                     orientation: SplitterOrientation::Vertical,
                                     ..Default::default()
                                 },
+                                SplitterPresentation::default(),
                                 |ui| panel_text(ui, "Top"),
                                 |ui| panel_text(ui, "Bottom"),
                             );
@@ -230,6 +233,7 @@ impl SplitterExamples {
                             resizable: self.resizable,
                             ..Default::default()
                         },
+                        SplitterPresentation::default(),
                         |ui| panel_text(ui, "First"),
                         |ui| panel_text(ui, "Second"),
                     );
@@ -283,7 +287,7 @@ impl SplitterExamples {
                     reset |= event.kind == SplitterEventKind::DraggerDoubleClick;
                 };
                 splitter_surface(ui, |ui| {
-                    splitter_panels_presented(
+                    splitter_panels_with(
                         ui,
                         &mut self.panels,
                         200.0,

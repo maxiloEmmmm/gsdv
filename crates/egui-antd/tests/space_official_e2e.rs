@@ -2,12 +2,13 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Align, Color32, FontId, Id, Key, Rect, RectAlign, Sense, Ui, vec2};
 use egui_antd::{
-    Button, ButtonColor, ButtonVariant, CardOptions, Date, DividerOptions, DropdownItem,
-    DropdownOptions, FlexItem, FlexOptions, IconStyle, Input, OfficialIcon, OptionItem,
-    PopconfirmOptions, SelectMode, SelectOptions, SelectPresentation, Size, SpaceCompactOptions,
-    TextKind, Theme, Upload, UploadAction, UploadView, UploadViewOptions, card_with, color_picker,
-    date_picker, divider_with, dropdown_on, paint_text, popconfirm_with, radio, select_with,
-    slider, space_compact, space_with, space_with_baselines, tooltip, typography,
+    Button, ButtonColor, ButtonVariant, CardOptions, ComponentDefaults, Date, DateRangeBehavior,
+    DividerOptions, DropdownItem, DropdownOptions, DropdownSelection, FlexItem, FlexOptions,
+    IconStyle, Input, OfficialIcon, OptionItem, PopconfirmOptions, SelectMode, SelectOptions,
+    SelectPresentation, Size, SpaceCompactOptions, TextKind, Theme, TimePickerBehavior, Upload,
+    UploadAction, UploadView, UploadViewOptions, card_with, color_picker, date_picker,
+    divider_with, dropdown_on, paint_text, popconfirm_with, radio, select_with, slider,
+    space_compact, space_with, space_with_baselines, tooltip, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -395,8 +396,8 @@ fn compact(ui: &mut Ui, state: &mut State) {
     use egui_antd::{
         Branch, CascaderOptions, DatePickerOptions, DateRangeOrder, InputNumberFieldOptions,
         SpaceAddonOptions, TimePickerOptions, TreeSelectOptions, cascader_with,
-        date_range_picker_with_order, input_number_field, space_addon, time_picker,
-        time_range_picker, tree_select_with,
+        date_range_picker_with, input_number_field, space_addon, time_picker, time_range_picker,
+        tree_select_with,
     };
 
     const REGIONS: &[Branch<'static>] = &[Branch {
@@ -491,14 +492,17 @@ fn compact(ui: &mut Ui, state: &mut State) {
                                 ..Default::default()
                             },
                         ),
-                        (5, 0) => date_range_picker_with_order(
+                        (5, 0) => date_range_picker_with(
                             ui,
                             Id::unique("delivery range"),
                             ["Start date", "End date"],
                             month,
                             &mut state.date_range,
                             DatePickerOptions::default(),
-                            DateRangeOrder::AutoSort,
+                            DateRangeBehavior {
+                                order: DateRangeOrder::AutoSort,
+                                ..Default::default()
+                            },
                         ),
                         (6, 0) => time_picker(
                             ui,
@@ -907,7 +911,12 @@ fn compact_buttons(ui: &mut Ui, state: &mut State) {
                         placement: RectAlign::BOTTOM_END,
                         ..Default::default()
                     },
-                ) {
+                    None,
+                    DropdownSelection::None,
+                    None,
+                )
+                .item
+                {
                     state.menu = Some(item);
                 }
             } else {
@@ -969,7 +978,12 @@ fn compact_buttons(ui: &mut Ui, state: &mut State) {
                     placement: RectAlign::BOTTOM_END,
                     ..Default::default()
                 },
-            ) {
+                None,
+                DropdownSelection::None,
+                None,
+            )
+            .item
+            {
                 state.menu = Some(item + 3);
             }
         } else if matches!(index, 3 | 4) {
@@ -1221,6 +1235,7 @@ fn compact_nested(ui: &mut Ui, state: &mut State) {
                                     "Nested time",
                                     &mut state.time,
                                     Default::default(),
+                                    TimePickerBehavior::default(),
                                 );
                             } else {
                                 ui.add(Button::primary("Submit"));
@@ -1307,13 +1322,14 @@ fn addon_token(ui: &mut Ui) {
         ComponentTokens, ConfigProvider, SpaceAddonOptions, ThemeMetrics, space_addon,
     };
 
-    ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+    ConfigProvider::new(Theme::LIGHT).show_with(
         ui,
         ThemeMetrics::current(ui),
         ComponentTokens {
             space_addon_text: Some(Color32::BLUE),
             ..Default::default()
         },
+        ComponentDefaults::default(),
         |ui| {
             space_compact(ui, 2, SpaceCompactOptions::default(), |index, ui| {
                 if index == 0 {

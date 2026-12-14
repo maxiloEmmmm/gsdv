@@ -3235,6 +3235,7 @@ fn pomodoro_work_remaining_footer_bar(ui: &mut Ui, remaining_fraction: f32, warn
             }),
             ..Default::default()
         },
+        egui_antd::ProgressPresentation::default(),
     );
 }
 

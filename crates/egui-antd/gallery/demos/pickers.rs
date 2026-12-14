@@ -1,14 +1,15 @@
 use egui::{Align, Color32, ScrollArea, Ui};
 use egui_antd::{
-    Branch, Button, CalendarLocale, CalendarMode, CalendarOptions, Date, DatePanel,
-    DatePickerOptions, InputNumberOptions, OptionItem, RemoteSelect, SelectMode, SelectOptions,
-    SelectPresentation, SelectRemoteOption, SelectRequest, SelectValue, SliderMark, SliderOptions,
-    TextKind, Theme, Time, TimePickerOptions, anchor_with_active, auto_complete, breadcrumb,
-    calendar_with, cascader, checkbox, collapse, color_picker, date_picker, date_picker_input,
-    date_picker_panel, date_range_picker, dropdown, input_number, input_number_with, mentions,
-    menu, pagination, paint_text, radio, rate, segmented, select, select_with, slider,
-    slider_range, slider_with, steps, switch, tabs_optional, time_picker, time_picker_input,
-    time_range_picker, tree, tree_select, typography,
+    Branch, Button, CalendarLocale, CalendarMode, CalendarOptions, CalendarPresentation, Date,
+    DatePanel, DatePickerOptions, InputNumberOptions, MenuPresentation, OptionItem, RemoteSelect,
+    SelectMode, SelectOptions, SelectPresentation, SelectRemoteOption, SelectRequest, SelectValue,
+    SliderMark, SliderOptions, TabBarExtras, TextKind, Theme, Time, TimePickerOptions,
+    anchor_with_active, auto_complete, breadcrumb, calendar_with, cascader, checkbox, collapse,
+    color_picker, date_picker, date_picker_input, date_picker_panel, date_range_picker, dropdown,
+    input_number, input_number_with, mentions, menu, pagination, paint_text, radio, rate,
+    segmented, select, select_with, slider, slider_range, slider_with, steps, switch,
+    tabs_optional, time_picker, time_picker_input, time_range_picker, tree, tree_select,
+    typography,
 };
 
 #[path = "color_examples.rs"]
@@ -524,7 +525,7 @@ fn mentions_demo(ui: &mut Ui) {
 fn carousel_demo(ui: &mut Ui) {
     use egui_antd::{
         CarouselAutoplay, CarouselCommand, CarouselDotPlacement, CarouselEffect, CarouselOptions,
-        carousel_with_command,
+        carousel_with,
     };
 
     with_state(
@@ -569,7 +570,7 @@ fn carousel_demo(ui: &mut Ui) {
                     }),
                     ..CarouselOptions::default()
                 };
-                carousel_with_command(
+                carousel_with(
                     ui,
                     ui.scope_id().with("carousel"),
                     3,
@@ -592,7 +593,7 @@ fn carousel_demo(ui: &mut Ui) {
     );
     egui_antd::divider(ui, Some("Adaptive height"));
     with_state(ui, "adaptive-carousel", 0_usize, |ui, page| {
-        carousel_with_command(
+        carousel_with(
             ui,
             ui.scope_id().with("adaptive-height"),
             3,
@@ -694,6 +695,7 @@ fn multiple_carousel_demo(ui: &mut Ui) {
                     }),
                     ..Default::default()
                 },
+                None,
                 |ui, index| {
                     let rect = ui.max_rect();
                     ui.painter().rect_filled(rect, 0, colors[index]);
@@ -705,7 +707,8 @@ fn multiple_carousel_demo(ui: &mut Ui) {
                         Color32::WHITE,
                     );
                 },
-            );
+            )
+            .0;
         },
     );
 }
@@ -996,6 +999,7 @@ fn menu_demo(ui: &mut Ui) {
                     },
                     ..InlineMenuOptions::default()
                 },
+                MenuPresentation::default(),
             );
             if let Some(selection) = changes.selection {
                 *selected = selection.selected_keys;
@@ -1016,7 +1020,7 @@ fn menu_presentation_demo(ui: &mut Ui) {
     use egui_antd::{
         IconColors, IconStyle, InlineMenuOptions, MenuAdornment, MenuEntry, MenuExpandContext,
         MenuItemPresentation, MenuOptions, MenuPopupContext, MenuPresentation, MenuTheme,
-        MenuTooltip, OfficialIcon, inline_menu_presented, menu_presented,
+        MenuTooltip, OfficialIcon, inline_menu_with, menu_with,
     };
 
     const ENTRIES: &[MenuEntry<'static>] = &[
@@ -1095,7 +1099,7 @@ fn menu_presentation_demo(ui: &mut Ui) {
                 ..Default::default()
             };
             let changes = if *collapsed {
-                inline_menu_presented(
+                inline_menu_with(
                     ui,
                     id,
                     ENTRIES,
@@ -1108,7 +1112,7 @@ fn menu_presentation_demo(ui: &mut Ui) {
                     settings,
                 )
             } else {
-                menu_presented(
+                menu_with(
                     ui,
                     id,
                     ENTRIES,
@@ -1202,6 +1206,7 @@ fn floating_menu_demo(ui: &mut Ui) {
                     },
                     ..Default::default()
                 },
+                MenuPresentation::default(),
             );
             if let Some(next) = changes.open_keys
                 && let Some(open_keys) = open_keys
@@ -1615,6 +1620,7 @@ fn breadcrumb_demo(ui: &mut Ui) {
                 separator: "",
                 ..BreadcrumbOptions::default()
             },
+            |_| None,
         ) {
             Some(BreadcrumbEvent::Page {
                 href: Some(href), ..
@@ -1639,7 +1645,7 @@ fn routed_breadcrumb_demo(ui: &mut Ui) {
     use egui_antd::{
         BreadcrumbContent, BreadcrumbDestination, BreadcrumbEvent, BreadcrumbItem,
         BreadcrumbMenuItem, BreadcrumbOptions, BreadcrumbRender, BreadcrumbRenderTarget,
-        breadcrumb_with_render,
+        breadcrumb_with,
     };
 
     let items = [
@@ -1657,7 +1663,7 @@ fn routed_breadcrumb_demo(ui: &mut Ui) {
     ];
     egui_antd::divider(ui, Some("Custom route titles"));
     with_state(ui, "breadcrumb-route", String::new(), |ui, destination| {
-        let event = breadcrumb_with_render(
+        let event = breadcrumb_with(
             ui,
             &items,
             BreadcrumbOptions {
@@ -1784,6 +1790,7 @@ fn grouped_breadcrumb_demo(ui: &mut Ui) {
                     params: &[("id", "7")],
                     ..Default::default()
                 },
+                |_| None,
             );
             if let Some(event) = event {
                 match event {
@@ -1908,6 +1915,7 @@ fn steps_demo(ui: &mut Ui) {
                     percent: (*kind == 0 && !*error).then_some(*percent as f32),
                     ..StepsOptions::default()
                 },
+                None,
             ) {
                 *active = next;
             }
@@ -1928,6 +1936,7 @@ fn steps_demo(ui: &mut Ui) {
                 clickable: true,
                 ..StepsOptions::default()
             },
+            None,
         ) {
             *active = next;
         }
@@ -1965,8 +1974,7 @@ fn dropdown_demo(ui: &mut Ui) {
         _ => {}
     }
     use egui_antd::{
-        DropdownItem, DropdownOptions, DropdownSelection, DropdownTrigger, dropdown_controlled,
-        dropdown_on, dropdown_with_popup,
+        DropdownItem, DropdownOptions, DropdownSelection, DropdownTrigger, dropdown_on,
     };
 
     let actions = ["Edit", "Duplicate", "Archive"];
@@ -1998,7 +2006,11 @@ fn dropdown_demo(ui: &mut Ui) {
                 arrow: true,
                 ..DropdownOptions::default()
             },
-        );
+            None,
+            DropdownSelection::None,
+            None,
+        )
+        .item;
         let context = ui.add(Button::new("Right click for actions"));
         dropdown_on(
             ui,
@@ -2008,7 +2020,11 @@ fn dropdown_demo(ui: &mut Ui) {
                 trigger: DropdownTrigger::ContextMenu,
                 ..DropdownOptions::default()
             },
-        );
+            None,
+            DropdownSelection::None,
+            None,
+        )
+        .item;
     });
     with_state(
         ui,
@@ -2016,7 +2032,7 @@ fn dropdown_demo(ui: &mut Ui) {
         (false, std::collections::BTreeSet::from([0_usize])),
         |ui, (open, selected)| {
             let trigger = ui.add(Button::new("Select actions"));
-            let changes = dropdown_controlled(
+            let changes = dropdown_on(
                 ui,
                 &trigger,
                 &[DropdownItem::new("Edit"), DropdownItem::new("Copy")],
@@ -2024,8 +2040,9 @@ fn dropdown_demo(ui: &mut Ui) {
                     triggers: Some(&[DropdownTrigger::Hover, DropdownTrigger::Click]),
                     ..Default::default()
                 },
-                *open,
+                Some(*open),
                 DropdownSelection::Multiple(selected),
+                None,
             );
             if let Some(change) = changes.open_change {
                 *open = change.open;
@@ -2038,14 +2055,14 @@ fn dropdown_demo(ui: &mut Ui) {
         },
     );
     let custom = ui.add(Button::new("Custom popup"));
-    dropdown_with_popup(
+    dropdown_on(
         ui,
         &custom,
         &[DropdownItem::new("Edit"), DropdownItem::new("Copy")],
         DropdownOptions::default(),
         None,
         DropdownSelection::None,
-        |ui, menu| {
+        Some(&mut |ui, menu| {
             menu(ui);
             let width = ui.min_size().x;
             let (separator, _) =
@@ -2060,7 +2077,7 @@ fn dropdown_demo(ui: &mut Ui) {
                     ui.close();
                 }
             });
-        },
+        }),
     );
     cascading_dropdown_demo(ui);
     split_dropdown_demo(ui);
@@ -2924,14 +2941,17 @@ fn dates_demo(ui: &mut Ui) {
             Date::from_ymd_opt(2026, 12, 3),
         ],
         |ui, range| {
-            egui_antd::date_range_picker_with_order(
+            egui_antd::date_range_picker_with(
                 ui,
                 ui.scope_id().with("sorted-booking"),
                 ["Flexible start date", "Flexible end date"],
                 initial_date(),
                 range,
                 DatePickerOptions::default(),
-                egui_antd::DateRangeOrder::AutoSort,
+                egui_antd::DateRangeBehavior {
+                    order: egui_antd::DateRangeOrder::AutoSort,
+                    ..Default::default()
+                },
             );
         },
     );
@@ -2993,7 +3013,7 @@ fn dates_demo(ui: &mut Ui) {
 
 /// Try fixed and dynamically resolved date shortcuts. Example: Last Week uses today's date.
 fn date_presets_demo(ui: &mut Ui) {
-    use egui_antd::{DatePickerBehavior, DatePreset, DatePresetValue, date_picker_configured};
+    use egui_antd::{DatePickerBehavior, DatePreset, DatePresetValue, date_picker_with};
 
     egui_antd::divider(ui, Some("Date presets"));
     with_state(ui, "single-date-presets", None, |ui, selected| {
@@ -3013,7 +3033,7 @@ fn date_presets_demo(ui: &mut Ui) {
                 value: DatePresetValue::Date(today - chrono::Months::new(1)),
             },
         ];
-        date_picker_configured(
+        date_picker_with(
             ui,
             ui.scope_id().with("date-presets"),
             "Choose a preset date",
@@ -3065,6 +3085,7 @@ fn calendar_demo(ui: &mut Ui) {
                     disabled_date: Some(&disable),
                     show_week_numbers: true,
                 },
+                CalendarPresentation::default(),
             );
             show_date_status(ui, *selected);
         },
@@ -3294,7 +3315,7 @@ fn tabs_demo(ui: &mut Ui) {
 
 /// Give a controlled tab bar independently toggleable actions on both sides.
 fn tab_extras_demo(ui: &mut Ui) {
-    use egui_antd::{TabBarExtras, TabBarSlot, TabEvent, TabItem, TabsOptions, tabs_with_extras};
+    use egui_antd::{TabBarExtras, TabBarSlot, TabEvent, TabItem, TabsOptions, tabs_with};
 
     with_state(
         ui,
@@ -3320,7 +3341,7 @@ fn tab_extras_demo(ui: &mut Ui) {
             let mut export = |ui: &mut Ui| {
                 exported = ui.add(Button::new("Export")).clicked();
             };
-            let (_, event) = tabs_with_extras(
+            let (_, event) = tabs_with(
                 ui,
                 &items,
                 Some(active),
@@ -3380,6 +3401,7 @@ fn tab_placement_demo(ui: &mut Ui) {
                     ][*location],
                     ..Default::default()
                 },
+                TabBarExtras::default(),
                 |ui, key| {
                     let label = match key {
                         "first" => "Tab 1",
@@ -3432,6 +3454,7 @@ fn editable_tabs_demo(ui: &mut Ui) {
                     hide_add: *custom_add,
                     ..TabsOptions::default()
                 },
+                TabBarExtras::default(),
                 |ui, key| {
                     if let Some(index) = ids.iter().position(|id| id == key) {
                         typography(ui, TextKind::Body, format!("Content of {}", labels[index]));

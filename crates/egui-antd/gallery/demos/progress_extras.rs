@@ -1,7 +1,7 @@
 use egui::{Color32, Rect, Ui};
 use egui_antd::{
     ProgressOptions, ProgressPresentation, ProgressStatus, ProgressStop, ProgressStyle,
-    ProgressTokens, progress_with_presentation,
+    ProgressTokens, progress_with,
 };
 
 /// Draw mini lines, rings, steps, preset sizes or custom colors. Example: `show(ui, "steps")`.
@@ -152,7 +152,7 @@ fn draw(
     options: ProgressOptions,
     presentation: ProgressPresentation<'_>,
 ) -> Rect {
-    progress_with_presentation(ui, fraction, options, presentation).rect
+    progress_with(ui, fraction, options, presentation).rect
 }
 
 /// Set the total size of a row from its documented per-step width, gaps, and label.

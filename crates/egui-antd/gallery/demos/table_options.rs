@@ -8,8 +8,8 @@ use egui_antd::{
     TableHeaderGroup, TableOptions, TablePaginationPlacement, TablePresentation, TableSelection,
     TableSpan, TableState, TableTree, TableUtilityColumns, TableViewport, TableViewportExpansion,
     TableViewportFeatures, TagOptions, TagPresentation, TagVariant, TextKind, checkbox, divider,
-    pagination_with, radio_group, switch, table_cell_ellipsis, table_header_ellipsis,
-    tag_presented, typography,
+    pagination_with, radio_group, switch, table_cell_ellipsis, table_header_ellipsis, tag_with,
+    typography,
 };
 
 /// Shared records for the table presentation examples.
@@ -130,7 +130,7 @@ fn tags(ui: &mut Ui, row: &Person) {
                 "DEVELOPER" | "TEACHER" => PresetColor::Geekblue,
                 _ => PresetColor::Green,
             };
-            tag_presented(
+            tag_with(
                 ui,
                 name,
                 TagOptions {

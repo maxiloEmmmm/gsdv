@@ -5,7 +5,7 @@ use egui_antd::{
     AffixOptions, IconColors, IconStyle, InlineMenuOptions, LayoutSiderBehavior,
     LayoutSiderOptions, MenuEntry, MenuOptions, MenuOrientation, MenuPresentation, MenuTheme,
     OfficialIcon, SiderTrigger, Size, Theme, ThemeMetrics, affix_in_scroll, breadcrumb,
-    inline_menu_presented, layout_sider_configured, menu_presented,
+    inline_menu_with, layout_sider_with, menu_with,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -102,7 +102,7 @@ fn overlay_content(ui: &mut Ui, state: &mut Overlay, surface: Color32, canvas: C
         disabled: false,
         danger: false,
     });
-    layout_sider_configured(
+    layout_sider_with(
         ui,
         &mut state.collapsed,
         400.0,
@@ -121,7 +121,7 @@ fn overlay_content(ui: &mut Ui, state: &mut Overlay, surface: Color32, canvas: C
         },
         |ui| {
             let width = ui.available_width();
-            let changes = inline_menu_presented(
+            let changes = inline_menu_with(
                 ui,
                 Id::unique("overlay navigation"),
                 &items,
@@ -300,7 +300,7 @@ fn location_menu(ui: &mut Ui, selected: &mut BTreeSet<String>, horizontal: bool,
     let width = ui.available_width();
     let id = ui.make_persistent_id("Layout navigation");
     let changes = if horizontal {
-        menu_presented(
+        menu_with(
             ui,
             id,
             &entries[..3],
@@ -313,7 +313,7 @@ fn location_menu(ui: &mut Ui, selected: &mut BTreeSet<String>, horizontal: bool,
             presentation,
         )
     } else {
-        inline_menu_presented(
+        inline_menu_with(
             ui,
             id,
             if collapsed { &entries[..3] } else { &entries },
@@ -339,7 +339,7 @@ fn custom_header_trigger(ui: &mut Ui, state: &mut PinnedLayout) {
     let body = &mut state.content;
     let mut next = collapsed;
     let mut local = false;
-    layout_sider_configured(
+    layout_sider_with(
         ui,
         &mut local,
         392.0,
@@ -427,12 +427,15 @@ fn fixed_layout(ui: &mut Ui, state: &mut PinnedLayout, sider: bool) {
             let navy = Color32::from_rgb(0, 21, 41);
             if sider {
                 let mut collapsed = false;
-                layout_sider_configured(
+                layout_sider_with(
                     ui,
                     &mut collapsed,
                     720.0,
                     Default::default(),
-                    Default::default(),
+                    LayoutSiderBehavior {
+                        trigger: Default::default(),
+                        ..Default::default()
+                    },
                     |ui| {
                         let id = ui.make_persistent_id("affixed Sider");
                         affix_in_scroll(ui, id, vec2(200.0, 360.0), target, |ui| {
@@ -590,7 +593,7 @@ fn basic_layouts(ui: &mut Ui, state: &mut BasicLayout) {
                 );
             };
             if index == 3 {
-                layout_sider_configured(
+                layout_sider_with(
                     ui,
                     &mut false,
                     238.0,
@@ -598,7 +601,10 @@ fn basic_layouts(ui: &mut Ui, state: &mut BasicLayout) {
                         width,
                         ..Default::default()
                     },
-                    Default::default(),
+                    LayoutSiderBehavior {
+                        trigger: Default::default(),
+                        ..Default::default()
+                    },
                     sider,
                     |ui| {
                         header(ui);
@@ -611,7 +617,7 @@ fn basic_layouts(ui: &mut Ui, state: &mut BasicLayout) {
                 if index == 0 {
                     content(ui);
                 } else {
-                    layout_sider_configured(
+                    layout_sider_with(
                         ui,
                         &mut false,
                         120.0,
@@ -620,7 +626,10 @@ fn basic_layouts(ui: &mut Ui, state: &mut BasicLayout) {
                             end: index == 2,
                             ..Default::default()
                         },
-                        Default::default(),
+                        LayoutSiderBehavior {
+                            trigger: Default::default(),
+                            ..Default::default()
+                        },
                         &mut sider,
                         content,
                     );
@@ -745,7 +754,7 @@ fn combined_menu(
 ) {
     let id = ui.make_persistent_id("combined layout menu");
     let width = ui.available_width();
-    let changes = inline_menu_presented(
+    let changes = inline_menu_with(
         ui,
         id,
         entries,
@@ -798,7 +807,7 @@ fn combined_header_side(ui: &mut Ui, state: &mut CombinedLayout, full_width: boo
                 collapsed: false,
                 content: Rect::NOTHING,
             };
-            layout_sider_configured(
+            layout_sider_with(
                 ui,
                 &mut false,
                 328.0,
@@ -806,7 +815,10 @@ fn combined_header_side(ui: &mut Ui, state: &mut CombinedLayout, full_width: boo
                     dark: false,
                     ..Default::default()
                 },
-                Default::default(),
+                LayoutSiderBehavior {
+                    trigger: Default::default(),
+                    ..Default::default()
+                },
                 |ui| section_menu(ui, &mut menu_state),
                 |ui| {
                     if full_width {
@@ -847,7 +859,7 @@ fn combined_side(ui: &mut Ui, state: &mut CombinedLayout) {
     let mut content = Rect::NOTHING;
     let mut next = collapsed;
     let canvas = Color32::from_gray(245);
-    layout_sider_configured(
+    layout_sider_with(
         ui,
         &mut next,
         536.0,
@@ -855,7 +867,10 @@ fn combined_side(ui: &mut Ui, state: &mut CombinedLayout) {
             collapsible: true,
             ..Default::default()
         },
-        Default::default(),
+        LayoutSiderBehavior {
+            trigger: Default::default(),
+            ..Default::default()
+        },
         |ui| side_menu(ui, state, collapsed),
         |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;

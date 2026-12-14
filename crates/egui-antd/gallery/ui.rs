@@ -5,9 +5,9 @@ mod demos;
 
 use egui::{Color32, Frame, Margin, Stroke, Ui, vec2};
 use egui_antd::{
-    Button, ButtonColor, ButtonTokens, ButtonVariant, ComponentTokens, ConfigProvider, Input,
-    InputStatus, InputTokens, PrimaryToken, Size, Status, TextKind, Theme, ThemeMetrics,
-    typography,
+    Button, ButtonColor, ButtonTokens, ButtonVariant, ComponentDefaults, ComponentTokens,
+    ConfigProvider, Input, InputStatus, InputTokens, PrimaryToken, Size, Status, TextKind, Theme,
+    ThemeMetrics, typography,
 };
 
 /// Values edited by the interactive component gallery.
@@ -226,29 +226,35 @@ impl Gallery {
         } else {
             ThemeMetrics::NORMAL
         };
-        ConfigProvider::new(theme).show_with_metrics(ui, metrics, |ui| {
-            Frame::new()
-                .fill(theme.surface)
-                .stroke(Stroke::new(1.0, theme.border))
-                .corner_radius(8)
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width().min(400.0));
-                    typography(ui, TextKind::Body, "Themed controls");
-                    ui.add(Button::primary("Publish"));
-                    let label = typography(ui, TextKind::Body, "Project name");
-                    ui.add(
-                        Input::new(&mut self.name)
-                            .labelled_by(label.id)
-                            .width(210.0),
-                    );
-                    egui_antd::alert(ui, Status::Success, "Theme applied", "", false);
-                });
-        });
+        ConfigProvider::new(theme).show_with(
+            ui,
+            metrics,
+            ComponentTokens::current(ui),
+            ComponentDefaults::default(),
+            |ui| {
+                Frame::new()
+                    .fill(theme.surface)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width().min(400.0));
+                        typography(ui, TextKind::Body, "Themed controls");
+                        ui.add(Button::primary("Publish"));
+                        let label = typography(ui, TextKind::Body, "Project name");
+                        ui.add(
+                            Input::new(&mut self.name)
+                                .labelled_by(label.id)
+                                .width(210.0),
+                        );
+                        egui_antd::alert(ui, Status::Success, "Theme applied", "", false);
+                    });
+            },
+        );
         ui.add_space(8.0);
         let button_color = Color32::from_rgb(0, 185, 107);
         let input_color = Color32::from_rgb(235, 47, 150);
-        ConfigProvider::new(theme).show_with_tokens(
+        ConfigProvider::new(theme).show_with(
             ui,
             metrics,
             ComponentTokens {
@@ -264,6 +270,7 @@ impl Gallery {
                 }),
                 ..Default::default()
             },
+            ComponentDefaults::default(),
             |ui| {
                 ui.horizontal(|ui| {
                     ui.add(Button::primary("Scoped submit"));

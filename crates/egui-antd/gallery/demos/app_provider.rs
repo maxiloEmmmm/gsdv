@@ -4,13 +4,14 @@ use egui_antd::{
     CardOptions, ColorPickerOptions, ColorPickerState, ComponentDefaults, ComponentTokens,
     ConfigProvider, ConfirmOptions, Date, DatePickerOptions, DialogOptions, Feedback,
     FeedbackOptions, FormLayout, FormLayoutOptions, Input, NoticePlacement, NotificationOptions,
-    OptionItem, PaginationOptions, PaginationState, PrimaryToken, RadioButtonItem,
-    RadioButtonOptions, RegionalSettings, SearchOptions, SelectMode, SelectOptions,
-    SelectPresentation, Size, Status, Table, TableBody, TableColumn, TableOptions,
-    TablePresentation, TableSelection, TableState, TextKind, Theme, ThemeMetrics, card_with,
-    color_picker_controlled, date_picker, date_range_picker, divider, form_field_with,
-    form_with_layout, input_number, input_search_with, modal_confirm, modal_with, pagination_with,
-    radio_buttons, segmented, select_with, switch, tabs, time_picker_with, typography,
+    NotificationPresentation, OptionItem, PaginationOptions, PaginationState, PrimaryToken,
+    RadioButtonItem, RadioButtonOptions, RegionalSettings, SearchOptions, SelectMode,
+    SelectOptions, SelectPresentation, Size, Status, Table, TableBody, TableColumn, TableOptions,
+    TablePresentation, TableSelection, TableState, TextKind, Theme, ThemeMetrics,
+    TimePickerBehavior, card_with, color_picker_controlled, date_picker, date_range_picker,
+    divider, form_field_with, form_with_layout, input_number, input_search_with, modal_confirm,
+    modal_with, pagination_with, radio_buttons, segmented, select_with, switch, tabs,
+    time_picker_with, typography,
 };
 
 /// State for the two separate App feedback hosts.
@@ -56,6 +57,7 @@ impl AppExamples {
                 if ui.add(Button::primary("Open notification")).clicked() {
                     feedback.notification_with(
                         ui.ctx(),
+                        None,
                         Status::Info,
                         "Notification topLeft",
                         "Hello, Ant Design!!",
@@ -63,6 +65,7 @@ impl AppExamples {
                             placement: NoticePlacement::TopLeft,
                             ..Default::default()
                         },
+                        NotificationPresentation::default(),
                     );
                 }
             });
@@ -280,6 +283,7 @@ impl LocaleMatrix {
                         labels[1],
                         &mut self.time,
                         egui_antd::TimePickerOptions::default(),
+                        TimePickerBehavior::default(),
                     );
                     date_range_picker(
                         ui,
@@ -303,6 +307,7 @@ impl LocaleMatrix {
                         ..Default::default()
                     },
                     |ui| typography(ui, TextKind::Body, "Locale Modal"),
+                    None,
                 );
             },
         );
@@ -355,7 +360,7 @@ impl ThemeEditor {
     /// Example: changing Button's color does not recolor the form submit button.
     fn show(&mut self, ui: &mut Ui) {
         let id = ui.scope_id().with("theme editor");
-        ConfigProvider::new(Theme::current(ui).with_primary_color(self.primary)).show_with_tokens(
+        ConfigProvider::new(Theme::current(ui).with_primary_color(self.primary)).show_with(
             ui,
             ThemeMetrics {
                 border_radius: self.radius.round() as u8,
@@ -372,6 +377,7 @@ impl ThemeEditor {
                 }),
                 ..Default::default()
             },
+            ComponentDefaults::default(),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(Input::new(&mut self.input).width(180.0))
@@ -504,7 +510,7 @@ impl SizeMatrix {
         divider(ui, None);
         ui.add_space(16.0);
         let size = [Size::Small, Size::Middle, Size::Large][self.density];
-        ConfigProvider::new(Theme::current(ui)).show_configured(
+        ConfigProvider::new(Theme::current(ui)).show_with(
             ui,
             ThemeMetrics::current(ui),
             ComponentTokens::default(),
@@ -721,15 +727,10 @@ impl HolderExample {
                 ..Default::default()
             },
             |ui| {
-                provider.show_configured(
-                    ui,
-                    ThemeMetrics::NORMAL,
-                    ComponentTokens::default(),
-                    ComponentDefaults {
+                provider.show_with(ui, ThemeMetrics::NORMAL, ComponentTokens::default(), ComponentDefaults {
                         size: Some(Size::Small),
                         ..Default::default()
-                    },
-                    |ui| {
+                    }, |ui| {
                         self.app.show(ui, id, |ui, feedback| {
                             if message {
                                 feedback.message(
@@ -755,8 +756,7 @@ impl HolderExample {
                                 |ui| typography(ui, TextKind::Body, "Some descriptions"),
                             );
                         })
-                    },
-                );
+                    });
             },
         );
     }
@@ -771,7 +771,7 @@ impl ProviderExamples {
             &["Small scope", "Medium scope", "Large scope"],
             &mut self.size,
         );
-        provider.show_configured(
+        provider.show_with(
             ui,
             ThemeMetrics::NORMAL,
             ComponentTokens::default(),
@@ -825,7 +825,7 @@ impl ProviderExamples {
         segmented(ui, &["Radius 6", "Radius 2"], &mut self.radius);
         egui_antd::checkbox(ui, "Button color algorithm", &mut self.algorithm);
         let button = Color32::from_rgb(0, 185, 107);
-        provider.show_with_tokens(
+        provider.show_with(
             ui,
             ThemeMetrics {
                 border_radius: [6, 2][self.radius],
@@ -842,6 +842,7 @@ impl ProviderExamples {
                 }),
                 ..Default::default()
             },
+            ComponentDefaults::default(),
             |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(Input::new(&mut self.value).placeholder("Themed input"))
@@ -860,7 +861,7 @@ impl ProviderExamples {
                 ("Default", ButtonWaveEffect::Default),
                 ("Inset", ButtonWaveEffect::Paint(inset_wave)),
             ] {
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
@@ -870,6 +871,7 @@ impl ProviderExamples {
                         }),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| ui.add(Button::primary(label)),
                 );
             }

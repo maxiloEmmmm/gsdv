@@ -7,14 +7,13 @@ use std::{env, fs, path::PathBuf};
 use chrono::{Datelike, Local, Timelike};
 use egui::{Color32, Id, Ui};
 use egui_antd::{
-    CalendarMode, CalendarOptions, CalendarPresentation, Date, DateMultipleOptions,
-    DatePickerBehavior, DatePickerOptions, DateRangeBehavior, DateRangeOrder, DateRangePreset,
-    DateRangePresetValue, DateTagCount, DateTimePickerOptions, DateTimeRangeBehavior,
-    DateTimeRangeOptions, DateTimeRangePreset, DateTimeRangePresetValue, SelectMode, TextKind,
-    Theme, Time, TimePickerBehavior, TimePickerOptions, calendar_configured, calendar_with,
-    date_picker_configured, date_picker_multiple, date_picker_with, date_range_picker,
-    date_range_picker_configured, date_range_picker_with_order, date_time_picker,
-    date_time_range_picker, date_time_range_picker_configured, select_with, time_picker_configured,
+    CalendarMode, CalendarOptions, CalendarPresentation, ComponentDefaults, Date,
+    DateMultipleOptions, DatePickerBehavior, DatePickerOptions, DateRangeBehavior, DateRangeOrder,
+    DateRangePreset, DateRangePresetValue, DateTagCount, DateTimePickerOptions,
+    DateTimeRangeBehavior, DateTimeRangeOptions, DateTimeRangePreset, DateTimeRangePresetValue,
+    SelectMode, TextKind, Theme, Time, TimePickerBehavior, TimePickerOptions, calendar_with,
+    date_picker_multiple, date_picker_with, date_range_picker, date_range_picker_with,
+    date_time_picker, date_time_range_picker, date_time_range_picker_configured, select_with,
     time_picker_with, time_range_picker, typography,
 };
 use egui_kittest::{
@@ -31,7 +30,7 @@ fn date_picker_callbacks_distinguish_draft_confirmation_and_clear() {
     let mut harness = temporal_harness(
         |ui, (selected, events)| {
             let changes = std::cell::RefCell::new(Vec::new());
-            date_picker_configured(
+            date_picker_with(
                 ui,
                 Id::unique("date callback order"),
                 "Choose date",
@@ -88,14 +87,14 @@ fn date_picker_callbacks_distinguish_draft_confirmation_and_clear() {
 fn date_picker_commits_from_nested_dropdown() {
     use egui_antd::{
         Button, DropdownItem, DropdownOptions, DropdownSelection, DropdownTrigger, date_picker_on,
-        dropdown_with_popup,
+        dropdown_on,
     };
 
     let date = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut harness = temporal_harness(
         |ui, (menu_open, panel_open, selected)| {
             let trigger = ui.add(Button::new("Choose through menu"));
-            let changes = dropdown_with_popup(
+            let changes = dropdown_on(
                 ui,
                 &trigger,
                 &[DropdownItem::new("Today"), DropdownItem::new("Tomorrow")],
@@ -105,7 +104,7 @@ fn date_picker_commits_from_nested_dropdown() {
                 },
                 Some(*menu_open),
                 DropdownSelection::None,
-                |ui, menu| {
+                Some(&mut |ui, menu| {
                     menu(ui);
                     let anchor = ui.add(Button::new("Customize"));
                     let requested = std::cell::Cell::new(None);
@@ -129,7 +128,7 @@ fn date_picker_commits_from_nested_dropdown() {
                     } else if let Some(next) = requested.get() {
                         *panel_open = next;
                     }
-                },
+                }),
             );
             if let Some(change) = changes.open_change {
                 *menu_open = change.open;
@@ -154,7 +153,7 @@ fn date_picker_commits_from_nested_dropdown() {
 fn date_range_commits_from_nested_dropdown() {
     use egui_antd::{
         Button, DropdownItem, DropdownOptions, DropdownSelection, DropdownTrigger,
-        date_range_picker_on, dropdown_with_popup,
+        date_range_picker_on, dropdown_on,
     };
 
     let date = Date::from_ymd_opt(2026, 11, 15).unwrap();
@@ -162,7 +161,7 @@ fn date_range_commits_from_nested_dropdown() {
     let mut harness = temporal_harness(
         |ui, (menu_open, panel_open, selected)| {
             let trigger = ui.add(Button::new("Choose range through menu"));
-            let changes = dropdown_with_popup(
+            let changes = dropdown_on(
                 ui,
                 &trigger,
                 &[DropdownItem::new("7 days"), DropdownItem::new("30 days")],
@@ -172,7 +171,7 @@ fn date_range_commits_from_nested_dropdown() {
                 },
                 Some(*menu_open),
                 DropdownSelection::None,
-                |ui, menu| {
+                Some(&mut |ui, menu| {
                     menu(ui);
                     let anchor = ui.add(Button::new("Customize range"));
                     let requested = std::cell::Cell::new(None);
@@ -195,7 +194,7 @@ fn date_range_commits_from_nested_dropdown() {
                     } else if let Some(next) = requested.get() {
                         *panel_open = next;
                     }
-                },
+                }),
             );
             if let Some(change) = changes.open_change {
                 *menu_open = change.open;
@@ -338,6 +337,7 @@ fn temporal_field_and_calendar_surfaces_accept_style_overrides() {
                     field,
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
             ui.add_space(8.0);
             time_picker_with(
@@ -352,9 +352,10 @@ fn temporal_field_and_calendar_surfaces_accept_style_overrides() {
                     },
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
             ui.add_space(12.0);
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("styled calendar"),
                 view,
@@ -421,6 +422,7 @@ fn picker_affixes_and_time_variants_keep_interaction() {
                     field: adorned,
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
             ui.add_space(8.0);
             date_range_picker(
@@ -465,6 +467,7 @@ fn picker_affixes_and_time_variants_keep_interaction() {
                     ][index],
                     time_value,
                     options,
+                    TimePickerBehavior::default(),
                 );
                 ui.add_space(8.0);
                 time_range_picker(
@@ -506,7 +509,7 @@ fn date_picker_replaces_the_day_panel_with_custom_controls() {
     let mut harness = temporal_harness(
         |ui, (value, selection)| {
             let draft = std::cell::Cell::new(*value);
-            date_picker_configured(
+            date_picker_with(
                 ui,
                 Id::unique("custom day panel"),
                 "Choose date",
@@ -585,6 +588,7 @@ fn date_picker_sizes_follow_the_selected_radio() {
                 initial,
                 &mut None,
                 options,
+                DatePickerBehavior::default(),
             );
             date_picker_panel_configured(
                 ui,
@@ -598,7 +602,7 @@ fn date_picker_sizes_follow_the_selected_radio() {
                     ..Default::default()
                 },
             );
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("size date range"),
                 ["Start date", "End date"],
@@ -661,6 +665,7 @@ fn date_picker_matches_the_disabled_field_and_endpoint_examples() {
                     enabled: false,
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
             date_picker_panel_configured(
                 ui,
@@ -674,7 +679,7 @@ fn date_picker_matches_the_disabled_field_and_endpoint_examples() {
                     ..Default::default()
                 },
             );
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("disabled range"),
                 ["Start date", "End date"],
@@ -686,7 +691,7 @@ fn date_picker_matches_the_disabled_field_and_endpoint_examples() {
                 },
                 DateRangeBehavior::default(),
             );
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("partly disabled range"),
                 ["Start date", "End date"],
@@ -709,6 +714,7 @@ fn date_picker_matches_the_disabled_field_and_endpoint_examples() {
                     max: Date::from_ymd_opt(2020, 6, 30),
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
         },
         (fixed, fixed, [fixed; 2], [start, end], start),
@@ -785,6 +791,7 @@ fn date_picker_switches_between_time_and_calendar_panels() {
                         "Select time",
                         time,
                         TimePickerOptions::default(),
+                        TimePickerBehavior::default(),
                     );
                 } else {
                     date_picker_panel(
@@ -843,7 +850,7 @@ fn date_picker_panel_render_wraps_live_controls() {
                 };
                 let options = DatePickerOptions::default();
                 if is_range {
-                    date_range_picker_configured(
+                    date_range_picker_with(
                         ui,
                         Id::unique("wrapped date range"),
                         ["Start date", "End date"],
@@ -856,7 +863,7 @@ fn date_picker_panel_render_wraps_live_controls() {
                         },
                     );
                 } else {
-                    date_picker_configured(
+                    date_picker_with(
                         ui,
                         Id::unique("wrapped single date"),
                         "Choose date",
@@ -913,7 +920,7 @@ fn calendar_week_numbers_and_panel_change_follow_the_calendar_mode() {
     let mut harness = temporal_harness(
         |ui, (view, selection, mode, changes)| {
             let change = std::cell::Cell::new(None);
-            let selected = calendar_configured(
+            let selected = calendar_with(
                 ui,
                 Id::unique("calendar week numbers"),
                 view,
@@ -964,7 +971,7 @@ fn calendar_reports_selection_source_and_callback_order() {
             let label = format!("You selected date: {current}");
             alert_with(ui, &label, None, AlertOptions::default(), |_| ());
             let fired = std::cell::RefCell::new(Vec::new());
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("Calendar selection sources"),
                 view,
@@ -1042,7 +1049,7 @@ fn calendar_custom_header_reports_its_selection_source() {
     let mut harness = temporal_harness(
         |ui, (view, selected, mode, events)| {
             let fired = std::cell::RefCell::new(Vec::new());
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("Calendar custom header source"),
                 view,
@@ -1201,6 +1208,7 @@ fn temporal_fields_render_error_and_warning() {
                         field: fields,
                         ..Default::default()
                     },
+                    DatePickerBehavior::default(),
                 );
                 ui.add_space(8.0);
                 date_range_picker(
@@ -1237,6 +1245,7 @@ fn temporal_fields_render_error_and_warning() {
                     ["Error time", "Warning time"][index],
                     &mut None,
                     options,
+                    TimePickerBehavior::default(),
                 );
                 ui.add_space(8.0);
                 time_range_picker(
@@ -1316,6 +1325,7 @@ fn calendar_and_date_picker_follow_nested_regional_scopes() {
                                 selected,
                                 mode,
                                 CalendarOptions::default(),
+                                CalendarPresentation::default(),
                             );
                         });
                         ui.vertical(|ui| {
@@ -1335,6 +1345,7 @@ fn calendar_and_date_picker_follow_nested_regional_scopes() {
                                         &mut selection,
                                         nested_mode,
                                         CalendarOptions::default(),
+                                        CalendarPresentation::default(),
                                     );
                                 },
                             );
@@ -1342,7 +1353,7 @@ fn calendar_and_date_picker_follow_nested_regional_scopes() {
                     });
                     ui.horizontal(|ui| {
                         let (mut inherited, mut explicit) = (None, None);
-                        date_picker_configured(
+                        date_picker_with(
                             ui,
                             Id::unique("regional picker"),
                             "Provider date",
@@ -1351,7 +1362,7 @@ fn calendar_and_date_picker_follow_nested_regional_scopes() {
                             DatePickerOptions::default(),
                             DatePickerBehavior::default(),
                         );
-                        date_picker_configured(
+                        date_picker_with(
                             ui,
                             Id::unique("explicit picker"),
                             "Explicit date",
@@ -1463,7 +1474,7 @@ fn calendar_renders_fullscreen_events_and_custom_header() {
         |ui, (view, selected, mode)| {
             typography(ui, TextKind::Title, "Calendar");
             ui.add_space(18.0);
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("full-calendar"),
                 view,
@@ -1520,15 +1531,16 @@ fn calendar_provider_tokens_drive_compact_and_fullscreen_geometry() {
     for fullscreen in [false, true] {
         let mut harness = temporal_harness(
             |ui, (view, selected, mode)| {
-                ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
                         calendar: Some(palette),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
-                        ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+                        ConfigProvider::new(Theme::LIGHT).show_with(
                             ui,
                             ThemeMetrics::NORMAL,
                             ComponentTokens {
@@ -1538,8 +1550,9 @@ fn calendar_provider_tokens_drive_compact_and_fullscreen_geometry() {
                                 }),
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             |ui| {
-                                calendar_configured(
+                                calendar_with(
                                     ui,
                                     Id::unique("calendar component tokens"),
                                     view,
@@ -1604,7 +1617,7 @@ fn calendar_fullscreen_frame_matches_semantic_styles() {
     let initial = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut harness = temporal_harness(
         |ui, (view, selected, mode)| {
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("fullscreen calendar semantic styles"),
                 view,
@@ -1725,7 +1738,7 @@ fn calendar_card_and_custom_header_have_separate_controls() {
                         });
                     });
                 };
-                calendar_configured(
+                calendar_with(
                     ui,
                     Id::unique("calendar card"),
                     view,
@@ -1773,7 +1786,7 @@ fn calendar_notice_cells_scroll_and_show_monthly_totals() {
     let mut harness = temporal_harness(
         |ui, (view, selected, mode, notice_scroll)| {
             let scroll = std::cell::Cell::new(None);
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("notice Calendar"),
                 view,
@@ -1915,7 +1928,7 @@ fn calendar_renders_lunar_day_and_month_cells() {
     let initial = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut harness = temporal_harness_with_fonts(
         |ui, (view, selected, mode)| {
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("lunar calendar"),
                 view,
@@ -2166,7 +2179,7 @@ fn calendar_event_bars_span_adjacent_days() {
     let january = Date::from_ymd_opt(2026, 1, 1).unwrap();
     let mut harness = temporal_harness(
         |ui, (view, selected, mode)| {
-            calendar_configured(
+            calendar_with(
                 ui,
                 Id::unique("Calendar event range"),
                 view,
@@ -2299,7 +2312,7 @@ fn calendar_compact_cells_keep_selection_and_keyboard_navigation() {
                         );
                     };
                     ui.vertical(|ui| {
-                        calendar_configured(
+                        calendar_with(
                             ui,
                             Id::unique(("compact-cells", index)),
                             view,
@@ -2369,6 +2382,7 @@ fn today_is_outlined_and_can_be_committed() {
                 selected,
                 mode,
                 CalendarOptions::default(),
+                CalendarPresentation::default(),
             );
         },
         (
@@ -2401,6 +2415,7 @@ fn today_is_outlined_and_can_be_committed() {
                 today,
                 selected,
                 DatePickerOptions::default(),
+                DatePickerBehavior::default(),
             );
         },
         None,
@@ -2443,6 +2458,7 @@ fn date_picker_heading_jumps_through_year_and_month() {
                     max: Some(date(2028, 3, 1)),
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
         },
         None,
@@ -2522,6 +2538,7 @@ fn date_picker_allows_adjacent_dates_and_restricts_navigation() {
                     max: Some(max),
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
         },
         None,
@@ -2555,7 +2572,7 @@ fn date_picker_confirms_a_draft_and_draws_custom_footer() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_picker_configured(
+            date_picker_with(
                 ui,
                 Id::unique("configured-picker"),
                 "Choose date",
@@ -3250,7 +3267,7 @@ fn date_range_default_picker_months_reset_on_endpoint_switch() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("range-default-picker-months"),
                 ["Start date", "End date"],
@@ -3371,7 +3388,7 @@ fn date_range_heading_jumps_from_either_month_without_committing() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("range-jump"),
                 ["Start date", "End date"],
@@ -3459,7 +3476,7 @@ fn date_picker_custom_cells_keep_navigation_and_selection() {
                 };
                 paint_custom_date_label(ui, info, marked);
             };
-            date_picker_configured(
+            date_picker_with(
                 ui,
                 Id::unique("custom-date-cells"),
                 "Select date",
@@ -3514,7 +3531,7 @@ fn date_range_custom_cells_follow_active_endpoint() {
                     && !info.spill;
                 paint_custom_date_label(ui, info, marked);
             };
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("custom-range-cells"),
                 ["Start date", "End date"],
@@ -3555,7 +3572,7 @@ fn date_picker_controlled_panel_accepts_and_rejects_navigation() {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
             let notify = |view, mode| requests.borrow_mut().push((view, mode));
-            date_picker_configured(
+            date_picker_with(
                 ui,
                 Id::unique("controlled-date-panel"),
                 "Select date",
@@ -3624,7 +3641,7 @@ fn date_range_controlled_panels_follow_the_active_endpoint() {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
             let notify = |endpoint, date, mode| requests.borrow_mut().push((endpoint, date, mode));
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("controlled-range-panels"),
                 ["Start date", "End date"],
@@ -3813,7 +3830,7 @@ fn date_range_custom_separator_opens_and_clears() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("custom-separator-date-range"),
                 ["Start date", "End date"],
@@ -4003,7 +4020,7 @@ fn date_picker_single_presets_preview_and_commit() {
                     value: DatePresetValue::Date(day(10)),
                 },
             ];
-            if date_picker_configured(
+            if date_picker_with(
                 ui,
                 Id::unique("single-date-presets"),
                 "Select date",
@@ -4078,7 +4095,7 @@ fn date_range_previews_presets_and_supports_an_open_end() {
                     value: DateRangePresetValue::Dates([november(1), november(8)]),
                 },
             ];
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("preset-date-range"),
                 ["Start date", "Till now"],
@@ -4130,7 +4147,7 @@ fn date_range_can_commit_a_start_without_an_end() {
     let initial = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut harness = temporal_harness(
         |ui, selected| {
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("open ended date range"),
                 ["Start Date", "Till Now"],
@@ -4173,7 +4190,7 @@ fn date_range_rejects_dates_outside_six_months() {
                 let month_index = |date: Date| date.year() * 12 + date.month0() as i32;
                 from.is_some_and(|start| (month_index(candidate) - month_index(start)).abs() > 5)
             };
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("six month range"),
                 ["Start date", "End date"],
@@ -4225,7 +4242,7 @@ fn date_range_sorts_crossed_endpoints_on_submit() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_with_order(
+            date_range_picker_with(
                 ui,
                 Id::unique("ordered-date-range"),
                 ["Start date", "End date"],
@@ -4237,7 +4254,10 @@ fn date_range_sorts_crossed_endpoints_on_submit() {
                     format: "%d/%m/%Y",
                     ..Default::default()
                 },
-                DateRangeOrder::default(),
+                DateRangeBehavior {
+                    order: DateRangeOrder::default(),
+                    ..Default::default()
+                },
             );
         },
         original,
@@ -4283,14 +4303,17 @@ fn date_and_date_time_range_can_preserve_field_order() {
     let end = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut date = temporal_harness(
         |ui, selected| {
-            date_range_picker_with_order(
+            date_range_picker_with(
                 ui,
                 Id::unique("preserved-date-range"),
                 ["Start", "End"],
                 start,
                 selected,
                 DatePickerOptions::default(),
-                DateRangeOrder::Preserve,
+                DateRangeBehavior {
+                    order: DateRangeOrder::Preserve,
+                    ..Default::default()
+                },
             );
         },
         [None; 2],
@@ -4367,7 +4390,7 @@ fn time_picker_opens_at_midnight_and_blocks_a_disabled_value() {
     let disabled = Time::from_hms_opt(12, 8, 23);
     let mut harness = temporal_harness(
         |ui, (value, locked)| {
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("basic time example"),
                 "Select time",
@@ -4388,6 +4411,7 @@ fn time_picker_opens_at_midnight_and_blocks_a_disabled_value() {
                     enabled: false,
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
         },
         (None, disabled),
@@ -4428,6 +4452,7 @@ fn time_picker_respects_the_official_interval_and_format_examples() {
                     second_step: 10,
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
             ui.add_space(40.0);
             time_picker_with(
@@ -4440,6 +4465,7 @@ fn time_picker_respects_the_official_interval_and_format_examples() {
                     show_seconds: false,
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
         },
         (None, noon),
@@ -4480,6 +4506,7 @@ fn time_picker_disables_invalid_rows_and_offers_current_time() {
                     show_seconds: false,
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
         },
         None,
@@ -4514,6 +4541,7 @@ fn time_picker_disables_invalid_rows_and_offers_current_time() {
                     max: Time::from_hms_opt(3, 45, 15),
                     ..Default::default()
                 },
+                TimePickerBehavior::default(),
             );
         },
         None,
@@ -4563,7 +4591,7 @@ fn time_picker_matches_chrome_intrinsic_geometry() {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
             if *show_panel {
-                time_picker_configured(
+                time_picker_with(
                     ui,
                     Id::unique("time-geometry-capture"),
                     "Select time",
@@ -4593,7 +4621,7 @@ fn time_picker_matches_chrome_intrinsic_geometry() {
                 ] {
                     ui.horizontal(|ui| {
                         for size in [Size::Small, Size::Middle, Size::Large] {
-                            let response = time_picker_configured(
+                            let response = time_picker_with(
                                 ui,
                                 Id::unique((format, label, sizes.len())),
                                 label,
@@ -4669,7 +4697,7 @@ fn time_picker_read_only_and_extra_footer_are_interactive() {
         |ui, selected| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("read-only-single-time"),
                 "Choose time",
@@ -4767,7 +4795,7 @@ fn time_picker_read_only_and_extra_footer_are_interactive() {
 fn time_picker_can_disable_hover_preview() {
     let mut time = temporal_harness(
         |ui, selected| {
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("time-no-hover-preview"),
                 "Choose time",
@@ -4809,7 +4837,7 @@ fn time_picker_renders_custom_cells_with_original_interaction() {
         |ui, selected| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("time-custom-cells"),
                 "Choose time",
@@ -4901,7 +4929,7 @@ fn time_picker_formats_twelve_hour_values_in_all_official_variants() {
                 .into_iter()
                 .enumerate()
                 {
-                    time_picker_configured(
+                    time_picker_with(
                         ui,
                         Id::unique(("12 hour format", index)),
                         "Select time",
@@ -4946,7 +4974,7 @@ fn time_picker_selects_meridiem_and_commits_without_ok() {
         |ui, selected| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("twelve-hours"),
                 "Choose time",
@@ -4987,7 +5015,7 @@ fn time_picker_hides_disabled_hours_and_minutes() {
         |ui, selected| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("restricted-time"),
                 "Choose time",
@@ -5028,7 +5056,7 @@ fn time_picker_changes_on_scroll_and_accepts_arrow_keys() {
         |ui, selected| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("wheel-time"),
                 "Choose time",
@@ -5084,7 +5112,7 @@ fn time_picker_reports_controlled_open_change_and_clear() {
         |ui, (value, open, changes)| {
             typography(ui, TextKind::Title, "TimePicker");
             ui.add_space(18.0);
-            time_picker_configured(
+            time_picker_with(
                 ui,
                 Id::unique("controlled-time"),
                 "Select time",
@@ -5379,7 +5407,7 @@ fn temporal_pickers_inherit_provider_size_and_variants() {
                     TemporalFieldOptions::default(),
                 ),
             ] {
-                ConfigProvider::new(Theme::LIGHT).show_configured(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens::default(),
@@ -5396,6 +5424,7 @@ fn temporal_pickers_inherit_provider_size_and_variants() {
                                 field: overrides,
                                 ..Default::default()
                             },
+                            DatePickerBehavior::default(),
                         );
                         date_range_picker(
                             ui,
@@ -5411,6 +5440,7 @@ fn temporal_pickers_inherit_provider_size_and_variants() {
                             &format!("{name} time"),
                             time,
                             TimePickerOptions::default(),
+                            TimePickerBehavior::default(),
                         );
                     },
                 );
@@ -5483,6 +5513,7 @@ fn buddhist_era_date_picker_displays_and_navigates() {
                     era: DateEra::Buddhist,
                     ..Default::default()
                 },
+                DatePickerBehavior::default(),
             );
         },
         Some(initial),
@@ -5674,7 +5705,7 @@ fn date_range_read_only_keeps_disabled_endpoint_fixed() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("read-only-date-range"),
                 ["Start date", "End date"],
@@ -5825,7 +5856,7 @@ fn range_mask_date_confirms_both_endpoints() {
         |ui, selected| {
             typography(ui, TextKind::Title, "DatePicker");
             ui.add_space(18.0);
-            date_range_picker_configured(
+            date_range_picker_with(
                 ui,
                 Id::unique("masked-range"),
                 ["Start date", "End date"],

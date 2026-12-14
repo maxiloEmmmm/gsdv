@@ -3,9 +3,9 @@ use std::{env, fs, path::PathBuf};
 use egui::{Color32, Id, Role, Ui};
 use egui_antd::{
     AlertOptions, AlertVariant, Button, ButtonColor, ButtonVariant, ConfigProvider, DialogAction,
-    DialogClosePlacement, DialogOptions, DrawerPlacement, DrawerResizeOptions, SelectMode, Size,
-    Status, TextKind, Theme, alert_controlled, alert_loop_banner, alert_with, drawer_loading,
-    drawer_resizable, drawer_with, select_with, switch, typography,
+    DialogClosePlacement, DialogOptions, DrawerPlacement, DrawerPresentation, DrawerResizeOptions,
+    ListyViewport, SelectMode, Size, Status, TextKind, Theme, alert_controlled, alert_loop_banner,
+    alert_with, drawer_loading, drawer_resizable, drawer_with, select_with, switch, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -87,6 +87,7 @@ fn drawer_official_account_form() {
                     extra: Some(account_actions),
                     ..Default::default()
                 },
+                DrawerPresentation::default(),
                 |ui| {
                     account_fields(
                         ui,
@@ -347,6 +348,7 @@ fn drawer_official_profile() {
                             row_height: 68.0,
                             ..Default::default()
                         },
+                        ListyViewport::default(),
                         |ui, _| {
                             ui.horizontal_centered(|ui| {
                                 avatar_with(ui, profile, AvatarOptions::default());
@@ -373,7 +375,8 @@ fn drawer_official_profile() {
                                 );
                             });
                         },
-                    );
+                    )
+                    .y;
                 });
             drawer_with(
                 ui.ctx(),
@@ -386,6 +389,7 @@ fn drawer_official_profile() {
                     close_label: None,
                     ..Default::default()
                 },
+                DrawerPresentation::default(),
                 |ui| {
                     ui.add_space(12.0);
                     typography(ui, TextKind::Body, "User Profile");
@@ -490,7 +494,7 @@ fn profile_field(ui: &mut Ui, label: &str, value: &str) {
 /// Apply per-section appearance, invoke a styled footer action and verify the resulting stack.
 #[test]
 fn drawer_official_semantic_styles() {
-    use egui_antd::{DrawerPresentation, DrawerStyle, drawer_presented};
+    use egui_antd::{DrawerPresentation, DrawerStyle, drawer_with};
 
     let mut harness = canvas(
         |ui, open: &mut (bool, bool)| {
@@ -498,7 +502,7 @@ fn drawer_official_semantic_styles() {
                 open.0 |= ui.add(Button::new("Open Style Drawer")).clicked();
                 open.1 |= ui.add(Button::primary("Open Function Drawer")).clicked();
             });
-            if let Some(result) = drawer_presented(
+            if let Some(result) = drawer_with(
                 ui.ctx(),
                 Id::unique("function drawer"),
                 &mut open.1,
@@ -525,7 +529,7 @@ fn drawer_official_semantic_styles() {
             ) {
                 open.0 |= result.action == Some(DialogAction::Confirm);
             }
-            drawer_presented(
+            drawer_with(
                 ui.ctx(),
                 Id::unique("gradient drawer"),
                 &mut open.0,
@@ -627,12 +631,12 @@ fn style_drawer_content(ui: &mut Ui) {
 /// Exercise a nested Drawer, its parent's 180-point displacement, and Escape routing.
 #[test]
 fn drawer_official_nested_push_and_restore() {
-    use egui_antd::{DrawerPresentation, drawer_presented};
+    use egui_antd::{DrawerPresentation, drawer_with};
 
     let mut harness = canvas(
         |ui, state: &mut (bool, bool)| {
             state.0 |= ui.add(Button::primary("Open drawer")).clicked();
-            drawer_presented(
+            drawer_with(
                 ui.ctx(),
                 Id::unique("parent drawer"),
                 &mut state.0,
@@ -660,6 +664,7 @@ fn drawer_official_nested_push_and_restore() {
                             close_label: None,
                             ..Default::default()
                         },
+                        DrawerPresentation::default(),
                         |ui| {
                             typography(ui, TextKind::Body, "This is two-level drawer");
                         },
@@ -691,7 +696,7 @@ fn drawer_official_nested_push_and_restore() {
 /// Verify an inline Drawer clips to its container and still lets outside UI receive clicks.
 #[test]
 fn drawer_official_inline_container() {
-    use egui_antd::{DrawerPresentation, drawer_presented};
+    use egui_antd::{DrawerPresentation, drawer_with};
 
     let mut harness = canvas(
         |ui, state: &mut (bool, usize)| {
@@ -711,7 +716,7 @@ fn drawer_official_inline_container() {
             typography(&mut host, TextKind::Body, "Render in this");
             host.add_space(16.0);
             state.0 |= host.add(Button::primary("Open")).clicked();
-            drawer_presented(
+            drawer_with(
                 ui.ctx(),
                 Id::unique("inline drawer"),
                 &mut state.0,
@@ -922,6 +927,7 @@ fn drawer_official_size_variants() {
                     extra: Some(drawer_actions),
                     ..Default::default()
                 },
+                DrawerPresentation::default(),
                 |ui| {
                     for _ in 0..3 {
                         typography(ui, TextKind::Body, "Some contents...");
@@ -983,6 +989,7 @@ fn drawer_official_masks_and_dismissal() {
                         mask_closable: index < 2,
                         ..Default::default()
                     },
+                    DrawerPresentation::default(),
                     |ui| {
                         for _ in 0..3 {
                             typography(ui, TextKind::Body, "Some contents...");
@@ -1037,6 +1044,7 @@ fn drawer_official_no_mask_is_click_through() {
                     mask: false,
                     ..Default::default()
                 },
+                DrawerPresentation::default(),
                 |ui| {
                     for _ in 0..3 {
                         typography(ui, TextKind::Body, "Some contents...");
@@ -1300,6 +1308,7 @@ fn drawer_official_basic_close_placement_and_extra() {
                             .then_some(DialogClosePlacement::End),
                         ..Default::default()
                     },
+                    DrawerPresentation::default(),
                     |ui| {
                         for text in [
                             "Some contents...",
@@ -1360,6 +1369,7 @@ fn drawer_official_four_way_placement_and_extra() {
                         extra: extra.then_some(drawer_actions),
                         ..Default::default()
                     },
+                    DrawerPresentation::default(),
                     |ui| {
                         for _ in 0..3 {
                             typography(ui, TextKind::Body, "Some contents...");

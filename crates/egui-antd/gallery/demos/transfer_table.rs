@@ -1,7 +1,7 @@
 use egui::{Align, Rect, Sense, Stroke, Ui, UiBuilder, vec2};
 use egui_antd::{
-    Button, Size, TextKind, Theme, TransferListBody, TransferSide, checkbox, checkbox_mixed,
-    typography,
+    Button, CheckboxStyle, Size, TextKind, Theme, TransferListBody, TransferSide, checkbox,
+    checkbox_with, typography,
 };
 
 /// Draw the Transfer table with a pane-specific second heading. Example: target rows show Assignment.
@@ -35,7 +35,7 @@ fn draw_with_columns<Key: Copy + Ord>(
         let mut cell = slot(ui, header, 12.0, 24.0);
         let change = cell
             .add_enabled_ui(body.counts.selectable > 0, |ui| {
-                checkbox_mixed(ui, "", &mut all, mixed)
+                checkbox_with(ui, "", &mut all, mixed, CheckboxStyle::default())
                     .accessible_name(format!("Select all table rows {:?}", body.side))
             })
             .inner;

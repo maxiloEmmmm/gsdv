@@ -220,9 +220,7 @@ fn descriptions_density_switch() {
                     }
                 };
                 for bordered in [true, false] {
-                    descriptions_with(ui, Id::unique(("description compare", bordered)),
-                        &items[..if bordered { 7 } else { 6 }],
-                        DescriptionsOptions { title: Some("Custom Size"), size, bordered, extra: Some(&edit), ..Default::default() });
+                    descriptions_with(ui, Id::unique(("description compare", bordered)), &items[..if bordered { 7 } else { 6 }], DescriptionsOptions { title: Some("Custom Size"), size, bordered, extra: Some(&edit), ..Default::default() }, &mut []);
                     if bordered { ui.add_space(36.0); }
                 }
                 *clicks += clicked.get();
@@ -384,6 +382,7 @@ fn descriptions_style_class() {
                                 }),
                                 ..Default::default()
                             },
+                            &mut [],
                         );
                     });
             }
@@ -500,10 +499,12 @@ fn listy_basic() {
                     viewport_height: 400.0,
                     ..Default::default()
                 },
+                ListyViewport::default(),
                 |ui, index| {
                     typography(ui, TextKind::Body, format!("Item {index}"));
                 },
-            );
+            )
+            .y;
         });
     });
     app.run_steps(3);
@@ -702,10 +703,12 @@ fn listy_infinite() {
                         viewport_height: 400.0,
                         ..Default::default()
                     },
+                    ListyViewport::default(),
                     |ui, index| {
                         typography(ui, TextKind::Body, format!("Item {index}"));
                     },
-                );
+                )
+                .y;
                 if *count as f32 * 46.0 - offset - 400.0 <= 200.0 && deadline.is_none() {
                     *deadline = Some(now + 0.6);
                 }
@@ -751,7 +754,7 @@ fn listy_style_class() {
                 .stroke(egui::Stroke::new(1.0, rgb(0x91caff)))
                 .corner_radius(8)
                 .show(ui, |ui| {
-                    listy_viewport(
+                    listy_with(
                         ui,
                         Id::unique("styled groups"),
                         8,
@@ -1031,6 +1034,7 @@ fn list_scroll_loading() {
                                         row_height,
                                         ..Default::default()
                                     },
+                                    ListyViewport::default(),
                                     |ui, index| {
                                         if index < *count {
                                             ui.horizontal_centered(|ui| {
@@ -1074,6 +1078,7 @@ fn list_scroll_loading() {
                                         }
                                     },
                                 )
+                                .y
                             })
                             .inner;
                         let remaining = *count as f32 * row_height - 400.0 - offset;
@@ -1242,8 +1247,10 @@ fn list_sorting() {
                                 row_height: 46.0,
                                 ..Default::default()
                             },
+                            ListyViewport::default(),
                             row,
-                        );
+                        )
+                        .y;
                     } else if grid {
                         for start in (0..count).step_by(4) {
                             let width = (ui.available_width() - 48.0) / 4.0;
@@ -1551,6 +1558,7 @@ fn masonry_reference_images() {
                                         cover: false,
                                         ..Default::default()
                                     },
+                                    ImagePreviewPresentation::default(),
                                 );
                             } else if index == 4 {
                                 let image = textures.first();

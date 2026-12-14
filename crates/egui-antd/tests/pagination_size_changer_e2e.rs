@@ -82,7 +82,7 @@ fn pagination_responsive_and_replacement_controls() {
                     },
                 );
                 ui.add_space(20.0);
-                ConfigProvider::new(Theme::LIGHT).show_configured(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics::current(ui),
                     ComponentTokens::default(),

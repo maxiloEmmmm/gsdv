@@ -2852,6 +2852,8 @@ fn font_picker_popup(
             placement: egui::RectAlign::BOTTOM_START,
             arrow: false,
         },
+        egui_antd::PopupBehavior::default(),
+        None,
         |ui| {
             ui.set_width((width - 24.0).max(120.0));
             content(ui)

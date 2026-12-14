@@ -2,9 +2,9 @@ use std::{env, fs, path::Path};
 
 use egui::{Color32, PointerButton, Role, Ui};
 use egui_antd::{
-    ComponentTokens, ConfigProvider, TabEvent, TabItem, TabKind, TabPlacement, TabsIndicator,
-    TabsIndicatorSize, TabsOptions, TabsTokens, TextKind, Theme, ThemeMetrics, tabs_with,
-    typography,
+    ComponentDefaults, ComponentTokens, ConfigProvider, TabBarExtras, TabEvent, TabItem, TabKind,
+    TabPlacement, TabsIndicator, TabsIndicatorSize, TabsOptions, TabsTokens, TextKind, Theme,
+    ThemeMetrics, tabs_with, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -27,6 +27,7 @@ fn tab_indicator_respects_semantic_thickness() {
                         indicator_thickness: Some(thickness),
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |_, _| (),
                 );
             }
@@ -65,7 +66,7 @@ fn tabs_use_scoped_heading_ink_and_card_colors() {
         .build_ui(|ui| {
             paint_white(ui);
             let provider = ConfigProvider::new(Theme::LIGHT);
-            provider.show_with_tokens(
+            provider.show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 ComponentTokens {
@@ -79,6 +80,7 @@ fn tabs_use_scoped_heading_ink_and_card_colors() {
                     }),
                     ..Default::default()
                 },
+                ComponentDefaults::default(),
                 |ui| {
                     let items = [
                         TabItem::new("overview", "Overview"),
@@ -89,10 +91,11 @@ fn tabs_use_scoped_heading_ink_and_card_colors() {
                         &items,
                         Some("overview"),
                         TabsOptions::default(),
+                        TabBarExtras::default(),
                         |_, _| (),
                     );
                     ui.add_space(12.0);
-                    provider.show_with_tokens(
+                    provider.show_with(
                         ui,
                         ThemeMetrics::NORMAL,
                         ComponentTokens {
@@ -102,6 +105,7 @@ fn tabs_use_scoped_heading_ink_and_card_colors() {
                             }),
                             ..Default::default()
                         },
+                        ComponentDefaults::default(),
                         |ui| {
                             let cards = [
                                 TabItem::new("overview", "Card overview"),
@@ -115,6 +119,7 @@ fn tabs_use_scoped_heading_ink_and_card_colors() {
                                     kind: TabKind::Card,
                                     ..Default::default()
                                 },
+                                TabBarExtras::default(),
                                 |_, _| (),
                             );
                         },
@@ -197,6 +202,7 @@ fn tab_indicator_animates_to_aligned_custom_range() {
                         },
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, _| typography(ui, TextKind::Body, "Tab content"),
                 );
                 if let Some(TabEvent::Select("activity")) = event {
@@ -260,6 +266,7 @@ fn tab_indicator_aligns_on_vertical_strip() {
                     },
                     ..Default::default()
                 },
+                TabBarExtras::default(),
                 |ui, _| typography(ui, TextKind::Body, "Tab content"),
             );
         });

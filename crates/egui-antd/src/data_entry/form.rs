@@ -627,6 +627,7 @@ fn form_label(
                     accent: Some(&mark.accent),
                     ..Default::default()
                 },
+                crate::TagPresentation::default(),
             );
         }
         painter.galley(
@@ -683,7 +684,7 @@ fn form_label(
                     IconColors::solid(Theme::current(ui).tertiary_text()),
                 );
             }
-            crate::tooltip_with_behavior(
+            crate::tooltip_with(
                 help,
                 tooltip.title,
                 tooltip.color.unwrap_or(Color32::from_gray(46)),

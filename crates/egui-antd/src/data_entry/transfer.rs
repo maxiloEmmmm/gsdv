@@ -9,7 +9,7 @@ use egui::{
 
 use crate::{
     Button, ButtonColor, ButtonVariant, IconColors, IconStyle, Input, OfficialIcon, Size, Theme,
-    ThemeMetrics, checkbox_mixed, selection::picker_popup_frame,
+    ThemeMetrics, checkbox_with, selection::picker_popup_frame,
 };
 
 use super::{data_text, icon_button, row_id};
@@ -1091,7 +1091,7 @@ impl<Key: Copy + Ord + Hash> Transfer<'_, Key> {
             let mixed = checked > 0 && checked < enabled;
             if header
                 .add_enabled_ui(enabled > 0, |ui| {
-                    checkbox_mixed(ui, "", &mut all, mixed)
+                    checkbox_with(ui, "", &mut all, mixed, crate::CheckboxStyle::default())
                         .accessible_name(format!("Select all {title}"))
                 })
                 .inner

@@ -3794,7 +3794,7 @@ fn selectors_inherit_scoped_size_and_variant() {
         .build_ui(|ui| {
             paint_fixture_background(ui);
             let mut rects = [[empty; 6]; 2];
-            ConfigProvider::new(Theme::LIGHT).show_configured(
+            ConfigProvider::new(Theme::LIGHT).show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 ComponentTokens::default(),

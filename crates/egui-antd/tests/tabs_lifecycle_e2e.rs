@@ -8,8 +8,9 @@ use std::{
 
 use egui::{Color32, Role};
 use egui_antd::{
-    Button, TabBar, TabEvent, TabItem, TabNode, TabPlacement, TabReorder, TabScrollDirection,
-    TabsOptions, TabsPanelState, TextKind, tabs_with, tabs_with_panel_state, typography,
+    Button, TabBar, TabBarExtras, TabEvent, TabItem, TabNode, TabPlacement, TabReorder,
+    TabScrollDirection, TabsOptions, TabsPanelState, TextKind, tabs_with, tabs_with_panel_state,
+    typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -72,6 +73,7 @@ fn tab_bar_wrappers_reorder_by_key() {
                         on_tab_reorder: Some(&reorder),
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, key| typography(ui, TextKind::Body, format!("Content of Tab Pane {key}")),
                 );
                 if let Some((from, to)) = destination.into_inner() {
@@ -159,6 +161,7 @@ fn tab_scroll_reports_actual_direction() {
                         on_tab_scroll: Some(&|direction| observed.borrow_mut().push(direction)),
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     |ui, _| typography(ui, TextKind::Body, "Overview"),
                 );
             });
@@ -347,6 +350,7 @@ fn reorder_cost(size: usize) -> Duration {
                 if *reverse { &reversed } else { &items },
                 Some(keys[0].as_str()),
                 TabsOptions::default(),
+                TabBarExtras::default(),
                 state,
                 |key| {
                     initialized.set(initialized.get() + 1);
@@ -420,6 +424,7 @@ fn harness(
                         destroy_on_hidden: fixture.root_destroy,
                         ..Default::default()
                     },
+                    TabBarExtras::default(),
                     &mut fixture.panels,
                     |key| {
                         events.borrow_mut().push(("mount", key.to_owned()));

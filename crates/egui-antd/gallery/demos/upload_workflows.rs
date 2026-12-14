@@ -250,6 +250,7 @@ pub(super) fn crop(ui: &mut Ui, id: Id) {
             slider(ui, "Zoom", &mut state.zoom, 1.0..=3.0);
             slider(ui, "Rotation", &mut state.rotation, -180.0..=180.0);
         },
+        None,
     );
     if result.is_some_and(|result| result.action == Some(DialogAction::Confirm)) {
         let image = crop_pixels(

@@ -1585,9 +1585,15 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         let mut checked = any_checked && !any_unchecked;
         if !ui.is_enabled() || !(any_checked || any_unchecked) {
             selection.row_control(ui, "Select page", false, &mut checked);
-        } else if crate::checkbox_mixed(ui, "", &mut checked, any_checked && any_unchecked)
-            .accessible_name("Select page")
-            .changed()
+        } else if crate::checkbox_with(
+            ui,
+            "",
+            &mut checked,
+            any_checked && any_unchecked,
+            crate::CheckboxStyle::default(),
+        )
+        .accessible_name("Select page")
+        .changed()
         {
             self.clear_selection_anchor(ui);
             let mut keys = Vec::new();

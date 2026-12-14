@@ -4,8 +4,8 @@ use egui::{
 };
 
 use crate::{
-    BadgeContent, BadgeOptions, IconColors, IconStyle, OfficialIcon, PopupOptions, Size, Theme,
-    ThemeMetrics, badge_on, tooltip_with,
+    BadgeContent, BadgeOptions, IconColors, IconStyle, OfficialIcon, PopupBehavior, PopupOptions,
+    Size, Theme, ThemeMetrics, badge_on, tooltip_with,
 };
 
 /// Outline of a floating button.
@@ -603,6 +603,8 @@ fn paint_float_button(
                 placement: options.tooltip_placement.unwrap_or(egui::RectAlign::TOP),
                 ..Default::default()
             },
+            PopupBehavior::default(),
+            None,
         )
     } else {
         response

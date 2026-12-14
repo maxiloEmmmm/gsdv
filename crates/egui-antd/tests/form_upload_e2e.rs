@@ -11,14 +11,14 @@ use std::{
 
 use egui::{Color32, Id, Key, Rect, Role, Ui, vec2};
 use egui_antd::{
-    AsyncFormField, AsyncFormState, Button, ConfigProvider, ControlledForm, FormEvent,
-    FormFeedback, FormField, FormIssue, FormItemOptions, FormLabelTooltip, FormLayout,
-    FormLayoutOptions, FormPresentation, FormRequiredMark, FormRequiredTag, FormState, FormTrigger,
-    FormValidationMode, FormValidationRequest, IconStyle, InputStatus, InputVariant, OfficialIcon,
-    PopupTrigger, Size, Theme, ThemeMetrics, Upload, UploadAccept, UploadAcceptFilter,
-    UploadAction, UploadFile, UploadFilePresentation, UploadItemActions, UploadOptions,
-    UploadPicture, UploadPictureLayout, UploadPresentation, UploadRejectionReason, UploadStatus,
-    UploadView, UploadViewOptions,
+    AsyncFormField, AsyncFormState, Button, ComponentDefaults, ComponentTokens, ConfigProvider,
+    ControlledForm, FormEvent, FormFeedback, FormField, FormIssue, FormItemOptions,
+    FormLabelTooltip, FormLayout, FormLayoutOptions, FormPresentation, FormRequiredMark,
+    FormRequiredTag, FormState, FormTrigger, FormValidationMode, FormValidationRequest, IconStyle,
+    InputStatus, InputVariant, OfficialIcon, PopupTrigger, Size, Theme, ThemeMetrics, Upload,
+    UploadAccept, UploadAcceptFilter, UploadAction, UploadFile, UploadFilePresentation,
+    UploadItemActions, UploadOptions, UploadPicture, UploadPictureLayout, UploadPresentation,
+    UploadRejectionReason, UploadStatus, UploadView, UploadViewOptions,
 };
 use egui_kittest::{
     Harness,
@@ -561,12 +561,14 @@ fn form_feedback_animates_validation_and_retains_help_and_extra() {
                         state.2 = !state.2;
                     }
                 });
-                ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics {
                         motion: state.2,
                         ..ThemeMetrics::NORMAL
                     },
+                    ComponentTokens::current(ui),
+                    ComponentDefaults::default(),
                     |ui| {
                         let feedback = state.1;
                         egui_antd::form_input_item(

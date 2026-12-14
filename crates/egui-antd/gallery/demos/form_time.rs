@@ -4,9 +4,8 @@ use egui_antd::{
     DateTime, DateTimePickerOptions, DateTimeRangeOptions, FormAction, FormEvent, FormIssue,
     FormLayout, FormLayoutOptions, FormPathEditor, FormPathSegment, FormPathState, FormValue,
     InputStatus, TemporalFieldOptions, TextKind, Time, TimePickerBehavior, TimePickerOptions,
-    date_picker_configured, date_picker_panel_configured, date_range_picker_configured,
-    date_time_picker, date_time_range_picker, form_field_with, form_paths_with_actions,
-    time_picker_configured, typography,
+    date_picker_panel_configured, date_picker_with, date_range_picker_with, date_time_picker,
+    date_time_range_picker, form_field_with, form_paths_with_actions, time_picker_with, typography,
 };
 
 use FormPathSegment::Key;
@@ -43,7 +42,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 "DatePicker",
                 |ui, id, status, value| {
                     let mut date = read(value);
-                    let response = date_picker_configured(
+                    let response = date_picker_with(
                         ui,
                         id,
                         "Select date",
@@ -113,7 +112,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 "RangePicker",
                 |ui, id, status, value| {
                     let mut dates = read_range(value);
-                    let response = date_range_picker_configured(
+                    let response = date_range_picker_with(
                         ui,
                         id,
                         ["Start date", "End date"],
@@ -157,7 +156,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 "TimePicker",
                 |ui, id, status, value| {
                     let mut time: Option<Time> = read(value);
-                    let response = time_picker_configured(
+                    let response = time_picker_with(
                         ui,
                         id,
                         "Select time",

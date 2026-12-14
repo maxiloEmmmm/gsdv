@@ -41,38 +41,17 @@ impl ConfigProvider {
 
     /// Render locally themed content. Example: `provider.show(ui, |ui| typography(ui, TextKind::Body, "Title"))`.
     pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
-        self.show_with_metrics(ui, ThemeMetrics::current(ui), content)
-    }
-
-    /// Render a palette and layout tokens together. Example: `provider.show_with_metrics(ui, ThemeMetrics::COMPACT, draw)`.
-    pub fn show_with_metrics<R>(
-        self,
-        ui: &mut Ui,
-        metrics: ThemeMetrics,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> InnerResponse<R> {
-        self.show_with_tokens(ui, metrics, ComponentTokens::current(ui), content)
-    }
-
-    /// Render independent component tokens and restore the previous scope afterwards.
-    pub fn show_with_tokens<R>(
-        self,
-        ui: &mut Ui,
-        metrics: ThemeMetrics,
-        components: ComponentTokens,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> InnerResponse<R> {
-        self.show_configured(
+        self.show_with(
             ui,
-            metrics,
-            components,
+            ThemeMetrics::current(ui),
+            ComponentTokens::current(ui),
             ComponentDefaults::default(),
             content,
         )
     }
 
     /// Show a nested scope with control defaults. Example: a small provider sizes unconfigured buttons.
-    pub fn show_configured<R>(
+    pub fn show_with<R>(
         self,
         ui: &mut Ui,
         metrics: ThemeMetrics,

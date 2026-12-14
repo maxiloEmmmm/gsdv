@@ -25,7 +25,7 @@ pub use calendar::{
     CalendarCell, CalendarCellInfo, CalendarHeader, CalendarLocale, CalendarMode, CalendarOptions,
     CalendarPresentation, CalendarSelectSource, CalendarTokens, DateCellInfo, DateCellMode,
     DateCellRender, DatePanel, DatePanelMode, DatePanelPickerOptions, DateRangeEndpoint,
-    calendar_configured, calendar_with, date_picker_panel, date_picker_panel_configured,
+    calendar_with, date_picker_panel, date_picker_panel_configured,
 };
 use calendar::{choose_day, today_footer};
 pub use date_time::{
@@ -109,25 +109,6 @@ pub fn date_picker(
         initial_month,
         selected,
         DatePickerOptions::default(),
-    )
-}
-
-/// Open a calendar popup with a date display format and inclusive limits.
-pub fn date_picker_with(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    initial_month: Date,
-    selected: &mut Option<Date>,
-    options: DatePickerOptions<'_>,
-) -> Response {
-    date_picker_configured(
-        ui,
-        id,
-        label,
-        initial_month,
-        selected,
-        options,
         DatePickerBehavior::default(),
     )
 }
@@ -274,7 +255,7 @@ impl Default for DatePickerBehavior<'_> {
 }
 
 /// Open a DatePicker with caller-chosen behavior. Example: require OK and block weekends.
-pub fn date_picker_configured(
+pub fn date_picker_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
@@ -717,14 +698,17 @@ pub fn date_range_picker(
     selected: &mut [Option<Date>; 2],
     options: DatePickerOptions<'_>,
 ) -> Response {
-    date_range_picker_with_order(
+    date_range_picker_with(
         ui,
         id,
         labels,
         initial_month,
         selected,
         options,
-        DateRangeOrder::Constrained,
+        DateRangeBehavior {
+            order: DateRangeOrder::Constrained,
+            ..Default::default()
+        },
     )
 }
 
@@ -738,30 +722,6 @@ pub enum DateRangeOrder {
     Constrained,
     /// Keep the endpoints in input order, even when the end precedes the start.
     Preserve,
-}
-
-/// Pick a date range with explicit ordering. Example: AutoSort commits 10 then 8 as 8 through 10.
-pub fn date_range_picker_with_order(
-    ui: &mut Ui,
-    id: Id,
-    labels: [&str; 2],
-    initial_month: Date,
-    selected: &mut [Option<Date>; 2],
-    options: DatePickerOptions<'_>,
-    order: DateRangeOrder,
-) -> Response {
-    date_range_picker_configured(
-        ui,
-        id,
-        labels,
-        initial_month,
-        selected,
-        options,
-        DateRangeBehavior {
-            order,
-            ..Default::default()
-        },
-    )
 }
 
 /// Values for one quick choice in a date range panel.
@@ -865,7 +825,7 @@ impl Default for DateRangeBehavior<'_> {
 }
 
 /// Select dates with optional presets and open endpoints. Example: allow an empty end for an ongoing range.
-pub fn date_range_picker_configured(
+pub fn date_range_picker_with(
     ui: &mut Ui,
     id: Id,
     labels: [&str; 2],
@@ -960,23 +920,6 @@ pub fn time_picker(ui: &mut Ui, id: Id, label: &str, selected: &mut Option<Time>
             format: "%H:%M",
             ..TimePickerOptions::default()
         },
-    )
-}
-
-/// Open a configurable time selector. Example: step minutes by 15 and seconds by 10.
-pub fn time_picker_with(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    selected: &mut Option<Time>,
-    options: TimePickerOptions<'_>,
-) -> Response {
-    time_picker_configured(
-        ui,
-        id,
-        label,
-        selected,
-        options,
         TimePickerBehavior::default(),
     )
 }
@@ -1087,7 +1030,7 @@ impl Default for TimePickerBehavior<'_> {
 }
 
 /// Show a configurable time picker. Example: enable 12-hour mode for AM and PM selection.
-pub fn time_picker_configured(
+pub fn time_picker_with(
     ui: &mut Ui,
     id: Id,
     label: &str,

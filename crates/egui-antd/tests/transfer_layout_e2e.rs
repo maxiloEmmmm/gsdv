@@ -12,10 +12,10 @@ mod transfer_tree;
 use egui::{Color32, Event, Key, Modifiers, Pos2, Role, Stroke, StrokeKind, Ui, vec2};
 use egui_antd::{
     Button, MultiSplitterOptions, Size, SplitterCollapseVisibility, SplitterOptions,
-    SplitterOrientation, SplitterPanel, SplitterPanelCollapse, TextKind, Theme, Transfer,
-    TransferFooter, TransferItem, TransferPagination, TransferPresentation, TransferRendering,
-    TransferSelectAllLabel, TransferSide, TransferState, splitter_panels,
-    splitter_panels_with_collapse, splitter_with, typography,
+    SplitterOrientation, SplitterPanel, SplitterPanelCollapse, SplitterPresentation, TextKind,
+    Theme, Transfer, TransferFooter, TransferItem, TransferPagination, TransferPresentation,
+    TransferRendering, TransferSelectAllLabel, TransferSide, TransferState, splitter_panels,
+    splitter_panels_with, splitter_with, typography,
 };
 use egui_kittest::{
     Harness,
@@ -180,9 +180,7 @@ fn splitter_mixed_sizes_and_panel_lifecycle() {
 #[test]
 fn splitter_observes_resize_collapse_double_click_and_custom_grip() {
     use SplitterEventKind::{Collapse, DraggerDoubleClick, Resize, ResizeEnd, ResizeStart};
-    use egui_antd::{
-        SplitterEvent, SplitterEventKind, SplitterPresentation, splitter_panels_presented,
-    };
+    use egui_antd::{SplitterEvent, SplitterEventKind, SplitterPresentation, splitter_panels_with};
 
     let panels = [SplitterPanel {
         fraction: 0.5,
@@ -197,7 +195,7 @@ fn splitter_observes_resize_collapse_double_click_and_custom_grip() {
             |ui, (panels, events, lazy): &mut ([SplitterPanel; 2], Vec<SplitterEvent>, bool)| {
                 let mut canvas = example_canvas(ui);
                 let mut observe = |event| events.push(event);
-                splitter_panels_presented(
+                splitter_panels_with(
                     &mut canvas,
                     panels,
                     160.0,
@@ -338,6 +336,7 @@ fn vertical_splitter_previews_then_commits_and_restores() {
                         always_show_collapse: true,
                         ..Default::default()
                     },
+                    SplitterPresentation::default(),
                     |ui| panel(ui, "First"),
                     |ui| panel(ui, "Second"),
                 );
@@ -547,12 +546,13 @@ fn multiple_splitter_collapses_each_authorized_edge_and_restores() {
                 let mut canvas = example_canvas(ui);
                 typography(&mut canvas, TextKind::Title, "Splitter");
                 canvas.add_space(15.0);
-                splitter_panels_with_collapse(
+                splitter_panels_with(
                     &mut canvas,
                     panels,
                     200.0,
                     MultiSplitterOptions::default(),
                     &collapse,
+                    SplitterPresentation::default(),
                     |index, ui| panel(ui, ["Panel 1", "Panel 2", "Panel 3"][index]),
                 );
             },
@@ -619,6 +619,7 @@ fn splitter_collapse_reverses_in_place_and_hands_off_to_dragging() {
                         minimum: [0.1, 0.0],
                         ..Default::default()
                     },
+                    SplitterPresentation::default(),
                     |ui| panel(ui, "First"),
                     |ui| panel(ui, "Second"),
                 );

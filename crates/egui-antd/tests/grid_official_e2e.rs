@@ -5,7 +5,7 @@ use egui_antd::{
     DividerOptions, GridBreakpoint, GridColumn, GridColumnConfig, GridColumnWidth, GridJustify,
     GridRowConfig, GridRowOptions, PresetColor, Size, SliderMark, SliderOptions, TagOptions,
     TagPresentation, TextKind, ThemeMetrics, divider_with, grid_row, grid_row_configured,
-    slider_with, tag_presented, typography,
+    slider_with, tag_with, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -424,7 +424,7 @@ fn breakpoint_tags(ui: &mut Ui, visible: &mut Vec<&'static str>) {
     ui.horizontal(|ui| {
         typography(ui, TextKind::Body, "Current break point:");
         for label in &*visible {
-            tag_presented(
+            tag_with(
                 ui,
                 label,
                 TagOptions::default(),

@@ -1,8 +1,8 @@
 use egui::{Color32, Rect};
 use egui_antd::{
-    AntDirection, Button, ButtonColor, ButtonShape, ButtonTokens, ButtonVariant, ComponentTokens,
-    ConfigProvider, IconPlacement, IconStyle, OfficialIcon, RegionalSettings, Size, Theme,
-    ThemeMetrics,
+    AntDirection, Button, ButtonColor, ButtonShape, ButtonTokens, ButtonVariant, ComponentDefaults,
+    ComponentTokens, ConfigProvider, IconPlacement, IconStyle, OfficialIcon, RegionalSettings,
+    Size, Theme, ThemeMetrics,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use std::{env, fs, path::PathBuf};
@@ -82,21 +82,23 @@ fn official_button_examples_geometry_colors_and_activation() {
                         button: Some(button),
                         ..Default::default()
                     };
-                    provider.show_with_tokens(
+                    provider.show_with(
                         ui,
                         ThemeMetrics::NORMAL,
                         tokens(ButtonTokens {
                             default_bg_disabled: Some(Color32::from_black_alpha(26)),
                             ..Default::default()
                         }),
+                        ComponentDefaults::default(),
                         |ui| {
-                            provider.show_with_tokens(
+                            provider.show_with(
                                 ui,
                                 ThemeMetrics::NORMAL,
                                 tokens(ButtonTokens {
                                     dashed_bg_disabled: Some(Color32::from_black_alpha(102)),
                                     ..Default::default()
                                 }),
+                                ComponentDefaults::default(),
                                 |ui| {
                                     ui.horizontal(|ui| {
                                         for button in [

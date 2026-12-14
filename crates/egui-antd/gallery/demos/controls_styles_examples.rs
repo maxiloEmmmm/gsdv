@@ -1,18 +1,20 @@
 use egui::{Color32, Rect, Ui};
 use egui_antd::{
-    Button, CheckboxStyle, ConfigProvider, Input, InputNumberCursor, InputNumberFieldOptions,
-    OtpAppearance, OtpOptions, PasswordOptions, SearchOptions, Size, SwitchOptions, SwitchStyle,
-    Theme, ThemeMetrics, checkbox_with_style, focus_input_number, input_number_field,
-    input_number_optional, input_otp_with, input_password_with, input_search_with, switch_with,
+    Button, CheckboxStyle, ComponentDefaults, ComponentTokens, ConfigProvider, Input,
+    InputNumberCursor, InputNumberFieldOptions, OtpAppearance, OtpOptions, PasswordOptions,
+    SearchOptions, Size, SwitchOptions, SwitchStyle, Theme, ThemeMetrics, checkbox_with,
+    focus_input_number, input_number_field, input_number_optional, input_otp_with,
+    input_password_with, input_search_with, switch_with,
 };
 
 /// Paint the object and checked-dependent checkbox styles.
 pub fn checks(ui: &mut Ui, values: &mut [bool; 2]) -> [Rect; 2] {
     let theme = Theme::current(ui);
-    let object = checkbox_with_style(
+    let object = checkbox_with(
         ui,
         "Object styles",
         &mut values[0],
+        false,
         CheckboxStyle {
             radius: Some(6),
             text: Some(Color32::BLUE),
@@ -25,10 +27,11 @@ pub fn checks(ui: &mut Ui, values: &mut [bool; 2]) -> [Rect; 2] {
     } else {
         theme.muted
     };
-    let function = checkbox_with_style(
+    let function = checkbox_with(
         ui,
         "Function styles",
         &mut values[1],
+        false,
         CheckboxStyle {
             border: Some(theme.warning.normal),
             checked_fill: Some(theme.warning.normal),
@@ -139,25 +142,31 @@ pub fn number_styles(ui: &mut Ui, values: &mut [Option<f64>; 2]) -> [Rect; 2] {
         };
         let label = if index == 0 { "Object" } else { "Function" };
         let rect = ConfigProvider::new(theme)
-            .show_with_metrics(ui, metrics, |ui| {
-                input_number_optional(
-                    ui,
-                    label,
-                    &mut values[index],
-                    f64::NEG_INFINITY..=f64::INFINITY,
-                    InputNumberFieldOptions {
-                        hide_label: true,
-                        width: 200.0,
-                        placeholder: label,
-                        size: Some(if index == 0 {
-                            Size::Middle
-                        } else {
-                            Size::Large
-                        }),
-                        ..Default::default()
-                    },
-                )
-            })
+            .show_with(
+                ui,
+                metrics,
+                ComponentTokens::current(ui),
+                ComponentDefaults::default(),
+                |ui| {
+                    input_number_optional(
+                        ui,
+                        label,
+                        &mut values[index],
+                        f64::NEG_INFINITY..=f64::INFINITY,
+                        InputNumberFieldOptions {
+                            hide_label: true,
+                            width: 200.0,
+                            placeholder: label,
+                            size: Some(if index == 0 {
+                                Size::Middle
+                            } else {
+                                Size::Large
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                },
+            )
             .inner
             .rect;
         ui.add_space(8.0);

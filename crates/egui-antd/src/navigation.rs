@@ -28,9 +28,7 @@ pub use context_menu::*;
 pub use dropdown_state::{DropdownPopupState, dropdown_with_popup_state};
 pub use menu_presentation::*;
 pub use steps::*;
-pub use tabs_panel_state::{
-    TabsPanelState, tabs_with_panel_state, tabs_with_panel_state_and_extras,
-};
+pub use tabs_panel_state::{TabsPanelState, tabs_with_panel_state};
 
 /// Link section names to scroll targets. Example: `anchor(ui, &["Introduction", "Examples"])`.
 pub fn anchor(ui: &mut Ui, sections: &[&str]) -> Option<usize> {
@@ -137,7 +135,11 @@ pub fn dropdown(ui: &mut Ui, label: &str, items: &[&str]) -> Option<usize> {
             trigger: DropdownTrigger::Click,
             ..DropdownOptions::default()
         },
+        None,
+        DropdownSelection::None,
+        None,
     )
+    .item
 }
 
 /// Pointer interaction that opens the dropdown.
@@ -306,28 +308,29 @@ pub fn dropdown_split(
             disabled: options.disabled || options.dropdown.disabled,
             ..options.dropdown
         },
-    );
+        None,
+        DropdownSelection::None,
+        None,
+    )
+    .item;
     (primary, selected)
 }
 
 /// Attach a dropdown to a focusable hit target. Example: `ContextMenu` opens at a right click.
+///
+/// `open: Some(_)` controls visibility from the caller; `None` keeps it in egui memory.
+/// `selection` marks checked items. `render` lays out the popup around the item list:
+/// `Some(&mut |ui, items| { items(ui); divider(ui, None); })`. Read `.item` for the clicked index.
 pub fn dropdown_on(
     ui: &mut Ui,
     trigger: &Response,
     items: &[DropdownItem<'_>],
     options: DropdownOptions,
-) -> Option<usize> {
-    show_dropdown(
-        ui,
-        trigger,
-        items,
-        options,
-        None,
-        DropdownSelection::None,
-        None,
-        None,
-    )
-    .item
+    open: Option<bool>,
+    selection: DropdownSelection<'_>,
+    render: Option<&mut DropdownPopupRender<'_>>,
+) -> DropdownChanges {
+    show_dropdown(ui, trigger, items, options, open, selection, render, None)
 }
 
 /// Caller-owned menu selection.
@@ -371,51 +374,6 @@ pub struct DropdownChanges {
     pub selected: Option<BTreeSet<usize>>,
 }
 
-/// Attach a controlled dropdown. Example: update `open` only when the host accepts `open_change`.
-pub fn dropdown_controlled(
-    ui: &mut Ui,
-    trigger: &Response,
-    items: &[DropdownItem<'_>],
-    options: DropdownOptions,
-    open: bool,
-    selection: DropdownSelection<'_>,
-) -> DropdownChanges {
-    show_dropdown(
-        ui,
-        trigger,
-        items,
-        options,
-        Some(open),
-        selection,
-        None,
-        None,
-    )
-}
-
-/// Draw custom content around the dropdown menu. Call `menu(ui)` at the desired
-/// position inside the popup. Example: render the menu, a divider, and a footer button.
-/// Pass `Some(open)` for caller-owned visibility or `None` for automatic visibility.
-pub fn dropdown_with_popup(
-    ui: &mut Ui,
-    trigger: &Response,
-    items: &[DropdownItem<'_>],
-    options: DropdownOptions,
-    open: Option<bool>,
-    selection: DropdownSelection<'_>,
-    mut render: impl FnMut(&mut Ui, &mut dyn FnMut(&mut Ui)),
-) -> DropdownChanges {
-    show_dropdown(
-        ui,
-        trigger,
-        items,
-        options,
-        open,
-        selection,
-        Some(&mut render),
-        None,
-    )
-}
-
 /// Read a Dropdown's local visibility. Example: opening another portal leaves this value intact.
 fn dropdown_is_open(ui: &Ui, popup_id: Id) -> bool {
     let frame = ui.ctx().cumulative_frame_nr();
@@ -429,7 +387,7 @@ fn clear_dropdown_open(ui: &Ui, popup_id: Id) {
 }
 
 /// Draw custom content and place the original menu inside it.
-type DropdownPopupRender<'a> = dyn FnMut(&mut Ui, &mut dyn FnMut(&mut Ui)) + 'a;
+pub type DropdownPopupRender<'a> = dyn FnMut(&mut Ui, &mut dyn FnMut(&mut Ui)) + 'a;
 
 /// A hierarchical menu drawn inside the anchored dropdown surface.
 struct DropdownTreePopup<'a> {
@@ -1407,27 +1365,9 @@ impl Default for MenuOptions<'_> {
     }
 }
 
-/// Show a menu with floating submenus. Example: a Projects menu opens Reports alongside it.
-pub fn menu_with<'a>(
-    ui: &mut Ui,
-    id: Id,
-    entries: &'a [MenuEntry<'a>],
-    selected_keys: &BTreeSet<String>,
-    options: MenuOptions<'_>,
-) -> MenuChanges<'a> {
-    menu_presented(
-        ui,
-        id,
-        entries,
-        selected_keys,
-        options,
-        MenuPresentation::default(),
-    )
-}
-
 /// Draw a floating menu with component and branch presentation settings.
 /// Example: change the close delay while preserving controlled open keys.
-pub fn menu_presented<'a>(
+pub fn menu_with<'a>(
     ui: &mut Ui,
     id: Id,
     entries: &'a [MenuEntry<'a>],
@@ -1849,30 +1789,9 @@ fn draw_menubar_row(
     }
 }
 
-/// Render a controlled menu and return its requested changes.
-/// Example: accepting `changes.open_keys` expands the submenu on the next frame.
-pub fn inline_menu_with<'a>(
-    ui: &mut Ui,
-    id: Id,
-    entries: &[MenuEntry<'a>],
-    selected_keys: &BTreeSet<String>,
-    open_keys: &BTreeSet<String>,
-    options: InlineMenuOptions,
-) -> MenuChanges<'a> {
-    inline_menu_presented(
-        ui,
-        id,
-        entries,
-        selected_keys,
-        open_keys,
-        options,
-        MenuPresentation::default(),
-    )
-}
-
 /// Render inline or collapsed navigation with custom menu presentation.
 /// Example: hide the tooltips in collapsed navigation.
-pub fn inline_menu_presented<'a>(
+pub fn inline_menu_with<'a>(
     ui: &mut Ui,
     id: Id,
     entries: &[MenuEntry<'a>],
@@ -3039,8 +2958,14 @@ impl<'items> InlineMenu<'items, '_, '_> {
                             .or_else(|| (!item.hide_tooltip_title).then_some(label))
                             .filter(|text| !text.is_empty())
                         {
-                            response =
-                                crate::tooltip_with(response, title, Color32::from_gray(46), popup);
+                            response = crate::tooltip_with(
+                                response,
+                                title,
+                                Color32::from_gray(46),
+                                popup,
+                                crate::PopupBehavior::default(),
+                                None,
+                            );
                         }
                     }
                     self.rows.push((MenuAction::Select(key), response));
@@ -4821,7 +4746,7 @@ fn page_control(
 
 /// Show the hover title used for a numeric page or simple pager. Example: page two of three shows 2/3.
 fn pagination_title(anchor: Response, title: &str) {
-    crate::tooltip_with_behavior(
+    crate::tooltip_with(
         anchor,
         title,
         Color32::from_gray(46),
@@ -5465,28 +5390,9 @@ pub struct TabBarExtras<'a> {
     pub trailing: Option<TabBarSlot<'a>>,
 }
 
-/// Show tabs with a caller-owned active key and list.
-/// Example: `TabEvent::Remove("logs")` lets the caller remove the item and choose a new active key.
-pub fn tabs_with<'a, R>(
-    ui: &mut Ui,
-    items: &[TabItem<'a>],
-    active_key: Option<&str>,
-    options: TabsOptions<'_>,
-    panel: impl FnOnce(&mut Ui, &'a str) -> R,
-) -> (Option<R>, Option<TabEvent<'a>>) {
-    tabs_with_extras(
-        ui,
-        items,
-        active_key,
-        options,
-        TabBarExtras::default(),
-        panel,
-    )
-}
-
 /// Show a controlled tab strip with optional content beside its labels.
 /// Example: provide `TabBarExtras::trailing` to place an action after the overflow button.
-pub fn tabs_with_extras<'a, R>(
+pub fn tabs_with<'a, R>(
     ui: &mut Ui,
     items: &[TabItem<'a>],
     active_key: Option<&str>,
@@ -7487,22 +7393,9 @@ struct CarouselState {
     paused: bool,
 }
 
-/// Draw and control a fixed-size carousel. Example: set `dot_placement` to End for vertical scrolling.
-/// The drawing callback can run for both the outgoing and incoming slides during a transition.
-pub fn carousel_with(
-    ui: &mut Ui,
-    id: Id,
-    count: usize,
-    page: &mut usize,
-    options: CarouselOptions,
-    slide: impl FnMut(&mut Ui, usize),
-) -> Response {
-    carousel_with_command(ui, id, count, page, options, None, slide).0
-}
-
 /// Drive a carousel and read the transition events for this frame.
 /// Example: `Some(CarouselCommand::GoTo { index: 2, animate: false })` displays the third slide.
-pub fn carousel_with_command(
+pub fn carousel_with(
     ui: &mut Ui,
     id: Id,
     count: usize,

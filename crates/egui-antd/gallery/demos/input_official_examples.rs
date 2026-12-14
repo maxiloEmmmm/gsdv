@@ -1,8 +1,8 @@
 use egui::{Color32, Id, Rect, Ui};
 use egui_antd::{
     IconStyle, Input, InputStatus, InputVariant, OfficialIcon, OtpAppearance, OtpOptions,
-    PopupOptions, PopupTrigger, RateOptions, SearchOptions, Size, TextKind, Theme, checkbox, grid,
-    input_otp_with, input_search_with, rate_with, tooltip_with, typography,
+    PopupBehavior, PopupOptions, PopupTrigger, RateOptions, SearchOptions, Size, TextKind, Theme,
+    checkbox, grid, input_otp_with, input_search_with, rate_with, tooltip_with, typography,
 };
 
 /// Render the plain Input example. Example: typing saves the same text the field displays.
@@ -245,6 +245,8 @@ pub fn input_tooltip(ui: &mut Ui, value: &mut String) -> Rect {
             placement: egui::RectAlign::TOP_START,
             ..Default::default()
         },
+        PopupBehavior::default(),
+        None,
     );
     rect
 }

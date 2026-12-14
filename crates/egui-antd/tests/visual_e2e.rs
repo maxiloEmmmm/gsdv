@@ -175,6 +175,7 @@ fn drawer_reopen_preserves_position_and_result() {
                         size: 220.0,
                         ..Default::default()
                     },
+                    egui_antd::DrawerPresentation::default(),
                     |ui| {
                         state.draws += 1;
                         ui.label("Drawer payload");

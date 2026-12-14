@@ -714,6 +714,7 @@ fn workflow_column_progress_row(
                 },
                 ..Default::default()
             },
+            egui_antd::ProgressPresentation::default(),
         );
     }
     response

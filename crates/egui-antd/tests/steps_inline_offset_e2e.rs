@@ -47,6 +47,7 @@ fn harness(width: f32, height: f32) -> Harness<'static, State> {
                         responsive: state.responsive,
                         ..Default::default()
                     },
+                    None,
                 );
                 ui.add_space(25.0);
                 // The prefix describes the test row while keeping the label's measured width identical.
@@ -66,6 +67,7 @@ fn harness(width: f32, height: f32) -> Harness<'static, State> {
                         responsive: state.responsive,
                         ..Default::default()
                     },
+                    None,
                 ) {
                     state.selected = next;
                 }
@@ -178,7 +180,7 @@ fn steps_inline_offset_is_ignored_when_responsive_and_other_modes() {
 /// Preserve click handling when a renderer wraps or replaces a marker in each Steps layout.
 #[test]
 fn steps_custom_markers_wrap_replace_and_activate() {
-    use egui_antd::{StepStatus, steps_with_icon_render};
+    use egui_antd::{StepStatus, steps_with};
     let magenta = Color32::from_rgb(235, 47, 150);
     let mut harness = Harness::builder()
         .with_size([580.0, 360.0])
@@ -212,7 +214,7 @@ fn steps_custom_markers_wrap_replace_and_activate() {
                             },
                         ];
                         let current = state.0[row];
-                        if let Some(next) = steps_with_icon_render(
+                        if let Some(next) = steps_with(
                             ui,
                             &items,
                             current,
@@ -223,7 +225,7 @@ fn steps_custom_markers_wrap_replace_and_activate() {
                                 responsive: false,
                                 ..Default::default()
                             },
-                            |ui, default, info| {
+                            Some(&mut |ui, default, info| {
                                 assert_eq!(info.kind, kind);
                                 assert_eq!(info.active, info.index == current);
                                 assert_eq!(info.item.status, Some(info.status));
@@ -241,7 +243,7 @@ fn steps_custom_markers_wrap_replace_and_activate() {
                                         Color32::from_rgb(82, 196, 26),
                                     );
                                 }
-                            },
+                            }),
                         ) {
                             state.0[row] = next;
                         }

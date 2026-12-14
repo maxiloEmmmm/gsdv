@@ -2163,13 +2163,16 @@ fn select_field_presented(
         ));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
         child.shrink_clip_rect(clip);
+        let tokens = crate::ComponentTokens::current(&child);
         ConfigProvider::new(theme)
-            .show_with_metrics(
+            .show_with(
                 &mut child,
                 ThemeMetrics {
                     focus_outline: false,
                     ..metrics
                 },
+                tokens,
+                crate::ComponentDefaults::default(),
                 |ui| {
                     ui.place(
                         editor,
@@ -3943,11 +3946,12 @@ fn show_cascader(
                                                         node_enabled
                                                             && lazy == BranchLoadState::Ready,
                                                         |ui| {
-                                                            crate::checkbox_mixed(
+                                                            crate::checkbox_with(
                                                                 ui,
                                                                 "",
                                                                 &mut full,
                                                                 check.partial,
+                                                                crate::CheckboxStyle::default(),
                                                             )
                                                             .accessible_name(format!(
                                                                 "Check {}",
@@ -4433,8 +4437,14 @@ fn paint_cascade_search_row(
         let mut full = check.full;
         chosen |= checkbox
             .add_enabled_ui(enabled, |ui| {
-                crate::checkbox_mixed(ui, "", &mut full, check.partial)
-                    .accessible_name(format!("Check {}", result.label))
+                crate::checkbox_with(
+                    ui,
+                    "",
+                    &mut full,
+                    check.partial,
+                    crate::CheckboxStyle::default(),
+                )
+                .accessible_name(format!("Check {}", result.label))
             })
             .inner
             .changed();

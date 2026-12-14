@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, hash::Hash};
 
 use egui::{Color32, Grid, Rect, Shape, Ui, pos2, vec2};
 
-use crate::{Theme, checkbox_mixed};
+use crate::{Theme, checkbox_with};
 
 use super::{
     Table, TableColumn, TableExpansionBehavior, TableSelection, TableSelectionMode, TableState,
@@ -317,9 +317,15 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
         let key = (self.row_key)(row);
         let mut checked = state.selected.contains(&key);
         let name = format!("Select {}", (self.row_label)(row));
-        if checkbox_mixed(ui, "", &mut checked, mixed.contains(&key))
-            .accessible_name(name)
-            .changed()
+        if checkbox_with(
+            ui,
+            "",
+            &mut checked,
+            mixed.contains(&key),
+            crate::CheckboxStyle::default(),
+        )
+        .accessible_name(name)
+        .changed()
         {
             self.apply_tree_check(row, tree, selection, &mut state.selected, checked);
             if !checked {

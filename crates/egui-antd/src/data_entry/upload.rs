@@ -6,7 +6,7 @@ use egui::{
 
 use crate::{
     Button, IconColors, IconPlacement, IconStyle, OfficialIcon, ProgressOptions,
-    ProgressPresentation, ProgressStop, Size, Theme, ThemeMetrics, progress_with_presentation,
+    ProgressPresentation, ProgressStop, Size, Theme, ThemeMetrics, progress_with,
 };
 
 use super::{IncomingUpload, UploadAccept, UploadOptions, UploadSelection};
@@ -871,7 +871,7 @@ fn upload_progress(
         };
         let rect = Rect::from_min_size(rail.min, vec2(rail.width(), height));
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(file.id).max_rect(rect));
-        let response = progress_with_presentation(
+        let response = progress_with(
             &mut child,
             fraction,
             ProgressOptions {

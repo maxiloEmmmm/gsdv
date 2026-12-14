@@ -8,7 +8,7 @@ use egui::{
 };
 
 use crate::{
-    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, checkbox_mixed, pagination,
+    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, checkbox_with, pagination,
 };
 
 use super::{TableFilter, TableSelection, TableSelectionMode, data_text, row_id};
@@ -1063,7 +1063,7 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
             selection.row_control(ui, "Select page", false, &mut all);
             return;
         }
-        let changed = checkbox_mixed(ui, "", &mut all, mixed)
+        let changed = checkbox_with(ui, "", &mut all, mixed, crate::CheckboxStyle::default())
             .accessible_name("Select page")
             .changed();
         if changed {

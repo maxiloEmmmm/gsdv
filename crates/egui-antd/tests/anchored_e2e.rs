@@ -4,11 +4,11 @@ use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, RectAlign, pos2}
 use egui_antd::{
     Button, ColorFormat, ColorPickerOptions, ColorPickerState, ComponentDefaults, ComponentTokens,
     ConfigProvider, DialogAction, DialogClosePlacement, DialogFooter, DialogOptions,
-    DrawerPlacement, DrawerResizeEvent, DrawerResizeOptions, Input, InputVariant, PopupBehavior,
-    PopupOptions, PopupTrigger, Size, TOUR_CENTER, TextKind, Theme, ThemeMetrics, TourAction,
-    TourEvent, TourOptions, TourPresentation, TourStep, color_picker_controlled, drawer_resizable,
-    drawer_with, modal_loading, modal_with, popover_with_behavior, tooltip_content_with,
-    tour_presented, typography,
+    DrawerPlacement, DrawerPresentation, DrawerResizeEvent, DrawerResizeOptions, Input,
+    InputVariant, PopupBehavior, PopupOptions, PopupTrigger, Size, TOUR_CENTER, TextKind, Theme,
+    ThemeMetrics, TourAction, TourEvent, TourOptions, TourPresentation, TourStep,
+    color_picker_controlled, drawer_resizable, drawer_with, modal_loading, modal_with, popover_on,
+    tooltip_content_with, tour_with, typography,
 };
 
 /// Replace the indicators and actions, then use the custom controls to complete the tour.
@@ -33,7 +33,7 @@ fn tour_accepts_custom_indicators_and_actions() {
                 }),
                 ..Default::default()
             };
-            if let Some(event) = tour_presented(
+            if let Some(event) = tour_with(
                 ui.ctx(),
                 ui.make_persistent_id("custom tour"),
                 &mut state.0,
@@ -107,7 +107,7 @@ fn single_tour_centers_its_card_and_places_close_above_its_cover() {
                         egui::vec2(100.0, 40.0),
                     )))
                     .add(Button::primary("Upload"));
-                if let Some(event) = tour_presented(
+                if let Some(event) = tour_with(
                     ui.ctx(),
                     ui.make_persistent_id("centered tour"),
                     &mut state.0,
@@ -216,7 +216,7 @@ fn tour_custom_panel_requests_host_scroll_and_completes() {
                         .clicked()
                         .then_some(TourAction::Next)
                 };
-                *event = tour_presented(
+                *event = tour_with(
                     ui.ctx(),
                     ui.make_persistent_id("scroll tour"),
                     active,
@@ -453,10 +453,19 @@ fn dialog_visibility_callback_waits_for_motion() {
                             "Details",
                             DrawerPlacement::Right,
                             options,
+                            DrawerPresentation::default(),
                             content,
                         );
                     } else {
-                        modal_with(ui.ctx(), id, &mut state.0, "Details", options, content);
+                        modal_with(
+                            ui.ctx(),
+                            id,
+                            &mut state.0,
+                            "Details",
+                            options,
+                            content,
+                            None,
+                        );
                     }
                     if let Some(result) =
                         ui.data_mut(|data| data.remove_temp::<bool>(id.with("callback")))
@@ -522,10 +531,19 @@ fn modal_and_drawer_blur_the_backdrop() {
                             "Details",
                             DrawerPlacement::Right,
                             options,
+                            DrawerPresentation::default(),
                             content,
                         );
                     } else {
-                        modal_with(ui.ctx(), id, &mut state.0, "Details", options, content);
+                        modal_with(
+                            ui.ctx(),
+                            id,
+                            &mut state.0,
+                            "Details",
+                            options,
+                            content,
+                            None,
+                        );
                     }
                 },
                 (false, false),
@@ -586,6 +604,7 @@ fn drawer_shadows_follow_the_exposed_edge() {
                         drawer_motion: false,
                         ..Default::default()
                     },
+                    DrawerPresentation::default(),
                     |_| {},
                 );
             });
@@ -723,7 +742,7 @@ fn hover_keeps_interactive_content_open_until_exit() {
         .build_ui_state(
             |ui, clicks| {
                 let anchor = ui.add(Button::new("Inspect"));
-                popover_with_behavior(
+                popover_on(
                     ui,
                     &anchor,
                     PopupOptions {
@@ -788,6 +807,7 @@ fn modal_restores_trigger_focus_after_keyboard_dismissal() {
                 |ui| {
                     ui.add(Button::new("Change name"));
                 },
+                None,
             );
         },
         false,
@@ -846,8 +866,10 @@ fn nested_modal_routes_input_to_the_top_dialog() {
                                 state.2 += 1;
                             }
                         },
+                        None,
                     );
                 },
+                None,
             );
         },
         (false, false, 0),
@@ -896,12 +918,14 @@ fn dialogs_inherit_disabled_motion() {
                     if ui.add(Button::new("Open details")).clicked() {
                         *open = true;
                     }
-                    ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                    ConfigProvider::new(Theme::LIGHT).show_with(
                         ui,
                         ThemeMetrics {
                             motion: false,
                             ..ThemeMetrics::NORMAL
                         },
+                        ComponentTokens::current(ui),
+                        ComponentDefaults::default(),
                         |ui| {
                             let id = ui.make_persistent_id("no motion dialog");
                             let options = DialogOptions {
@@ -919,10 +943,11 @@ fn dialogs_inherit_disabled_motion() {
                                     "Details",
                                     DrawerPlacement::Right,
                                     options,
+                                    DrawerPresentation::default(),
                                     details,
                                 );
                             } else {
-                                modal_with(ui.ctx(), id, open, "Details", options, details);
+                                modal_with(ui.ctx(), id, open, "Details", options, details, None);
                             }
                         },
                     );
@@ -984,6 +1009,7 @@ fn drawer_accepts_custom_header_and_footer() {
                     }),
                     ..Default::default()
                 },
+                DrawerPresentation::default(),
                 |ui| typography(ui, TextKind::Body, "Some contents..."),
             );
             if let Some(action) = result.and_then(|result| result.action) {
@@ -1032,7 +1058,7 @@ fn primary_tour_reports_finish_and_step_overrides() {
         .with_theme(egui::Theme::Light)
         .build_ui_state(
             |ui, state: &mut (Option<usize>, Option<TourEvent>)| {
-                let action = tour_presented(
+                let action = tour_with(
                     ui.ctx(),
                     ui.make_persistent_id("primary guide"),
                     &mut state.0,
@@ -1129,7 +1155,7 @@ fn provider_sizes_controls_and_restores_outer_defaults() {
     let mut harness = Harness::builder().with_size([580.0, 440.0]).build_ui_state(
         |ui, value: &mut String| {
             let provider = ConfigProvider::new(Theme::LIGHT);
-            provider.show_configured(
+            provider.show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 ComponentTokens::default(),
@@ -1143,7 +1169,7 @@ fn provider_sizes_controls_and_restores_outer_defaults() {
                     ui.add(Button::new("Explicit middle").size(Size::Middle));
                     ui.add(Input::new(value).placeholder("Filled default"))
                         .accessible_name("Filled default");
-                    provider.show_configured(
+                    provider.show_with(
                         ui,
                         ThemeMetrics::NORMAL,
                         ComponentTokens::default(),
@@ -1388,7 +1414,7 @@ fn context_trigger_anchors_once_and_updates_controlled_visibility() {
         .build_ui_state(
             |ui, open| {
                 let anchor = ui.add(Button::new("Document actions"));
-                popover_with_behavior(
+                popover_on(
                     ui,
                     &anchor,
                     PopupOptions {
@@ -1592,7 +1618,7 @@ fn popover_synchronizes_host_visibility_and_closes_from_its_content() {
                         *open = false;
                     }
                 });
-                popover_with_behavior(
+                popover_on(
                     ui,
                     &anchor,
                     PopupOptions {
@@ -1895,7 +1921,7 @@ fn popover_and_popconfirm_keep_actions_after_flipping_both_axes() {
         .build_ui_state(
             |ui, (open, body): &mut (bool, Pos2)| {
                 let anchor = overflow_target(ui, [7.0, 183.0, 68.0]);
-                popover_with_behavior(
+                popover_on(
                     ui,
                     &anchor,
                     PopupOptions {
