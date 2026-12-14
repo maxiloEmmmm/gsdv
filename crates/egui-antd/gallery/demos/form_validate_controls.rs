@@ -372,7 +372,7 @@ fn upload_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, label: &st
                     }
                 };
                 let action = upload
-                    .show_view(ui, view, UploadViewOptions::default())
+                    .show_with(ui, view, UploadViewOptions::default())
                     .action;
                 if !dragger {
                     typography(

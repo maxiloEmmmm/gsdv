@@ -148,7 +148,7 @@ impl Default for UploadPresentation {
 
 impl Upload<'_> {
     /// Scope visibility, progress and clipboard behavior to one upload. Example: `show_list: false` keeps only the trigger visible.
-    pub fn presentation<R>(
+    pub(super) fn presentation<R>(
         &self,
         ui: &mut Ui,
         config: UploadPresentation,
@@ -173,7 +173,7 @@ impl Upload<'_> {
     }
 
     /// Take a pending native clipboard image once. Example: the host wraps the image as an incoming upload.
-    pub fn take_pasted_image(&self, ui: &Ui) -> Option<std::sync::Arc<egui::ColorImage>> {
+    fn take_pasted_image(&self, ui: &Ui) -> Option<std::sync::Arc<egui::ColorImage>> {
         let trigger = ui.data(|data| data.get_temp::<Id>(self.id.with("clipboard-trigger")))?;
         if !self.enabled || !ui.is_enabled() || !ui.memory(|memory| memory.has_focus(trigger)) {
             return None;
@@ -355,25 +355,8 @@ impl Upload<'_> {
         }
     }
 
-    /// Draw the standard Upload button and text list. Example: `upload.show_button(ui, "Click to Upload")`.
-    pub fn show_button(&self, ui: &mut Ui, label: &str) -> Option<UploadAction> {
-        self.show_text_button(ui, label, None, &mut |_| UploadFilePresentation::default())
-    }
-
-    /// Draw the standard Upload button with completed-file downloads. Example: call the host's save dialog by ID.
-    pub fn show_button_with_download(
-        &self,
-        ui: &mut Ui,
-        label: &str,
-        mut download: impl FnMut(Id),
-    ) -> Option<UploadAction> {
-        self.show_text_button(ui, label, Some(&mut download), &mut |_| {
-            UploadFilePresentation::default()
-        })
-    }
-
     /// Lay out the browse control followed by the text list. Example: browse emits `UploadAction::Browse`.
-    fn show_text_button(
+    pub(super) fn show_text_button(
         &self,
         ui: &mut Ui,
         label: &str,

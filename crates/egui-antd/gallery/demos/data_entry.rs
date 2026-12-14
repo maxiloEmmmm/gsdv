@@ -1269,7 +1269,7 @@ fn upload_demo(ui: &mut Ui) {
             image: &image,
         },
     };
-    let output = upload.show_view(
+    let output = upload.show_with(
         ui,
         view,
         UploadViewOptions {

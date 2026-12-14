@@ -856,19 +856,20 @@ fn upload_extra_stays_inline_and_preserves_file_actions() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_extra(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
                         downloadable: true,
+                        file_presentation: Some(&|file| UploadFilePresentation {
+                            extra: Some(if file.status == UploadStatus::Error {
+                                " (650 KB)"
+                            } else {
+                                " (1.2 MB)"
+                            }),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    },
-                    |file| {
-                        Some(if file.status == UploadStatus::Error {
-                            " (650 KB)"
-                        } else {
-                            " (1.2 MB)"
-                        })
                     },
                 );
                 if result.download.is_some() {
@@ -926,26 +927,26 @@ fn upload_renders_custom_icons_and_keeps_file_actions() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_file_presentation(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
+                        file_presentation: Some(&|file| {
+                            if state.0 && file.id == custom_file {
+                                UploadFilePresentation {
+                                    remove_icon: OfficialIcon::find("star", IconStyle::Outlined),
+                                    download_icon: OfficialIcon::find(
+                                        "cloud-download",
+                                        IconStyle::Outlined,
+                                    ),
+                                    ..Default::default()
+                                }
+                            } else {
+                                UploadFilePresentation::default()
+                            }
+                        }),
                         downloadable: true,
                         ..Default::default()
-                    },
-                    |file| {
-                        if state.0 && file.id == custom_file {
-                            UploadFilePresentation {
-                                remove_icon: OfficialIcon::find("star", IconStyle::Outlined),
-                                download_icon: OfficialIcon::find(
-                                    "cloud-download",
-                                    IconStyle::Outlined,
-                                ),
-                                ..Default::default()
-                            }
-                        } else {
-                            UploadFilePresentation::default()
-                        }
                     },
                 );
                 if let Some(UploadAction::Remove(id)) = result.action {
@@ -1055,18 +1056,18 @@ fn upload_item_renderer_keeps_native_actions_and_picture_previews() {
                     enabled: true,
                     options: UploadOptions::default(),
                 };
-                let output = upload.show_view_with_file_presentation(
+                let output = upload.show_with(
                     ui,
                     view,
                     UploadViewOptions {
+                        file_presentation: Some(&|file| UploadFilePresentation {
+                            file_icon: (file.id == file_id)
+                                .then(|| OfficialIcon::find("file-pdf", IconStyle::TwoTone))
+                                .flatten(),
+                            render_item: Some(&render),
+                            ..Default::default()
+                        }),
                         downloadable: true,
-                        ..Default::default()
-                    },
-                    |file| UploadFilePresentation {
-                        file_icon: (file.id == file_id)
-                            .then(|| OfficialIcon::find("file-pdf", IconStyle::TwoTone))
-                            .flatten(),
-                        render_item: Some(&render),
                         ..Default::default()
                     },
                 );
@@ -1156,15 +1157,15 @@ fn upload_text_download_reserves_space_and_dispatches_through_picture_views() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view_with_file_presentation(
+                .show_with(
                     ui,
                     view,
                     UploadViewOptions {
+                        file_presentation: Some(&|_| UploadFilePresentation {
+                            download_text: Some("Download"),
+                            ..Default::default()
+                        }),
                         downloadable: true,
-                        ..Default::default()
-                    },
-                    |_| UploadFilePresentation {
-                        download_text: Some("Download"),
                         ..Default::default()
                     },
                 );
@@ -1235,7 +1236,7 @@ fn upload_retry_routes_the_failed_id_to_the_host() {
                     enabled: true,
                     options: UploadOptions::default(),
                 }
-                .show_view(
+                .show_with(
                     ui,
                     UploadView::Button { label: "Upload" },
                     UploadViewOptions {
@@ -3066,7 +3067,14 @@ fn draw_upload(ui: &mut Ui, state: &mut UploadDemo) {
         enabled: true,
         options: UploadOptions::default(),
     }
-    .show_button(ui, "Click to Upload");
+    .show_with(
+        ui,
+        UploadView::Button {
+            label: "Click to Upload",
+        },
+        UploadViewOptions::default(),
+    )
+    .action;
     match action {
         Some(UploadAction::Browse) => state.browses += 1,
         Some(UploadAction::Remove(id)) => state.files.retain(|file| file.id != id),
@@ -3281,10 +3289,13 @@ fn upload_presentation_routes_paste_without_opening_dialog() {
                     enabled: true,
                     options: UploadOptions::default(),
                 };
-                if matches!(
-                    upload.presentation(
-                        ui,
-                        UploadPresentation {
+                let output = upload.show_with(
+                    ui,
+                    UploadView::Button {
+                        label: "Paste picture",
+                    },
+                    UploadViewOptions {
+                        presentation: UploadPresentation {
                             show_list: state.0,
                             open_file_dialog_on_click: false,
                             pastable: true,
@@ -3294,13 +3305,14 @@ fn upload_presentation_routes_paste_without_opening_dialog() {
                             progress_color: Some(Color32::from_rgb(82, 196, 26)),
                             ..Default::default()
                         },
-                        |upload, ui| upload.show_button_with_download(ui, "Paste picture", |_| {}),
-                    ),
-                    Some(UploadAction::Browse)
-                ) {
+                        downloadable: true,
+                        ..Default::default()
+                    },
+                );
+                if matches!(output.action, Some(UploadAction::Browse)) {
                     state.1 += 1;
                 }
-                if let Some(image) = upload.take_pasted_image(ui) {
+                if let Some(image) = output.pasted_image {
                     state.2 += image.pixels().len();
                 }
             },
@@ -3388,23 +3400,23 @@ fn upload_custom_intake_filters_native_drops_and_paste() {
                         ..Default::default()
                     },
                 }
-                .show_view_with_accept(
+                .show_with(
                     ui,
                     UploadView::Dragger,
                     UploadViewOptions {
+                        accept: Some(UploadAccept {
+                            format: ".png",
+                            filter: UploadAcceptFilter::Custom(&|name, mime| {
+                                name.starts_with("report-")
+                                    || (allow_paste && mime == Some("image/png"))
+                            }),
+                        }),
                         presentation: UploadPresentation {
                             pastable: true,
                             open_file_dialog_on_click: false,
                             ..Default::default()
                         },
                         ..Default::default()
-                    },
-                    UploadAccept {
-                        format: ".png",
-                        filter: UploadAcceptFilter::Custom(&|name, mime| {
-                            name.starts_with("report-")
-                                || (allow_paste && mime == Some("image/png"))
-                        }),
                     },
                 );
                 if let Some(UploadAction::Dropped(selection)) = output.action {

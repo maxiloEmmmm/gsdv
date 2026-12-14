@@ -34,9 +34,9 @@ use egui_antd::{
     FormIssue, FormLayout, FormLayoutOptions, FormPathField, FormPathRule, FormPathSegment,
     FormPathState, FormPresentation, FormTrigger, FormValue, Input, InputNumberFieldOptions,
     InputStatus, InputVariant, PasswordOptions, RadioButtonItem, RadioButtonOptions, Size,
-    TextKind, Theme, ThemeMetrics, checkbox, date_picker, divider, form_paths_with_actions,
-    input_number_field, input_number_optional, input_password_with, radio_buttons, segmented,
-    typography,
+    TextKind, Theme, ThemeMetrics, UploadView, UploadViewOptions, checkbox, date_picker, divider,
+    form_paths_with_actions, input_number_field, input_number_optional, input_password_with,
+    radio_buttons, segmented, typography,
 };
 
 /// Path of the basic form's username.
@@ -1082,12 +1082,16 @@ fn disabled(ui: &mut Ui, id: Id) {
                     enabled: ui.is_enabled(),
                     options: Default::default(),
                 }
-                .show_pictures(
+                .show_with(
                     ui,
-                    "Upload",
-                    egui_antd::UploadPictureLayout::PictureCard,
-                    |_| None,
-                );
+                    UploadView::Pictures {
+                        label: "Upload",
+                        layout: egui_antd::UploadPictureLayout::PictureCard,
+                        image: &|_| None,
+                    },
+                    UploadViewOptions::default(),
+                )
+                .action;
             });
             egui_antd::form_field_with(ui, "Button", false, None, layout, |ui, _, _| {
                 ui.add(Button::new("Button"))

@@ -5,9 +5,9 @@ use egui_antd::{
     Button, ButtonColor, ButtonVariant, CardOptions, Date, DividerOptions, DropdownItem,
     DropdownOptions, FlexItem, FlexOptions, IconStyle, Input, OfficialIcon, OptionItem,
     PopconfirmOptions, SelectMode, SelectOptions, SelectPresentation, Size, SpaceCompactOptions,
-    TextKind, Theme, Upload, UploadAction, card_with, color_picker, date_picker, divider_with,
-    dropdown_on, paint_text, popconfirm_with, radio, select_with, slider, space_compact,
-    space_with, space_with_baselines, tooltip, typography,
+    TextKind, Theme, Upload, UploadAction, UploadView, UploadViewOptions, card_with, color_picker,
+    date_picker, divider_with, dropdown_on, paint_text, popconfirm_with, radio, select_with,
+    slider, space_compact, space_with, space_with_baselines, tooltip, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -186,7 +186,15 @@ fn basic(ui: &mut Ui, state: &mut State) {
                 enabled: true,
                 options: Default::default(),
             };
-            let action = upload.show_button(ui, "Click to Upload");
+            let action = upload
+                .show_with(
+                    ui,
+                    UploadView::Button {
+                        label: "Click to Upload",
+                    },
+                    UploadViewOptions::default(),
+                )
+                .action;
             state.upload += usize::from(matches!(action, Some(UploadAction::Browse)));
         }
         _ => {

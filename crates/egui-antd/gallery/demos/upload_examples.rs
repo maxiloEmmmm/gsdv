@@ -110,7 +110,7 @@ fn max_count(ui: &mut Ui, id: Id, maximum: usize) {
         options,
     };
     let action = upload
-        .show_view(
+        .show_with(
             ui,
             UploadView::Pictures {
                 label: &label,
@@ -161,7 +161,17 @@ fn manual_upload(ui: &mut Ui, id: Id) {
         enabled: true,
         options,
     };
-    state.apply(upload.show_button(ui, "Select File"));
+    state.apply(
+        upload
+            .show_with(
+                ui,
+                UploadView::Button {
+                    label: "Select File",
+                },
+                UploadViewOptions::default(),
+            )
+            .action,
+    );
     if state.choosing && ui.add(Button::new("Select notes.txt")).clicked() {
         state.receive(id, options, &["notes.txt"], UploadStatus::Waiting);
     }
@@ -206,7 +216,17 @@ fn directory_upload(ui: &mut Ui, id: Id) {
         enabled: true,
         options,
     };
-    state.apply(upload.show_button(ui, "Upload Directory"));
+    state.apply(
+        upload
+            .show_with(
+                ui,
+                UploadView::Button {
+                    label: "Upload Directory",
+                },
+                UploadViewOptions::default(),
+            )
+            .action,
+    );
     if state.choosing && ui.add(Button::new("Select reports folder")).clicked() {
         state.receive(
             id,
@@ -230,7 +250,7 @@ fn custom_progress(ui: &mut Ui, id: Id) {
         enabled: true,
         options,
     };
-    let output = upload.show_view(
+    let output = upload.show_with(
         ui,
         UploadView::Button {
             label: "Click to Upload",
