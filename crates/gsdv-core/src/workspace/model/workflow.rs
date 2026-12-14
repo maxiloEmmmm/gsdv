@@ -84,8 +84,10 @@ pub struct WorkflowUiState {
     /// 多选状态所属的 task 文档路径。
     pub step_selection_task_path: Option<PathBuf>,
 }
-/// 将 workflow 层级拼成可复制路径。
-pub fn workflow_copy_path_from_parts(parts: &[String]) -> String {
+/// 将 Agent 目标的层级名拼成提示词里的逻辑路径。
+///
+/// 适用场景：`workflow_agent_logical_path`。例：`["Root", "p", "t"] -> "Root > p > t"`。
+fn logical_path(parts: &[String]) -> String {
     parts.join(" > ")
 }
 
@@ -106,7 +108,7 @@ pub fn workflow_agent_logical_path(
             owner.repo_path.to_string_lossy().replace('\\', "/")
         }];
         if target.kind == data::WorkflowAgentTargetKind::Repo {
-            return Some(workflow_copy_path_from_parts(&parts));
+            return Some(logical_path(&parts));
         }
         let project_id = target.project_id.as_deref()?;
         let project = owner
@@ -115,17 +117,17 @@ pub fn workflow_agent_logical_path(
             .find(|project| project.id == project_id)?;
         parts.push(project.label.clone());
         if target.kind == data::WorkflowAgentTargetKind::Project {
-            return Some(workflow_copy_path_from_parts(&parts));
+            return Some(logical_path(&parts));
         }
         let task_id = target.task_id.as_deref()?;
         let task = project.tasks.iter().find(|task| task.id == task_id)?;
         parts.push(task.label.clone());
         if target.kind == data::WorkflowAgentTargetKind::Task {
-            return Some(workflow_copy_path_from_parts(&parts));
+            return Some(logical_path(&parts));
         }
         let step_id = target.step_id.as_deref()?;
         parts.extend(workflow_step_titles_for_id(&task.steps, step_id)?);
-        return Some(workflow_copy_path_from_parts(&parts));
+        return Some(logical_path(&parts));
     }
     None
 }

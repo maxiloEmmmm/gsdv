@@ -82,7 +82,7 @@ use crate::workspace::workflow::{
     WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget, WorkflowStepNode,
     WorkflowTaskNode, WorkflowTree, workflow_project_state_key, workflow_projects,
     workflow_projects_for_display, workflow_root_missing, workflow_steps_for_display,
-    workflow_tasks_for_display, workflow_trees, workflow_trees_for_display,
+    workflow_tasks_for_display, workflow_trees_for_display,
 };
 use gsdv_core::workspace::agent_slots::AgentSlotId;
 use gsdv_core::workspace::markdown_outline::MarkdownOutlineEntry;

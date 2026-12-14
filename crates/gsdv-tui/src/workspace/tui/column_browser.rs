@@ -4,6 +4,10 @@
 
 use super::*;
 use crate::render::{draw_column_chrome, styled_overlay_text};
+use crate::workspace::workflow::{
+    WorkflowProgress, workflow_copy_path, workflow_selected_project, workflow_selected_task,
+    workflow_selected_tree, workflow_selection_is_busy, workflow_step_node_at_path,
+};
 
 /// 同步 Workflow 当前可见的 Markdown 工作台。
 ///
@@ -22,8 +26,8 @@ pub(super) fn sync_workflow_workbenches(
         return false;
     };
     let mut changed = false;
-    let selected_tree = selected_workflow_tree(tree, Some(target)).unwrap_or(tree);
-    if let Some(task) = selected_workflow_task(selected_tree, Some(target)) {
+    let selected_tree = workflow_selected_tree(tree, Some(target)).unwrap_or(tree);
+    if let Some(task) = workflow_selected_task(selected_tree, Some(target)) {
         let task_editor = state
             .and_then(|state| state.task_editor.as_ref())
             .filter(|editor| editor.task_path == task.path);
@@ -81,10 +85,10 @@ pub(super) fn sync_step_workbench(
     let Some(tree) = state.tree.as_ref() else {
         return false;
     };
-    let tree = selected_workflow_tree(tree, Some(target)).unwrap_or(tree);
+    let tree = workflow_selected_tree(tree, Some(target)).unwrap_or(tree);
     let (task_path, step_path) = match target {
         WorkflowSelectionTarget::Task { task_path } => {
-            let Some(task) = selected_workflow_task(tree, Some(target)) else {
+            let Some(task) = workflow_selected_task(tree, Some(target)) else {
                 return false;
             };
             let editor = state
@@ -119,8 +123,8 @@ pub(super) fn sync_step_workbench(
             step_path,
         } => (task_path, step_path),
     };
-    let Some(step) = selected_workflow_task(tree, Some(target))
-        .and_then(|task| workflow::workflow_step_at_path(&task.steps, step_path))
+    let Some(step) = workflow_selected_task(tree, Some(target))
+        .and_then(|task| workflow_step_node_at_path(&task.steps, step_path))
     else {
         return false;
     };
@@ -180,37 +184,6 @@ pub(super) struct DirectoryBrowser {
     pub content_scroll: usize,
 }
 
-/// Column View 一行的完成统计。
-///
-/// 适用场景：Repo、Project、Task 行背景进度。示例：3/5 -> 60%。
-#[derive(Debug, Clone, Copy, Default)]
-struct Progress {
-    /// 已完成 checkbox 数。
-    done: usize,
-    /// checkbox 总数。
-    total: usize,
-}
-
-impl Progress {
-    /// 返回 0 到 1 的完成比例。
-    ///
-    /// 适用场景：计算背景填充字符数。示例：1/4 -> 0.25。
-    fn ratio(self) -> f32 {
-        if self.total == 0 {
-            0.0
-        } else {
-            self.done as f32 / self.total as f32
-        }
-    }
-
-    /// 判断存在 checkbox 且全部完成。
-    ///
-    /// 适用场景：整行绿色。示例：4/4 -> true。
-    fn complete(self) -> bool {
-        self.total > 0 && self.done == self.total
-    }
-}
-
 /// 绘制 Workflow 的 Repo|Project|Task|Step|工作台 Column View。
 ///
 /// 适用场景：TUI Workflow 一级视图。示例：点击 task 后右侧显示上下工作台。
@@ -233,9 +206,9 @@ pub(super) fn draw_workflow_columns(
         set_base_text(frame, 0, 1, message, size.0.saturating_sub(2));
         return;
     };
-    let selected_tree = selected_workflow_tree(tree, browser.selected.as_ref()).unwrap_or(tree);
-    let selected_project = selected_workflow_project(selected_tree, browser.selected.as_ref());
-    let selected_task = selected_workflow_task(selected_tree, browser.selected.as_ref());
+    let selected_tree = workflow_selected_tree(tree, browser.selected.as_ref()).unwrap_or(tree);
+    let selected_project = workflow_selected_project(selected_tree, browser.selected.as_ref());
+    let selected_task = workflow_selected_task(selected_tree, browser.selected.as_ref());
     let column_width = workflow_column_width(size.0);
     let mut x = 0_u16;
 
@@ -252,8 +225,7 @@ pub(super) fn draw_workflow_columns(
                 WorkflowSelectionTarget::WorkspaceRoot {
                     root_path: repo.root_path.clone(),
                 },
-                workflow_tree_progress(repo),
-                repo.root_path.to_string_lossy().to_string(),
+                repo.progress(),
             )
         })
         .collect::<Vec<_>>();
@@ -279,8 +251,7 @@ pub(super) fn draw_workflow_columns(
                 WorkflowSelectionTarget::Project {
                     root_path: project.root_path.clone(),
                 },
-                workflow_project_progress(project),
-                project.root_path.to_string_lossy().to_string(),
+                project.progress(),
             )
         })
         .collect::<Vec<_>>();
@@ -307,8 +278,7 @@ pub(super) fn draw_workflow_columns(
                     WorkflowSelectionTarget::Task {
                         task_path: task.path.clone(),
                     },
-                    workflow_task_progress(task),
-                    task.path.to_string_lossy().to_string(),
+                    task.progress(),
                 )
             })
             .collect::<Vec<_>>();
@@ -512,13 +482,13 @@ fn draw_workflow_column(
     width: u16,
     height: u16,
     title: &str,
-    rows: &[(String, WorkflowSelectionTarget, Progress, String)],
+    rows: &[(String, WorkflowSelectionTarget, WorkflowProgress)],
     selected: Option<&WorkflowSelectionTarget>,
     tree: &WorkflowTree,
     workspace: Option<&WorkspaceViewData>,
 ) {
     draw_column_chrome(frame, x, width, height, title);
-    for (index, (label, target, progress, copy_path)) in rows
+    for (index, (label, target, progress)) in rows
         .iter()
         .take(usize::from(height.saturating_sub(1)))
         .enumerate()
@@ -533,7 +503,13 @@ fn draw_workflow_column(
             label,
             *progress,
             is_selected,
-            workflow_selection_is_busy(tree, workspace, target),
+            workflow_selection_is_busy(
+                tree,
+                target,
+                workspace
+                    .into_iter()
+                    .flat_map(|ws| ws.busy_workflow_targets()),
+            ),
         );
         hit_regions.push(HitRegion {
             rect: TuiRect {
@@ -545,7 +521,7 @@ fn draw_workflow_column(
             left: Some(HitAction::SelectWorkflow(target.clone())),
             right: Some(HitAction::WorkflowMenu(WorkflowMenuContext {
                 target: target.clone(),
-                copy_path: copy_path.clone(),
+                copy_path: workflow_copy_path(tree, target).unwrap_or_default(),
             })),
         });
     }
@@ -581,7 +557,14 @@ fn draw_step_column(
             label
         );
         let selected = selected == Some(&target);
-        let text = if workflow_selection_is_busy(tree, workspace, &target) {
+        let busy = workflow_selection_is_busy(
+            tree,
+            &target,
+            workspace
+                .into_iter()
+                .flat_map(|ws| ws.busy_workflow_targets()),
+        );
+        let text = if busy {
             format!("{} Busy", clip_text(&text, width.saturating_sub(5)))
         } else {
             text
@@ -614,7 +597,7 @@ fn draw_step_column(
             },
             left: Some(HitAction::SelectWorkflow(target.clone())),
             right: Some(HitAction::WorkflowMenu(WorkflowMenuContext {
-                copy_path: workflow_target_copy_path(&target),
+                copy_path: workflow_copy_path(tree, &target).unwrap_or_default(),
                 target,
             })),
         });
@@ -682,7 +665,7 @@ fn draw_workflow_workbench(
         }
         let step = match browser.selected.as_ref() {
             Some(WorkflowSelectionTarget::Step { step_path, .. }) => {
-                workflow::workflow_step_at_path(&task.steps, step_path)
+                workflow_step_node_at_path(&task.steps, step_path)
             }
             _ => None,
         };
@@ -838,7 +821,7 @@ fn draw_progress_row(
     x: u16,
     width: u16,
     label: &str,
-    progress: Progress,
+    progress: WorkflowProgress,
     selected: bool,
     busy: bool,
 ) {
@@ -914,174 +897,16 @@ fn workflow_column_row_selected(
 ) -> bool {
     match row {
         WorkflowSelectionTarget::WorkspaceRoot { root_path } => {
-            selected_workflow_tree(root, selected).is_some_and(|tree| &tree.root_path == root_path)
+            workflow_selected_tree(root, selected).is_some_and(|tree| &tree.root_path == root_path)
         }
         WorkflowSelectionTarget::Project { root_path } => workflow_trees(root)
-            .find_map(|tree| selected_workflow_project(tree, selected))
+            .find_map(|tree| workflow_selected_project(tree, selected))
             .is_some_and(|project| &project.root_path == root_path),
         WorkflowSelectionTarget::Task { task_path } => workflow_trees(root)
-            .find_map(|tree| selected_workflow_task(tree, selected))
+            .find_map(|tree| workflow_selected_task(tree, selected))
             .is_some_and(|task| &task.path == task_path),
         WorkflowSelectionTarget::Step { .. } => selected == Some(row),
     }
-}
-
-/// 判断 Workflow 目标自身或后代是否存在 Busy Agent。
-///
-/// 适用场景：TUI Repo/Project/Task/Step 行冒泡状态。例：Step Busy -> 上三级均显示 Busy。
-fn workflow_selection_is_busy(
-    tree: &WorkflowTree,
-    workspace: Option<&WorkspaceViewData>,
-    selection: &WorkflowSelectionTarget,
-) -> bool {
-    let Some(binding) = crate::workspace::workflow::workflow_agent_binding(tree, selection) else {
-        return false;
-    };
-    workspace
-        .into_iter()
-        .flat_map(|workspace| workspace.subagents.iter())
-        .filter(|agent| agent.activity == WorkspaceActivity::Busy)
-        .filter_map(|agent| agent.workflow_target.as_ref())
-        .any(|busy| {
-            if busy.repo_path != binding.target.repo_path || busy.repo_id != binding.target.repo_id
-            {
-                return false;
-            }
-            match binding.target.kind {
-                data::WorkflowAgentTargetKind::Repo => true,
-                data::WorkflowAgentTargetKind::Project => {
-                    busy.project_id == binding.target.project_id
-                }
-                data::WorkflowAgentTargetKind::Task => {
-                    busy.project_id == binding.target.project_id
-                        && busy.task_id == binding.target.task_id
-                }
-                data::WorkflowAgentTargetKind::Step => busy == &binding.target,
-                // NMK-only kind; never bound to a Workflow Agent.
-                data::WorkflowAgentTargetKind::Workspace => false,
-            }
-        })
-}
-
-/// 汇总一棵 repo workflow 的 checkbox 进度。
-///
-/// 适用场景：Repo 列。示例：跨 project 汇总所有 task step。
-fn workflow_tree_progress(tree: &WorkflowTree) -> Progress {
-    tree.projects
-        .iter()
-        .fold(Progress::default(), |mut total, project| {
-            let value = workflow_project_progress(project);
-            total.done += value.done;
-            total.total += value.total;
-            total
-        })
-}
-
-/// 汇总 project 的 checkbox 进度。
-///
-/// 适用场景：Project 列。示例：多个 task 合并统计。
-fn workflow_project_progress(project: &WorkflowProjectNode) -> Progress {
-    project
-        .tasks
-        .iter()
-        .fold(Progress::default(), |mut total, task| {
-            let value = workflow_task_progress(task);
-            total.done += value.done;
-            total.total += value.total;
-            total
-        })
-}
-
-/// 汇总 task 的递归 checkbox 进度。
-///
-/// 适用场景：Task 列。示例：父子 step 都计入统计。
-fn workflow_task_progress(task: &WorkflowTaskNode) -> Progress {
-    workflow_steps_progress(&task.steps)
-}
-
-/// 递归汇总 step checkbox。
-///
-/// 适用场景：嵌套 step。示例：一个父项和两个子项 -> total 3。
-fn workflow_steps_progress(steps: &[WorkflowStepNode]) -> Progress {
-    let mut result = Progress::default();
-    for step in steps {
-        if step.checkable {
-            result.total += 1;
-            result.done += usize::from(step.checked);
-        }
-        let children = workflow_steps_progress(&step.children);
-        result.done += children.done;
-        result.total += children.total;
-    }
-    result
-}
-
-/// 按当前 target 定位所属 workflow tree。
-///
-/// 适用场景：选择子 repo 节点后保持正确列上下文。
-fn selected_workflow_tree<'a>(
-    root: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowTree> {
-    let target = target?;
-    workflow_trees(root).find(|tree| workflow_target_in_tree(tree, target))
-}
-
-/// 判断 target 是否属于指定 workflow tree。
-///
-/// 适用场景：跨 repo 路径定位。示例：task path 匹配当前 tree。
-fn workflow_target_in_tree(tree: &WorkflowTree, target: &WorkflowSelectionTarget) -> bool {
-    match target {
-        WorkflowSelectionTarget::WorkspaceRoot { root_path } => &tree.root_path == root_path,
-        WorkflowSelectionTarget::Project { root_path } => tree
-            .projects
-            .iter()
-            .any(|project| &project.root_path == root_path),
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => tree
-            .projects
-            .iter()
-            .flat_map(|project| &project.tasks)
-            .any(|task| &task.path == task_path),
-    }
-}
-
-/// 按当前 target 定位 project。
-///
-/// 适用场景：生成 Task 列。示例：Step target -> 所属 project。
-fn selected_workflow_project<'a>(
-    tree: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowProjectNode> {
-    let target = target?;
-    tree.projects.iter().find(|project| match target {
-        WorkflowSelectionTarget::Project { root_path } => &project.root_path == root_path,
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => {
-            project.tasks.iter().any(|task| &task.path == task_path)
-        }
-        WorkflowSelectionTarget::WorkspaceRoot { .. } => false,
-    })
-}
-
-/// 按当前 target 定位 task。
-///
-/// 适用场景：生成 Step 列和上下工作台。示例：Step target -> 所属 task。
-fn selected_workflow_task<'a>(
-    tree: &'a WorkflowTree,
-    target: Option<&WorkflowSelectionTarget>,
-) -> Option<&'a WorkflowTaskNode> {
-    let task_path = match target? {
-        WorkflowSelectionTarget::Task { task_path }
-        | WorkflowSelectionTarget::Step { task_path, .. } => task_path,
-        WorkflowSelectionTarget::WorkspaceRoot { .. } | WorkflowSelectionTarget::Project { .. } => {
-            return None;
-        }
-    };
-    tree.projects
-        .iter()
-        .flat_map(|project| &project.tasks)
-        .find(|task| &task.path == task_path)
 }
 
 /// 返回 outline node 的稳定 key。
@@ -1104,29 +929,6 @@ fn outline_node_children(node: &OutlineNode) -> Option<&[OutlineNode]> {
     }
 }
 
-/// 返回 Workflow target 的可复制逻辑路径。
-///
-/// 适用场景：Step 右键菜单。示例：task.md#0.1。
-fn workflow_target_copy_path(target: &WorkflowSelectionTarget) -> String {
-    match target {
-        WorkflowSelectionTarget::WorkspaceRoot { root_path }
-        | WorkflowSelectionTarget::Project { root_path } => root_path.to_string_lossy().to_string(),
-        WorkflowSelectionTarget::Task { task_path } => task_path.to_string_lossy().to_string(),
-        WorkflowSelectionTarget::Step {
-            task_path,
-            step_path,
-        } => format!(
-            "{}#{}",
-            task_path.display(),
-            step_path
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(".")
-        ),
-    }
-}
-
 /// 根据终端宽度计算 Workflow 导航列宽。
 ///
 /// 适用场景：保证四列后仍给工作台留空间。示例：160 -> 22。
@@ -1140,3 +942,7 @@ fn workflow_column_width(width: u16) -> u16 {
 fn directory_column_width(width: u16) -> u16 {
     (width.saturating_sub(36) / 4).clamp(14, 24)
 }
+
+#[cfg(test)]
+#[path = "column_browser_test.rs"]
+mod tests;

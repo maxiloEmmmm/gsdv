@@ -1,6 +1,7 @@
 //! TUI 只读 Workflow 浏览器与轻量 Markdown 渲染。
 
 use super::*;
+use crate::workspace::workflow::workflow_step_node_at_path;
 use std::borrow::Cow;
 
 /// TUI Workflow 浏览器的持久帧状态。
@@ -157,23 +158,7 @@ fn selected_step<'a>(
     if task_path != &task.path {
         return None;
     }
-    workflow_step_at_path(&task.steps, step_path)
-}
-
-/// 按索引路径递归查找 step。
-///
-/// 适用场景：解析后的 step tree 使用 Vec 索引作为稳定帧内定位。示例：[0,1] -> 首个父节点第二个子节点。
-pub(super) fn workflow_step_at_path<'a>(
-    steps: &'a [WorkflowStepNode],
-    path: &[usize],
-) -> Option<&'a WorkflowStepNode> {
-    let (first, rest) = path.split_first()?;
-    let step = steps.get(*first)?;
-    if rest.is_empty() {
-        Some(step)
-    } else {
-        workflow_step_at_path(&step.children, rest)
-    }
+    workflow_step_node_at_path(&task.steps, step_path)
 }
 
 /// 返回当前选择对应的完整 Markdown 文档。

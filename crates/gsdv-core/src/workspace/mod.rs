@@ -14,4 +14,3 @@ pub mod palette;
 pub mod remote;
 pub mod terminal_host;
 pub mod terminal_sessions;
-pub mod workflow_paths;
