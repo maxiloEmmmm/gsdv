@@ -45,8 +45,7 @@ fn preview_with_20_pictures_keeps_steady_frames() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "tikzperf",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "tikzperf"}]
     }));
 
     let mut gui = sandbox.launch_wgpu_system_fonts();

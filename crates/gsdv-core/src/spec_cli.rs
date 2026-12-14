@@ -258,7 +258,7 @@ async fn spec_branch(base: &Path, repo: &Repo) -> Result<String, String> {
         .await
         .ok()
         .flatten();
-    crate::nmk_target::pick_default(declared.as_deref(), None, origin.as_deref())
+    crate::nmk_target::pick_default(declared.as_deref(), origin.as_deref())
         .map_err(|error| error.to_string())
 }
 

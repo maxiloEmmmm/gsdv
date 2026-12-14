@@ -444,7 +444,6 @@ impl WorkspaceRuntime {
                 head: run.head.clone(),
                 tested_tree: Some(tree),
                 conflict: false,
-                legacy_base: None,
             },
         );
         change.merges.insert(

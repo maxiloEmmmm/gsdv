@@ -1,7 +1,6 @@
 //! 目标分支、仓库默认分支与规格分支的解析（NMK 多仓库，设计 2.4 / 3.4，G2=c+a，G12=a）。
 //!
-//! 优先级：step 的 `目标分支：` > 仓库 root.md 的 `目标分支：` > 迁移根仓库的旧主干（legacy）>
-//! `refs/remotes/origin/HEAD` > 报错。只读本地引用，从不联网；git 走 `nmk_git` 的隔离封装。
+//! 优先级：step 的 `目标分支：` > 仓库 root.md 的 `目标分支：` > `refs/remotes/origin/HEAD` > 报错。只读本地引用，从不联网；git 走 `nmk_git` 的隔离封装。
 
 use std::path::Path;
 
@@ -17,7 +16,7 @@ const HEADS_PREFIX: &str = "refs/heads/";
 /// 拿不到分支的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetError {
-    /// 文档没写、没有旧主干、`origin/HEAD` 也没设置。
+    /// 文档没写、`origin/HEAD` 也没设置。
     NoDefault,
     /// 本地与 `origin/<b>` 都没有这个分支。
     Missing(String),
@@ -48,31 +47,25 @@ pub enum Local {
     Created,
 }
 
-/// 仓库默认分支：root.md 声明 > legacy 旧主干 > `origin/HEAD` > `NoDefault`。
+/// 仓库默认分支：root.md 声明 > `origin/HEAD` > `NoDefault`。
 ///
-/// 适用场景：规格分支（每个仓库的 `gsdv-spec` 以它为准）、step 没写目标分支时的目标。例：`(repo, None, None)` 且 origin/HEAD -> origin/main
+/// 适用场景：规格分支（每个仓库的 `gsdv-spec` 以它为准）、step 没写目标分支时的目标。例：`(repo, None)` 且 origin/HEAD -> origin/main
 /// -> `Ok("main")`。
-pub async fn default_branch(
-    repo: &Path,
-    root_decl: Option<&str>,
-    legacy: Option<&str>,
-) -> Result<String, TargetError> {
-    if let Some(branch) = root_decl.or(legacy) {
+pub async fn default_branch(repo: &Path, root_decl: Option<&str>) -> Result<String, TargetError> {
+    if let Some(branch) = root_decl {
         return Ok(branch.to_owned());
     }
-    pick_default(None, None, origin_head(repo).await?.as_deref())
+    pick_default(None, origin_head(repo).await?.as_deref())
 }
 
-/// 已取到的事实里选默认分支（同步，UI drain 里用缓存的 `origin/HEAD`）：root.md 声明 > legacy > origin/HEAD。
+/// 已取到的事实里选默认分支（同步，UI drain 里用缓存的 `origin/HEAD`）：root.md 声明 > origin/HEAD。
 ///
-/// 例：`(None, Some("main"), Some("dev"))` -> `Ok("main")`；`(None, None, None)` -> `Err(NoDefault)`。
+/// 例：`(Some("main"), Some("dev"))` -> `Ok("main")`；`(None, None)` -> `Err(NoDefault)`。
 pub fn pick_default(
     root_decl: Option<&str>,
-    legacy: Option<&str>,
     origin_head: Option<&str>,
 ) -> Result<String, TargetError> {
     root_decl
-        .or(legacy)
         .or(origin_head)
         .map(str::to_owned)
         .ok_or(TargetError::NoDefault)
@@ -102,16 +95,15 @@ pub async fn origin_head(repo: &Path) -> Result<Option<String>, TargetError> {
 
 /// 目标分支：step 声明优先，否则取仓库默认分支。
 ///
-/// 例：`(repo, Some("release/3.2"), Some("main"), None)` -> `Ok("release/3.2")`。
+/// 例：`(repo, Some("release/3.2"), Some("main"))` -> `Ok("release/3.2")`。
 pub async fn target(
     repo: &Path,
     step_decl: Option<&str>,
     root_decl: Option<&str>,
-    legacy: Option<&str>,
 ) -> Result<String, TargetError> {
     match step_decl {
         Some(branch) => Ok(branch.to_owned()),
-        None => default_branch(repo, root_decl, legacy).await,
+        None => default_branch(repo, root_decl).await,
     }
 }
 

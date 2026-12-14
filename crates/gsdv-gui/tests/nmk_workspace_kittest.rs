@@ -16,7 +16,7 @@ use std::path::Path;
 
 /// Restore the NMK canvas of a three-repo workspace and read its rows.
 ///
-/// Example: store with m1 + m2, a held c1 for m2, a handoff to the Fav task -> canvas shows
+/// Example: store with m1, a held c1 for m1, a handoff to the Fav task -> canvas shows
 /// `Workspace orbitws` above `coord`, `Coordination` and `Handoff` on fav, only `M1`, a
 /// `Continue` in the pending list; clicking the workspace row lists `svc-b` / `svc-c` with
 /// `0/2` / `1/2` steps, `No spec`, `Default branch`, `No default branch`, `Coordination nodes`;
@@ -43,13 +43,13 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     );
     let task_n = "n-root-r001-p001-t001";
     let nmk = json!({
-        "enabled": true, "git_native": true,
-        "managers": {"m1": "M1", "m2": "M2"},
+        "enabled": true,
+        "managers": {"m1": "M1"},
         "changes": {
-            // Held for the older M2: the merge into m1 must carry the hold along.
-            "c1": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m2", "kind": "development",
+            // M1's own work on c1 is held.
+            "c1": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m1", "kind": "development",
                    "text": "Delete button", "workers": [], "results": {}, "reviews": [],
-                   "blocks": [{"id": 7, "action": {"work": {"agent": "m2"}}, "reason": "Wait for svc-b", "since": 0}]},
+                   "blocks": [{"id": 7, "action": {"work": {"agent": "m1"}}, "reason": "Wait for svc-b", "since": 0}]},
             "c2": {"source_n": "n-root-r001-p001-t002-dddddd", "manager": "m1", "kind": "development",
                    "text": "Probe work", "workers": ["k1"], "dispatch_rounds": {"k1": 0},
                    "results": {}, "reviews": [], "blocks": []},
@@ -103,20 +103,7 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         },
     );
 
-    // 2. One M: the older M2 is merged into m1, hold included; pending list and M1 together.
-    wait_for(&mut gui, "ledger with m1 only", 30, |_| {
-        let nmk = sandbox.read_store()["workspaces"][0]["nmk"].clone();
-        let managers: Vec<String> = nmk["managers"]
-            .as_object()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        (managers == ["m1"] && nmk["changes"]["c1"]["manager"] == "m1").then_some(nmk)
-    });
-    let nmk = sandbox.read_store()["workspaces"][0]["nmk"].clone();
-    assert_eq!(
-        nmk["changes"]["c1"]["blocks"][0]["action"]["work"]["agent"],
-        "m1"
-    );
+    // 2. One M: the pending list and the M1 tab together.
     // The pending list names the hold under m1 (`c1 m1 的工作被挡：Wait for svc-b`).
     wait_for(&mut gui, "pending list and the M1 tab", 30, |h| {
         let held = texts(h)
@@ -125,11 +112,6 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         (held && find(h, "Continue").is_some() && find_exact(h, "M1", 0.0..1560.0).is_some())
             .then_some(())
     });
-    assert!(
-        find_exact(&gui, "M2", 0.0..1560.0).is_none(),
-        "an M2 is still painted"
-    );
-
     // 3. The workspace row opens the aggregate in the work pane.
     let ws_row = find(&gui, "Workspace orbitws").expect("workspace row");
     click(&mut gui, ws_row.center());

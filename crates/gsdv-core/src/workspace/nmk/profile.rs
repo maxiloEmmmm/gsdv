@@ -66,7 +66,6 @@ fn work_source(state: &NmkState, id: &str, change: &NmkChange, worker: &str) -> 
     }
     if let Some(delivery) = change.deliveries.get(worker) {
         return Some(FileSource::Commits {
-            base: delivery.legacy_base.clone(),
             head: delivery.head.clone(),
         });
     }

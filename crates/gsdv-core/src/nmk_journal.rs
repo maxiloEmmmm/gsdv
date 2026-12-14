@@ -77,9 +77,6 @@ pub enum NmkEvent {
     NotReady,
     /// Prerequisites completed; M was told which waiting parts it may dispatch now.
     Released,
-    /// A scheduler was removed: the one-time merge into the single M (2.13) moved its work
-    /// to m1.
-    ManagerDeleted,
     /// The trunk moved to a new commit (squash of a change), with old and new heads.
     TrunkAdvance,
     /// A spec load found the branch rewritten by the user (`git pull --rebase`, reset): the head
@@ -105,14 +102,8 @@ pub enum NmkEvent {
     Continue,
     /// A gate or landing Suite run was queued or finished (change, purpose, verdict).
     Suite,
-    /// An older pause of NMK because the shared checkout left the trunk ended.
-    TrunkSwitched,
-    /// The one-time migration of a v1 ledger to branches ran.
-    Migrated,
     /// A repo, project or task N told its running descendant Ns about a document change.
     Notify,
-    /// Open changes an ancestor N had submitted for a step moved to the step's N (round 7).
-    SourceMoved,
     /// M told another step's N about a defect found while working on one of its changes.
     Report,
     /// An N asked the N of another document to change it (`request`, O-14).
@@ -185,7 +176,6 @@ impl NmkEvent {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::SessionProvider => "session_provider",
-            Self::ManagerDeleted => "manager_deleted",
             Self::TrunkAdvance => "trunk_advance",
             Self::TrunkRewritten => "trunk_rewritten",
             Self::TrunkMoved => "trunk_moved",
@@ -196,10 +186,7 @@ impl NmkEvent {
             Self::Unblock => "unblock",
             Self::Continue => "continue",
             Self::Suite => "suite",
-            Self::TrunkSwitched => "trunk_switched",
-            Self::Migrated => "migrated",
             Self::Notify => "notify",
-            Self::SourceMoved => "source_moved",
             Self::Report => "report",
             Self::Request => "request",
             Self::AutoContinue => "auto_continue",

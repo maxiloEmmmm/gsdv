@@ -13,10 +13,10 @@ mod block;
 pub mod coord;
 mod dispatch;
 mod draft;
+mod git_check;
 mod guard;
 mod lane;
 mod mailbox;
-mod migrate;
 mod nodes;
 mod plan_spec;
 mod probe;
@@ -142,10 +142,8 @@ pub enum RuntimeEvent {
     ),
     /// The user clicked [Continue] on a block item: (workspace, change, item ID).
     ContinueBlock(PathBuf, String, u64),
-    /// The git check of a workspace (and its one-time migration) finished.
-    GitChecked(PathBuf, Box<migrate::GitChecked>),
-    /// Background cleanup of legacy Git data after persisting the migrated ledger.
-    MigrationCleaned(PathBuf, Result<(), String>),
+    /// The git check of a workspace finished: Ok, or the reason NMK pauses with.
+    GitChecked(PathBuf, Result<(), String>),
     /// The on-demand look at lane heads and repositories' uncommitted paths.
     ReposProbed(PathBuf, probe::RepoProbe),
     /// The git check of a K's branch for `result` finished; the caller is answered now.
@@ -410,10 +408,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::ContinueBlock(path, change, id) => {
                 self.nmk_continue_clicked(&path, &change, id)
             }
-            RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, *checked),
-            RuntimeEvent::MigrationCleaned(path, outcome) => {
-                self.nmk_migration_cleaned(&path, outcome)
-            }
+            RuntimeEvent::GitChecked(path, checked) => self.nmk_git_checked(&path, checked),
             RuntimeEvent::ReposProbed(path, probe) => self.nmk_repos_probed(&path, probe),
             RuntimeEvent::ResultChecked(check) => self.nmk_result_checked(*check),
             RuntimeEvent::SubmitChecked(check) => self.nmk_submit_checked(*check),

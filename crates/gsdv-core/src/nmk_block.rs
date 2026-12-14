@@ -7,7 +7,7 @@
 //! of them is released by itself, except the last once that K's session registers, and a hold
 //! that names what it waits for (`depend`, or M's `block` whose reason names one change or one
 //! decision): once that change lands, or that decision is answered or withdrawn (O-53).
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 /// The held action of a change; continuing redoes exactly this once.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -44,11 +44,7 @@ pub struct NmkBlock {
     /// What this hold waits for (`depend`, O-25 / O-53): when that change lands, or that
     /// decision is answered or withdrawn, gsdv continues the hold once by itself, e.g.
     /// Some(Change("c7")), Some(Decision("d24")); None for holds only the user releases.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "wait_target"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<WaitTarget>,
 }
 
@@ -71,26 +67,6 @@ impl WaitTarget {
             Self::Change(id) | Self::Decision(id) => id,
         }
     }
-}
-
-/// Read `waits_for`: the tagged form, or a plain change ID from ledgers before O-53.
-/// Example: `"c7"` -> Some(Change("c7")); `{"decision":"d24"}` -> Some(Decision("d24")).
-fn wait_target<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<WaitTarget>, D::Error> {
-    /// Both shapes `waits_for` was written in.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        /// Before O-53 a hold could only wait for a change, e.g. "c7".
-        Change(String),
-        /// The tagged form.
-        Target(WaitTarget),
-    }
-    Ok(
-        Option::<Stored>::deserialize(reader)?.map(|stored| match stored {
-            Stored::Change(id) => WaitTarget::Change(id),
-            Stored::Target(target) => target,
-        }),
-    )
 }
 
 /// Keep at most one item per action, e.g. a second refusal of c84's landing updates the first.

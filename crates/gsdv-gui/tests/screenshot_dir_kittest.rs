@@ -25,7 +25,7 @@ fn screenshot_shortcut_saves_beside_the_store() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": workspace, "agent_kind": "codex", "selected_file": "README.md"}]
+        "workspaces": [{"path": workspace, "agent_kind": "codex"}]
     }));
     let shots = sandbox.store.parent().unwrap().join("screenshots");
     let old_dir = std::env::current_dir()

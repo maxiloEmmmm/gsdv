@@ -329,7 +329,7 @@ begin
   }
   api_task_n = "n-#{Xxh3.hex('orbit-api')}-01zp-cmyr-qtqw"
   deploy_task_n = "n-#{Xxh3.hex('infra/orbit-deploy')}-fztu-x59z-zkbe"
-  nmk = {enabled: true, git_native: true, multi_repo: true, managers: {m1: 'M1'},
+  nmk = {enabled: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'common 字段'}, k2: {manager: 'm1', label: 'api 标签'},
                    k3: {manager: 'm1', label: 'cli 标签'}},
          changes: changes, land_queue: ['c3'],
@@ -573,7 +573,7 @@ begin
   # 另起一个 gsdv（自己的 store），台账只有已合入的 c1。
   @store = File.join(root, 'store-landed', 'store.json')
   FileUtils.mkdir_p(File.dirname(@store), mode: 0o700)
-  landed = {enabled: true, git_native: true, multi_repo: true, managers: {m1: 'M1'},
+  landed = {enabled: true, managers: {m1: 'M1'},
             changes: {c1: change(release_n, '1.0 线 404', reviews: accepted,
                                  base: {repo: 'orbit-api', branch: 'release/1.0'}, landed_at: now - 3_600_000)}}
   File.write(@store, {active: 0, language: 'english', theme_mode: 'light', rail_collapsed: false,

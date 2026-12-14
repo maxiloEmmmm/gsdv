@@ -1,15 +1,12 @@
-//! What NMK is busy with while agents wait after a start (the git check, the one-time
-//! migration to branches, the first landing and trial rebuild), shown in the TUI and GUI
-//! status area until it is done.
+//! What NMK is busy with while agents wait after a start (the git check, the first landing
+//! and trial rebuild), shown in the TUI and GUI status area until it is done.
 use super::data::AppLanguage;
 
-/// Kind of startup work, e.g. the one-time migration to branches.
+/// Kind of startup work, e.g. the git check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupStep {
     /// The shared checkout is a git repository on its trunk, every start.
     GitCheck,
-    /// Open v1 deliveries and trees become branches, once.
-    Migration,
     /// Squashing a change accepted before the restart into the trunk.
     Landing,
     /// Rebuilding the trial worktree after the restart.
@@ -17,15 +14,12 @@ pub enum StartupStep {
 }
 
 impl StartupStep {
-    /// Caption in the app language, e.g. (Migration, Chinese) -> "把未验收的变更转成分支".
+    /// Caption in the app language, e.g. (Landing, Chinese) -> "把已验收的变更合入目标分支".
     fn caption(self, language: AppLanguage) -> &'static str {
         match (self, language) {
             (Self::GitCheck, AppLanguage::English) => "Checking git",
             (Self::GitCheck, AppLanguage::Chinese) => "检查 git",
             (Self::GitCheck, AppLanguage::Japanese) => "git を確認中",
-            (Self::Migration, AppLanguage::English) => "Moving open changes to branches",
-            (Self::Migration, AppLanguage::Chinese) => "把未验收的变更转成分支",
-            (Self::Migration, AppLanguage::Japanese) => "未承認の変更をブランチへ移行中",
             (Self::Landing, AppLanguage::English) => "Landing accepted changes",
             (Self::Landing, AppLanguage::Chinese) => "把已验收的变更合入目标分支",
             (Self::Landing, AppLanguage::Japanese) => "承認済みの変更を主幹へ反映中",
@@ -50,7 +44,7 @@ pub struct StartupTask {
 }
 
 impl StartupTask {
-    /// One status line, e.g. "NMK startup · Moving open changes to branches · c70/k8 (3/7) · agents wait".
+    /// One status line, e.g. "NMK startup · Landing accepted changes · c70 (3/7) · agents wait".
     pub fn text(&self, language: AppLanguage) -> String {
         let (prefix, wait) = match language {
             AppLanguage::English => ("NMK startup", "agents wait"),

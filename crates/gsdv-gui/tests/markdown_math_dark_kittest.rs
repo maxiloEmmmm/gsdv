@@ -31,8 +31,7 @@ fn dark_mode_formula_ink_follows_the_text_color() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "dark", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "mathdark",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "mathdark"}]
     }));
 
     let mut gui = sandbox.launch_wgpu_system_fonts();

@@ -35,9 +35,6 @@ fn chinese_text(source: &'static str) -> &'static str {
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv 以你的身份提交已验收的变更：请先在 git 中设置 user.name 和 user.email（git config --global user.name …），再在 M 中确认恢复。"
         }
-        "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M." => {
-            "workspace 仓库处于 detached HEAD。请检出 NMK 之前使用的分支，再在 M 中确认恢复。"
-        }
         "Awaiting reply" => "待确认",
         "Confirm recovery" => "确认恢复",
         "Workspace paused" => "工作区已暂停",
@@ -774,9 +771,6 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv は検収済みの変更をあなたとしてコミットします。git で user.name と user.email を設定し（git config --global user.name …）、M で復旧を確認してください。"
-        }
-        "The workspace repository is on a detached HEAD. Check out the branch NMK worked on, then confirm recovery in M." => {
-            "workspace のリポジトリが detached HEAD です。NMK が使っていたブランチをチェックアウトし、M で復旧を確認してください。"
         }
         "Awaiting reply" => "返信待ち",
         "Confirm recovery" => "復旧を確認",

@@ -209,8 +209,7 @@ fn typst_component_downloads_verifies_and_installs() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "typstdl",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "typstdl"}]
     }));
 
     // 1. Tampered archive: signed manifest of the good archive, one byte of the archive flipped.

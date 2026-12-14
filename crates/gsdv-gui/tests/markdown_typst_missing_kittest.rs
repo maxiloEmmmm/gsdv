@@ -38,8 +38,7 @@ fn preview_shows_typst_not_installed_notice() {
     sandbox.write_store(&json!({
         "active": 0, "rail_collapsed": false, "theme_mode": "light", "language": "english",
         "runtime_settings": {"remote_server_enabled": false, "pomodoro_enabled": false},
-        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "typstmissing",
-                        "selected_file": "README.md"}]
+        "workspaces": [{"path": ws, "agent_kind": "codex", "agent_id": "typstmissing"}]
     }));
 
     let mut gui = sandbox.launch_wgpu();

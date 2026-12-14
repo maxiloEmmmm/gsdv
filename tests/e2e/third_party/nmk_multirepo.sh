@@ -540,7 +540,7 @@ begin
     git(aapi, 'commit', '-q', '--allow-empty', '-m', 'declare the default branch')
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: aws, agent_kind: 'claude', nmk: {managers: {m1: 'M1'}}}]}.to_json)
     env = ['env', '-i', "HOME=#{@home}", "PATH=#{abin}:#{ENV.fetch('PATH')}", "TMPDIR=#{aroot}",
            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
            'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'NMK_FIXTURE_PLAIN_TURNS=1', 'GSDV_NMK_TICK_MS=200',
@@ -656,7 +656,7 @@ begin
     prepo.('gamma', 'g1r1', 'pg01.app', {'tg01.task-app.md' => "# app\n\n#{pstep.(' ', 'gs0001', 'Gamma 一')}#{pstep.('x', 'gs0002', 'Gamma 二')}"})
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: pws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
     penv = ['env', '-i', "HOME=#{@home}", "PATH=#{pbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{proot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
@@ -813,7 +813,7 @@ begin
     end
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         nmk_defaults: {agent: 'codex'},
-                        workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, git_native: true, managers: {m1: 'M1'}}}]}.to_json)
+                        workspaces: [{path: wws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
     wenv = ['env', '-i', "HOME=#{@home}", "PATH=#{wbin}:#{ENV.fetch('PATH')}", "TMPDIR=#{wroot}",
             "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
             'NMK_FIXTURE_TYPED_USER_ITEMS=1', 'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
@@ -1241,7 +1241,7 @@ begin
   legacy_rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{legacy_thread}.jsonl")
   FileUtils.mkdir_p(File.dirname(legacy_rollout))
   File.write(legacy_rollout, {type: 'event_msg', payload: {type: 'user_message', message: '[NMK] d8 待处理'}}.to_json + "\n")
-  nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
+  nmk = {enabled: true, managers: {m1: 'M1'},
          inactive_codex_sessions: {frank: {'n-ws' => legacy_thread}},
          continue_sessions: {'k77' => '01a25cf5-0000-4000-8000-0000000dead0'}}
   # 主 Agent 是 Claude（普通 agent 的 ok 走 UserPromptSubmit hook）；N/M/K 用 Codex 桩（done 走 rollout）。
@@ -1255,8 +1255,9 @@ begin
          'GSDV_NMK_CONNECT_TIMEOUT_SECS=3', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=claude'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
-  @nmk_dir = until_true('journal folder missing') do
-    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  # 空台账启动时还没有事件可记：以规格检出目录找到工作区的 NMK 目录。
+  @nmk_dir = until_true('NMK folder missing') do
+    Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).map { |f| File.dirname(f) }.first
   end
 
   # 1. 非 git 顶层；有声明的 6 个仓库各有一份规格检出（只含 gsdv-spec），orbit-worker 没有。
@@ -1265,7 +1266,6 @@ begin
     until_true("#{name} spec checkout missing") { Dir.glob(File.join(@nmk_dir, 'spec', "#{name}-*", 'gsdv-spec')).first }
   end
   fail('orbit-worker got a spec checkout without a default branch') if Dir.glob(File.join(@nmk_dir, 'spec', 'orbit-worker-*')).any?
-  until_true('ledger not converted to lanes') { registry['multi_repo'] }
   # 台账没有任何变更：进入 N:M:K 视图、git 检查与规格检出都完成后，M 不启动（按需）。
   until_true('git check still running') { !screen.include?('Checking git') }
   sleep 2

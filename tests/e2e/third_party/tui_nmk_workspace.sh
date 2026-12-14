@@ -150,14 +150,13 @@ begin
   edges = JSON.parse(graph).fetch('edges').select { |edge| edge['kind'] == 'ref' }
   abort "fixture references did not resolve: #{graph}" unless edges.size == 2
 
-  # The ledger of an older store: M2 owns a K and the open change of dddddd, which is held.
+  # The ledger: M1 owns a K and the open change of dddddd, which is held.
   dn = 'n-root-r001-p001-t002-dddddd'
-  change = {source_n: dn, manager: 'm2', kind: 'development', text: 'Delete button',
+  change = {source_n: dn, manager: 'm1', kind: 'development', text: 'Delete button',
             workers: [], results: {}, reviews: [],
-            blocks: [{id: 7, action: {work: {agent: 'm2'}}, reason: 'Wait for svc-b', since: 0}]}
-  nmk = {enabled: true, git_native: true, managers: {m1: 'M1', m2: 'M2'},
-         workers: {k1: {manager: 'm2', label: 'Old K'}}, changes: {c1: change},
-         assignments: {dn => 'm2'}}
+            blocks: [{id: 7, action: {work: {agent: 'm1'}}, reason: 'Wait for svc-b', since: 0}]}
+  nmk = {enabled: true, managers: {m1: 'M1'},
+         workers: {k1: {manager: 'm1', label: 'Old K'}}, changes: {c1: change}}
   File.write(@store, {active: 0, language: 'chinese', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
   env = ['env', '-i', "HOME=#{tmp}/home", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{tmp}",
@@ -180,18 +179,7 @@ begin
   capture('tui-workspace-row')
   puts 'PASS the workspace row sits above the Repo level and the coordination task shows 协同 1/2'
 
-  # 2. The single M: the older M2 is merged into m1 once, with its K and change.
-  until_true('M2 merged into m1') do
-    ledger = registry
-    ledger['managers'].keys == ['m1'] && ledger.dig('workers', 'k1', 'manager') == 'm1' &&
-      ledger.dig('changes', 'c1', 'manager') == 'm1' && !ledger.key?('assignments')
-  end
-  abort 'no manager_deleted row for m2' unless journal.any? { |r| r['ev'] == 'manager_deleted' && r['agent'] == 'm2' }
-  until_true('M2 tab still painted') { !screen.include?('M2') }
-  abort 'the merged hold still names m2' unless registry.dig('changes', 'c1', 'blocks', 0, 'action', 'work', 'agent') == 'm1'
-  puts 'PASS an older second M is merged into m1 (change, K) and journaled as manager_deleted'
-
-  # 3. No scheduler menus: neither the canvas nor a node offers to create or assign one.
+  # 2. No scheduler menus: neither the canvas nor a node offers to create or assign one.
   x, y = at('[…]')
   click(x, y, 0)
   frame = until_true('canvas menu') { text = screen; text if text.include?('NMK 设置') }
@@ -206,7 +194,7 @@ begin
   sleep 0.5
   puts 'PASS no New / Assign / Delete scheduler entries remain'
 
-  # 4. Opening the workspace node shows the aggregate in the work pane.
+  # 3. Opening the workspace node shows the aggregate in the work pane.
   x, y = at(row)
   click(x, y, 0)
   frame = until_true('workspace aggregate') do
@@ -223,7 +211,7 @@ begin
   capture('tui-workspace-summary')
   puts 'PASS the workspace aggregate lists repo steps / open changes / blocks and the coordination node'
 
-  # 5. The workspace N: no node of its own, hands the coordination task over.
+  # 4. The workspace N: no node of its own, hands the coordination task over.
   x, y = at(row, cells(row) + 1)
   click(x, y, 0)
   ok, reply = invoke('n-ws', 'submit', 'smoke', 'check')
@@ -262,7 +250,7 @@ begin
   until_true('the long task handoff stayed') { registry.dig('handoffs', long_n).nil? }
   puts 'PASS O-56: a long task title keeps 10 cells next to its handoff mark in a narrow column'
 
-  # 6. Opening the task N delivers the handoff in its first digest; the mark goes away.
+  # 5. Opening the task N delivers the handoff in its first digest; the mark goes away.
   x, y = at('fav >_', cells('fav '))
   click(x, y, 0)
   messages = File.join(@providers, Digest::SHA256.hexdigest(task_n) + '.messages')
@@ -271,7 +259,7 @@ begin
   until_true('handoff mark gone') { screen.lines.none? { |l| l.include?('fav >_') && l.include?('交接') } }
   puts 'PASS the task N gets the handoff once when opened and the 交接 mark disappears'
 
-  # 7. The task N sees its direct parts; the single M reports a companion change to a repo.
+  # 6. The task N sees its direct parts; the single M reports a companion change to a repo.
   ok, view = invoke(task_n, 'show')
   parts = view['parts'] if ok
   abort "show has no parts: #{view}" unless parts&.size == 2

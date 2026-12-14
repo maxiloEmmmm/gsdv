@@ -644,7 +644,6 @@ impl WorkspaceController {
         let nmk = Some(crate::workflow_load::NmkLoad {
             engaged,
             dir: crate::nmk_worktree::workspace_dir(&slot.data.path),
-            legacy: slot.data.nmk.legacy_defaults(),
             known_heads,
         });
         let request = crate::workflow_load::LoadRequest {

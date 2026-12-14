@@ -63,7 +63,7 @@ impl WorkspaceRuntime {
         let (workspace, view) = (&slot.data, slot.nmk.get_or_insert_default());
         let path = workspace.path.clone();
         let state = &workspace.nmk;
-        // The git check (and migration) may still rebuild trees; it resumes every K when done.
+        // Trees wait for the git check; it resumes every K when done.
         // The first workflow load names the change's repository and target branch; it resumes
         // the waiting Ks too.
         if view.awaiting_tree(worker) || !view.git_ready || !view.facts.loaded {
@@ -195,7 +195,7 @@ impl WorkspaceRuntime {
             return Some(branch.clone());
         }
         let name = if !change.branches.is_empty() {
-            nmk_branch::legacy_name(change_id, worker, true)
+            nmk_branch::further_worker_name(change_id, worker)
         } else {
             let node = self.nmk_requirement(index, change.target());
             let lane = node.and_then(|node| self.nmk_node_lane(index, node).ok());

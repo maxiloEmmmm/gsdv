@@ -96,8 +96,8 @@ begin
     File.write(project + '/root.md', "# Desktop\n")
     File.write(project + '/t001.task-navigation.md', "# Navigation\n\n## [ ]aaaaaa Keyboard\n")
   end
-  # Fourteen Ks wrap into three rows at 240 columns; an older store's M2 owns nothing and stays
-  # until the workspace resumes (the one-time merge into m1 runs then).
+  # Fourteen Ks wrap into three rows at 240 columns; a second manager M2 (a ledger entry the
+  # UI only shows) owns nothing.
   # The workspace is paused, so no click may start an agent unless it means to.
   workers = (1..14).to_h { |i| ["k#{i}", {manager: 'm1', label: "Worker#{i}"}] }
   nmk = {enabled: !git_entry, managers: {m1: 'M1', m2: 'M2'}, workers: workers, changes: {},
@@ -129,7 +129,6 @@ begin
     git.call('switch','-q','main')
     File.write(lockfile,"user edit\n")
     nmk.delete(:environment_pause)
-    nmk[:git_native] = true
     base = {manager:'m1', kind:'development', text:'Work', workers:[], results:{}}
     nmk[:changes][:c4] = base.merge(source_n:KEYBOARD_N, workers:['k1'], results:{k1:'Ready'},
       branches:{k1:'nmk/c4'}, base:{repo:'', branch:'main'}, merges:{k1:{integrated:{files:['Cargo.lock']}}},
@@ -465,7 +464,7 @@ begin
   until_true('opened N did not close') { screen.include?('M2') && !screen.include?('ignores typed text') }
   puts 'PASS typed text on the Workflow creates no scheduler and keeps the pause'
 
-  # 6. One M per workspace: the older M2's menu offers no scheduler deletion either.
+  # 6. One M per workspace: M2's menu offers no scheduler deletion either.
   x, y = at('M2')
   click(x, y, 2)
   frame = until_true('M2 menu did not open') { text = screen; text if text.include?('┌ Quick actions') }
@@ -486,7 +485,7 @@ begin
   reply_store = File.join(tmp, 'reply-store', 'store.json')
   FileUtils.mkdir_p([File.dirname(reply_store), File.join(tmp, 'reply-providers')])
   change = {source_n: KEYBOARD_N, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: []}
-  nmk = {enabled: true, managers: {m1: 'M1', m2: 'M2'},
+  nmk = {enabled: true, managers: {m1: 'M1'},
          changes: {c1: change},
          decisions: {d1: {source_n: KEYBOARD_N, manager: 'm1', change_id: 'c1', question: 'Which key opens search?', answer: nil}}}
   File.write(reply_store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -527,7 +526,7 @@ begin
   typed = File.join(providers, Digest::SHA256.hexdigest(ROOT_N) + '.stdin')
   abort "typing after done reached the upper terminal: #{File.read(typed)}" if File.exist?(typed)
   ledger = registry
-  # The resumed workspace merged the older M2 into m1 once; typing created nothing.
+  # Typing created no scheduler.
   abort "typing created a scheduler: #{ledger['managers']}" unless ledger['managers'].keys == %w[m1]
   # F7 closes the reply pane; the upper terminal takes the input again.
   tmux('send-keys', '-t', 'menu:0.0', 'F7')

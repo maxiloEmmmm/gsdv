@@ -58,29 +58,23 @@ fn cloned() -> (PathBuf, PathBuf) {
     (root.clone(), root.join("clone"))
 }
 
-/// 优先级：step 声明 > root.md 声明 > legacy > origin/HEAD。
+/// 优先级：step 声明 > root.md 声明 > origin/HEAD。
 #[test]
-fn target_prefers_documents_then_legacy_then_origin_head() {
+fn target_prefers_documents_then_origin_head() {
     let (root, clone) = cloned();
     run(async {
-        assert_eq!(default_branch(&clone, None, None).await.unwrap(), "main");
+        assert_eq!(default_branch(&clone, None).await.unwrap(), "main");
         assert_eq!(
-            default_branch(&clone, None, Some("trunk")).await.unwrap(),
-            "trunk"
-        );
-        assert_eq!(
-            default_branch(&clone, Some("develop"), Some("trunk"))
-                .await
-                .unwrap(),
+            default_branch(&clone, Some("develop")).await.unwrap(),
             "develop"
         );
         assert_eq!(
-            target(&clone, Some("release/3.2"), Some("develop"), Some("trunk"))
+            target(&clone, Some("release/3.2"), Some("develop"))
                 .await
                 .unwrap(),
             "release/3.2"
         );
-        assert_eq!(target(&clone, None, None, None).await.unwrap(), "main");
+        assert_eq!(target(&clone, None, None).await.unwrap(), "main");
     });
     let _ = fs::remove_dir_all(root);
 }
@@ -93,7 +87,7 @@ fn default_branch_reads_symbolic_origin_head_only() {
     git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
     run(async {
         assert_eq!(
-            default_branch(&root, None, None).await,
+            default_branch(&root, None).await,
             Err(TargetError::NoDefault)
         );
     });
@@ -106,7 +100,7 @@ fn default_branch_reads_symbolic_origin_head_only() {
         ],
     );
     run(async {
-        assert_eq!(default_branch(&root, None, None).await.unwrap(), "trunk");
+        assert_eq!(default_branch(&root, None).await.unwrap(), "trunk");
     });
     let _ = fs::remove_dir_all(root);
 }

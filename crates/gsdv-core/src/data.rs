@@ -719,9 +719,6 @@ struct StoreFile {
     rail_collapsed: Option<bool>,
     #[serde(default)]
     focus_filter_enabled: bool,
-    /// Legacy spotlight membership migrated to priority level 2 on load.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    spotlight_agent_ids: BTreeSet<String>,
     /// Stable Agent ids mapped to priority levels 1 through 3.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     spotlight_agents: BTreeMap<String, u8>,
@@ -752,9 +749,6 @@ struct StoredWorkspace {
     #[serde(default)]
     nmk: super::nmk_model::NmkState,
     path: String,
-    /// 旧版 SSH Remote Workspace 标记，仅用于一次性删除整条记录。
-    #[serde(default, rename = "remote", skip_serializing)]
-    legacy_remote: Option<serde_json::Value>,
     /// 本地 Outline 面板的 workspace 级持久折叠状态。
     #[serde(default)]
     outline_panel_collapsed: bool,
@@ -779,42 +773,10 @@ struct StoredWorkspace {
     agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
-    #[serde(default, skip_serializing)]
-    selected_file: Option<String>,
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "deserialize_center_mode_option"
-    )]
-    center_mode: Option<CenterMode>,
     #[serde(default = "default_true")]
     markdown_outline_collapsed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attached_outline_dirs: Vec<PathBuf>,
-}
-
-/// 读取历史 center mode：旧 store 里的 `recent` 与 `terminal`（终端已不是中心视图）都按 Agent 载入。
-///
-/// 例：`"terminal" -> Some(Agent)`；`"editor" -> Some(Editor)`。
-fn deserialize_center_mode_option<'de, D>(deserializer: D) -> Result<Option<CenterMode>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<String>::deserialize(deserializer)?;
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    match value.as_str() {
-        "agent" => Ok(Some(CenterMode::Agent)),
-        "terminal" => Ok(Some(CenterMode::Agent)),
-        "editor" => Ok(Some(CenterMode::Editor)),
-        "preview" => Ok(Some(CenterMode::Preview)),
-        "recent" => Ok(Some(CenterMode::Agent)),
-        _ => Err(serde::de::Error::unknown_variant(
-            &value,
-            &["agent", "terminal", "editor", "preview"],
-        )),
-    }
 }
 
 /// Default-on boolean used for UI panels that should start collapsed.
@@ -828,9 +790,6 @@ struct SubagentFile {
     /// Subagents that belong to one workspace.
     #[serde(default)]
     subagents: Vec<SubagentViewData>,
-    /// Legacy visible Agent columns for this workspace.
-    #[serde(default)]
-    columns: Vec<AgentColumnViewData>,
     /// Visible Agent rows for this workspace.
     #[serde(default)]
     rows: Vec<AgentRowViewData>,
@@ -848,8 +807,7 @@ struct OutlineFavoritesFile {
 }
 
 pub fn load_initial_gui_data(default_agent_kind: AgentKind) -> InitialGuiData {
-    let mut stored = load_store();
-    remove_legacy_remote_workspaces(&mut stored);
+    let stored = load_store();
     let workspaces = stored
         .workspaces
         .into_iter()
@@ -881,9 +839,6 @@ pub fn load_initial_gui_data(default_agent_kind: AgentKind) -> InitialGuiData {
     };
 
     let mut spotlight_agents = stored.spotlight_agents;
-    for agent_id in stored.spotlight_agent_ids {
-        spotlight_agents.entry(agent_id).or_insert(2);
-    }
     for level in spotlight_agents.values_mut() {
         *level = (*level).clamp(1, 3);
     }
@@ -1289,7 +1244,6 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
         StoredWorkspace {
             nmk: load_store().closed_nmk.remove(&path).unwrap_or_default(),
             path: path.to_string_lossy().to_string(),
-            legacy_remote: None,
             outline_panel_collapsed: false,
             focused: false,
             agent_kind: Some(agent_kind),
@@ -1301,8 +1255,6 @@ pub fn new_workspace(path: PathBuf, agent_kind: AgentKind) -> WorkspaceViewData 
             helix_work_dir: None,
             agent_id: None,
             session_id: None,
-            selected_file: None,
-            center_mode: None,
             markdown_outline_collapsed: true,
             attached_outline_dirs: Vec::new(),
         },
@@ -1348,7 +1300,6 @@ pub(crate) fn save_workspace_store_and_defaults(
         active: (!workspaces.is_empty()).then_some(active.min(workspaces.len().saturating_sub(1))),
         rail_collapsed: Some(rail_collapsed),
         focus_filter_enabled,
-        spotlight_agent_ids: BTreeSet::new(),
         spotlight_agents: spotlight_agents.clone(),
         spotlight_rank_mode,
         default_agent_kind: existing_store.default_agent_kind,
@@ -1363,7 +1314,6 @@ pub(crate) fn save_workspace_store_and_defaults(
             .map(|workspace| StoredWorkspace {
                 nmk: workspace.nmk.clone(),
                 path: workspace.path.to_string_lossy().to_string(),
-                legacy_remote: None,
                 outline_panel_collapsed: workspace.outline_panel_collapsed,
                 focused: workspace.focused,
                 agent_kind: Some(workspace.agent_kind),
@@ -1381,11 +1331,6 @@ pub(crate) fn save_workspace_store_and_defaults(
                 helix_work_dir: normalize_stored_agent_work_dir(workspace.helix_work_dir.clone()),
                 agent_id: Some(workspace.agent_id.clone()),
                 session_id: workspace.session_id.clone(),
-                selected_file: workspace
-                    .selected_file
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().to_string()),
-                center_mode: Some(workspace.center_mode),
                 markdown_outline_collapsed: workspace.markdown_outline_collapsed,
                 attached_outline_dirs: workspace.attached_outline_dirs.clone(),
             })
@@ -1416,7 +1361,6 @@ pub fn save_workspace_subagents(workspace: &WorkspaceViewData) {
             .filter(|subagent| subagent.workflow_target.is_none())
             .cloned()
             .collect(),
-        columns: Vec::new(),
         rows: workspace.agent_rows.clone(),
         focus: workspace.agent_focus,
     };
@@ -1621,20 +1565,13 @@ fn load_workspace_agent_layout(
             subagent
         })
         .collect::<Vec<_>>();
-    let rows = if file.rows.is_empty() {
-        vec![AgentRowViewData {
-            columns: file.columns,
-            height_weight: default_agent_row_height_weight(),
-            collapsed: false,
-        }]
-    } else {
-        file.rows
-    };
-    let (rows, focus) = normalize_agent_rows(rows, file.focus, &subagents);
+    let (rows, focus) = normalize_agent_rows(file.rows, file.focus, &subagents);
     (subagents, rows, focus)
 }
 
-/// Builds the compatibility single-row Agent layout for legacy sidecars.
+/// Builds the default single-row Agent layout: one column with Main, then every subagent.
+///
+/// Example: [s1] -> [row [column "main" [Main, s1]]].
 fn default_agent_rows(subagents: &[SubagentViewData]) -> Vec<AgentRowViewData> {
     let mut tabs = Vec::with_capacity(subagents.len() + 1);
     tabs.push(AgentColumnSlot::Main);
@@ -1849,14 +1786,9 @@ fn build_workspace(
 ) -> WorkspaceViewData {
     let agent_kind = stored.agent_kind.unwrap_or(default_agent_kind);
     let agent_id = stored.agent_id.unwrap_or_else(|| new_agent_id(&path));
-    let stored_selected_file = stored
-        .selected_file
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|selected| selected_file_exists(&path, selected));
     let attached_outline_dirs = normalize_attached_outline_dirs(stored.attached_outline_dirs);
     let outline = build_outline(&path, &attached_outline_dirs);
-    let selected_file = stored_selected_file.or_else(|| first_markdown_file(&outline));
+    let selected_file = first_markdown_file(&outline);
     let session_id = stored.session_id.clone();
     let memo = load_workspace_memo(&path);
     let outline_favorites = load_workspace_outline_favorites(&path);
@@ -1887,8 +1819,8 @@ fn build_workspace(
         subagents,
         agent_rows,
         agent_focus,
-        center_mode: stored.center_mode.unwrap_or(CenterMode::Agent),
-        previous_center_mode: stored.center_mode.unwrap_or(CenterMode::Agent),
+        center_mode: CenterMode::Agent,
+        previous_center_mode: CenterMode::Agent,
         selected_file,
         outline,
         outline_favorites,
@@ -1897,18 +1829,6 @@ fn build_workspace(
         markdown_outline_collapsed: stored.markdown_outline_collapsed,
         memo,
     }
-}
-
-fn selected_file_exists(project_root: &Path, selected: &Path) -> bool {
-    if selected.is_absolute() {
-        return selected.is_file();
-    }
-    if let Some(rest) = selected.strip_prefix(HOME_OUTLINE_ROOT).ok()
-        && let Some(home) = home_dir()
-    {
-        return home.join(rest).is_file();
-    }
-    project_root.join(selected).is_file()
 }
 
 /// Builds the initial visible outline tree for one workspace.
@@ -2471,49 +2391,6 @@ pub fn write_file_atomic(path: &Path, content: impl AsRef<[u8]>) -> std::io::Res
         let _ = fs::remove_file(&tmp);
     }
     result
-}
-
-/// 删除旧版 SSH Remote Workspace，并把清理结果立即写回主 store。
-///
-/// 适用场景：升级到仅支持本地 Workspace 的版本。
-/// 示例：`[local, remote, local] -> [local, local]`。
-fn remove_legacy_remote_workspaces(store: &mut StoreFile) {
-    if !store
-        .workspaces
-        .iter()
-        .any(|workspace| workspace.legacy_remote.is_some())
-    {
-        return;
-    }
-
-    let old_active = store.active.unwrap_or_default();
-    let mut new_active = 0;
-    let mut retained = Vec::with_capacity(store.workspaces.len());
-    for (index, workspace) in std::mem::take(&mut store.workspaces)
-        .into_iter()
-        .enumerate()
-    {
-        if workspace.legacy_remote.is_some() {
-            continue;
-        }
-        if index <= old_active {
-            new_active = retained.len();
-        }
-        retained.push(workspace);
-    }
-    store.workspaces = retained;
-    store.active = (!store.workspaces.is_empty()).then_some(new_active);
-
-    // 触发条件：store 中存在旧 SSH 配置。
-    // 不能只在内存过滤：否则下次启动仍会反复解析密码等废弃数据。
-    // 防止回归：Remote Workspace 凭据继续残留在磁盘。
-    let _guard = store_write_guard();
-    let Some(path) = gsdv_store_path() else {
-        return;
-    };
-    if let Ok(content) = serde_json::to_string_pretty(store) {
-        let _ = write_file_atomic(&path, &content);
-    }
 }
 
 /// Serializes whole-store read-modify-write updates inside the app process.

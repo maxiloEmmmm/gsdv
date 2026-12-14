@@ -35,8 +35,6 @@ pub struct NmkLoad {
     pub engaged: bool,
     /// 工作区自管目录 `<store>/nmk/<ws-hash>`；没有（测试里没设 store）时退回读仓库目录。
     pub dir: Option<PathBuf>,
-    /// 迁移根仓库的旧主干（台账 `legacy_trunks`），例：`{"": "main"}`。
-    pub legacy: BTreeMap<PathBuf, String>,
     /// 上一次装入的加载看到的（规格分支，分支头）（`SpecFacts::spec_branches` / `spec_heads`），用来识别
     /// 用户改写了分支（O-66）；还没有装入过时取检出记录的提交。例：`{"core/orbit-api": ("main", "2fec66c…")}`。
     pub known_heads: BTreeMap<PathBuf, (String, String)>,
@@ -173,9 +171,6 @@ pub async fn load(request: LoadRequest) -> Loaded {
             // 规格分支与 NMK 开关无关（普通 agent 的 add-step 也写它）：只解析，不建检出。
             if let Ok(branch) = crate::nmk_target::pick_default(
                 facts.dir_decl.as_deref(),
-                nmk.as_ref()
-                    .and_then(|nmk| nmk.legacy.get(&repo.rel))
-                    .map(String::as_str),
                 origin_heads.get(&repo.rel).map(String::as_str),
             ) {
                 spec_branches.insert(repo.rel.clone(), branch);
@@ -194,7 +189,6 @@ pub async fn load(request: LoadRequest) -> Loaded {
         let decl = facts.checkout_decl.clone().or(facts.dir_decl.clone());
         let branch = match crate::nmk_target::pick_default(
             decl.as_deref(),
-            nmk.legacy.get(&repo.rel).map(String::as_str),
             origin_heads.get(&repo.rel).map(String::as_str),
         ) {
             Ok(branch) => branch,
