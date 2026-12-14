@@ -75,7 +75,7 @@ impl std::fmt::Debug for DiagramViews {
 }
 
 impl DiagramViews {
-    /// 按新解析的 blocks 同步：标识不变的保留；被改动的块（[`inherit`] 认出的同一块）沿用旧的浏览状态与绘制缓存
+    /// 按新解析的 blocks 同步：标识不变的保留；被改动的块（[`markdoc::fence::pair_blocks`] 认出的同一块）沿用旧的浏览状态与绘制缓存
     /// （新几何到达时过渡），交互状态与重排结果作废；消失的丢弃。返回块集合是否变化。
     ///
     /// 示例：`[a, b]` -> 编辑 b 成 b' -> `[a, b']`，b' 拿到 b 的缩放、位置与 GPU 缓存，选中清空。
@@ -87,7 +87,7 @@ impl DiagramViews {
         if order == self.order {
             return false;
         }
-        for (new, old) in inherit(&self.order, &order) {
+        for (new, old) in markdoc::fence::pair_blocks(&self.order, &order) {
             if let Some(view) = self.views.remove(&old) {
                 self.views.insert(
                     new,
@@ -220,38 +220,6 @@ impl DiagramViews {
         self.caches.insert(id, cache);
         self.caches.get_mut(&id).expect("刚放入")
     }
-}
-
-/// 块身份（与 TUI `pair_blocks` 同一规则）：新旧都有的标识是锚点，把文档切成段；没配上的新块在同一段（前面的
-/// 锚点数相同）里找同语言、还没配过的第 k 个旧块。返回（新标识，旧标识）对。
-///
-/// 为什么：块源码一变标识就变；锚点之间消失了几个、又出现了几个同语言块，就是这几个块被改写了。在别处插入
-/// 段落、图表或另一种语言的图不影响配对；在锚点之间新插入同语言块时，旧块都还在，新块按首次显示画。
-///
-/// 示例：旧 `[(a, G6), (m, Mermaid), (b, G6)]`，新 `[(a, G6), (m', Mermaid), (b', G6)]` ->
-/// `[(m', m), (b', b)]`；新 `[(c, G6), (a, G6), (b', G6)]`（前面插入 c、改了 b）-> `[(b', b)]`。
-pub(crate) fn inherit(old: &[(u64, DiagramLang)], new: &[(u64, DiagramLang)]) -> Vec<(u64, u64)> {
-    // 没配上的块：（所在段 = 前面的锚点数，语言，标识）。
-    let gaps = |blocks: &[(u64, DiagramLang)], other: &[(u64, DiagramLang)]| {
-        let mut anchors = 0usize;
-        let mut out = Vec::new();
-        for (id, lang) in blocks {
-            if other.iter().any(|(seen, _)| seen == id) {
-                anchors += 1;
-            } else {
-                out.push((anchors, *lang, *id));
-            }
-        }
-        out
-    };
-    let mut free = gaps(old, new);
-    let mut out = Vec::new();
-    for (gap, lang, id) in gaps(new, old) {
-        if let Some(at) = free.iter().position(|(g, l, _)| *g == gap && *l == lang) {
-            out.push((id, free.remove(at).2));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

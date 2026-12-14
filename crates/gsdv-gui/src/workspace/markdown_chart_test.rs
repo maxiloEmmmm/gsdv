@@ -139,7 +139,7 @@ fn sync_drops_removed_blocks() {
     assert_eq!(charts.ids().len(), 1);
     assert!(charts.sync(&markdown_preview::parse("# Only text\n")));
     assert!(charts.ids().is_empty());
-    assert!(charts.entries.is_empty());
+    assert!(charts.blocks.entries.is_empty());
 }
 
 #[test]
@@ -484,7 +484,7 @@ fn chart_image_requests_are_loaded_once_and_provided_to_the_chart() {
     assert!(charts.finish_image("pic.png", Ok(image)));
     let (_, commands, _) = render_once(&blocks, &mut charts);
     assert!(load_image_commands(&commands).is_empty());
-    let ChartBody::Ready(chart) = &charts.entries[&id].body else {
+    let ChartBody::Ready(chart) = &charts.blocks.entries[&id].body else {
         panic!("chart not ready");
     };
     assert!(chart.chart.image_sources().is_empty());
@@ -506,7 +506,7 @@ fn rebuilt_chart_reuses_loaded_images_and_failed_sources_are_not_retried() {
     let dark: Arc<str> = Arc::from("#111111");
     let source = charts.begin_prepare(id, &dark).unwrap();
     charts.apply_prepared(id, &dark, PreparedChart::build(&source, &dark));
-    let ChartBody::Ready(chart) = &charts.entries[&id].body else {
+    let ChartBody::Ready(chart) = &charts.blocks.entries[&id].body else {
         panic!("chart not ready");
     };
     assert!(chart.chart.core().images().has("pic.png"));

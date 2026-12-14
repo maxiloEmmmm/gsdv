@@ -32,7 +32,7 @@
 //!   新图后按同一块宽度挑档、建好过渡一起送回，drain 里只 `set_tween`。起点过期（期间换了档或又换过一次
 //!   几何）时，新旧几何都在 [`SYNC_TWEEN_PRIMS`] 个图元以内的小图在 UI 线程重建过渡，大图直接换。
 //! - 块身份：围栏块 id 由内容决定，改了内容 id 就变。新旧块按"锚点分段内、同语言的第 k 个未配对块"配对
-//!   （[`pair_blocks`]），配上的沿用旧状态与动画器。
+//!   （[`markdoc::fence::pair_blocks`]），配上的沿用旧状态与动画器。
 //! - 时钟：块在上一帧画出才算可见（`begin_frame` 清、绘制时标），[`DiagramBlocks::next_frame`] 只为可见块
 //!   安排唤醒；滚出视口、面板收起、切走预览 / 工作台后不推进、不唤醒。没有动画时零额外帧，帧率受 `--fps`。
 //!   宽度变了换档时直接换成新档的静态画面（不做 Layout 过渡）。
@@ -42,7 +42,7 @@ use crate::workspace::diagram::{DiagramError, DiagramLang};
 use crate::workspace::markdown_diagram::is_diagram_fence;
 
 use ::diagram::term::TermDiagram;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use termchart::source::{Dep, Origin};
 use termchart::{Input as ChartInput, Key as ChartKey};
@@ -664,37 +664,6 @@ fn pick(sizes: &Sizes, width: u16) -> Option<(usize, (u16, u16), bool)> {
     Some((i, size, false))
 }
 
-/// 新旧围栏块配对（块身份跨源码变化保持）：两边都有的 id 是锚点；没配上的新块在同一段（前面的锚点数
-/// 相同）里找同语言、还没配过的第 k 个旧块。返回 新 id -> 旧 id。
-///
-/// 示例：旧 `[A, B]`、新 `[A, B']`（B 改了内容）-> `{B': B}`；旧 `[A, B]`、新 `[N, A, B]` -> 空（N 是新块）；
-/// 旧 `[m1]`（mermaid）、新 `[g1]`（g6）-> 空。
-fn pair_blocks(old: &[(u64, DiagramLang)], new: &[(u64, DiagramLang)]) -> HashMap<u64, u64> {
-    let old_ids: HashSet<u64> = old.iter().map(|(id, _)| *id).collect();
-    let new_ids: HashSet<u64> = new.iter().map(|(id, _)| *id).collect();
-    // 每个未配对块所在的段：它前面的锚点个数。
-    let gaps = |blocks: &[(u64, DiagramLang)], other: &HashSet<u64>| {
-        let mut anchors = 0usize;
-        let mut out = Vec::new();
-        for (id, lang) in blocks {
-            if other.contains(id) {
-                anchors += 1;
-            } else {
-                out.push((anchors, *lang, *id));
-            }
-        }
-        out
-    };
-    let mut free = gaps(old, &new_ids);
-    let mut pairs = HashMap::new();
-    for (gap, lang, id) in gaps(new, &old_ids) {
-        if let Some(at) = free.iter().position(|(g, l, _)| *g == gap && *l == lang) {
-            pairs.insert(id, free.remove(at).2);
-        }
-    }
-    pairs
-}
-
 /// 一个工作台里的全部图块。
 #[derive(Default)]
 pub(super) struct DiagramBlocks {
@@ -705,7 +674,7 @@ pub(super) struct DiagramBlocks {
 }
 
 impl DiagramBlocks {
-    /// 按文档里的围栏块同步：新块等待构建，消失的丢弃；内容被改动的块按 [`pair_blocks`] 认回旧块，沿用旧图、
+    /// 按文档里的围栏块同步：新块等待构建，消失的丢弃；内容被改动的块按 [`markdoc::fence::pair_blocks`] 认回旧块，沿用旧图、
     /// 浏览状态与动画器直到新结果到达（编辑时不闪），新结果从当前画面过渡过去。返回块集合是否变化。
     pub(super) fn sync(&mut self, sources: &[markdoc::fence::FencedSource]) -> bool {
         let blocks: Vec<_> = sources
@@ -726,7 +695,9 @@ impl DiagramBlocks {
             .iter()
             .map(|block| (block.id, lang_of(&block.info)))
             .collect();
-        let pairs = pair_blocks(&old, &new);
+        let pairs: HashMap<u64, u64> = markdoc::fence::pair_blocks(&old, &new)
+            .into_iter()
+            .collect();
         for block in blocks {
             if self.entries.contains_key(&block.id) {
                 continue;
