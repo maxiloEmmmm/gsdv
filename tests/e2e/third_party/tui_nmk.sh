@@ -464,9 +464,9 @@ begin
     defaults=screen
     # Global defaults, one row per role: Codex model and effort, then Claude model and effort.
     %w[N M].each do |role|
-      abort "wrong #{role} defaults" unless defaults.lines.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh\b.*opus-5\.5\s+high\b/) }
+      abort "wrong #{role} defaults" unless defaults.lines.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh\b.*claude-opus-5-5\s+high\b/) }
     end
-    abort 'wrong K defaults' unless defaults.lines.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high\b.*opus-5\.5\s+high\b/) }
+    abort 'wrong K defaults' unless defaults.lines.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high\b.*claude-opus-5-5\s+high\b/) }
     click_role_effort('M')
     shown('medium')
     key('Down')

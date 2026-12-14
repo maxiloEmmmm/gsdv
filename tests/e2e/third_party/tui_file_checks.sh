@@ -102,6 +102,17 @@ now_ms() {
   python3 -c 'import time; print(int(time.time() * 1000))'
 }
 
+# Wait until a stat pass of this app started after `since` (ms): proof that a check moment was
+# processed, e.g. the click that opens a file. Example: wait_check_since "$before_click".
+wait_check_since() {
+  for _ in $(seq 1 250); do
+    [[ -n "$(stat_notes "$1")" ]] && return 0
+    sleep 0.02
+  done
+  printf 'FAIL: no stat pass after %s\n' "$1" >&2
+  return 1
+}
+
 mkdir -p "$fixture_home/bin" "$workspace/gsdv-spec/ps/a111.first-project" "$workspace/charts" "$scratch/runtime"
 printf '# Checks\n' >"$workspace/gsdv-spec/r001.root.md"
 printf '# Project\n' >"$workspace/gsdv-spec/ps/a111.first-project/root.md"
@@ -176,7 +187,11 @@ tui_quick_action "$socket" "$pane" Dir
 wait_label yes 'Root'
 expand_root
 wait_label yes 'README.md'
+# The preview may still show README from step 1: wait for the click's own check moment (opening a
+# file stats it) before writing, or that check would pick up Version three.
+before_click=$(now_ms)
 click_label 'README.md'
+wait_check_since "$before_click"
 wait_label yes 'Version two'
 write_readme 'Version three'
 stays_absent 'Version three'
