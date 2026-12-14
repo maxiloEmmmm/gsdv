@@ -1,15 +1,14 @@
 use egui::{Align, Color32, ScrollArea, Ui};
 use egui_antd::{
     Branch, Button, CalendarLocale, CalendarMode, CalendarOptions, Date, DatePanel,
-    DatePickerOptions, InputNumberOptions, OptionItem, RemoteSelect, SelectOptions,
+    DatePickerOptions, InputNumberOptions, OptionItem, RemoteSelect, SelectMode, SelectOptions,
     SelectPresentation, SelectRemoteOption, SelectRequest, SelectValue, SliderMark, SliderOptions,
     TextKind, Theme, Time, TimePickerOptions, anchor_with_active, auto_complete, breadcrumb,
     calendar_with, cascader, checkbox, collapse, color_picker, date_picker, date_picker_input,
     date_picker_panel, date_range_picker, dropdown, input_number, input_number_with, mentions,
-    menu, pagination, paint_text, radio, rate, segmented, select, select_multiple, select_remote,
-    select_tags_configured, select_with, slider, slider_range, slider_with, steps, switch,
-    tabs_optional, time_picker, time_picker_input, time_range_picker, tree, tree_select,
-    typography,
+    menu, pagination, paint_text, radio, rate, segmented, select, select_with, slider,
+    slider_range, slider_with, steps, switch, tabs_optional, time_picker, time_picker_input,
+    time_range_picker, tree, tree_select, typography,
 };
 
 #[path = "color_examples.rs"]
@@ -2285,7 +2284,7 @@ fn select_demo(ui: &mut Ui) {
             ui.scope_id().with("city-option"),
             "City chooser",
             &cities,
-            current,
+            SelectMode::Single(current),
             SelectOptions {
                 show_search: true,
                 allow_clear: true,
@@ -2323,12 +2322,12 @@ fn select_demo(ui: &mut Ui) {
         },
     ];
     with_state(ui, "team", vec![0], |ui, selected| {
-        select_multiple(
+        select_with(
             ui,
             ui.scope_id().with("team-option"),
             "Team members",
             &team,
-            selected,
+            SelectMode::Multiple(selected),
             SelectOptions {
                 show_search: true,
                 allow_clear: true,
@@ -2340,7 +2339,7 @@ fn select_demo(ui: &mut Ui) {
     });
     egui_antd::divider(ui, None);
     with_state(ui, "tags", vec!["Design".to_owned()], |ui, values| {
-        select_tags_configured(
+        select_with(
             ui,
             ui.scope_id().with("tags-option"),
             "Tags",
@@ -2354,13 +2353,13 @@ fn select_demo(ui: &mut Ui) {
                     enabled: true,
                 },
             ],
-            values,
+            SelectMode::Tags(values),
             SelectOptions {
+                presentation: SelectPresentation {
+                    token_separators: &[",", ";"],
+                    ..Default::default()
+                },
                 allow_clear: true,
-                ..Default::default()
-            },
-            SelectPresentation {
-                token_separators: &[",", ";"],
                 ..Default::default()
             },
         );
@@ -2377,27 +2376,27 @@ fn select_demo(ui: &mut Ui) {
 
 /// Keep chosen items as removable tags and hide them from the menu. Example: Apples disappears after selection.
 fn select_hide_selected_demo(ui: &mut Ui) {
-    use egui_antd::{SelectPresentation, select_multiple_configured};
+    use egui_antd::SelectPresentation;
 
     let options = ["Apples", "Nails", "Bananas", "Helicopters"].map(|label| OptionItem {
         label,
         enabled: true,
     });
     with_state(ui, "hide-selected", Vec::new(), |ui, selected| {
-        select_multiple_configured(
+        select_with(
             ui,
             ui.scope_id().with("hide-selected"),
             "Available items",
             &options,
-            selected,
+            SelectMode::Multiple(selected),
             SelectOptions {
+                presentation: SelectPresentation {
+                    field_width: Some(320.0),
+                    hide_selected: true,
+                    ..Default::default()
+                },
                 placeholder: "Inserted are removed",
                 show_search: true,
-                ..Default::default()
-            },
-            SelectPresentation {
-                field_width: Some(320.0),
-                hide_selected: true,
                 ..Default::default()
             },
         );
@@ -2431,60 +2430,62 @@ fn select_popup_demo(ui: &mut Ui) {
                 .collect::<Vec<_>>();
             let text = RefCell::new(text);
             let added = Cell::new(None);
-            egui_antd::select_configured(
+            egui_antd::select_with(
                 ui,
                 ui.scope_id().with("popup-select"),
                 "Custom dropdown",
                 &choices,
-                choice,
+                egui_antd::SelectMode::Single(choice),
                 SelectOptions {
-                    placeholder: "custom dropdown render",
-                    ..Default::default()
-                },
-                SelectPresentation {
-                    field_width: Some(300.0),
-                    popup_render: Some(&|ui, list| {
-                        list(ui);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        egui_antd::divider_with(
-                            ui,
-                            egui_antd::DividerOptions {
-                                size: egui_antd::Size::Small,
-                                ..Default::default()
-                            },
-                        );
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: 8,
-                                right: 8,
-                                top: 0,
-                                bottom: 4,
-                            })
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.horizontal(|ui| {
-                                    let mut text = text.borrow_mut();
-                                    let input = ui
-                                        .add(
-                                            Input::new(&mut text)
-                                                .placeholder("Please enter item")
-                                                .width((ui.available_width() - 114.0).max(40.0)),
-                                        )
-                                        .accessible_name("Please enter item");
-                                    let mut button =
-                                        Button::new("Add item").variant(ButtonVariant::Text);
-                                    if let Some(plus) =
-                                        OfficialIcon::find("plus", IconStyle::Outlined)
-                                    {
-                                        button = button.icon(plus, IconPlacement::Start);
-                                    }
-                                    if ui.add(button).clicked() {
-                                        added.set(Some(std::mem::take(&mut **text)));
-                                        input.request_focus();
-                                    }
+                    presentation: SelectPresentation {
+                        field_width: Some(300.0),
+                        popup_render: Some(&|ui, list| {
+                            list(ui);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            egui_antd::divider_with(
+                                ui,
+                                egui_antd::DividerOptions {
+                                    size: egui_antd::Size::Small,
+                                    ..Default::default()
+                                },
+                            );
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin {
+                                    left: 8,
+                                    right: 8,
+                                    top: 0,
+                                    bottom: 4,
+                                })
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.horizontal(|ui| {
+                                        let mut text = text.borrow_mut();
+                                        let input = ui
+                                            .add(
+                                                Input::new(&mut text)
+                                                    .placeholder("Please enter item")
+                                                    .width(
+                                                        (ui.available_width() - 114.0).max(40.0),
+                                                    ),
+                                            )
+                                            .accessible_name("Please enter item");
+                                        let mut button =
+                                            Button::new("Add item").variant(ButtonVariant::Text);
+                                        if let Some(plus) =
+                                            OfficialIcon::find("plus", IconStyle::Outlined)
+                                        {
+                                            button = button.icon(plus, IconPlacement::Start);
+                                        }
+                                        if ui.add(button).clicked() {
+                                            added.set(Some(std::mem::take(&mut **text)));
+                                            input.request_focus();
+                                        }
+                                    });
                                 });
-                            });
-                    }),
+                        }),
+                        ..Default::default()
+                    },
+                    placeholder: "custom dropdown render",
                     ..Default::default()
                 },
             );
@@ -2553,31 +2554,35 @@ fn select_render_demo(ui: &mut Ui) {
                     );
                 };
             let requested = Cell::new(*open);
-            egui_antd::select_configured(
+            egui_antd::select_with(
                 ui,
                 ui.scope_id().with("custom-option"),
                 "Project lead",
                 &render_choices,
-                value,
-                SelectOptions::default(),
-                SelectPresentation {
-                    open: Some(*open),
-                    on_open_change: Some(&|value| requested.set(value)),
-                    option_render: Some(&render_row),
-                    label_render: Some(&render_label),
+                egui_antd::SelectMode::Single(value),
+                egui_antd::SelectOptions {
+                    presentation: SelectPresentation {
+                        open: Some(*open),
+                        on_open_change: Some(&|value| requested.set(value)),
+                        option_render: Some(&render_row),
+                        label_render: Some(&render_label),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );
             *open = requested.get();
-            egui_antd::select_multiple_configured(
+            egui_antd::select_with(
                 ui,
                 ui.scope_id().with("custom-tag"),
                 "Reviewers",
                 &render_choices,
-                tags,
-                SelectOptions::default(),
-                SelectPresentation {
-                    tag_render: Some(&render_label),
+                egui_antd::SelectMode::Multiple(tags),
+                egui_antd::SelectOptions {
+                    presentation: SelectPresentation {
+                        tag_render: Some(&render_label),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );
@@ -2622,12 +2627,15 @@ fn remote_demo(ui: &mut Ui) {
             }
             false
         });
-        select_remote(
+        select_with(
             ui,
             ui.scope_id().with("people"),
             "Remote people",
-            &mut demo.picker,
-            &mut demo.chosen,
+            &[],
+            SelectMode::Remote {
+                remote: &mut demo.picker,
+                selected: &mut demo.chosen,
+            },
             SelectOptions {
                 placeholder: "Find a person",
                 allow_clear: true,
@@ -3192,9 +3200,13 @@ fn pagination_demo(ui: &mut Ui) {
                     show_size_changer: (compact || confirm).then_some(false),
                     size_changer: size_changer.then_some(PaginationSizeChanger {
                         label: "Records per page",
-                        presentation: SelectPresentation {
-                            not_found: "No page sizes match",
-                            popup_width: Some(160.0),
+                        select: SelectOptions {
+                            show_search: true,
+                            presentation: SelectPresentation {
+                                not_found: "No page sizes match",
+                                popup_width: Some(160.0),
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
                         ..Default::default()

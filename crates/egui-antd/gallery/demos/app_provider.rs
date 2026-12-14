@@ -5,12 +5,12 @@ use egui_antd::{
     ConfigProvider, ConfirmOptions, Date, DatePickerOptions, DialogOptions, Feedback,
     FeedbackOptions, FormLayout, FormLayoutOptions, Input, NoticePlacement, NotificationOptions,
     OptionItem, PaginationOptions, PaginationState, PrimaryToken, RadioButtonItem,
-    RadioButtonOptions, RegionalSettings, SearchOptions, SelectOptions, SelectPresentation, Size,
-    Status, Table, TableBody, TableColumn, TableOptions, TablePresentation, TableSelection,
-    TableState, TextKind, Theme, ThemeMetrics, card_with, color_picker_controlled, date_picker,
-    date_range_picker, divider, form_field_with, form_with_layout, input_number, input_search_with,
-    modal_confirm, modal_with, pagination_with, radio_buttons, segmented, select_inline, switch,
-    tabs, time_picker_with, typography,
+    RadioButtonOptions, RegionalSettings, SearchOptions, SelectMode, SelectOptions,
+    SelectPresentation, Size, Status, Table, TableBody, TableColumn, TableOptions,
+    TablePresentation, TableSelection, TableState, TextKind, Theme, ThemeMetrics, card_with,
+    color_picker_controlled, date_picker, date_range_picker, divider, form_field_with,
+    form_with_layout, input_number, input_search_with, modal_confirm, modal_with, pagination_with,
+    radio_buttons, segmented, select_with, switch, tabs, time_picker_with, typography,
 };
 
 /// State for the two separate App feedback hosts.
@@ -547,7 +547,7 @@ impl SizeMatrix {
                         .allow_clear("Clear text area"),
                 )
                 .accessible_name("Size matrix text area");
-                select_inline(
+                select_with(
                     ui,
                     id.with("select"),
                     "Size matrix select",
@@ -555,10 +555,13 @@ impl SizeMatrix {
                         label: "demo",
                         enabled: true,
                     }],
-                    &mut self.selection,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        field_width: Some([70.453, 78.203, 82.938][self.density]),
+                    SelectMode::Single(&mut self.selection),
+                    SelectOptions {
+                        show_label: false,
+                        presentation: SelectPresentation {
+                            field_width: Some([70.453, 78.203, 82.938][self.density]),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );

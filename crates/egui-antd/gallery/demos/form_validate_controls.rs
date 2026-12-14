@@ -3,11 +3,11 @@ use egui_antd::{
     Button, CheckboxOption, ColorPickerOptions, FormAction, FormEvent, FormIssue, FormLayout,
     FormLayoutOptions, FormPathEditor, FormPathSegment, FormPathState, FormValue,
     InputNumberFieldOptions, InputStatus, OptionItem, RadioButtonItem, RadioButtonOptions,
-    SelectOptions, SelectPresentation, SliderMark, SliderOptions, TextKind, Theme, Upload,
-    UploadAction, UploadFile, UploadOptions, UploadPictureLayout, UploadStatus, UploadView,
+    SelectMode, SelectOptions, SelectPresentation, SliderMark, SliderOptions, TextKind, Theme,
+    Upload, UploadAction, UploadFile, UploadOptions, UploadPictureLayout, UploadStatus, UploadView,
     UploadViewOptions, checkbox_group, color_picker_optional, form_field_with,
-    form_paths_with_actions, input_number_field, radio, radio_buttons, rate_with, select_inline,
-    select_multiple_inline, slider_with, switch, typography,
+    form_paths_with_actions, input_number_field, radio, radio_buttons, rate_with, select_with,
+    slider_with, switch, typography,
 };
 
 use FormPathSegment::Key;
@@ -52,19 +52,20 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         enabled: true,
                     });
                     let mut picked = read_choice(value, &["china", "usa"]);
-                    let response = select_inline(
+                    let response = select_with(
                         ui,
                         field,
                         "Please select a country",
                         &countries,
-                        &mut picked,
+                        SelectMode::Single(&mut picked),
                         SelectOptions {
+                            show_label: false,
+                            presentation: SelectPresentation {
+                                status,
+                                field_width: Some(layout.input_width),
+                                ..Default::default()
+                            },
                             placeholder: "Please select a country",
-                            ..Default::default()
-                        },
-                        SelectPresentation {
-                            status,
-                            field_width: Some(layout.input_width),
                             ..Default::default()
                         },
                     );
@@ -89,19 +90,20 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         .into_iter()
                         .filter_map(|entry| names.iter().position(|value| *value == entry))
                         .collect();
-                    let response = select_multiple_inline(
+                    let response = select_with(
                         ui,
                         field,
                         "Please select favourite colors",
                         &options,
-                        &mut picked,
+                        SelectMode::Multiple(&mut picked),
                         SelectOptions {
+                            show_label: false,
+                            presentation: SelectPresentation {
+                                status,
+                                field_width: Some(layout.input_width),
+                                ..Default::default()
+                            },
                             placeholder: "Please select favourite colors",
-                            ..Default::default()
-                        },
-                        SelectPresentation {
-                            status,
-                            field_width: Some(layout.input_width),
                             ..Default::default()
                         },
                     );

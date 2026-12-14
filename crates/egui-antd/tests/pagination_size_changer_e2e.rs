@@ -220,9 +220,13 @@ fn pagination_reuses_configured_searchable_select() {
                     let size_changer = match index {
                         4 => Some(PaginationSizeChanger {
                             label: "Records per page",
-                            presentation: SelectPresentation {
-                                not_found: "No page sizes match",
-                                popup_width: Some(160.0),
+                            select: SelectOptions {
+                                show_search: true,
+                                presentation: SelectPresentation {
+                                    not_found: "No page sizes match",
+                                    popup_width: Some(160.0),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
                             },
                             on_change: Some(&on_select_changed),

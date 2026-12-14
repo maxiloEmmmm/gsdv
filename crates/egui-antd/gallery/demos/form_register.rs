@@ -3,9 +3,10 @@ use egui_antd::{
     Branch, Button, CascaderOptions, CompletionOption, CompletionOptions, FormAction, FormEvent,
     FormFeedback, FormIssue, FormLabelTooltip, FormLayout, FormLayoutOptions, FormPathEditor,
     FormPathSegment, FormPathState, FormValue, Input, InputNumberFieldOptions, InputStatus,
-    OptionItem, PasswordOptions, SelectOptions, SelectPresentation, SpaceCompactOptions, TextKind,
-    auto_complete_with, cascader_with, checkbox, form_field_with, form_paths_with_actions,
-    input_number_optional, input_password_with, select_inline, space_compact, typography,
+    OptionItem, PasswordOptions, SelectMode, SelectOptions, SelectPresentation,
+    SpaceCompactOptions, TextKind, auto_complete_with, cascader_with, checkbox, form_field_with,
+    form_paths_with_actions, input_number_optional, input_password_with, select_with,
+    space_compact, typography,
 };
 
 use FormPathSegment::Key;
@@ -421,19 +422,20 @@ fn choice(
         })
         .collect();
     let mut selected = values.iter().position(|entry| *entry == text(value));
-    let response = select_inline(
+    let response = select_with(
         ui,
         id,
         name,
         &options,
-        &mut selected,
+        SelectMode::Single(&mut selected),
         SelectOptions {
+            show_label: false,
+            presentation: SelectPresentation {
+                status,
+                field_width: Some(width),
+                ..Default::default()
+            },
             placeholder: name,
-            ..Default::default()
-        },
-        SelectPresentation {
-            status,
-            field_width: Some(width),
             ..Default::default()
         },
     );

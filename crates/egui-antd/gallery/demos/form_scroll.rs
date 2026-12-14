@@ -1,8 +1,8 @@
 use egui::{Id, Ui};
 use egui_antd::{
     Button, FormIssue, FormLayout, FormLayoutOptions, FormPathSegment, FormPathState,
-    FormPresentation, FormValue, Input, InputStatus, OptionItem, SelectOptions, SelectPresentation,
-    form_paths_with_actions, select_inline,
+    FormPresentation, FormValue, Input, InputStatus, OptionItem, SelectMode, SelectOptions,
+    SelectPresentation, form_paths_with_actions, select_with,
 };
 
 use FormPathSegment::Key;
@@ -51,18 +51,19 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                                 label,
                                 enabled: true,
                             });
-                        select_inline(
+                        select_with(
                             ui,
                             label.with("occupation"),
                             "Occupation",
                             &options,
-                            &mut occupation,
+                            SelectMode::Single(&mut occupation),
                             SelectOptions {
+                                show_label: false,
+                                presentation: SelectPresentation {
+                                    field_width: Some(layout.input_width),
+                                    ..Default::default()
+                                },
                                 placeholder: "",
-                                ..Default::default()
-                            },
-                            SelectPresentation {
-                                field_width: Some(layout.input_width),
                                 ..Default::default()
                             },
                         );

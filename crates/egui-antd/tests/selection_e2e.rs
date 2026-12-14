@@ -8,11 +8,11 @@ use egui::{Event, ImeEvent, Key, Role, pos2};
 use egui_antd::{
     Branch, BranchLoadState, BranchLoading, CascaderOptions, CompletionOption, CompletionOptions,
     ComponentDefaults, ComponentTokens, ConfigProvider, IconStyle, InputStatus, InputVariant,
-    MentionsAutoSize, MentionsOptions, OfficialIcon, OptionItem, SelectGroup, SelectOptions,
-    SelectPresentation, Size, Theme, ThemeMetrics, TreeCheckConfig, TreeDropPlacement,
-    TreeNodeCheckState, TreeOptions, TreeSelectCheckOptions, TreeSelectOptions, auto_complete_with,
-    cascader_multiple, cascader_with, mentions_with, select_configured, select_multiple_configured,
-    select_tags_configured, tree_checkable, tree_select_checkable, tree_select_with, tree_with,
+    MentionsAutoSize, MentionsOptions, OfficialIcon, OptionItem, SelectGroup, SelectMode,
+    SelectOptions, SelectPresentation, Size, Theme, ThemeMetrics, TreeCheckConfig,
+    TreeDropPlacement, TreeNodeCheckState, TreeOptions, TreeSelectCheckOptions, TreeSelectOptions,
+    auto_complete_with, cascader_multiple, cascader_with, mentions_with, select_with,
+    tree_checkable, tree_select_checkable, tree_select_with, tree_with,
 };
 use egui_kittest::{
     Harness,
@@ -184,20 +184,20 @@ fn select_responsive_tags_fit_the_field_and_inline_search() {
         .build_ui_state(
             |ui, (width, selected)| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("responsive-tags"),
                     "Items",
                     &choices,
-                    selected,
+                    SelectMode::Multiple(selected),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(*width),
+                            responsive_tags: true,
+                            ..Default::default()
+                        },
                         show_search: true,
                         placeholder: "Select Item...",
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        field_width: Some(*width),
-                        responsive_tags: true,
                         ..Default::default()
                     },
                 );
@@ -502,28 +502,28 @@ fn select_configures_tags_and_search() {
         .build_ui_state(
             |ui, picked| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("configured-select"),
                     "Groups",
                     &choices,
-                    picked,
+                    SelectMode::Multiple(picked),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            size: Some(Size::Large),
+                            variant: Some(InputVariant::Underlined),
+                            status: InputStatus::Warning,
+                            max_tag_count: Some(1),
+                            max_tag_text_length: Some(3),
+                            list_height: 80.0,
+                            popup_width: Some(210.0),
+                            not_found: "Nothing to select",
+                            auto_clear_search: false,
+                            filter: Some(&|search, option| option.label.starts_with(search)),
+                            on_search: Some(&|value| search.borrow_mut().push(value.to_owned())),
+                            ..Default::default()
+                        },
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        size: Some(Size::Large),
-                        variant: Some(InputVariant::Underlined),
-                        status: InputStatus::Warning,
-                        max_tag_count: Some(1),
-                        max_tag_text_length: Some(3),
-                        list_height: 80.0,
-                        popup_width: Some(210.0),
-                        not_found: "Nothing to select",
-                        auto_clear_search: false,
-                        filter: Some(&|search, option| option.label.starts_with(search)),
-                        on_search: Some(&|value| search.borrow_mut().push(value.to_owned())),
                         ..Default::default()
                     },
                 );
@@ -573,20 +573,20 @@ fn select_hides_selected_and_restores_removed_options() {
         .build_ui_state(
             |ui, selected| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("hide-selected"),
                     "Available items",
                     &options,
-                    selected,
+                    SelectMode::Multiple(selected),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(320.0),
+                            hide_selected: true,
+                            ..Default::default()
+                        },
                         placeholder: "Inserted are removed",
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        field_width: Some(320.0),
-                        hide_selected: true,
                         ..Default::default()
                     },
                 );
@@ -684,33 +684,33 @@ fn select_groups_virtualize_and_preserve_selection_indices() {
         .build_ui_state(
             |ui, value| {
                 paint_fixture_background(ui);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("grouped-select"),
                     "Members",
                     &options,
-                    value,
+                    SelectMode::Single(value),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            groups: &groups,
+                            popup_width: Some(200.0),
+                            option_render: Some(&|painter, rect, data| {
+                                paints.set(paints.get() + 1);
+                                painter.text(
+                                    rect.left_center(),
+                                    egui::Align2::LEFT_CENTER,
+                                    data.option.label,
+                                    ThemeMetrics::NORMAL.font(Size::Middle),
+                                    if data.option.enabled {
+                                        Theme::LIGHT.text
+                                    } else {
+                                        Theme::LIGHT.muted
+                                    },
+                                );
+                            }),
+                            ..Default::default()
+                        },
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        groups: &groups,
-                        popup_width: Some(200.0),
-                        option_render: Some(&|painter, rect, data| {
-                            paints.set(paints.get() + 1);
-                            painter.text(
-                                rect.left_center(),
-                                egui::Align2::LEFT_CENTER,
-                                data.option.label,
-                                ThemeMetrics::NORMAL.font(Size::Middle),
-                                if data.option.enabled {
-                                    Theme::LIGHT.text
-                                } else {
-                                    Theme::LIGHT.muted
-                                },
-                            );
-                        }),
                         ..Default::default()
                     },
                 );
@@ -797,26 +797,26 @@ fn select_sorts_grouped_matches_and_keeps_query() {
         .build_ui_state(
             |ui, values| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("select-sorted"),
                     "Sorted names",
                     &choices,
-                    values,
+                    SelectMode::Multiple(values),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            groups: &groups,
+                            auto_clear_search: false,
+                            filter_sort: Some(&|a, b, query| {
+                                if query.is_empty() {
+                                    a.label().cmp(b.label())
+                                } else {
+                                    b.label().cmp(a.label())
+                                }
+                            }),
+                            ..Default::default()
+                        },
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        groups: &groups,
-                        auto_clear_search: false,
-                        filter_sort: Some(&|a, b, query| {
-                            if query.is_empty() {
-                                a.label().cmp(b.label())
-                            } else {
-                                b.label().cmp(a.label())
-                            }
-                        }),
                         ..Default::default()
                     },
                 );
@@ -860,14 +860,13 @@ fn select_navigates_between_proposed_tag_and_existing_option() {
     ];
     let mut app = Harness::builder().build_ui_state(
         |ui, values| {
-            select_tags_configured(
+            select_with(
                 ui,
                 egui::Id::unique("select-tag-candidate"),
                 "Tag choices",
                 &choices,
-                values,
+                SelectMode::Tags(values),
                 SelectOptions::default(),
-                SelectPresentation::default(),
             );
         },
         Vec::new(),
@@ -927,19 +926,19 @@ fn select_tokenizes_paste_in_multiple_mode() {
         .build_ui_state(
             |ui, values| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("select-token-paste"),
                     "Pasted names",
                     &choices,
-                    values,
+                    SelectMode::Multiple(values),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            token_separators: &["\r\n", "\n", "::"],
+                            ..Default::default()
+                        },
                         show_search: true,
                         max_count: Some(2),
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        token_separators: &["\r\n", "\n", "::"],
                         ..Default::default()
                     },
                 );
@@ -974,18 +973,20 @@ fn select_tokenizes_committed_tags_and_ignores_preedit() {
         .build_ui_state(
             |ui, values| {
                 paint_fixture_background(ui);
-                select_tags_configured(
+                select_with(
                     ui,
                     egui::Id::unique("select-custom-tokenizer"),
                     "Pasted tags",
                     &choices,
-                    values,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        tokenize: Some(&|text| {
-                            text.contains('/')
-                                .then(|| text.split('/').map(str::to_owned).collect())
-                        }),
+                    SelectMode::Tags(values),
+                    SelectOptions {
+                        presentation: SelectPresentation {
+                            tokenize: Some(&|text| {
+                                text.contains('/')
+                                    .then(|| text.split('/').map(str::to_owned).collect())
+                            }),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );
@@ -1044,17 +1045,19 @@ fn select_supports_official_tags_paste_examples() {
             .build_ui_state(
                 |ui, values| {
                     paint_fixture_background(ui);
-                    select_tags_configured(
+                    select_with(
                         ui,
                         egui::Id::unique("official-tags-tokenizer"),
                         "Tags",
                         &[],
-                        values,
-                        SelectOptions::default(),
-                        SelectPresentation {
-                            field_width: Some(320.0),
-                            token_separators: if custom { &[] } else { &[","] },
-                            tokenize: if custom { Some(&tokenize) } else { None },
+                        SelectMode::Tags(values),
+                        SelectOptions {
+                            presentation: SelectPresentation {
+                                field_width: Some(320.0),
+                                token_separators: if custom { &[] } else { &[","] },
+                                tokenize: if custom { Some(&tokenize) } else { None },
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
                     );
@@ -1099,40 +1102,46 @@ fn select_renders_only_visible_custom_rows_and_reports_open_changes() {
         .build_ui_state(
             |ui, (open, selected)| {
                 paint_fixture_background(ui);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("controlled-render"),
                     "Custom Select",
                     &choices,
-                    selected,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        open: Some(*open),
-                        on_open_change: Some(&|open| requested.borrow_mut().push(open)),
-                        popup_render: Some(&|ui, list| {
-                            list(ui);
-                            egui_antd::typography(ui, egui_antd::TextKind::Body, "Visible options");
-                        }),
-                        option_render: Some(&|painter, rect, option| {
-                            calls.set(calls.get() + 1);
-                            if option.index == 1 {
-                                option_rect.set(rect);
-                            }
-                            painter.rect_filled(
-                                rect.shrink(2.0),
-                                4,
-                                egui::Color32::from_rgb(82, 196, 26),
-                            );
-                        }),
-                        label_render: Some(&|painter, rect, value| {
-                            assert_eq!(value.option.label, "Item 00001");
-                            label_rect.set(rect);
-                            painter.rect_filled(
-                                rect.shrink(2.0),
-                                4,
-                                egui::Color32::from_rgb(22, 119, 255),
-                            );
-                        }),
+                    SelectMode::Single(selected),
+                    SelectOptions {
+                        presentation: SelectPresentation {
+                            open: Some(*open),
+                            on_open_change: Some(&|open| requested.borrow_mut().push(open)),
+                            popup_render: Some(&|ui, list| {
+                                list(ui);
+                                egui_antd::typography(
+                                    ui,
+                                    egui_antd::TextKind::Body,
+                                    "Visible options",
+                                );
+                            }),
+                            option_render: Some(&|painter, rect, option| {
+                                calls.set(calls.get() + 1);
+                                if option.index == 1 {
+                                    option_rect.set(rect);
+                                }
+                                painter.rect_filled(
+                                    rect.shrink(2.0),
+                                    4,
+                                    egui::Color32::from_rgb(82, 196, 26),
+                                );
+                            }),
+                            label_render: Some(&|painter, rect, value| {
+                                assert_eq!(value.option.label, "Item 00001");
+                                label_rect.set(rect);
+                                painter.rect_filled(
+                                    rect.shrink(2.0),
+                                    4,
+                                    egui::Color32::from_rgb(22, 119, 255),
+                                );
+                            }),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );
@@ -1270,7 +1279,7 @@ fn select_popup_keeps_nested_color_format_interactive() {
             |ui, (selected, color)| {
                 paint_fixture_background(ui);
                 let color = RefCell::new(color);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("select-with-color"),
                     "Style",
@@ -1278,14 +1287,20 @@ fn select_popup_keeps_nested_color_format_interactive() {
                         label: "Default style",
                         enabled: true,
                     }],
-                    selected,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        field_width: Some(320.0),
-                        popup_render: Some(&|ui, list| {
-                            list(ui);
-                            egui_antd::color_picker(ui, "Custom color", &mut color.borrow_mut());
-                        }),
+                    SelectMode::Single(selected),
+                    SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(320.0),
+                            popup_render: Some(&|ui, list| {
+                                list(ui);
+                                egui_antd::color_picker(
+                                    ui,
+                                    "Custom color",
+                                    &mut color.borrow_mut(),
+                                );
+                            }),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );
@@ -1338,23 +1353,25 @@ fn select_custom_tag_removes_without_toggling_popup() {
         .build_ui_state(
             |ui, selected| {
                 paint_fixture_background(ui);
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("tag-content"),
                     "Custom tags",
                     &choices,
-                    selected,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        default_open: true,
-                        tag_render: Some(&|painter, rect, value| {
-                            assert!(value.removable);
-                            painter.rect_filled(
-                                rect.shrink(2.0),
-                                4,
-                                egui::Color32::from_rgb(235, 47, 150),
-                            );
-                        }),
+                    SelectMode::Multiple(selected),
+                    SelectOptions {
+                        presentation: SelectPresentation {
+                            default_open: true,
+                            tag_render: Some(&|painter, rect, value| {
+                                assert!(value.removable);
+                                painter.rect_filled(
+                                    rect.shrink(2.0),
+                                    4,
+                                    egui::Color32::from_rgb(235, 47, 150),
+                                );
+                            }),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );
@@ -3797,14 +3814,16 @@ fn selectors_inherit_scoped_size_and_variant() {
                             ..Default::default()
                         };
                         let id = egui::Id::unique(("picker-defaults", index));
-                        rects[0] = select_configured(
+                        rects[0] = select_with(
                             ui,
                             id.with("select"),
                             "Select value",
                             &[],
-                            &mut None,
-                            SelectOptions::default(),
-                            presentation,
+                            SelectMode::Single(&mut None),
+                            SelectOptions {
+                                presentation: presentation,
+                                ..Default::default()
+                            },
                         )
                         .rect;
                         rects[1] = tree_select_with(
@@ -3924,17 +3943,17 @@ fn selectors_render_official_variants_and_statuses() {
                             ..Default::default()
                         };
                         current[index] = if component == "select" {
-                            select_configured(
+                            select_with(
                                 ui,
                                 id,
                                 label,
                                 &choices,
-                                &mut values[index],
+                                SelectMode::Single(&mut values[index]),
                                 SelectOptions {
+                                    presentation: presentation,
                                     placeholder: label,
                                     ..Default::default()
                                 },
-                                presentation,
                             )
                         } else if component == "cascader" {
                             cascader_with(
@@ -4027,17 +4046,17 @@ fn selectors_render_prefix_and_suffix_around_clearable_value() {
                         ..Default::default()
                     };
                     if component == "select" {
-                        select_configured(
+                        select_with(
                             ui,
                             id,
                             button_label,
                             &choices,
-                            value,
+                            SelectMode::Single(value),
                             SelectOptions {
+                                presentation: presentation,
                                 allow_clear: true,
                                 ..Default::default()
                             },
-                            presentation,
                         );
                     } else if component == "cascader" {
                         cascader_with(
@@ -4541,20 +4560,20 @@ fn select_preserves_explicit_compact_width() {
         .build_ui_state(
             |ui, value| {
                 paint_fixture_background(ui);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("compact-width"),
                     "Compact",
                     &choices,
-                    value,
+                    SelectMode::Single(value),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            size: Some(Size::Small),
+                            field_width: Some(70.0),
+                            popup_width: Some(140.0),
+                            ..Default::default()
+                        },
                         placeholder: "Pick",
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        size: Some(Size::Small),
-                        field_width: Some(70.0),
-                        popup_width: Some(140.0),
                         ..Default::default()
                     },
                 );
@@ -4595,20 +4614,20 @@ fn select_max_count_keeps_full_selection_removable() {
             |ui, picked: &mut Vec<usize>| {
                 paint_fixture_background(ui);
                 let suffix = format!("{} / 3", picked.len());
-                select_multiple_configured(
+                select_with(
                     ui,
                     egui::Id::unique("select-maximum"),
                     "Members",
                     &choices,
-                    picked,
+                    SelectMode::Multiple(picked),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(360.0),
+                            suffix: Some(egui_antd::SelectAffix::Text(&suffix)),
+                            ..Default::default()
+                        },
                         max_count: Some(3),
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        field_width: Some(360.0),
-                        suffix: Some(egui_antd::SelectAffix::Text(&suffix)),
                         ..Default::default()
                     },
                 );
@@ -4727,26 +4746,26 @@ fn select_searches_labels_and_mapped_fields() {
         .build_ui_state(
             |ui, value| {
                 paint_fixture_background(ui);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("multi-field-search"),
                     "Options",
                     &choices,
-                    value,
+                    SelectMode::Single(value),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(220.0),
+                            filter: Some(&|query, option| {
+                                let query = query.to_ascii_lowercase();
+                                option.label.contains(&query)
+                                    || choices
+                                        .iter()
+                                        .position(|candidate| candidate.label == option.label)
+                                        .is_some_and(|index| fields[index].contains(&query))
+                            }),
+                            ..Default::default()
+                        },
                         show_search: true,
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        field_width: Some(220.0),
-                        filter: Some(&|query, option| {
-                            let query = query.to_ascii_lowercase();
-                            option.label.contains(&query)
-                                || choices
-                                    .iter()
-                                    .position(|candidate| candidate.label == option.label)
-                                    .is_some_and(|index| fields[index].contains(&query))
-                        }),
                         ..Default::default()
                     },
                 );
@@ -4797,17 +4816,17 @@ fn selectors_place_popups_at_four_field_corners() {
                             ..Default::default()
                         };
                         if component == "select" {
-                            select_configured(
+                            select_with(
                                 ui,
                                 id,
                                 "Location",
                                 &choices,
-                                value,
+                                SelectMode::Single(value),
                                 SelectOptions {
+                                    presentation: presentation,
                                     placeholder: "Location",
                                     ..Default::default()
                                 },
-                                presentation,
                             );
                         } else if component == "cascader" {
                             cascader_with(
@@ -5030,7 +5049,7 @@ fn cascader_opens_from_an_inline_link() {
 /// Example: an old Ada reply arriving after Cole's reply cannot replace Cole.
 #[test]
 fn select_remote_keeps_latest_user_and_stable_value() {
-    use egui_antd::{RemoteSelect, SelectRemoteOption, SelectValue, select_remote};
+    use egui_antd::{RemoteSelect, SelectRemoteOption, SelectValue};
 
     let mut app = Harness::builder()
         .with_size([740.0, 610.0])
@@ -5039,12 +5058,15 @@ fn select_remote_keeps_latest_user_and_stable_value() {
         .build_ui_state(
             |ui, (remote, selected)| {
                 paint_fixture_background(ui);
-                select_remote(
+                select_with(
                     ui,
                     egui::Id::unique("remote-user-select"),
                     "Users",
-                    remote,
-                    selected,
+                    &[],
+                    SelectMode::Remote {
+                        remote: remote,
+                        selected: selected,
+                    },
                     SelectOptions {
                         placeholder: "Select users",
                         ..Default::default()
@@ -5180,27 +5202,31 @@ fn selects_coordinate_province_and_city() {
                         field_width: Some(120.0),
                         ..Default::default()
                     };
-                    if select_configured(
+                    if select_with(
                         ui,
                         egui::Id::unique("province-select"),
                         "Province",
                         &provinces,
-                        province,
-                        SelectOptions::default(),
-                        presentation,
+                        SelectMode::Single(province),
+                        SelectOptions {
+                            presentation: presentation,
+                            ..Default::default()
+                        },
                     )
                     .changed()
                     {
                         *city = Some(0);
                     }
-                    select_configured(
+                    select_with(
                         ui,
                         egui::Id::unique("city-select"),
                         "City",
                         &cities[province.unwrap_or(0)],
-                        city,
-                        SelectOptions::default(),
-                        presentation,
+                        SelectMode::Single(city),
+                        SelectOptions {
+                            presentation: presentation,
+                            ..Default::default()
+                        },
                     );
                 });
             },
@@ -5240,22 +5266,22 @@ fn select_applies_custom_label_filter() {
         .build_ui_state(
             |ui, selected| {
                 paint_fixture_background(ui);
-                select_configured(
+                select_with(
                     ui,
                     egui::Id::unique("custom-label-filter"),
                     "People",
                     &options,
-                    selected,
+                    SelectMode::Single(selected),
                     SelectOptions {
+                        presentation: SelectPresentation {
+                            field_width: Some(160.0),
+                            filter: Some(&|query, item| {
+                                item.label.to_lowercase().contains(&query.to_lowercase())
+                            }),
+                            ..Default::default()
+                        },
                         show_search: true,
                         placeholder: "Select a person",
-                        ..Default::default()
-                    },
-                    SelectPresentation {
-                        field_width: Some(160.0),
-                        filter: Some(&|query, item| {
-                            item.label.to_lowercase().contains(&query.to_lowercase())
-                        }),
                         ..Default::default()
                     },
                 );
@@ -5394,17 +5420,17 @@ fn selector_styles_apply_to_field_popup_and_options() {
                     };
                     match component {
                         "select" => {
-                            select_configured(
+                            select_with(
                                 ui,
                                 id,
                                 "Function",
                                 &options,
-                                index,
+                                SelectMode::Single(index),
                                 SelectOptions {
+                                    presentation: presentation,
                                     placeholder: "Function",
                                     ..Default::default()
                                 },
-                                presentation,
                             );
                         }
                         "cascader" => {

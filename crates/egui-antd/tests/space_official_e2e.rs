@@ -4,10 +4,10 @@ use egui::{Align, Color32, FontId, Id, Key, Rect, RectAlign, Sense, Ui, vec2};
 use egui_antd::{
     Button, ButtonColor, ButtonVariant, CardOptions, Date, DividerOptions, DropdownItem,
     DropdownOptions, FlexItem, FlexOptions, IconStyle, Input, OfficialIcon, OptionItem,
-    PopconfirmOptions, SelectOptions, SelectPresentation, Size, SpaceCompactOptions, TextKind,
-    Theme, Upload, UploadAction, card_with, color_picker, date_picker, divider_with, dropdown_on,
-    paint_text, popconfirm_with, radio, select_inline, slider, space_compact, space_with,
-    space_with_baselines, tooltip, typography,
+    PopconfirmOptions, SelectMode, SelectOptions, SelectPresentation, Size, SpaceCompactOptions,
+    TextKind, Theme, Upload, UploadAction, card_with, color_picker, date_picker, divider_with,
+    dropdown_on, paint_text, popconfirm_with, radio, select_with, slider, space_compact,
+    space_with, space_with_baselines, tooltip, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -387,8 +387,8 @@ fn compact(ui: &mut Ui, state: &mut State) {
     use egui_antd::{
         Branch, CascaderOptions, DatePickerOptions, DateRangeOrder, InputNumberFieldOptions,
         SpaceAddonOptions, TimePickerOptions, TreeSelectOptions, cascader_with,
-        date_range_picker_with_order, input_number_field, select_multiple_inline, space_addon,
-        time_picker, time_range_picker, tree_select_with,
+        date_range_picker_with_order, input_number_field, space_addon, time_picker,
+        time_range_picker, tree_select_with,
     };
 
     const REGIONS: &[Branch<'static>] = &[Branch {
@@ -443,18 +443,19 @@ fn compact(ui: &mut Ui, state: &mut State) {
                             .add(Input::new(&mut state.address).width(240.0))
                             .accessible_name("Street address"),
                         (0, 1) => ui.add(Button::primary("Submit")),
-                        (1, _) => select_inline(
+                        (1, _) => select_with(
                             ui,
                             Id::unique("province"),
                             "Province",
                             &choices,
-                            &mut state.province,
+                            SelectMode::Single(&mut state.province),
                             SelectOptions {
+                                show_label: false,
+                                presentation: SelectPresentation {
+                                    field_width: Some(120.0),
+                                    ..Default::default()
+                                },
                                 allow_clear: true,
-                                ..Default::default()
-                            },
-                            SelectPresentation {
-                                field_width: Some(120.0),
                                 ..Default::default()
                             },
                         ),
@@ -466,18 +467,19 @@ fn compact(ui: &mut Ui, state: &mut State) {
                             &mut state.date,
                         ),
                         (3, _) => color_picker(ui, "Color", &mut state.color),
-                        (4, 0) => select_multiple_inline(
+                        (4, 0) => select_with(
                             ui,
                             Id::unique("province multiple"),
                             "Provinces",
                             &choices,
-                            &mut state.provinces,
+                            SelectMode::Multiple(&mut state.provinces),
                             SelectOptions {
+                                show_label: false,
+                                presentation: SelectPresentation {
+                                    field_width: Some(240.0),
+                                    ..Default::default()
+                                },
                                 allow_clear: true,
-                                ..Default::default()
-                            },
-                            SelectPresentation {
-                                field_width: Some(240.0),
                                 ..Default::default()
                             },
                         ),
@@ -708,19 +710,22 @@ fn additional_compact_rows(ui: &mut Ui, state: &mut State, month: Date) {
                             );
                         }
                         (4, 0) | (5, _) => {
-                            select_inline(
+                            select_with(
                                 ui,
                                 id,
                                 "Option",
                                 &options,
-                                if row == 4 {
+                                SelectMode::Single(if row == 4 {
                                     &mut state.selected_option
                                 } else {
                                     &mut state.paired[column]
-                                },
-                                SelectOptions::default(),
-                                SelectPresentation {
-                                    field_width: Some(104.0),
+                                }),
+                                SelectOptions {
+                                    show_label: false,
+                                    presentation: SelectPresentation {
+                                        field_width: Some(104.0),
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
                                 },
                             );
@@ -743,15 +748,18 @@ fn additional_compact_rows(ui: &mut Ui, state: &mut State, month: Date) {
                                 label,
                                 enabled: true,
                             });
-                            select_inline(
+                            select_with(
                                 ui,
                                 id,
                                 "Quantity condition",
                                 &conditions,
-                                &mut state.condition,
-                                SelectOptions::default(),
-                                SelectPresentation {
-                                    field_width: Some(114.0),
+                                SelectMode::Single(&mut state.condition),
+                                SelectOptions {
+                                    show_label: false,
+                                    presentation: SelectPresentation {
+                                        field_width: Some(114.0),
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
                                 },
                             );
@@ -776,15 +784,18 @@ fn additional_compact_rows(ui: &mut Ui, state: &mut State, month: Date) {
                             .accessible_name(name);
                         }
                         (7, 0) => {
-                            select_inline(
+                            select_with(
                                 ui,
                                 id,
                                 "Account action",
                                 &account,
-                                &mut state.account,
-                                SelectOptions::default(),
-                                SelectPresentation {
-                                    field_width: Some(101.0),
+                                SelectMode::Single(&mut state.account),
+                                SelectOptions {
+                                    show_label: false,
+                                    presentation: SelectPresentation {
+                                        field_width: Some(101.0),
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
                                 },
                             );
@@ -1141,15 +1152,18 @@ fn compact_nested(ui: &mut Ui, state: &mut State) {
                                         ..Default::default()
                                     },
                                 ),
-                                (0, 1, _) => select_inline(
+                                (0, 1, _) => select_with(
                                     ui,
                                     Id::unique("nested option"),
                                     "Nested option",
                                     &choices,
-                                    &mut state.selected_option,
-                                    SelectOptions::default(),
-                                    SelectPresentation {
-                                        field_width: Some(73.0),
+                                    SelectMode::Single(&mut state.selected_option),
+                                    SelectOptions {
+                                        show_label: false,
+                                        presentation: SelectPresentation {
+                                            field_width: Some(73.0),
+                                            ..Default::default()
+                                        },
                                         ..Default::default()
                                     },
                                 ),

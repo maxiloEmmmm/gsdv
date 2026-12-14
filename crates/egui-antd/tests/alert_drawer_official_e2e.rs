@@ -3,9 +3,9 @@ use std::{env, fs, path::PathBuf};
 use egui::{Color32, Id, Role, Ui};
 use egui_antd::{
     AlertOptions, AlertVariant, Button, ButtonColor, ButtonVariant, ConfigProvider, DialogAction,
-    DialogClosePlacement, DialogOptions, DrawerPlacement, DrawerResizeOptions, Size, Status,
-    TextKind, Theme, alert_controlled, alert_loop_banner, alert_with, drawer_loading,
-    drawer_resizable, drawer_with, switch, typography,
+    DialogClosePlacement, DialogOptions, DrawerPlacement, DrawerResizeOptions, SelectMode, Size,
+    Status, TextKind, Theme, alert_controlled, alert_loop_banner, alert_with, drawer_loading,
+    drawer_resizable, drawer_with, select_with, switch, typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -288,28 +288,27 @@ fn account_select(
     selected: &mut Option<usize>,
     options: egui_antd::FormLayoutOptions,
 ) {
-    use egui_antd::{
-        OptionItem, SelectOptions, SelectPresentation, form_field_with, select_inline,
-    };
+    use egui_antd::{OptionItem, SelectOptions, SelectPresentation, form_field_with};
 
     form_field_with(ui, label, true, None, options, |ui, id, status| {
         let items = items.map(|label| OptionItem {
             label,
             enabled: true,
         });
-        select_inline(
+        select_with(
             ui,
             id,
             label,
             &items,
-            selected,
+            SelectMode::Single(selected),
             SelectOptions {
+                show_label: false,
+                presentation: SelectPresentation {
+                    field_width: Some(ui.available_width()),
+                    status,
+                    ..Default::default()
+                },
                 placeholder,
-                ..Default::default()
-            },
-            SelectPresentation {
-                field_width: Some(ui.available_width()),
-                status,
                 ..Default::default()
             },
         );

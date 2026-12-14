@@ -7,9 +7,10 @@ use std::{env, fs, path::PathBuf};
 use egui::{Align, Color32, Key, Rect, Response, Role, Ui, WidgetInfo, vec2};
 use egui_antd::{
     AvatarItem, AvatarOptions, AvatarShape, AvatarSize, BadgeContent, BadgeOptions, Button,
-    CardOptions, DividerOptions, EmptyIllustration, IconColors, IconStyle, OfficialIcon, Size,
-    StatisticOptions, StatisticPresentation, TextKind, avatar_with, badge_on, badge_with,
-    card_with, divider_with, empty_with, statistic_with, switch, typography, typography_link,
+    CardOptions, DividerOptions, EmptyIllustration, IconColors, IconStyle, OfficialIcon,
+    SelectMode, Size, StatisticOptions, StatisticPresentation, TextKind, avatar_with, badge_on,
+    badge_with, card_with, divider_with, empty_with, select_with, statistic_with, switch,
+    typography, typography_link,
 };
 use egui_kittest::{Harness, HarnessBuilder, kittest::Queryable};
 
@@ -548,24 +549,25 @@ fn empty_config_provider_nested() {
 fn empty_provider_components(ui: &mut Ui) {
     use egui_antd::{
         CascaderOptions, SelectOptions, SelectPresentation, Transfer, TransferState,
-        TreeSelectOptions, cascader_with, select_inline, tree_select_with,
+        TreeSelectOptions, cascader_with, tree_select_with,
     };
     let fields = SelectPresentation {
         field_width: Some(200.0),
         ..Default::default()
     };
     typography(ui, TextKind::Strong, "Select");
-    select_inline(
+    select_with(
         ui,
         egui::Id::unique("empty provider select"),
         "Select",
         &[],
-        &mut None,
+        SelectMode::Single(&mut None),
         SelectOptions {
+            show_label: false,
+            presentation: fields,
             placeholder: "",
             ..Default::default()
         },
-        fields,
     );
     typography(ui, TextKind::Strong, "TreeSelect");
     let tree = tree_select_with(

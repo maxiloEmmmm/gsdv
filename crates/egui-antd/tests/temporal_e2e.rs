@@ -10,11 +10,11 @@ use egui_antd::{
     CalendarMode, CalendarOptions, CalendarPresentation, Date, DateMultipleOptions,
     DatePickerBehavior, DatePickerOptions, DateRangeBehavior, DateRangeOrder, DateRangePreset,
     DateRangePresetValue, DateTagCount, DateTimePickerOptions, DateTimeRangeBehavior,
-    DateTimeRangeOptions, DateTimeRangePreset, DateTimeRangePresetValue, TextKind, Theme, Time,
-    TimePickerBehavior, TimePickerOptions, calendar_configured, calendar_with,
+    DateTimeRangeOptions, DateTimeRangePreset, DateTimeRangePresetValue, SelectMode, TextKind,
+    Theme, Time, TimePickerBehavior, TimePickerOptions, calendar_configured, calendar_with,
     date_picker_configured, date_picker_multiple, date_picker_with, date_range_picker,
     date_range_picker_configured, date_range_picker_with_order, date_time_picker,
-    date_time_range_picker, date_time_range_picker_configured, time_picker_configured,
+    date_time_range_picker, date_time_range_picker_configured, select_with, time_picker_configured,
     time_picker_with, time_range_picker, typography,
 };
 use egui_kittest::{
@@ -750,9 +750,7 @@ fn date_picker_matches_the_disabled_field_and_endpoint_examples() {
 /// Compose a selector and interchangeable time, date and period pickers.
 #[test]
 fn date_picker_switches_between_time_and_calendar_panels() {
-    use egui_antd::{
-        DatePanel, OptionItem, SelectOptions, SelectPresentation, date_picker_panel, select_inline,
-    };
+    use egui_antd::{DatePanel, OptionItem, SelectOptions, SelectPresentation, date_picker_panel};
 
     let first = Date::from_ymd_opt(2026, 11, 15).unwrap();
     let mut picker = temporal_harness(
@@ -764,15 +762,18 @@ fn date_picker_switches_between_time_and_calendar_panels() {
                         label,
                         enabled: true,
                     });
-                select_inline(
+                select_with(
                     ui,
                     Id::unique("Picker Type"),
                     "Picker Type",
                     &options,
-                    kind,
-                    SelectOptions::default(),
-                    SelectPresentation {
-                        field_width: Some(108.0),
+                    SelectMode::Single(kind),
+                    SelectOptions {
+                        show_label: false,
+                        presentation: SelectPresentation {
+                            field_width: Some(108.0),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                 );
@@ -1646,7 +1647,7 @@ fn calendar_fullscreen_frame_matches_semantic_styles() {
 fn calendar_card_and_custom_header_have_separate_controls() {
     use egui_antd::{
         HeadingLevel, OptionItem, RadioButtonItem, RadioButtonOptions, SelectOptions,
-        SelectPresentation, Size, radio_buttons, select_inline,
+        SelectPresentation, Size, radio_buttons,
     };
 
     let initial = Date::from_ymd_opt(2026, 11, 15).unwrap();
@@ -1696,16 +1697,19 @@ fn calendar_card_and_custom_header_have_separate_controls() {
                                 ("Header year", year_choices.as_slice(), &mut year, 65.0),
                                 ("Header month", month_choices.as_slice(), &mut month, 56.0),
                             ] {
-                                select_inline(
+                                select_with(
                                     ui,
                                     Id::unique(label),
                                     label,
                                     choices,
-                                    selected,
-                                    SelectOptions::default(),
-                                    SelectPresentation {
-                                        size: Some(Size::Small),
-                                        field_width: Some(width),
+                                    SelectMode::Single(selected),
+                                    SelectOptions {
+                                        show_label: false,
+                                        presentation: SelectPresentation {
+                                            size: Some(Size::Small),
+                                            field_width: Some(width),
+                                            ..Default::default()
+                                        },
                                         ..Default::default()
                                     },
                                 );
@@ -1972,7 +1976,7 @@ fn calendar_renders_lunar_day_and_month_cells() {
 fn calendar_lunar_header(ui: &mut Ui, view: &mut Date, mode: &mut CalendarMode) {
     use egui_antd::{
         OptionItem, RadioButtonItem, RadioButtonOptions, SelectOptions, SelectPresentation, Size,
-        radio_buttons, select_inline,
+        radio_buttons,
     };
     let years = [
         "二〇二五年（乙巳蛇年）",
@@ -2017,16 +2021,19 @@ fn calendar_lunar_header(ui: &mut Ui, view: &mut Date, mode: &mut CalendarMode) 
                     ("Lunar month", month_options.as_slice(), &mut month, 125.0),
                     ("Lunar year", years.as_slice(), &mut year, 189.0),
                 ] {
-                    select_inline(
+                    select_with(
                         ui,
                         Id::unique(name),
                         name,
                         choices,
-                        value,
-                        SelectOptions::default(),
-                        SelectPresentation {
-                            size: Some(Size::Small),
-                            field_width: Some(width),
+                        SelectMode::Single(value),
+                        SelectOptions {
+                            show_label: false,
+                            presentation: SelectPresentation {
+                                size: Some(Size::Small),
+                                field_width: Some(width),
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
                     );

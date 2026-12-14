@@ -505,17 +505,18 @@ fn choice_field(
                     enabled: true,
                 }];
                 let options = if empty_options { &[][..] } else { &options[..] };
-                egui_antd::select_inline(
+                egui_antd::select_with(
                     ui,
                     id,
                     label,
                     options,
-                    &mut selected,
+                    egui_antd::SelectMode::Single(&mut selected),
                     egui_antd::SelectOptions {
+                        show_label: false,
+                        presentation: appearance,
                         placeholder: "",
                         ..Default::default()
                     },
-                    appearance,
                 )
             }
         }

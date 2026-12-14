@@ -423,11 +423,37 @@ pub fn select(
     choices: &[OptionItem<'_>],
     value: &mut Option<usize>,
 ) -> Response {
-    select_with(ui, id, label, choices, value, SelectOptions::default())
+    select_with(
+        ui,
+        id,
+        label,
+        choices,
+        SelectMode::Single(value),
+        SelectOptions::default(),
+    )
 }
 
-/// Options shared by the single- and multiple-selection input.
-#[derive(Clone, Copy, Debug)]
+/// Selection model of a Select and the caller-owned values it edits.
+pub enum SelectMode<'a> {
+    /// One optional choice index. Example: picking row 2 writes `Some(2)`.
+    Single(&'a mut Option<usize>),
+    /// Choice indexes. `max_count: Some(3)` caps additional selections at three.
+    Multiple(&'a mut Vec<usize>),
+    /// Existing or free-text tags; Enter adds the typed text and `choices` are suggestions.
+    /// Set `presentation.token_separators` to split typed or pasted text.
+    Tags(&'a mut Vec<String>),
+    /// Values found by an application-owned search. The popup lists the results of
+    /// `RemoteSelect::resolve` instead of `choices`; dispatch `RemoteSelect::take_request`.
+    Remote {
+        /// Pending query and latest results.
+        remote: &'a mut RemoteSelect,
+        /// Stable values chosen so far.
+        selected: &'a mut Vec<SelectValue>,
+    },
+}
+
+/// Behavior and presentation of a Select in any mode.
+#[derive(Clone, Copy)]
 pub struct SelectOptions<'a> {
     /// Text displayed when no option is selected.
     pub placeholder: &'a str,
@@ -439,6 +465,11 @@ pub struct SelectOptions<'a> {
     pub max_count: Option<usize>,
     /// Whether the picker accepts interaction.
     pub enabled: bool,
+    /// Draw the label above the field. False keeps it as the accessible name only,
+    /// for embedding beside other fields. Default: true.
+    pub show_label: bool,
+    /// Field appearance and popup settings.
+    pub presentation: SelectPresentation<'a>,
 }
 
 impl Default for SelectOptions<'_> {
@@ -450,6 +481,8 @@ impl Default for SelectOptions<'_> {
             allow_clear: false,
             max_count: None,
             enabled: true,
+            show_label: true,
+            presentation: SelectPresentation::default(),
         }
     }
 }
@@ -593,51 +626,35 @@ fn resolve_picker_style(
     )
 }
 
-/// Select one option, with optional search and clear actions. Example: set `show_search` for a city list.
+/// Select in any mode with search, clear, tag and popup settings.
+///
+/// Example: `select_with(ui, id, "Tags", &[], SelectMode::Tags(&mut tags), options)` -> typing
+/// "UI" then Enter appends "UI".
 pub fn select_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
+    mode: SelectMode<'_>,
     options: SelectOptions<'_>,
 ) -> Response {
-    select_configured(
-        ui,
-        id,
-        label,
-        choices,
-        value,
-        options,
-        SelectPresentation::default(),
-    )
-}
-
-/// Select one item using explicit field appearance and popup settings.
-pub fn select_configured(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    select_single(ui, id, label, choices, value, options, presentation, true)
-}
-
-/// Embed a single Select with an accessible name and no visible label.
-/// Example: `select_inline` places a province selector beside a Compact address input.
-pub fn select_inline(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    select_single(ui, id, label, choices, value, options, presentation, false)
+    match mode {
+        SelectMode::Single(value) => select_single(ui, id, label, choices, value, options),
+        SelectMode::Multiple(selected) => show_select(
+            ui,
+            id,
+            label,
+            choices,
+            selected,
+            options,
+            true,
+            SelectSource::Local,
+        ),
+        SelectMode::Tags(selected) => select_tags(ui, id, label, choices, selected, options),
+        SelectMode::Remote { remote, selected } => {
+            select_remote(ui, id, label, remote, selected, options)
+        }
+    }
 }
 
 /// Route a single optional value through the shared Select.
@@ -649,11 +666,9 @@ fn select_single(
     choices: &[OptionItem<'_>],
     value: &mut Option<usize>,
     options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-    show_label: bool,
 ) -> Response {
     let mut selected = value.iter().copied().collect::<Vec<_>>();
-    let response = show_select_presented(
+    let response = show_select(
         ui,
         id,
         label,
@@ -662,80 +677,9 @@ fn select_single(
         options,
         false,
         SelectSource::Local,
-        presentation,
-        show_label,
     );
     *value = selected.first().copied();
     response
-}
-
-/// Select multiple values using custom tag limits, styles and popup settings.
-pub fn select_multiple_configured(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-        presentation,
-        true,
-    )
-}
-
-/// Embed a multiple Select without a visible label. Example: attach it to a Compact address field.
-pub fn select_multiple_inline(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-        presentation,
-        false,
-    )
-}
-
-/// Select a bounded set of options. Example: `max_count: Some(3)` caps additional selections at three.
-pub fn select_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-) -> Response {
-    show_select(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-    )
 }
 
 /// Stable value and label retained after a remote option is selected.
@@ -820,7 +764,7 @@ impl RemoteSelect {
 }
 
 /// Select remote values by stable keys. Callers dispatch `take_request` and pass the result to `resolve`.
-pub fn select_remote(
+fn select_remote(
     ui: &mut Ui,
     id: Id,
     label: &str,
@@ -884,35 +828,13 @@ pub fn select_remote(
 }
 
 /// Select existing or free-text tags; Enter adds the typed text. Example: typing "UI" then Enter adds a UI tag.
-/// Use `select_tags_configured` with `SelectPresentation::token_separators` to split typed or pasted text.
-pub fn select_tags(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    suggestions: &[OptionItem<'_>],
-    selected: &mut Vec<String>,
-    options: SelectOptions<'_>,
-) -> Response {
-    select_tags_configured(
-        ui,
-        id,
-        label,
-        suggestions,
-        selected,
-        options,
-        SelectPresentation::default(),
-    )
-}
-
-/// Display free-text tags with custom field, label and option painters.
-pub fn select_tags_configured(
+fn select_tags(
     ui: &mut Ui,
     id: Id,
     label: &str,
     suggestions: &[OptionItem<'_>],
     selected: &mut Vec<String>,
     mut options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
 ) -> Response {
     options.show_search = true;
     let mut choices = suggestions.to_vec();
@@ -929,7 +851,7 @@ pub fn select_tags_configured(
         }
     }
     let mut created = Vec::new();
-    let mut response = show_select_presented(
+    let mut response = show_select(
         ui,
         id,
         label,
@@ -940,8 +862,6 @@ pub fn select_tags_configured(
         SelectSource::Tags {
             created: &mut created,
         },
-        presentation,
-        true,
     );
     let mut result = picked
         .into_iter()
@@ -990,7 +910,8 @@ enum SelectSource<'a> {
     },
 }
 
-/// Draw the trigger and searchable option popup used by both selection modes.
+/// Draw Select with its field appearance and popup settings. Example: a large field can use a short list.
+#[allow(clippy::too_many_arguments)]
 fn show_select(
     ui: &mut Ui,
     id: Id,
@@ -999,35 +920,10 @@ fn show_select(
     selected: &mut Vec<usize>,
     options: SelectOptions<'_>,
     multiple: bool,
-    source: SelectSource<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        multiple,
-        source,
-        SelectPresentation::default(),
-        true,
-    )
-}
-
-/// Draw Select with its field appearance and popup settings. Example: a large field can use a short list.
-fn show_select_presented(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    multiple: bool,
     mut source: SelectSource<'_>,
-    presentation: SelectPresentation<'_>,
-    show_label: bool,
 ) -> Response {
+    let presentation = options.presentation;
+    let show_label = options.show_label;
     let (size, variant) = presentation.field_style(ui);
     let mut changed = false;
     let popup_id = id.with("popup");

@@ -2,8 +2,8 @@ use egui::{Id, Ui};
 use egui_antd::{
     Button, ButtonVariant, FormAction, FormEvent, FormIssue, FormLayout, FormLayoutOptions,
     FormPathEditor, FormPathRule, FormPathSegment, FormPathState, FormValue, Input, OptionItem,
-    SelectOptions, SelectPresentation, SpaceCompactOptions, TextKind, form_field_with,
-    form_field_with_messages, form_paths_with_actions, select_inline, space_compact, tooltip,
+    SelectMode, SelectOptions, SelectPresentation, SpaceCompactOptions, TextKind, form_field_with,
+    form_field_with_messages, form_paths_with_actions, select_with, space_compact, tooltip,
     typography,
 };
 
@@ -72,19 +72,20 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                             let mut selected = choices.iter().position(|item| {
                                 value.and_then(FormValue::as_text) == Some(item.label)
                             });
-                            let response = select_inline(
+                            let response = select_with(
                                 ui,
                                 id.with("province select"),
                                 "Select province",
                                 &choices,
-                                &mut selected,
+                                SelectMode::Single(&mut selected),
                                 SelectOptions {
+                                    show_label: false,
+                                    presentation: SelectPresentation {
+                                        status,
+                                        field_width: Some(211.0),
+                                        ..Default::default()
+                                    },
                                     placeholder: "Select province",
-                                    ..Default::default()
-                                },
-                                SelectPresentation {
-                                    status,
-                                    field_width: Some(211.0),
                                     ..Default::default()
                                 },
                             );

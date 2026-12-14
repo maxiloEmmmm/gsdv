@@ -1,8 +1,8 @@
 use egui::{Align, Frame, Id, Layout, Margin, Ui, vec2};
 use egui_antd::{
     Button, ButtonVariant, FormAction, FormEvent, FormIssue, FormLayoutOptions, FormPathEditor,
-    FormPathSegment, FormPathState, FormValue, Input, OptionItem, SelectOptions,
-    SelectPresentation, TextKind, Theme, form_paths_with_actions, grid, select_inline, typography,
+    FormPathSegment, FormPathState, FormValue, Input, OptionItem, SelectMode, SelectOptions,
+    SelectPresentation, TextKind, Theme, form_paths_with_actions, grid, select_with, typography,
 };
 
 use FormPathSegment::Key;
@@ -110,16 +110,19 @@ fn draw_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, index: usize
                 label,
                 enabled: true,
             });
-            let response = select_inline(
+            let response = select_with(
                 ui,
                 id.with(index),
                 &label,
                 &choices,
-                &mut selection,
-                SelectOptions::default(),
-                SelectPresentation {
-                    status,
-                    field_width: Some(width),
+                SelectMode::Single(&mut selection),
+                SelectOptions {
+                    show_label: false,
+                    presentation: SelectPresentation {
+                        status,
+                        field_width: Some(width),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );

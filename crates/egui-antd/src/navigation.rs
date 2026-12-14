@@ -3909,10 +3909,9 @@ pub type PaginationChanged<'a> = &'a dyn Fn(usize, usize, Option<PaginationChang
 pub struct PaginationSizeChanger<'a> {
     /// Accessible name of the Select. An empty name uses the active locale.
     pub label: &'a str,
-    /// Single-select behavior. A size is always selected, so clearing is disabled.
+    /// Single-select behavior and presentation. A size is always selected, so clearing is
+    /// disabled, and the field height follows the pagination size.
     pub select: crate::SelectOptions<'a>,
-    /// Popup and field presentation. The field height follows the pagination size.
-    pub presentation: crate::SelectPresentation<'a>,
     /// Receive a selected size after the two pagination callbacks.
     pub on_change: Option<&'a dyn Fn(usize)>,
 }
@@ -3926,7 +3925,6 @@ impl Default for PaginationSizeChanger<'_> {
                 show_search: true,
                 ..Default::default()
             },
-            presentation: crate::SelectPresentation::default(),
             on_change: None,
         }
     }
@@ -4430,7 +4428,7 @@ fn pagination_size_changer(
         return None;
     };
     let mut selected = Some(before);
-    let mut presentation = config.presentation;
+    let mut presentation = config.select.presentation;
     presentation.size = Some(size);
     if presentation.field_width.is_none() {
         let metrics = ThemeMetrics::current(ui);
@@ -4449,7 +4447,7 @@ fn pagination_size_changer(
         presentation.default_open = false;
         presentation.on_open_change = None;
     }
-    crate::selection::select_inline(
+    crate::selection::select_with(
         ui,
         id.with("page-size"),
         if config.label.is_empty() {
@@ -4458,13 +4456,14 @@ fn pagination_size_changer(
             config.label
         },
         &choices,
-        &mut selected,
+        crate::SelectMode::Single(&mut selected),
         crate::SelectOptions {
             enabled: enabled && config.select.enabled,
             allow_clear: false,
+            show_label: false,
+            presentation,
             ..config.select
         },
-        presentation,
     );
     selected
         .filter(|index| *index != before)
