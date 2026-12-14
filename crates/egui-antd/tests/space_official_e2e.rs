@@ -2,13 +2,14 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Align, Color32, FontId, Id, Key, Rect, RectAlign, Sense, Ui, vec2};
 use egui_antd::{
-    Button, ButtonColor, ButtonVariant, CardOptions, ComponentDefaults, Date, DateRangeBehavior,
-    DividerOptions, DropdownItem, DropdownOptions, DropdownSelection, FlexItem, FlexOptions,
-    IconStyle, Input, OfficialIcon, OptionItem, PopconfirmOptions, SelectMode, SelectOptions,
-    SelectPresentation, Size, SpaceCompactOptions, TextKind, Theme, TimePickerBehavior, Upload,
-    UploadAction, UploadView, UploadViewOptions, card_with, color_picker, date_picker,
-    divider_with, dropdown_on, paint_text, popconfirm_with, radio, select_with, slider,
-    space_compact, space_with, space_with_baselines, tooltip, typography,
+    Button, ButtonColor, ButtonVariant, CardOptions, CascaderValue, ComponentDefaults, Date,
+    DateRangeBehavior, DividerOptions, DropdownItem, DropdownOptions, DropdownSelection, FlexItem,
+    FlexOptions, IconStyle, Input, OfficialIcon, OptionItem, PopconfirmOptions, SelectMode,
+    SelectOptions, SelectPresentation, Size, SpaceCompactOptions, TextKind, Theme,
+    TimePickerBehavior, TreeSelectValue, Upload, UploadAction, UploadView, UploadViewOptions,
+    card_with, color_picker, date_picker, divider_with, dropdown_on, paint_text, popconfirm_with,
+    radio, select_with, slider, space_compact, space_with, space_with_baselines, tooltip,
+    typography,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -515,7 +516,7 @@ fn compact(ui: &mut Ui, state: &mut State) {
                             Id::unique("delivery area"),
                             "Delivery area",
                             REGIONS,
-                            &mut state.region,
+                            CascaderValue::Path(&mut state.region),
                             CascaderOptions::default(),
                         ),
                         (7, 0) => time_range_picker(
@@ -530,7 +531,7 @@ fn compact(ui: &mut Ui, state: &mut State) {
                             Id::unique("department"),
                             "Department",
                             DEPARTMENTS,
-                            &mut state.department,
+                            TreeSelectValue::One(&mut state.department),
                             TreeSelectOptions {
                                 show_search: true,
                                 ..Default::default()
@@ -1250,7 +1251,7 @@ fn compact_nested(ui: &mut Ui, state: &mut State) {
                                     Id::unique("nested address"),
                                     "Nested address",
                                     REGIONS,
-                                    &mut state.region,
+                                    CascaderValue::Path(&mut state.region),
                                     CascaderOptions {
                                         placeholder: Some("Select Address"),
                                         ..Default::default()

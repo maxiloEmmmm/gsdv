@@ -170,8 +170,9 @@ fn account_fields(
                 &mut columns[0],
                 "Name",
                 true,
-                None,
+                &[],
                 options,
+                None,
                 |ui, id, status| {
                     ui.add(
                         Input::new(name)
@@ -186,8 +187,9 @@ fn account_fields(
                 &mut columns[1],
                 "Url",
                 true,
-                None,
+                &[],
                 options,
+                None,
                 |ui, id, status| {
                     let width = (ui.available_width() - 151.0).max(60.0);
                     space_compact(
@@ -246,8 +248,9 @@ fn account_fields(
                 &mut columns[1],
                 "DateTime",
                 true,
-                None,
+                &[],
                 options,
+                None,
                 |ui, id, status| {
                     date_range_picker(
                         ui,
@@ -267,16 +270,24 @@ fn account_fields(
                 },
             );
         });
-        form_field_with(ui, "Description", true, None, options, |ui, id, status| {
-            ui.add(
-                Input::new(description)
-                    .placeholder("please enter url description")
-                    .labelled_by(id)
-                    .status(status)
-                    .width(ui.available_width())
-                    .multiline(4),
-            );
-        });
+        form_field_with(
+            ui,
+            "Description",
+            true,
+            &[],
+            options,
+            None,
+            |ui, id, status| {
+                ui.add(
+                    Input::new(description)
+                        .placeholder("please enter url description")
+                        .labelled_by(id)
+                        .status(status)
+                        .width(ui.available_width())
+                        .multiline(4),
+                );
+            },
+        );
     });
 }
 
@@ -291,7 +302,7 @@ fn account_select(
 ) {
     use egui_antd::{OptionItem, SelectOptions, SelectPresentation, form_field_with};
 
-    form_field_with(ui, label, true, None, options, |ui, id, status| {
+    form_field_with(ui, label, true, &[], options, None, |ui, id, status| {
         let items = items.map(|label| OptionItem {
             label,
             enabled: true,

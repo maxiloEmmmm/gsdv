@@ -17,8 +17,8 @@ pub use provider::{FormFieldChange, FormProvider, FormProviderEvent};
 #[path = "form_paths.rs"]
 mod paths;
 pub use paths::{
-    FormPathEditor, FormPathField, FormPathRule, FormPathSegment, FormPathState, FormValue,
-    form_paths, form_paths_with_actions,
+    FormPathEditor, FormPathField, FormPathFieldOptions, FormPathRule, FormPathSegment,
+    FormPathState, FormValue, form_paths, form_paths_with_actions,
 };
 
 use super::form::{

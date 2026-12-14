@@ -40,10 +40,10 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
         &mut state,
         layout,
         |ui, editor| {
-            form_field_with(ui, "Plain Text", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Plain Text", false, &[], layout, None, |ui, _, _| {
                 typography(ui, TextKind::Body, "China");
             });
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Select", &[Key("select")], &[require_country]),
                 |ui, field, status, value| {
@@ -72,7 +72,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     choice_change(&response, picked, &["china", "usa"])
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(
                     id,
@@ -113,7 +113,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "InputNumber", &[Key("input-number")], &[]),
                 |ui, _, _, value| {
@@ -140,7 +140,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Switch", &[Key("switch")], &[]),
                 |ui, _, _, value| {
@@ -150,7 +150,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Slider", &[Key("slider")], &[]),
                 |ui, _, _, value| {
@@ -188,7 +188,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 if !buttons {
                     field.rules = &[];
                 }
-                editor.field_with(ui, field, |ui, id, _, value| {
+                editor.field(ui, field, |ui, id, _, value| {
                     let values = ["a", "b", "c"];
                     let labels = ["item 1", "item 2", "item 3"];
                     let mut picked = read_choice(value, &values).unwrap_or(usize::MAX);
@@ -214,7 +214,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     )
                 });
             }
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Checkbox.Group", &[Key("checkbox-group")], &[]),
                 |ui, id, _, value| {
@@ -253,7 +253,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Rate", &[Key("rate")], &[]),
                 |ui, _, _, value| {
@@ -265,7 +265,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
             upload_field(ui, editor, id, "Upload", false);
             upload_field(ui, editor, id, "Dragger", true);
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "ColorPicker", &[Key("color-picker")], &[require_color]),
                 |ui, _, _, value| {
@@ -296,7 +296,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
         },
         |ui, enabled| {
-            form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let submit = ui.add(Button::primary("Submit").enabled(enabled)).clicked();
@@ -338,7 +338,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
 /// Bind each upload's emitted file list. Example: dropping an attachment stores it on Dragger.
 fn upload_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, label: &str, dragger: bool) {
     let path = [Key(if dragger { "dragger" } else { "upload" })];
-    editor.field_with(
+    editor.field(
         ui,
         super::field(id, label, &path, &[]),
         |ui, id, _, value| {

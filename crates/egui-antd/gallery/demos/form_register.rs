@@ -1,12 +1,12 @@
 use egui::{Id, Response, Ui};
 use egui_antd::{
-    Branch, Button, CascaderOptions, CompletionOption, CompletionOptions, FormAction, FormEvent,
-    FormFeedback, FormIssue, FormLabelTooltip, FormLayout, FormLayoutOptions, FormPathEditor,
-    FormPathSegment, FormPathState, FormValue, Input, InputNumberFieldOptions, InputStatus,
-    OptionItem, PasswordOptions, SelectMode, SelectOptions, SelectPresentation,
-    SpaceCompactOptions, TextKind, auto_complete_with, cascader_with, checkbox, form_field_with,
-    form_paths_with_actions, input_number_optional, input_password_with, select_with,
-    space_compact, typography,
+    Branch, Button, CascaderOptions, CascaderValue, CompletionOption, CompletionOptions,
+    FormAction, FormEvent, FormFeedback, FormIssue, FormLabelTooltip, FormLayout,
+    FormLayoutOptions, FormPathEditor, FormPathFieldOptions, FormPathSegment, FormPathState,
+    FormValue, Input, InputNumberFieldOptions, InputStatus, OptionItem, PasswordOptions,
+    SelectMode, SelectOptions, SelectPresentation, SpaceCompactOptions, TextKind,
+    auto_complete_with, cascader_with, checkbox, form_field_with, form_paths_with_actions,
+    input_number_optional, input_password_with, select_with, space_compact, typography,
 };
 
 use FormPathSegment::Key;
@@ -84,7 +84,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             for field in [password, repeat] {
                 let name = field.label;
                 let validated = editor.validation_visible(field.id);
-                editor.field_with(ui, field, |ui, control_id, status, value| {
+                editor.field(ui, field, |ui, control_id, status, value| {
                     let mut text = text(value).to_owned();
                     let mut visible = ui
                         .data(|data| data.get_temp::<bool>(control_id))
@@ -111,10 +111,15 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, changed)
                 });
             }
-            editor.field_with_tooltip(
+            editor.field_with(
                 ui,
                 super::field(id, "Nickname", &[Key("nickname")], &[nickname_rule]),
-                FormLabelTooltip::new("What do you want others to call you?"),
+                FormPathFieldOptions {
+                    tooltip: Some(FormLabelTooltip::new(
+                        "What do you want others to call you?",
+                    )),
+                    ..Default::default()
+                },
                 |ui, label, status, value| {
                     let mut value = text(value).to_owned();
                     let response = ui.add(
@@ -127,7 +132,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, changed)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(
                     id,
@@ -145,7 +150,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         picker,
                         "Habitual Residence",
                         RESIDENCES,
-                        &mut path,
+                        CascaderValue::Path(&mut path),
                         CascaderOptions {
                             allow_clear: true,
                             presentation: SelectPresentation {
@@ -166,7 +171,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
             phone(ui, editor, id, layout);
             donation(ui, editor, id, layout);
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Website", &[Key("website")], &[website_rule]),
                 |ui, _, status, value| {
@@ -195,7 +200,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, changed)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Intro", &[Key("intro")], &[intro_rule]),
                 |ui, label, status, value| {
@@ -215,7 +220,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, changed)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Gender", &[Key("gender")], &[gender_rule]),
                 |ui, id, status, value| {
@@ -231,13 +236,16 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     )
                 },
             );
-            form_field_with(ui, "Captcha", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Captcha", false, &[], layout, None, |ui, _, _| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    editor.field_with_layout(
+                    editor.field_with(
                         ui,
                         super::field(id, "", &[Key("captcha")], &[captcha_rule]),
-                        FormLayoutOptions::default(),
+                        FormPathFieldOptions {
+                            layout: Some(FormLayoutOptions::default()),
+                            ..Default::default()
+                        },
                         |ui, _, status, value| {
                             let mut text = text(value).to_owned();
                             let response = ui
@@ -262,7 +270,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 &[agreement_rule],
             );
             agreement.required = false;
-            editor.field_with(ui, agreement, |ui, _, _, value| {
+            editor.field(ui, agreement, |ui, _, _, value| {
                 let mut agreed = matches!(value, Some(FormValue::Boolean(true)));
                 let response = checkbox(ui, "I have read the agreement", &mut agreed);
                 let changed = response.changed().then_some(FormValue::Boolean(agreed));
@@ -270,7 +278,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             });
         },
         |ui, enabled| {
-            form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::primary("Register").enabled(enabled))
                     .clicked()
                     .then_some(FormAction::Submit)
@@ -301,7 +309,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
 /// Bind the prefix and local phone number within one compact row.
 /// Example: selecting +87 and typing 555 keeps both parts under `phone`.
 fn phone(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLayoutOptions) {
-    form_field_with(ui, "Phone Number", true, None, layout, |ui, _, _| {
+    form_field_with(ui, "Phone Number", true, &[], layout, None, |ui, _, _| {
         space_compact(ui, 2, SpaceCompactOptions::default(), |index, ui| {
             let inner = FormLayoutOptions::default();
             if index == 0 {
@@ -311,18 +319,26 @@ fn phone(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLayou
                     &[Key("phone"), Key("prefix")],
                     &[],
                 );
-                editor.field_with_layout(ui, field, inner, |ui, id, status, value| {
-                    choice(
-                        ui,
-                        id,
-                        "Prefix",
-                        &["+86", "+87"],
-                        &["86", "87"],
-                        value,
-                        status,
-                        70.0,
-                    )
-                });
+                editor.field_with(
+                    ui,
+                    field,
+                    FormPathFieldOptions {
+                        layout: Some(inner),
+                        ..Default::default()
+                    },
+                    |ui, id, status, value| {
+                        choice(
+                            ui,
+                            id,
+                            "Prefix",
+                            &["+86", "+87"],
+                            &["86", "87"],
+                            value,
+                            status,
+                            70.0,
+                        )
+                    },
+                );
             } else {
                 let field = super::field(
                     id.with("phone number"),
@@ -330,14 +346,22 @@ fn phone(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLayou
                     &[Key("phone"), Key("phone")],
                     &[],
                 );
-                editor.field_with_layout(ui, field, inner, |ui, _, status, value| {
-                    let mut value = text(value).to_owned();
-                    let response = ui
-                        .add(Input::new(&mut value).status(status).width(331.0))
-                        .accessible_name("Phone Number");
-                    let changed = response.changed().then_some(FormValue::Text(value));
-                    (response, changed)
-                });
+                editor.field_with(
+                    ui,
+                    field,
+                    FormPathFieldOptions {
+                        layout: Some(inner),
+                        ..Default::default()
+                    },
+                    |ui, _, status, value| {
+                        let mut value = text(value).to_owned();
+                        let response = ui
+                            .add(Input::new(&mut value).status(status).width(331.0))
+                            .accessible_name("Phone Number");
+                        let changed = response.changed().then_some(FormValue::Text(value));
+                        (response, changed)
+                    },
+                );
             }
         });
     });
@@ -346,7 +370,7 @@ fn phone(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLayou
 /// Bind the optional amount and currency in a compact donation row.
 /// Example: USD is the initial currency and amount starts empty.
 fn donation(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLayoutOptions) {
-    form_field_with(ui, "Donation", true, None, layout, |ui, _, _| {
+    form_field_with(ui, "Donation", true, &[], layout, None, |ui, _, _| {
         space_compact(ui, 2, SpaceCompactOptions::default(), |index, ui| {
             let inner = FormLayoutOptions::default();
             if index == 0 {
@@ -356,28 +380,36 @@ fn donation(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLa
                     &[Key("donation"), Key("amount")],
                     &[],
                 );
-                editor.field_with_layout(ui, field, inner, |ui, _, status, value| {
-                    let mut amount = match value {
-                        Some(FormValue::Number(value)) => Some(*value),
-                        _ => None,
-                    };
-                    let response = input_number_optional(
-                        ui,
-                        "Donation",
-                        &mut amount,
-                        f64::NEG_INFINITY..=f64::INFINITY,
-                        InputNumberFieldOptions {
-                            status,
-                            width: 331.0,
-                            hide_label: true,
-                            ..Default::default()
-                        },
-                    );
-                    let changed = response
-                        .changed()
-                        .then(|| amount.map_or(FormValue::Null, FormValue::Number));
-                    (response, changed)
-                });
+                editor.field_with(
+                    ui,
+                    field,
+                    FormPathFieldOptions {
+                        layout: Some(inner),
+                        ..Default::default()
+                    },
+                    |ui, _, status, value| {
+                        let mut amount = match value {
+                            Some(FormValue::Number(value)) => Some(*value),
+                            _ => None,
+                        };
+                        let response = input_number_optional(
+                            ui,
+                            "Donation",
+                            &mut amount,
+                            f64::NEG_INFINITY..=f64::INFINITY,
+                            InputNumberFieldOptions {
+                                status,
+                                width: 331.0,
+                                hide_label: true,
+                                ..Default::default()
+                            },
+                        );
+                        let changed = response
+                            .changed()
+                            .then(|| amount.map_or(FormValue::Null, FormValue::Number));
+                        (response, changed)
+                    },
+                );
             } else {
                 let field = super::field(
                     id.with("currency"),
@@ -385,18 +417,26 @@ fn donation(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, layout: FormLa
                     &[Key("donation"), Key("currency")],
                     &[],
                 );
-                editor.field_with_layout(ui, field, inner, |ui, id, status, value| {
-                    choice(
-                        ui,
-                        id,
-                        "Currency",
-                        &["$", "¥"],
-                        &["USD", "CNY"],
-                        value,
-                        status,
-                        70.0,
-                    )
-                });
+                editor.field_with(
+                    ui,
+                    field,
+                    FormPathFieldOptions {
+                        layout: Some(inner),
+                        ..Default::default()
+                    },
+                    |ui, id, status, value| {
+                        choice(
+                            ui,
+                            id,
+                            "Currency",
+                            &["$", "¥"],
+                            &["USD", "CNY"],
+                            value,
+                            status,
+                            70.0,
+                        )
+                    },
+                );
             }
         });
     });

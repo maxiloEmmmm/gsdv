@@ -3369,6 +3369,8 @@ pub struct CascaderOptions<'a> {
     pub checked_strategy: TreeCheckedStrategy,
     /// Caller-managed lazy loading for empty branches.
     pub loading: Option<BranchLoading<'a>>,
+    /// Draw the option columns inline, without a field or popup.
+    pub panel: bool,
 }
 
 impl Default for CascaderOptions<'_> {
@@ -3393,6 +3395,7 @@ impl Default for CascaderOptions<'_> {
             presentation: SelectPresentation::default(),
             checked_strategy: TreeCheckedStrategy::ShowParent,
             loading: None,
+            panel: false,
         }
     }
 }
@@ -3405,74 +3408,53 @@ pub fn cascader(
     branches: &[Branch<'_>],
     path: &mut Vec<usize>,
 ) -> Response {
-    cascader_with(ui, id, label, branches, path, CascaderOptions::default())
+    cascader_with(
+        ui,
+        id,
+        label,
+        branches,
+        CascaderValue::Path(path),
+        CascaderOptions::default(),
+    )
 }
 
 /// Select a controlled path with optional hover disclosure and branch selection.
 /// Example: `change_on_select` commits Europe while its countries remain visible.
+///
+/// `CascaderValue::Checked` checks paths with tags in the field; `config.panel` draws the
+/// columns inline without a field or popup.
 pub fn cascader_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
+    value: CascaderValue<'_>,
     config: CascaderOptions<'_>,
 ) -> Response {
-    show_cascader(ui, id, label, branches, path, None, config, false)
+    let panel = config.panel;
+    match value {
+        CascaderValue::Path(path) => {
+            show_cascader(ui, id, label, branches, path, None, config, panel)
+        }
+        CascaderValue::Checked(checked) => show_cascader(
+            ui,
+            id,
+            label,
+            branches,
+            &mut Vec::new(),
+            Some(checked),
+            config,
+            panel,
+        ),
+    }
 }
 
-/// Select associated paths with linked checkboxes. Example: checking a parent checks its enabled leaves.
-pub fn cascader_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    checked: &mut BTreeSet<Vec<usize>>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(
-        ui,
-        id,
-        label,
-        branches,
-        &mut Vec::new(),
-        Some(checked),
-        config,
-        false,
-    )
-}
-
-/// Embed Cascader columns in the current layout. Example: choosing a leaf keeps its path visible.
-pub fn cascader_panel(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(ui, id, label, branches, path, None, config, true)
-}
-
-/// Embed linked Cascader checkboxes. Example: checking a parent checks its enabled children.
-pub fn cascader_panel_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    checked: &mut BTreeSet<Vec<usize>>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(
-        ui,
-        id,
-        label,
-        branches,
-        &mut Vec::new(),
-        Some(checked),
-        config,
-        true,
-    )
+/// Caller-owned Cascader value.
+pub enum CascaderValue<'a> {
+    /// One selected index path. Example: `[0, 2]` selects the third child of the first branch.
+    Path(&'a mut Vec<usize>),
+    /// Checked index paths in multiple mode, reduced by `checked_strategy`.
+    Checked(&'a mut BTreeSet<Vec<usize>>),
 }
 
 /// Draw either a single-path or linked-check Cascader with the same keyboard and popup layout.
@@ -4717,31 +4699,27 @@ pub fn tree_select(
     branches: &[Branch<'_>],
     path: &mut Vec<usize>,
 ) -> Response {
-    tree_select_with(ui, id, label, branches, path, TreeSelectOptions::default())
+    tree_select_with(
+        ui,
+        id,
+        label,
+        branches,
+        TreeSelectValue::One(path),
+        TreeSelectOptions::default(),
+    )
 }
 
 /// Select a leaf with optional search and clear actions. Example: searching Europe reveals matching paths.
+/// `TreeSelectValue::Multiple` toggles individual paths in selection order.
 pub fn tree_select_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
+    value: TreeSelectValue<'_>,
     config: TreeSelectOptions<'_>,
 ) -> Response {
-    show_tree_select(ui, id, label, branches, TreeValues::One(path), config)
-}
-
-/// Select independent nodes as removable tags. Example: a parent and its child may both be selected.
-pub fn tree_select_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    paths: &mut Vec<Vec<usize>>,
-    config: TreeSelectOptions<'_>,
-) -> Response {
-    show_tree_select(ui, id, label, branches, TreeValues::Multiple(paths), config)
+    show_tree_select(ui, id, label, branches, value, config)
 }
 
 /// Keep popup navigation and rendering shared by single and independent multiple mode.
@@ -4751,7 +4729,7 @@ fn show_tree_select(
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    mut values: TreeValues<'_>,
+    mut values: TreeSelectValue<'_>,
     config: TreeSelectOptions<'_>,
 ) -> Response {
     let (size, variant) = config.presentation.field_style(ui);
@@ -4771,10 +4749,10 @@ fn show_tree_select(
         .then(|| option_keys(ui, filter_id, true))
         .unwrap_or_default();
     let display = match &values {
-        TreeValues::One(path) => branch_labels(branches, path),
-        TreeValues::Multiple(_) => String::new(),
+        TreeSelectValue::One(path) => branch_labels(branches, path),
+        TreeSelectValue::Multiple(_) => String::new(),
     };
-    let multiple = matches!(values, TreeValues::Multiple(_));
+    let multiple = matches!(values, TreeSelectValue::Multiple(_));
     let placeholder = config.placeholder.unwrap_or(label);
     let use_configured_field = multiple
         || config.show_search
@@ -4782,12 +4760,12 @@ fn show_tree_select(
         || variant != InputVariant::Outlined
         || config.presentation.custom_field();
     let choices = match &values {
-        TreeValues::One(_) if !display.is_empty() => vec![OptionItem {
+        TreeSelectValue::One(_) if !display.is_empty() => vec![OptionItem {
             label: &display,
             enabled: true,
         }],
-        TreeValues::One(_) => Vec::new(),
-        TreeValues::Multiple(paths) => paths
+        TreeSelectValue::One(_) => Vec::new(),
+        TreeSelectValue::Multiple(paths) => paths
             .iter()
             .map(|path| OptionItem {
                 label: tree_branch(branches, path).map_or("", |branch| branch.label),
@@ -4853,7 +4831,7 @@ fn show_tree_select(
             .then(|| last_removable(&choices, &selected).map(|position| selected[position]))
             .flatten()
     });
-    if let TreeValues::Multiple(paths) = &mut values
+    if let TreeSelectValue::Multiple(paths) = &mut values
         && let Some(removed) = removed
     {
         paths.remove(removed);
@@ -4866,8 +4844,8 @@ fn show_tree_select(
         && (response.clicked() || keys.up || keys.down || keys.accept);
     if cleared {
         match &mut values {
-            TreeValues::One(path) => path.clear(),
-            TreeValues::Multiple(paths) => paths.clear(),
+            TreeSelectValue::One(path) => path.clear(),
+            TreeSelectValue::Multiple(paths) => paths.clear(),
         }
         response.mark_changed();
     }
@@ -5106,14 +5084,14 @@ fn show_tree_select(
 }
 
 /// Caller-owned independent selection. Example: a multiple value can include a branch and a leaf.
-enum TreeValues<'a> {
+pub enum TreeSelectValue<'a> {
     /// Update one selected index path.
     One(&'a mut Vec<usize>),
     /// Toggle individual paths in selection order.
     Multiple(&'a mut Vec<Vec<usize>>),
 }
 
-impl TreeValues<'_> {
+impl TreeSelectValue<'_> {
     /// Iterate selected paths. Example: an empty single value yields zero paths.
     fn paths(&self) -> impl Iterator<Item = &[usize]> {
         let paths = match self {
@@ -5400,7 +5378,7 @@ fn render_tree(
                         &rows,
                         first..end,
                         id,
-                        &mut TreeValues::One(path),
+                        &mut TreeSelectValue::One(path),
                         TreeRowPaint {
                             width: config.block_node.then(|| ui.available_width()),
                             active: active
@@ -5723,7 +5701,7 @@ fn paint_tree_rows(
     rows: &[TreeRow<'_>],
     range: std::ops::Range<usize>,
     id: Id,
-    values: &mut TreeValues<'_>,
+    values: &mut TreeSelectValue<'_>,
     mut paint: TreeRowPaint<'_>,
     mut directory: Option<&mut DirectorySelection<'_>>,
 ) -> bool {
@@ -5731,11 +5709,11 @@ fn paint_tree_rows(
     let metrics = ThemeMetrics::current(ui);
     let height = metrics.height(Size::Small);
     let single_selection = match values {
-        TreeValues::One(path) if !path.is_empty() => Some(tree_node_id(id, path)),
+        TreeSelectValue::One(path) if !path.is_empty() => Some(tree_node_id(id, path)),
         _ => None,
     };
     let multiple_selection = match values {
-        TreeValues::Multiple(paths) => Some(
+        TreeSelectValue::Multiple(paths) => Some(
             paths
                 .iter()
                 .map(|path| tree_node_id(id, path))

@@ -32,9 +32,10 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             &mut state,
             layout,
             |ui, editor| {
-                let scroll = egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
-                    ui.add(Button::new("Scroll to Bio")).clicked()
-                });
+                let scroll =
+                    egui_antd::form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
+                        ui.add(Button::new("Scroll to Bio")).clicked()
+                    });
                 editor.input(
                     ui,
                     super::field(id, "UserName", &[Key("username")], &[required_name]),
@@ -43,8 +44,9 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     ui,
                     "Occupation",
                     false,
-                    None,
+                    &[],
                     layout,
+                    None,
                     |ui, label, _| {
                         let options =
                             ["Designer", "Developer", "Product Manager"].map(|label| OptionItem {
@@ -76,7 +78,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         field.required = true;
                         field.rules = &[required_bio];
                     }
-                    editor.field_with(ui, field, |ui, label, status, value| {
+                    editor.field(ui, field, |ui, label, status, value| {
                         let mut text = value
                             .and_then(FormValue::as_text)
                             .unwrap_or_default()
@@ -97,7 +99,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 }
             },
             |ui, enabled| {
-                egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
+                egui_antd::form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                     egui_antd::form_actions(ui, enabled)
                 })
             },

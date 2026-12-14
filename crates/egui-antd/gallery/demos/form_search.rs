@@ -103,7 +103,7 @@ fn draw_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, index: usize
     if index % 3 == 1 {
         let mut field = super::field(id, &label, &path, &[]);
         field.required = true;
-        editor.field_with(ui, field, |ui, _, status, value| {
+        editor.field(ui, field, |ui, _, status, value| {
             let mut selection = Some(usize::from(value.and_then(FormValue::as_text) == Some("2")));
             let long = "long".repeat(70);
             let choices = [long.as_str(), "222"].map(|label| OptionItem {
@@ -132,7 +132,7 @@ fn draw_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, index: usize
             (response, value)
         });
     } else {
-        editor.field_with(
+        editor.field(
             ui,
             super::field(id, &label, &path, &[require_input]),
             |ui, label_id, status, value| {

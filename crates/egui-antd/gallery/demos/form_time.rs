@@ -176,7 +176,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
         },
         |ui, enabled| {
-            form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::primary("Submit").enabled(enabled))
                     .clicked()
                     .then_some(FormAction::Submit)
@@ -204,7 +204,7 @@ fn field(
     label: &str,
     control: impl FnOnce(&mut Ui, Id, InputStatus, Option<&FormValue>) -> (Response, Option<FormValue>),
 ) {
-    editor.field_with(
+    editor.field(
         ui,
         super::field(id.with(name), label, &[Key(name)], &[required]),
         control,

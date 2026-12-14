@@ -692,7 +692,7 @@ fn form_label_custom_required_tags_and_tooltip_follow_form_state() {
                             tooltip.popup.trigger = PopupTrigger::Click;
                             tooltip.popup.placement = egui::RectAlign::RIGHT;
                             tooltip.behavior.triggers = &[];
-                            egui_antd::form_input_item_presented(
+                            egui_antd::form_input_item_with(
                                 ui,
                                 "Field B",
                                 &mut state.2,
@@ -789,7 +789,7 @@ fn form_item_shows_multiple_messages_and_respects_help_override() {
                 if ui.add(Button::new("Use custom help")).clicked() {
                     state.1 = true;
                 }
-                egui_antd::form_input_item_with_messages(
+                egui_antd::form_input_item_with(
                     ui,
                     "Password",
                     &mut state.0,
@@ -805,6 +805,7 @@ fn form_item_shows_multiple_messages_and_respects_help_override() {
                         (InputStatus::Error, "Use at least eight characters"),
                         (InputStatus::Error, "Include a number"),
                     ],
+                    None,
                 );
             },
             (String::new(), false),

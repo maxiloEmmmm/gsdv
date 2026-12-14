@@ -319,7 +319,7 @@ pub(super) fn oss(ui: &mut Ui, id: Id) {
         label_width: 110.0,
         ..Default::default()
     };
-    let action = form_field_with(ui, "Photos", false, None, layout, |ui, _, _| {
+    let action = form_field_with(ui, "Photos", false, &[], layout, None, |ui, _, _| {
         upload
             .show_with(
                 ui,

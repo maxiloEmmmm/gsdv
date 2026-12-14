@@ -39,7 +39,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
         |ui, editor| {
             let mut field = super::field(id, "Price", &price, &[positive_price]);
             field.required = false;
-            editor.field_with(ui, field, |ui, label, status, value| {
+            editor.field(ui, field, |ui, label, status, value| {
                 let mut value = value.cloned().unwrap_or_default();
                 let mut amount = match value.get(&number) {
                     Some(FormValue::Number(amount)) => format!("{amount:.0}"),

@@ -132,7 +132,7 @@ fn draw_item(
         ui,
         super::field(id, "Name", &[Key("items"), Index(index), Key("name")], &[]),
     );
-    form_field_with(ui, "List", false, None, layout, |ui, _, _| {
+    form_field_with(ui, "List", false, &[], layout, None, |ui, _, _| {
         FormList {
             id,
             label: "",
@@ -153,7 +153,7 @@ fn draw_item(
                     Index(child),
                     Key(key),
                 ];
-                editor.field_with(
+                editor.field(
                     ui,
                     super::field(row.id.with(key), "", &path, &[]),
                     |ui, _, status, value| {

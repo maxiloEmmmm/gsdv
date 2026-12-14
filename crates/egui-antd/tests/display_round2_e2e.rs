@@ -7,10 +7,10 @@ use std::{env, fs, path::PathBuf};
 use egui::{Align, Color32, Key, Rect, Response, Role, Ui, WidgetInfo, vec2};
 use egui_antd::{
     AvatarItem, AvatarOptions, AvatarShape, AvatarSize, BadgeContent, BadgeOptions, Button,
-    CardOptions, DividerOptions, EmptyIllustration, IconColors, IconStyle, OfficialIcon,
-    SelectMode, Size, StatisticOptions, StatisticPresentation, TextKind, avatar_with, badge_on,
-    badge_with, card_with, divider_with, empty_with, select_with, statistic_with, switch,
-    typography, typography_link,
+    CardOptions, CascaderValue, DividerOptions, EmptyIllustration, IconColors, IconStyle,
+    OfficialIcon, SelectMode, Size, StatisticOptions, StatisticPresentation, TextKind,
+    TreeSelectValue, avatar_with, badge_on, badge_with, card_with, divider_with, empty_with,
+    select_with, statistic_with, switch, typography, typography_link,
 };
 use egui_kittest::{Harness, HarnessBuilder, kittest::Queryable};
 
@@ -575,7 +575,7 @@ fn empty_provider_components(ui: &mut Ui) {
         egui::Id::unique("empty provider tree"),
         "",
         &[],
-        &mut vec![],
+        TreeSelectValue::One(&mut vec![]),
         TreeSelectOptions {
             placeholder: Some(""),
             presentation: fields,
@@ -589,7 +589,7 @@ fn empty_provider_components(ui: &mut Ui) {
         egui::Id::unique("empty provider cascader"),
         "",
         &[],
-        &mut vec![],
+        CascaderValue::Path(&mut vec![]),
         CascaderOptions {
             placeholder: Some(""),
             show_search: true,

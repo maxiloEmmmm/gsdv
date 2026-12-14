@@ -61,7 +61,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     |ui, editor| {
                         editor.input(ui, field(id, "Title", TITLE, &[required_title]));
                         editor.input(ui, field(id, "Description", DESCRIPTION, &[]));
-                        editor.field_with(ui, field(id, "", MODIFIER, &[]), |ui, _, _, value| {
+                        editor.field(ui, field(id, "", MODIFIER, &[]), |ui, _, _, value| {
                             let mut index =
                                 usize::from(value.and_then(FormValue::as_text) == Some("private"));
                             let response = radio(ui, &["Public", "Private"], &mut index);

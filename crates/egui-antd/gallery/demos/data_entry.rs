@@ -1011,7 +1011,7 @@ fn transfer_demo(ui: &mut Ui) {
             one_way,
             page_size: paginate.then_some(2),
         }
-        .show_with_events(
+        .show_with(
             ui,
             &mut state,
             egui_antd::TransferPresentation {
@@ -1050,6 +1050,7 @@ fn transfer_demo(ui: &mut Ui) {
                 egui_antd::TransferRendering::default()
             },
             if table { Some(&mut draw_table) } else { None },
+            [None, None],
         );
     }
     if reset {

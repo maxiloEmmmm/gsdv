@@ -6,13 +6,13 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Event, ImeEvent, Key, Role, pos2};
 use egui_antd::{
-    Branch, BranchLoadState, BranchLoading, CascaderOptions, CompletionOption, CompletionOptions,
-    ComponentDefaults, ComponentTokens, ConfigProvider, IconStyle, InputStatus, InputVariant,
-    MentionsAutoSize, MentionsOptions, OfficialIcon, OptionItem, SelectGroup, SelectMode,
-    SelectOptions, SelectPresentation, Size, Theme, ThemeMetrics, TreeCheckConfig,
+    Branch, BranchLoadState, BranchLoading, CascaderOptions, CascaderValue, CompletionOption,
+    CompletionOptions, ComponentDefaults, ComponentTokens, ConfigProvider, IconStyle, InputStatus,
+    InputVariant, MentionsAutoSize, MentionsOptions, OfficialIcon, OptionItem, SelectGroup,
+    SelectMode, SelectOptions, SelectPresentation, Size, Theme, ThemeMetrics, TreeCheckConfig,
     TreeDropPlacement, TreeNodeCheckState, TreeOptions, TreeSelectCheckOptions, TreeSelectOptions,
-    auto_complete_with, cascader_multiple, cascader_with, mentions_with, select_with,
-    tree_checkable, tree_select_checkable, tree_select_with, tree_with,
+    TreeSelectValue, auto_complete_with, cascader_with, mentions_with, select_with, tree_checkable,
+    tree_select_checkable, tree_select_with, tree_with,
 };
 use egui_kittest::{
     Harness,
@@ -1430,7 +1430,7 @@ fn tree_select_filters_and_clears_a_single_value() {
                     egui::Id::unique("searchable-tree"),
                     "Destination",
                     &roots,
-                    path,
+                    TreeSelectValue::One(path),
                     TreeSelectOptions {
                         placeholder: Some("Select a place"),
                         allow_clear: true,
@@ -2955,7 +2955,7 @@ fn cascader_supports_hover_branch_commit_and_clear() {
                     egui::Id::unique("configured-cascade"),
                     "Filter",
                     &roots,
-                    path,
+                    CascaderValue::Path(path),
                     CascaderOptions {
                         placeholder: Some("Pick a region"),
                         allow_clear: true,
@@ -3021,7 +3021,7 @@ fn cascader_filters_full_paths_and_commits_from_keyboard() {
                     egui::Id::unique("search-cascader"),
                     "Workspace",
                     &roots,
-                    path,
+                    CascaderValue::Path(path),
                     CascaderOptions {
                         show_search: true,
                         search_limit: Some(1),
@@ -3084,12 +3084,12 @@ fn cascader_multiple_search_checks_parent_and_skips_disabled_paths() {
         .build_ui_state(
             |ui, checked| {
                 paint_fixture_background(ui);
-                cascader_multiple(
+                cascader_with(
                     ui,
                     egui::Id::unique("regional-paths"),
                     "Locations",
                     &branches,
-                    checked,
+                    CascaderValue::Checked(checked),
                     CascaderOptions {
                         show_search: true,
                         node_enabled: Some(&|path| path != [0]),
@@ -3178,7 +3178,7 @@ fn cascader_multiple_search_checks_parent_and_skips_disabled_paths() {
 fn cascader_panel_keeps_columns_open_and_handles_disabled_state() {
     use std::collections::BTreeSet;
 
-    use egui_antd::{cascader_panel, cascader_panel_multiple};
+    use egui_antd::cascader_with;
 
     let destinations = [
         Branch {
@@ -3215,31 +3215,40 @@ fn cascader_panel_keeps_columns_open_and_handles_disabled_state() {
                     enabled: !*disabled,
                     ..Default::default()
                 };
-                cascader_panel(
+                cascader_with(
                     ui,
                     egui::Id::unique("single-panel"),
                     "Destination",
                     &roots,
-                    path,
-                    config,
+                    CascaderValue::Path(path),
+                    CascaderOptions {
+                        panel: true,
+                        ..config
+                    },
                 );
                 ui.add_space(8.0);
-                cascader_panel_multiple(
+                cascader_with(
                     ui,
                     egui::Id::unique("multiple-panel"),
                     "Regions",
                     &roots[1..],
-                    checked,
-                    config,
+                    CascaderValue::Checked(checked),
+                    CascaderOptions {
+                        panel: true,
+                        ..config
+                    },
                 );
                 ui.add_space(8.0);
-                cascader_panel(
+                cascader_with(
                     ui,
                     egui::Id::unique("empty-panel"),
                     "Empty destination",
                     &[],
-                    &mut Vec::new(),
-                    config,
+                    CascaderValue::Path(&mut Vec::new()),
+                    CascaderOptions {
+                        panel: true,
+                        ..config
+                    },
                 );
             },
             (Vec::new(), BTreeSet::new(), false),
@@ -3303,7 +3312,7 @@ fn cascader_virtualizes_large_columns_and_wraps_to_last_option() {
                     egui::Id::unique("large-cascader"),
                     "Large Cascader",
                     &branches,
-                    path,
+                    CascaderValue::Path(path),
                     CascaderOptions {
                         column_width: Some(180.0),
                         node_enabled: Some(&|_| {
@@ -3439,12 +3448,12 @@ fn cascader_multiple_links_parent_and_leaf_checks() {
         .build_ui_state(
             |ui, values| {
                 paint_fixture_background(ui);
-                cascader_multiple(
+                cascader_with(
                     ui,
                     egui::Id::unique("multiple-cascader"),
                     "Categories",
                     &roots,
-                    values,
+                    CascaderValue::Checked(values),
                     CascaderOptions {
                         node_enabled: Some(&|path| path != [0, 2]),
                         show_search: true,
@@ -3700,7 +3709,7 @@ fn hierarchy_loads_requested_children() {
                             id,
                             "Location",
                             &roots,
-                            value,
+                            CascaderValue::Path(value),
                             CascaderOptions {
                                 loading,
                                 change_on_select: true,
@@ -3713,7 +3722,7 @@ fn hierarchy_loads_requested_children() {
                             id,
                             "Location",
                             &roots,
-                            value,
+                            TreeSelectValue::One(value),
                             TreeSelectOptions {
                                 loading,
                                 ..Default::default()
@@ -3831,7 +3840,7 @@ fn selectors_inherit_scoped_size_and_variant() {
                             id.with("tree"),
                             "Tree value",
                             &[],
-                            &mut Vec::new(),
+                            TreeSelectValue::One(&mut Vec::new()),
                             TreeSelectOptions {
                                 presentation,
                                 ..Default::default()
@@ -3856,7 +3865,7 @@ fn selectors_inherit_scoped_size_and_variant() {
                             id.with("cascade"),
                             "Cascade value",
                             &[],
-                            &mut Vec::new(),
+                            CascaderValue::Path(&mut Vec::new()),
                             CascaderOptions {
                                 presentation,
                                 ..Default::default()
@@ -3961,7 +3970,7 @@ fn selectors_render_official_variants_and_statuses() {
                                 id,
                                 label,
                                 &roots,
-                                &mut paths[index],
+                                CascaderValue::Path(&mut paths[index]),
                                 CascaderOptions {
                                     presentation,
                                     ..Default::default()
@@ -3973,7 +3982,7 @@ fn selectors_render_official_variants_and_statuses() {
                                 id,
                                 label,
                                 &roots,
-                                &mut paths[index],
+                                TreeSelectValue::One(&mut paths[index]),
                                 TreeSelectOptions {
                                     presentation,
                                     ..Default::default()
@@ -4064,7 +4073,7 @@ fn selectors_render_prefix_and_suffix_around_clearable_value() {
                             id,
                             button_label,
                             &roots,
-                            path,
+                            CascaderValue::Path(path),
                             CascaderOptions {
                                 allow_clear: true,
                                 presentation,
@@ -4077,7 +4086,7 @@ fn selectors_render_prefix_and_suffix_around_clearable_value() {
                             id,
                             button_label,
                             &roots,
-                            path,
+                            TreeSelectValue::One(path),
                             TreeSelectOptions {
                                 allow_clear: true,
                                 presentation,
@@ -4135,12 +4144,12 @@ fn cascader_projects_checked_paths_using_both_strategies() {
                     ("Children", egui_antd::TreeCheckedStrategy::ShowChild),
                     ("Parent", egui_antd::TreeCheckedStrategy::ShowParent),
                 ] {
-                    cascader_multiple(
+                    cascader_with(
                         ui,
                         egui::Id::unique(label),
                         label,
                         &roots,
-                        values,
+                        CascaderValue::Checked(values),
                         CascaderOptions {
                             checked_strategy,
                             presentation: SelectPresentation {
@@ -4195,7 +4204,7 @@ fn tree_select_renders_connectors_and_node_icons_in_open_popup() {
                     egui::Id::unique("lines-and-icons"),
                     "Choose a project",
                     &roots,
-                    path,
+                    TreeSelectValue::One(path),
                     TreeSelectOptions {
                         default_expand_all: true,
                         show_line: true,
@@ -4251,12 +4260,12 @@ fn tree_select_multiple_selects_parent_and_child_independently() {
         .build_ui_state(
             |ui, paths| {
                 paint_fixture_background(ui);
-                egui_antd::tree_select_multiple(
+                egui_antd::tree_select_with(
                     ui,
                     egui::Id::unique("plain-tree-multiple"),
                     label,
                     &roots,
-                    paths,
+                    egui_antd::TreeSelectValue::Multiple(paths),
                     TreeSelectOptions {
                         allow_clear: true,
                         show_search: true,
@@ -4452,7 +4461,7 @@ fn tree_uses_configured_switcher_and_leaf_icons() {
                             id,
                             "Projects picker",
                             &roots,
-                            path,
+                            TreeSelectValue::One(path),
                             TreeSelectOptions {
                                 default_expand_all: true,
                                 show_line: *lines,
@@ -4508,7 +4517,7 @@ fn cascader_keeps_custom_footer_after_columns_and_search_results() {
                     egui::Id::unique("custom-cascade-popup"),
                     "Region",
                     &roots,
-                    value,
+                    CascaderValue::Path(value),
                     CascaderOptions {
                         show_search: true,
                         presentation: SelectPresentation {
@@ -4704,7 +4713,7 @@ fn cascader_opens_initial_path_with_mapped_options() {
                     egui::Id::unique("initial-cascade-path"),
                     "Region",
                     &roots,
-                    value,
+                    CascaderValue::Path(value),
                     CascaderOptions {
                         presentation: SelectPresentation {
                             field_width: Some(300.0),
@@ -4834,7 +4843,7 @@ fn selectors_place_popups_at_four_field_corners() {
                                 id,
                                 "Location",
                                 &branches,
-                                path,
+                                CascaderValue::Path(path),
                                 CascaderOptions {
                                     column_width: Some(140.0),
                                     presentation,
@@ -4847,7 +4856,7 @@ fn selectors_place_popups_at_four_field_corners() {
                                 id,
                                 "Location",
                                 &branches,
-                                path,
+                                TreeSelectValue::One(path),
                                 TreeSelectOptions {
                                     presentation,
                                     ..Default::default()
@@ -5008,7 +5017,7 @@ fn cascader_opens_from_an_inline_link() {
                     egui::Id::unique("link-cascader"),
                     "Change city",
                     &roots,
-                    path,
+                    CascaderValue::Path(path),
                     CascaderOptions {
                         trigger: Some(&|ui, display| {
                             ui.horizontal(|ui| {
@@ -5141,7 +5150,7 @@ fn cascader_uses_three_official_sizes() {
                         egui::Id::unique(label),
                         label,
                         &roots,
-                        path,
+                        CascaderValue::Path(path),
                         CascaderOptions {
                             presentation: SelectPresentation {
                                 size: Some(size),
@@ -5325,7 +5334,7 @@ fn cascader_renders_selected_path_action_and_option_values() {
                     egui::Id::unique("cascader-render-value"),
                     "Choose path",
                     &roots,
-                    path,
+                    CascaderValue::Path(path),
                     CascaderOptions {
                         display_render: Some(&|ui, path, label| {
                             ui.horizontal(|ui| {
@@ -5439,7 +5448,7 @@ fn selector_styles_apply_to_field_popup_and_options() {
                                 id,
                                 "Function",
                                 &branches,
-                                path,
+                                CascaderValue::Path(path),
                                 CascaderOptions {
                                     presentation,
                                     ..Default::default()
@@ -5452,7 +5461,7 @@ fn selector_styles_apply_to_field_popup_and_options() {
                                 id,
                                 "Function",
                                 &branches,
-                                path,
+                                TreeSelectValue::One(path),
                                 TreeSelectOptions {
                                     presentation,
                                     ..Default::default()

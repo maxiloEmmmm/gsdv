@@ -396,7 +396,7 @@ impl ThemeEditor {
             ..Default::default()
         };
         form_with_layout(ui, id, layout, |ui| {
-            form_field_with(ui, "Primary Color", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Primary Color", false, &[], layout, None, |ui, _, _| {
                 let update = color_picker_controlled(
                     ui,
                     "Primary Color",
@@ -412,13 +412,13 @@ impl ThemeEditor {
                     ui.ctx().request_repaint();
                 }
             });
-            form_field_with(ui, "Border Radius", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Border Radius", false, &[], layout, None, |ui, _, _| {
                 input_number(ui, "Theme radius value", &mut self.radius, 0.0..=100.0);
             });
-            form_field_with(ui, "algorithm", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "algorithm", false, &[], layout, None, |ui, _, _| {
                 switch(ui, "Button algorithm", &mut self.algorithm);
             });
-            form_field_with(ui, "Primary Color", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Primary Color", false, &[], layout, None, |ui, _, _| {
                 let update = color_picker_controlled(
                     ui,
                     "Button Primary Color",

@@ -3526,12 +3526,12 @@ fn branch_demo(ui: &mut Ui, slug: &str) {
             "cascade-multiple",
             std::collections::BTreeSet::new(),
             |ui, checked| {
-                egui_antd::cascader_multiple(
+                egui_antd::cascader_with(
                     ui,
                     ui.scope_id().with("cascade-multiple"),
                     "Choose several paths",
                     FILES,
-                    checked,
+                    egui_antd::CascaderValue::Checked(checked),
                     egui_antd::CascaderOptions {
                         allow_clear: true,
                         show_search: true,
@@ -3560,13 +3560,16 @@ fn branch_demo(ui: &mut Ui, slug: &str) {
                     children: &[],
                 },
             ];
-            egui_antd::cascader_panel(
+            egui_antd::cascader_with(
                 ui,
                 ui.scope_id().with("inline-cascader"),
                 "Travel destinations",
                 &regions,
-                path,
-                egui_antd::CascaderOptions::default(),
+                egui_antd::CascaderValue::Path(path),
+                egui_antd::CascaderOptions {
+                    panel: true,
+                    ..Default::default()
+                },
             );
         });
     }
