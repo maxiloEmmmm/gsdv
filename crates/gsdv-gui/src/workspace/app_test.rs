@@ -1677,6 +1677,7 @@ fn agent_status_hook_data_accepts_only_the_current_launch_of_its_agent() {
         active_workspace: 0,
         workspaces: vec![workspace],
         rail_collapsed: false,
+        store_error: None,
     });
     let path = app.ctl.workspace.slots[0].data.path.display().to_string();
     let report = |agent_id: &str, launch: &str, session_id: &str| AgentStatusHookData {
