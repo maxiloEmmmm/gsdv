@@ -13,7 +13,8 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Open a bounded stream for one run, e.g. K2's c4 probe.
+    /// Open a bounded stream for one run, e.g. K2's c4 probe (only the Unix socket serves runs).
+    #[cfg(unix)]
     pub(super) fn channel() -> (Self, mpsc::Receiver<Vec<u8>>) {
         let (sender, receiver) = mpsc::channel(16);
         (

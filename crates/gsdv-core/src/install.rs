@@ -271,17 +271,23 @@ fn install_agent_status_hook(gsdv_exe: &Path) -> Result<()> {
     set_hook_executable(&hook_path)
 }
 
-/// 在 Unix 上给 hook 脚本增加执行权限，其他平台保持文件原样。
+/// 在 Unix 上给 hook 脚本增加执行权限。
 ///
 /// 适用场景：安装 shell hook。例：0644 -> 0755。
+#[cfg(unix)]
 fn set_hook_executable(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions)?;
-    }
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+/// 非 Unix 平台没有执行位，hook 文件保持原样。
+///
+/// 适用场景：Windows 上安装 hook。例：任意文件 -> Ok(())，不改动。
+#[cfg(not(unix))]
+fn set_hook_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 

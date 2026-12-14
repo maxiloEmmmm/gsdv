@@ -3,7 +3,9 @@
 mod progress;
 pub use progress::Progress;
 
-use crate::{agent::AgentKind, hook, nmk_model::NmkTaskKind};
+#[cfg(unix)]
+use crate::hook;
+use crate::{agent::AgentKind, nmk_model::NmkTaskKind};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
