@@ -2,7 +2,7 @@
 # Restarting a plain Agent ends its old process even when that process ignores SIGHUP.
 # A stub `codex` ignores SIGHUP (as Claude was seen to) and logs its pid, argv and GSDV_AGENT_LAUNCH.
 # Checks: the launch carries --no-daemon and a launch id; Restart agent -> Resume session without a
-# recorded session starts a new one (the TUI paints no toasts; the GUI message is covered by
+# recorded session starts a new one (its warning toast is covered by tui_notices.sh and
 # crates/gsdv-gui/tests/agent_restart_resume_kittest.rs) with a new launch id; the old process
 # survives the hangup at first and is gone (SIGKILL of its group) within a few seconds.
 # Private tmux server, HOME and GSDV_STORE_PATH.

@@ -58,8 +58,6 @@ use gsdv_core::workspace::markdown_outline as app_markdown;
 use app_markdown::*;
 use gsdv_core::workspace::chart_deps;
 
-use shared::notifications as app_notifications;
-
 #[path = "app_terminal_ui.rs"]
 mod app_terminal_ui;
 

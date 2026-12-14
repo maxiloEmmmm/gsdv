@@ -38,8 +38,8 @@ pub(super) fn menu_submenu(label: &str, icon: quick_icons::Icon, items: Vec<Menu
 /// Copy session ID for an Agent slot or NMK node: the id gsdv recorded for it goes out through
 /// OSC 52; without one the dimmed "(after chat)" entry (rule shared with the GUI in gsdv-core).
 ///
-/// Example: main Agent with session `s-42` -> "Copy session ID" -> `CopyText("s-42")`;
-/// a node without a session -> disabled "Copy session ID (after chat)".
+/// Example: main Agent with session `s-42` -> "Copy session ID" -> copies `s-42` and toasts
+/// "Session ID copied"; a node without a session -> disabled "Copy session ID (after chat)".
 pub(super) fn copy_session_menu(
     owner: &AgentMenuOwner,
     app: &WorkspaceApp,
@@ -62,7 +62,10 @@ pub(super) fn copy_session_menu(
     MenuItem {
         label: entry.label.to_string(),
         action: Some(match entry.session_id {
-            Some(session) => MenuAction::CopyText(session),
+            Some(text) => MenuAction::CopyText {
+                text,
+                notice: "Session ID copied",
+            },
             None => MenuAction::Unavailable {
                 icon: quick_icons::COPY,
             },

@@ -63,6 +63,8 @@ mod render;
 mod settings;
 #[path = "tui/store_banner.rs"]
 mod store_banner;
+#[path = "tui/toasts.rs"]
+mod toasts;
 #[path = "tui/workflow.rs"]
 mod workflow;
 
@@ -1917,8 +1919,15 @@ enum MenuAction {
     },
     /// 在 Workflow 浏览器打开节点。
     SelectWorkflow(WorkflowSelectionTarget),
-    /// 通过终端 OSC 52 复制文本。
-    CopyText(String),
+    /// 通过终端 OSC 52 复制文本，并以 Success toast 确认。
+    ///
+    /// Example: `{ text: "gsdv-spec/r001.root.md", notice: "Workflow path copied" }`.
+    CopyText {
+        /// Text written to the clipboard.
+        text: String,
+        /// i18n key of the confirming toast.
+        notice: &'static str,
+    },
     /// Shown dimmed and does nothing until its state allows it, e.g. Copy session ID before
     /// the Agent reported a session.
     Unavailable {
@@ -4797,7 +4806,10 @@ impl TuiState {
             },
             MenuItem {
                 label: tr("Copy path").to_string(),
-                action: Some(MenuAction::CopyText(context.copy_path)),
+                action: Some(MenuAction::CopyText {
+                    text: context.copy_path,
+                    notice: "Workflow path copied",
+                }),
             },
         ];
         let index = app.ctl.active_workspace();
@@ -5523,8 +5535,12 @@ impl TuiState {
             MenuAction::SelectWorkflow(target) => {
                 self.select_workflow_target(app, target);
             }
-            MenuAction::CopyText(text) => {
+            MenuAction::CopyText { text, notice } => {
                 self.pending_clipboard_text = Some(text);
+                app.ctl.push_toast(
+                    i18n::text(app.ctl.app_language, notice),
+                    ToastLevel::Success,
+                );
             }
             // Each surface decides how to present its own child menu; a disabled entry does nothing.
             MenuAction::Submenu { .. } | MenuAction::Unavailable { .. } => {}
@@ -5785,6 +5801,15 @@ impl TuiState {
             .is_none()
             .then_some(self.cursor_position)
             .flatten();
+        // Notices sit above every layer but keep clear of the input cursor.
+        if self.size.0 >= TUI_MIN_WIDTH && self.size.1 >= TUI_MIN_HEIGHT {
+            toasts::draw(
+                &mut frame,
+                app.ctl.toasts().map(|(_, toast)| toast),
+                self.size,
+                cursor,
+            );
+        }
         if let Some(text) = self.pending_clipboard_text.take() {
             queue!(stdout, Print(termframe::input::osc52_copy(&text)))?;
         }

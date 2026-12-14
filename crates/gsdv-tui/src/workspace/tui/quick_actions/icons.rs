@@ -40,7 +40,7 @@ const COMMAND: Icon = [" · ", " ─ "];
 pub(super) fn for_menu(action: &MenuAction) -> Icon {
     match action {
         MenuAction::Submenu { icon, .. } | MenuAction::Unavailable { icon } => *icon,
-        MenuAction::CopyText(_) => COPY,
+        MenuAction::CopyText { .. } => COPY,
         MenuAction::Form(form) => match &form.submit {
             FormSubmit::AgentText { kind, .. } | FormSubmit::NmkText { kind, .. } => match kind {
                 AgentTextField::Model => ["┤M├", " ╵ "],
