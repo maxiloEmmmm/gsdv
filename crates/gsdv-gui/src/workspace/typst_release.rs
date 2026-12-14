@@ -107,6 +107,13 @@ pub(crate) fn verify_manifest(
     })
 }
 
+/// 已验过签的清单（装好的组件目录里那份）里 `target` 归档的 SHA-256；读不出来时 `None`。
+/// 示例：装着的清单、`aarch64-apple-darwin` -> `Some(那个归档的摘要)`。
+pub(crate) fn asset_sha256(manifest: &[u8], target: &str) -> Option<[u8; 32]> {
+    let json: serde_json::Value = serde_json::from_slice(manifest).ok()?;
+    parse_hex32(json["assets"][target]["sha256"].as_str()?)
+}
+
 /// 64 位十六进制 -> 32 字节。示例：`"00" * 32` -> `Some([0; 32])`；长度不对 -> `None`。
 pub(crate) fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 || !hex.is_ascii() {

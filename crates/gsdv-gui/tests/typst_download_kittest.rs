@@ -82,11 +82,12 @@ fn publish(release: &Path, archive: &Path, key: &Path) {
         .arg(release.join("manifest.json.sig")));
 }
 
-/// Serve `dir` on a free localhost port with `python3 -m http.server`; returns the server and
-/// its base URL once it accepts connections.
+/// Serve `dir` on a free localhost port with `python3 -m http.server` (request log to `log`;
+/// `Last-Modified` / `If-Modified-Since` give the 304 path); returns the server and its base URL
+/// once it accepts connections.
 ///
-/// Example: `serve(&release)` -> `http://127.0.0.1:51234`.
-fn serve(dir: &Path) -> (Child, String) {
+/// Example: `serve(&release, &log)` -> `http://127.0.0.1:51234`.
+fn serve(dir: &Path, log: &Path) -> (Child, String) {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -103,7 +104,7 @@ fn serve(dir: &Path) -> (Child, String) {
         ])
         .arg(dir)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(log).unwrap())
         .spawn()
         .expect("start python3 -m http.server");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -152,9 +153,13 @@ fn rejected(sandbox: &Sandbox, components: &Path, why: &str) {
 /// Download at startup, verified and installed, then used:
 /// - a tampered archive (one byte flipped) -> "sha256 does not match", nothing installed;
 /// - a manifest signed by another key -> "signature does not verify", nothing installed;
-/// - the good release -> the component lands in `~/.gsdv/components/typst/<protocol>/`
+/// - the good release A -> the component lands in `~/.gsdv/components/typst/<protocol>/`
 ///   (executable, with the verified manifest, no quarantine attribute on macOS) and the block is
-///   drawn as a figure.
+///   drawn as a figure;
+/// - next start, release unchanged -> one conditional manifest request answered 304, no archive
+///   download, A keeps serving;
+/// - release B re-signed under the same protocol tag with a different binary -> the next start's
+///   check installs B in place (the block still draws).
 ///
 /// Example: README with `$ e^(i pi) + 1 = 0 $` -> a figure after the download.
 #[test]
@@ -182,7 +187,8 @@ fn typst_component_downloads_verifies_and_installs() {
         .arg(&stage)
         .args(["gsdv-typst", "THIRD_PARTY.md"]));
     let good = std::fs::read(&archive).unwrap();
-    let (mut server, base) = serve(&release);
+    let log = sandbox.root.join("http.log");
+    let (mut server, base) = serve(&release, &log);
     // SAFETY: as above.
     unsafe {
         std::env::set_var("GSDV_TYPST_DOWNLOAD_BASE", &base);
@@ -268,6 +274,71 @@ fn typst_component_downloads_verifies_and_installs() {
         "only the component dir remains"
     );
     assert_eq!(processes_of(&binary), 1, "the installed sidecar runs");
+    close(gui);
+
+    // 4. Next start, nothing re-released: one conditional request, 304, no archive download.
+    let requests = |log: &Path| std::fs::read_to_string(log).unwrap_or_default();
+    let archives_before = requests(&log).matches("GET /gsdv-typst-").count();
+    let mut gui = open(&sandbox);
+    wait_for(&mut gui, "the 304 for the unchanged manifest", 60, |_| {
+        requests(&log)
+            .contains("\"GET /manifest.json HTTP/1.1\" 304")
+            .then_some(())
+    });
+    wait_for(
+        &mut gui,
+        "the block drawn by the installed component",
+        60,
+        |h| h.query_by_label("Typst figure").map(|_| ()),
+    );
+    settle(&mut gui, 5);
+    assert_eq!(
+        requests(&log).matches("GET /gsdv-typst-").count(),
+        archives_before,
+        "no archive download when the manifest is unchanged"
+    );
+    assert_eq!(
+        std::fs::read(&binary).unwrap(),
+        std::fs::read(&built).unwrap(),
+        "A still installed"
+    );
+    close(gui);
+
+    // 5. Release B under the same tag: a different binary, re-signed manifest -> installed.
+    let mut b_binary = std::fs::read(&built).unwrap();
+    b_binary.extend_from_slice(b"\0gsdv-typst release B\0");
+    std::fs::write(stage.join("gsdv-typst"), &b_binary).unwrap();
+    run(Command::new("tar")
+        .arg("czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&stage)
+        .args(["gsdv-typst", "THIRD_PARTY.md"]));
+    // A newer Last-Modified than the one the client stored (http.server has 1 s resolution).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    publish(&release, &archive, &good_key);
+    let mut gui = open(&sandbox);
+    wait_for(&mut gui, "release B installed", 120, |_| {
+        (std::fs::read(&binary).ok().as_deref() == Some(b_binary.as_slice())).then_some(())
+    });
+    assert_eq!(
+        std::fs::read(dir.join("manifest.json")).unwrap(),
+        std::fs::read(release.join("manifest.json")).unwrap(),
+        "B's verified manifest is the install marker"
+    );
+    wait_for(&mut gui, "the block still drawn", 60, |h| {
+        h.query_by_label("Typst figure").map(|_| ())
+    });
+    let entries: Vec<_> = std::fs::read_dir(&components)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(
+        entries,
+        [dir.file_name().unwrap()],
+        "no leftovers after the update"
+    );
     close(gui);
     let _ = server.kill();
     let _ = server.wait();

@@ -2,12 +2,13 @@
 //! `~/.gsdv/components/typst/<protocol_version>/`，没装好就下载、验证、安装（`typst_install`），失败按
 //! [`BACKOFF`] 退避重试（下次启动也会再试）。它是组件状态唯一的来源：每次变化投递
 //! `AppEvent::TypstComponent(`[`ComponentStatus`]`)`，app 只存状态（块上方的提示文字），变成就绪时
-//! 重新提交 Typst 块。从不阻塞 UI。
+//! 重新提交 Typst 块。从不阻塞 UI。已装好时就绪后再静默检查一次更新（同一协议版本下的重新发布，
+//! `typst_install::update`：清单没变只花一个 304，离线时什么都不说）。
 //!
 //! 什么时候不联网：设了 `GSDV_TYPST_BIN`（开发、测试直接指定可执行文件，就绪）；隔离运行（设了
 //! `GSDV_STORE_PATH`）且没设 `GSDV_TYPST_DOWNLOAD_BASE`（只查本地，没装就报未安装）。
 
-use crate::workspace::typst_install::{install, install_dir, installed};
+use crate::workspace::typst_install::{Update, install, install_dir, installed, update};
 use crate::workspace::typst_release::{BASE_ENV, default_base, target, trusted_key};
 use crate::workspace::typst_sidecar::BIN_ENV;
 use gsdv_core::task::AsHandle;
@@ -75,12 +76,24 @@ async fn run(report: Report) {
         return;
     };
     report(ComponentStatus::Checking);
+    let base = std::env::var(BASE_ENV).ok();
+    let online = base.is_some() || std::env::var_os("GSDV_STORE_PATH").is_none();
     if installed(&dir).await {
         report(ComponentStatus::Ready);
+        if online && let (Some(target), Ok(key)) = (target(), trusted_key()) {
+            let base = base.unwrap_or_else(default_base);
+            // 同一协议版本下的重新发布：静默更新；离线或出错时继续用装着的。
+            match update(&dir, &base, &key, target).await {
+                Ok(Update::Installed) => {
+                    log::info!("Typst component updated in {}", dir.display())
+                }
+                Ok(Update::Unchanged) => log::debug!("Typst component is up to date"),
+                Err(reason) => log::info!("Typst component update check skipped: {reason}"),
+            }
+        }
         return;
     }
-    let base = std::env::var(BASE_ENV).ok();
-    if base.is_none() && std::env::var_os("GSDV_STORE_PATH").is_some() {
+    if !online {
         report(ComponentStatus::Unavailable(
             "not installed (downloads are off in isolated runs with GSDV_STORE_PATH)".into(),
         ));
