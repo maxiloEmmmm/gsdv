@@ -2,16 +2,17 @@ use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc, time::Duration};
 
 use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Role, pos2};
 use egui_antd::{
-    Button, ButtonColor, ButtonVariant, CheckboxOption, ComponentDefaults, ComponentTokens,
-    ConfigProvider, IconPlacement, IconStyle, Input, InputNumberStep, InputNumberStepSource,
-    OfficialIcon, PresetColor, RadioButtonItem, RadioButtonOptions, RadioGroupOptions, SliderMark,
-    SliderOptions, SliderPointsOptions, Theme, ThemeMetrics, checkbox_group, radio_buttons,
-    radio_group, slider_points, slider_range, slider_with,
+    Button, ButtonColor, ButtonVariant, CheckboxOption, CheckboxStyle, ComponentDefaults,
+    ComponentTokens, ConfigProvider, IconPlacement, IconStyle, Input, InputNumberStep,
+    InputNumberStepSource, OfficialIcon, PresetColor, RadioButtonItem, RadioButtonOptions,
+    RadioGroupOptions, SegmentedPresentation, SliderMark, SliderOptions, SliderPointsOptions,
+    Theme, ThemeMetrics, checkbox_group, radio_buttons, radio_group, slider_points, slider_range,
+    slider_with,
 };
 use egui_antd::{
     CollapseOptions, CollapsePanel, CollapseStyle, InputNumberFieldOptions, InputNumberMode,
     InputNumberOptions, InputStatus, InputVariant, RateOptions, SegmentedItem, SegmentedOptions,
-    Size, SwitchOptions, TextKind, checkbox_mixed, collapse, collapse_group, input_number_field,
+    Size, SwitchOptions, TextKind, checkbox_with, collapse, collapse_group, input_number_field,
     input_number_optional, radio, rate_with, segmented_with, switch_with, typography,
 };
 use egui_antd::{Decimal, DecimalFieldOptions, DecimalInputOptions, input_decimal_with};
@@ -379,7 +380,7 @@ fn provider_defaults_apply_to_number_radio_segmented_and_switch() {
             |ui, state: &mut ([f64; 2], [usize; 5], [bool; 3], f64)| {
                 white_canvas(ui);
                 let (numbers, selected, toggles, slider) = state;
-                ConfigProvider::new(Theme::LIGHT).show_configured(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens::default(),
@@ -446,6 +447,7 @@ fn provider_defaults_apply_to_number_radio_segmented_and_switch() {
                                         size: explicit.then_some(Size::Middle),
                                         ..Default::default()
                                     },
+                                    SegmentedPresentation::default(),
                                 );
                             }
                         });
@@ -746,6 +748,7 @@ fn segmented_skips_disabled_items_and_animates_the_thumb() {
                         round: true,
                         disabled: false,
                     },
+                    SegmentedPresentation::default(),
                 );
             },
             0,
@@ -958,9 +961,9 @@ fn choices_report_disabled_and_mixed_states_and_disclosure_expands() {
                 white_canvas(ui);
                 let (disabled, partial, selected) = model;
                 ui.add_enabled_ui(false, |ui| {
-                    checkbox_mixed(ui, "Disabled", disabled, false);
+                    checkbox_with(ui, "Disabled", disabled, false, CheckboxStyle::default());
                 });
-                checkbox_mixed(ui, "Mixed", partial, !*partial);
+                checkbox_with(ui, "Mixed", partial, !*partial, CheckboxStyle::default());
                 radio(ui, &["Low", "Medium", "High"], selected);
                 collapse(ui, egui::Id::unique("details"), "Details", |ui| {
                     typography(ui, TextKind::Body, "Additional details");
@@ -1024,7 +1027,9 @@ fn checkbox_group_toggles_all_and_orders_values() {
                 ];
                 let mut all = selected[0].len() == choices.len();
                 let mixed = !all && !selected[0].is_empty();
-                if checkbox_mixed(ui, "Check all", &mut all, mixed).changed() {
+                if checkbox_with(ui, "Check all", &mut all, mixed, CheckboxStyle::default())
+                    .changed()
+                {
                     selected[0] = if all {
                         choices.iter().map(|option| option.value).collect()
                     } else {

@@ -3,11 +3,12 @@
 
 use egui::{Id, vec2};
 use egui_antd::{
-    AlertLoopOptions, AlertOptions, BadgeContent, BadgeOptions, ConfigProvider, DividerOptions,
-    FloatButtonOptions, FormItemOptions, FormLayoutOptions, HeadingLevel, ResultOptions,
-    StatisticOptions, SwitchOptions, TextKind, Theme, ThemeMetrics, Upload, UploadOptions,
-    alert_loop_banner, alert_with, badge_with, checkable_tag, divider, divider_with,
-    float_button_with, form_input_item, result_with, statistic_with, switch_with, tag, typography,
+    AlertLoopOptions, AlertOptions, BadgeContent, BadgeOptions, ComponentDefaults, ComponentTokens,
+    ConfigProvider, DividerOptions, FloatButtonOptions, FormItemOptions, FormLayoutOptions,
+    HeadingLevel, ResultOptions, StatisticOptions, SwitchOptions, TextKind, Theme, ThemeMetrics,
+    Upload, UploadOptions, alert_loop_banner, alert_with, badge_with, checkable_tag, divider,
+    divider_with, float_button_with, form_input_item, result_with, statistic_with, switch_with,
+    tag, typography,
 };
 use egui_kittest::Harness;
 
@@ -141,91 +142,97 @@ fn painted_sizes(metrics: ThemeMetrics) -> Vec<(String, f32)> {
     let mut harness = Harness::builder()
         .with_size(vec2(900.0, 1800.0))
         .build_ui(move |ui| {
-            ConfigProvider::new(Theme::LIGHT).show_with_metrics(ui, metrics, |ui| {
-                divider(ui, Some("Plain divider"));
-                divider_with(
-                    ui,
-                    DividerOptions {
-                        title: Some("Titled divider"),
-                        ..Default::default()
-                    },
-                );
-                alert_loop_banner(
-                    ui,
-                    Id::unique("loop"),
-                    "Loop banner",
-                    AlertLoopOptions::default(),
-                );
-                alert_with(
-                    ui,
-                    "Alert title",
-                    Some("Alert detail"),
-                    AlertOptions::default(),
-                    |_| {},
-                );
-                alert_with(ui, "Plain alert", None, AlertOptions::default(), |_| {});
-                tag(ui, "Tag label", None, false);
-                let mut checked = true;
-                checkable_tag(ui, "Checkable", &mut checked);
-                badge_with(ui, "", BadgeContent::Count(5), BadgeOptions::default());
-                statistic_with(ui, "Stat title", "7", StatisticOptions::default());
-                for (level, text) in [
-                    (HeadingLevel::One, "Heading one"),
-                    (HeadingLevel::Two, "Heading two"),
-                    (HeadingLevel::Three, "Heading three"),
-                    (HeadingLevel::Four, "Heading four"),
-                    (HeadingLevel::Five, "Heading five"),
-                ] {
-                    typography(ui, TextKind::Heading(level), text);
-                }
-                let mut on = true;
-                switch_with(
-                    ui,
-                    "Switch",
-                    &mut on,
-                    SwitchOptions {
-                        checked_label: "ON",
-                        unchecked_label: "OFF",
-                        ..Default::default()
-                    },
-                );
-                let mut value = String::new();
-                form_input_item(
-                    ui,
-                    "Field",
-                    &mut value,
-                    FormItemOptions {
-                        help: Some("Help message"),
-                        extra: Some("Extra note"),
-                        ..Default::default()
-                    },
-                    FormLayoutOptions::default(),
-                );
-                Upload {
-                    id: Id::unique("upload"),
-                    files: &[],
-                    enabled: true,
-                    options: UploadOptions::default(),
-                }
-                .show(ui);
-                result_with(
-                    ui,
-                    "Result title",
-                    Some("Result subtitle"),
-                    ResultOptions::default(),
-                    None::<fn(&mut egui::Ui)>,
-                    None::<fn(&mut egui::Ui)>,
-                );
-                float_button_with(
-                    ui.ctx(),
-                    Id::unique("float"),
-                    "Float",
-                    FloatButtonOptions {
-                        content: Some("Float note"),
-                        ..Default::default()
-                    },
-                );
-            });
+            ConfigProvider::new(Theme::LIGHT).show_with(
+                ui,
+                metrics,
+                ComponentTokens::current(ui),
+                ComponentDefaults::default(),
+                |ui| {
+                    divider(ui, Some("Plain divider"));
+                    divider_with(
+                        ui,
+                        DividerOptions {
+                            title: Some("Titled divider"),
+                            ..Default::default()
+                        },
+                    );
+                    alert_loop_banner(
+                        ui,
+                        Id::unique("loop"),
+                        "Loop banner",
+                        AlertLoopOptions::default(),
+                    );
+                    alert_with(
+                        ui,
+                        "Alert title",
+                        Some("Alert detail"),
+                        AlertOptions::default(),
+                        |_| {},
+                    );
+                    alert_with(ui, "Plain alert", None, AlertOptions::default(), |_| {});
+                    tag(ui, "Tag label", None, false);
+                    let mut checked = true;
+                    checkable_tag(ui, "Checkable", &mut checked);
+                    badge_with(ui, "", BadgeContent::Count(5), BadgeOptions::default());
+                    statistic_with(ui, "Stat title", "7", StatisticOptions::default());
+                    for (level, text) in [
+                        (HeadingLevel::One, "Heading one"),
+                        (HeadingLevel::Two, "Heading two"),
+                        (HeadingLevel::Three, "Heading three"),
+                        (HeadingLevel::Four, "Heading four"),
+                        (HeadingLevel::Five, "Heading five"),
+                    ] {
+                        typography(ui, TextKind::Heading(level), text);
+                    }
+                    let mut on = true;
+                    switch_with(
+                        ui,
+                        "Switch",
+                        &mut on,
+                        SwitchOptions {
+                            checked_label: "ON",
+                            unchecked_label: "OFF",
+                            ..Default::default()
+                        },
+                    );
+                    let mut value = String::new();
+                    form_input_item(
+                        ui,
+                        "Field",
+                        &mut value,
+                        FormItemOptions {
+                            help: Some("Help message"),
+                            extra: Some("Extra note"),
+                            ..Default::default()
+                        },
+                        FormLayoutOptions::default(),
+                    );
+                    Upload {
+                        id: Id::unique("upload"),
+                        files: &[],
+                        enabled: true,
+                        options: UploadOptions::default(),
+                    }
+                    .show(ui);
+                    result_with(
+                        ui,
+                        "Result title",
+                        Some("Result subtitle"),
+                        ResultOptions::default(),
+                        None::<fn(&mut egui::Ui)>,
+                        None::<fn(&mut egui::Ui)>,
+                    );
+                    float_button_with(
+                        ui.ctx(),
+                        Id::unique("float"),
+                        "Float",
+                        FloatButtonOptions {
+                            content: Some("Float note"),
+                            ..Default::default()
+                        },
+                    );
+                },
+            );
         });
     harness.run_steps(3);
     harness

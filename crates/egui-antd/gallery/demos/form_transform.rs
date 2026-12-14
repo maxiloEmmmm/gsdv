@@ -3,7 +3,7 @@ use egui::{Id, Ui};
 use egui_antd::{
     Date, DatePickerBehavior, DatePickerOptions, FormEvent, FormIssue, FormLayout,
     FormLayoutOptions, FormPathField, FormPathSegment, FormPathState, FormTrigger, FormValue,
-    InputStatus, TemporalFieldOptions, TextKind, date_picker_configured, form_paths, typography,
+    InputStatus, TemporalFieldOptions, TextKind, date_picker_with, form_paths, typography,
 };
 
 /// The stored value of the date picker.
@@ -56,7 +56,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 },
                 stored_date,
                 |ui, label_id, status, mut selected| {
-                    let response = date_picker_configured(
+                    let response = date_picker_with(
                         ui,
                         label_id.with("picker"),
                         "Select date",

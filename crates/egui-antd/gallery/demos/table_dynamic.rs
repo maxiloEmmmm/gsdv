@@ -3,10 +3,11 @@ use std::collections::BTreeSet;
 use egui::{Align, Frame, Id, Ui};
 use egui_antd::{
     Button, ButtonColor, ButtonVariant, IconPlacement, IconStyle, OfficialIcon, PaginationOptions,
-    PaginationState, RadioButtonItem, RadioButtonOptions, Size, SpinOptions, Table, TableColumn,
-    TableColumnPin, TableExpansion, TableFilter, TableFilterOption, TableFilterPanel,
-    TableSelection, TableState, TableViewport, TableViewportExpansion, TableViewportFeatures,
-    TextKind, pagination_with, radio_buttons, spin_nested, switch, table_cell_ellipsis, typography,
+    PaginationState, RadioButtonItem, RadioButtonOptions, Size, SpinOptions, Table, TableBody,
+    TableColumn, TableColumnPin, TableExpansion, TableFilter, TableFilterOption, TableFilterPanel,
+    TableOptions, TableSelection, TableState, TableViewport, TableViewportExpansion,
+    TableViewportFeatures, TextKind, pagination_with, radio_buttons, spin_nested, switch,
+    table_cell_ellipsis, typography,
 };
 
 /// One generated record in the dynamic settings example.
@@ -348,44 +349,50 @@ fn dynamic_table(ui: &mut Ui, id: Id, width: f32, settings: &mut Settings) {
         selectable: settings.selection,
         page_size: None,
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut settings.table,
-        &TableViewport {
-            height,
-            row_height,
-            pins: if settings.scroll_x == 2 {
-                &[Start, Scroll, Scroll, End]
-            } else {
-                &[]
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height,
+                    row_height,
+                    pins: if settings.scroll_x == 2 {
+                        &[Start, Scroll, Scroll, End]
+                    } else {
+                        &[]
+                    },
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    show_header: settings.header,
+                    bordered: settings.bordered,
+                    cell_padding: (settings.size != 0).then_some(8.0),
+                    expansion: settings.expandable.then_some(TableViewportExpansion {
+                        expanded: &mut settings.expanded,
+                        detail_height: 55.0,
+                        options: TableExpansion::new(&|ui, row: &Record| {
+                            typography(
+                                ui,
+                                TextKind::Body,
+                                format!(
+                                    "My name is John Brown, I am {} years old, living in {}.",
+                                    row.age, row.address
+                                ),
+                            );
+                        }),
+                    }),
+                    ..Default::default()
+                },
+                tree: None,
             },
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
         },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            show_header: settings.header,
-            bordered: settings.bordered,
-            cell_padding: (settings.size != 0).then_some(8.0),
-            expansion: settings.expandable.then_some(TableViewportExpansion {
-                expanded: &mut settings.expanded,
-                detail_height: 55.0,
-                options: TableExpansion::new(&|ui, row: &Record| {
-                    typography(
-                        ui,
-                        TextKind::Body,
-                        format!(
-                            "My name is John Brown, I am {} years old, living in {}.",
-                            row.age, row.address
-                        ),
-                    );
-                }),
-            }),
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
 }
 
 /// Draw the official example's two presentation-only row actions.

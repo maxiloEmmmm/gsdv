@@ -311,27 +311,6 @@ impl CalendarOptions<'_> {
     }
 }
 
-/// Display a Calendar with mode switching and caller-controlled selection.
-/// Example: with a valid range of November to February, navigation cannot leave those months.
-pub fn calendar_with(
-    ui: &mut Ui,
-    id: Id,
-    view: &mut Date,
-    selected: &mut Option<Date>,
-    mode: &mut CalendarMode,
-    options: CalendarOptions<'_>,
-) -> bool {
-    calendar_configured(
-        ui,
-        id,
-        view,
-        selected,
-        mode,
-        options,
-        CalendarPresentation::default(),
-    )
-}
-
 /// Draw custom Calendar navigation and edit the caller's visible date or mode.
 pub type CalendarHeader<'a> = &'a dyn Fn(&mut Ui, &mut Date, &mut CalendarMode);
 
@@ -472,7 +451,7 @@ pub struct CalendarPresentation<'a> {
 }
 
 /// Draw a Calendar with caller-provided header or cells. Example: add event badges in fullscreen mode.
-pub fn calendar_configured(
+pub fn calendar_with(
     ui: &mut Ui,
     id: Id,
     view: &mut Date,

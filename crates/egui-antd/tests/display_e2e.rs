@@ -8,8 +8,8 @@ use egui::{
     Color32, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Role, TouchPhase, pos2, vec2,
 };
 use egui_antd::{
-    CardOptions, QrCode, QrCodeOptions, QrCodeStatus, TagOptions, TextKind, card_with,
-    checkable_tag, tag_with, typography,
+    CardOptions, ComponentDefaults, ComponentTokens, QrCode, QrCodeOptions, QrCodeStatus,
+    TagOptions, TagPresentation, TextKind, card_with, checkable_tag, tag_with, typography,
 };
 use egui_kittest::{
     Harness,
@@ -366,6 +366,8 @@ fn qr_code_boosts_correction_without_growing_the_matrix() {
                                     bordered: false,
                                     ..Default::default()
                                 },
+                                None,
+                                None,
                             )
                             .rect;
                     }
@@ -407,7 +409,7 @@ fn qr_code_custom_status_is_centered_and_can_refresh() {
             move |ui, status: &mut QrCodeStatus| {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                let response = code.show_with_status(
+                let response = code.show_with(
                     ui,
                     160.0,
                     QrCodeOptions {
@@ -415,7 +417,7 @@ fn qr_code_custom_status_is_centered_and_can_refresh() {
                         ..Default::default()
                     },
                     None,
-                    |ui, state| {
+                    Some(&mut |ui, state| {
                         assert_eq!(state, QrCodeStatus::Expired);
                         typography(ui, TextKind::Body, "Link expired");
                         ui.add(
@@ -423,7 +425,7 @@ fn qr_code_custom_status_is_centered_and_can_refresh() {
                                 .variant(egui_antd::ButtonVariant::Link),
                         )
                         .clicked()
-                    },
+                    }),
                 );
                 if response.changed() {
                     *status = QrCodeStatus::Active;
@@ -467,6 +469,8 @@ fn qr_code_status_and_refresh() {
                     refresh: true,
                     ..Default::default()
                 },
+                None,
+                None,
             );
             if shown.changed() {
                 status = QrCodeStatus::Active;
@@ -789,6 +793,7 @@ fn tag_close_and_checked_hover() {
                             close_label: Some("Remove Draft"),
                             ..Default::default()
                         },
+                        TagPresentation::default(),
                     )
                 {
                     open = false;
@@ -801,6 +806,7 @@ fn tag_close_and_checked_hover() {
                         disabled: true,
                         ..Default::default()
                     },
+                    TagPresentation::default(),
                 );
                 checkable_tag(ui, "Design", &mut checked);
             });
@@ -960,7 +966,7 @@ fn descriptions_span_and_density() {
 fn descriptions_intrinsic_columns_and_editing() {
     use egui_antd::{
         Button, DescriptionItem, DescriptionNode, DescriptionSpan, DescriptionsOptions, Input,
-        Size, descriptions_with, descriptions_with_nodes,
+        Size, descriptions_with,
     };
 
     const LONG_VALUE: &str = "A very long description with several words and complete sentences to verify wrapping behavior.";
@@ -1021,6 +1027,7 @@ fn descriptions_intrinsic_columns_and_editing() {
                         size: Size::Small,
                         ..Default::default()
                     },
+                    &mut [],
                 );
                 ui.add_space(12.0);
             }
@@ -1033,6 +1040,7 @@ fn descriptions_intrinsic_columns_and_editing() {
                     size: Size::Small,
                     ..Default::default()
                 },
+                &mut [],
             );
             ui.add_space(12.0);
             descriptions_with(
@@ -1048,6 +1056,7 @@ fn descriptions_intrinsic_columns_and_editing() {
                     size: Size::Small,
                     ..Default::default()
                 },
+                &mut [],
             );
             ui.add_space(12.0);
             ui.set_max_width(520.0);
@@ -1063,7 +1072,7 @@ fn descriptions_intrinsic_columns_and_editing() {
             let mut save_note = |ui: &mut egui::Ui| {
                 save_clicked = ui.add(Button::new("Save")).clicked();
             };
-            descriptions_with_nodes(
+            descriptions_with(
                 ui,
                 egui::Id::unique("interactive"),
                 &[
@@ -1488,7 +1497,7 @@ fn qr_code_center_mark_keeps_finder_patterns() {
             let code = QrCode::with_error_correction(b"https://ant.design/", QrCodeCorrection::H)
                 .expect("encode project URL");
             let icon = OfficialIcon::find("ant-design", IconStyle::Outlined).expect("Ant icon");
-            code.show_with_icon(
+            code.show_with(
                 ui,
                 160.0,
                 QrCodeOptions::default(),
@@ -1497,6 +1506,7 @@ fn qr_code_center_mark_keeps_finder_patterns() {
                     size: 40.0,
                     color: Some(Color32::from_rgb(22, 119, 255)),
                 }),
+                None,
             );
         });
     harness.run_steps(5);
@@ -1719,12 +1729,14 @@ fn timeline_loading_marker_rotates_and_preserves_custom_icon() {
                     Color32::WHITE,
                 );
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics {
                         motion: *motion,
                         ..ThemeMetrics::NORMAL
                     },
+                    ComponentTokens::current(ui),
+                    ComponentDefaults::default(),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         timeline_with(
@@ -2049,8 +2061,8 @@ fn statistic_timer_completes_once_and_restarts() {
 fn badge_tag_and_descriptions_custom_content() {
     use egui_antd::{
         BadgeContent, BadgeOptions, Button, DescriptionItem, DescriptionNode, DescriptionsOptions,
-        IconStyle, OfficialIcon, TagPresentation, TagVariant, badge_on, descriptions_with_nodes,
-        tag_presented,
+        IconStyle, OfficialIcon, TagPresentation, TagVariant, badge_on, descriptions_with,
+        tag_with,
     };
 
     let mut pressed = false;
@@ -2069,7 +2081,7 @@ fn badge_tag_and_descriptions_custom_content() {
             );
             ui.add_space(12.0);
             if show_tag
-                && tag_presented(
+                && tag_with(
                     ui,
                     "Ant Design",
                     TagOptions {
@@ -2093,7 +2105,7 @@ fn badge_tag_and_descriptions_custom_content() {
                     pressed = true;
                 }
             };
-            descriptions_with_nodes(
+            descriptions_with(
                 ui,
                 egui::Id::unique("descriptions-node-e2e"),
                 &[DescriptionItem::new("Permissions", "Replacing this value")],

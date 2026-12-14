@@ -34,9 +34,9 @@ use egui_antd::{
     FormIssue, FormLayout, FormLayoutOptions, FormPathField, FormPathRule, FormPathSegment,
     FormPathState, FormPresentation, FormTrigger, FormValue, Input, InputNumberFieldOptions,
     InputStatus, InputVariant, PasswordOptions, RadioButtonItem, RadioButtonOptions, Size,
-    TextKind, Theme, ThemeMetrics, checkbox, date_picker, divider, form_paths_with_actions,
-    input_number_field, input_number_optional, input_password_with, radio_buttons, segmented,
-    typography,
+    TextKind, Theme, ThemeMetrics, TransferRendering, UploadView, UploadViewOptions, checkbox,
+    date_picker, divider, form_paths_with_actions, input_number_field, input_number_optional,
+    input_password_with, radio_buttons, segmented, typography,
 };
 
 /// Path of the basic form's username.
@@ -177,7 +177,7 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
             },
             ..Default::default()
         };
-        ConfigProvider::new(Theme::current(ui)).show_configured(
+        ConfigProvider::new(Theme::current(ui)).show_with(
             ui,
             ThemeMetrics::current(ui),
             ComponentTokens::default(),
@@ -196,8 +196,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                             "Form Size"
                         },
                         false,
-                        None,
+                        &[],
                         layout,
+                        None,
                         |ui, _, _| {
                             if variants {
                                 segmented(
@@ -238,8 +239,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                             ui,
                             "InputNumber",
                             variants,
-                            error(number.is_none()),
+                            error(number.is_none()).as_slice(),
                             layout,
+                            None,
                             |ui, _, status| {
                                 input_number_optional(
                                     ui,
@@ -260,8 +262,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                             ui,
                             "TextArea",
                             true,
-                            area_error,
+                            area_error.as_slice(),
                             layout,
+                            None,
                             |ui, label, status| {
                                 ui.add(
                                     Input::new(&mut area)
@@ -287,8 +290,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                         ui,
                         "DatePicker",
                         variants,
-                        error(date.is_none()),
+                        error(date.is_none()).as_slice(),
                         layout,
+                        None,
                         |ui, _, status| {
                             egui_antd::date_picker_with(
                                 ui,
@@ -303,15 +307,22 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                                     },
                                     ..Default::default()
                                 },
+                                egui_antd::DatePickerBehavior::default(),
                             );
                         },
                     );
                     if variants {
                         let range_error = error(range.iter().any(Option::is_none));
                         range_field(ui, id.with("range"), layout, &mut range, range_error, true);
-                        if egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
-                            ui.add(Button::primary("Submit"))
-                        })
+                        if egui_antd::form_field_with(
+                            ui,
+                            "",
+                            false,
+                            &[],
+                            layout,
+                            None,
+                            |ui, _, _| ui.add(Button::primary("Submit")),
+                        )
                         .clicked()
                         {
                             invalid = true;
@@ -322,8 +333,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                             ui,
                             "Switch",
                             false,
-                            None,
+                            &[],
                             layout,
+                            None,
                             |ui, _, _| {
                                 egui_antd::switch(ui, "", &mut switched).accessible_name("Switch")
                             },
@@ -332,8 +344,9 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
                             ui,
                             "Button",
                             false,
-                            None,
+                            &[],
                             layout,
+                            None,
                             |ui, _, _| ui.add(Button::new("Button")),
                         );
                     }
@@ -356,7 +369,7 @@ fn appearance(ui: &mut Ui, id: Id, variants: bool) {
 
 /// Draw a form-scoped number control. Example: the size selector changes its height.
 fn number_field(ui: &mut Ui, layout: FormLayoutOptions, number: &mut Option<f64>) {
-    egui_antd::form_field_with(ui, "InputNumber", false, None, layout, |ui, _, _| {
+    egui_antd::form_field_with(ui, "InputNumber", false, &[], layout, None, |ui, _, _| {
         input_number_optional(
             ui,
             "InputNumber",
@@ -384,10 +397,11 @@ fn range_field(
         ui,
         "RangePicker",
         required,
-        error,
+        error.as_slice(),
         layout,
+        None,
         |ui, _, status| {
-            egui_antd::date_range_picker_configured(
+            egui_antd::date_range_picker_with(
                 ui,
                 id,
                 ["Start date", "End date"],
@@ -414,24 +428,32 @@ fn mentions_field(
     error: Option<(InputStatus, &str)>,
     required: bool,
 ) {
-    egui_antd::form_field_with(ui, "Mentions", required, error, layout, |ui, _, status| {
-        egui_antd::mentions_with(
-            ui,
-            "",
-            text,
-            &[],
-            egui_antd::MentionsOptions {
-                field: egui_antd::CompletionOptions {
-                    placeholder: "",
-                    status,
+    egui_antd::form_field_with(
+        ui,
+        "Mentions",
+        required,
+        error.as_slice(),
+        layout,
+        None,
+        |ui, _, status| {
+            egui_antd::mentions_with(
+                ui,
+                "",
+                text,
+                &[],
+                egui_antd::MentionsOptions {
+                    field: egui_antd::CompletionOptions {
+                        placeholder: "",
+                        status,
+                        ..Default::default()
+                    },
+                    input: Some(&|input| input.width(350.0)),
                     ..Default::default()
                 },
-                input: Some(&|input| input.width(350.0)),
-                ..Default::default()
-            },
-        )
-        .accessible_name("Mentions");
-    });
+            )
+            .accessible_name("Mentions");
+        },
+    );
 }
 
 /// Display one of the three scoped selection widgets. Example: the size page selects Demo.
@@ -449,77 +471,86 @@ fn choice_field(
         .unwrap_or_default();
     let error = (invalid && selected.is_none() && path.is_empty())
         .then_some((InputStatus::Error, "Please input!"));
-    egui_antd::form_field_with(ui, label, empty_options, error, layout, |ui, _, status| {
-        let appearance = egui_antd::SelectPresentation {
-            status,
-            field_width: Some(350.0),
-            ..Default::default()
-        };
-        let branches = if empty_options {
-            &[][..]
-        } else if label == "TreeSelect" {
-            &[egui_antd::Branch {
-                label: "Light",
-                children: &[egui_antd::Branch {
-                    label: "Bamboo",
-                    children: &[],
-                }],
-            }]
-        } else {
-            &[egui_antd::Branch {
-                label: "Zhejiang",
-                children: &[egui_antd::Branch {
-                    label: "Hangzhou",
-                    children: &[],
-                }],
-            }]
-        };
-        match label {
-            "TreeSelect" => egui_antd::tree_select_with(
-                ui,
-                id,
-                label,
-                branches,
-                &mut path,
-                egui_antd::TreeSelectOptions {
-                    placeholder: Some(""),
-                    presentation: appearance,
-                    ..Default::default()
-                },
-            ),
-            "Cascader" => egui_antd::cascader_with(
-                ui,
-                id,
-                label,
-                branches,
-                &mut path,
-                egui_antd::CascaderOptions {
-                    placeholder: Some(""),
-                    presentation: appearance,
-                    ..Default::default()
-                },
-            ),
-            _ => {
-                let options = [egui_antd::OptionItem {
-                    label: "Demo",
-                    enabled: true,
-                }];
-                let options = if empty_options { &[][..] } else { &options[..] };
-                egui_antd::select_inline(
+    egui_antd::form_field_with(
+        ui,
+        label,
+        empty_options,
+        error.as_slice(),
+        layout,
+        None,
+        |ui, _, status| {
+            let appearance = egui_antd::SelectPresentation {
+                status,
+                field_width: Some(350.0),
+                ..Default::default()
+            };
+            let branches = if empty_options {
+                &[][..]
+            } else if label == "TreeSelect" {
+                &[egui_antd::Branch {
+                    label: "Light",
+                    children: &[egui_antd::Branch {
+                        label: "Bamboo",
+                        children: &[],
+                    }],
+                }]
+            } else {
+                &[egui_antd::Branch {
+                    label: "Zhejiang",
+                    children: &[egui_antd::Branch {
+                        label: "Hangzhou",
+                        children: &[],
+                    }],
+                }]
+            };
+            match label {
+                "TreeSelect" => egui_antd::tree_select_with(
                     ui,
                     id,
                     label,
-                    options,
-                    &mut selected,
-                    egui_antd::SelectOptions {
-                        placeholder: "",
+                    branches,
+                    egui_antd::TreeSelectValue::One(&mut path),
+                    egui_antd::TreeSelectOptions {
+                        placeholder: Some(""),
+                        presentation: appearance,
                         ..Default::default()
                     },
-                    appearance,
-                )
+                ),
+                "Cascader" => egui_antd::cascader_with(
+                    ui,
+                    id,
+                    label,
+                    branches,
+                    egui_antd::CascaderValue::Path(&mut path),
+                    egui_antd::CascaderOptions {
+                        placeholder: Some(""),
+                        presentation: appearance,
+                        ..Default::default()
+                    },
+                ),
+                _ => {
+                    let options = [egui_antd::OptionItem {
+                        label: "Demo",
+                        enabled: true,
+                    }];
+                    let options = if empty_options { &[][..] } else { &options[..] };
+                    egui_antd::select_with(
+                        ui,
+                        id,
+                        label,
+                        options,
+                        egui_antd::SelectMode::Single(&mut selected),
+                        egui_antd::SelectOptions {
+                            show_label: false,
+                            presentation: appearance,
+                            placeholder: "",
+                            ..Default::default()
+                        },
+                    )
+                }
             }
-        }
-    });
+        },
+    );
     ui.data_mut(|data| {
         data.insert_temp(id, selected);
         data.insert_temp(id, path);
@@ -553,8 +584,9 @@ fn host_validation(ui: &mut Ui, id: Id) {
             ui,
             "Prime between 8 & 12",
             false,
-            Some(issue),
+            &[issue],
             layout,
+            None,
             |ui, _, status| {
                 let response = input_number_field(
                     ui,
@@ -593,7 +625,7 @@ fn watch(ui: &mut Ui, id: Id) {
         Default::default(),
         |ui, editor| {
             editor.input(ui, field(id, "Name (Watch to trigger rerender)", name, &[]));
-            editor.field_with(
+            editor.field(
                 ui,
                 field(id, "Age (Not Watch)", &[Key("age")], &[]),
                 |ui, _, _, value| {
@@ -779,7 +811,7 @@ fn dynamic_rule(ui: &mut Ui, id: Id) {
         layout,
         |ui, editor| {
             for field in [field(id, "Name", &name_path, &[require_name]), nickname] {
-                editor.field_with(ui, field, |ui, label_id, status, value| {
+                editor.field(ui, field, |ui, label_id, status, value| {
                     let mut value = value
                         .and_then(FormValue::as_text)
                         .unwrap_or_default()
@@ -797,10 +829,10 @@ fn dynamic_rule(ui: &mut Ui, id: Id) {
         },
         |ui, enabled| {
             requirement_changed =
-                egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
+                egui_antd::form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                     checkbox(ui, "Nickname is required", &mut nickname_required).changed()
                 });
-            egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::primary("Check").enabled(enabled))
                     .clicked()
                     .then_some(FormAction::Submit)
@@ -895,7 +927,7 @@ fn basic(ui: &mut Ui, id: Id) {
         layout,
         |ui, editor| {
             editor.input(ui, field(id, "Username", USERNAME, &[username_required]));
-            editor.field_with(
+            editor.field(
                 ui,
                 field(id, "Password", PASSWORD, &[password_required]),
                 |ui, _, status, value| {
@@ -918,7 +950,7 @@ fn basic(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(ui, field(id, "", REMEMBER, &[]), |ui, _, _, value| {
+            editor.field(ui, field(id, "", REMEMBER, &[]), |ui, _, _, value| {
                 let mut remember = matches!(value, Some(FormValue::Boolean(true)));
                 let response = checkbox(ui, "Remember me", &mut remember);
                 let change = response.changed().then_some(FormValue::Boolean(remember));
@@ -926,7 +958,7 @@ fn basic(ui: &mut Ui, id: Id) {
             });
         },
         |ui, enabled| {
-            egui_antd::form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::primary("Submit").enabled(enabled))
                     .clicked()
                     .then_some(FormAction::Submit)
@@ -1038,17 +1070,17 @@ fn disabled(ui: &mut Ui, id: Id) {
     };
     egui_antd::form_with_layout(ui, id, layout, |ui| {
         ui.add_enabled_ui(!state.0, |ui| {
-            egui_antd::form_field_with(ui, "Checkbox", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Checkbox", false, &[], layout, None, |ui, _, _| {
                 checkbox(ui, "Checkbox", &mut state.1)
             });
-            egui_antd::form_field_with(ui, "Radio", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Radio", false, &[], layout, None, |ui, _, _| {
                 egui_antd::radio(ui, &["Apple", "Pear"], &mut radio);
             });
             egui_antd::form_input_with(ui, "Input", &mut state.2, false, None, layout);
             for label in ["Select", "TreeSelect", "Cascader"] {
                 choice_field(ui, id.with(label), label, layout, false, false);
             }
-            egui_antd::form_field_with(ui, "DatePicker", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "DatePicker", false, &[], layout, None, |ui, _, _| {
                 date_picker(
                     ui,
                     id.with("date"),
@@ -1059,7 +1091,7 @@ fn disabled(ui: &mut Ui, id: Id) {
             });
             range_field(ui, id.with("range"), layout, &mut range, None, false);
             number_field(ui, layout, &mut number);
-            egui_antd::form_field_with(ui, "TextArea", false, None, layout, |ui, label, _| {
+            egui_antd::form_field_with(ui, "TextArea", false, &[], layout, None, |ui, label, _| {
                 let mut text = ui
                     .data(|data| data.get_temp::<String>(id.with("area")))
                     .unwrap_or_default();
@@ -1071,27 +1103,31 @@ fn disabled(ui: &mut Ui, id: Id) {
                 );
                 ui.data_mut(|data| data.insert_temp(id.with("area"), text));
             });
-            egui_antd::form_field_with(ui, "Switch", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Switch", false, &[], layout, None, |ui, _, _| {
                 egui_antd::switch(ui, "", &mut state.3).accessible_name("Switch")
             });
-            egui_antd::form_field_with(ui, "Upload", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Upload", false, &[], layout, None, |ui, _, _| {
                 egui_antd::Upload {
                     id: id.with("upload"),
                     files: &[],
                     enabled: ui.is_enabled(),
                     options: Default::default(),
                 }
-                .show_pictures(
+                .show_with(
                     ui,
-                    "Upload",
-                    egui_antd::UploadPictureLayout::PictureCard,
-                    |_| None,
-                );
+                    UploadView::Pictures {
+                        label: "Upload",
+                        layout: egui_antd::UploadPictureLayout::PictureCard,
+                        image: &|_| None,
+                    },
+                    UploadViewOptions::default(),
+                )
+                .action;
             });
-            egui_antd::form_field_with(ui, "Button", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Button", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::new("Button"))
             });
-            egui_antd::form_field_with(ui, "Slider", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Slider", false, &[], layout, None, |ui, _, _| {
                 egui_antd::slider_with(
                     ui,
                     "Slider",
@@ -1103,10 +1139,10 @@ fn disabled(ui: &mut Ui, id: Id) {
                     },
                 );
             });
-            egui_antd::form_field_with(ui, "ColorPicker", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "ColorPicker", false, &[], layout, None, |ui, _, _| {
                 egui_antd::color_picker(ui, "ColorPicker", &mut color);
             });
-            egui_antd::form_field_with(ui, "Rate", false, None, layout, |ui, _, _| {
+            egui_antd::form_field_with(ui, "Rate", false, &[], layout, None, |ui, _, _| {
                 egui_antd::rate(ui, 5, &mut rate);
             });
             mentions_field(ui, layout, &mut mention, None, false);
@@ -1147,7 +1183,7 @@ fn disabled_transfer(ui: &mut Ui, id: Id, layout: FormLayoutOptions) {
             disabled: false,
         })
         .collect();
-    egui_antd::form_field_with(ui, "Transfer", false, None, layout, |ui, _, _| {
+    egui_antd::form_field_with(ui, "Transfer", false, &[], layout, None, |ui, _, _| {
         egui_antd::Transfer {
             id,
             items: &items,
@@ -1159,14 +1195,18 @@ fn disabled_transfer(ui: &mut Ui, id: Id, layout: FormLayoutOptions) {
             one_way: false,
             page_size: None,
         }
-        .show_presented(
+        .show_with(
             ui,
             &mut state,
             egui_antd::TransferPresentation {
                 disabled: !ui.is_enabled(),
                 ..Default::default()
             },
-        );
+            TransferRendering::default(),
+            None,
+            [None, None],
+        )
+        .movement;
     });
     ui.data_mut(|data| data.insert_temp(id, state));
 }
@@ -1201,7 +1241,7 @@ fn disabled_tree(ui: &mut Ui, id: Id, layout: FormLayoutOptions) {
             }],
         },
     ];
-    egui_antd::form_field_with(ui, "Tree", false, None, layout, |ui, _, _| {
+    egui_antd::form_field_with(ui, "Tree", false, &[], layout, None, |ui, _, _| {
         egui_antd::tree_checkable_presented(
             ui,
             id,

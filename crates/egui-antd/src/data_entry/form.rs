@@ -293,34 +293,15 @@ pub fn form_field<R>(
         ui,
         label,
         required,
-        validation,
-        FormLayoutOptions::default(),
-        control,
-    )
-}
-
-/// Draw one field in a configured form. Example: a horizontal validation message sits directly under its input.
-pub fn form_field_with<R>(
-    ui: &mut Ui,
-    label: &str,
-    required: bool,
-    validation: Option<(InputStatus, &str)>,
-    options: FormLayoutOptions,
-    control: impl FnOnce(&mut Ui, Id, InputStatus) -> R,
-) -> R {
-    form_field_with_messages(
-        ui,
-        label,
-        required,
         validation.as_slice(),
-        options,
+        FormLayoutOptions::default(),
         None,
         control,
     )
 }
 
 /// Draw an item with reports from several children. Example: province and street share Address.
-pub fn form_field_with_messages<R>(
+pub fn form_field_with<R>(
     ui: &mut Ui,
     label: &str,
     required: bool,
@@ -627,6 +608,7 @@ fn form_label(
                     accent: Some(&mark.accent),
                     ..Default::default()
                 },
+                crate::TagPresentation::default(),
             );
         }
         painter.galley(
@@ -683,7 +665,7 @@ fn form_label(
                     IconColors::solid(Theme::current(ui).tertiary_text()),
                 );
             }
-            crate::tooltip_with_behavior(
+            crate::tooltip_with(
                 help,
                 tooltip.title,
                 tooltip.color.unwrap_or(Color32::from_gray(46)),
@@ -716,25 +698,11 @@ pub fn form_input_item(
     item: FormItemOptions<'_>,
     layout: FormLayoutOptions,
 ) -> Response {
-    form_input_item_with_messages(ui, label, value, item, layout, &[])
-}
-
-/// Draw errors before warnings and supplemental messages. Example: show both password rules.
-///
-/// An explicit `item.help` replaces the generated messages.
-pub fn form_input_item_with_messages(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut String,
-    item: FormItemOptions<'_>,
-    layout: FormLayoutOptions,
-    messages: &[(InputStatus, &str)],
-) -> Response {
-    form_input_item_presented(ui, label, value, item, layout, messages, None)
+    form_input_item_with(ui, label, value, item, layout, &[], None)
 }
 
 /// Paint a Form.Item with a custom label tooltip. Example: use InfoCircleOutlined and right placement.
-pub fn form_input_item_presented(
+pub fn form_input_item_with(
     ui: &mut Ui,
     label: &str,
     value: &mut String,

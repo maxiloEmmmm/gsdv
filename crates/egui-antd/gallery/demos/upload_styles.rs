@@ -54,7 +54,7 @@ fn example(ui: &mut Ui, id: Id, multiple: bool) {
                     ..Default::default()
                 },
             };
-            upload.show_view(
+            upload.show_with(
                 ui,
                 UploadView::Button { label: "Upload" },
                 UploadViewOptions {

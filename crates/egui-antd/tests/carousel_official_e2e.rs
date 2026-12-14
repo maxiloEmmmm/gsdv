@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf, time::Duration};
 use egui::{Align2, Color32, FontId, Id, Ui, pos2};
 use egui_antd::{
     CarouselAutoplay, CarouselDotPlacement, CarouselEffect, CarouselOptions, RadioButtonItem,
-    carousel_with_command, radio_buttons,
+    carousel_with, radio_buttons,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -71,7 +71,7 @@ fn fixture(mode: &'static str) -> Harness<'static, Fixture> {
                         }),
                         _ => None,
                     };
-                    let (_, changes) = carousel_with_command(
+                    let (_, changes) = carousel_with(
                         ui,
                         Id::unique(("official carousel", position)),
                         4,

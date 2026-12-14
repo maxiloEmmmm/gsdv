@@ -5,7 +5,7 @@ use egui::{
 use egui_antd::{
     Button, DialogAction, DialogFooter, DialogOptions, FormLayout, FormLayoutOptions, TextKind,
     Upload, UploadAction, UploadFile, UploadOptions, UploadPicture, UploadPictureLayout,
-    UploadStatus, form_field_with, modal_with, slider, typography,
+    UploadStatus, UploadView, UploadViewOptions, form_field_with, modal_with, slider, typography,
 };
 
 /// Native picture selected and transformed by the demonstration host.
@@ -66,16 +66,26 @@ impl Pictures {
                 ..Default::default()
             },
         };
-        let action = upload.show_pictures(ui, label, layout, |key| {
-            self.items
-                .iter()
-                .find(|item| item.file.id == key)
-                .map(|item| UploadPicture {
-                    thumbnail: item.texture.id(),
-                    size: item.texture.resolution_vec2(),
-                    preview: None,
-                })
-        });
+        let action = upload
+            .show_with(
+                ui,
+                UploadView::Pictures {
+                    label: label,
+                    layout: layout,
+                    image: &|key| {
+                        self.items
+                            .iter()
+                            .find(|item| item.file.id == key)
+                            .map(|item| UploadPicture {
+                                thumbnail: item.texture.id(),
+                                size: item.texture.resolution_vec2(),
+                                preview: None,
+                            })
+                    },
+                },
+                UploadViewOptions::default(),
+            )
+            .action;
         match action {
             Some(UploadAction::Browse) => self.picking = true,
             Some(UploadAction::Remove(key)) => self.items.retain(|item| item.file.id != key),
@@ -240,6 +250,7 @@ pub(super) fn crop(ui: &mut Ui, id: Id) {
             slider(ui, "Zoom", &mut state.zoom, 1.0..=3.0);
             slider(ui, "Rotation", &mut state.rotation, -180.0..=180.0);
         },
+        None,
     );
     if result.is_some_and(|result| result.action == Some(DialogAction::Confirm)) {
         let image = crop_pixels(
@@ -308,8 +319,16 @@ pub(super) fn oss(ui: &mut Ui, id: Id) {
         label_width: 110.0,
         ..Default::default()
     };
-    let action = form_field_with(ui, "Photos", false, None, layout, |ui, _, _| {
-        upload.show_button(ui, "Click to Upload")
+    let action = form_field_with(ui, "Photos", false, &[], layout, None, |ui, _, _| {
+        upload
+            .show_with(
+                ui,
+                UploadView::Button {
+                    label: "Click to Upload",
+                },
+                UploadViewOptions::default(),
+            )
+            .action
     });
     match action {
         Some(UploadAction::Browse) => state.picking = true,

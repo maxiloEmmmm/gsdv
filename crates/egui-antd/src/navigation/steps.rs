@@ -181,29 +181,22 @@ pub struct StepIconRenderInfo<'a> {
 }
 
 /// Paint a marker. Call the supplied function to retain the built-in drawing.
-type StepIconRenderer<'a> = dyn FnMut(&Ui, &dyn Fn(), StepIconRenderInfo<'_>) + 'a;
+pub type StepIconRenderer<'a> = dyn FnMut(&Ui, &dyn Fn(), StepIconRenderInfo<'_>) + 'a;
 
 /// Draw a controlled sequence and return the requested next index.
 /// Example: clicking the second step with initial at 4 requests index 5.
+///
+/// `icon_render` paints each step icon; call the supplied default painter to keep the standard
+/// glyph. Example: `Some(&mut |ui, draw_default, info| draw_default())`.
 pub fn steps_with(
     ui: &mut Ui,
     items: &[StepItem<'_>],
     current: usize,
     options: StepsOptions,
+    icon_render: Option<&mut StepIconRenderer<'_>>,
 ) -> Option<usize> {
-    steps_impl(ui, items, current, options, &mut None)
-}
-
-/// Draw a controlled sequence with a custom marker renderer.
-/// Example: call `default()` and draw a badge beside `info.marker.rect`.
-pub fn steps_with_icon_render(
-    ui: &mut Ui,
-    items: &[StepItem<'_>],
-    current: usize,
-    options: StepsOptions,
-    mut icon_render: impl FnMut(&Ui, &dyn Fn(), StepIconRenderInfo<'_>),
-) -> Option<usize> {
-    steps_impl(ui, items, current, options, &mut Some(&mut icon_render))
+    let mut icon_render = icon_render;
+    steps_impl(ui, items, current, options, &mut icon_render)
 }
 
 /// Resolve any collapsed runs before dispatching to a step layout.

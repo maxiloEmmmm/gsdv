@@ -6,10 +6,10 @@ use egui::{
 };
 use egui_antd::{
     PaginationMode, PaginationOptions, PaginationState, Size, SpinOptions, SwitchOptions, Table,
-    TableColumn, TableColumnPin, TableFilter, TableFilterOption, TableFilterPanel,
-    TablePaginationPlacement, TablePresentation, TableSelection, TableState, TableSummary,
-    TableSummaryCell, TableViewport, TableViewportFeatures, TextKind, pagination_with, spin_nested,
-    switch_with, typography,
+    TableBody, TableColumn, TableColumnPin, TableFilter, TableFilterOption, TableFilterPanel,
+    TableOptions, TablePaginationPlacement, TablePresentation, TableSelection, TableState,
+    TableSummary, TableSummaryCell, TableViewport, TableViewportFeatures, TextKind,
+    pagination_with, spin_nested, switch_with, typography,
 };
 
 /// Values rendered by the table layout examples.
@@ -166,28 +166,34 @@ pub fn fixed_header(ui: &mut Ui, id: Id) {
         page_size: Some(50),
         ..table(id.with("table"), &rows, &columns)
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut state,
-        &TableViewport {
-            height: 275.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 275.0,
+                    row_height: 55.0,
+                    pins: &[],
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    pagination: Some(TablePaginationPlacement {
+                        top: None,
+                        bottom: Some(Align::Max),
+                    }),
+                    pagination_state: Some(&mut pager),
+                    ..Default::default()
+                },
+                tree: None,
+            },
         },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            pagination: Some(TablePaginationPlacement {
-                top: None,
-                bottom: Some(Align::Max),
-            }),
-            pagination_state: Some(&mut pager),
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
     ui.data_mut(|data| data.insert_temp(id, state));
 }
 
@@ -264,28 +270,34 @@ pub fn fixed_columns(ui: &mut Ui, id: Id, fixed_header: bool) {
         page_size: fixed_header.then_some(10),
         ..table(id.with("table"), &rows, &columns)
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut state,
-        &TableViewport {
-            height: if fixed_header { 275.0 } else { 110.0 },
-            row_height: 55.0,
-            pins: &pins,
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: if fixed_header { 275.0 } else { 110.0 },
+                    row_height: 55.0,
+                    pins: &pins,
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    pagination: fixed_header.then_some(TablePaginationPlacement {
+                        top: None,
+                        bottom: Some(Align::Max),
+                    }),
+                    pagination_state: fixed_header.then_some(&mut pager),
+                    ..Default::default()
+                },
+                tree: None,
+            },
         },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            pagination: fixed_header.then_some(TablePaginationPlacement {
-                top: None,
-                bottom: Some(Align::Max),
-            }),
-            pagination_state: fixed_header.then_some(&mut pager),
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
     ui.data_mut(|data| data.insert_temp(id, (state, pager)));
 }
 
@@ -413,29 +425,35 @@ pub fn summary(ui: &mut Ui, id: Id) {
         selectable: false,
         page_size: None,
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut TableState::default(),
-        &TableViewport {
-            height: 220.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 220.0,
+                    row_height: 55.0,
+                    pins: &[],
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    bordered: true,
+                    summary: Some(&TableSummary {
+                        placement: Default::default(),
+                        row_height: 55.0,
+                        rows: &[&totals, &balance],
+                    }),
+                    ..Default::default()
+                },
+                tree: None,
+            },
         },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            bordered: true,
-            summary: Some(&TableSummary {
-                placement: Default::default(),
-                row_height: 55.0,
-                rows: &[&totals, &balance],
-            }),
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
     ui.add_space(4.0);
     let mut state = ui
         .data(|data| data.get_temp::<TableState<usize>>(id))
@@ -470,29 +488,36 @@ pub fn summary(ui: &mut Ui, id: Id) {
             },
         },
     ];
-    table(id.with("fixed summary"), &rows, &columns).show_viewport_features(
-        ui,
-        &mut state,
-        &TableViewport {
-            height: 500.0,
-            row_height: 55.0,
-            pins: &[TableColumnPin::Start],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            bordered: true,
-            summary: Some(&TableSummary {
-                placement: Default::default(),
-                row_height: 55.0,
-                rows: &[&fixed],
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("fixed summary"), &rows, &columns)
+        .show_with(
+            ui,
+            &mut state,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 500.0,
+                        row_height: 55.0,
+                        pins: &[TableColumnPin::Start],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        bordered: true,
+                        summary: Some(&TableSummary {
+                            placement: Default::default(),
+                            row_height: 55.0,
+                            rows: &[&fixed],
+                        }),
+                        ..Default::default()
+                    },
+                    tree: None,
+                },
+            },
+        )
+        .viewport;
     ui.data_mut(|data| data.insert_temp(id, state));
 }
 
@@ -509,22 +534,26 @@ pub fn draggable_columns(ui: &mut Ui, id: Id) {
         3 => column("Email", width * 0.322, email),
         _ => column("Address", width * 0.285, address),
     });
-    table(id.with("grid"), &people(), &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            row_dividers: true,
-            on_column_move: Some(&mut |source, target| {
-                if source < target {
-                    order[source..=target].rotate_left(1);
-                } else {
-                    order[target..=source].rotate_right(1);
-                }
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("grid"), &people(), &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    row_dividers: true,
+                    on_column_move: Some(&mut |source, target| {
+                        if source < target {
+                            order[source..=target].rotate_left(1);
+                        } else {
+                            order[target..=source].rotate_right(1);
+                        }
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     ui.add_space(13.0);
     pagination_with(
         ui,
@@ -597,19 +626,27 @@ pub fn auto_height(ui: &mut Ui, id: Id) {
                 &rows[start..end],
                 &columns,
             )
-            .show_with_viewport(
+            .show_with(
                 ui,
                 &mut TableState::default(),
-                &TableViewport {
-                    height: 400.0 - 32.0 - row_height - pager_height - gap,
-                    row_height,
-                    pins: &[],
-                    row_numbers: false,
-                    span: None,
-                    max_row_span: 1,
-                    scroll_to_row: None,
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 400.0 - 32.0 - row_height - pager_height - gap,
+                            row_height,
+                            pins: &[],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: Default::default(),
+                        tree: None,
+                    },
                 },
-            );
+            )
+            .viewport;
             ui.add_space(16.0 - gap);
             pagination_with(
                 ui,
@@ -653,25 +690,32 @@ pub fn gapped_pins(ui: &mut Ui, id: Id) {
     pins[2] = TableColumnPin::Start;
     pins[22] = TableColumnPin::End;
     pins[24] = TableColumnPin::End;
-    table(id, &rows[..2], &columns).show_viewport_features(
-        ui,
-        &mut TableState::default(),
-        &TableViewport {
-            height: 110.0,
-            row_height: 55.0,
-            pins: &pins,
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            preserve_pin_gaps: true,
-            bordered: true,
-            ..Default::default()
-        },
-    );
+    table(id, &rows[..2], &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 110.0,
+                        row_height: 55.0,
+                        pins: &pins,
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        preserve_pin_gaps: true,
+                        bordered: true,
+                        ..Default::default()
+                    },
+                    tree: None,
+                },
+            },
+        )
+        .viewport;
 }
 
 /// A remote table query derived from application-owned controls.
@@ -804,15 +848,19 @@ pub fn ajax(ui: &mut Ui, id: Id) {
             ..Default::default()
         },
         |ui| {
-            table(id.with("grid"), &state.rows, &columns).show_with_presentation(
-                ui,
-                &mut state.table,
-                &TableSelection::default(),
-                TablePresentation {
-                    row_dividers: true,
-                    ..Default::default()
-                },
-            );
+            table(id.with("grid"), &state.rows, &columns)
+                .show_with(
+                    ui,
+                    &mut state.table,
+                    TableOptions {
+                        selection: TableSelection::default(),
+                        body: TableBody::Paged(TablePresentation {
+                            row_dividers: true,
+                            ..Default::default()
+                        }),
+                    },
+                )
+                .row_move;
             if state
                 .table
                 .filters
@@ -918,30 +966,34 @@ fn semantic_table(ui: &mut Ui, id: Id, rows: &[Record], size: Size) {
             let page = &rows[from..(from + pager.page_size).min(rows.len())];
             let grid = table(id.with(("grid", pager.current)), page, &columns);
             if middle {
-                grid.show_with_presentation(
+                grid.show_with(
                     ui,
                     &mut TableState::default(),
-                    &TableSelection::default(),
-                    TablePresentation {
-                        size: Some(size),
-                        row_dividers: true,
-                        render_header: Some(semantic_heading),
-                        render_cell: Some(&mut |ui, index, row| {
-                            let width = [name_width, age_width, address_width, description_width]
-                                [index]
-                                - 16.0;
-                            let value = match index {
-                                0 => row.name.clone(),
-                                1 => row.age.to_string(),
-                                2 => row.address.clone(),
-                                _ => description_text(row),
-                            };
-                            wrapped_cell(ui, &value, width);
-                            true
+                    TableOptions {
+                        selection: TableSelection::default(),
+                        body: TableBody::Paged(TablePresentation {
+                            size: Some(size),
+                            row_dividers: true,
+                            render_header: Some(semantic_heading),
+                            render_cell: Some(&mut |ui, index, row| {
+                                let width =
+                                    [name_width, age_width, address_width, description_width]
+                                        [index]
+                                        - 16.0;
+                                let value = match index {
+                                    0 => row.name.clone(),
+                                    1 => row.age.to_string(),
+                                    2 => row.address.clone(),
+                                    _ => description_text(row),
+                                };
+                                wrapped_cell(ui, &value, width);
+                                true
+                            }),
+                            ..Default::default()
                         }),
-                        ..Default::default()
                     },
-                );
+                )
+                .row_move;
             } else {
                 let height = if page.len() > 1 { 105.0 } else { 39.0 };
                 let virtual_columns = [
@@ -957,25 +1009,31 @@ fn semantic_table(ui: &mut Ui, id: Id, rows: &[Record], size: Size) {
                     page,
                     &virtual_columns,
                 )
-                .show_viewport_features(
+                .show_with(
                     ui,
                     &mut TableState::default(),
-                    &TableViewport {
-                        height: (height * page.len() as f32).min(300.0),
-                        row_height: height,
-                        pins: &[],
-                        row_numbers: false,
-                        span: None,
-                        max_row_span: 1,
-                        scroll_to_row: None,
+                    TableOptions {
+                        selection: TableSelection::default(),
+                        body: TableBody::Virtual {
+                            viewport: &TableViewport {
+                                height: (height * page.len() as f32).min(300.0),
+                                row_height: height,
+                                pins: &[],
+                                row_numbers: false,
+                                span: None,
+                                max_row_span: 1,
+                                scroll_to_row: None,
+                            },
+                            features: TableViewportFeatures {
+                                header_height: Some(39.0),
+                                cell_padding: Some(8.0),
+                                ..Default::default()
+                            },
+                            tree: None,
+                        },
                     },
-                    &TableSelection::default(),
-                    TableViewportFeatures {
-                        header_height: Some(39.0),
-                        cell_padding: Some(8.0),
-                        ..Default::default()
-                    },
-                );
+                )
+                .viewport;
             }
             Frame::new()
                 .fill(Color32::from_gray(250))

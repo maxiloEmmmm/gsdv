@@ -119,7 +119,7 @@ pub fn show(ui: &mut Ui, state: &mut TransferState<&'static str>) {
         one_way: false,
         page_size: None,
     }
-    .show_with_panes(
+    .show_with(
         ui,
         state,
         TransferPresentation::default(),
@@ -127,6 +127,7 @@ pub fn show(ui: &mut Ui, state: &mut TransferState<&'static str>) {
             section_size: Some(egui::vec2(180.0, 300.0)),
             ..Default::default()
         },
+        None,
         [Some(&mut draw), None],
     );
 }

@@ -423,11 +423,37 @@ pub fn select(
     choices: &[OptionItem<'_>],
     value: &mut Option<usize>,
 ) -> Response {
-    select_with(ui, id, label, choices, value, SelectOptions::default())
+    select_with(
+        ui,
+        id,
+        label,
+        choices,
+        SelectMode::Single(value),
+        SelectOptions::default(),
+    )
 }
 
-/// Options shared by the single- and multiple-selection input.
-#[derive(Clone, Copy, Debug)]
+/// Selection model of a Select and the caller-owned values it edits.
+pub enum SelectMode<'a> {
+    /// One optional choice index. Example: picking row 2 writes `Some(2)`.
+    Single(&'a mut Option<usize>),
+    /// Choice indexes. `max_count: Some(3)` caps additional selections at three.
+    Multiple(&'a mut Vec<usize>),
+    /// Existing or free-text tags; Enter adds the typed text and `choices` are suggestions.
+    /// Set `presentation.token_separators` to split typed or pasted text.
+    Tags(&'a mut Vec<String>),
+    /// Values found by an application-owned search. The popup lists the results of
+    /// `RemoteSelect::resolve` instead of `choices`; dispatch `RemoteSelect::take_request`.
+    Remote {
+        /// Pending query and latest results.
+        remote: &'a mut RemoteSelect,
+        /// Stable values chosen so far.
+        selected: &'a mut Vec<SelectValue>,
+    },
+}
+
+/// Behavior and presentation of a Select in any mode.
+#[derive(Clone, Copy)]
 pub struct SelectOptions<'a> {
     /// Text displayed when no option is selected.
     pub placeholder: &'a str,
@@ -439,6 +465,11 @@ pub struct SelectOptions<'a> {
     pub max_count: Option<usize>,
     /// Whether the picker accepts interaction.
     pub enabled: bool,
+    /// Draw the label above the field. False keeps it as the accessible name only,
+    /// for embedding beside other fields. Default: true.
+    pub show_label: bool,
+    /// Field appearance and popup settings.
+    pub presentation: SelectPresentation<'a>,
 }
 
 impl Default for SelectOptions<'_> {
@@ -450,6 +481,8 @@ impl Default for SelectOptions<'_> {
             allow_clear: false,
             max_count: None,
             enabled: true,
+            show_label: true,
+            presentation: SelectPresentation::default(),
         }
     }
 }
@@ -593,51 +626,35 @@ fn resolve_picker_style(
     )
 }
 
-/// Select one option, with optional search and clear actions. Example: set `show_search` for a city list.
+/// Select in any mode with search, clear, tag and popup settings.
+///
+/// Example: `select_with(ui, id, "Tags", &[], SelectMode::Tags(&mut tags), options)` -> typing
+/// "UI" then Enter appends "UI".
 pub fn select_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
+    mode: SelectMode<'_>,
     options: SelectOptions<'_>,
 ) -> Response {
-    select_configured(
-        ui,
-        id,
-        label,
-        choices,
-        value,
-        options,
-        SelectPresentation::default(),
-    )
-}
-
-/// Select one item using explicit field appearance and popup settings.
-pub fn select_configured(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    select_single(ui, id, label, choices, value, options, presentation, true)
-}
-
-/// Embed a single Select with an accessible name and no visible label.
-/// Example: `select_inline` places a province selector beside a Compact address input.
-pub fn select_inline(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    value: &mut Option<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    select_single(ui, id, label, choices, value, options, presentation, false)
+    match mode {
+        SelectMode::Single(value) => select_single(ui, id, label, choices, value, options),
+        SelectMode::Multiple(selected) => show_select(
+            ui,
+            id,
+            label,
+            choices,
+            selected,
+            options,
+            true,
+            SelectSource::Local,
+        ),
+        SelectMode::Tags(selected) => select_tags(ui, id, label, choices, selected, options),
+        SelectMode::Remote { remote, selected } => {
+            select_remote(ui, id, label, remote, selected, options)
+        }
+    }
 }
 
 /// Route a single optional value through the shared Select.
@@ -649,11 +666,9 @@ fn select_single(
     choices: &[OptionItem<'_>],
     value: &mut Option<usize>,
     options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-    show_label: bool,
 ) -> Response {
     let mut selected = value.iter().copied().collect::<Vec<_>>();
-    let response = show_select_presented(
+    let response = show_select(
         ui,
         id,
         label,
@@ -662,80 +677,9 @@ fn select_single(
         options,
         false,
         SelectSource::Local,
-        presentation,
-        show_label,
     );
     *value = selected.first().copied();
     response
-}
-
-/// Select multiple values using custom tag limits, styles and popup settings.
-pub fn select_multiple_configured(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-        presentation,
-        true,
-    )
-}
-
-/// Embed a multiple Select without a visible label. Example: attach it to a Compact address field.
-pub fn select_multiple_inline(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-        presentation,
-        false,
-    )
-}
-
-/// Select a bounded set of options. Example: `max_count: Some(3)` caps additional selections at three.
-pub fn select_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-) -> Response {
-    show_select(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        true,
-        SelectSource::Local,
-    )
 }
 
 /// Stable value and label retained after a remote option is selected.
@@ -820,7 +764,7 @@ impl RemoteSelect {
 }
 
 /// Select remote values by stable keys. Callers dispatch `take_request` and pass the result to `resolve`.
-pub fn select_remote(
+fn select_remote(
     ui: &mut Ui,
     id: Id,
     label: &str,
@@ -884,35 +828,13 @@ pub fn select_remote(
 }
 
 /// Select existing or free-text tags; Enter adds the typed text. Example: typing "UI" then Enter adds a UI tag.
-/// Use `select_tags_configured` with `SelectPresentation::token_separators` to split typed or pasted text.
-pub fn select_tags(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    suggestions: &[OptionItem<'_>],
-    selected: &mut Vec<String>,
-    options: SelectOptions<'_>,
-) -> Response {
-    select_tags_configured(
-        ui,
-        id,
-        label,
-        suggestions,
-        selected,
-        options,
-        SelectPresentation::default(),
-    )
-}
-
-/// Display free-text tags with custom field, label and option painters.
-pub fn select_tags_configured(
+fn select_tags(
     ui: &mut Ui,
     id: Id,
     label: &str,
     suggestions: &[OptionItem<'_>],
     selected: &mut Vec<String>,
     mut options: SelectOptions<'_>,
-    presentation: SelectPresentation<'_>,
 ) -> Response {
     options.show_search = true;
     let mut choices = suggestions.to_vec();
@@ -929,7 +851,7 @@ pub fn select_tags_configured(
         }
     }
     let mut created = Vec::new();
-    let mut response = show_select_presented(
+    let mut response = show_select(
         ui,
         id,
         label,
@@ -940,8 +862,6 @@ pub fn select_tags_configured(
         SelectSource::Tags {
             created: &mut created,
         },
-        presentation,
-        true,
     );
     let mut result = picked
         .into_iter()
@@ -990,7 +910,8 @@ enum SelectSource<'a> {
     },
 }
 
-/// Draw the trigger and searchable option popup used by both selection modes.
+/// Draw Select with its field appearance and popup settings. Example: a large field can use a short list.
+#[allow(clippy::too_many_arguments)]
 fn show_select(
     ui: &mut Ui,
     id: Id,
@@ -999,35 +920,10 @@ fn show_select(
     selected: &mut Vec<usize>,
     options: SelectOptions<'_>,
     multiple: bool,
-    source: SelectSource<'_>,
-) -> Response {
-    show_select_presented(
-        ui,
-        id,
-        label,
-        choices,
-        selected,
-        options,
-        multiple,
-        source,
-        SelectPresentation::default(),
-        true,
-    )
-}
-
-/// Draw Select with its field appearance and popup settings. Example: a large field can use a short list.
-fn show_select_presented(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    choices: &[OptionItem<'_>],
-    selected: &mut Vec<usize>,
-    options: SelectOptions<'_>,
-    multiple: bool,
     mut source: SelectSource<'_>,
-    presentation: SelectPresentation<'_>,
-    show_label: bool,
 ) -> Response {
+    let presentation = options.presentation;
+    let show_label = options.show_label;
     let (size, variant) = presentation.field_style(ui);
     let mut changed = false;
     let popup_id = id.with("popup");
@@ -2267,13 +2163,16 @@ fn select_field_presented(
         ));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(editor));
         child.shrink_clip_rect(clip);
+        let tokens = crate::ComponentTokens::current(&child);
         ConfigProvider::new(theme)
-            .show_with_metrics(
+            .show_with(
                 &mut child,
                 ThemeMetrics {
                     focus_outline: false,
                     ..metrics
                 },
+                tokens,
+                crate::ComponentDefaults::default(),
                 |ui| {
                     ui.place(
                         editor,
@@ -3470,6 +3369,8 @@ pub struct CascaderOptions<'a> {
     pub checked_strategy: TreeCheckedStrategy,
     /// Caller-managed lazy loading for empty branches.
     pub loading: Option<BranchLoading<'a>>,
+    /// Draw the option columns inline, without a field or popup.
+    pub panel: bool,
 }
 
 impl Default for CascaderOptions<'_> {
@@ -3494,6 +3395,7 @@ impl Default for CascaderOptions<'_> {
             presentation: SelectPresentation::default(),
             checked_strategy: TreeCheckedStrategy::ShowParent,
             loading: None,
+            panel: false,
         }
     }
 }
@@ -3506,74 +3408,53 @@ pub fn cascader(
     branches: &[Branch<'_>],
     path: &mut Vec<usize>,
 ) -> Response {
-    cascader_with(ui, id, label, branches, path, CascaderOptions::default())
+    cascader_with(
+        ui,
+        id,
+        label,
+        branches,
+        CascaderValue::Path(path),
+        CascaderOptions::default(),
+    )
 }
 
 /// Select a controlled path with optional hover disclosure and branch selection.
 /// Example: `change_on_select` commits Europe while its countries remain visible.
+///
+/// `CascaderValue::Checked` checks paths with tags in the field; `config.panel` draws the
+/// columns inline without a field or popup.
 pub fn cascader_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
+    value: CascaderValue<'_>,
     config: CascaderOptions<'_>,
 ) -> Response {
-    show_cascader(ui, id, label, branches, path, None, config, false)
+    let panel = config.panel;
+    match value {
+        CascaderValue::Path(path) => {
+            show_cascader(ui, id, label, branches, path, None, config, panel)
+        }
+        CascaderValue::Checked(checked) => show_cascader(
+            ui,
+            id,
+            label,
+            branches,
+            &mut Vec::new(),
+            Some(checked),
+            config,
+            panel,
+        ),
+    }
 }
 
-/// Select associated paths with linked checkboxes. Example: checking a parent checks its enabled leaves.
-pub fn cascader_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    checked: &mut BTreeSet<Vec<usize>>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(
-        ui,
-        id,
-        label,
-        branches,
-        &mut Vec::new(),
-        Some(checked),
-        config,
-        false,
-    )
-}
-
-/// Embed Cascader columns in the current layout. Example: choosing a leaf keeps its path visible.
-pub fn cascader_panel(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(ui, id, label, branches, path, None, config, true)
-}
-
-/// Embed linked Cascader checkboxes. Example: checking a parent checks its enabled children.
-pub fn cascader_panel_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    checked: &mut BTreeSet<Vec<usize>>,
-    config: CascaderOptions<'_>,
-) -> Response {
-    show_cascader(
-        ui,
-        id,
-        label,
-        branches,
-        &mut Vec::new(),
-        Some(checked),
-        config,
-        true,
-    )
+/// Caller-owned Cascader value.
+pub enum CascaderValue<'a> {
+    /// One selected index path. Example: `[0, 2]` selects the third child of the first branch.
+    Path(&'a mut Vec<usize>),
+    /// Checked index paths in multiple mode, reduced by `checked_strategy`.
+    Checked(&'a mut BTreeSet<Vec<usize>>),
 }
 
 /// Draw either a single-path or linked-check Cascader with the same keyboard and popup layout.
@@ -4047,11 +3928,12 @@ fn show_cascader(
                                                         node_enabled
                                                             && lazy == BranchLoadState::Ready,
                                                         |ui| {
-                                                            crate::checkbox_mixed(
+                                                            crate::checkbox_with(
                                                                 ui,
                                                                 "",
                                                                 &mut full,
                                                                 check.partial,
+                                                                crate::CheckboxStyle::default(),
                                                             )
                                                             .accessible_name(format!(
                                                                 "Check {}",
@@ -4537,8 +4419,14 @@ fn paint_cascade_search_row(
         let mut full = check.full;
         chosen |= checkbox
             .add_enabled_ui(enabled, |ui| {
-                crate::checkbox_mixed(ui, "", &mut full, check.partial)
-                    .accessible_name(format!("Check {}", result.label))
+                crate::checkbox_with(
+                    ui,
+                    "",
+                    &mut full,
+                    check.partial,
+                    crate::CheckboxStyle::default(),
+                )
+                .accessible_name(format!("Check {}", result.label))
             })
             .inner
             .changed();
@@ -4811,31 +4699,27 @@ pub fn tree_select(
     branches: &[Branch<'_>],
     path: &mut Vec<usize>,
 ) -> Response {
-    tree_select_with(ui, id, label, branches, path, TreeSelectOptions::default())
+    tree_select_with(
+        ui,
+        id,
+        label,
+        branches,
+        TreeSelectValue::One(path),
+        TreeSelectOptions::default(),
+    )
 }
 
 /// Select a leaf with optional search and clear actions. Example: searching Europe reveals matching paths.
+/// `TreeSelectValue::Multiple` toggles individual paths in selection order.
 pub fn tree_select_with(
     ui: &mut Ui,
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    path: &mut Vec<usize>,
+    value: TreeSelectValue<'_>,
     config: TreeSelectOptions<'_>,
 ) -> Response {
-    show_tree_select(ui, id, label, branches, TreeValues::One(path), config)
-}
-
-/// Select independent nodes as removable tags. Example: a parent and its child may both be selected.
-pub fn tree_select_multiple(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    branches: &[Branch<'_>],
-    paths: &mut Vec<Vec<usize>>,
-    config: TreeSelectOptions<'_>,
-) -> Response {
-    show_tree_select(ui, id, label, branches, TreeValues::Multiple(paths), config)
+    show_tree_select(ui, id, label, branches, value, config)
 }
 
 /// Keep popup navigation and rendering shared by single and independent multiple mode.
@@ -4845,7 +4729,7 @@ fn show_tree_select(
     id: Id,
     label: &str,
     branches: &[Branch<'_>],
-    mut values: TreeValues<'_>,
+    mut values: TreeSelectValue<'_>,
     config: TreeSelectOptions<'_>,
 ) -> Response {
     let (size, variant) = config.presentation.field_style(ui);
@@ -4865,10 +4749,10 @@ fn show_tree_select(
         .then(|| option_keys(ui, filter_id, true))
         .unwrap_or_default();
     let display = match &values {
-        TreeValues::One(path) => branch_labels(branches, path),
-        TreeValues::Multiple(_) => String::new(),
+        TreeSelectValue::One(path) => branch_labels(branches, path),
+        TreeSelectValue::Multiple(_) => String::new(),
     };
-    let multiple = matches!(values, TreeValues::Multiple(_));
+    let multiple = matches!(values, TreeSelectValue::Multiple(_));
     let placeholder = config.placeholder.unwrap_or(label);
     let use_configured_field = multiple
         || config.show_search
@@ -4876,12 +4760,12 @@ fn show_tree_select(
         || variant != InputVariant::Outlined
         || config.presentation.custom_field();
     let choices = match &values {
-        TreeValues::One(_) if !display.is_empty() => vec![OptionItem {
+        TreeSelectValue::One(_) if !display.is_empty() => vec![OptionItem {
             label: &display,
             enabled: true,
         }],
-        TreeValues::One(_) => Vec::new(),
-        TreeValues::Multiple(paths) => paths
+        TreeSelectValue::One(_) => Vec::new(),
+        TreeSelectValue::Multiple(paths) => paths
             .iter()
             .map(|path| OptionItem {
                 label: tree_branch(branches, path).map_or("", |branch| branch.label),
@@ -4947,7 +4831,7 @@ fn show_tree_select(
             .then(|| last_removable(&choices, &selected).map(|position| selected[position]))
             .flatten()
     });
-    if let TreeValues::Multiple(paths) = &mut values
+    if let TreeSelectValue::Multiple(paths) = &mut values
         && let Some(removed) = removed
     {
         paths.remove(removed);
@@ -4960,8 +4844,8 @@ fn show_tree_select(
         && (response.clicked() || keys.up || keys.down || keys.accept);
     if cleared {
         match &mut values {
-            TreeValues::One(path) => path.clear(),
-            TreeValues::Multiple(paths) => paths.clear(),
+            TreeSelectValue::One(path) => path.clear(),
+            TreeSelectValue::Multiple(paths) => paths.clear(),
         }
         response.mark_changed();
     }
@@ -5200,14 +5084,14 @@ fn show_tree_select(
 }
 
 /// Caller-owned independent selection. Example: a multiple value can include a branch and a leaf.
-enum TreeValues<'a> {
+pub enum TreeSelectValue<'a> {
     /// Update one selected index path.
     One(&'a mut Vec<usize>),
     /// Toggle individual paths in selection order.
     Multiple(&'a mut Vec<Vec<usize>>),
 }
 
-impl TreeValues<'_> {
+impl TreeSelectValue<'_> {
     /// Iterate selected paths. Example: an empty single value yields zero paths.
     fn paths(&self) -> impl Iterator<Item = &[usize]> {
         let paths = match self {
@@ -5494,7 +5378,7 @@ fn render_tree(
                         &rows,
                         first..end,
                         id,
-                        &mut TreeValues::One(path),
+                        &mut TreeSelectValue::One(path),
                         TreeRowPaint {
                             width: config.block_node.then(|| ui.available_width()),
                             active: active
@@ -5817,7 +5701,7 @@ fn paint_tree_rows(
     rows: &[TreeRow<'_>],
     range: std::ops::Range<usize>,
     id: Id,
-    values: &mut TreeValues<'_>,
+    values: &mut TreeSelectValue<'_>,
     mut paint: TreeRowPaint<'_>,
     mut directory: Option<&mut DirectorySelection<'_>>,
 ) -> bool {
@@ -5825,11 +5709,11 @@ fn paint_tree_rows(
     let metrics = ThemeMetrics::current(ui);
     let height = metrics.height(Size::Small);
     let single_selection = match values {
-        TreeValues::One(path) if !path.is_empty() => Some(tree_node_id(id, path)),
+        TreeSelectValue::One(path) if !path.is_empty() => Some(tree_node_id(id, path)),
         _ => None,
     };
     let multiple_selection = match values {
-        TreeValues::Multiple(paths) => Some(
+        TreeSelectValue::Multiple(paths) => Some(
             paths
                 .iter()
                 .map(|path| tree_node_id(id, path))

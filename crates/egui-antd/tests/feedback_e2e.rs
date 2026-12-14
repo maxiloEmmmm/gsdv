@@ -6,9 +6,9 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Pos2, Rect};
 use egui_antd::{
-    ComponentTokens, ConfigProvider, Size, SkeletonElement, SkeletonElementOptions,
-    SkeletonOptions, SkeletonShape, SkeletonTokens, Theme, ThemeMetrics, skeleton_element,
-    skeleton_with,
+    ComponentDefaults, ComponentTokens, ConfigProvider, NotificationPresentation, Size,
+    SkeletonElement, SkeletonElementOptions, SkeletonOptions, SkeletonShape, SkeletonTokens, Theme,
+    ThemeMetrics, skeleton_element, skeleton_with,
 };
 use egui_kittest::{
     Harness,
@@ -58,17 +58,13 @@ fn alert_component_tokens_update_simple_detailed_and_banner_layout() {
                     default_padding: Some(Margin { left: 28, right: 14, top: 14, bottom: 12 }),
                     ..Default::default()
                 });
-                provider.show_with_tokens(
-                    ui, ThemeMetrics::NORMAL, ComponentTokens { alert: outer, ..Default::default() },
-                    |ui| {
+                provider.show_with(ui, ThemeMetrics::NORMAL, ComponentTokens { alert: outer, ..Default::default() }, ComponentDefaults::default(), |ui| {
                         let inner = custom.then_some(AlertTokens {
                             with_description_padding: Some(Margin::same(16)),
                             with_description_icon_size: Some(32.0),
                             ..Default::default()
                         });
-                        provider.show_with_tokens(
-                            ui, ThemeMetrics::NORMAL, ComponentTokens { alert: inner, ..Default::default() },
-                            |ui| {
+                        provider.show_with(ui, ThemeMetrics::NORMAL, ComponentTokens { alert: inner, ..Default::default() }, ComponentDefaults::default(), |ui| {
                                 let normal = AlertOptions { show_icon: true, ..Default::default() };
                                 bounds[0] = ui.scope(|ui| alert_with(ui, "Informational notes", None, normal, |_| ())).response.rect;
                                 bounds[1] = ui.scope(|ui| {
@@ -81,8 +77,7 @@ fn alert_component_tokens_update_simple_detailed_and_banner_layout() {
                                         ..normal
                                     }, |_| ())
                                 }).response.rect;
-                            },
-                        );
+                            });
                         bounds[2] = ui.scope(|ui| {
                             alert_with(ui, "Warning text", None, AlertOptions {
                                 banner: true, status: Status::Warning, show_icon: true, ..Default::default()
@@ -91,8 +86,7 @@ fn alert_component_tokens_update_simple_detailed_and_banner_layout() {
                         bounds[3] = alert_loop_banner(ui, ui.scope_id().with("alert tokens loop"), "Rotating workspace notice", AlertLoopOptions {
                             speed: 0.0, ..Default::default()
                         }).rect;
-                    },
-                );
+                    });
             },
             (false, [Rect::NOTHING; 4]),
         );
@@ -399,13 +393,14 @@ fn result_component_tokens_resize_typography_and_move_actions() {
                     icon_font_size: Some(48.0),
                     ..Default::default()
                 });
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
                         result: outer,
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
                         let inner = custom.then_some(ResultTokens {
                             subtitle_font_size: Some(16.0),
@@ -418,13 +413,14 @@ fn result_component_tokens_resize_typography_and_move_actions() {
                             ..Default::default()
                         });
                         *bounds = provider
-                            .show_with_tokens(
+                            .show_with(
                                 ui,
                                 ThemeMetrics::NORMAL,
                                 ComponentTokens {
                                     result: inner,
                                     ..Default::default()
                                 },
+                                ComponentDefaults::default(),
                                 |ui| {
                                     let action = result_with(
                                         ui,
@@ -821,7 +817,7 @@ fn spin_inherits_scoped_sizes_including_fullscreen() {
                     .rect_filled(ui.ctx().content_rect(), 0, egui::Color32::WHITE);
                 let provider = ConfigProvider::new(Theme::LIGHT);
                 let id = ui.scope_id().with("scoped spin");
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
@@ -832,8 +828,9 @@ fn spin_inherits_scoped_sizes_including_fullscreen() {
                         }),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
-                        provider.show_with_tokens(
+                        provider.show_with(
                             ui,
                             ThemeMetrics::NORMAL,
                             ComponentTokens {
@@ -843,6 +840,7 @@ fn spin_inherits_scoped_sizes_including_fullscreen() {
                                 }),
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             |ui| {
                                 ui.horizontal(|ui| {
                                     for (index, size) in [Size::Small, Size::Middle, Size::Large]
@@ -994,7 +992,7 @@ fn progress_component_tokens_change_panels() {
     use egui::Color32;
     use egui_antd::{
         ProgressOptions, ProgressPresentation, ProgressStatus, ProgressStyle, ProgressTokens,
-        progress_with_presentation, switch,
+        progress_with, switch,
     };
 
     let track = Color32::from_rgb(186, 224, 255);
@@ -1016,13 +1014,14 @@ fn progress_component_tokens_change_panels() {
                     line_border_radius: Some(0.0),
                     ..Default::default()
                 });
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
                         progress: tokens,
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
                         let line = ProgressOptions {
                             width: 260.0,
@@ -1040,7 +1039,7 @@ fn progress_component_tokens_change_panels() {
                             ..line
                         };
                         for (index, options) in [line, segmented, rounded].into_iter().enumerate() {
-                            bounds[index] = progress_with_presentation(
+                            bounds[index] = progress_with(
                                 ui,
                                 0.5,
                                 options,
@@ -1060,13 +1059,14 @@ fn progress_component_tokens_change_panels() {
                             circle_icon_font_size: Some(15.0),
                             ..Default::default()
                         });
-                        provider.show_with_tokens(
+                        provider.show_with(
                             ui,
                             ThemeMetrics::NORMAL,
                             ComponentTokens {
                                 progress: ring,
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             |ui| {
                                 ui.horizontal(|ui| {
                                     for (index, status) in
@@ -1074,7 +1074,7 @@ fn progress_component_tokens_change_panels() {
                                             .into_iter()
                                             .enumerate()
                                     {
-                                        bounds[index + 3] = progress_with_presentation(
+                                        bounds[index + 3] = progress_with(
                                             ui,
                                             0.5,
                                             ProgressOptions {
@@ -1274,12 +1274,14 @@ fn skeleton_elements_measure_and_respect_motion() {
             .with_step_dt(1.0 / 60.0)
             .build_ui_state(
                 move |ui, measured| {
-                    ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                    ConfigProvider::new(Theme::LIGHT).show_with(
                         ui,
                         ThemeMetrics {
                             motion,
                             ..ThemeMetrics::NORMAL
                         },
+                        ComponentTokens::current(ui),
+                        ComponentDefaults::default(),
                         |ui| {
                             let options = SkeletonElementOptions {
                                 active: true,
@@ -1435,7 +1437,7 @@ fn skeleton_inherits_provider_tokens_and_restores_the_outer_scope() {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, egui::Color32::WHITE);
                 let provider = ConfigProvider::new(Theme::LIGHT);
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
@@ -1446,8 +1448,9 @@ fn skeleton_inherits_provider_tokens_and_restores_the_outer_scope() {
                         }),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
-                        provider.show_with_tokens(
+                        provider.show_with(
                             ui,
                             ThemeMetrics::NORMAL,
                             ComponentTokens {
@@ -1457,6 +1460,7 @@ fn skeleton_inherits_provider_tokens_and_restores_the_outer_scope() {
                                 }),
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             |ui| {
                                 bounds[0] = skeleton_with(
                                     ui,
@@ -1653,6 +1657,7 @@ fn feedback_component_tokens_theme_bubbles_and_notices() {
                             let progress = matches!(status, Status::Success);
                             feedback.notification_with(
                                 ui.ctx(),
+                                None,
                                 status,
                                 title,
                                 "Review the workspace.",
@@ -1662,12 +1667,13 @@ fn feedback_component_tokens_theme_bubbles_and_notices() {
                                     show_progress: progress,
                                     ..Default::default()
                                 },
+                                NotificationPresentation::default(),
                             );
                         }
                     }
                 });
                 let provider = ConfigProvider::new(Theme::LIGHT);
-                provider.show_with_tokens(
+                provider.show_with(
                     ui,
                     ThemeMetrics::NORMAL,
                     ComponentTokens {
@@ -1683,8 +1689,9 @@ fn feedback_component_tokens_theme_bubbles_and_notices() {
                         }),
                         ..Default::default()
                     },
+                    ComponentDefaults::default(),
                     |ui| {
-                        provider.show_with_tokens(
+                        provider.show_with(
                             ui,
                             ThemeMetrics::NORMAL,
                             ComponentTokens {
@@ -1704,6 +1711,7 @@ fn feedback_component_tokens_theme_bubbles_and_notices() {
                                 }),
                                 ..Default::default()
                             },
+                            ComponentDefaults::default(),
                             |ui| {
                                 feedback.show(ui.ctx(), egui::Id::unique("feedback tokens fixture"))
                             },
@@ -1826,6 +1834,7 @@ fn notification_transitions_follow_the_placement_axis() {
                     if ui.add(Button::new("Show notification motion")).clicked() {
                         feedback.notification_with(
                             ui.ctx(),
+                            None,
                             Status::Info,
                             "Workspace synced",
                             "New files are ready.",
@@ -1835,6 +1844,7 @@ fn notification_transitions_follow_the_placement_axis() {
                                 pause_on_hover: false,
                                 ..Default::default()
                             },
+                            NotificationPresentation::default(),
                         );
                     }
                     feedback.show(ui.ctx(), egui::Id::unique("notification transition"));

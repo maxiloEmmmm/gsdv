@@ -6,7 +6,7 @@ use crate::InputStatus;
 
 use super::super::form::{
     FormAction, FormLabelTooltip, FormLayoutOptions, FormPresentation, form_actions,
-    form_field_with_messages, form_input_with_messages, form_with_layout,
+    form_field_with, form_input_with_messages, form_with_layout,
 };
 use super::{FormEvent, FormIssue, FormTrigger};
 
@@ -173,6 +173,28 @@ pub struct FormPathField<'a> {
     pub dependencies: &'a [&'a [FormPathSegment<'a>]],
     /// Keep the edited value in the form model when this field is unmounted.
     pub preserve: bool,
+}
+
+/// Item placement for `FormPathEditor::field_with`.
+#[derive(Clone, Copy, Debug)]
+pub struct FormPathFieldOptions<'a> {
+    /// Label and wrapper layout. None uses the editor's layout.
+    pub layout: Option<FormLayoutOptions>,
+    /// Tooltip beside the label.
+    pub tooltip: Option<FormLabelTooltip<'a>>,
+    /// Wrap the control in a Form.Item with label and messages. False draws the bare control.
+    pub item: bool,
+}
+
+impl Default for FormPathFieldOptions<'_> {
+    /// Use the editor layout inside a standard Form.Item. Example: `item == true`.
+    fn default() -> Self {
+        Self {
+            layout: None,
+            tooltip: None,
+            item: true,
+        }
+    }
 }
 
 /// Values and validation state for a path-based form.
@@ -515,44 +537,27 @@ impl<'frame> FormPathEditor<'frame> {
     }
 
     /// Bind a custom control to a typed leaf. Return its changed value to commit it.
+    pub fn field(
+        &mut self,
+        ui: &mut Ui,
+        field: FormPathField<'_>,
+        control: impl FnOnce(
+            &mut Ui,
+            Id,
+            InputStatus,
+            Option<&FormValue>,
+        ) -> (Response, Option<FormValue>),
+    ) -> Response {
+        self.field_with(ui, field, FormPathFieldOptions::default(), control)
+    }
+
+    /// Bind a custom control with its own layout, label tooltip or no Form.Item wrapper.
+    /// Example: `item: false` draws a bare control inside a compact group.
     pub fn field_with(
         &mut self,
         ui: &mut Ui,
         field: FormPathField<'_>,
-        control: impl FnOnce(
-            &mut Ui,
-            Id,
-            InputStatus,
-            Option<&FormValue>,
-        ) -> (Response, Option<FormValue>),
-    ) -> Response {
-        self.field_with_layout(ui, field, self.layout, control)
-    }
-
-    /// Bind a custom control in a particular layout. Example: omit a nested control's label column.
-    pub fn field_with_layout(
-        &mut self,
-        ui: &mut Ui,
-        field: FormPathField<'_>,
-        layout: FormLayoutOptions,
-        control: impl FnOnce(
-            &mut Ui,
-            Id,
-            InputStatus,
-            Option<&FormValue>,
-        ) -> (Response, Option<FormValue>),
-    ) -> Response {
-        self.field_control(ui, field, layout, None, true, control, |value, _, _| {
-            Some(value)
-        })
-    }
-
-    /// Bind a control with label help. Example: a Nickname label explains its purpose.
-    pub fn field_with_tooltip(
-        &mut self,
-        ui: &mut Ui,
-        field: FormPathField<'_>,
-        tooltip: FormLabelTooltip<'_>,
+        options: FormPathFieldOptions<'_>,
         control: impl FnOnce(
             &mut Ui,
             Id,
@@ -563,33 +568,9 @@ impl<'frame> FormPathEditor<'frame> {
         self.field_control(
             ui,
             field,
-            self.layout,
-            Some(tooltip),
-            true,
-            control,
-            |value, _, _| Some(value),
-        )
-    }
-
-    /// Register an unlabeled control whose validation messages are displayed by its parent.
-    /// Example: the Address row displays both province and street errors.
-    pub fn field_without_item(
-        &mut self,
-        ui: &mut Ui,
-        field: FormPathField<'_>,
-        control: impl FnOnce(
-            &mut Ui,
-            Id,
-            InputStatus,
-            Option<&FormValue>,
-        ) -> (Response, Option<FormValue>),
-    ) -> Response {
-        self.field_control(
-            ui,
-            field,
-            self.layout,
-            None,
-            false,
+            options.layout.unwrap_or(self.layout),
+            options.tooltip,
+            options.item,
             control,
             |value, _, _| Some(value),
         )
@@ -660,7 +641,7 @@ impl<'frame> FormPathEditor<'frame> {
             .push_id(self.widget_id(field.id), |ui| {
                 ui.add_enabled_ui(self.enabled, |ui| {
                     if draw_item {
-                        form_field_with_messages(
+                        form_field_with(
                             ui,
                             field.label,
                             field.required,
@@ -894,10 +875,6 @@ fn validate_rules(
         .iter()
         .filter_map(|rule| rule(values, value, dependencies))
         .collect();
-    issues.sort_by_key(|issue| match issue.status {
-        InputStatus::Error => 0,
-        InputStatus::Warning => 1,
-        InputStatus::Normal => 2,
-    });
+    issues.sort_by_key(FormIssue::severity);
     issues
 }

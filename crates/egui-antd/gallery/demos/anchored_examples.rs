@@ -5,9 +5,8 @@ use egui_antd::{
     Button, ButtonColor, ButtonStyle, ButtonVariant, Feedback, IconColors, IconStyle, OfficialIcon,
     PopconfirmAction, PopconfirmIcon, PopconfirmOptions, PopupBehavior, PopupInsetShadow,
     PopupOptions, PopupTrigger, Size, SliderOptions, Status, TextKind, TourAction, TourOptions,
-    TourPresentation, TourStep, divider, dropdown, paint_text, popconfirm_on,
-    popover_with_behavior, slider_with, switch, tooltip_content_with, tooltip_with,
-    tooltip_with_behavior, tour_presented, typography,
+    TourPresentation, TourStep, divider, dropdown, paint_text, popconfirm_on, popover_on,
+    slider_with, switch, tooltip_content_with, tooltip_with, tour_with, typography,
 };
 
 /// Track the selected anchored example. Example: choose “Colors” to open the Tooltip palette.
@@ -65,6 +64,8 @@ pub fn tooltip_colors(ui: &mut Ui) {
                     "prompt text",
                     color(fill),
                     PopupOptions::default(),
+                    PopupBehavior::default(),
+                    None,
                 );
             }
         });
@@ -86,6 +87,8 @@ pub fn tooltip_disabled(ui: &mut Ui) {
         if enabled { "prompt text" } else { "" },
         color(0x2e2e2e),
         PopupOptions::default(),
+        PopupBehavior::default(),
+        None,
     );
 }
 
@@ -128,7 +131,7 @@ pub fn tooltip_smooth(ui: &mut Ui) {
     {
         let mut shown = true;
         let (anchor, placement) = &anchors[index];
-        tooltip_with_behavior(
+        tooltip_with(
             anchor.clone(),
             "Hello, Ant Design!",
             color(0x2e2e2e),
@@ -149,7 +152,7 @@ pub fn tooltip_smooth(ui: &mut Ui) {
         // Draw a controlled close once so the shared motion starts fresh on the next entry.
         if let Some((index, _)) = old {
             let (anchor, placement) = &anchors[index];
-            tooltip_with_behavior(
+            tooltip_with(
                 anchor.clone(),
                 "Hello, Ant Design!",
                 color(0x2e2e2e),
@@ -197,7 +200,7 @@ pub fn tooltip_force_align(ui: &mut Ui) {
             .request_repaint_after(Duration::from_secs_f64(start + 2.0 - now));
     }
     let anchor = ui.add(Button::new("Trigger"));
-    tooltip_with_behavior(
+    tooltip_with(
         anchor,
         "Tooltip stays aligned",
         color(0x2e2e2e),
@@ -218,7 +221,7 @@ pub fn popover_basic(ui: &mut Ui, controlled: bool) {
     let mut open = ui
         .data(|data| data.get_temp::<bool>(id))
         .unwrap_or_default();
-    popover_with_behavior(
+    popover_on(
         ui,
         &anchor,
         PopupOptions {
@@ -306,6 +309,8 @@ pub fn popover_triggers(ui: &mut Ui) {
                     trigger,
                     ..Default::default()
                 },
+                egui_antd::PopupBehavior::default(),
+                None,
                 content,
             );
         }
@@ -339,7 +344,7 @@ pub fn popover_hover_click(ui: &mut Ui) {
         ..Default::default()
     };
     if clicked {
-        popover_with_behavior(
+        popover_on(
             ui,
             &anchor,
             options,
@@ -351,7 +356,14 @@ pub fn popover_hover_click(ui: &mut Ui) {
             click_card,
         );
     } else {
-        egui_antd::popover_on(ui, &anchor, options, hover_card);
+        egui_antd::popover_on(
+            ui,
+            &anchor,
+            options,
+            egui_antd::PopupBehavior::default(),
+            None,
+            hover_card,
+        );
     }
     ui.data_mut(|data| data.insert_temp(id, clicked));
 }
@@ -406,7 +418,7 @@ pub fn family_placements(ui: &mut Ui, component: &str, arrow_controls: bool) {
         };
         match component {
             "tooltip" => {
-                tooltip_with_behavior(
+                tooltip_with(
                     response,
                     "prompt text",
                     color(0x2e2e2e),
@@ -435,7 +447,7 @@ pub fn family_placements(ui: &mut Ui, component: &str, arrow_controls: bool) {
                 );
             }
             _ => {
-                popover_with_behavior(ui, &response, options, behavior, None, content);
+                popover_on(ui, &response, options, behavior, None, content);
             }
         }
     }
@@ -508,7 +520,7 @@ pub fn tour_placement(ui: &mut Ui) {
             description: "On the top of target.",
         },
     ];
-    tour_presented(
+    tour_with(
         ui.ctx(),
         id,
         &mut active,
@@ -571,7 +583,7 @@ pub fn tour_basic(ui: &mut Ui, custom_mask: bool) {
         presentations[1].mask = Some(Some(Color32::from_rgba_unmultiplied(40, 0, 255, 102)));
         presentations[2].mask = Some(None);
     }
-    tour_presented(
+    tour_with(
         ui.ctx(),
         id,
         &mut active,
@@ -615,7 +627,7 @@ pub fn family_shift(ui: &mut Ui, component: &str) {
         let mut open = true;
         match component {
             "tooltip" => {
-                tooltip_with_behavior(
+                tooltip_with(
                     trigger,
                     message,
                     color(0x2e2e2e),
@@ -636,7 +648,7 @@ pub fn family_shift(ui: &mut Ui, component: &str) {
                 );
             }
             _ => {
-                popover_with_behavior(
+                popover_on(
                     ui,
                     &trigger,
                     PopupOptions::default(),
@@ -813,7 +825,7 @@ pub fn semantic_styles(ui: &mut Ui, component: &str) {
                     },
                 );
             } else if component == "popover" {
-                popover_with_behavior(ui, &anchor, options, behavior, None, |ui| {
+                popover_on(ui, &anchor, options, behavior, None, |ui| {
                     paint_text(ui, title, egui::FontId::proportional(14.0), ink);
                 });
             } else {
@@ -972,7 +984,7 @@ pub fn tour_examples(ui: &mut Ui, styled: bool) {
         min_width: Some(488.0),
         ..presentation
     };
-    tour_presented(
+    tour_with(
         ui.ctx(),
         id,
         &mut active,
@@ -1113,7 +1125,7 @@ pub fn tour_gap(ui: &mut Ui) {
             }
         })
         .response;
-    tour_presented(
+    tour_with(
         ui.ctx(),
         id,
         &mut active,

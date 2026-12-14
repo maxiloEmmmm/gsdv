@@ -544,21 +544,28 @@ pub fn avatar_group(
         if trigger.has_focus() {
             crate::theme::focus_ring(ui, rect, avatar_radius(diameter, options.avatar.shape));
         }
-        crate::popover_on(ui, &trigger, options.popover, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // A popup lives in its own layout. Match its physical order to the trigger row.
-                let hidden_items = &items[visible..];
-                for i in 0..hidden {
-                    let i = if rtl == ui.layout().prefer_right_to_left() {
-                        i
-                    } else {
-                        hidden - 1 - i
-                    };
-                    avatar_with(ui, hidden_items[i], options.avatar);
-                }
-            });
-        });
+        crate::popover_on(
+            ui,
+            &trigger,
+            options.popover,
+            crate::PopupBehavior::default(),
+            None,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // A popup lives in its own layout. Match its physical order to the trigger row.
+                    let hidden_items = &items[visible..];
+                    for i in 0..hidden {
+                        let i = if rtl == ui.layout().prefer_right_to_left() {
+                            i
+                        } else {
+                            hidden - 1 - i
+                        };
+                        avatar_with(ui, hidden_items[i], options.avatar);
+                    }
+                });
+            },
+        );
     }
     response
 }
@@ -1458,12 +1465,8 @@ pub fn tag(ui: &mut Ui, label: &str, accent: Option<&crate::Accent>, closable: b
             close_label: close_label.as_deref(),
             disabled: false,
         },
+        TagPresentation::default(),
     )
-}
-
-/// Draw a named tag. Example: a solid primary tag with an optional close icon.
-pub fn tag_with(ui: &mut Ui, label: &str, options: TagOptions<'_>) -> bool {
-    tag_presented(ui, label, options, TagPresentation::default())
 }
 
 /// Additional content and link behavior of an Ant Design Tag.
@@ -1492,7 +1495,7 @@ pub struct TagPresentation<'a> {
 }
 
 /// Draw a tag with an icon or a link. Example: a linked tag's close control only dismisses the tag.
-pub fn tag_presented(
+pub fn tag_with(
     ui: &mut Ui,
     label: &str,
     options: TagOptions<'_>,
@@ -2934,17 +2937,8 @@ pub fn descriptions(ui: &mut Ui, id: Id, fields: &[(&str, &str)]) {
             columns: 1,
             ..Default::default()
         },
+        &mut [],
     );
-}
-
-/// Draw a Descriptions grid. Example: use `DescriptionSpan::Fill` for a full-width note.
-pub fn descriptions_with(
-    ui: &mut Ui,
-    id: Id,
-    items: &[DescriptionItem<'_>],
-    options: DescriptionsOptions<'_>,
-) -> Response {
-    descriptions_with_nodes(ui, id, items, options, &mut [])
 }
 
 /// Replace the label or value of one Descriptions item with a native egui layout callback.
@@ -2960,7 +2954,7 @@ pub struct DescriptionNode<'a> {
 }
 
 /// Render a Descriptions grid with interactive cells. Example: replace an item's value with an Ant Button.
-pub fn descriptions_with_nodes(
+pub fn descriptions_with(
     ui: &mut Ui,
     id: Id,
     items: &[DescriptionItem<'_>],
@@ -4386,19 +4380,10 @@ pub fn listy(ui: &mut Ui, id: Id, len: usize, height: f32, row: impl FnMut(&mut 
             row_height: height,
             ..Default::default()
         },
+        ListyViewport::default(),
         row,
-    );
-}
-
-/// Render a virtual Listy viewport and return the current scroll offset.
-pub fn listy_with(
-    ui: &mut Ui,
-    id: Id,
-    len: usize,
-    options: ListyOptions,
-    row: impl FnMut(&mut Ui, usize),
-) -> f32 {
-    listy_grouped(ui, id, len, options, &[], false, row)
+    )
+    .y;
 }
 
 /// Heading for a contiguous section of Listy rows.
@@ -4505,32 +4490,6 @@ pub struct ListyHeadingStyle {
     pub fill: Option<Color32>,
 }
 
-/// Draw virtual groups with optional sticky headings. Example: a group starting at row 20
-/// inserts a heading before item 20. Pass group starts in strictly increasing order below `len`.
-pub fn listy_grouped(
-    ui: &mut Ui,
-    id: Id,
-    len: usize,
-    options: ListyOptions,
-    groups: &[ListyGroup<'_>],
-    sticky: bool,
-    row: impl FnMut(&mut Ui, usize),
-) -> f32 {
-    listy_viewport(
-        ui,
-        id,
-        len,
-        options,
-        ListyViewport {
-            groups,
-            sticky,
-            ..Default::default()
-        },
-        row,
-    )
-    .y
-}
-
 const LISTY_HEADER_HEIGHT: f32 = 38.0;
 
 /// Cumulative offsets for virtual rows whose content needs different heights.
@@ -4606,7 +4565,7 @@ impl ListyRows<'_> {
 }
 
 /// Render visible rows within a two-axis virtual Listy. Example: 1,000-point rows pan in a 600-point viewport.
-pub fn listy_viewport(
+pub fn listy_with(
     ui: &mut Ui,
     id: Id,
     len: usize,

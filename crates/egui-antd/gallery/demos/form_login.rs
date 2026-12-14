@@ -56,7 +56,7 @@ pub(super) fn show(ui: &mut Ui, id: Id, inline: bool) {
                     (false, false) => &[username_required],
                     (false, true) => &[password_required],
                 };
-                editor.field_with(
+                editor.field(
                     ui,
                     super::field(id.with(label), "", path, rules),
                     |ui, _, status, value| {
@@ -83,7 +83,7 @@ pub(super) fn show(ui: &mut Ui, id: Id, inline: bool) {
                 editor.submit_on_enter(valid.get());
             } else {
                 ui.horizontal(|ui| {
-                    editor.field_with(
+                    editor.field(
                         ui,
                         super::field(id, "", &remember, &[]),
                         |ui, _, _, value| {

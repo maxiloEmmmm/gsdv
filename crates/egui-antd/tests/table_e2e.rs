@@ -2,11 +2,12 @@ use std::{collections::BTreeSet, env, fs, path::Path};
 
 use egui::{Color32, Frame, Id, Key, Role, Ui, pos2};
 use egui_antd::{
-    Button, GridBreakpoint, Table, TableColumn, TableColumnDisplay, TableColumnPin, TableExpansion,
-    TableExpansionBehavior, TableFilter, TableFilterOption, TableFilterPanel, TableHeaderGroup,
-    TableRowIndex, TableScrollAlignment, TableScrollTo, TableSelection, TableSelectionAction,
-    TableState, TableSummary, TableSummaryCell, TableSummaryPlacement, TableTree, TableViewport,
-    TableViewportExpansion, TableViewportFeatures, TextKind, table_cell_ellipsis, typography,
+    Button, GridBreakpoint, Table, TableBody, TableColumn, TableColumnDisplay, TableColumnPin,
+    TableExpansion, TableExpansionBehavior, TableFilter, TableFilterOption, TableFilterPanel,
+    TableHeaderGroup, TableOptions, TablePresentation, TableRowIndex, TableScrollAlignment,
+    TableScrollTo, TableSelection, TableSelectionAction, TableState, TableSummary,
+    TableSummaryCell, TableSummaryPlacement, TableTree, TableViewport, TableViewportExpansion,
+    TableViewportFeatures, TextKind, table_cell_ellipsis, typography,
 };
 use egui_kittest::{
     Harness,
@@ -40,23 +41,31 @@ fn range_selection_demo(ui: &mut Ui, state: &mut TableState<usize>) {
         selectable: true,
         page_size: Some(8),
     };
-    table.show_with_viewport_selection(
-        ui,
-        state,
-        &TableViewport {
-            height: 245.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection {
-            disabled: Some(|row| *row == 3),
-            ..Default::default()
-        },
-    );
+    table
+        .show_with(
+            ui,
+            state,
+            TableOptions {
+                selection: TableSelection {
+                    disabled: Some(|row| *row == 3),
+                    ..Default::default()
+                },
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 245.0,
+                        row_height: 55.0,
+                        pins: &[],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: Default::default(),
+                    tree: None,
+                },
+            },
+        )
+        .viewport;
 }
 
 /// Verify Shift through actual pointer events, including an unmounted anchor and disabled row.
@@ -201,26 +210,32 @@ fn viewport_display_demo(ui: &mut Ui, state: &mut ViewportDisplayDemo) {
         page_size: Some(8),
     };
     state.offset = table
-        .show_viewport_features(
+        .show_with(
             ui,
             &mut state.table,
-            &TableViewport {
-                height: 140.0,
-                row_height: 55.0,
-                pins: &[],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
-            },
-            &TableSelection::default(),
-            TableViewportFeatures {
-                show_header: state.decoration,
-                row_hoverable: state.decoration,
-                scroll_to_first_row_on_change: state.reset,
-                ..TableViewportFeatures::default()
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 140.0,
+                        row_height: 55.0,
+                        pins: &[],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        show_header: state.decoration,
+                        row_hoverable: state.decoration,
+                        scroll_to_first_row_on_change: state.reset,
+                        ..TableViewportFeatures::default()
+                    },
+                    tree: None,
+                },
             },
         )
+        .viewport
         .scroll_offset
         .y;
 }
@@ -347,26 +362,43 @@ fn bulk_demo(ui: &mut Ui, state: &mut TableState<usize>, virtual_body: bool) {
         },
     ];
     if virtual_body {
-        table.show_viewport_features(
+        table
+            .show_with(
+                ui,
+                state,
+                TableOptions {
+                    selection: selection,
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 170.0,
+                            row_height: 55.0,
+                            pins: &[],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: TableViewportFeatures {
+                            selection_actions: &actions,
+                            ..TableViewportFeatures::default()
+                        },
+                        tree: None,
+                    },
+                },
+            )
+            .viewport;
+    } else {
+        table.show_with(
             ui,
             state,
-            &TableViewport {
-                height: 170.0,
-                row_height: 55.0,
-                pins: &[],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
-            },
-            &selection,
-            TableViewportFeatures {
-                selection_actions: &actions,
-                ..TableViewportFeatures::default()
+            TableOptions {
+                selection: selection,
+                body: TableBody::Paged(TablePresentation {
+                    selection_actions: &actions,
+                    ..Default::default()
+                }),
             },
         );
-    } else {
-        table.show_with_bulk_selection(ui, state, &selection, &actions);
     }
 }
 
@@ -485,27 +517,46 @@ fn responsive_demo(ui: &mut Ui, state: &mut ResponsiveDemo) {
     }];
     let selection = TableSelection::default();
     if state.virtual_body {
-        table.show_viewport_features(
+        table
+            .show_with(
+                ui,
+                &mut state.table,
+                TableOptions {
+                    selection: selection,
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 55.0,
+                            row_height: 55.0,
+                            pins: &[],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: TableViewportFeatures {
+                            headers: &groups,
+                            column_display: &display,
+                            ..TableViewportFeatures::default()
+                        },
+                        tree: None,
+                    },
+                },
+            )
+            .viewport;
+    } else {
+        table.show_with(
             ui,
             &mut state.table,
-            &TableViewport {
-                height: 55.0,
-                row_height: 55.0,
-                pins: &[],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
-            },
-            &selection,
-            TableViewportFeatures {
-                headers: &groups,
-                column_display: &display,
-                ..TableViewportFeatures::default()
+            TableOptions {
+                selection: selection,
+                body: TableBody::Paged(TablePresentation {
+                    column_display: &display,
+                    headers: &groups,
+                    summary: None,
+                    ..Default::default()
+                }),
             },
         );
-    } else {
-        table.show_with_column_display(ui, &mut state.table, &selection, &display, &groups, None);
     }
 }
 
@@ -651,55 +702,67 @@ fn groups_demo(ui: &mut Ui, state: &mut GroupDemo) {
         }],
     }];
     if state.regular {
-        table.show_with_headers(
+        table.show_with(
             ui,
             &mut state.table,
-            &TableSelection::default(),
-            &headers,
-            None,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    headers: &headers,
+                    summary: None,
+                    ..Default::default()
+                }),
+            },
         );
         return;
     }
     // The fixture has static source data, so reusing the index also exercises
     // the matching row callback and slice across render passes.
     let index = GROUP_INDEX.get_or_init(|| TableRowIndex::new(&GROUP_ROWS, fixture_key));
-    let output = table.show_viewport_features(
-        ui,
-        &mut state.table,
-        &TableViewport {
-            height: 132.0,
-            row_height: 55.0,
-            pins: &[
-                TableColumnPin::Start,
-                TableColumnPin::Scroll,
-                TableColumnPin::Scroll,
-                TableColumnPin::Scroll,
-                TableColumnPin::End,
-            ],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            headers: &headers,
-            expansion: Some(TableViewportExpansion {
-                expanded: &mut state.expanded,
-                options: TableExpansion::new(&|ui, row| {
-                    typography(ui, TextKind::Body, format!("Details for record {row}"));
-                }),
-                detail_height: 40.0,
-            }),
-            expansion_behavior: TableExpansionBehavior {
-                show_expand_column: false,
-                ..TableExpansionBehavior::default()
+    let output = table
+        .show_with(
+            ui,
+            &mut state.table,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 132.0,
+                        row_height: 55.0,
+                        pins: &[
+                            TableColumnPin::Start,
+                            TableColumnPin::Scroll,
+                            TableColumnPin::Scroll,
+                            TableColumnPin::Scroll,
+                            TableColumnPin::End,
+                        ],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        headers: &headers,
+                        expansion: Some(TableViewportExpansion {
+                            expanded: &mut state.expanded,
+                            options: TableExpansion::new(&|ui, row| {
+                                typography(ui, TextKind::Body, format!("Details for record {row}"));
+                            }),
+                            detail_height: 40.0,
+                        }),
+                        expansion_behavior: TableExpansionBehavior {
+                            show_expand_column: false,
+                            ..TableExpansionBehavior::default()
+                        },
+                        index: Some(index),
+                        scroll_to: state.next.take(),
+                        ..TableViewportFeatures::default()
+                    },
+                    tree: None,
+                },
             },
-            index: Some(index),
-            scroll_to: state.next.take(),
-            ..TableViewportFeatures::default()
-        },
-    );
+        )
+        .viewport;
     state.offset = output.scroll_offset.y;
 }
 
@@ -899,16 +962,15 @@ fn draw_tree_demo(ui: &mut Ui, state: &mut ExpansionDemo, linked: bool, virtual_
                 expanded: &mut state.expanded,
                 column: 0,
                 indent: 15.0,
+                linked,
             };
             let selection = TableSelection {
                 disabled: linked.then_some(|row: &TreeRecord| row.key == 3),
                 ..TableSelection::default()
             };
-            if virtual_body {
-                table.show_tree_with_viewport(
-                    ui,
-                    &mut state.table,
-                    &TableViewport {
+            let body = if virtual_body {
+                TableBody::Virtual {
+                    viewport: &TableViewport {
                         height: 115.0,
                         row_height: 55.0,
                         pins: &[TableColumnPin::Start],
@@ -917,15 +979,13 @@ fn draw_tree_demo(ui: &mut Ui, state: &mut ExpansionDemo, linked: bool, virtual_
                         max_row_span: 1,
                         scroll_to_row: None,
                     },
-                    &selection,
-                    tree,
-                    linked,
-                );
-            } else if linked {
-                table.show_tree_linked_selection(ui, &mut state.table, &selection, tree);
+                    features: Default::default(),
+                    tree: Some(tree),
+                }
             } else {
-                table.show_tree(ui, &mut state.table, &selection, tree);
-            }
+                TableBody::Tree(tree)
+            };
+            table.show_with(ui, &mut state.table, TableOptions { selection, body });
         });
 }
 
@@ -1040,30 +1100,37 @@ fn live_tree_demo(ui: &mut Ui, state: &mut LiveTreeDemo) {
         selectable: true,
         page_size: None,
     };
-    table.show_tree_with_viewport(
-        ui,
-        &mut state.table,
-        &TableViewport {
-            height: 235.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection {
-            disabled: Some(|row: &LiveTreeRow| row.disabled),
-            ..TableSelection::default()
-        },
-        TableTree {
-            children: |row: &LiveTreeRow| &row.children,
-            expanded: &mut state.expanded,
-            column: 0,
-            indent: 15.0,
-        },
-        state.linked,
-    );
+    table
+        .show_with(
+            ui,
+            &mut state.table,
+            TableOptions {
+                selection: TableSelection {
+                    disabled: Some(|row: &LiveTreeRow| row.disabled),
+                    ..TableSelection::default()
+                },
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 235.0,
+                        row_height: 55.0,
+                        pins: &[],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: Default::default(),
+                    tree: Some(TableTree {
+                        children: |row: &LiveTreeRow| &row.children,
+                        expanded: &mut state.expanded,
+                        column: 0,
+                        indent: 15.0,
+                        linked: state.linked,
+                    }),
+                },
+            },
+        )
+        .viewport;
 }
 
 /// Exercise a borrowed tree after in-place reorder, child insertion and new host selection.
@@ -1333,42 +1400,51 @@ fn combined_tree_demo(ui: &mut Ui, state: &mut CombinedTreeDemo) {
             },
         ]],
     };
-    table.show_tree_with_viewport_features(
-        ui,
-        &mut state.table,
-        &TableViewport {
-            height: 120.0,
-            row_height: 55.0,
-            pins: &[TableColumnPin::Scroll, TableColumnPin::Start],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableTree {
-            children: |row: &TreeRecord| row.children,
-            expanded: &mut state.expanded,
-            column: 0,
-            indent: 15.0,
-        },
-        false,
-        TableViewportFeatures {
-            headers: &[TableHeaderGroup {
-                title: "Details",
-                columns: 2..3,
-                children: &[],
-            }],
-            column_display: &[TableColumnDisplay {
-                column: 0,
-                responsive: &[GridBreakpoint::Lg],
-            }],
-            summary: Some(&summary),
-            selection_actions: &[TableSelectionAction::All, TableSelectionAction::Invert],
-            scroll_to: state.scroll_to.take(),
-            ..TableViewportFeatures::default()
-        },
-    );
+    table
+        .show_with(
+            ui,
+            &mut state.table,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Virtual {
+                    viewport: &TableViewport {
+                        height: 120.0,
+                        row_height: 55.0,
+                        pins: &[TableColumnPin::Scroll, TableColumnPin::Start],
+                        row_numbers: false,
+                        span: None,
+                        max_row_span: 1,
+                        scroll_to_row: None,
+                    },
+                    features: TableViewportFeatures {
+                        headers: &[TableHeaderGroup {
+                            title: "Details",
+                            columns: 2..3,
+                            children: &[],
+                        }],
+                        column_display: &[TableColumnDisplay {
+                            column: 0,
+                            responsive: &[GridBreakpoint::Lg],
+                        }],
+                        summary: Some(&summary),
+                        selection_actions: &[
+                            TableSelectionAction::All,
+                            TableSelectionAction::Invert,
+                        ],
+                        scroll_to: state.scroll_to.take(),
+                        ..TableViewportFeatures::default()
+                    },
+                    tree: Some(TableTree {
+                        children: |row: &TreeRecord| row.children,
+                        expanded: &mut state.expanded,
+                        column: 0,
+                        indent: 15.0,
+                        linked: false,
+                    }),
+                },
+            },
+        )
+        .viewport;
 }
 
 /// Keep pinned totals under grouped headers while the tree scrolls, selects and changes page.
@@ -1622,27 +1698,47 @@ fn summary_demo(ui: &mut Ui, state: &mut SummaryDemo) {
         rows: &rows,
     };
     if state.virtual_body {
-        table.show_viewport_with_summary(
+        table
+            .show_with(
+                ui,
+                &mut state.table,
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 160.0,
+                            row_height: 55.0,
+                            pins: &[
+                                TableColumnPin::Start,
+                                TableColumnPin::Scroll,
+                                TableColumnPin::Scroll,
+                            ],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: TableViewportFeatures {
+                            summary: Some(&summary),
+                            ..Default::default()
+                        },
+                        tree: None,
+                    },
+                },
+            )
+            .viewport;
+    } else {
+        table.show_with(
             ui,
             &mut state.table,
-            &TableViewport {
-                height: 160.0,
-                row_height: 55.0,
-                pins: &[
-                    TableColumnPin::Start,
-                    TableColumnPin::Scroll,
-                    TableColumnPin::Scroll,
-                ],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    summary: Some(&summary),
+                    ..Default::default()
+                }),
             },
-            &TableSelection::default(),
-            &summary,
         );
-    } else {
-        table.show_with_summary(ui, &mut state.table, &TableSelection::default(), &summary);
     }
 }
 
@@ -1769,25 +1865,33 @@ fn demo(ui: &mut Ui, state: &mut TableState<usize>) {
                 selectable: true,
                 page_size: None,
             }
-            .show_with_viewport(
+            .show_with(
                 ui,
                 state,
-                &TableViewport {
-                    height: 275.0,
-                    row_height: 55.0,
-                    pins: &[
-                        TableColumnPin::Start,
-                        TableColumnPin::Scroll,
-                        TableColumnPin::Scroll,
-                        TableColumnPin::Scroll,
-                        TableColumnPin::End,
-                    ],
-                    row_numbers: false,
-                    span: None,
-                    max_row_span: 1,
-                    scroll_to_row: None,
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 275.0,
+                            row_height: 55.0,
+                            pins: &[
+                                TableColumnPin::Start,
+                                TableColumnPin::Scroll,
+                                TableColumnPin::Scroll,
+                                TableColumnPin::Scroll,
+                                TableColumnPin::End,
+                            ],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: Default::default(),
+                        tree: None,
+                    },
                 },
-            );
+            )
+            .viewport;
         });
 }
 
@@ -1927,19 +2031,25 @@ fn expansion_demo(ui: &mut Ui, demo: &mut ExpansionDemo) {
                 selectable: false,
                 page_size: Some(3),
             }
-            .show_expandable(
+            .show_with(
                 ui,
                 &mut demo.table,
-                &TableSelection::default(),
-                &mut demo.expanded,
-                TableExpansion {
-                    row_expandable: Some(|row| *row != 2),
-                    show_expand_all: true,
-                    ..TableExpansion::new(&|ui, row| {
-                        typography(ui, TextKind::Body, format!("Details for record {row}"));
-                    })
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Expandable {
+                        expanded: &mut demo.expanded,
+                        expansion: TableExpansion {
+                            row_expandable: Some(|row| *row != 2),
+                            show_expand_all: true,
+                            ..TableExpansion::new(&|ui, row| {
+                                typography(ui, TextKind::Body, format!("Details for record {row}"));
+                            })
+                        },
+                        behavior: Default::default(),
+                    },
                 },
-            );
+            )
+            .expansion_changed;
         });
 }
 
@@ -2054,35 +2164,48 @@ fn virtual_expansion_demo(ui: &mut Ui, demo: &mut ExpansionDemo) {
                 selectable: false,
                 page_size: None,
             }
-            .show_expandable_with_viewport(
+            .show_with(
                 ui,
                 &mut demo.table,
-                &TableViewport {
-                    height: 220.0,
-                    row_height: 55.0,
-                    pins: &[
-                        TableColumnPin::Start,
-                        TableColumnPin::Scroll,
-                        TableColumnPin::End,
-                    ],
-                    row_numbers: false,
-                    span: None,
-                    max_row_span: 1,
-                    scroll_to_row: None,
-                },
-                &TableSelection::default(),
-                TableViewportExpansion {
-                    expanded: &mut demo.expanded,
-                    detail_height: 60.0,
-                    options: TableExpansion {
-                        row_expandable: Some(|row| *row != 2),
-                        show_expand_all: true,
-                        ..TableExpansion::new(&|ui, row| {
-                            typography(ui, TextKind::Body, format!("Details for record {row}"));
-                        })
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 220.0,
+                            row_height: 55.0,
+                            pins: &[
+                                TableColumnPin::Start,
+                                TableColumnPin::Scroll,
+                                TableColumnPin::End,
+                            ],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: TableViewportFeatures {
+                            expansion: Some(TableViewportExpansion {
+                                expanded: &mut demo.expanded,
+                                detail_height: 60.0,
+                                options: TableExpansion {
+                                    row_expandable: Some(|row| *row != 2),
+                                    show_expand_all: true,
+                                    ..TableExpansion::new(&|ui, row| {
+                                        typography(
+                                            ui,
+                                            TextKind::Body,
+                                            format!("Details for record {row}"),
+                                        );
+                                    })
+                                },
+                            }),
+                            ..Default::default()
+                        },
+                        tree: None,
                     },
                 },
-            );
+            )
+            .viewport;
         });
 }
 
@@ -2411,31 +2534,40 @@ fn indexed_expansion_demo(ui: &mut Ui, state: &mut IndexedExpansionDemo) {
         selectable: false,
         page_size: Some(3),
     }
-    .show_indexed_expandable_with_viewport(
+    .show_with(
         ui,
         &mut state.table,
-        &TableViewport {
-            height: 290.0,
-            row_height: 55.0,
-            pins: &[TableColumnPin::Start],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableViewportExpansion {
-            expanded: &mut state.expanded,
-            options: TableExpansion {
-                row_expandable: state.block_third.then_some(|row: &usize| *row != 3),
-                ..TableExpansion::new(&|ui, row| {
-                    typography(ui, TextKind::Body, format!("Details for record {row}"));
-                })
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 290.0,
+                    row_height: 55.0,
+                    pins: &[TableColumnPin::Start],
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    expansion: Some(TableViewportExpansion {
+                        expanded: &mut state.expanded,
+                        options: TableExpansion {
+                            row_expandable: state.block_third.then_some(|row: &usize| *row != 3),
+                            ..TableExpansion::new(&|ui, row| {
+                                typography(ui, TextKind::Body, format!("Details for record {row}"));
+                            })
+                        },
+                        detail_height: 48.0,
+                    }),
+                    index: Some(&state.index),
+                    ..Default::default()
+                },
+                tree: None,
             },
-            detail_height: 48.0,
         },
-        &state.index,
-    );
+    )
+    .viewport;
 }
 
 /// Keep controlled expansion and placement live through filters, sorting, and source replacement.
@@ -2572,36 +2704,52 @@ fn row_click_demo(ui: &mut Ui, state: &mut RowClickDemo) {
         draw_icon: Some(custom_disclosure),
     };
     if state.virtual_body {
-        table.show_expandable_viewport_with_behavior(
-            ui,
-            &mut state.table,
-            &TableViewport {
-                height: 270.0,
-                row_height: 62.0,
-                pins: &[TableColumnPin::Start],
-                row_numbers: false,
-                span: None,
-                max_row_span: 1,
-                scroll_to_row: None,
-            },
-            &TableSelection::default(),
-            TableViewportExpansion {
-                expanded: &mut state.expanded,
-                options,
-                detail_height: 54.0,
-            },
-            behavior,
-            None,
-        );
+        table
+            .show_with(
+                ui,
+                &mut state.table,
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Virtual {
+                        viewport: &TableViewport {
+                            height: 270.0,
+                            row_height: 62.0,
+                            pins: &[TableColumnPin::Start],
+                            row_numbers: false,
+                            span: None,
+                            max_row_span: 1,
+                            scroll_to_row: None,
+                        },
+                        features: TableViewportFeatures {
+                            expansion: Some(TableViewportExpansion {
+                                expanded: &mut state.expanded,
+                                options,
+                                detail_height: 54.0,
+                            }),
+                            expansion_behavior: behavior,
+                            index: None,
+                            ..Default::default()
+                        },
+                        tree: None,
+                    },
+                },
+            )
+            .viewport;
     } else {
-        table.show_expandable_with_behavior(
-            ui,
-            &mut state.table,
-            &TableSelection::default(),
-            &mut state.expanded,
-            options,
-            behavior,
-        );
+        table
+            .show_with(
+                ui,
+                &mut state.table,
+                TableOptions {
+                    selection: TableSelection::default(),
+                    body: TableBody::Expandable {
+                        expanded: &mut state.expanded,
+                        expansion: options,
+                        behavior: behavior,
+                    },
+                },
+            )
+            .expansion_changed;
     }
 }
 

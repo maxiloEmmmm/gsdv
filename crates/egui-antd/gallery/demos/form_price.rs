@@ -1,8 +1,8 @@
 use egui::{Id, Ui};
 use egui_antd::{
     Button, FormAction, FormEvent, FormIssue, FormLayout, FormLayoutOptions, FormPathSegment,
-    FormPathState, FormValue, Input, InputStatus, OptionItem, SelectOptions, SelectPresentation,
-    TextKind, form_paths_with_actions, select_inline, typography,
+    FormPathState, FormValue, Input, InputStatus, OptionItem, SelectMode, SelectOptions,
+    SelectPresentation, TextKind, form_paths_with_actions, select_with, typography,
 };
 
 use FormPathSegment::Key;
@@ -39,7 +39,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
         |ui, editor| {
             let mut field = super::field(id, "Price", &price, &[positive_price]);
             field.required = false;
-            editor.field_with(ui, field, |ui, label, status, value| {
+            editor.field(ui, field, |ui, label, status, value| {
                 let mut value = value.cloned().unwrap_or_default();
                 let mut amount = match value.get(&number) {
                     Some(FormValue::Number(amount)) => format!("{amount:.0}"),
@@ -60,16 +60,19 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                             label,
                             enabled: true,
                         });
-                        let currency_response = select_inline(
+                        let currency_response = select_with(
                             ui,
                             id.with("currency"),
                             "Currency",
                             &choices,
-                            &mut selection,
-                            SelectOptions::default(),
-                            SelectPresentation {
-                                status,
-                                field_width: Some(80.0),
+                            SelectMode::Single(&mut selection),
+                            SelectOptions {
+                                show_label: false,
+                                presentation: SelectPresentation {
+                                    status,
+                                    field_width: Some(80.0),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
                             },
                         );

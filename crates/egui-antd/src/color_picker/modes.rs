@@ -104,6 +104,7 @@ fn edit_color_value(
                                 size: Some(Size::Small),
                                 ..Default::default()
                             },
+                            crate::SegmentedPresentation::default(),
                         );
                     }
                     options.allow_clear

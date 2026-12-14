@@ -1,9 +1,10 @@
 use egui::{Color32, Stroke, Ui};
 use egui_antd::{
     HeadingLevel, PaginationItemStyle, PaginationOptions, PaginationState, RadioButtonItem,
-    RadioGroupOptions, RadioStyle, Size, SpacePartStyle, SpaceStyles, Table, TableColumn,
-    TableState, TableViewport, TextKind, Theme, TypographyBlock, divider, pagination_with,
-    radio_group_with_styles, typography, typography_block, typography_inline, typography_link,
+    RadioGroupOptions, RadioStyle, Size, SpacePartStyle, SpaceStyles, Table, TableBody,
+    TableColumn, TableOptions, TableSelection, TableState, TableViewport, TextKind, Theme,
+    TypographyBlock, divider, pagination_with, radio_group_with_styles, typography,
+    typography_block, typography_inline, typography_link,
 };
 
 /// Show object styles and the checked-dependent label and indicator. Example: the second row turns orange.
@@ -269,19 +270,27 @@ pub fn typography_table(ui: &mut Ui) {
         selectable: false,
         page_size: None,
     }
-    .show_with_viewport(
+    .show_with(
         ui,
         &mut TableState::default(),
-        &TableViewport {
-            height: 165.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 165.0,
+                    row_height: 55.0,
+                    pins: &[],
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: Default::default(),
+                tree: None,
+            },
         },
-    );
+    )
+    .viewport;
 }
 
 /// Draw a plan name. Example: the first row displays Basic.

@@ -8,7 +8,7 @@ use egui::{
 };
 
 use crate::{
-    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, checkbox_mixed, pagination,
+    IconColors, IconStyle, OfficialIcon, Size, Theme, ThemeMetrics, checkbox_with, pagination,
 };
 
 use super::{TableFilter, TableSelection, TableSelectionMode, data_text, row_id};
@@ -27,6 +27,8 @@ mod expand;
 mod header;
 #[path = "table_heights.rs"]
 mod heights;
+#[path = "table_options.rs"]
+mod options;
 #[path = "table_reorder.rs"]
 mod reorder;
 use crate::scrollbar;
@@ -42,6 +44,7 @@ pub use edit::table_editable_text;
 pub use expand::{TableExpansion, TableExpansionBehavior};
 pub use header::TableHeaderGroup;
 pub use heights::{TableRowHeights, TableVariableRows, table_text_height};
+pub use options::{TableBody, TableOptions, TableOutput};
 pub use reorder::TableRowMove;
 pub use summary::{TableSummary, TableSummaryCell, TableSummaryPlacement, TableSummaryRows};
 pub use tree::TableTree;
@@ -68,7 +71,7 @@ pub struct TableColumn<'a, Row> {
 }
 
 /// Presentation for an ordinary paginated table.
-pub struct TablePresentation<'a, Row> {
+pub struct TablePresentation<'a, Row, Key> {
     /// Draw the outer border and column separators.
     pub bordered: bool,
     /// Draw horizontal dividers between rows without drawing a column grid.
@@ -104,9 +107,17 @@ pub struct TablePresentation<'a, Row> {
     pub column_text: Option<fn(usize, &Row) -> &str>,
     /// Truncate text from `column_text` and expose the full value on hover.
     pub column_ellipsis: bool,
+    /// Page totals in the same columns, above or below the body.
+    pub summary: Option<&'a TableSummary<'a, Row>>,
+    /// Groups spanning the data columns above the leaf headings.
+    pub headers: &'a [TableHeaderGroup<'a>],
+    /// Breakpoint visibility per data column. When set it replaces `visible_columns`.
+    pub column_display: &'a [TableColumnDisplay<'a>],
+    /// Actions offered next to the select-page checkbox, such as All, Invert and None.
+    pub selection_actions: &'a [TableSelectionAction<'a, Key>],
 }
 
-impl<Row> Default for TablePresentation<'_, Row> {
+impl<Row, Key> Default for TablePresentation<'_, Row, Key> {
     /// Keep the default body. Example: set `bordered: true` to enable grid lines.
     fn default() -> Self {
         Self {
@@ -127,6 +138,10 @@ impl<Row> Default for TablePresentation<'_, Row> {
             column_align_overrides: &[],
             column_text: None,
             column_ellipsis: false,
+            summary: None,
+            headers: &[],
+            column_display: &[],
+            selection_actions: &[],
         }
     }
 }
@@ -217,119 +232,65 @@ pub struct Table<'a, Row, Key> {
 impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
     /// Draw the current page and handle sort, paging and selection. Example: `table.show(ui, &mut state)`.
     pub fn show(&self, ui: &mut Ui, state: &mut TableState<Key>) {
-        self.show_with_selection(ui, state, &TableSelection::default());
+        self.show_with(ui, state, TableOptions::default());
     }
 
-    /// Draw a table with row selection options. Example: a predicate can lock archived rows.
-    pub fn show_with_selection(
+    /// Draw the table with a selection mode and one body layout.
+    ///
+    /// Example: `TableBody::Virtual { viewport, features, tree: None }` -> only rows inside a
+    /// 400-point viewport render, and `output.viewport` holds their range.
+    pub fn show_with(
         &self,
         ui: &mut Ui,
         state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-    ) {
-        self.show_grid(ui, state, selection, None, &[], &[], &[]);
-    }
-
-    /// Render custom cells and optionally report a row drop. Example: apply `source` at `target` after drawing.
-    pub fn show_with_presentation(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        presentation: TablePresentation<'_, Row>,
-    ) -> Option<TableRowMove<Key>> {
-        let visible = presentation.visible_columns;
-        self.show_grid_with(ui, state, selection, None, &[], visible, &[], presentation)
-    }
-
-    /// Render page totals in the same columns. Example: a summary cell can span Borrow and Repayment.
-    pub fn show_with_summary(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        summary: &TableSummary<'_, Row>,
-    ) {
-        self.show_grid(ui, state, selection, Some(summary), &[], &[], &[]);
-    }
-
-    /// Draw grouped headings above ordinary paginated rows and optional totals.
-    /// Example: a group spanning columns 1 and 2 leaves column 0 aligned with all heading bands.
-    pub fn show_with_headers(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        groups: &[TableHeaderGroup<'_>],
-        summary: Option<&TableSummary<'_, Row>>,
-    ) {
-        self.show_grid(ui, state, selection, summary, groups, &[], &[]);
-    }
-
-    /// Draw breakpoints with optional groups and summary rows.
-    /// Example: hide Address below Md while retaining its original leaf index in state.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show_with_column_display(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        display: &[TableColumnDisplay<'_>],
-        groups: &[TableHeaderGroup<'_>],
-        summary: Option<&TableSummary<'_, Row>>,
-    ) {
-        let visible = visible_columns(ui, display, self.columns.len());
-        self.show_grid(ui, state, selection, summary, groups, &visible, &[]);
-    }
-
-    /// Draw a paginated table with a bulk selection menu. Example: show All, Invert and None.
-    pub fn show_with_bulk_selection(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        actions: &[TableSelectionAction<'_, Key>],
-    ) {
-        self.show_grid(ui, state, selection, None, &[], &[], actions);
-    }
-
-    /// Draw the regular body and optional summary in a shared grid.
-    #[allow(clippy::too_many_arguments)]
-    fn show_grid(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        summary: Option<&TableSummary<'_, Row>>,
-        groups: &[TableHeaderGroup<'_>],
-        visible: &[bool],
-        actions: &[TableSelectionAction<'_, Key>],
-    ) {
-        self.show_grid_with(
-            ui,
-            state,
-            selection,
-            summary,
-            groups,
-            visible,
-            actions,
-            TablePresentation::default(),
-        );
+        options: TableOptions<'_, Row, Key>,
+    ) -> TableOutput<Key> {
+        let TableOptions { selection, body } = options;
+        let mut output = TableOutput::default();
+        match body {
+            TableBody::Paged(presentation) => {
+                output.row_move = self.show_grid_with(ui, state, &selection, presentation);
+            }
+            TableBody::Expandable {
+                expanded,
+                expansion,
+                behavior,
+            } => {
+                output.expansion_changed =
+                    self.show_expandable(ui, state, &selection, expanded, expansion, behavior);
+            }
+            TableBody::Tree(tree) => self.show_tree(ui, state, &selection, tree),
+            TableBody::Virtual {
+                viewport,
+                features,
+                tree,
+            } => {
+                output.viewport =
+                    self.show_viewport(ui, state, viewport, &selection, features, tree);
+            }
+        }
+        output
     }
 
     /// Draw optional interactive cells over the same grid tracks as the standard table.
-    #[allow(clippy::too_many_arguments)]
     fn show_grid_with(
         &self,
         ui: &mut Ui,
         state: &mut TableState<Key>,
         selection: &TableSelection<Row>,
-        summary: Option<&TableSummary<'_, Row>>,
-        groups: &[TableHeaderGroup<'_>],
-        visible: &[bool],
-        actions: &[TableSelectionAction<'_, Key>],
-        mut presentation: TablePresentation<'_, Row>,
+        mut presentation: TablePresentation<'_, Row, Key>,
     ) -> Option<TableRowMove<Key>> {
+        let summary = presentation.summary;
+        let groups = presentation.headers;
+        let actions = presentation.selection_actions;
+        // Breakpoint display wins over a fixed mask. Example: Address hides below Md.
+        let display_mask;
+        let visible = if presentation.column_display.is_empty() {
+            presentation.visible_columns
+        } else {
+            display_mask = visible_columns(ui, presentation.column_display, self.columns.len());
+            display_mask.as_slice()
+        };
         let size = presentation
             .size
             .or_else(|| crate::ComponentDefaults::current(ui).size)
@@ -927,7 +888,7 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
         measure: bool,
         visible: &[bool],
         padding: Margin,
-        presentation: Option<&TablePresentation<'_, Row>>,
+        presentation: Option<&TablePresentation<'_, Row, Key>>,
         select: impl FnOnce(&mut Ui, &mut TableState<Key>),
     ) -> Vec<f32> {
         if self.selectable {
@@ -1102,7 +1063,7 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
             selection.row_control(ui, "Select page", false, &mut all);
             return;
         }
-        let changed = checkbox_mixed(ui, "", &mut all, mixed)
+        let changed = checkbox_with(ui, "", &mut all, mixed, crate::CheckboxStyle::default())
             .accessible_name("Select page")
             .changed();
         if changed {

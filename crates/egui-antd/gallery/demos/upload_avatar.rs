@@ -49,7 +49,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 enabled: true,
                 options: UploadOptions::default(),
             };
-            let response = upload.show_view(
+            let response = upload.show_with(
                 ui,
                 UploadView::Pictures {
                     label: "Upload",

@@ -3,11 +3,11 @@ use egui_antd::{
     Button, CheckboxOption, ColorPickerOptions, FormAction, FormEvent, FormIssue, FormLayout,
     FormLayoutOptions, FormPathEditor, FormPathSegment, FormPathState, FormValue,
     InputNumberFieldOptions, InputStatus, OptionItem, RadioButtonItem, RadioButtonOptions,
-    SelectOptions, SelectPresentation, SliderMark, SliderOptions, TextKind, Theme, Upload,
-    UploadAction, UploadFile, UploadOptions, UploadPictureLayout, UploadStatus, UploadView,
+    SelectMode, SelectOptions, SelectPresentation, SliderMark, SliderOptions, TextKind, Theme,
+    Upload, UploadAction, UploadFile, UploadOptions, UploadPictureLayout, UploadStatus, UploadView,
     UploadViewOptions, checkbox_group, color_picker_optional, form_field_with,
-    form_paths_with_actions, input_number_field, radio, radio_buttons, rate_with, select_inline,
-    select_multiple_inline, slider_with, switch, typography,
+    form_paths_with_actions, input_number_field, radio, radio_buttons, rate_with, select_with,
+    slider_with, switch, typography,
 };
 
 use FormPathSegment::Key;
@@ -40,10 +40,10 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
         &mut state,
         layout,
         |ui, editor| {
-            form_field_with(ui, "Plain Text", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Plain Text", false, &[], layout, None, |ui, _, _| {
                 typography(ui, TextKind::Body, "China");
             });
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Select", &[Key("select")], &[require_country]),
                 |ui, field, status, value| {
@@ -52,26 +52,27 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         enabled: true,
                     });
                     let mut picked = read_choice(value, &["china", "usa"]);
-                    let response = select_inline(
+                    let response = select_with(
                         ui,
                         field,
                         "Please select a country",
                         &countries,
-                        &mut picked,
+                        SelectMode::Single(&mut picked),
                         SelectOptions {
+                            show_label: false,
+                            presentation: SelectPresentation {
+                                status,
+                                field_width: Some(layout.input_width),
+                                ..Default::default()
+                            },
                             placeholder: "Please select a country",
-                            ..Default::default()
-                        },
-                        SelectPresentation {
-                            status,
-                            field_width: Some(layout.input_width),
                             ..Default::default()
                         },
                     );
                     choice_change(&response, picked, &["china", "usa"])
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(
                     id,
@@ -89,19 +90,20 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                         .into_iter()
                         .filter_map(|entry| names.iter().position(|value| *value == entry))
                         .collect();
-                    let response = select_multiple_inline(
+                    let response = select_with(
                         ui,
                         field,
                         "Please select favourite colors",
                         &options,
-                        &mut picked,
+                        SelectMode::Multiple(&mut picked),
                         SelectOptions {
+                            show_label: false,
+                            presentation: SelectPresentation {
+                                status,
+                                field_width: Some(layout.input_width),
+                                ..Default::default()
+                            },
                             placeholder: "Please select favourite colors",
-                            ..Default::default()
-                        },
-                        SelectPresentation {
-                            status,
-                            field_width: Some(layout.input_width),
                             ..Default::default()
                         },
                     );
@@ -111,7 +113,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "InputNumber", &[Key("input-number")], &[]),
                 |ui, _, _, value| {
@@ -138,7 +140,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Switch", &[Key("switch")], &[]),
                 |ui, _, _, value| {
@@ -148,7 +150,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Slider", &[Key("slider")], &[]),
                 |ui, _, _, value| {
@@ -186,7 +188,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 if !buttons {
                     field.rules = &[];
                 }
-                editor.field_with(ui, field, |ui, id, _, value| {
+                editor.field(ui, field, |ui, id, _, value| {
                     let values = ["a", "b", "c"];
                     let labels = ["item 1", "item 2", "item 3"];
                     let mut picked = read_choice(value, &values).unwrap_or(usize::MAX);
@@ -212,7 +214,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     )
                 });
             }
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Checkbox.Group", &[Key("checkbox-group")], &[]),
                 |ui, id, _, value| {
@@ -251,7 +253,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     (response, change)
                 },
             );
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "Rate", &[Key("rate")], &[]),
                 |ui, _, _, value| {
@@ -263,7 +265,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
             upload_field(ui, editor, id, "Upload", false);
             upload_field(ui, editor, id, "Dragger", true);
-            editor.field_with(
+            editor.field(
                 ui,
                 super::field(id, "ColorPicker", &[Key("color-picker")], &[require_color]),
                 |ui, _, _, value| {
@@ -294,7 +296,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             );
         },
         |ui, enabled| {
-            form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let submit = ui.add(Button::primary("Submit").enabled(enabled)).clicked();
@@ -336,7 +338,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
 /// Bind each upload's emitted file list. Example: dropping an attachment stores it on Dragger.
 fn upload_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, label: &str, dragger: bool) {
     let path = [Key(if dragger { "dragger" } else { "upload" })];
-    editor.field_with(
+    editor.field(
         ui,
         super::field(id, label, &path, &[]),
         |ui, id, _, value| {
@@ -370,7 +372,7 @@ fn upload_field(ui: &mut Ui, editor: &mut FormPathEditor<'_>, id: Id, label: &st
                     }
                 };
                 let action = upload
-                    .show_view(ui, view, UploadViewOptions::default())
+                    .show_with(ui, view, UploadViewOptions::default())
                     .action;
                 if !dragger {
                     typography(

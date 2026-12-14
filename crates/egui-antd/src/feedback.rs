@@ -1173,6 +1173,7 @@ impl Feedback {
     ) {
         self.notification_with(
             ctx,
+            None,
             status,
             title,
             detail,
@@ -1180,48 +1181,17 @@ impl Feedback {
                 placement: self.options.notification_placement,
                 ..Default::default()
             },
-        );
-    }
-
-    /// Queue a notification with placement and lifetime overrides.
-    pub fn notification_with(
-        &mut self,
-        ctx: &Context,
-        status: Status,
-        title: impl Into<String>,
-        detail: impl Into<String>,
-        options: NotificationOptions,
-    ) {
-        self.notification_with_key(ctx, None, status, title, detail, options);
-    }
-
-    /// Display or update a detailed notice. Example: reuse a key to update progress without stacking a second card.
-    pub fn notification_with_key(
-        &mut self,
-        ctx: &Context,
-        key: Option<Id>,
-        status: Status,
-        title: impl Into<String>,
-        detail: impl Into<String>,
-        options: NotificationOptions,
-    ) {
-        self.push_notification(
-            ctx,
-            key,
-            status,
-            title.into(),
-            detail.into(),
-            options,
             NotificationPresentation::default(),
         );
     }
 
-    /// Open a keyed notification that supports custom icons, action buttons and events.
-    /// Example: a button at index zero reports `FeedbackEventKind::Action(0)`.
-    pub fn notification_presented(
+    /// Display or update a detailed notice. Example: reuse a key to update progress without stacking a second card.
+    /// `presentation` styles the card, icon and close control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn notification_with(
         &mut self,
         ctx: &Context,
-        key: Id,
+        key: Option<Id>,
         status: Status,
         title: impl Into<String>,
         detail: impl Into<String>,
@@ -1230,7 +1200,7 @@ impl Feedback {
     ) {
         self.push_notification(
             ctx,
-            Some(key),
+            key,
             status,
             title.into(),
             detail.into(),

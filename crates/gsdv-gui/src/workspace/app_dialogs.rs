@@ -1497,18 +1497,19 @@ fn dialog_choice(
         })
         .collect();
     let mut value = labels.iter().position(|&label| label == current);
-    let response = egui_antd::select_inline(
+    let response = egui_antd::select_with(
         ui,
         ui.make_persistent_id(key),
         label,
         &choices,
-        &mut value,
+        egui_antd::SelectMode::Single(&mut value),
         egui_antd::SelectOptions {
+            show_label: false,
+            presentation: egui_antd::SelectPresentation {
+                field_width: Some(ui.available_width()),
+                ..Default::default()
+            },
             placeholder: current,
-            ..Default::default()
-        },
-        egui_antd::SelectPresentation {
-            field_width: Some(ui.available_width()),
             ..Default::default()
         },
     );
@@ -1855,15 +1856,18 @@ fn settings_select<T: Copy + PartialEq>(
         })
         .collect();
     let mut selected = choices.iter().position(|choice| choice == value);
-    let response = egui_antd::select_inline(
+    let response = egui_antd::select_with(
         ui,
         ui.make_persistent_id(id),
         label,
         &options,
-        &mut selected,
-        Default::default(),
-        egui_antd::SelectPresentation {
-            field_width: Some(180.0),
+        egui_antd::SelectMode::Single(&mut selected),
+        egui_antd::SelectOptions {
+            show_label: false,
+            presentation: egui_antd::SelectPresentation {
+                field_width: Some(180.0),
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
@@ -2848,6 +2852,8 @@ fn font_picker_popup(
             placement: egui::RectAlign::BOTTOM_START,
             arrow: false,
         },
+        egui_antd::PopupBehavior::default(),
+        None,
         |ui| {
             ui.set_width((width - 24.0).max(120.0));
             content(ui)

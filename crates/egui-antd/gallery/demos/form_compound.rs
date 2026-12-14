@@ -1,9 +1,9 @@
 use egui::{Id, Ui};
 use egui_antd::{
     Button, ButtonVariant, FormAction, FormEvent, FormIssue, FormLayout, FormLayoutOptions,
-    FormPathEditor, FormPathRule, FormPathSegment, FormPathState, FormValue, Input, OptionItem,
-    SelectOptions, SelectPresentation, SpaceCompactOptions, TextKind, form_field_with,
-    form_field_with_messages, form_paths_with_actions, select_inline, space_compact, tooltip,
+    FormPathEditor, FormPathFieldOptions, FormPathRule, FormPathSegment, FormPathState, FormValue,
+    Input, OptionItem, SelectMode, SelectOptions, SelectPresentation, SpaceCompactOptions,
+    TextKind, form_field_with, form_paths_with_actions, select_with, space_compact, tooltip,
     typography,
 };
 
@@ -31,7 +31,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
         &mut state,
         layout,
         |ui, editor| {
-            form_field_with(ui, "Username", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "Username", false, &[], layout, None, |ui, _, _| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     text_field(
@@ -58,43 +58,52 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                 .iter()
                 .map(|issue| (issue.status, issue.message.as_str()))
                 .collect();
-            form_field_with_messages(ui, "Address", false, &messages, layout, None, |ui, _, _| {
+            form_field_with(ui, "Address", false, &messages, layout, None, |ui, _, _| {
                 space_compact(ui, 2, SpaceCompactOptions::default(), |index, ui| {
                     if index == 0 {
                         let path = [Key("address"), Key("province")];
                         let mut field = super::field(province_id, "", &path, &[province_required]);
                         field.required = false;
-                        editor.field_without_item(ui, field, |ui, _, status, value| {
-                            let choices = ["Zhejiang", "Jiangsu"].map(|label| OptionItem {
-                                label,
-                                enabled: true,
-                            });
-                            let mut selected = choices.iter().position(|item| {
-                                value.and_then(FormValue::as_text) == Some(item.label)
-                            });
-                            let response = select_inline(
-                                ui,
-                                id.with("province select"),
-                                "Select province",
-                                &choices,
-                                &mut selected,
-                                SelectOptions {
-                                    placeholder: "Select province",
-                                    ..Default::default()
-                                },
-                                SelectPresentation {
-                                    status,
-                                    field_width: Some(211.0),
-                                    ..Default::default()
-                                },
-                            );
-                            let change = response.changed().then(|| {
-                                selected.map_or(FormValue::Null, |index| {
-                                    FormValue::Text(choices[index].label.into())
-                                })
-                            });
-                            (response, change)
-                        });
+                        editor.field_with(
+                            ui,
+                            field,
+                            FormPathFieldOptions {
+                                item: false,
+                                ..Default::default()
+                            },
+                            |ui, _, status, value| {
+                                let choices = ["Zhejiang", "Jiangsu"].map(|label| OptionItem {
+                                    label,
+                                    enabled: true,
+                                });
+                                let mut selected = choices.iter().position(|item| {
+                                    value.and_then(FormValue::as_text) == Some(item.label)
+                                });
+                                let response = select_with(
+                                    ui,
+                                    id.with("province select"),
+                                    "Select province",
+                                    &choices,
+                                    SelectMode::Single(&mut selected),
+                                    SelectOptions {
+                                        show_label: false,
+                                        presentation: SelectPresentation {
+                                            status,
+                                            field_width: Some(211.0),
+                                            ..Default::default()
+                                        },
+                                        placeholder: "Select province",
+                                        ..Default::default()
+                                    },
+                                );
+                                let change = response.changed().then(|| {
+                                    selected.map_or(FormValue::Null, |index| {
+                                        FormValue::Text(choices[index].label.into())
+                                    })
+                                });
+                                (response, change)
+                            },
+                        );
                     } else {
                         text_field(
                             ui,
@@ -109,7 +118,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
                     }
                 });
             });
-            form_field_with(ui, "BirthDate", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "BirthDate", false, &[], layout, None, |ui, _, _| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (label, name, rule) in [
@@ -131,7 +140,7 @@ pub(super) fn show(ui: &mut Ui, id: Id) {
             });
         },
         |ui, enabled| {
-            form_field_with(ui, "", false, None, layout, |ui, _, _| {
+            form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                 ui.add(Button::primary("Submit").enabled(enabled))
                     .clicked()
                     .then_some(FormAction::Submit)
@@ -198,9 +207,25 @@ fn text_field(
         (response, changed)
     };
     if show_message {
-        editor.field_with_layout(ui, field, FormLayoutOptions::default(), control);
+        editor.field_with(
+            ui,
+            field,
+            FormPathFieldOptions {
+                layout: Some(FormLayoutOptions::default()),
+                ..Default::default()
+            },
+            control,
+        );
     } else {
-        editor.field_without_item(ui, field, control);
+        editor.field_with(
+            ui,
+            field,
+            FormPathFieldOptions {
+                item: false,
+                ..Default::default()
+            },
+            control,
+        );
     }
 }
 

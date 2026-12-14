@@ -6,7 +6,6 @@ use egui_antd::{
     BreadcrumbItem, BreadcrumbMenuItem, BreadcrumbOptions, BreadcrumbRender,
     BreadcrumbRenderTarget, BreadcrumbSeparator, BreadcrumbSeparatorPaint, DropdownItem,
     DropdownOpenChange, DropdownOpenSource, DropdownTrigger, breadcrumb_with,
-    breadcrumb_with_render,
 };
 use egui_kittest::{
     Harness,
@@ -55,7 +54,7 @@ fn harness() -> Harness<'static, State> {
             |ui, state: &mut State| {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                if let Some(next) = breadcrumb_with_render(
+                if let Some(next) = breadcrumb_with(
                     ui,
                     ITEMS,
                     BreadcrumbOptions {
@@ -263,6 +262,7 @@ fn breadcrumb_painted_separators_and_per_item_dropdown_props() {
                         separator: "",
                         ..Default::default()
                     },
+                    |_| None,
                 ) {
                     if let BreadcrumbEvent::Dropdown { changes, .. } = &event
                         && let Some(change) = changes.open_change

@@ -223,17 +223,17 @@ impl ProgressPresentation<'_> {
 
 /// Show task completion. Example: `progress(ui, 0.68)`.
 pub fn progress(ui: &mut Ui, fraction: f32) -> Response {
-    progress_with(ui, fraction, ProgressOptions::default())
-}
-
-/// Render and label a task completion fraction. Example: use `ProgressStyle::Circle` for a ring.
-pub fn progress_with(ui: &mut Ui, fraction: f32, options: ProgressOptions) -> Response {
-    progress_with_presentation(ui, fraction, options, ProgressPresentation::default())
+    progress_with(
+        ui,
+        fraction,
+        ProgressOptions::default(),
+        ProgressPresentation::default(),
+    )
 }
 
 /// Render Progress with status segments and configurable label placement.
 /// Example: use InnerCenter to paint a percentage inside the track.
-pub fn progress_with_presentation(
+pub fn progress_with(
     ui: &mut Ui,
     fraction: f32,
     options: ProgressOptions,

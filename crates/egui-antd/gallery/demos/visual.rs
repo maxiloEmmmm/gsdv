@@ -3,15 +3,16 @@ use egui::{
     TextureHandle, Ui, emath::RectAlign, vec2,
 };
 use egui_antd::{
-    AlertLoopOptions, AlertOptions, BadgeContent, BadgeOptions, BadgeStatus, Button, DialogAction,
-    DialogFooter, DialogOptions, DrawerPlacement, Feedback, Icon, NoticePlacement,
-    NotificationOptions, PopconfirmOptions, PopupOptions, PopupTrigger, ProgressOptions,
-    ProgressStatus, ProgressStyle, QrCode, Size, Status, TagOptions, TagVariant, TextKind, Theme,
-    TourOptions, TourStep, affix, alert, alert_controlled, alert_loop_banner, alert_with, avatar,
-    badge, badge_on, badge_with, border_beam, card, checkable_tag, descriptions, divider, drawer,
-    empty, grid, icon, image, layout, modal, modal_with, popconfirm, popconfirm_with, popover,
-    popover_on, progress, progress_with, result, space, spin, statistic, tag, tag_with, timeline,
-    tooltip, tooltip_with, tour_with, typography, watermark,
+    AlertLoopOptions, AlertOptions, BadgeContent, BadgeOptions, BadgeStatus, Button,
+    ComponentDefaults, DialogAction, DialogFooter, DialogOptions, DrawerPlacement, Feedback, Icon,
+    ListyViewport, NoticePlacement, NotificationOptions, PopconfirmOptions, PopupBehavior,
+    PopupOptions, PopupTrigger, ProgressOptions, ProgressStatus, ProgressStyle, QrCode, Size,
+    Status, TagOptions, TagPresentation, TagVariant, TextKind, Theme, TourOptions, TourStep, affix,
+    alert, alert_controlled, alert_loop_banner, alert_with, avatar, badge, badge_on, badge_with,
+    border_beam, card, checkable_tag, descriptions, divider, drawer, empty, grid, icon, image,
+    layout, modal, modal_with, popconfirm, popconfirm_with, popover, popover_on, progress, result,
+    space, spin, statistic, tag, tag_with, timeline, tooltip, tooltip_with, tour_with, typography,
+    watermark,
 };
 
 #[path = "anchored_examples.rs"]
@@ -1025,6 +1026,7 @@ fn descriptions_demo(ui: &mut Ui, id: Id) {
             responsive_columns: &[(0.0, 1), (576.0, 2), (768.0, 3)],
             ..Default::default()
         },
+        &mut [],
     );
     if ui
         .data(|data| data.get_temp::<bool>(edit_id))
@@ -1044,12 +1046,13 @@ fn descriptions_demo(ui: &mut Ui, id: Id) {
             size: Size::Small,
             ..Default::default()
         },
+        &mut [],
     );
     ui.add_space(14.0);
     let mut control = |ui: &mut Ui| {
         ui.add(Button::new("Inspect access"));
     };
-    egui_antd::descriptions_with_nodes(
+    egui_antd::descriptions_with(
         ui,
         id.with("custom"),
         &[DescriptionItem::new("Permissions", "")],
@@ -1197,6 +1200,7 @@ fn dialog_demo(ui: &mut Ui, id: Id, state: &mut DemoState, side: bool) {
                     "Confirm the visibility change for North Studio.",
                 );
             },
+            None,
         ) && result.action == Some(DialogAction::Confirm)
         {
             state.count += 1;
@@ -1388,7 +1392,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
     use egui_antd::{
         ImageContent, ImageGroupOptions, ImageOptions, ImagePreviewItem, ImagePreviewPresentation,
         ImageSource, ImageToolbarAction, ImageToolbarInfo, ImageTransformEvent, ImageViewerOptions,
-        image_content, image_preview_group_presented, image_with, take_image_transform_events,
+        image_content, image_preview_group_with, image_with, take_image_transform_events,
     };
     let texture = ui
         .data(|data| data.get_temp::<TextureHandle>(id.with("image")))
@@ -1464,7 +1468,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
         })
         .inner
     };
-    image_preview_group_presented(
+    image_preview_group_with(
         ui,
         id.with("preview-group"),
         &[
@@ -1520,6 +1524,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
                 },
                 ..Default::default()
             },
+            ImagePreviewPresentation::default(),
         );
         state.alternate = open;
         let passive = ImageOptions {
@@ -1543,6 +1548,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
             },
             &mut passive_preview,
             passive,
+            ImagePreviewPresentation::default(),
         );
         image_content(
             ui,
@@ -1556,6 +1562,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
             },
             &mut passive_preview,
             passive,
+            ImagePreviewPresentation::default(),
         );
     });
     image_cover_demo(ui, id, texture.id());
@@ -1583,7 +1590,7 @@ fn image_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
 fn image_cover_demo(ui: &mut Ui, id: Id, texture: egui::TextureId) {
     use egui_antd::{
         IconColors, IconStyle, ImageCover, ImageCoverPlacement, ImageOptions, ImagePreviewItem,
-        ImagePreviewPresentation, OfficialIcon, ThemeMetrics, image_presented,
+        ImagePreviewPresentation, OfficialIcon, ThemeMetrics, image_with,
     };
 
     ui.horizontal(|ui| {
@@ -1637,7 +1644,7 @@ fn image_cover_demo(ui: &mut Ui, id: Id, texture: egui::TextureId) {
                     Color32::WHITE,
                 );
             };
-            image_presented(
+            image_with(
                 ui,
                 image_id,
                 ImagePreviewItem {
@@ -1731,7 +1738,7 @@ fn layout_demo(ui: &mut Ui) {
     );
     let id = ui.scope_id().with("responsive sider");
     let mut collapsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-    egui_antd::layout_sider_configured(
+    egui_antd::layout_sider_with(
         ui,
         &mut collapsed,
         124.0,
@@ -1795,9 +1802,12 @@ fn layout_demo(ui: &mut Ui) {
             collapsible: true,
             ..Default::default()
         },
-        egui_antd::SiderTrigger::Custom {
-            names: ["Hide panel", "Show panel"],
-            draw: &mut draw_trigger,
+        egui_antd::LayoutSiderBehavior {
+            trigger: egui_antd::SiderTrigger::Custom {
+                names: ["Hide panel", "Show panel"],
+                draw: &mut draw_trigger,
+            },
+            ..Default::default()
         },
         |ui| {
             egui_antd::paint_text(ui, "Navigation", FontId::proportional(14.0), Color32::WHITE);
@@ -2045,16 +2055,18 @@ fn listy_demo(ui: &mut Ui, id: Id) {
             scroll_to: jump.then_some(5000.0 * 46.0),
             ..Default::default()
         },
+        egui_antd::ListyViewport::default(),
         |ui, index| {
             typography(ui, TextKind::Body, format!("Activity {:05}", index + 1));
         },
-    );
+    )
+    .y;
 }
 
 /// Show contacts under sticky alphabet headings. Example: scrolling from Aaron into Bella replaces A with B.
 fn listy_contacts(ui: &mut Ui, id: Id) {
     use egui_antd::{
-        AvatarItem, AvatarOptions, AvatarSize, ListyGroup, ListyOptions, avatar_with, listy_grouped,
+        AvatarItem, AvatarOptions, AvatarSize, ListyGroup, ListyOptions, avatar_with, listy_with,
     };
 
     let names = [
@@ -2085,7 +2097,7 @@ fn listy_contacts(ui: &mut Ui, id: Id) {
         title: groups[index],
     });
     let colors = [0xf56a00_u32, 0x7265e6, 0xffbf00, 0x00a2ae, 0x87d068];
-    listy_grouped(
+    listy_with(
         ui,
         id,
         names.len(),
@@ -2094,8 +2106,11 @@ fn listy_contacts(ui: &mut Ui, id: Id) {
             row_height: 49.0,
             ..Default::default()
         },
-        &headings,
-        true,
+        ListyViewport {
+            groups: &headings,
+            sticky: true,
+            ..Default::default()
+        },
         |ui, index| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -2115,7 +2130,8 @@ fn listy_contacts(ui: &mut Ui, id: Id) {
                 typography(ui, TextKind::Body, names[index]);
             });
         },
-    );
+    )
+    .y;
 }
 
 /// Show responsive Masonry. Example: a 740-point viewport shows two columns with 12-point gaps.
@@ -2210,6 +2226,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
         if ui.add(Button::new("Show sync progress")).clicked() {
             state.feedback.notification_with(
                 ui.ctx(),
+                None,
                 Status::Info,
                 "Workspace is syncing",
                 "New changes will appear here after the next refresh.",
@@ -2218,11 +2235,13 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
                     show_progress: true,
                     ..Default::default()
                 },
+                NotificationPresentation::default(),
             );
         }
         if ui.add(Button::new("Show persistent notice")).clicked() {
             state.feedback.notification_with(
                 ui.ctx(),
+                None,
                 Status::Warning,
                 "Review needed",
                 "Dismiss this notification when you are done.",
@@ -2231,13 +2250,14 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
                     duration: None,
                     ..Default::default()
                 },
+                NotificationPresentation::default(),
             );
         }
     }
     let update_key = id.with("feedback update");
     if ui.add(Button::new("Start update")).clicked() {
         if notification {
-            state.feedback.notification_with_key(
+            state.feedback.notification_with(
                 ui.ctx(),
                 Some(update_key),
                 Status::Info,
@@ -2247,6 +2267,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
                     duration: None,
                     ..Default::default()
                 },
+                NotificationPresentation::default(),
             );
         } else {
             state.feedback.message_with(
@@ -2264,7 +2285,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
     }
     if ui.add(Button::new("Resolve update")).clicked() {
         if notification {
-            state.feedback.notification_with_key(
+            state.feedback.notification_with(
                 ui.ctx(),
                 Some(update_key),
                 Status::Success,
@@ -2274,6 +2295,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
                     duration: None,
                     ..Default::default()
                 },
+                NotificationPresentation::default(),
             );
         } else {
             state.feedback.message_with(
@@ -2323,6 +2345,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
             if notification {
                 state.feedback.notification_with(
                     ui.ctx(),
+                    None,
                     Status::Info,
                     title,
                     "Hover to expand notifications.",
@@ -2330,6 +2353,7 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
                         duration: None,
                         ..Default::default()
                     },
+                    NotificationPresentation::default(),
                 );
             } else {
                 state.feedback.message_with(
@@ -2382,9 +2406,9 @@ fn feedback_demo(ui: &mut Ui, id: Id, state: &mut DemoState, notification: bool)
         }
     }
     if notification && ui.add(Button::new("Show notice actions")).clicked() {
-        state.feedback.notification_presented(
+        state.feedback.notification_with(
             ui.ctx(),
-            action_key,
+            Some(action_key),
             Status::Info,
             "Review ready",
             "Open the review or dismiss this notification.",
@@ -2553,13 +2577,15 @@ fn popover_demo(ui: &mut Ui) {
             trigger: PopupTrigger::Click,
             ..Default::default()
         },
+        PopupBehavior::default(),
+        None,
         |ui| {
             typography(ui, TextKind::Strong, "Review details");
             typography(ui, TextKind::Body, "The draft is awaiting approval.");
         },
     );
     let hover = ui.add(Button::new("Inspect"));
-    egui_antd::popover_with_behavior(
+    egui_antd::popover_on(
         ui,
         &hover,
         PopupOptions {
@@ -2584,7 +2610,7 @@ fn popover_demo(ui: &mut Ui) {
 fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
     use egui_antd::{
         ProgressGap, ProgressInfoPosition, ProgressLineCap, ProgressPresentation, ProgressStop,
-        ProgressSuccess, progress_with_presentation,
+        ProgressSuccess, progress_with,
     };
 
     progress(ui, state.fraction);
@@ -2597,6 +2623,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
             show_info: false,
             ..Default::default()
         },
+        ProgressPresentation::default(),
     );
     ui.horizontal(|ui| {
         progress_with(
@@ -2608,6 +2635,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
                 stroke_width: 6.0,
                 ..Default::default()
             },
+            ProgressPresentation::default(),
         );
         progress_with(
             ui,
@@ -2619,6 +2647,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
                 stroke_width: 6.0,
                 ..Default::default()
             },
+            ProgressPresentation::default(),
         );
     });
     if ui.add(Button::new("Advance progress")).clicked() {
@@ -2629,7 +2658,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
         TextKind::Body,
         format!("Progress: {}%", (100.0 * state.fraction).round()),
     );
-    progress_with_presentation(
+    progress_with(
         ui,
         state.fraction,
         ProgressOptions {
@@ -2648,7 +2677,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
     );
     ui.horizontal(|ui| {
         for style in [ProgressStyle::Circle, ProgressStyle::Dashboard] {
-            progress_with_presentation(
+            progress_with(
                 ui,
                 state.fraction,
                 ProgressOptions {
@@ -2687,7 +2716,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
         gradient: &gradient,
         ..Default::default()
     };
-    progress_with_presentation(
+    progress_with(
         ui,
         state.fraction,
         ProgressOptions {
@@ -2697,7 +2726,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
         presentation,
     );
     ui.horizontal(|ui| {
-        progress_with_presentation(
+        progress_with(
             ui,
             state.fraction,
             ProgressOptions {
@@ -2708,7 +2737,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
             },
             presentation,
         );
-        progress_with_presentation(
+        progress_with(
             ui,
             state.fraction,
             ProgressOptions {
@@ -2733,7 +2762,7 @@ fn progress_demo(ui: &mut Ui, state: &mut DemoState) {
             ("Square", ProgressLineCap::Square),
         ] {
             ui.vertical(|ui| {
-                let progress = progress_with_presentation(
+                let progress = progress_with(
                     ui,
                     0.75,
                     ProgressOptions {
@@ -2790,6 +2819,8 @@ fn qr_code_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
                         refresh: true,
                         ..Default::default()
                     },
+                    None,
+                    None,
                 );
                 if response.changed() {
                     state.alternate = true;
@@ -2805,7 +2836,7 @@ fn qr_code_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
             ui.data_mut(|data| data.insert_temp(id.with("qr-icon"), code.clone()));
             Some(code)
         }) {
-            badge.show_with_icon(
+            badge.show_with(
                 ui,
                 160.0,
                 QrCodeOptions::default(),
@@ -2814,6 +2845,7 @@ fn qr_code_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
                     size: 40.0,
                     color: Some(Theme::current(ui).primary.normal),
                 }),
+                None,
             );
         }
     }
@@ -3125,7 +3157,7 @@ fn spin_demo(ui: &mut Ui, state: &mut DemoState) {
     if switch(ui, "Custom Spin sizes", &mut custom_tokens).changed() {
         ui.data_mut(|data| data.insert_temp(tokens_id, custom_tokens));
     }
-    ConfigProvider::new(Theme::current(ui)).show_with_tokens(
+    ConfigProvider::new(Theme::current(ui)).show_with(
         ui,
         ThemeMetrics::current(ui),
         ComponentTokens {
@@ -3136,6 +3168,7 @@ fn spin_demo(ui: &mut Ui, state: &mut DemoState) {
             }),
             ..Default::default()
         },
+        ComponentDefaults::default(),
         |ui| {
             ui.horizontal(|ui| {
                 for (size, description) in [
@@ -3209,13 +3242,13 @@ fn spin_demo(ui: &mut Ui, state: &mut DemoState) {
 
 /// Show drag-resizable panels and current split as a percentage.
 fn splitter_demo(ui: &mut Ui, state: &mut DemoState) {
-    use egui_antd::{SplitterEventKind, SplitterPresentation, splitter_presented};
+    use egui_antd::{SplitterEventKind, SplitterPresentation, splitter_with};
 
     let mut reset = false;
     let mut observe = |event: egui_antd::SplitterEvent| {
         reset |= event.kind == SplitterEventKind::DraggerDoubleClick;
     };
-    splitter_presented(
+    splitter_with(
         ui,
         &mut state.fraction,
         115.0,
@@ -3286,12 +3319,13 @@ fn splitter_demo(ui: &mut Ui, state: &mut DemoState) {
             ..Default::default()
         },
     ];
-    egui_antd::splitter_panels_with_collapse(
+    egui_antd::splitter_panels_with(
         ui,
         &mut panels,
         108.0,
         Default::default(),
         &collapse,
+        egui_antd::SplitterPresentation::default(),
         |index, ui| {
             let theme = Theme::current(ui);
             let colors = [
@@ -3543,6 +3577,7 @@ fn tag_demo(ui: &mut Ui, state: &mut DemoState) {
                 accent: Some(&Theme::LIGHT.primary),
                 ..Default::default()
             },
+            TagPresentation::default(),
         );
         if !state.dismissed {
             state.dismissed = tag(ui, "Draft", None, true);
@@ -3552,7 +3587,7 @@ fn tag_demo(ui: &mut Ui, state: &mut DemoState) {
         typography(ui, TextKind::Body, "Draft tag removed");
     }
     checkable_tag(ui, "Design", &mut state.alternate);
-    egui_antd::tag_presented(
+    egui_antd::tag_with(
         ui,
         "Ant Design",
         TagOptions {
@@ -3610,7 +3645,7 @@ fn tag_demo(ui: &mut Ui, state: &mut DemoState) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (label, preset) in PRESET_COLORS {
-                egui_antd::tag_presented(
+                egui_antd::tag_with(
                     ui,
                     label,
                     TagOptions {
@@ -3787,6 +3822,8 @@ fn tooltip_demo(ui: &mut Ui) {
             placement: RectAlign::RIGHT,
             ..Default::default()
         },
+        PopupBehavior::default(),
+        None,
     );
 }
 
@@ -3852,6 +3889,7 @@ fn tour_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
             targets: &targets,
             ..Default::default()
         },
+        &[],
     );
     if started && state.tour_step.is_none() {
         state.dismissed = true;
@@ -4094,6 +4132,7 @@ fn watermark_demo(ui: &mut Ui, id: Id, state: &mut DemoState) {
                 ..Default::default()
             },
             watermark_panel,
+            None,
         );
     });
     if active == 1 && !modal_open {

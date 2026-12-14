@@ -10,8 +10,9 @@ use std::{env, fs, path::PathBuf};
 
 use egui::{Color32, Key, Modifiers, Rect, Role};
 use egui_antd::{
-    ConfigProvider, CustomIcon, IconColors, IconOptions, IconSprite, IconStyle, OfficialIcon,
-    Theme, ThemeMetrics, TwoToneColor, get_two_tone_color, set_two_tone_color,
+    ComponentDefaults, ComponentTokens, ConfigProvider, CustomIcon, IconColors, IconOptions,
+    IconSprite, IconStyle, OfficialIcon, Theme, ThemeMetrics, TwoToneColor, get_two_tone_color,
+    set_two_tone_color,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use image::RgbaImage;
@@ -298,12 +299,14 @@ fn icon_options_render_rotation_motion_and_two_tone_colors() {
             |ui, motion| {
                 ui.painter()
                     .rect_filled(ui.ctx().content_rect(), 0, Color32::WHITE);
-                ConfigProvider::new(Theme::LIGHT).show_with_metrics(
+                ConfigProvider::new(Theme::LIGHT).show_with(
                     ui,
                     ThemeMetrics {
                         motion: *motion,
                         ..ThemeMetrics::NORMAL
                     },
+                    ComponentTokens::current(ui),
+                    ComponentDefaults::default(),
                     |ui| {
                         ui.horizontal(|ui| {
                             let arrow =

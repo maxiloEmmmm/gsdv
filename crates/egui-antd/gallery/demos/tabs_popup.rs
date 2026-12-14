@@ -2,9 +2,10 @@ use std::{cell::Cell, collections::BTreeSet};
 
 use egui::{Align, Frame, Key, Layout, Margin, ScrollArea, Ui};
 use egui_antd::{
-    IconStyle, InlineMenuOptions, Input, MenuEntry, OfficialIcon, PopupTrigger, Size, TabBar,
-    TabEvent, TabItem, TabNode, TabReorder, TabsMore, TabsMorePopup, TabsOptions, TextKind, Theme,
-    ThemeMetrics, inline_menu_with, paint_text, tabs_with, typography,
+    IconStyle, InlineMenuOptions, Input, MenuEntry, MenuPresentation, OfficialIcon, PopupTrigger,
+    Size, TabBar, TabBarExtras, TabEvent, TabItem, TabNode, TabReorder, TabsMore, TabsMorePopup,
+    TabsOptions, TextKind, Theme, ThemeMetrics, inline_menu_with, paint_text, tabs_with,
+    typography,
 };
 
 /// Show the Ant Design search example. Example: search for Tab-29 and press Down then Enter.
@@ -37,6 +38,7 @@ pub(super) fn searchable_tabs(ui: &mut Ui) {
             },
             ..Default::default()
         },
+        TabBarExtras::default(),
         |ui, key| typography(ui, TextKind::Body, format!("Content of tab {}", &key[4..])),
     );
     if let Some(TabEvent::Select(key)) = event
@@ -86,6 +88,7 @@ pub(super) fn reorderable_tabs(ui: &mut Ui) {
             on_tab_reorder: Some(&on_reorder),
             ..Default::default()
         },
+        TabBarExtras::default(),
         |ui, key| typography(ui, TextKind::Body, format!("Content of Tab Pane {key}")),
     );
     if let Some(TabEvent::Select(key)) = event {
@@ -192,6 +195,7 @@ fn search_popup(ui: &mut Ui, popup: &mut TabsMorePopup<'_>, active: &str) {
                         indent: 16.0,
                         ..Default::default()
                     },
+                    MenuPresentation::default(),
                 )
             });
         if let Some(click) = result.inner.click {

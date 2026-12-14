@@ -12,10 +12,10 @@ mod transfer_tree;
 use egui::{Color32, Event, Key, Modifiers, Pos2, Role, Stroke, StrokeKind, Ui, vec2};
 use egui_antd::{
     Button, MultiSplitterOptions, Size, SplitterCollapseVisibility, SplitterOptions,
-    SplitterOrientation, SplitterPanel, SplitterPanelCollapse, TextKind, Theme, Transfer,
-    TransferFooter, TransferItem, TransferPagination, TransferPresentation, TransferRendering,
-    TransferSelectAllLabel, TransferSide, TransferState, splitter_panels,
-    splitter_panels_with_collapse, splitter_with, typography,
+    SplitterOrientation, SplitterPanel, SplitterPanelCollapse, SplitterPresentation, TextKind,
+    Theme, Transfer, TransferFooter, TransferItem, TransferPagination, TransferPresentation,
+    TransferRendering, TransferSelectAllLabel, TransferSide, TransferState, splitter_panels,
+    splitter_panels_with, splitter_with, typography,
 };
 use egui_kittest::{
     Harness,
@@ -180,9 +180,7 @@ fn splitter_mixed_sizes_and_panel_lifecycle() {
 #[test]
 fn splitter_observes_resize_collapse_double_click_and_custom_grip() {
     use SplitterEventKind::{Collapse, DraggerDoubleClick, Resize, ResizeEnd, ResizeStart};
-    use egui_antd::{
-        SplitterEvent, SplitterEventKind, SplitterPresentation, splitter_panels_presented,
-    };
+    use egui_antd::{SplitterEvent, SplitterEventKind, SplitterPresentation, splitter_panels_with};
 
     let panels = [SplitterPanel {
         fraction: 0.5,
@@ -197,7 +195,7 @@ fn splitter_observes_resize_collapse_double_click_and_custom_grip() {
             |ui, (panels, events, lazy): &mut ([SplitterPanel; 2], Vec<SplitterEvent>, bool)| {
                 let mut canvas = example_canvas(ui);
                 let mut observe = |event| events.push(event);
-                splitter_panels_presented(
+                splitter_panels_with(
                     &mut canvas,
                     panels,
                     160.0,
@@ -338,6 +336,7 @@ fn vertical_splitter_previews_then_commits_and_restores() {
                         always_show_collapse: true,
                         ..Default::default()
                     },
+                    SplitterPresentation::default(),
                     |ui| panel(ui, "First"),
                     |ui| panel(ui, "Second"),
                 );
@@ -547,12 +546,13 @@ fn multiple_splitter_collapses_each_authorized_edge_and_restores() {
                 let mut canvas = example_canvas(ui);
                 typography(&mut canvas, TextKind::Title, "Splitter");
                 canvas.add_space(15.0);
-                splitter_panels_with_collapse(
+                splitter_panels_with(
                     &mut canvas,
                     panels,
                     200.0,
                     MultiSplitterOptions::default(),
                     &collapse,
+                    SplitterPresentation::default(),
                     |index, ui| panel(ui, ["Panel 1", "Panel 2", "Panel 3"][index]),
                 );
             },
@@ -619,6 +619,7 @@ fn splitter_collapse_reverses_in_place_and_hands_off_to_dragging() {
                         minimum: [0.1, 0.0],
                         ..Default::default()
                     },
+                    SplitterPresentation::default(),
                     |ui| panel(ui, "First"),
                     |ui| panel(ui, "Second"),
                 );
@@ -834,7 +835,7 @@ fn transfer_basic_reports_scroll_and_description_search() {
                     one_way: false,
                     page_size: None,
                 }
-                .show_with_events(
+                .show_with(
                     &mut ui,
                     state,
                     TransferPresentation::default(),
@@ -843,6 +844,7 @@ fn transfer_basic_reports_scroll_and_description_search() {
                         ..Default::default()
                     },
                     None,
+                    [None, None],
                 );
                 for side in 0..2 {
                     scroll[side] |= events.scroll[side].is_some_and(|event| event.offset > 0.0);
@@ -998,7 +1000,7 @@ fn transfer_paginated_one_way_keeps_membership_when_disabled() {
                     one_way: *one_way,
                     page_size: None,
                 }
-                .show_with_events(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation {
@@ -1015,6 +1017,7 @@ fn transfer_paginated_one_way_keeps_membership_when_disabled() {
                         ..Default::default()
                     },
                     None,
+                    [None, None],
                 );
             },
             (initial, false, false),
@@ -1230,7 +1233,7 @@ fn transfer_presentation_controls_borders_actions_and_direction_filters() {
                     one_way: false,
                     page_size: None,
                 }
-                .show_presented(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation {
@@ -1246,7 +1249,11 @@ fn transfer_presentation_controls_borders_actions_and_direction_filters() {
                         }),
                         ..Default::default()
                     },
-                );
+                    TransferRendering::default(),
+                    None,
+                    [None, None],
+                )
+                .movement;
             },
             (state, false),
         );
@@ -1338,7 +1345,7 @@ fn transfer_custom_actions_paginate_and_report_scroll_position() {
                     one_way: false,
                     page_size: None,
                 }
-                .show_with_events(
+                .show_with(
                     &mut ui,
                     &mut state.0,
                     TransferPresentation {
@@ -1357,6 +1364,7 @@ fn transfer_custom_actions_paginate_and_report_scroll_position() {
                         ..Default::default()
                     },
                     None,
+                    [None, None],
                 );
                 for (last, event) in state.2.iter_mut().zip(events.scroll) {
                     if event.is_some() {
@@ -1471,7 +1479,7 @@ fn transfer_custom_rows_and_footers_keep_existing_interactions() {
                     one_way: false,
                     page_size: if *paginated { Some(10) } else { None },
                 }
-                .show_rendered(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation {
@@ -1487,7 +1495,10 @@ fn transfer_custom_rows_and_footers_keep_existing_interactions() {
                             draw: &mut draw_footer,
                         }),
                     },
-                );
+                    None,
+                    [None, None],
+                )
+                .movement;
             },
             (TransferState::default(), 0, None, false, false),
         );
@@ -1620,7 +1631,7 @@ fn transfer_select_all_labels_follow_filtered_and_paginated_selection() {
                     one_way: false,
                     page_size: bool::then_some(*paginate, 1),
                 }
-                .show_presented(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation {
@@ -1653,7 +1664,11 @@ fn transfer_select_all_labels_follow_filtered_and_paginated_selection() {
                         ],
                         ..Default::default()
                     },
-                );
+                    TransferRendering::default(),
+                    None,
+                    [None, None],
+                )
+                .movement;
             },
             (state, false, false, false),
         );
@@ -1770,7 +1785,7 @@ fn transfer_custom_list_reports_actions_and_virtualizes_large_data() {
                     one_way: false,
                     page_size: Some(10),
                 }
-                .show_with_events(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation {
@@ -1788,6 +1803,7 @@ fn transfer_custom_list_reports_actions_and_virtualizes_large_data() {
                         ..Default::default()
                     },
                     if *built_in { None } else { Some(&mut draw) },
+                    [None, None],
                 );
                 if output.movement.is_some()
                     || output.selection_changed.contains(&true)
@@ -1901,14 +1917,18 @@ fn transfer_empty_error_and_warning_status() {
                         one_way: false,
                         page_size: None,
                     }
-                    .show_presented(
+                    .show_with(
                         &mut ui,
                         &mut states[index],
                         TransferPresentation {
                             status,
                             ..Default::default()
                         },
-                    );
+                        TransferRendering::default(),
+                        None,
+                        [None, None],
+                    )
+                    .movement;
                     ui.add_space(16.0);
                 }
             },
@@ -1982,7 +2002,7 @@ fn transfer_applies_section_and_header_styles() {
                         one_way: false,
                         page_size: None,
                     }
-                    .show_rendered(
+                    .show_with(
                         &mut ui,
                         &mut states[index],
                         TransferPresentation {
@@ -2000,7 +2020,10 @@ fn transfer_applies_section_and_header_styles() {
                             section_size: Some(vec2(180.0, 208.0)),
                             ..Default::default()
                         },
-                    );
+                        None,
+                        [None, None],
+                    )
+                    .movement;
                     ui.add_space(24.0);
                 }
             },
@@ -2059,7 +2082,7 @@ fn transfer_target_order_follows_controlled_keys_and_moves() {
                     one_way: *one_way,
                     page_size: None,
                 }
-                .show_rendered(
+                .show_with(
                     &mut canvas,
                     state,
                     TransferPresentation::default(),
@@ -2067,7 +2090,10 @@ fn transfer_target_order_follows_controlled_keys_and_moves() {
                         section_size: Some(vec2(215.0, 300.0)),
                         ..Default::default()
                     },
-                );
+                    None,
+                    [None, None],
+                )
+                .movement;
             },
             (state, false),
         );

@@ -44,20 +44,28 @@ impl AppModal {
             ..options
         };
         egui_antd::with_popup_z_index(ctx, egui_antd::PopupType::Modal, self.z, || {
-            egui_antd::modal_with(ctx, self.id, &mut open, title, options, |ui| {
-                // The Ant header and body share their parent Ui. Resizing that parent
-                // rewinds its cursor into the header; allocate a separate bounded body.
-                let chrome = if title.is_empty() { 42.0 } else { 80.0 };
-                let height = (size.y.min(ctx.content_rect().height() - 16.0) - chrome).max(1.0);
-                let body_size = Vec2::new(ui.available_width(), height);
-                ui.allocate_ui_with_layout(body_size, Layout::top_down(Align::Min), |body| {
-                    body.set_min_size(body_size);
-                    if !self.active {
-                        body.disable();
-                    }
-                    content(body);
-                });
-            });
+            egui_antd::modal_with(
+                ctx,
+                self.id,
+                &mut open,
+                title,
+                options,
+                |ui| {
+                    // The Ant header and body share their parent Ui. Resizing that parent
+                    // rewinds its cursor into the header; allocate a separate bounded body.
+                    let chrome = if title.is_empty() { 42.0 } else { 80.0 };
+                    let height = (size.y.min(ctx.content_rect().height() - 16.0) - chrome).max(1.0);
+                    let body_size = Vec2::new(ui.available_width(), height);
+                    ui.allocate_ui_with_layout(body_size, Layout::top_down(Align::Min), |body| {
+                        body.set_min_size(body_size);
+                        if !self.active {
+                            body.disable();
+                        }
+                        content(body);
+                    });
+                },
+                None,
+            );
         });
         open
     }
@@ -133,7 +141,7 @@ impl GsdvGuiApp {
             egui_antd::PopupType::Drawer,
             self.overlay_z_index(id),
             || {
-                egui_antd::drawer_presented(
+                egui_antd::drawer_with(
                     ctx,
                     egui::Id::unique(("gsdv-drawer", id)),
                     &mut open,

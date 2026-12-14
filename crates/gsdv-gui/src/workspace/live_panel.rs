@@ -1626,6 +1626,7 @@ fn render_header(
                 size: Some(ant::Size::Small),
                 ..Default::default()
             },
+            ant::SegmentedPresentation::default(),
         );
         if response.changed() {
             out.command(PanelUiCommand::SetLayout {
@@ -2032,6 +2033,7 @@ fn render_progress(
                 show_info: fraction.is_some(),
                 ..Default::default()
             },
+            ant::ProgressPresentation::default(),
         );
     }
 }
@@ -2426,6 +2428,7 @@ fn render_steps(ui: &mut Ui, items: &[crate::workspace::panel::protocol::StepIte
                 size: ant::Size::Small,
                 ..Default::default()
             },
+            None,
         );
     });
 }

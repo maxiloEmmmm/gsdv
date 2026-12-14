@@ -2,8 +2,8 @@ use std::{env, fs, path::PathBuf, time::Duration};
 
 use egui::{Color32, Id, Ui};
 use egui_antd::{
-    Button, ButtonColor, ConfigProvider, Feedback, FeedbackEvent, FeedbackEventKind,
-    FeedbackOptions, IconPlacement, IconStyle, MessageOptions, NoticePlacement,
+    Button, ButtonColor, ComponentDefaults, ConfigProvider, Feedback, FeedbackEvent,
+    FeedbackEventKind, FeedbackOptions, IconPlacement, IconStyle, MessageOptions, NoticePlacement,
     NotificationOptions, NotificationPresentation, OfficialIcon, PresetColor, Status, Theme,
     divider, switch,
 };
@@ -20,7 +20,7 @@ fn notification_progress_uses_the_configured_gradient() {
 
     let mut harness = native(
         |ui, feedback: &mut Feedback| {
-            ConfigProvider::new(Theme::LIGHT).show_with_tokens(
+            ConfigProvider::new(Theme::LIGHT).show_with(
                 ui,
                 ThemeMetrics::NORMAL,
                 ComponentTokens {
@@ -33,14 +33,15 @@ fn notification_progress_uses_the_configured_gradient() {
                     }),
                     ..Default::default()
                 },
+                ComponentDefaults::default(),
                 |ui| {
                     if ui
                         .add(Button::primary("Show custom progress color"))
                         .clicked()
                     {
-                        feedback.notification_presented(
+                        feedback.notification_with(
                             ui.ctx(),
-                            Id::unique("notification gradient"),
+                            Some(Id::unique("notification gradient")),
                             Status::Info,
                             "Customize progress bar color",
                             "You can use component token to customize the progress bar color",
@@ -116,9 +117,9 @@ fn feedback_renders_native_semantic_styles() {
                                     },
                                 );
                             } else {
-                                feedback.notification_presented(
+                                feedback.notification_with(
                                     ui.ctx(),
-                                    key,
+                                    Some(key),
                                     status,
                                     TITLE,
                                     "This is a notification description.",
@@ -260,9 +261,9 @@ fn notifications_match_official_status_icons_and_hover_progress() {
                     [("Pause on hover", true), ("Don't pause on hover", false)]
                 {
                     if ui.add(Button::primary(label)).clicked() {
-                        state.notification_presented(
+                        state.notification_with(
                             ui.ctx(),
-                            Id::unique(label),
+                            Some(Id::unique(label)),
                             Status::Info,
                             TITLE,
                             BODY,
@@ -343,6 +344,7 @@ fn notifications_match_official_placements() {
                             {
                                 feedback.notification_with(
                                     ui.ctx(),
+                                    None,
                                     Status::Info,
                                     format!("Notification {name}"),
                                     if contextual {
@@ -354,6 +356,7 @@ fn notifications_match_official_placements() {
                                         placement,
                                         ..Default::default()
                                     },
+                                    NotificationPresentation::default(),
                                 );
                             }
                         }
@@ -410,9 +413,9 @@ fn notification_stack_can_change_while_notices_are_open() {
             });
             divider(ui, None);
             if ui.add(Button::primary(OPEN)).clicked() {
-                state.0.notification_presented(
+                state.0.notification_with(
                     ui.ctx(),
-                    Id::unique(ui.input(|input| input.time.to_bits())),
+                    Some(Id::unique(ui.input(|input| input.time.to_bits()))),
                     Status::Info,
                     TITLE,
                     STACK_BODY,
@@ -463,9 +466,9 @@ fn notification_max_count_evicts_across_placements_without_a_close_event() {
                     ("Third", NoticePlacement::BottomRight),
                 ] {
                     if ui.add(Button::new(name)).clicked() {
-                        state.0.notification_presented(
+                        state.0.notification_with(
                             ui.ctx(),
-                            Id::unique(name),
+                            Some(Id::unique(name)),
                             Status::Info,
                             format!("{name} notice"),
                             "Notification",
@@ -527,9 +530,9 @@ fn notifications_match_official_basic_duration_and_custom_icon() {
                     } else {
                         BODY
                     };
-                    state.0.notification_presented(
+                    state.0.notification_with(
                         ui.ctx(),
-                        Id::unique(demo),
+                        Some(Id::unique(demo)),
                         Status::Info,
                         TITLE,
                         detail,

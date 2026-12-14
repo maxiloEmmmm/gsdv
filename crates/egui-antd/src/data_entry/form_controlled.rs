@@ -17,8 +17,8 @@ pub use provider::{FormFieldChange, FormProvider, FormProviderEvent};
 #[path = "form_paths.rs"]
 mod paths;
 pub use paths::{
-    FormPathEditor, FormPathField, FormPathRule, FormPathSegment, FormPathState, FormValue,
-    form_paths, form_paths_with_actions,
+    FormPathEditor, FormPathField, FormPathFieldOptions, FormPathRule, FormPathSegment,
+    FormPathState, FormValue, form_paths, form_paths_with_actions,
 };
 
 use super::form::{
@@ -45,6 +45,17 @@ pub struct FormIssue {
     pub status: InputStatus,
     /// Message rendered under the field.
     pub message: String,
+}
+
+impl FormIssue {
+    /// Rank feedback for display, strongest first. Example: Error -> 0, Warning -> 1, Normal -> 2.
+    pub(super) fn severity(&self) -> u8 {
+        match self.status {
+            InputStatus::Error => 0,
+            InputStatus::Warning => 1,
+            InputStatus::Normal => 2,
+        }
+    }
 }
 
 /// A controlled string field within the caller's typed form model.
@@ -115,17 +126,22 @@ impl<Values: Clone> FormState<Values> {
     /// Run one field's rules. Example: a failed confirmation rule replaces earlier feedback.
     pub fn validate_field(&mut self, field: &FormField<'_, Values>) {
         let issues = field.rules.iter().filter_map(|rule| rule(&self.values));
-        let mut fallback = None;
+        // The first issue of the strongest severity wins: Normal then Warning shows the Warning.
+        let mut strongest: Option<FormIssue> = None;
         for issue in issues {
-            if issue.status == InputStatus::Error {
-                self.issues.insert(field.name.to_owned(), issue);
-                return;
-            }
-            if fallback.is_none() {
-                fallback = Some(issue);
+            if strongest
+                .as_ref()
+                .is_none_or(|kept| issue.severity() < kept.severity())
+            {
+                let error = issue.status == InputStatus::Error;
+                strongest = Some(issue);
+                // Nothing outranks an error, so later rules need not run.
+                if error {
+                    break;
+                }
             }
         }
-        if let Some(issue) = fallback {
+        if let Some(issue) = strongest {
             self.issues.insert(field.name.to_owned(), issue);
         } else {
             self.issues.remove(field.name);

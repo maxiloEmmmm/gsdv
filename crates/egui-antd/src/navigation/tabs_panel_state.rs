@@ -5,7 +5,7 @@ use std::{
 
 use egui::Ui;
 
-use super::{TabBarExtras, TabEvent, TabItem, TabsOptions, tabs_motion, tabs_with_extras};
+use super::{TabBarExtras, TabEvent, TabItem, TabsOptions, tabs_motion, tabs_with};
 use crate::ThemeMetrics;
 
 /// Holds the state of mounted panels for one keyed Tabs instance.
@@ -112,32 +112,9 @@ impl<T> TabsPanelState<T> {
     }
 }
 
-/// Draw controlled Tabs with state stored separately for each mounted panel.
-/// Example: use `|_| String::new()` for independent edit buffers.
-pub fn tabs_with_panel_state<'a, T, R>(
-    ui: &mut Ui,
-    items: &[TabItem<'a>],
-    active_key: Option<&str>,
-    options: TabsOptions<'_>,
-    state: &mut TabsPanelState<T>,
-    init: impl FnMut(&str) -> T,
-    draw: impl FnOnce(&mut Ui, &'a str, &mut T) -> R,
-) -> (Option<R>, Option<TabEvent<'a>>) {
-    tabs_with_panel_state_and_extras(
-        ui,
-        items,
-        active_key,
-        options,
-        TabBarExtras::default(),
-        state,
-        init,
-        draw,
-    )
-}
-
 /// Draw controlled Tabs with owned panel state and extra bar slots.
 /// Example: supply a trailing slot for actions shared by all panels.
-pub fn tabs_with_panel_state_and_extras<'a, T, R>(
+pub fn tabs_with_panel_state<'a, T, R>(
     ui: &mut Ui,
     items: &[TabItem<'a>],
     active_key: Option<&str>,
@@ -152,7 +129,7 @@ pub fn tabs_with_panel_state_and_extras<'a, T, R>(
     if ui.is_visible() && !ui.is_sizing_pass() {
         state.update(ui, items, active, options, init);
     }
-    let (result, event) = tabs_with_extras(ui, items, active, options, extras, |ui, key| {
+    let (result, event) = tabs_with(ui, items, active, options, extras, |ui, key| {
         let panel = state.panels.get_mut(key)?;
         Some(
             ui.push_id(panel.mount, |ui| draw(ui, key, &mut panel.value))

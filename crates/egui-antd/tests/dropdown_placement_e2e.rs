@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 use egui::{Align, Color32, Rect, RectAlign, Ui, UiBuilder, pos2, vec2};
-use egui_antd::{Button, DropdownItem, DropdownOptions, dropdown_on};
+use egui_antd::{Button, DropdownItem, DropdownOptions, DropdownSelection, dropdown_on};
 use egui_kittest::{Harness, kittest::Queryable};
 
 /// Twelve placements offered by the official Dropdown demo.
@@ -42,7 +42,11 @@ fn scene(ui: &mut Ui, arrow: Option<bool>) {
                         arrow_point_at_center: arrow == Some(true),
                         ..Default::default()
                     },
-                );
+                    None,
+                    DropdownSelection::None,
+                    None,
+                )
+                .item;
             }
         });
     }

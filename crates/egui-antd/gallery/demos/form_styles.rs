@@ -83,7 +83,7 @@ fn example(ui: &mut Ui, id: Id, filled: bool) {
                             required_email as egui_antd::FormPathRule,
                         ),
                     ] {
-                        editor.field_with(
+                        editor.field(
                             ui,
                             super::field(id, label, &[Key(name)], &[rule]),
                             |ui, label, status, value| {
@@ -108,7 +108,7 @@ fn example(ui: &mut Ui, id: Id, filled: bool) {
                     }
                 },
                 |ui, enabled| {
-                    form_field_with(ui, "", false, None, layout, |ui, _, _| {
+                    form_field_with(ui, "", false, &[], layout, None, |ui, _, _| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let submit =
