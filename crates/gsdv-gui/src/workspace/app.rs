@@ -912,8 +912,8 @@ enum AppEvent {
     },
     /// egui 截图回调投递的截图完成事件。
     ScreenshotCaptured {
-        /// 截图落盘路径（请求时已分配）。
-        path: PathBuf,
+        /// 截图落盘路径（请求时已分配）；未启用 store 时为 `None`，只复制到剪贴板。
+        path: Option<PathBuf>,
         /// 截到的窗口图像。
         image: Arc<egui::ColorImage>,
     },

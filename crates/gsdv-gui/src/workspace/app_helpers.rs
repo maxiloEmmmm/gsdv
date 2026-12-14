@@ -143,11 +143,16 @@ pub(super) fn truncate_middle(value: &str, max_chars: usize) -> String {
     format!("{left}...{right}")
 }
 
-pub(super) fn screenshot_dir() -> PathBuf {
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("target")
-        .join("gsdv-screenshots")
+/// 截图目录，与 store 同根，适用于快捷键截图落盘。
+///
+/// 示例：`GSDV_STORE_PATH=/t/store.json` -> `/t/screenshots`；默认 `~/.gsdv/store` -> `~/.gsdv/screenshots`；
+/// 未启用 store（测试未设 `GSDV_STORE_PATH`）-> `None`。
+pub(super) fn screenshot_dir() -> Option<PathBuf> {
+    Some(
+        gsdv_core::data::gsdv_store_path()?
+            .parent()?
+            .join("screenshots"),
+    )
 }
 
 pub(super) fn save_color_image_png(
