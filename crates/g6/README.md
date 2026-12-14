@@ -45,7 +45,8 @@ let text = term.render(100)?.grid.to_plain();
 - 交互（P4，静态渲染不看）：`g6::interaction(src)` 把 `behaviors` / `plugins` 解析成 `vizcomp::graph::Behaviors`
   （drag-canvas、zoom-canvas、scroll-canvas、drag-element[-force]、click-select（`multiple`、`trigger`、`degree`、
   `unselectedState`）、hover-activate（`degree`、`inactiveState`）、collapse-expand（`trigger`）、focus-element、
-  brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap、tooltip、legend（`trigger: hover | click`）、grid-line、watermark），
+  brush-select / lasso-select（`trigger`、`mode: union`））与插件（minimap（`size`、`padding`、`position`、`containerStyle` / `maskStyle` 的 background / border；
+  `vizcomp::minimap_plugin` 布局，GUI 常显、拖遮罩平移，终端打开格子小地图）、tooltip、legend（`trigger: hover | click`）、grid-line、watermark），
   其余列为不支持（`parse` 的警告指向列表里的那一项）。`g6::parse_state(src, limits, &Overrides)` 带交互式折叠覆盖解析：combo 折叠 / 展开，树节点
   （数据 `style.collapsed` 或覆盖）折叠时后代不画、节点上标 `+后代数`；`Network::folded` 是折叠着的节点，
   `g6::toggle_collapse(net, elem, &mut overrides)` 是宿主处理 `ToggleCollapse` 的规则，`g6::collapsible_trees` 判断

@@ -183,9 +183,8 @@ impl PreparedChart {
         let spec_len = resolved.spec_len;
         let result = resolved.result.map(|chart| {
             // spec 写明了 enter 动画（作者要它）时第一次显示播放，与 TUI 预览一致；没写的图表打开文档时
-            // 直接显示终态。调试 / 截图：`GSDV_CHART_ENTER=1` 时所有图表都播放。
-            let enter = declares_enter(chart.spec())
-                || std::env::var_os("GSDV_CHART_ENTER").is_some_and(|v| v == "1");
+            // 直接显示终态。
+            let enter = declares_enter(chart.spec());
             let mut chart = eguichart::Chart::from_core(chart);
             chart.set_animate_enter(enter);
             Self {

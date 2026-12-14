@@ -30,6 +30,7 @@ mod interaction;
 mod layout;
 mod limits;
 pub mod locate;
+mod minimap;
 mod node;
 mod parse;
 mod plugins;

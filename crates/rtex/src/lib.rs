@@ -91,8 +91,8 @@ pub mod nest; // [16] §211–§219
 pub mod nodes; // [10] §133–§161
 pub mod pack; // [33] §644–§679
 pub mod packed; // [8] §110–§114
-pub mod paged; // host layer: arrays on zero-fill pages of their own
 pub mod page; // [45] §980–§1028
+pub mod paged; // host layer: arrays on zero-fill pages of their own
 pub mod pdftex; // pdftex.web §442–§450, §494–§498, §673–§708, §1537–§1584
 pub mod posthyph; // [41] §900–§918
 pub mod prehyph; // [40] §891–§899

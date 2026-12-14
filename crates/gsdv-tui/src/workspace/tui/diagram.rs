@@ -421,12 +421,19 @@ fn diagram_theme() -> termdiagram::render::Theme {
     }
 }
 
-/// 浏览选项：方向键横向 8 列（与原来的横向滚动步长相同）、纵向 2 行；小地图由块的开关决定。
-fn view_options(minimap: bool) -> tview::Options {
+/// 浏览选项：方向键横向 8 列（与原来的横向滚动步长相同）、纵向 2 行。小地图：`m` 切换（`toggled`）；写了 G6
+/// `minimap` 插件的块默认打开，尺寸、角与写明的颜色按插件（[`tview::g6_minimap_options`]）。
+///
+/// 示例：`view_options(false, None).minimap` -> `false`；插件、没按 `m` -> `true`；插件、按过 `m` -> `false`。
+fn view_options(toggled: bool, plugin: Option<&vizcomp::minimap_plugin::Plugin>) -> tview::Options {
+    let base = tview::Options::default();
     tview::Options {
         key_cols: 8,
-        minimap,
-        ..tview::Options::default()
+        minimap: plugin.is_some() != toggled,
+        minimap_options: plugin.map_or(base.minimap_options, |p| {
+            tview::g6_minimap_options(&base.minimap_options, p)
+        }),
+        ..base
     }
 }
 
@@ -611,7 +618,7 @@ pub(super) struct DiagramEntry {
     browse: Option<Browse>,
     /// 上次绘制的视口（列，行）：输入按它迁移。
     viewport: (u16, u16),
-    /// 小地图开关（`m`）。
+    /// 按过 `m` 的奇偶：小地图的显示是"插件默认 XOR 它"（没写 G6 minimap 插件时默认关）。
     minimap: bool,
 }
 
@@ -944,13 +951,13 @@ impl DiagramBlocks {
                 true
             }
             DiagramInput::View(ev) => {
-                browse.apply(grid, entry.viewport, ev, &view_options(entry.minimap))
+                browse.apply(grid, entry.viewport, ev, &view_options(entry.minimap, None))
             }
             DiagramInput::Escape => browse.apply(
                 grid,
                 entry.viewport,
                 tview::Input::Release,
-                &view_options(entry.minimap),
+                &view_options(entry.minimap, None),
             ),
             DiagramInput::Hover(..) | DiagramInput::Leave | DiagramInput::Graph(_) => false,
         }
@@ -1107,7 +1114,7 @@ impl DiagramBlocks {
                         &gb.browse.view,
                         viewport,
                         raster.header,
-                        &view_options(entry.minimap),
+                        &view_options(entry.minimap, graph.interaction.plugins.minimap.as_ref()),
                     );
                     tinteract::decorate(
                         &mut painted,
@@ -1179,7 +1186,7 @@ impl DiagramBlocks {
                     &browse.view,
                     viewport,
                     raster.header,
-                    &view_options(entry.minimap),
+                    &view_options(entry.minimap, None),
                 );
                 for row in 0..area.height {
                     let r = skip + row;
@@ -1266,7 +1273,7 @@ fn handle_graph(entry: &mut DiagramEntry, input: DiagramInput) -> bool {
     let Some(gb) = graph.browse.as_mut() else {
         return false;
     };
-    let opts = view_options(entry.minimap);
+    let opts = view_options(entry.minimap, graph.interaction.plugins.minimap.as_ref());
     let viewport = entry.viewport;
     let grid = raster.animator.grid();
     let graph_input = |gb: &mut GraphBrowse, ev: GraphInput| gb.apply(grid, viewport, ev, &opts);
@@ -1286,9 +1293,13 @@ fn handle_graph(entry: &mut DiagramEntry, input: DiagramInput) -> bool {
             graph_input(gb, GraphInput::View(tview::Input::Drag(x, y)))
         }
         DiagramInput::View(tview::Input::Release) => {
+            // 按在小地图上的单击只移动视图，不点到小地图下面的元素。
+            let on_map = gb.browse.pressed_on_minimap();
             let (mut redraw, mut actions) =
                 graph_input(gb, GraphInput::View(tview::Input::Release));
-            if let Some((at, false)) = graph.press.take() {
+            if let Some((at, false)) = graph.press.take()
+                && !on_map
+            {
                 let now = Instant::now();
                 let double = graph
                     .last_click

@@ -5,8 +5,8 @@
 use crate::dash::{self, Dash};
 use crate::style::{Palette, Style, mix, rgb};
 use egui::{
-    self, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, epaint::Mesh, pos2, text::LayoutJob,
-    vec2,
+    self, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, emath::TSTransform, epaint::Mesh,
+    pos2, text::LayoutJob, vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,6 +114,36 @@ pub fn paint(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) {
 pub fn shapes(painter: &Painter, geom: &Geometry, tf: Transform, style: &Style) -> Vec<Shape> {
     let mut out = Vec::new();
     shapes_into(painter, geom, tf, style, &mut out, &mut |_, _| {});
+    out
+}
+
+/// 缩略图（G6 minimap）的形状：主视图（缩放 `main_scale`）画出的形状，与位置一起整体缩放到 `tf`。
+/// 线宽、箭头、虚线与最细线宽下限都按主视图的缩放定，再乘 `tf.scale / main_scale`：缩略图是主视图的
+/// 等比缩小（G6 克隆主画布的元素）。GPU 路径重放主视图档位编好的场景、按同一比例缩放，结果相同——
+/// 缩略图线宽只有这一条规则。
+///
+/// 示例：`lineWidth 1`、主视图 `1`、缩略图 `0.08` -> 边宽 `0.08`（不是单独按 `0.08` 画时的下限 `0.6`）；
+/// 主视图 `0.3`（线宽下限 `0.6`）、缩略图 `0.06` -> 边宽 `0.6 × 0.06 / 0.3 = 0.12`。
+pub fn thumbnail_shapes(
+    painter: &Painter,
+    geom: &Geometry,
+    main_scale: f32,
+    tf: Transform,
+    style: &Style,
+) -> Vec<Shape> {
+    let main = main_scale.max(f32::EPSILON);
+    let zoom = TSTransform::new(tf.origin.to_vec2(), tf.scale / main);
+    let src = Transform {
+        origin: Pos2::ZERO,
+        scale: main,
+    };
+    // 按主视图坐标生成：裁剪区换回主视图坐标，只用来剔除图元（画仍在 `painter` 的裁剪区里）。
+    let mut gen_painter = painter.clone();
+    gen_painter.set_clip_rect(zoom.inverse() * painter.clip_rect());
+    let mut out = shapes(&gen_painter, geom, src, style);
+    for s in &mut out {
+        s.transform(zoom);
+    }
     out
 }
 

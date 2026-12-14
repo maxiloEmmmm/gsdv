@@ -91,7 +91,13 @@ the same data draws the same picture. An array runs layouts in order (`[{"type":
   hovering an item highlights its category, `"trigger": "click"` toggles it as a selection instead);
   `{"type": "hull", "members": ["a", "b"], "labelText": "core", "fill": "#2563eb"}` (a soft
   outline around a set of nodes).
-- Interactive: `minimap`, `tooltip` (hovered element's label), `grid-line`, `watermark`.
+- Interactive: `tooltip` (hovered element's label), `grid-line`, `watermark`, and `minimap`: an
+  always-on thumbnail of the whole graph with a mask over the visible part; dragging the mask pans
+  the graph. Options as in G6: `size` (`[240, 160]`), `padding` (10), `position`
+  (`right-bottom`, `left-top`, …, or `[x, y]` ratios), `containerStyle` / `maskStyle`
+  (`background`, `border` such as `"1px solid #ddd"`). It covers a corner of the graph even when
+  the whole graph fits; without it, a graph larger than its block still gets a small minimap that
+  shows while browsing. In the TUI it turns the cell minimap on (`m` toggles).
 - `behaviors` choose the interaction. Without it the graph is browsable: drag the canvas, zoom,
   click to select, hover to highlight neighbours, double-click a combo or tree node to fold /
   unfold it. Listing `behaviors` replaces that set: `drag-canvas`, `zoom-canvas`, `scroll-canvas`,

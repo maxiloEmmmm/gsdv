@@ -5,10 +5,12 @@ use super::file_sink;
 use log::{LevelFilter, Log, Metadata, Record};
 use std::path::PathBuf;
 
-/// Root module of this crate, e.g. "gsdv::gui::file_log" -> "gsdv"; its records pass at
-/// `info`, other crates' at `warn`.
-fn crate_root() -> &'static str {
-    module_path!().split("::").next().unwrap_or_default()
+/// Whether a log target belongs to the gsdv app crates (gsdv, gsdv_core, gsdv_gui,
+/// gsdv_tui), whose records pass at `info`; other crates' pass at `warn`.
+/// Example: "gsdv_gui::workspace::gpu" -> true, "wgpu_core::device" -> false.
+fn is_own_target(target: &str) -> bool {
+    let root = target.split("::").next().unwrap_or_default();
+    root == "gsdv" || root.starts_with("gsdv_")
 }
 
 /// Logger writing through [`file_sink`], e.g. warn from nmk -> one line in gsdv.log.
@@ -24,7 +26,7 @@ struct FileLogger {
 impl Log for FileLogger {
     /// Check the per-origin floor, e.g. wgpu info -> false, gsdv info -> true.
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        let floor = if metadata.target().starts_with(crate_root()) {
+        let floor = if is_own_target(metadata.target()) {
             self.own
         } else {
             self.deps

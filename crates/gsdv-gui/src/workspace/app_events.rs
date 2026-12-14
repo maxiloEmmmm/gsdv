@@ -277,17 +277,12 @@ impl GsdvGuiApp {
                 &active_agent_slot,
             )
         });
-        let active_agent_busy = self
-            .ctl
-            .agent_slot_activity(active_workspace, &active_agent_slot)
-            == WorkspaceActivity::Busy;
         Some(InputRuntimeRequest {
             nmk_mode,
             input,
             wants_keyboard_input,
             active_workspace: self.ctl.active_workspace_id(),
             active_agent_slot,
-            active_agent_busy,
             center_mode,
             app_fullscreen: self.app_fullscreen,
             input_layer,

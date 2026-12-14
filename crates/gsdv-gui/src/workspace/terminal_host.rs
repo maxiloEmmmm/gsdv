@@ -26,59 +26,6 @@ fn terminal_host_ui_label(kind: TerminalSurfaceKind) -> &'static str {
     }
 }
 
-/// 输出 Helix/terminal 输入诊断，定位快捷键是否进入 PTY。
-fn terminal_input_info_events(
-    kind: TerminalSurfaceKind,
-    events: &[Event],
-    modifiers: Modifiers,
-    kitty_keyboard_protocol: bool,
-    shortcut_scope: TerminalInputShortcutScope,
-) {
-    if !terminal_input_info_enabled() {
-        return;
-    }
-    let key_events = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Key {
-                key,
-                physical_key,
-                pressed,
-                repeat,
-                modifiers,
-                ..
-            } => Some(format!(
-                "key={key:?} physical={physical_key:?} pressed={pressed} repeat={repeat} modifiers={modifiers:?}"
-            )),
-            Event::Text(text) => Some(format!("text={text:?}")),
-            Event::Paste(text) => Some(format!("paste-len={}", text.len())),
-            Event::Copy => Some("copy".to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if key_events.is_empty() {
-        return;
-    }
-    eprintln!(
-        "[gsdv][terminal-input] kind={kind:?} kitty={kitty_keyboard_protocol} scope={shortcut_scope:?} active_modifiers={modifiers:?} events={}",
-        key_events.join(" | ")
-    );
-}
-
-/// 输出写给 PTY 的字节诊断。
-fn terminal_input_info_bytes(kind: TerminalSurfaceKind, bytes: &[u8]) {
-    if !terminal_input_info_enabled() || bytes.is_empty() {
-        return;
-    }
-    eprintln!("[gsdv][terminal-input] kind={kind:?} bytes={bytes:?}");
-}
-
-/// 判断 terminal 输入诊断是否开启。
-fn terminal_input_info_enabled() -> bool {
-    std::env::var_os("GSDV_TERMINAL_INPUT_INFO").is_some()
-        || std::env::var_os("GSDV_HOOK_DEBUG").is_some()
-}
-
 /// Terminal surface 一帧 UI 输出。
 pub struct TerminalHostUiOutput {
     /// 实际 terminal widget 的交互响应。
@@ -241,18 +188,6 @@ impl DesktopTerminal for GuiTerminalHost {
             uiloop::egui::keep_focus(&response);
         }
         let copy_has_terminal_selection = self.override_selected_copy_text(ui, &response);
-        if self.kind == TerminalSurfaceKind::Agent
-            && std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
-            && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape))
-        {
-            eprintln!(
-                "[gsdv][agent-esc][render-surface] host={} request_focus={} has_focus={} accept_input={}",
-                self.id(),
-                request_focus,
-                response.has_focus(),
-                accept_input
-            );
-        }
         // 触发条件：terminal surface 已获得键盘焦点。
         // 不能交给 input runtime 写普通键：terminal focus 会让
         // wants_keyboard_input 为 true，导致英文和控制键被跳过。
@@ -269,13 +204,6 @@ impl DesktopTerminal for GuiTerminalHost {
             let (ime_frame_state, bytes) = ui.ctx().input(|input| {
                 let ime_frame_state =
                     terminal_ime_frame_state(&input.events, previous_ime_composing);
-                terminal_input_info_events(
-                    self.kind,
-                    &input.events,
-                    input.modifiers,
-                    kitty_keyboard_protocol,
-                    shortcut_scope,
-                );
                 (
                     ime_frame_state,
                     agent_input_bytes_from_events_with_kitty_protocol(
@@ -289,22 +217,6 @@ impl DesktopTerminal for GuiTerminalHost {
                 )
             });
             ui.data_mut(|data| data.insert_temp(ime_id, ime_frame_state.composing_after));
-            if self.kind == TerminalSurfaceKind::Agent
-                && bytes.contains(&0x1b)
-                && std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some()
-            {
-                eprintln!(
-                    "[gsdv][agent-esc][render-write] host={} kind={:?} kitty={} request_focus={} has_focus={} accept_input={} bytes={:?}",
-                    self.id(),
-                    self.kind,
-                    kitty_keyboard_protocol,
-                    request_focus,
-                    response.has_focus(),
-                    accept_input,
-                    bytes
-                );
-            }
-            terminal_input_info_bytes(self.kind, &bytes);
             let input_submitted = self.kind == TerminalSurfaceKind::Agent
                 && terminal_agent_input_submit_bytes(&bytes);
             if input_submitted {

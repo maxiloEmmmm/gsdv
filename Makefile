@@ -17,7 +17,7 @@ run:
 	GSDV_WEB_DEV=1 cargo run --release --locked --bin gsdv
 
 run-tui:
-	GSDV_WEB_DEV=1 cargo run --release --locked --manifest-path crates/gsdv-tui/Cargo.toml --bin gsdv-tui -- tui --fps $(fps)
+	GSDV_WEB_DEV=1 cargo run --release --locked --bin gsdv -- tui --fps $(fps)
 
 pprof-run: web-build
 	RUSTFLAGS="-C force-frame-pointers=yes" cargo run --release --features pprof-run --bin gsdv
