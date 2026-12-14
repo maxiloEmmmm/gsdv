@@ -13,37 +13,13 @@ impl WorkspaceController {
         tree: &WorkflowTree,
         selection: &WorkflowSelectionTarget,
     ) -> bool {
-        let Some(binding) = crate::workflow::workflow_agent_binding(tree, selection) else {
-            return false;
-        };
-        self.workspace
+        let busy = self
+            .workspace
             .slots
             .get(self.active_workspace())
-            .map(|slot| &slot.data)
             .into_iter()
-            .flat_map(|workspace| workspace.subagents.iter())
-            .filter(|agent| agent.activity == WorkspaceActivity::Busy)
-            .filter_map(|agent| agent.workflow_target.as_ref())
-            .any(|busy| {
-                if busy.repo_path != binding.target.repo_path
-                    || busy.repo_id != binding.target.repo_id
-                {
-                    return false;
-                }
-                match binding.target.kind {
-                    data::WorkflowAgentTargetKind::Repo => true,
-                    data::WorkflowAgentTargetKind::Project => {
-                        busy.project_id == binding.target.project_id
-                    }
-                    data::WorkflowAgentTargetKind::Task => {
-                        busy.project_id == binding.target.project_id
-                            && busy.task_id == binding.target.task_id
-                    }
-                    data::WorkflowAgentTargetKind::Step => busy == &binding.target,
-                    // NMK-only kind; never bound to a Workflow Agent.
-                    data::WorkflowAgentTargetKind::Workspace => false,
-                }
-            })
+            .flat_map(|slot| slot.data.busy_workflow_targets());
+        crate::workflow::workflow_selection_is_busy(tree, selection, busy)
     }
     /// 在 Workflow Agent 首次 host 创建成功后发送且只发送一次固定提示词。
     ///

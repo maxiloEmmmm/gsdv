@@ -723,8 +723,8 @@ pub fn workflow_agent_binding(
 
 /// 按索引路径定位 step 节点。
 ///
-/// 适用场景：选择仍使用 UI path，持久化改用稳定 ID。例：`[1] -> 第二个 step`。
-fn workflow_step_node_at_path<'a>(
+/// 适用场景：选择仍使用 UI path，持久化改用稳定 ID。例：`[1] -> 第二个 step`；`[1,0] -> 第二个 step 的首个子 step`。
+pub fn workflow_step_node_at_path<'a>(
     nodes: &'a [WorkflowStepNode],
     path: &[usize],
 ) -> Option<&'a WorkflowStepNode> {
@@ -734,6 +734,226 @@ fn workflow_step_node_at_path<'a>(
         Some(node)
     } else {
         workflow_step_node_at_path(&node.children, rest)
+    }
+}
+
+/// 一组 checkbox step 的完成统计。
+///
+/// 适用场景：Repo/Project/Task 行的背景进度与完成色。例：3 个 checkbox 完成 2 个 -> `{done: 2, total: 3}`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkflowProgress {
+    /// 已勾选的 checkbox 数。
+    pub done: usize,
+    /// checkbox 总数；没有 checkbox 的标题 step 不计入。
+    pub total: usize,
+}
+
+impl WorkflowProgress {
+    /// 返回 0 到 1 的完成比例。
+    ///
+    /// 适用场景：背景填充长度。例：`1/4 -> 0.25`；`0/0 -> 0.0`。
+    pub fn ratio(self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            self.done as f32 / self.total as f32
+        }
+    }
+
+    /// 存在 checkbox 且全部完成。
+    ///
+    /// 适用场景：整行绿色。例：`4/4 -> true`；`0/0 -> false`。
+    pub fn complete(self) -> bool {
+        self.total > 0 && self.done == self.total
+    }
+
+    /// 合并两份统计。
+    ///
+    /// 适用场景：父级汇总子级。例：`1/2 + 2/3 -> 3/5`。
+    fn plus(self, other: Self) -> Self {
+        Self {
+            done: self.done + other.done,
+            total: self.total + other.total,
+        }
+    }
+}
+
+/// 递归汇总 step 子树的 checkbox 进度。
+///
+/// 适用场景：Task 进度。例：一个勾选的父项 + 两个未勾选子项 -> `1/3`。
+pub fn workflow_steps_progress(steps: &[WorkflowStepNode]) -> WorkflowProgress {
+    steps.iter().fold(WorkflowProgress::default(), |sum, step| {
+        let own = WorkflowProgress {
+            done: usize::from(step.checkable && step.checked),
+            total: usize::from(step.checkable),
+        };
+        sum.plus(own).plus(workflow_steps_progress(&step.children))
+    })
+}
+
+impl WorkflowTree {
+    /// 本仓库全部 project 的 checkbox 进度（不含子仓库）。
+    ///
+    /// 适用场景：Repo 行。例：两个 project 各 1/2 -> `2/4`。
+    pub fn progress(&self) -> WorkflowProgress {
+        self.projects
+            .iter()
+            .fold(WorkflowProgress::default(), |sum, project| {
+                sum.plus(project.progress())
+            })
+    }
+}
+
+impl WorkflowProjectNode {
+    /// project 下全部 task 的 checkbox 进度。
+    ///
+    /// 适用场景：Project 行。例：task 1/1 + task 0/2 -> `1/3`。
+    pub fn progress(&self) -> WorkflowProgress {
+        self.tasks
+            .iter()
+            .fold(WorkflowProgress::default(), |sum, task| {
+                sum.plus(task.progress())
+            })
+    }
+}
+
+impl WorkflowTaskNode {
+    /// task 全部 step（含嵌套）的 checkbox 进度。
+    ///
+    /// 适用场景：Task 行与完成色。例：父子 step 全勾选 -> `complete() == true`。
+    pub fn progress(&self) -> WorkflowProgress {
+        workflow_steps_progress(&self.steps)
+    }
+}
+
+/// 判断选择目标是否属于这棵仓库 tree（不看子仓库）。
+///
+/// 适用场景：跨仓库定位所属 tree。例：子仓库 task 路径 + 主树 -> false。
+pub fn workflow_target_in_tree(tree: &WorkflowTree, target: &WorkflowSelectionTarget) -> bool {
+    match target {
+        WorkflowSelectionTarget::WorkspaceRoot { root_path } => &tree.root_path == root_path,
+        WorkflowSelectionTarget::Project { root_path } => tree
+            .projects
+            .iter()
+            .any(|project| &project.root_path == root_path),
+        WorkflowSelectionTarget::Task { task_path }
+        | WorkflowSelectionTarget::Step { task_path, .. } => tree
+            .projects
+            .iter()
+            .flat_map(|project| &project.tasks)
+            .any(|task| &task.path == task_path),
+    }
+}
+
+/// 返回选择目标所属的仓库 tree（主树或子仓库树）。
+///
+/// 适用场景：列视图 Repo 高亮与下级列数据源。例：子仓库 Step -> 子仓库 tree；None -> None。
+pub fn workflow_selected_tree<'a>(
+    root: &'a WorkflowTree,
+    target: Option<&WorkflowSelectionTarget>,
+) -> Option<&'a WorkflowTree> {
+    let target = target?;
+    workflow_trees(root).find(|tree| workflow_target_in_tree(tree, target))
+}
+
+/// 返回选择目标所属的 project（在给定仓库 tree 内）。
+///
+/// 适用场景：Task 列数据源与 Project 行高亮。例：Step -> 父 project；Repo root -> None。
+pub fn workflow_selected_project<'a>(
+    tree: &'a WorkflowTree,
+    target: Option<&WorkflowSelectionTarget>,
+) -> Option<&'a WorkflowProjectNode> {
+    let target = target?;
+    tree.projects.iter().find(|project| match target {
+        WorkflowSelectionTarget::Project { root_path } => &project.root_path == root_path,
+        WorkflowSelectionTarget::Task { task_path }
+        | WorkflowSelectionTarget::Step { task_path, .. } => {
+            project.tasks.iter().any(|task| &task.path == task_path)
+        }
+        WorkflowSelectionTarget::WorkspaceRoot { .. } => false,
+    })
+}
+
+/// 返回选择目标所属的 task（在给定仓库 tree 内）。
+///
+/// 适用场景：Step 列与工作台。例：Step `[0,1]` -> 它所在 task；Project -> None。
+pub fn workflow_selected_task<'a>(
+    tree: &'a WorkflowTree,
+    target: Option<&WorkflowSelectionTarget>,
+) -> Option<&'a WorkflowTaskNode> {
+    let task_path = match target? {
+        WorkflowSelectionTarget::Task { task_path }
+        | WorkflowSelectionTarget::Step { task_path, .. } => task_path,
+        WorkflowSelectionTarget::WorkspaceRoot { .. } | WorkflowSelectionTarget::Project { .. } => {
+            return None;
+        }
+    };
+    tree.projects
+        .iter()
+        .flat_map(|project| &project.tasks)
+        .find(|task| &task.path == task_path)
+}
+
+/// 合并 step 弹窗的默认标题：第一个所选 step（可嵌套）的标题。
+///
+/// 适用场景：Merge steps 预填。例：子项 a、b，paths `[[0,1],[0,0]]` -> `"b"`；找不到 -> `"merged-step"`。
+pub fn workflow_merge_default_title(task: &WorkflowTaskNode, step_paths: &[Vec<usize>]) -> String {
+    step_paths
+        .first()
+        .and_then(|path| workflow_step_node_at_path(&task.steps, path))
+        .map(|step| step.title.clone())
+        .unwrap_or_else(|| "merged-step".to_string())
+}
+
+/// 判断目标自身或任一后代是否有 Busy Workflow Agent。
+///
+/// 适用场景：Repo/Project/Task/Step 行的 Busy 冒泡。例：某 Step Busy -> 其 Task、Project、Repo 都为 true。
+pub fn workflow_selection_is_busy<'a>(
+    tree: &WorkflowTree,
+    target: &WorkflowSelectionTarget,
+    busy: impl IntoIterator<Item = &'a WorkflowAgentTarget>,
+) -> bool {
+    let Some(binding) = workflow_agent_binding(tree, target) else {
+        return false;
+    };
+    let target = binding.target;
+    busy.into_iter().any(|busy| {
+        if busy.repo_path != target.repo_path || busy.repo_id != target.repo_id {
+            return false;
+        }
+        match target.kind {
+            WorkflowAgentTargetKind::Repo => true,
+            WorkflowAgentTargetKind::Project => busy.project_id == target.project_id,
+            WorkflowAgentTargetKind::Task => {
+                busy.project_id == target.project_id && busy.task_id == target.task_id
+            }
+            WorkflowAgentTargetKind::Step => busy == &target,
+            // NMK-only kind; never bound to a Workflow Agent.
+            WorkflowAgentTargetKind::Workspace => false,
+        }
+    })
+}
+
+/// 选择目标的可复制路径：工作区相对的文件路径，Step 追加 `#<稳定 step ID>`。
+///
+/// 适用场景：GUI/TUI 右键「复制路径」与 Cmd+C。
+/// 例：Step -> `services/api/gsdv-spec/ps/a1b2.x/c3d4.task-foo.md#c77e01`；Repo -> 它的 root 文件路径。
+pub fn workflow_copy_path(tree: &WorkflowTree, target: &WorkflowSelectionTarget) -> Option<String> {
+    let owner = workflow_selected_tree(tree, Some(target))?;
+    // Windows 路径分隔符统一成 `/`，复制结果跨平台一致。
+    let rel = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    match target {
+        WorkflowSelectionTarget::WorkspaceRoot { root_path }
+        | WorkflowSelectionTarget::Project { root_path } => Some(rel(root_path)),
+        WorkflowSelectionTarget::Task { task_path } => Some(rel(task_path)),
+        WorkflowSelectionTarget::Step {
+            task_path,
+            step_path,
+        } => {
+            let task = workflow_selected_task(owner, Some(target))?;
+            let step = workflow_step_node_at_path(&task.steps, step_path)?;
+            Some(format!("{}#{}", rel(task_path), step.id))
+        }
     }
 }
 

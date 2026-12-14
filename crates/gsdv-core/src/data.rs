@@ -113,6 +113,18 @@ pub struct WorkspaceViewData {
     pub memo: String,
 }
 
+impl WorkspaceViewData {
+    /// Workflow 目标中当前 Busy 的 Agent 绑定。
+    ///
+    /// 适用场景：Workflow 行 Busy 冒泡的输入。例：一个 Busy Step Agent -> 迭代出它的目标。
+    pub fn busy_workflow_targets(&self) -> impl Iterator<Item = &WorkflowAgentTarget> {
+        self.subagents
+            .iter()
+            .filter(|agent| agent.activity == WorkspaceActivity::Busy)
+            .filter_map(|agent| agent.workflow_target.as_ref())
+    }
+}
+
 /// Persisted and runtime metadata for one visible Agent row.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AgentRowViewData {

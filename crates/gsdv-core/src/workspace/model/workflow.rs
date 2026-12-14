@@ -84,20 +84,6 @@ pub struct WorkflowUiState {
     /// 多选状态所属的 task 文档路径。
     pub step_selection_task_path: Option<PathBuf>,
 }
-/// 递归查找指定路径的 step 节点。
-pub fn workflow_step_node_at_path<'a>(
-    nodes: &'a [WorkflowStepNode],
-    path: &[usize],
-) -> Option<&'a WorkflowStepNode> {
-    let (first, rest) = path.split_first()?;
-    let node = nodes.get(*first)?;
-    if rest.is_empty() {
-        Some(node)
-    } else {
-        workflow_step_node_at_path(&node.children, rest)
-    }
-}
-
 /// 将 workflow 层级拼成可复制路径。
 pub fn workflow_copy_path_from_parts(parts: &[String]) -> String {
     parts.join(" > ")
