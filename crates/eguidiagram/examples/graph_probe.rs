@@ -111,6 +111,7 @@ impl Probe {
                 )
             }),
             watermark: ix.plugins.watermark.clone(),
+            minimap: ix.plugins.minimap,
         };
         let net = match g6::parse(&src).map(|p| p.diagram) {
             Ok(Diagram::Network(n)) => n,

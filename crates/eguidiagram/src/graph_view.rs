@@ -5,8 +5,9 @@
 //! 宿主要做的：拖动结束（[`Action::DragEnd`]）按新位置重建几何、折叠（[`Action::ToggleCollapse`]）带折叠集合
 //! 重新解析与布局——都在 [`GraphResponse::actions`] 里交给宿主；其余（选中、悬停、聚焦、平移、框选）控件自己处理。
 //!
-//! 插件：`grid-line`（内容下面的网格）、`watermark`（平铺的淡字）、`tooltip`（悬停元素的标签）、`minimap`（浏览
-//! 自带；大图用缩略贴图，不每帧画几千个块）。
+//! 插件：`grid-line`（内容下面的网格）、`watermark`（平铺的淡字）、`tooltip`（悬停元素的标签）、`minimap`（G6 插件：
+//! 常显的缩略图，画同一份 GPU 场景的主图形、拖遮罩平移，见 [`crate::view`]；没写插件时是浏览自带的自动隐藏小地图，
+//! 大图用缩略贴图，不每帧画几千个块）。
 //!
 //! 动画（[`crate::motion`]）：宿主换几何时控件按原因过渡——拖动松开（[`Action::DragEnd`]）是 `Layout`，被拖的元素
 //! 保持在落点直到重排的几何到达，再从"旧几何 + 落点"过渡；折叠 / 展开（[`Action::ToggleCollapse`]）是
@@ -20,7 +21,7 @@ use crate::motion::Hold;
 use crate::motion::paint_frame;
 use crate::paint::Transform;
 use crate::style::Style;
-use crate::view::{Browse, Content, Options, minimap_items, show_with};
+use crate::view::{Browse, Content, Options, is_dark, minimap_items, show_with};
 use egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
 use std::sync::Arc;
 use std::time::Instant;
@@ -40,6 +41,8 @@ pub struct Plugins {
     pub grid_line: Option<(f32, Color32, bool)>,
     /// 水印文字。
     pub watermark: Option<String>,
+    /// G6 `minimap` 插件（设了就代替浏览自带的小地图）。
+    pub minimap: Option<vizcomp::minimap_plugin::Plugin>,
 }
 
 /// 宿主持有的图控件状态。
@@ -63,6 +66,8 @@ pub struct GraphView {
     rev: u64,
     /// 小地图缩略贴图（几何地址、像素尺寸、贴图）。
     thumb: Option<(usize, [usize; 2], egui::TextureHandle)>,
+    /// G6 minimap 的 CPU 画法用的主图形几何（几何地址、去掉文字的几何）。
+    keys: Option<(usize, Arc<Geometry>)>,
     /// GPU 缓存（没有时走 CPU）。
     #[cfg(feature = "gpu")]
     pub gpu: Option<crate::gpu::GpuDiagram>,
@@ -177,6 +182,16 @@ struct GraphContent<'a> {
     out: Vec<Action>,
     /// 缩略贴图缓存。
     thumb: &'a mut Option<(usize, [usize; 2], egui::TextureHandle)>,
+    /// G6 minimap 的主图形几何缓存（CPU 画法）。
+    keys: &'a mut Option<(usize, Arc<Geometry>)>,
+    /// 这一帧主内容画的 GPU 场景、状态、时钟与帧号（G6 minimap 用同一份再画一次）。
+    #[cfg(feature = "gpu")]
+    drawn: Option<(
+        Arc<crate::gpu::GpuScene>,
+        Arc<crate::gpu::ElemState>,
+        crate::gpu::Clock,
+        u64,
+    )>,
     /// 悬停的指针位置（tooltip）。
     pointer: Option<Pos2>,
     /// 外观表。
@@ -211,10 +226,7 @@ pub fn show_graph(
     opts: &Options,
 ) -> GraphResponse {
     let index = gv.index(geom);
-    let dark = {
-        let bg = style.palette_for(geom).bg;
-        0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b()) < 128.0
-    };
+    let dark = is_dark(style.palette_for(geom).bg);
     let mut content = GraphContent {
         geom,
         style,
@@ -226,6 +238,9 @@ pub fn show_graph(
         pad: f64::from(opts.pad),
         out: Vec::new(),
         thumb: &mut gv.thumb,
+        keys: &mut gv.keys,
+        #[cfg(feature = "gpu")]
+        drawn: None,
         pointer: None,
         looks: looks(
             dark,
@@ -241,9 +256,11 @@ pub fn show_graph(
         next: None,
         used_gpu: false,
     };
-    // 节点-边图没有时序图的表头：关掉冻结表头，省掉每帧扫一遍图元找参与者。
+    // 节点-边图没有时序图的表头：关掉冻结表头，省掉每帧扫一遍图元找参与者。写了 G6 minimap 插件时它代替
+    // 浏览自带的小地图（[`crate::view`]）。
     let opts = Options {
         frozen_header: false,
+        g6_minimap: gv.plugins.minimap,
         // Tab / Shift+Tab 在节点间移键盘光标（不切换 egui 焦点）。
         lock_tab: true,
         ..*opts
@@ -426,6 +443,9 @@ impl GraphContent<'_> {
             return;
         };
         let frame = gpu.next_frame();
+        if self.plugins.minimap.is_some() {
+            self.drawn = Some((scene.clone(), st.clone(), clock, frame));
+        }
         let mut paint = DiagramPaint::new(scene, st, [tf.origin.x, tf.origin.y], tf.scale, frame);
         paint.clock = clock;
         painter.add(paint.into_shape(painter.clip_rect()));
@@ -584,6 +604,40 @@ impl Content for GraphContent<'_> {
             );
         }
         true
+    }
+
+    /// G6 minimap 的内容：主内容走了 GPU 时把同一份场景按缩略图的视图再画一次（同一帧号，另一个视图槽；只画
+    /// 主图形）；否则 CPU 画去掉文字的几何（按几何缓存）。G6 的缩略图按 `shape: "key"` 复制每个元素的主图形。
+    ///
+    /// 示例：GPU 场景就绪 -> 再加一个 `key_shapes_only` 的 paint 回调；没有 GPU -> 节点框与边，没有标签。
+    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform) {
+        #[cfg(feature = "gpu")]
+        if let Some((scene, st, clock, frame)) = self.drawn.take() {
+            let mut paint = crate::gpu::DiagramPaint::new(
+                scene,
+                st,
+                [tf.origin.x, tf.origin.y],
+                tf.scale,
+                frame,
+            );
+            paint.clock = clock;
+            paint.key_shapes_only = true;
+            painter.add(paint.into_shape(painter.clip_rect()));
+            return;
+        }
+        let key = Arc::as_ptr(self.geom) as usize;
+        let keys = match &*self.keys {
+            Some((k, g)) if *k == key => g.clone(),
+            _ => {
+                let mut g = Geometry::clone(self.geom);
+                g.prims
+                    .retain(|p| !matches!(p, vizshape::geom::Prim::Text { .. }));
+                let g = Arc::new(g);
+                *self.keys = Some((key, g.clone()));
+                g
+            }
+        };
+        painter.extend(crate::paint::shapes(painter, &keys, tf, self.style));
     }
 
     /// egui 输入 → 图事件：按下 / 移动 / 松开 / 双击 / 离开、键盘（有焦点时 Tab / Shift+Tab 移动光标，

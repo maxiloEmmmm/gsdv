@@ -267,13 +267,20 @@ fn render_browse(
     charts: &mut ChartRenderContext<'_>,
 ) {
     let style = charts.diagram_style(mode);
-    let opts = view_options(true);
     let state = charts.diagram_view(id);
     // g6 图拖动 / 折叠后重排出的几何（基于这份解析结果时）优先。
     let layout = charts
         .diagrams_mut()
         .relaid(id, base)
         .unwrap_or_else(|| base.clone());
+    // 占位高度与 `show_graph` 同一份选项：G6 minimap 插件代替浏览小地图（没有贴边滚动条的边槽）。
+    let opts = eguidiagram::view::Options {
+        g6_minimap: layout
+            .graph
+            .as_ref()
+            .and_then(|m| m.interaction.plugins.minimap),
+        ..view_options(true)
+    };
     let height = eguidiagram::view::height(&layout.geom, &style, &state.browse, &opts, width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -460,6 +467,7 @@ fn configure(gv: &mut GraphView, model: &diagram::G6Model) {
             )
         }),
         watermark: ix.plugins.watermark.clone(),
+        minimap: ix.plugins.minimap,
     };
 }
 
