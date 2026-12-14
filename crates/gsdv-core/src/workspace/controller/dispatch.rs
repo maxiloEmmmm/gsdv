@@ -86,7 +86,7 @@ impl WorkspaceController {
                 crate::perf_log::count("app.terminal_runtime.hidden");
             }
         }
-        self.request_app_repaint();
+        // 重绘信号由 `handle_workspace_event` 统一标记。
     }
     /// 判断 terminal runtime 事件是否来自当前可见 terminal surface。
     pub fn terminal_runtime_event_visible(&self, terminal_id: u64) -> bool {
@@ -509,15 +509,24 @@ impl WorkspaceController {
         }
     }
     /// Consume shared workspace events, then let open NMK overview panels see what changed.
+    /// Every event marks the frame dirty except terminal output, which only hints PTY damage
+    /// (`terminal_output_pending`). Plain flags: the queue send already woke the frontend.
     ///
-    /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty.
+    /// Example: a K turns busy (Nmk event) -> its overview panel is marked dirty and
+    /// `render_dirty` is set; an Agent PTY `Output` -> only `terminal_output_pending`.
     pub fn handle_workspace_event(&mut self, event: AppEvent) {
         let nmk = matches!(
             event,
             AppEvent::Nmk(_) | AppEvent::WorkflowTreeLoaded { .. }
         );
+        let output_only = is_terminal_output_event(&event);
         self.apply_workspace_event(event);
         self.observe_overviews(nmk);
+        if output_only {
+            self.terminal_output_pending = true;
+        } else {
+            self.render_dirty = true;
+        }
     }
     /// Apply one shared workspace event, forwarding native UI input to its frontend.
     pub fn apply_workspace_event(&mut self, event: AppEvent) {
@@ -1002,3 +1011,21 @@ impl WorkspaceController {
         }
     }
 }
+
+/// 只带终端输出（PTY damage）的事件：Agent / workspace 终端与 NMK 节点终端的 `Output`。
+///
+/// 适用场景：`handle_workspace_event` 区分重绘与终端 damage 提示。
+/// 例：`TerminalRuntime(Output)` -> true；`TerminalRuntime(StateChanged)` -> false。
+fn is_terminal_output_event(event: &AppEvent) -> bool {
+    match event {
+        AppEvent::TerminalRuntime(event) => event.kind == TerminalRuntimeEventKind::Output,
+        AppEvent::Nmk(RuntimeEvent::TerminalEvent(_, _, _, event)) => {
+            event.kind == TerminalRuntimeEventKind::Output
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[path = "dispatch_test.rs"]
+mod dispatch_test;

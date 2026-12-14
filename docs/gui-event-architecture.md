@@ -9,9 +9,17 @@ GUI 与 TUI 共用同一个事件循环：`crates/uiloop` 的 `Runtime<AppEvent>
 每批：
   batch_start   -> enqueue_update_events（到期检查转成 AppEvent，本批内消费）
   消费事件      -> handle_app_event（唯一 UI 状态修改入口）
-  batch_end     -> （TUI）同步派生状态、决定是否出帧、wake_at 下一个业务截止时间
+  batch_end     -> （TUI）同步派生状态；TUI 自有视图状态并入 ctl.render_dirty；
+                   render_dirty 或 terminal_output_pending 时请求出帧；wake_at 下一个业务截止时间
   渲染          -> 有待渲染且帧到点才画；受 max_frame_rate 上限约束
+                   （TUI：只有 PTY 提示、可见终端又没有 damage 时跳过这一帧）
 ```
+
+重绘信号只有一个：`WorkspaceController.render_dirty`。`handle_workspace_event` 处理完每个
+workspace 事件就把它置位（纯标记，不再 `request_repaint`：投递时 uiloop 已经唤醒前端）；
+只有终端输出（`TerminalRuntime` / NMK 节点终端的 `Output`）例外，只置位
+`terminal_output_pending`，表示可见终端可能有 damage。TUI 的 `TuiAction`、画廊移动 / 关闭这类
+前端自己处理的事件显式置位 `render_dirty`；TUI 不再用状态摘要（fingerprint）猜测是否需要重绘。
 
 - egui（eframe 0.38，`uiloop::egui`）：`App::logic` 开头重置帧内输入标记，再不等待地消费
   已排队事件（窗口隐藏时 eframe 只调这里）；`App::ui` 第一遍 `begin_ui`（帧没到点时一边等帧

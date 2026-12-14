@@ -70,8 +70,10 @@ pub struct WorkspaceController {
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
     pub workspace_store_retry_at: Option<Instant>,
-    /// 当前 frame 之后是否还需要再绘制一个完整 frame。
+    /// 当前 frame 之后是否还需要再绘制一个完整 frame：前端唯一的重绘信号。
     pub render_dirty: bool,
+    /// 可见终端可能有新 PTY 输出（damage 提示）：只有终端内容真的变了才出帧。
+    pub terminal_output_pending: bool,
     /// app 当前是否正在构建完整 UI frame。
     pub rendering_frame: bool,
     /// 前端在 attach 时填入的唤醒与剪贴板操作；未 attach 时全部为空操作。
@@ -164,6 +166,7 @@ impl WorkspaceController {
             workspace_store_save_pending: false,
             workspace_store_retry_at: None,
             render_dirty: true,
+            terminal_output_pending: false,
             rendering_frame: false,
             port: FrontendPort::detached(),
             helix_binary_check_in_flight: false,

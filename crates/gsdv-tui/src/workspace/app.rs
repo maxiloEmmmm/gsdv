@@ -27,8 +27,8 @@ use gsdv_core::workspace::model::*;
 use gsdv_core::workspace::nmk::{NmkInput, RuntimeEvent};
 
 use crate::workspace::terminal_host::{
-    TerminalOutputClick, TerminalRemoteKey, TerminalRuntimeEventKind, TerminalSurfaceKind,
-    TerminalWorkspaceMetadata, WorkspaceTerminalHost,
+    TerminalOutputClick, TerminalRemoteKey, TerminalSurfaceKind, TerminalWorkspaceMetadata,
+    WorkspaceTerminalHost,
 };
 use crate::workspace::theme;
 use crate::workspace::workflow::{

@@ -1311,6 +1311,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             AppEvent::Workspace(WorkspaceEvent::MoveImageGallery(id, delta)) => {
                 if self.app.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.app.ctl.move_image_gallery(id, delta);
+                    self.app.ctl.render_dirty = true;
                 }
             }
             AppEvent::Workspace(WorkspaceEvent::CloseOverlay(id))
@@ -1318,6 +1319,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             {
                 if self.app.ctl.top_input_layer() == Some((id, LayerKind::ImageGallery)) {
                     self.app.ctl.close_image_gallery(id);
+                    self.app.ctl.render_dirty = true;
                 }
             }
             AppEvent::TuiInput(input) => match self.tui.handle_event(input, self.app) {
@@ -1382,67 +1384,16 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
                 if let Some((_, notify)) = &self.tui.terminal_output_notify {
                     notify.reset();
                 }
-                self.tui.terminal_output_pending = true;
+                self.app.ctl.terminal_output_pending = true;
             }
             event => {
                 crate::workspace::perf_log::count("app.drain_event");
-                let selected_terminal_updated =
-                    match &event {
-                        AppEvent::Workspace(WorkspaceEvent::Nmk(
-                            RuntimeEvent::TerminalSpawned(path, id, ..),
-                        ))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::TerminalError(
-                            path,
-                            id,
-                            ..,
-                        )))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::TerminalEvent(
-                            path,
-                            id,
-                            ..,
-                        ))) => self
-                            .app
-                            .ctl
-                            .current_workspace()
-                            .filter(|ws| ws.path == *path)
-                            .and_then(|ws| self.app.ctl.workspace.nmk_view(&ws.path))
-                            .is_some_and(|view| view.selected.as_deref() == Some(id.as_str())),
-                        _ => false,
-                    };
-                let workflow_updated = matches!(
-                    &event,
-                    AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Mode(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Canvas(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Close(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::AgentAction(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::WorkspaceModels(
-                            ..
-                        )))
-                        | AppEvent::TuiAction(
-                            TuiAppAction::NmkWorkspaceModels(..) | TuiAppAction::ManageNmk(..)
-                        )
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Request(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::DiscardDraft(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::ContinueBlock(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::SuiteDone(..)))
-                        | AppEvent::Workspace(WorkspaceEvent::WorkspaceStoreSaved(..))
-                        | AppEvent::Workspace(WorkspaceEvent::WorkflowTreeLoaded { .. })
-                ) || matches!(&event, AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::TerminalEvent(path, _, _, state)))
-                    if state.kind == TerminalRuntimeEventKind::StateChanged
-                        && self.app.ctl.current_workspace().is_some_and(|ws| ws.path == *path));
-                let mode_checked = matches!(
-                    &event,
-                    AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::ModeChecked(..)))
-                );
-                let leaving_nmk = matches!(
-                    &event,
-                    AppEvent::Workspace(WorkspaceEvent::Nmk(RuntimeEvent::Mode(..)))
-                ) && self.app.tui_nmk_active();
+                // Workspace 事件由 core 标脏；TUI 动作改的是前端状态，这里显式标脏。
+                let tui_action = matches!(event, AppEvent::TuiAction(_));
                 self.app.handle_app_event(event);
-                self.tui.dirty |= mode_checked
-                    || leaving_nmk
-                    || ((workflow_updated || selected_terminal_updated)
-                        && self.app.tui_nmk_active());
+                if tui_action {
+                    self.app.ctl.render_dirty = true;
+                }
             }
         }
         // Core tails run before the next event or frame sees the new state.
@@ -1457,7 +1408,6 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         let (tui, app) = (&mut *self.tui, &mut *self.app);
         tui.sync_spotlight_rank_target(app);
-        tui.sync_image_gallery_layer(app);
         // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
         app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
@@ -1468,16 +1418,16 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.request_markdown_charts(app);
         tui.sync_live_panel(app);
         tui.refresh_chart_animation();
-        tui.refresh_state_fingerprint(app);
         tui.refresh_pomodoro_countdown(app);
         tui.refresh_busy_animation(app);
         // Sync passes above may call ctl methods directly; their effects land before the frame.
         app.apply_effects();
-        // AppEvent handler 的渲染请求（例如 PTY 输出）：终端内容在出帧时才编码。
-        if std::mem::take(&mut app.ctl.render_dirty) {
-            tui.terminal_output_pending = true;
+        // TUI 自有视图状态（滚动、选择、布局）并入唯一重绘信号 `ctl.render_dirty`。
+        if std::mem::take(&mut tui.dirty) {
+            app.ctl.render_dirty = true;
         }
-        if tui.dirty || tui.terminal_output_pending {
+        // PTY 输出只是 damage 提示：终端内容在出帧时才编码，没有 damage 就不出帧。
+        if app.ctl.render_dirty || app.ctl.terminal_output_pending {
             loop_ctx.mark_render_dirty();
         }
         // 业务截止时间与 GUI 一样至少间隔一帧：到期项没被消费也不会空转。
@@ -1508,9 +1458,10 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
 impl uiloop::App<AppEvent> for TuiLoop<'_> {
     fn render(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         // PTY damage 会在 emulator 内累积；只在真正出帧时编码。
-        self.tui.terminal_output_pending = false;
-        self.tui.refresh_terminal_updates(self.app);
-        if !self.tui.dirty {
+        let dirty = std::mem::take(&mut self.app.ctl.render_dirty);
+        self.app.ctl.terminal_output_pending = false;
+        let damaged = self.tui.refresh_terminal_updates(self.app);
+        if !dirty && !damaged {
             // 输出通知后 damage 为空：没有画面，不占用帧时间片。
             loop_ctx.skip_frame();
             return;
@@ -1560,7 +1511,7 @@ type NativeSelectionState = termframe::widgets::NativeSelection;
 /// 一个可见 Agent pane 的布局描述。
 ///
 /// 适用场景：普通 row/col 或专注单 pane。示例：column.active_slot -> target。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PaneLayout {
     /// pane 外框。
     rect: TuiRect,
@@ -2101,8 +2052,6 @@ struct TuiState {
     /// 最大输出 FPS 节拍。
     /// `--fps` 渲染上限，交给事件循环。
     fps: u16,
-    /// 有 PTY 输出等待在下一帧编码。
-    terminal_output_pending: bool,
     /// 终端输出通知：合并成一个待处理的 `AppEvent::TuiTerminalOutput`。
     terminal_output_notify: Option<(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
     /// 当前终端尺寸。
@@ -2137,10 +2086,6 @@ struct TuiState {
     markdown_workbenches: MarkdownWorkbenches,
     /// 保存成功后才允许执行的 Markdown 导航。
     pending_markdown_navigation: Option<PendingMarkdownNavigation>,
-    /// 上一帧图片画廊摘要，用于已打开时的新图增量重绘。
-    image_gallery_fingerprint: Option<(uiloop::OverlayId, usize, usize, usize)>,
-    /// 最近一次 Workflow 数据摘要。
-    workflow_fingerprint: String,
     /// 当前布局中的可见 panes。
     visible_panes: Vec<PaneLayout>,
     /// 当前布局中的 row/column 折叠恢复区。
@@ -2151,8 +2096,6 @@ struct TuiState {
     frame: termframe::Frame,
     /// 强制下一帧输出。
     dirty: bool,
-    /// 状态和布局变化摘要。
-    state_fingerprint: String,
     /// 当前鼠标命中区。
     hit_regions: Vec<HitRegion>,
     /// Live Panel 视图状态（滚动、图表、命中区）。
@@ -2183,7 +2126,6 @@ impl TuiState {
         Self {
             fps,
             nmk: Default::default(),
-            terminal_output_pending: false,
             terminal_output_notify: None,
             size,
             spotlight_rank_leader_agent_id: None,
@@ -2201,8 +2143,6 @@ impl TuiState {
             directory_browser: DirectoryBrowser::default(),
             markdown_workbenches: MarkdownWorkbenches::default(),
             pending_markdown_navigation: None,
-            image_gallery_fingerprint: None,
-            workflow_fingerprint: String::new(),
             visible_panes: Vec::new(),
             layout_restore_regions: Vec::new(),
             renderer: termframe::Renderer::new(termframe::DiffOptions {
@@ -2211,7 +2151,6 @@ impl TuiState {
             }),
             frame: termframe::Frame::default(),
             dirty: true,
-            state_fingerprint: String::new(),
             hit_regions: Vec::new(),
             panel_view: PanelView::default(),
             splitter_regions: Vec::new(),
@@ -2422,17 +2361,12 @@ impl TuiState {
                         }]
                     })
                     .unwrap_or_default();
-                if pane_layout_fingerprint(&next) != pane_layout_fingerprint(&self.visible_panes) {
+                if next != self.visible_panes {
                     self.visible_panes = next;
                     self.dirty = true;
                 }
-                let fingerprint = workflow::state_fingerprint(state);
                 self.focused_target = self.visible_panes.first().map(|pane| pane.target.clone());
                 self.sync_visible_agent_terminals(app);
-                if fingerprint != self.workflow_fingerprint {
-                    self.workflow_fingerprint = fingerprint;
-                    self.dirty = true;
-                }
                 return;
             }
             Page::Directory => {
@@ -2453,9 +2387,7 @@ impl TuiState {
             Page::Agents => {}
         }
         let next = self.compute_pane_layout(app);
-        if pane_layout_fingerprint(&next.panes) != pane_layout_fingerprint(&self.visible_panes)
-            || next.restore_regions != self.layout_restore_regions
-        {
+        if next.panes != self.visible_panes || next.restore_regions != self.layout_restore_regions {
             self.visible_panes = next.panes;
             self.layout_restore_regions = next.restore_regions;
             self.dirty = true;
@@ -3134,26 +3066,22 @@ impl TuiState {
         }
     }
 
-    /// 消费所有可见 terminal source 的最小更新。
+    /// 消费所有可见 terminal source 的最小更新，返回可见终端是否有 damage（需要出帧）。
     ///
-    /// 适用场景：PTY 输出变化。示例：Rows 只替换 cache 对应行。
-    fn refresh_terminal_updates(&mut self, app: &WorkspaceApp) {
+    /// 适用场景：PTY 输出变化。示例：Rows 只替换 cache 对应行 -> true；没有新输出 -> false。
+    fn refresh_terminal_updates(&mut self, app: &WorkspaceApp) -> bool {
         if app.tui_nmk_active() {
-            self.dirty |= self.nmk.update();
-            return;
+            return self.nmk.update();
         }
         self.nmk.unmount_terminal();
         if let Some(which) = PageTerminal::of(app.tui_page()) {
-            if let Some(cache) = self.page_terminal_mut(which).as_mut()
-                && cache.source.update(
+            return self.page_terminal_mut(which).as_mut().is_some_and(|cache| {
+                cache.source.update(
                     &mut cache.output_state,
                     &mut cache.frame,
                     cache.scroll_offset,
                 )
-            {
-                self.dirty = true;
-            }
-            return;
+            });
         }
         let mut changed = false;
         for pane in &self.visible_panes {
@@ -3170,8 +3098,8 @@ impl TuiState {
         }
         if changed {
             self.output_hover = None;
-            self.dirty = true;
         }
+        changed
     }
 
     /// 仅在屏幕存在 Busy Agent 时低频推进状态动画。
@@ -3241,93 +3169,6 @@ impl TuiState {
                     && app.ctl.agent_slot_activity(index, &AgentSlotId::Main)
                         == WorkspaceActivity::Busy
             })
-    }
-
-    /// 比较 Agent 状态、workspace 和番茄钟摘要，发现变化后标脏。
-    ///
-    /// 适用场景：Hook 只改 metadata、没有 PTY 输出。示例：Busy -> Idle。
-    fn refresh_state_fingerprint(&mut self, app: &WorkspaceApp) {
-        let mut next = format!(
-            "{}:{:?}:{:?}",
-            app.ctl.active_workspace(),
-            app.tui_page(),
-            app.ctl.top_input_layer()
-        );
-        if app.tui_page() == Page::Agents {
-            next.push_str(&format!(
-                ":{}:{}:{:?}:{:?}:{}:{}:{}",
-                app.ctl.router.current().spotlight,
-                app.ctl.spotlight_rank_mode,
-                app.ctl.pomodoro.phase,
-                app.ctl.runtime_settings.pomodoro_enabled,
-                app.ctl.runtime_settings.pomodoro_work_minutes,
-                app.ctl.runtime_settings.pomodoro_rest_minutes,
-                app.ctl.runtime_settings.pomodoro_warning_remaining_percent,
-            ));
-            for (index, workspace) in app
-                .ctl
-                .workspace
-                .slots
-                .iter()
-                .map(|slot| &slot.data)
-                .enumerate()
-            {
-                next.push_str(&format!(
-                    "|{index}:{}:{:?}:{}:{}",
-                    workspace.name,
-                    workspace.activity,
-                    workspace.focused,
-                    workspace
-                        .subagents
-                        .iter()
-                        .filter(|agent| agent.workflow_target.is_none())
-                        .count()
-                ));
-                for subagent in workspace
-                    .subagents
-                    .iter()
-                    .filter(|agent| agent.workflow_target.is_none())
-                {
-                    next.push_str(&format!(":{}:{:?}", subagent.name, subagent.activity));
-                }
-            }
-        } else if let Some(workspace) = app
-            .ctl
-            .workspace
-            .slots
-            .get(app.ctl.active_workspace())
-            .map(|slot| &slot.data)
-        {
-            next.push_str(&format!(":{}", workspace.name));
-            if app.tui_page() == Page::Workflow {
-                for agent in workspace
-                    .subagents
-                    .iter()
-                    .filter(|agent| agent.workflow_target.is_some())
-                {
-                    next.push_str(&format!(
-                        ":{:?}:{:?}",
-                        agent.workflow_target, agent.activity
-                    ));
-                }
-            }
-        }
-        if next != self.state_fingerprint {
-            self.state_fingerprint = next;
-            self.dirty = true;
-        }
-    }
-
-    /// Mark a terminal repaint when the shared gallery changes. Example: a new image updates the count.
-    fn sync_image_gallery_layer(&mut self, app: &WorkspaceApp) {
-        let fingerprint = app
-            .ctl
-            .image_gallery()
-            .map(|(id, gallery)| (id, gallery.paths.len(), gallery.current, gallery.unseen));
-        if self.image_gallery_fingerprint != fingerprint {
-            self.image_gallery_fingerprint = fingerprint;
-            self.dirty = true;
-        }
     }
 
     /// 番茄倒计时只在显示分钟数变化时标记重绘。
