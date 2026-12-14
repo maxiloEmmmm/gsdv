@@ -2583,4 +2583,4 @@ pub fn workspace_terminal_history_path(workspace_path: &Path) -> Option<PathBuf>
 
 #[cfg(test)]
 #[path = "data_test.rs"]
-mod data_test;
+pub(crate) mod data_test;

@@ -1411,7 +1411,6 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
     /// 本批事件处理完：同步 TUI 派生状态，决定是否出帧，安排下一个截止时间。
     fn batch_end(&mut self, loop_ctx: &mut uiloop::Ctx<'_, AppEvent>) {
         let (tui, app) = (&mut *self.tui, &mut *self.app);
-        tui.sync_spotlight_rank_target(app);
         // 切换工作区 / 视图是检查时机：路由或 NMK 视图（F7、换仓库树、开关回复区）变了就检查（O-71）。
         app.ctl.queue_route_file_check(tui.nmk.view_key());
         app.ctl.process_workspace_store_writer();
@@ -2060,8 +2059,6 @@ struct TuiState {
     terminal_output_notify: Option<(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
     /// 当前终端尺寸。
     size: (u16, u16),
-    /// TUI 已观察到的等级模式 leader。
-    spotlight_rank_leader_agent_id: Option<String>,
     /// workspace rail 是否折叠为最小宽度。
     sidebar_collapsed: bool,
     /// 可见 Busy 状态的旋转与颜色帧。
@@ -2130,7 +2127,6 @@ impl TuiState {
             nmk: Default::default(),
             terminal_output_notify: None,
             size,
-            spotlight_rank_leader_agent_id: None,
             sidebar_collapsed: false,
             busy_frame: 0,
             last_busy_frame_at: None,
@@ -2242,44 +2238,6 @@ impl TuiState {
             || matches!(app.tui_layer(), Some(TuiLayer::Pomodoro))
             || matches!(app.ctl.top_input_layer(), Some((_, LayerKind::Pomodoro)));
         (visible && self.last_pomodoro_minute.is_some()).then_some(Duration::from_secs(1))
-    }
-
-    /// 等级模式只在最高优先级停止 Agent 变化时切换 TUI 目标。
-    ///
-    /// 适用场景：专注模式后台状态变化。示例：全部活跃 -> 保持当前 Agent。
-    fn sync_spotlight_rank_target(&mut self, app: &mut WorkspaceApp) {
-        if app.tui_page() != Page::Agents
-            || !app.ctl.router.current().spotlight
-            || !app.ctl.spotlight_rank_mode
-        {
-            self.spotlight_rank_leader_agent_id = None;
-            return;
-        }
-        let leader = app.ctl.spotlight_agents().into_iter().find(|entry| {
-            entry.manually_stopped
-                || matches!(
-                    entry.activity,
-                    WorkspaceActivity::Idle | WorkspaceActivity::Error
-                )
-        });
-        let Some(leader) = leader else {
-            // 全部 Agent 活跃时不能抢走用户正在查看的目标。
-            self.spotlight_rank_leader_agent_id = None;
-            return;
-        };
-        if self.spotlight_rank_leader_agent_id.as_deref() == Some(&leader.agent_id) {
-            return;
-        }
-        self.spotlight_rank_leader_agent_id = Some(leader.agent_id);
-        // 跟随首位不写路由历史：Back 回到用户自己选过的 Agent。
-        app.ctl.prepare_spotlight_workspace(
-            leader.workspace_index,
-            leader.slot.clone(),
-            shared::Nav::Replace,
-        );
-        app.ctl
-            .ensure_agent_terminal_host(leader.workspace_index, &leader.slot);
-        self.dirty = true;
     }
 
     /// 根据现有 workspace row/col 或专注列表生成 pane，并只启动可见 Agent。
@@ -3359,14 +3317,18 @@ impl TuiState {
         Ok(false)
     }
 
-    /// F2 / 侧栏按钮：开关 Spotlight。键盘目标跟随 core 当前 Agent；它不是 Spotlight 成员时
-    /// 换到第一个成员（不写历史），保证可见的 pane 就是按键目标。
+    /// F2 / 侧栏按钮：开关 Spotlight。键盘目标跟随 core 当前 Agent；等级模式下进入时由 core
+    /// 重新认定首位；当前 Agent 不是 Spotlight 成员时换到第一个成员（不写历史），保证可见的 pane
+    /// 就是按键目标。
     ///
-    /// 例：当前 Agent 已加入 Spotlight -> 仍是它；没加入 -> 第一个成员。
+    /// 例：当前 Agent 已加入 Spotlight -> 仍是它；没加入 -> 第一个成员；等级模式 -> 首位。
     fn toggle_spotlight(&mut self, app: &mut WorkspaceApp) {
         app.ctl
             .set_spotlight_route(!app.ctl.router.current().spotlight);
-        self.spotlight_rank_leader_agent_id = None;
+        app.ctl.spotlight_leader_agent_id = None;
+        if app.ctl.router.current().spotlight {
+            app.ctl.reconcile_spotlight_leader();
+        }
         if app.ctl.router.current().spotlight
             && self.key_target(app).is_none()
             && let Some(entry) = app.ctl.spotlight_agents().into_iter().next()
@@ -4601,7 +4563,6 @@ impl TuiState {
                 app.queue_frontend_event(AppEvent::TuiAction(TuiAppAction::SetSpotlightRankMode(
                     !app.ctl.spotlight_rank_mode,
                 )));
-                self.spotlight_rank_leader_agent_id = None;
                 self.dirty = true;
             }
             HitAction::ToggleSidebar => {
