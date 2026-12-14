@@ -41,7 +41,7 @@ impl GsdvGuiApp {
             .ctl
             .toasts()
             .rev()
-            .take_while(|(_, toast)| now.duration_since(toast.created_at) < TOAST_LIFETIME)
+            .filter(|(_, toast)| !toast.expired(now))
             .take(4)
             .peekable();
         if visible.peek().is_none() {
@@ -61,5 +61,3 @@ impl GsdvGuiApp {
             });
     }
 }
-
-pub(super) use shared::notifications::*;

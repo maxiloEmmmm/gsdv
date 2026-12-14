@@ -258,9 +258,9 @@ impl WorkspaceController {
     }
     /// 安排最早提示的过期唤醒，例如两条提示剩余 1 秒、3 秒时返回 1 秒。
     pub fn next_toast_expiration_delay(&self) -> Option<Duration> {
-        // 每个 Toast 的寿命相同，按打开顺序遍历时首项即最早到期。
-        let (_, first) = self.toasts().next()?;
-        Some(notifications::TOAST_LIFETIME.saturating_sub(first.created_at.elapsed()))
+        // 寿命随等级不同（Warning 更久），打开顺序不等于到期顺序，取全体最小值。
+        let now = Instant::now();
+        self.toasts().map(|(_, toast)| toast.remaining(now)).min()
     }
     /// 查找活动工作区的终端抽屉，例如切换到无抽屉的工作区 -> false。
     pub fn workspace_terminal_drawer_is_open(&self) -> bool {
