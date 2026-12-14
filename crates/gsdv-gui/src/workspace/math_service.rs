@@ -1,15 +1,14 @@
-//! 排版服务：一条专用工作线程拥有一种产物的排版状态（[`Typeset::Worker`]），按文档顺序排版。
-//! 三种产物各一个服务（app 各持一个，见 [`Typeset`]）：公式（`math_paint::Formula`，线程 `texmath`，
-//! 公式快照）、TikZ 图（`tikz_picture::Picture`，线程 `texmath-tikz`，TikZ 快照）与 Typst 块
-//! （`typst_doc::TypstDoc`，线程 `typst`）。三者没有共享状态，分开的线程让慢图不耽误公式，
-//! TikZ 快照（约 0.5 s）也不推迟第一条公式。
+//! 排版服务：一条专用工作线程拥有一种 TeX 产物的排版状态（[`TypesetThread::Worker`]），按文档顺序排版。
+//! 两种产物各一个服务（app 各持一个）：公式（`math_paint::Formula`，线程 `texmath`，公式快照）与 TikZ 图
+//! （`tikz_picture::Picture`，线程 `texmath-tikz`，TikZ 快照）。两者没有共享状态，分开的线程让慢图不耽误公式，
+//! TikZ 快照（约 0.5 s）也不推迟第一条公式。Typst 块不在这里：它们由独立进程编译（`typst_process`），
+//! 只共用这里的任务与结果类型（[`MathJob`]、[`MathOutput`]、[`Request`]）和产物身份 [`Typeset`]。
 //!
-//! - 排版状态在第一份任务到达时才建（[`Typeset::start`]：TeX 建快照与引擎池，几百毫秒的 CPU 活，
-//!   所以是线程而不是协程；Typst 解析内嵌字体、建标准库）；建不出来时每份任务都回
-//!   [`MathOutput::Unavailable`]。
+//! - 排版状态在第一份任务到达时才建（[`TypesetThread::start`]：TeX 建快照与引擎池，几百毫秒的 CPU 活，
+//!   所以是线程而不是协程）；建不出来时每份任务都回 [`MathOutput::Unavailable`]。
 //! - 同一目标排队的多份任务只排最新的一份；[`MathService::forget`] 丢掉一个目标排队的任务
 //!   （Live Panel 关闭 / 切走时）。服务里没有别的按目标的状态。
-//! - 怎么排、怎么复用前一份任务的结果、怎么限时，归各产物的 worker（`tex_worker`、`typst_worker`）。
+//! - 怎么排、怎么复用前一份任务的结果、怎么限时，归各产物的 worker（`tex_worker`）。
 //! - 结果经构造时给的 `deliver` 回调交给 app（app 包成 `AppEvent` 投递）；这里不碰 UI 状态。
 
 use std::fmt;
@@ -18,15 +17,25 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use texmath::Mode;
 
-/// 一种排版产物：工作线程、排版状态、错误类型，以及结果的身份（纹理归属、能否沿用旧结果）。
+/// 一种排版产物的身份：错误类型、键怎么链、结果能否沿用旧结果、纹理归属。
 pub(crate) trait Typeset: fmt::Debug + Send + Sync + Sized + 'static {
-    /// 工作线程名。示例：公式 `"texmath"`。
-    const THREAD: &'static str;
     /// 键是否沿文档顺序链下去（见 `markdown_math::chain_key`）：TeX 的项共享一份文档的定义（`true`），
     /// Typst 每块是一份独立文档（`false`，键只看自己的源码）。
     const CHAINED: bool;
     /// 一项排不出来的原因。示例：公式 `texmath::MathError`。
     type Error: fmt::Debug + Clone + Send + Sync + 'static;
+
+    /// 两次结果画出来一样：沿用旧结果（同一个 id，纹理随之保留）。示例：同一公式排两次 -> `true`。
+    fn same(&self, other: &Self) -> bool;
+
+    /// 纹理缓存里的归属 id（`math_raster::next_item_id`）。示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64;
+}
+
+/// 在本进程一条工作线程上排版的产物（TeX 的公式与 TikZ 图）：线程名与线程上的排版状态。
+pub(crate) trait TypesetThread: Typeset {
+    /// 工作线程名。示例：公式 `"texmath"`。
+    const THREAD: &'static str;
     /// 工作线程上的排版状态（第一份任务时建，只在这条线程上用）。
     type Worker;
 
@@ -37,12 +46,6 @@ pub(crate) trait Typeset: fmt::Debug + Send + Sync + Sized + 'static {
     /// 排一份任务：文档顺序的每一项一条结果（可以复用前面任务的结果）。
     /// 示例：`[x^2, \frac{a}{]` -> `[(k1, Ok(..)), (k2, Err(Incomplete(..)))]`。
     fn typeset(worker: &mut Self::Worker, job: &MathJob) -> Vec<(FormulaKey, TypesetResult<Self>)>;
-
-    /// 两次结果画出来一样：沿用旧结果（同一个 id，纹理随之保留）。示例：同一公式排两次 -> `true`。
-    fn same(&self, other: &Self) -> bool;
-
-    /// 纹理缓存里的归属 id（`math_raster::next_item_id`）。示例：`f.id()` -> `f.id`。
-    fn id(&self) -> u64;
 }
 
 /// 项的键：TeX 是链式键（前一项的键、本项源码与模式的哈希），Typst 只看本项源码
@@ -118,8 +121,8 @@ pub(crate) enum MathOutput<T: Typeset> {
 /// 结果回调：在工作线程上调用，只能投递事件。
 pub(crate) type Deliver<T> = Box<dyn Fn(MathOutput<T>) + Send>;
 
-/// app 发给工作线程的请求。
-enum Request {
+/// app 发给排版线程（或 Typst 进程的 owner）的请求。
+pub(crate) enum Request {
     /// 排一份任务。
     Typeset(MathJob),
     /// 丢掉这个目标还在排队的任务。
@@ -127,14 +130,14 @@ enum Request {
 }
 
 /// app 持有的一种产物的服务句柄：第一份任务到达时才启动线程。
-pub(crate) struct MathService<T: Typeset> {
+pub(crate) struct MathService<T: TypesetThread> {
     /// 结果回调，启动线程时交给它。
     deliver: Option<Deliver<T>>,
     /// 请求通道（线程启动后才有）。
     jobs: Option<Sender<Request>>,
 }
 
-impl<T: Typeset> MathService<T> {
+impl<T: TypesetThread> MathService<T> {
     /// 还没启动线程的服务。示例：`MathService::<Formula>::new(Box::new(|out| tx.send(..)))`。
     pub(crate) fn new(deliver: Deliver<T>) -> MathService<T> {
         MathService {
@@ -143,7 +146,7 @@ impl<T: Typeset> MathService<T> {
         }
     }
 
-    /// 提交一份任务（第一次调用时启动 [`Typeset::THREAD`] 线程）；线程已退出时丢弃。
+    /// 提交一份任务（第一次调用时启动 [`TypesetThread::THREAD`] 线程）；线程已退出时丢弃。
     /// 示例：`submit(job)` -> 稍后 `deliver(MathOutput::Typeset { .. })`。
     pub(crate) fn submit(&mut self, job: MathJob) {
         if self.jobs.is_none()
@@ -173,9 +176,9 @@ impl<T: Typeset> MathService<T> {
 }
 
 /// 工作线程主循环：取出排队请求，每个目标只排最新一份任务，被 forget 的目标不排；
-/// 第一份任务时建排版状态（[`Typeset::start`]）。
+/// 第一份任务时建排版状态（[`TypesetThread::start`]）。
 /// 示例：队列 `[A1, B1, A2]` -> 排 `B1`、`A2`。
-fn run<T: Typeset>(rx: Receiver<Request>, deliver: Deliver<T>) {
+fn run<T: TypesetThread>(rx: Receiver<Request>, deliver: Deliver<T>) {
     let mut worker: Option<Result<T::Worker, Arc<str>>> = None;
     while let Ok(first) = rx.recv() {
         let mut queued = vec![first];
@@ -201,7 +204,7 @@ fn run<T: Typeset>(rx: Receiver<Request>, deliver: Deliver<T>) {
 /// 排队请求 -> 要排的任务：每个目标只留最新一份（保持各目标最后一次出现的先后），
 /// `Forget` 丢掉它之前同一目标的任务。
 /// 示例：`[A1, B1, A2]` -> `[B1, A2]`；`[A1, B1, Forget(A)]` -> `[B1]`；`[Forget(A), A2]` -> `[A2]`。
-fn pending_jobs(requests: Vec<Request>) -> Vec<MathJob> {
+pub(crate) fn pending_jobs(requests: Vec<Request>) -> Vec<MathJob> {
     let mut out: Vec<MathJob> = Vec::with_capacity(requests.len());
     for request in requests {
         match request {

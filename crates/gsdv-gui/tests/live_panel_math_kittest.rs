@@ -1,8 +1,8 @@
 //! GUI E2E: formulas in Live Panel md blocks are typeset by TeX as one document per panel (blocks
 //! in panel order), so a `\newcommand` in one block holds in a later block; a ```` ```tikz ````
 //! block is typeset too (the panel's TikZ document), and a ```` ```typst ```` block is compiled by
-//! Typst. Rendered through wgpu, with eframe's system font fallback installed as in the real
-//! window.
+//! the `gsdv-typst` sidecar. Rendered through wgpu, with eframe's system font fallback installed as
+//! in the real window.
 
 mod common;
 
@@ -27,13 +27,15 @@ const USES: &str = "f:\\R\\to\\R";
 /// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula;
 /// - a ```` ```tikz ```` md block gets its typeset picture area (TikZ thread, panel target), drawn
 ///   with dark ink.
-/// - a ```` ```typst ```` md block gets its compiled area (Typst thread, panel target) on a paper card,
+/// - a ```` ```typst ```` md block gets its compiled area (gsdv-typst sidecar, panel target) on a paper card,
 ///   drawn with dark ink.
 ///
 /// Example: `$f:\R\to\R$` after `$\newcommand{\R}{\mathbb{R}}$` -> a strut in `Uses 3333 …`.
 #[test]
 fn live_panel_typesets_formulas_as_one_document_per_panel() {
+    let built = typst_sidecar();
     let sandbox = Sandbox::new("panelmath");
+    sandbox.install_typst(&built);
     let workspace = sandbox.dir("panelmath-ws");
     let stub = "#!/bin/sh\nprintf 'MATH AGENT READY\\r\\n'\nexec cat >/dev/null\n";
     sandbox.stub("codex", stub);

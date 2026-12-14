@@ -1,7 +1,8 @@
-//! GUI E2E: ```` ```typst ```` blocks in the Markdown preview are compiled by the Typst compiler
-//! (as a library, `typst` thread, embedded fonts only) and drawn from typst-render's pixels on a
-//! white paper card. Rendered through wgpu, with eframe's system font fallback installed as in the
-//! real window.
+//! GUI E2E: ```` ```typst ```` blocks in the Markdown preview are compiled by the `gsdv-typst`
+//! sidecar process (built from this tree, started on demand, embedded fonts only) and drawn from
+//! its typst-render pixels on a white paper card; a runaway block is stopped by killing the sidecar,
+//! which restarts for the next block. Rendered through wgpu, with eframe's system font fallback
+//! installed as in the real window.
 
 mod common;
 
@@ -10,13 +11,8 @@ use egui::{Event, Key, Modifiers, OutputCommand, Pos2, Rect, Shape, TextureId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
-use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime, Duration, Smart};
-use typst::layout::{Abs, Margin, PageElem, Rel};
-use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook, TextElem, TextSize};
-use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World};
+use std::path::Path;
+use typst_protocol::{Outcome, Page};
 
 /// Window x band of the center view.
 const CENTER: std::ops::Range<f32> = 340.0..1560.0;
@@ -39,93 +35,23 @@ const BROKEN: &str = "#let n = 3\n#foo(n)\n";
 /// The third block: a package import, which gsdv's blocks refuse (offline, no downloads).
 const IMPORT: &str = "#import \"@preview/cetz:0.3.0\": canvas\n#canvas({})\n";
 
-/// An independent minimal Typst world for the reference pixels: typst-assets' fonts and the page
-/// defaults gsdv documents for blocks (auto size, no margin, no fill, 10pt text).
-struct Reference {
-    /// Standard library with the block defaults.
-    library: LazyHash<Library>,
-    /// Font metadata.
-    book: LazyHash<FontBook>,
-    /// Embedded fonts.
-    fonts: Vec<Font>,
-    /// The block (`/main.typ`).
-    main: Source,
-}
+/// The fourth block (timeout phase): runs for about a minute in Typst, past the 5 s limit.
+const RUNAWAY: &str = "#for i in range(100000000) {}\n";
 
-impl Reference {
-    /// The world of block `text`. Example: `Reference::new(GOOD)`.
-    fn new(text: &str) -> Reference {
-        let fonts: Vec<Font> = typst_assets::fonts()
-            .flat_map(|data| Font::iter(Bytes::new(data)))
-            .collect();
-        let mut library = Library::builder().build();
-        library.styles.set(PageElem::width, Smart::Auto);
-        library.styles.set(PageElem::height, Smart::Auto);
-        library.styles.set(
-            PageElem::margin,
-            Smart::Custom(Margin::splat(Some(Smart::Custom(Rel::zero())))),
-        );
-        library.styles.set(PageElem::fill, Smart::Custom(None));
-        library
-            .styles
-            .set(TextElem::size, TextSize(Abs::pt(10.0).into()));
-        let id =
-            RootedPath::new(VirtualRoot::Project, VirtualPath::new("main.typ").unwrap()).intern();
-        Reference {
-            library: LazyHash::new(library),
-            book: LazyHash::new(FontBook::from_fonts(&fonts)),
-            fonts,
-            main: Source::new(id, text.to_string()),
-        }
-    }
+/// The fifth block (timeout phase): compiles right after the runaway one was stopped.
+const AFTER: &str = "$ a^2 + b^2 = c^2 $\n";
 
-    /// The compiled block's only page. Example: `Reference::new(GOOD).page()` -> about 120 × 30 pt.
-    fn page(&self) -> typst_layout::Page {
-        let document = typst::compile::<typst_layout::PagedDocument>(self)
-            .output
-            .expect("reference compiles");
-        assert_eq!(document.pages().len(), 1, "one page");
-        document.pages()[0].clone()
-    }
-}
-
-impl World for Reference {
-    fn library(&self) -> &LazyHash<Library> {
-        &self.library
-    }
-    fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
-    }
-    fn main(&self) -> FileId {
-        self.main.id()
-    }
-    fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.main.id() {
-            Ok(self.main.clone())
-        } else {
-            Err(FileError::AccessDenied)
-        }
-    }
-    fn file(&self, _id: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
-    }
-    fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index).cloned()
-    }
-    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        None
-    }
-}
-
-/// typst-render's own premultiplied RGBA of `page` at the preview's scale and `ppp`: what the app's
-/// texture is. Example: `reference_pixels(&page, 2.0)` -> `(w, h, rgba)` at 3 px per pt.
-fn reference_pixels(page: &typst_layout::Page, ppp: f32) -> (u32, u32, Vec<u8>) {
-    let options = typst_render::RenderOptions {
-        pixel_per_pt: f64::from(BODY_SIZE / 10.0 * ppp).into(),
-        render_bleed: false,
+/// The sidecar's only page of `source` at the preview's scale and `ppp` (0 = sizes only), asked
+/// straight over the protocol: typst-render's premultiplied RGBA, what the app's texture must be.
+///
+/// Example: `reference(&bin, GOOD, 2.0)` -> a page about 74 x 26 pt with its 3 px-per-pt pixels.
+fn reference(sidecar: &Path, source: &str, ppp: f32) -> Page {
+    let response = typst_answer(sidecar, source, BODY_SIZE / 10.0, ppp);
+    let Outcome::Pages { mut pages, .. } = response.outcome else {
+        panic!("reference compiles: {:?}", response.outcome);
     };
-    let pixmap = typst_render::render(page, &options);
-    (pixmap.width(), pixmap.height(), pixmap.take())
+    assert_eq!(pages.len(), 1, "one page");
+    pages.remove(0)
 }
 
 /// Rect of the first visible painted text containing `needle` in the center view.
@@ -191,14 +117,15 @@ fn column(harness: &Harness<'static, Gui>, needle: &str) -> Option<(f32, f32)> {
 }
 
 /// Wait until the block's texture at the current pixels-per-point is drawn, then compare the
-/// rendered frame with typst-render's pixels composited over the white paper: same size, its top
-/// left at the area's top left snapped to pixels, every channel within 1. Returns the number of
-/// ink pixels (darker than mid grey).
+/// rendered frame with typst-render's pixels (from the sidecar, [`reference`]) composited over the
+/// white paper: same size, its top left at the area's top left snapped to pixels, every channel
+/// within 1. Returns the number of ink pixels (darker than mid grey).
 ///
-/// Example: `check_pixels(&mut gui, &page, area)` at ppp 2 -> the 2x texture, exact.
-fn check_pixels(gui: &mut Harness<'static, Gui>, page: &typst_layout::Page, area: Rect) -> usize {
+/// Example: `check_pixels(&mut gui, &bin, area)` at ppp 2 -> the 2x texture, exact.
+fn check_pixels(gui: &mut Harness<'static, Gui>, sidecar: &Path, area: Rect) -> usize {
     let ppp = gui.ctx.pixels_per_point();
-    let (width, height, rgba) = reference_pixels(page, ppp);
+    let page = reference(sidecar, GOOD, ppp);
+    let (width, height, rgba) = (page.width_px, page.height_px, page.rgba);
     let texture = wait_for(gui, &format!("typst texture at ppp {ppp}"), 60, |h| {
         textures_in(h, area).into_iter().find(|rect| {
             (rect.width() * ppp).round() as u32 == width
@@ -268,12 +195,16 @@ fn check_pixels(gui: &mut Harness<'static, Gui>, page: &typst_layout::Page, area
 /// - in the dark theme it stays on the white paper card, pixels unchanged (readable);
 /// - hovering shows the block's source, a click copies the whole ```` ```typst ```` block;
 /// - the broken one gets no area but the error box (`typst error`, `unknown variable: foo`,
-///   `line 2, col 2`) and its source below; the import gets a clean error naming the package.
+///   `line 2, col 2`) and its source below; the import gets a clean error naming the package;
+/// - one sidecar process serves all of it; a runaway block gets a timeout error after 5 s, its
+///   sidecar is killed, and a fresh one compiles the next block.
 ///
 /// Example: `$ sum_(k=1)^n k = (n(n+1))/2 $` -> a centered equation on a paper card.
 #[test]
 fn preview_draws_typst_blocks_and_shows_errors() {
+    let built = typst_sidecar();
     let sandbox = Sandbox::new("typst");
+    let sidecar = sandbox.install_typst(&built);
     let ws = sandbox.dir("typst-ws");
     std::fs::write(
         ws.join("README.md"),
@@ -309,12 +240,9 @@ fn preview_draws_typst_blocks_and_shows_errors() {
     eprintln!("typst-first-block: area after {:?}", started.elapsed());
 
     // 1. Exactly the page size at the body scale, in place, centered in the text column.
-    let page = Reference::new(GOOD).page();
+    let page = reference(&sidecar, GOOD, 0.0);
     let scale = BODY_SIZE / 10.0;
-    let (width, height) = (
-        page.frame.width().to_pt() as f32 * scale,
-        page.frame.height().to_pt() as f32 * scale,
-    );
+    let (width, height) = (page.width_pt as f32 * scale, page.height_pt as f32 * scale);
     assert!(
         (area.width() - width).abs() <= 0.05 && (area.height() - height).abs() <= 0.05,
         "block area {:?} vs page size {width} x {height}",
@@ -335,12 +263,12 @@ fn preview_draws_typst_blocks_and_shows_errors() {
     );
 
     // 2. Pixels: typst-render's over white paper, exact at ppp 1 and 2, with the equation's ink.
-    let ink = check_pixels(&mut gui, &page, area);
+    let ink = check_pixels(&mut gui, &sidecar, area);
     assert!(ink > 100, "the equation has ink at ppp 1: {ink} px");
     gui.set_pixels_per_point(2.0);
     settle(&mut gui, 2);
     let area2 = figures(&gui)[0];
-    check_pixels(&mut gui, &page, area2);
+    check_pixels(&mut gui, &sidecar, area2);
     gui.set_pixels_per_point(1.0);
     settle(&mut gui, 2);
 
@@ -426,8 +354,44 @@ fn preview_draws_typst_blocks_and_shows_errors() {
         u32::from(page_px[0]) + u32::from(page_px[1]) + u32::from(page_px[2]) < 3 * 80,
         "the dark page beside the card is dark: {page_px:?}"
     );
-    let dark_ink = check_pixels(&mut gui, &page, dark_area);
+    let dark_ink = check_pixels(&mut gui, &sidecar, dark_area);
     assert_eq!(dark_ink, ink, "the same ink in the dark theme");
+    assert_eq!(processes_of(&sidecar), 1, "one sidecar served every block");
+
+    // 6. A runaway block: timeout error after 5 s, its sidecar killed, a new one compiles the next.
+    std::fs::write(
+        ws.join("README.md"),
+        format!(
+            "# Typst 7777\n\n```typst\n{RUNAWAY}```\n\nbetween the blocks 8888\n\n\
+             ```typst\n{AFTER}```\n\nend of the document 6666\n"
+        ),
+    )
+    .unwrap();
+    refocus_window(&mut gui);
+    let started = std::time::Instant::now();
+    wait_for(&mut gui, "the timeout error", 60, |h| {
+        center_text(h, "did not finish within 5 s")
+    });
+    let waited = started.elapsed();
+    eprintln!("typst-timeout: error after {waited:?}");
+    assert!(
+        waited >= std::time::Duration::from_secs(4),
+        "the runaway block ran into the limit: {waited:?}"
+    );
+    let after = wait_for(&mut gui, "the block after the runaway one", 30, |h| {
+        let found = figures(h);
+        (found.len() == 1).then(|| found[0])
+    });
+    let page = reference(&sidecar, AFTER, 0.0);
+    assert!(
+        (after.width() - page.width_pt as f32 * scale).abs() <= 0.05,
+        "the block after the runaway one is drawn: {after:?}"
+    );
+    assert_eq!(
+        processes_of(&sidecar),
+        1,
+        "the runaway sidecar was killed, one fresh sidecar runs"
+    );
     close(gui);
 }
 

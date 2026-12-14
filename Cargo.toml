@@ -27,6 +27,10 @@ members = [
     "crates/type1",
     "crates/texbundle",
     "crates/texpaint",
+    # Typst sidecar: a member (tests build it with `--bin gsdv-typst`) but not a default member,
+    # so plain `cargo build` / `cargo test` never compile Typst.
+    "crates/gsdv-typst",
+    "crates/typst-protocol",
 ]
 
 [workspace.dependencies]

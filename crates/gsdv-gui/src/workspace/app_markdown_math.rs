@@ -95,14 +95,19 @@ impl GsdvGuiApp {
         self.queue_frontend_event(AppEvent::MathRaster(requests));
     }
 
-    /// `MathRaster` 处理：去掉已有或在途的，其余记为在途、各派一个 blocking 任务（texpaint + 上传纹理），
-    /// 完成后投递 `MathRastered`。
+    /// `MathRaster` 处理：去掉已有或在途的，其余记为在途、各派一个任务，完成后投递 `MathRastered`：
+    /// 公式与 TikZ 图是 blocking 任务（texpaint + 上传纹理）；Typst 块向 Typst 进程请求像素（异步任务），
+    /// 到达后在 blocking 池上传纹理。
     /// 示例：`x^2` 首次可见 -> 一个任务，稍后 `MathRastered { key, Ready }`。
     pub(super) fn apply_math_raster(&mut self, requests: Vec<math_raster::RasterRequest>) {
         let Some(ctx) = self.egui_ctx.clone() else {
             return;
         };
         for request in self.math_rasters.begin(requests) {
+            if let math_raster::RasterItem::Typst(doc) = &request.item {
+                self.raster_typst(doc, request.key, request.params, &ctx);
+                continue;
+            }
             let fonts = self.math_rasters.fonts();
             let tx = self.app_event_tx.clone();
             let ctx = ctx.clone();
@@ -118,6 +123,48 @@ impl GsdvGuiApp {
                 },
             ));
         }
+    }
+
+    /// 一个 Typst 块的纹理：按页尺寸先查像素上限（太大时不请求），再向 Typst 进程要 `params` 下的像素，
+    /// 到达后在 blocking 池上传（`math_raster::upload_typst`），投递 `MathRastered`；渲染失败时 `Failed`。
+    /// 示例：`$x$`、scale 1.5、ppp 2 -> 稍后 `MathRastered { key, Ready(一层) }`。
+    fn raster_typst(
+        &self,
+        doc: &Arc<typst_doc::TypstDoc>,
+        key: math_raster::RasterKey,
+        params: math_raster::RasterParams,
+        ctx: &egui::Context,
+    ) {
+        let tx = self.app_event_tx.clone();
+        let max_side = ctx.input(|input| input.max_texture_side);
+        if let Some(raster) = math_raster::typst_too_large(doc, params, max_side) {
+            let _ = tx.send(AppEvent::MathRastered { key, raster });
+            return;
+        }
+        let answer = self
+            .typst
+            .render(doc.source.clone(), params.scale, params.ppp);
+        let runtime = self.ctl.workspace.background_runtime.clone();
+        let (ctx, id) = (ctx.clone(), doc.id);
+        // 分离任务：等回答不占线程；上传纹理（拷贝像素）放到 blocking 池。
+        drop(gsdv_core::task::spawn_on(
+            &self.ctl.workspace.background_runtime,
+            async move {
+                let raster = match answer.await {
+                    Ok(Ok(compiled)) => gsdv_core::task::spawn_blocking_on(&runtime, move || {
+                        math_raster::upload_typst(id, compiled, params, &ctx)
+                    })
+                    .await
+                    .unwrap_or(math_raster::Raster::Failed),
+                    Ok(Err(reason)) => {
+                        log::warn!("Typst block could not be rendered: {reason}");
+                        math_raster::Raster::Failed
+                    }
+                    Err(_) => math_raster::Raster::Failed,
+                };
+                let _ = tx.send(AppEvent::MathRastered { key, raster });
+            },
+        ));
     }
 
     /// `MathRastered` 处理：存入纹理缓存（LRU 淘汰在缓存内部）；存入时重画；图变成“太大 / 画不出”时让

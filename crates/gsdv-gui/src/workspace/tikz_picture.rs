@@ -8,7 +8,9 @@
 use crate::workspace::figure_block::Figure;
 use crate::workspace::math_paint::FormulaSize;
 use crate::workspace::math_raster::{RasterItem, next_item_id};
-use crate::workspace::math_service::{FormulaKey, MathJob, MathTarget, Typeset, TypesetResult};
+use crate::workspace::math_service::{
+    FormulaKey, MathJob, MathTarget, Typeset, TypesetResult, TypesetThread,
+};
 use crate::workspace::tex_worker::{TexItem, TexWorker};
 use eframe::egui::Vec2;
 use std::sync::Arc;
@@ -57,10 +59,23 @@ impl Picture {
 }
 
 impl Typeset for Picture {
-    const THREAD: &'static str = "texmath-tikz";
     /// 一个文件的图块是同一份 TeX 文档（像同一个 LaTeX 文档里一样共享全局定义）。
     const CHAINED: bool = true;
     type Error = MathError;
+
+    /// 盒子相同。示例：同一源码排两次 -> `true`。
+    fn same(&self, other: &Picture) -> bool {
+        self.mbox == other.mbox
+    }
+
+    /// 示例：`p.id()` -> `p.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl TypesetThread for Picture {
+    const THREAD: &'static str = "texmath-tikz";
     type Worker = TexWorker<Picture>;
 
     /// 示例：-> TikZ 快照建好后的 worker；资源损坏 -> `Err(原因)`。
@@ -74,16 +89,6 @@ impl Typeset for Picture {
         job: &MathJob,
     ) -> Vec<(FormulaKey, TypesetResult<Picture>)> {
         worker.typeset(job)
-    }
-
-    /// 盒子相同。示例：同一源码排两次 -> `true`。
-    fn same(&self, other: &Picture) -> bool {
-        self.mbox == other.mbox
-    }
-
-    /// 示例：`p.id()` -> `p.id`。
-    fn id(&self) -> u64 {
-        self.id
     }
 }
 

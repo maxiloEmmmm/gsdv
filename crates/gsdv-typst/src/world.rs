@@ -1,4 +1,4 @@
-//! Typst 编译一个 ```` ```typst ```` 块时看到的世界：[`TypstEnv`]（标准库与内嵌字体，排版线程建一次、
+//! Typst 编译一个 ```` ```typst ```` 块时看到的世界：[`TypstEnv`]（标准库与内嵌字体，进程启动时建一次、
 //! 各次编译共用）加 [`BlockWorld`]（一次编译：块体是唯一的源文件 `/main.typ`）。
 //!
 //! - 字体：只有 `typst-assets` 内嵌的字体（Libertinus Serif、New Computer Modern 与它的数学字体、
@@ -42,7 +42,7 @@ pub(crate) struct TypstEnv {
 }
 
 impl TypstEnv {
-    /// 解析内嵌字体、建标准库（排版线程上，第一份任务时一次；release-fast 实测约 40 ms）。
+    /// 解析内嵌字体、建标准库（进程启动时一次；release-fast 实测约 40 ms）。
     /// 示例：`TypstEnv::new().fonts.len()` -> 17。
     pub(crate) fn new() -> TypstEnv {
         let fonts: Vec<Font> = typst_assets::fonts()

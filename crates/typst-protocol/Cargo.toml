@@ -1,0 +1,9 @@
+[package]
+name = "typst-protocol"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "gsdv 与 Typst 侧车进程（gsdv-typst）之间的 stdin/stdout 协议：长度前缀二进制帧、握手、请求与响应。无 Typst 依赖。"
+
+# std only: both gsdv-gui (no Typst in its tree) and gsdv-typst link it.
+[dependencies]

@@ -1,6 +1,7 @@
 //! ```` ```typst ```` 块在预览里的显示：编好的块按 Typst 页面的大小放在纸卡片上居中（`figure_block`，
-//! 与 TikZ 图共用放置、纸卡片、纹理、悬停与复制）；编译中、资源不可用显示源码代码块；编译错误、超时、
-//! 太大（像素超上限）显示错误框（与 chart 共用 `render_error_box`：Typst 的消息、提示与块内行列）加源码代码块。
+//! 与 TikZ 图共用放置、纸卡片、纹理、悬停与复制）；编译中显示源码代码块；Typst 组件不可用（未安装等）
+//! 显示一行提示（[`render_notice`]）加源码代码块；编译错误、超时、太大（像素超上限）显示错误框（与 chart
+//! 共用 `render_error_box`：Typst 的消息、提示与块内行列）加源码代码块。
 
 use crate::workspace::figure_block::{figure_params, render_figure, too_large};
 use crate::workspace::markdown_chart::render_error_box;
@@ -9,7 +10,7 @@ use crate::workspace::markdown_preview::{TypstBlock, render_code_block};
 use crate::workspace::math_paint::MathPaint;
 use crate::workspace::theme;
 use crate::workspace::typst_doc::TypstDoc;
-use eframe::egui::Ui;
+use eframe::egui::{FontId, Frame, Label, Margin, RichText, Stroke, Ui};
 
 /// 错误框标题。
 const ERROR_TITLE: &str = "typst error";
@@ -51,10 +52,32 @@ pub(crate) fn render_typst_block(
             render_code_block(ui, Some(LANGUAGE), &block.source, width, mode);
         }
         MathView::Unavailable(reason) => {
-            let note = format!("Typst rendering unavailable: {reason}");
-            ui.scope(|ui| render_code_block(ui, Some(LANGUAGE), &block.source, width, mode))
-                .response
-                .on_hover_text(note);
+            render_notice(ui, reason, width, mode);
+            ui.add_space(4.0);
+            render_code_block(ui, Some(LANGUAGE), &block.source, width, mode);
         }
     }
+}
+
+/// Typst 组件不可用时块上方的一行提示（警示色的浅框，不是错误框：块本身没错）。
+/// 这里以后接组件下载的进度与按钮。
+/// 示例：`"Typst component not installed: ~/.gsdv/components/typst/1/gsdv-typst is missing"` -> 一行提示。
+fn render_notice(ui: &mut Ui, reason: &str, width: f32, mode: theme::ThemeMode) {
+    let color = theme::warning_for(mode);
+    Frame::new()
+        .fill(color.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(eframe::egui::CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width((width - 18.0).max(60.0));
+            ui.add(
+                Label::new(
+                    RichText::new(reason)
+                        .font(FontId::new(12.0, theme::markdown_monospace_font_family()))
+                        .color(theme::markdown_text_for(mode)),
+                )
+                .wrap(),
+            );
+        });
 }

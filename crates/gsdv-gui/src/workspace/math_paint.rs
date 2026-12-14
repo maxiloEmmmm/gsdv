@@ -12,7 +12,9 @@ use crate::workspace::math_raster::{
     MathRasters, Raster, RasterItem, RasterKey, RasterLayer, RasterParams, RasterRequest,
     next_item_id,
 };
-use crate::workspace::math_service::{FormulaKey, MathJob, MathTarget, Typeset, TypesetResult};
+use crate::workspace::math_service::{
+    FormulaKey, MathJob, MathTarget, Typeset, TypesetResult, TypesetThread,
+};
 use crate::workspace::tex_worker::{TexItem, TexWorker};
 use eframe::egui::{
     self, Color32, CursorIcon, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Ui, Vec2,
@@ -71,10 +73,23 @@ impl Formula {
 }
 
 impl Typeset for Formula {
-    const THREAD: &'static str = "texmath";
     /// 一个文件的公式是同一份 LaTeX 文档（前面的 `\newcommand`、编号影响后面）。
     const CHAINED: bool = true;
     type Error = MathError;
+
+    /// 盒子相同。示例：同一源码排两次 -> `true`。
+    fn same(&self, other: &Formula) -> bool {
+        self.mbox == other.mbox
+    }
+
+    /// 示例：`f.id()` -> `f.id`。
+    fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl TypesetThread for Formula {
+    const THREAD: &'static str = "texmath";
     type Worker = TexWorker<Formula>;
 
     /// 示例：-> 公式快照建好后的 worker；资源损坏 -> `Err(原因)`。
@@ -88,16 +103,6 @@ impl Typeset for Formula {
         job: &MathJob,
     ) -> Vec<(FormulaKey, TypesetResult<Formula>)> {
         worker.typeset(job)
-    }
-
-    /// 盒子相同。示例：同一源码排两次 -> `true`。
-    fn same(&self, other: &Formula) -> bool {
-        self.mbox == other.mbox
-    }
-
-    /// 示例：`f.id()` -> `f.id`。
-    fn id(&self) -> u64 {
-        self.id
     }
 }
 

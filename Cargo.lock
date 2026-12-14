@@ -2466,7 +2466,6 @@ name = "gsdv-gui"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
- "chrono",
  "crossterm",
  "diagram",
  "eframe",
@@ -2496,10 +2495,7 @@ dependencies = [
  "texmath",
  "texpaint",
  "tokio",
- "typst",
- "typst-assets",
- "typst-layout",
- "typst-render",
+ "typst-protocol",
  "uiloop",
  "unicode-width",
  "vizcomp",
@@ -2531,6 +2527,18 @@ dependencies = [
  "vizcomp",
  "vizshape",
  "xxhash-rust",
+]
+
+[[package]]
+name = "gsdv-typst"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "typst",
+ "typst-assets",
+ "typst-layout",
+ "typst-protocol",
+ "typst-render",
 ]
 
 [[package]]
@@ -6627,6 +6635,10 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "typst-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "typst-realize"

@@ -1,4 +1,4 @@
-//! 预览 Typst 块的 AppEvent 处理：解析结果到达时同步 Typst 块状态并提交编译（`typst` 线程），
+//! 预览 Typst 块的 AppEvent 处理：解析结果到达时同步 Typst 块状态并提交编译（Typst 进程，`typst_process`），
 //! 编译结果（`AppEvent::Typst`）到达时按归属合并（文档预览 -> 文档的 Typst 块状态，Live Panel -> 面板）。
 //!
 //! 每个 Typst 块是一份独立的 Typst 文档：块之间不共享定义，键只看块体，改一块只重编这一块。

@@ -1,8 +1,10 @@
-# Third-party code and fonts in gsdv-gui
+# Third-party code and fonts in gsdv-typst
 
-gsdv-gui draws ```` ```typst ```` blocks of the Markdown preview with the
-Typst compiler, linked as a library. The binary embeds the compiler and the
-fonts Typst ships for its defaults. The TeX side (formulas, TikZ) is in
+`gsdv-typst` is the sidecar executable that compiles and renders gsdv's
+```` ```typst ```` blocks. It links the Typst compiler as a library and embeds
+the fonts Typst ships for its defaults. The gsdv binary itself links none of
+this: it starts `gsdv-typst` on demand and talks to it over stdin/stdout
+(`crates/typst-protocol`). The TeX side (formulas, TikZ) is in
 `crates/texbundle/THIRD_PARTY.md`.
 
 ## Typst
@@ -36,9 +38,9 @@ with the crate source (`typst-assets-0.15.1/NOTICE` in the cargo registry).
 - **NewCM10-Regular is bundled.** Its license is GPL 3 or later plus the
   Distribution Exception: distributing the font unmodified inside a program
   whose license is GPL-3-compatible does not by itself make the program
-  GPL. gsdv is MIT OR Apache-2.0, both GPL-3-compatible, and the font is
+  GPL. gsdv-typst is MIT OR Apache-2.0, both GPL-3-compatible, and the font is
   embedded byte-for-byte as `typst-assets` ships it.
-- **No system fonts, no packages, no files.** gsdv's Typst `World`
-  (`src/workspace/typst_world.rs`) serves only the block source and the
+- **No system fonts, no packages, no files.** The sidecar's Typst `World`
+  (`src/world.rs`) serves only the block source and the
   embedded fonts, so nothing else is loaded or downloaded; `typst-kit`
   (system fonts, package downloads) is not a dependency.

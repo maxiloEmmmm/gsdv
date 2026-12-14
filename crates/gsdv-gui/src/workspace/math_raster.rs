@@ -13,14 +13,16 @@
 //! - TikZ 图（[`rasterize_picture`]）：`texpaint::picture::render_picture` 的预乘 RGBA 直接成一层纹理，
 //!   颜色按原作（黑线仍是黑的），不随主题着色；图的参数不含 transfer function（固定 `Off`），换主题不重光栅。
 //!   画不了的指令记在 [`Raster::Ready`] 的 `unsupported` 里（悬停说明）。
-//! - Typst 块（[`rasterize_typst`]）：`typst_render` 每页一张预乘 RGBA（`TypstDoc::render`），每页一层纹理，
-//!   同样按原作颜色、参数不含 transfer function。
+//! - Typst 块：像素由 Typst 进程渲染（`typst_process::TypstProcess::render`，异步，不占 blocking 池等待），
+//!   每页一张 typst-render 的预乘 RGBA，[`upload_typst`] 叠放后每页一层纹理；同样按原作颜色、参数不含
+//!   transfer function。请求前 [`typst_too_large`] 按页尺寸检查像素上限。
 //! - 纹理按公式 / 图的 id 归属，公式或图被丢掉（`Weak` 失效）后它的纹理在下次存入时清掉。
 //! - 换参数（主题、缩放、像素比）后新纹理在途时，绘制路径沿用同一公式最近一次的纹理
 //!   （[`MathRasters::stale`]，按新旧缩放换算位置），不闪空白；从没有过纹理的公式才什么都不画。
 
 use crate::workspace::math_paint::{Formula, FormulaSize};
 use crate::workspace::tikz_picture::Picture;
+use crate::workspace::typst_backend::Compiled;
 use crate::workspace::typst_doc::TypstDoc;
 use eframe::egui::{
     self, Color32, ColorImage, TextureHandle, TextureOptions, epaint::FontColorTransferFunction,
@@ -72,7 +74,8 @@ impl RasterItem {
         }
     }
 
-    /// worker 上光栅它（公式 [`rasterize`]、图 [`rasterize_picture`]、Typst 块 [`rasterize_typst`]）。
+    /// worker 上光栅 TeX 的项（公式 [`rasterize`]、图 [`rasterize_picture`]）。Typst 块不走这里：它的像素来自
+    /// Typst 进程（app 的 `apply_math_raster` 分支，[`upload_typst`]）。
     /// 示例：图、scale 1.5、ppp 2 -> 一层预乘 RGBA 纹理。
     pub(crate) fn rasterize(
         &self,
@@ -83,7 +86,9 @@ impl RasterItem {
         match self {
             RasterItem::Formula(formula) => rasterize(fonts, formula, params, ctx),
             RasterItem::Picture(picture) => rasterize_picture(fonts, picture, params, ctx),
-            RasterItem::Typst(doc) => rasterize_typst(doc, params, ctx),
+            RasterItem::Typst(_) => {
+                unreachable!("Typst blocks are rendered by the Typst process (apply_math_raster)")
+            }
         }
     }
 }
@@ -474,32 +479,47 @@ pub(crate) fn rasterize_picture(
     .unwrap_or(Raster::Failed)
 }
 
-/// worker 上光栅一个 Typst 块：每页 `typst_render::render`（像素比 = scale × ppp）的预乘 RGBA 原样成一层
-/// 纹理（不着色），偏移是页左上角相对块左上角的物理像素。先按页尺寸检查：总像素超过 [`MAX_PICTURE_PIXELS`]
-/// 或一页的边超过 GPU 纹理上限时 [`Raster::TooLarge`]（不渲染）；panic 时 [`Raster::Failed`]。
-/// 示例：`$x^2$`（10pt）、scale 1.5、ppp 2 -> 一层约 60×40 px 的纹理。
-pub(crate) fn rasterize_typst(doc: &TypstDoc, params: RasterParams, ctx: &egui::Context) -> Raster {
-    let max_side = ctx.input(|input| input.max_texture_side);
-    let pixel_per_pt = params.scale * params.ppp;
-    let sizes = doc.page_sizes_px(pixel_per_pt);
+/// Typst 块在 `params` 下太大时的结果（请求像素之前，按页尺寸算）：总像素超过 [`MAX_PICTURE_PIXELS`] 或
+/// 一页的边超过 GPU 纹理上限 `max_side` 时 [`Raster::TooLarge`]，否则 `None`。
+/// 示例：一页 100×20 pt、scale 1.5、ppp 2 -> `None`；一页 9000 pt 宽 -> `Some(TooLarge { .. })`。
+pub(crate) fn typst_too_large(
+    doc: &TypstDoc,
+    params: RasterParams,
+    max_side: usize,
+) -> Option<Raster> {
+    let sizes = doc.page_sizes_px(params.scale * params.ppp);
     let pixels: u64 = sizes
         .iter()
         .map(|[w, h]| u64::from(*w) * u64::from(*h))
         .sum();
     let widest = sizes.iter().flatten().copied().max().unwrap_or(0);
-    if pixels > MAX_PICTURE_PIXELS as u64 || widest as usize > max_side {
-        return Raster::TooLarge { pixels };
-    }
+    (pixels > MAX_PICTURE_PIXELS as u64 || widest as usize > max_side)
+        .then_some(Raster::TooLarge { pixels })
+}
+
+/// worker 上把 Typst 进程渲染好的页（像素比 = scale × ppp）上传成纹理：页叠放（`TypstDoc::stack`），每页一层
+/// 预乘 RGBA 纹理（不着色），偏移是页左上角相对块左上角的物理像素。panic 时 [`Raster::Failed`]。
+/// 示例：`$x^2$`（10pt）、scale 1.5、ppp 2 -> 一层约 60×40 px 的纹理。
+pub(crate) fn upload_typst(
+    doc_id: u64,
+    compiled: Compiled,
+    params: RasterParams,
+    ctx: &egui::Context,
+) -> Raster {
     catch_unwind(AssertUnwindSafe(|| {
-        let layers = doc
-            .render(pixel_per_pt)
+        let pages = compiled
+            .pages
+            .into_iter()
+            .map(|page| (page.size_px, page.rgba))
+            .collect();
+        let layers = TypstDoc::stack(pages, params.scale * params.ppp)
             .into_iter()
             .enumerate()
             .map(|(page, pixels)| {
                 let size = [pixels.size_px[0] as usize, pixels.size_px[1] as usize];
                 RasterLayer {
                     texture: ctx.load_texture(
-                        format!("typst-{}-{page}", doc.id),
+                        format!("typst-{doc_id}-{page}"),
                         ColorImage::from_rgba_premultiplied(size, &pixels.rgba),
                         TextureOptions::NEAREST,
                     ),

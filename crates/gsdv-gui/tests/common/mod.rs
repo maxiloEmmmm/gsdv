@@ -474,3 +474,90 @@ pub fn offline_nmk_agents(sandbox: &Sandbox) {
     sandbox.stub("codex", &script);
     sandbox.stub("claude", &script);
 }
+
+/// The `gsdv-typst` sidecar executable for Typst tests: `GSDV_TYPST_BIN` when the runner set it,
+/// otherwise a `release-fast` build of this tree's `crates/gsdv-typst` (cargo skips it when it is
+/// up to date). Call it before [`Sandbox::new`]: cargo needs the real `HOME` and `PATH`.
+///
+/// Example: `typst_sidecar()` -> `<target>/release-fast/gsdv-typst`.
+pub fn typst_sidecar() -> PathBuf {
+    if let Some(path) = std::env::var_os("GSDV_TYPST_BIN") {
+        return PathBuf::from(path);
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gsdv-typst/Cargo.toml");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args(["build", "--profile", "release-fast", "--bin", "gsdv-typst"])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("run cargo build for gsdv-typst");
+    assert!(output.status.success(), "gsdv-typst builds");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .expect("cargo reports the gsdv-typst executable")
+}
+
+impl Sandbox {
+    /// Copy the sidecar into the sandbox (a path only this test's processes have) and point
+    /// `GSDV_TYPST_BIN` at it. Call right after [`Sandbox::new`], before the app starts.
+    ///
+    /// Example: `sandbox.install_typst(&typst_sidecar())` -> `/tmp/gk-typst-42/bin/gsdv-typst`.
+    pub fn install_typst(&self, sidecar: &Path) -> PathBuf {
+        let path = self.bin.join("gsdv-typst");
+        std::fs::copy(sidecar, &path).expect("copy gsdv-typst into the sandbox");
+        // SAFETY: as in `Sandbox::new`: no app or helper thread exists yet.
+        unsafe { std::env::set_var("GSDV_TYPST_BIN", &path) };
+        path
+    }
+}
+
+/// Number of running processes started from `program` (`pgrep -f`).
+///
+/// Example: after the sidecar started once -> `1`; after it was killed -> `0`.
+pub fn processes_of(program: &Path) -> usize {
+    let output = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(program)
+        .output()
+        .expect("run pgrep");
+    String::from_utf8_lossy(&output.stdout).lines().count()
+}
+
+/// Ask a fresh sidecar process for block `source` at `scale` x `ppp` (0 = sizes only), straight
+/// over the protocol: the reference the app's pixels must equal.
+///
+/// Example: `typst_answer(&bin, "$x$", 1.5, 2.0)` -> one page with typst-render's RGBA.
+pub fn typst_answer(
+    sidecar: &Path,
+    source: &str,
+    scale: f32,
+    ppp: f32,
+) -> typst_protocol::Response {
+    use typst_protocol::frame::{read_frame, write_frame};
+    let mut child = std::process::Command::new(sidecar)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start gsdv-typst");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let handshake = read_frame(&mut stdout).unwrap().expect("handshake");
+    typst_protocol::Handshake::decode(&handshake).expect("handshake decodes");
+    let request = typst_protocol::Request {
+        id: 1,
+        source: source.to_string(),
+        scale,
+        ppp,
+    };
+    write_frame(&mut stdin, &request.encode()).unwrap();
+    let payload = read_frame(&mut stdout).unwrap().expect("response");
+    drop(stdin);
+    let _ = child.wait();
+    typst_protocol::Response::decode(&payload).expect("response decodes")
+}

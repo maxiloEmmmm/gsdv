@@ -11,7 +11,7 @@
 //! - 看门狗：每项 [`TexItem::TIME_LIMIT`]，超时经 `Engine::interrupt_handle` 打断
 //!   （texmath 回 `Fatal`，引擎已恢复快照）。
 
-use crate::workspace::math_service::{FormulaKey, MathFormula, MathJob, MathTarget, Typeset};
+use crate::workspace::math_service::{FormulaKey, MathFormula, MathJob, MathTarget, TypesetThread};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use texmath::{Diagnostic, Engine, MathBox, MathError, Snapshot};
 
 /// TeX 产物的排版设置：快照、引擎池、时限，以及从 texmath 盒子到产物的派生（在排版线程上做）。
-pub(crate) trait TexItem: Typeset<Error = MathError, Worker = TexWorker<Self>> {
+pub(crate) trait TexItem:
+    TypesetThread<Error = MathError, Worker = TexWorker<Self>>
+{
     /// 引擎池大小。示例：公式 2（文档预览、Live Panel）。
     const ENGINES: usize;
     /// 每一项的排版上限；超时由看门狗打断。
