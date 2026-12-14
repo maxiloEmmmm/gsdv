@@ -607,10 +607,12 @@ impl Content for GraphContent<'_> {
     }
 
     /// G6 minimap 的内容：主内容走了 GPU 时把同一份场景按缩略图的视图再画一次（同一帧号，另一个视图槽；只画
-    /// 主图形）；否则 CPU 画去掉文字的几何（按几何缓存）。G6 的缩略图按 `shape: "key"` 复制每个元素的主图形。
+    /// 主图形；场景按主视图档位编译，线宽随视图等比缩小）；否则 CPU 画去掉文字的几何（按几何缓存），按
+    /// [`crate::paint::thumbnail_shapes`] 同样等比缩小主视图的形状。G6 的缩略图按 `shape: "key"` 复制每个元素的主图形。
     ///
-    /// 示例：GPU 场景就绪 -> 再加一个 `key_shapes_only` 的 paint 回调；没有 GPU -> 节点框与边，没有标签。
-    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform) {
+    /// 示例：GPU 场景就绪 -> 再加一个 `key_shapes_only` 的 paint 回调；没有 GPU -> 节点框与边，没有标签；
+    /// 两条路径下 `lineWidth 1` 的边在主视图 `1`、缩略图 `0.08` 时都宽 `0.08`。
+    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform, main_scale: f32) {
         #[cfg(feature = "gpu")]
         if let Some((scene, st, clock, frame)) = self.drawn.take() {
             let mut paint = crate::gpu::DiagramPaint::new(
@@ -637,7 +639,9 @@ impl Content for GraphContent<'_> {
                 g
             }
         };
-        painter.extend(crate::paint::shapes(painter, &keys, tf, self.style));
+        painter.extend(crate::paint::thumbnail_shapes(
+            painter, &keys, main_scale, tf, self.style,
+        ));
     }
 
     /// egui 输入 → 图事件：按下 / 移动 / 松开 / 双击 / 离开、键盘（有焦点时 Tab / Shift+Tab 移动光标，
