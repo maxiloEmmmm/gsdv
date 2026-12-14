@@ -218,7 +218,8 @@ fn table_natural(columns: &[u16]) -> u32 {
 /// Markdown 的固有宽度：段落取 min(最长段落, 下限)，代码块取最长行，表格取各列之和，
 /// ```` ```chart ```` 取 spec `width`（没有时取图表下限），mermaid / g6 取图下限。
 /// 公式与 TUI 一致按占位 `[公式@gui]` 计宽：行内公式在行内，块公式独占一行（标题、单元格里按行内）；
-/// ```` ```tikz ```` 图块同理按独占一行的占位 `[TikZ@gui]` 计宽（`markdoc::tikz`）。
+/// ```` ```tikz ```` 图块、```` ```typst ```` 块同理按独占一行的占位 `[TikZ@gui]` / `[Typst@gui]` 计宽
+/// （`markdoc::fence::gui_only_placeholder`）。
 /// GUI 排好的公式宽度不回写：测量只归 model 一处（TUI / GUI 共用，排版结果是 GUI 的派生状态）；
 /// 行内公式在 GUI 里像单词一样折行，段落贡献本来就夹在 [`PROSE_MIN_PX`]；比块宽的块公式在块内横向滚动。
 ///
@@ -234,7 +235,6 @@ pub fn markdown_natural(text: &str) -> u32 {
     // 在标题里：块公式按行内计宽（与 TUI 渲染一致）。
     let mut in_heading = false;
     let math = display_width(markdoc::math::MATH_PLACEHOLDER);
-    let tikz = display_width(markdoc::tikz::TIKZ_PLACEHOLDER);
     for event in markdoc::parse::events(text) {
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -246,8 +246,8 @@ pub fn markdown_natural(text: &str) -> u32 {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((info, source)) = code.take() {
-                    if markdoc::tikz::is_tikz_fence(&info) {
-                        prose = prose.max(tikz);
+                    if let Some(placeholder) = markdoc::fence::gui_only_placeholder(&info) {
+                        prose = prose.max(display_width(placeholder));
                     } else {
                         figures = figures.max(fence_natural(&info, &source));
                     }

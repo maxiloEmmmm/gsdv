@@ -2,7 +2,8 @@
 # Verifies that TUI Markdown preview uses the shared low-luminance dark palette, and that it
 # parses with the shared options: bold closes beside full-width CJK punctuation (no literal `**`),
 # footnotes keep their reference and definition, and smart punctuation keeps every word. Formulas
-# show a bold `[公式@gui]`, and a ```tikz block a bold `[TikZ@gui]` line instead of its source.
+# show a bold `[公式@gui]`, a ```tikz block a bold `[TikZ@gui]` line and a ```typst block a bold
+# `[Typst@gui]` line instead of their source.
 # Example: bash tests/e2e/third_party/tui_markdown_colors.sh target/release/gsdv
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -72,6 +73,10 @@ printf '%s\n' \
   '\begin{tikzpicture}' \
   '\draw[->] (0,0) -- node[above]{TikZ source fixture} (2,0);' \
   '\end{tikzpicture}' \
+  '```' \
+  '' \
+  '```typst' \
+  '$ sum_(k=1)^n k = (n(n+1))/2 $ Typst source fixture' \
   '```' \
   '' \
   '[^n]: Footnote body fixture.' >"$workspace/README.md"
@@ -203,6 +208,21 @@ if grep -F -e 'tikzpicture' -e 'TikZ source fixture' -e '\draw' <<<"$preview" >/
 fi
 LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[TikZ@gui]' "$raw_output" >/dev/null || {
   echo 'FAIL: [TikZ@gui] is not bold' >&2
+  exit 1
+}
+# Typst: a ```typst block is one bold `[Typst@gui]` line (markdoc::typst), never its source.
+grep -x -- ' *\[Typst@gui\] *' <<<"$(sed 's/^.*│//' <<<"$preview")" >/dev/null || {
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: ```typst block is not a [Typst@gui] line of its own' >&2
+  exit 1
+}
+if grep -F -e 'Typst source fixture' -e 'sum_(k=1)' <<<"$preview" >/dev/null; then
+  printf '%s\n' "$preview" >&2
+  echo 'FAIL: TUI shows Typst source' >&2
+  exit 1
+fi
+LC_ALL=C grep -a -F $'\033[0;1;38;2;163;174;187;48;2;11;16;22m[Typst@gui]' "$raw_output" >/dev/null || {
+  echo 'FAIL: [Typst@gui] is not bold' >&2
   exit 1
 }
 

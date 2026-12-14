@@ -1,7 +1,8 @@
 //! GUI E2E: formulas in Live Panel md blocks are typeset by TeX as one document per panel (blocks
 //! in panel order), so a `\newcommand` in one block holds in a later block; a ```` ```tikz ````
-//! block is typeset too (the panel's TikZ document). Rendered through wgpu, with eframe's system
-//! font fallback installed as in the real window.
+//! block is typeset too (the panel's TikZ document), and a ```` ```typst ```` block is compiled by
+//! Typst. Rendered through wgpu, with eframe's system font fallback installed as in the real
+//! window.
 
 mod common;
 
@@ -26,6 +27,8 @@ const USES: &str = "f:\\R\\to\\R";
 /// - a formula streamed by `set` shows its unfinished source muted with `…`, then the formula;
 /// - a ```` ```tikz ```` md block gets its typeset picture area (TikZ thread, panel target), drawn
 ///   with dark ink.
+/// - a ```` ```typst ```` md block gets its compiled area (Typst thread, panel target) on a paper card,
+///   drawn with dark ink.
 ///
 /// Example: `$f:\R\to\R$` after `$\newcommand{\R}{\mathbb{R}}$` -> a strut in `Uses 3333 …`.
 #[test]
@@ -56,7 +59,9 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
         {"id": "uses", "type": "md", "text": format!("Uses 3333 ${USES}$ here")},
         {"id": "stream", "type": "md", "text": "Streamed 4444 $\\left( x$ tail"},
         {"id": "pic", "type": "md",
-         "text": "Picture 5555\n\n```tikz\n\\fill (0,0) rectangle (1,1);\n```\n"}]});
+         "text": "Picture 5555\n\n```tikz\n\\fill (0,0) rectangle (1,1);\n```\n"},
+        {"id": "typ", "type": "md",
+         "text": "Typst 6666\n\n```typst\n#rect(width: 1cm, height: 1cm, fill: black)\n```\n"}]});
     send(&mut gui, &sandbox, layout);
 
     // 1. Block 3 typesets with block 1's definition (the first formula builds the LaTeX format).
@@ -133,6 +138,34 @@ fn live_panel_typesets_formulas_as_one_document_per_panel() {
     assert!(
         ink > 1000,
         "panel picture has ink: {ink} dark px in {drawn:?}"
+    );
+
+    // The Typst block: one area of 1 cm (a black square), at body scale (1.5), with its ink.
+    let figure = wait_for(&mut gui, "panel Typst figure", 240, |h| {
+        h.query_by_label("Typst figure").map(|node| node.rect())
+    });
+    assert!(
+        (figure.width() - 42.5).abs() < 1.0 && (figure.height() - 42.5).abs() < 1.0,
+        "panel Typst area {figure:?}"
+    );
+    assert!(
+        find(&gui, "#rect").is_none(),
+        "the compiled Typst block shows no source"
+    );
+    let drawn = wait_for(&mut gui, "panel Typst texture", 30, |h| image_in(h, figure));
+    let image = gui.render().expect("wgpu frame");
+    let mut ink = 0;
+    for y in (drawn.top() * ppp) as u32..(drawn.bottom() * ppp) as u32 {
+        for x in (drawn.left() * ppp) as u32..(drawn.right() * ppp) as u32 {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            if u32::from(r) + u32::from(g) + u32::from(b) < 3 * 100 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(
+        ink > 1000,
+        "panel Typst block has ink: {ink} dark px in {drawn:?}"
     );
 
     // 3. `set` on block 1: `\R` now has a superscript, block 3 is typeset again and wider.

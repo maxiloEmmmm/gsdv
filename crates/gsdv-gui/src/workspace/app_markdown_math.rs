@@ -138,7 +138,8 @@ impl GsdvGuiApp {
         if self.math_rasters.accept(key, raster, pass) {
             if resizes_block {
                 for view in self.docs.values_mut() {
-                    if view.markdown_tikz.holds(key.item()) {
+                    if view.markdown_tikz.holds(key.item()) || view.markdown_typst.holds(key.item())
+                    {
                         invalidate_preview_metrics(view);
                     }
                 }

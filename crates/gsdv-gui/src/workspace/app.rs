@@ -32,6 +32,8 @@ struct DesktopDocument {
     markdown_math: markdown_math::MarkdownMath,
     /// Typeset ```tikz pictures of the preview (by picture ordinal; a TeX document of its own).
     markdown_tikz: markdown_math::MarkdownMath<tikz_picture::Picture>,
+    /// Compiled ```typst blocks of the preview (by block ordinal; each block is a Typst document of its own).
+    markdown_typst: markdown_math::MarkdownMath<typst_doc::TypstDoc>,
     /// Shared scroll offset of the editor and preview.
     markdown_scroll_y: f32,
     /// Width used to compute the cached preview block positions.
@@ -72,6 +74,7 @@ use crate::workspace::terminal_host::{
 };
 use crate::workspace::theme;
 use crate::workspace::tikz_picture;
+use crate::workspace::typst_doc;
 use crate::workspace::workflow::{
     WorkflowMutationRequest, WorkflowProjectNode, WorkflowSelectionTarget, WorkflowStepNode,
     WorkflowTaskNode, WorkflowTree, workflow_project_state_key, workflow_projects,
@@ -158,6 +161,9 @@ mod app_markdown_math;
 
 #[path = "app_markdown_tikz.rs"]
 mod app_markdown_tikz;
+
+#[path = "app_markdown_typst.rs"]
+mod app_markdown_typst;
 
 use app_markdown::*;
 use gsdv_core::workspace::chart_deps;
@@ -427,6 +433,8 @@ struct GsdvGuiApp {
     math: math_service::MathService<crate::workspace::math_paint::Formula>,
     /// TikZ 图排版服务（`texmath-tikz` 线程，TikZ 快照）；结果经 `AppEvent::Tikz` 回来。
     tikz: math_service::MathService<tikz_picture::Picture>,
+    /// Typst 块编译服务（`typst` 线程，内嵌字体）；结果经 `AppEvent::Typst` 回来。
+    typst: math_service::MathService<typst_doc::TypstDoc>,
     /// 公式纹理缓存（预览与 Live Panel 共用的 64 MB LRU）；光栅请求经 `AppEvent::MathRaster`，
     /// 结果经 `AppEvent::MathRastered` 回来。
     math_rasters: math_raster::MathRasters,
@@ -713,6 +721,12 @@ impl GsdvGuiApp {
                     let _ = events.send(AppEvent::Tikz(output));
                 })
             }),
+            typst: math_service::MathService::new({
+                let events = app_event_tx.clone();
+                Box::new(move |output| {
+                    let _ = events.send(AppEvent::Typst(output));
+                })
+            }),
             math_rasters: math_raster::MathRasters::default(),
             repaint_controller,
 
@@ -838,6 +852,8 @@ enum AppEvent {
     },
     /// 一份 TikZ 图排版任务完成或资源不可用（`texmath-tikz` 线程）：按归属合并进文档的图状态。
     Tikz(math_service::MathOutput<tikz_picture::Picture>),
+    /// 一份 Typst 块编译任务完成或资源不可用（`typst` 线程）：按归属合并进文档的 Typst 块状态。
+    Typst(math_service::MathOutput<typst_doc::TypstDoc>),
     /// 一次绘制里可见、还没有纹理的公式：去重后派到 blocking 池光栅。
     MathRaster(Vec<math_raster::RasterRequest>),
     /// 一条公式的纹理光栅完成（blocking 池，纹理已上传）：handler 只存入缓存。

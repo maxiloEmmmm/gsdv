@@ -29,6 +29,17 @@ texmath = { path = "../texmath" }
 texbundle = { path = "../texbundle" }
 # Formula glyph outlines (Type 1) rasterized into coverage images for the formula textures.
 texpaint = { path = "../texpaint" }
+# ```typst blocks: the Typst compiler as a library (typst_world, typst_worker, typst_doc). typst,
+# typst-layout and typst-render have no cargo features; packages, file access and system fonts stay
+# off because our World serves none of them (no typst-kit). typst-assets' only feature, `fonts`,
+# embeds the default fonts (Libertinus Serif, New Computer Modern + Math, DejaVu Sans Mono, ~9.6 MB).
+# Licenses: crates/gsdv-gui/THIRD_PARTY.md.
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-render = "0.15.1"
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+# `datetime.today()` in Typst blocks (same spec as gsdv-core).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 panegrid = { path = "../panegrid" }
 uiloop = { path = "../uiloop", features = ["egui"] }
 alacritty_terminal = "0.25.1"

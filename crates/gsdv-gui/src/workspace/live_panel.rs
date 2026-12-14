@@ -17,7 +17,7 @@ use crate::workspace::markdown_chart::{
 use crate::workspace::markdown_preview::{self, MarkdownBlock};
 use crate::workspace::math_paint::MathPaint;
 use crate::workspace::math_raster::{MathRasters, RasterRequest};
-use crate::workspace::math_service::{FormulaKey, FormulaResult, TexResult};
+use crate::workspace::math_service::{FormulaKey, FormulaResult, TypesetResult};
 use crate::workspace::panel::canvas::{CanvasMetrics, PanelViewport};
 use crate::workspace::panel::host::PanelUiCommand;
 use crate::workspace::panel::model::{
@@ -32,6 +32,7 @@ use crate::workspace::panel::sync::{
 };
 use crate::workspace::theme;
 use crate::workspace::tikz_picture::Picture;
+use crate::workspace::typst_doc::TypstDoc;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, Vec2,
@@ -520,7 +521,7 @@ pub(crate) struct LivePanelView {
     /// 持有键盘焦点的图（块 key，md 块里的图块标识；`None` = 整个 chart 块）：只经 `DiagramFocus` 命令、
     /// [`LivePanelViewEvent::ChartFocus`] 与 [`LivePanelViewEvent::ReleaseDiagramFocus`] 修改；持有期间 Agent 终端让出键盘。
     diagram_focus: Option<(String, Option<u64>)>,
-    /// 当前面板的公式文档与 TikZ 图文档（全部 md 块按面板顺序各一份，见 `live_panel_math`）；没有面板时为 `None`。
+    /// 当前面板的公式文档、TikZ 图文档与 Typst 块状态（全部 md 块按面板顺序各一份，见 `live_panel_math`）；没有面板时为 `None`。
     math: Option<PanelMath>,
     /// 当前面板 md 块的键，按面板顺序（块树先序、去重）。
     math_order: Vec<String>,
@@ -694,7 +695,11 @@ impl LivePanelView {
         if self.math.as_ref().map(PanelMath::doc) != doc.as_deref() {
             if let Some(old) = self.math.take() {
                 let target = old.target();
-                for job in [&mut self.math_work.job, &mut self.math_work.tikz_job] {
+                for job in [
+                    &mut self.math_work.job,
+                    &mut self.math_work.tikz_job,
+                    &mut self.math_work.typst_job,
+                ] {
                     if job.as_ref().is_some_and(|job| job.target == target) {
                         *job = None;
                     }
@@ -756,7 +761,7 @@ impl LivePanelView {
     pub(crate) fn apply_tikz_typeset(
         &mut self,
         doc: &str,
-        results: Vec<(FormulaKey, TexResult<Picture>)>,
+        results: Vec<(FormulaKey, TypesetResult<Picture>)>,
     ) -> bool {
         self.math
             .as_mut()
@@ -776,6 +781,33 @@ impl LivePanelView {
             .as_mut()
             .filter(|math| math.doc() == doc)
             .is_some_and(|math| math.apply_tikz_unavailable(generation, reason))
+    }
+
+    /// `Typst` 编译结果里属于面板文档 `doc` 的：文档还在时合并。返回是否有可见变化。
+    /// 示例：当前面板的 Typst 块编好 -> `true`；面板已关 -> `false`。
+    pub(crate) fn apply_typst_typeset(
+        &mut self,
+        doc: &str,
+        results: Vec<(FormulaKey, TypesetResult<TypstDoc>)>,
+    ) -> bool {
+        self.math
+            .as_mut()
+            .filter(|math| math.doc() == doc)
+            .is_some_and(|math| math.apply_typst_typeset(results))
+    }
+
+    /// `Typst` 资源不可用里属于面板文档 `doc` 的原因。返回是否有可见变化。
+    /// 示例：Typst 起不来 -> 面板的 Typst 块显示源码。
+    pub(crate) fn apply_typst_unavailable(
+        &mut self,
+        doc: &str,
+        generation: u64,
+        reason: Arc<str>,
+    ) -> bool {
+        self.math
+            .as_mut()
+            .filter(|math| math.doc() == doc)
+            .is_some_and(|math| math.apply_typst_unavailable(generation, reason))
     }
 
     /// `MathUnavailable` 里属于面板文档 `doc` 的原因。返回是否有可见变化。
@@ -1857,6 +1889,10 @@ fn render_markdown(
         .math
         .as_ref()
         .map(|math| MathPaint::new(math.tikz(), ctx.math_rasters, ui.ctx()));
+    let typst = view
+        .math
+        .as_ref()
+        .map(|math| MathPaint::new(math.typst(), ctx.math_rasters, ui.ctx()));
     let Some(PanelMarkdown { blocks, charts, .. }) = view.markdown.get_mut(key) else {
         return;
     };
@@ -1875,6 +1911,7 @@ fn render_markdown(
         charts: Some(&mut chart_ctx),
         math: math.as_ref(),
         tikz: tikz.as_ref(),
+        typst: typst.as_ref(),
     };
     markdown_preview::render_blocks_with_metrics(ui, blocks, width, ctx.mode, &mut preview_ctx);
     let (commands, next_frame) = chart_ctx.finish();
@@ -1883,6 +1920,9 @@ fn render_markdown(
     }
     if let Some(tikz) = tikz {
         out.math_requests.extend(tikz.into_requests());
+    }
+    if let Some(typst) = typst {
+        out.math_requests.extend(typst.into_requests());
     }
     for (id, command) in commands {
         out.events.push(LivePanelViewEvent::MarkdownChart {
