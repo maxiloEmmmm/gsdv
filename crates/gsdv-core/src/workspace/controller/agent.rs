@@ -745,6 +745,20 @@ impl WorkspaceController {
                 .and_then(|subagent| subagent.agent_effort.clone()),
         }
     }
+    /// Session id recorded for one agent slot, the one Resume continues and the menu copies.
+    ///
+    /// Example: main Agent that reported `s-42` -> Some("s-42"); a fresh subagent -> None.
+    pub fn agent_slot_session_id(&self, index: usize, slot: &AgentSlotId) -> Option<&str> {
+        let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;
+        match slot {
+            AgentSlotId::Main => workspace.session_id.as_deref(),
+            AgentSlotId::Subagent(id) => workspace
+                .subagents
+                .iter()
+                .find(|subagent| &subagent.id == id)
+                .and_then(|subagent| subagent.session_id.as_deref()),
+        }
+    }
     /// Returns the configured fast-mode override for one agent slot.
     pub fn agent_slot_fast_mode(&self, index: usize, slot: &AgentSlotId) -> Option<bool> {
         let workspace = self.workspace.slots.get(index).map(|slot| &slot.data)?;

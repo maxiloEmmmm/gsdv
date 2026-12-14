@@ -14,6 +14,12 @@ pub trait MenuEntry: Clone {
     fn label(&self) -> &str;
     /// 是否为不可选的分隔线。
     fn is_separator(&self) -> bool;
+    /// Whether the entry is shown dimmed and cannot be selected or activated.
+    ///
+    /// Example: "Copy session ID (after chat)" before the Agent reported a session -> true.
+    fn is_disabled(&self) -> bool {
+        false
+    }
     /// 二级菜单（若有）。
     fn submenu(&self) -> Option<Vec<Self>>;
 }
@@ -27,6 +33,8 @@ pub struct MenuTheme {
     pub separator: Style,
     /// 普通项。
     pub item: Style,
+    /// Disabled entry (dimmed, never selected).
+    pub disabled: Style,
     /// 当前层选中项。
     pub selected_active: Style,
     /// 父层选中项。
@@ -40,6 +48,7 @@ impl Default for MenuTheme {
             border: Style::new().fg(Rgb(100, 116, 139)).bg(bg),
             separator: Style::new().fg(Rgb(71, 85, 105)).bg(bg),
             item: Style::new().fg(Rgb(203, 213, 225)).bg(bg),
+            disabled: Style::new().fg(Rgb(100, 116, 139)).bg(bg),
             selected_active: Style::new()
                 .fg(Rgb(255, 255, 255))
                 .bg(Rgb(37, 99, 235))
@@ -94,10 +103,7 @@ pub enum MenuKey<I> {
 impl<I: MenuEntry> Menu<I> {
     /// 在 `(x, y)` 打开菜单并选中第一个可选项。
     pub fn new(x: u16, y: u16, items: Vec<I>) -> Self {
-        let selected = items
-            .iter()
-            .position(|item| !item.is_separator())
-            .unwrap_or(0);
+        let selected = items.iter().position(selectable).unwrap_or(0);
         Self {
             x,
             y,
@@ -131,7 +137,7 @@ impl<I: MenuEntry> Menu<I> {
             } else {
                 (self.selected + len - 1) % len
             };
-            if !self.items[self.selected].is_separator() {
+            if selectable(&self.items[self.selected]) {
                 break;
             }
         }
@@ -153,7 +159,7 @@ impl<I: MenuEntry> Menu<I> {
         let Some(item) = self.items.get(self.selected).cloned() else {
             return MenuActivation::Unchanged(self);
         };
-        if item.is_separator() {
+        if !selectable(&item) {
             return MenuActivation::Unchanged(self);
         }
         let Some(children) = item.submenu() else {
@@ -268,13 +274,14 @@ impl<I: MenuEntry> Menu<I> {
                 );
                 continue;
             }
-            let selected = index == self.selected;
+            let selected = index == self.selected && !item.is_disabled();
             let marker = if selected { "›" } else { " " };
             let suffix = if item.submenu().is_some() { "›" } else { " " };
             let content = clip_text_to(item.label(), usize::from(width.saturating_sub(5)));
             let padding =
                 usize::from(width.saturating_sub(5)).saturating_sub(display_width(content));
             let style = match (selected, active) {
+                _ if item.is_disabled() => theme.disabled,
                 (true, true) => theme.selected_active,
                 (true, false) => theme.selected_inactive,
                 _ => theme.item,
@@ -309,4 +316,11 @@ pub fn width_for<I: MenuEntry>(items: &[I]) -> u16 {
             .min(42),
     )
     .unwrap_or(42)
+}
+
+/// Whether keyboard and mouse may land on an entry: not a separator, not disabled.
+///
+/// Example: a separator -> false; a disabled "(after chat)" entry -> false; "Copy" -> true.
+fn selectable<I: MenuEntry>(item: &I) -> bool {
+    !item.is_separator() && !item.is_disabled()
 }

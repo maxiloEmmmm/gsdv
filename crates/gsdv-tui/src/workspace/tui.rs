@@ -1878,6 +1878,10 @@ impl termframe::widgets::MenuEntry for MenuItem {
         self.action.is_none()
     }
 
+    fn is_disabled(&self) -> bool {
+        matches!(self.action, Some(MenuAction::Unavailable { .. }))
+    }
+
     fn submenu(&self) -> Option<Vec<Self>> {
         match &self.action {
             Some(MenuAction::Submenu { items, .. }) => Some(items.clone()),
@@ -1915,6 +1919,12 @@ enum MenuAction {
     SelectWorkflow(WorkflowSelectionTarget),
     /// 通过终端 OSC 52 复制文本。
     CopyText(String),
+    /// Shown dimmed and does nothing until its state allows it, e.g. Copy session ID before
+    /// the Agent reported a session.
+    Unavailable {
+        /// Glyph used when the entry is shown in Quick actions.
+        icon: quick_icons::Icon,
+    },
 }
 
 /// 右键菜单（含父链）。
@@ -5516,8 +5526,8 @@ impl TuiState {
             MenuAction::CopyText(text) => {
                 self.pending_clipboard_text = Some(text);
             }
-            // Each surface decides how to present its own child menu.
-            MenuAction::Submenu { .. } => {}
+            // Each surface decides how to present its own child menu; a disabled entry does nothing.
+            MenuAction::Submenu { .. } | MenuAction::Unavailable { .. } => {}
         }
     }
 
@@ -7148,6 +7158,7 @@ fn agent_controls(
         menu_confirm(label, prompt, action)
     })
     .collect();
+    items.push(copy_session_menu(owner, app, kind));
     items.push(menu_submenu(
         tr("Restart agent"),
         quick_icons::RESTART,

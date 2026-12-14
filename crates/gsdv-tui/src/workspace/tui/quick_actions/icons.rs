@@ -28,6 +28,7 @@ pub(in crate::workspace::app::tui_runtime) const FAST: Icon = ["»» ", " »»"]
 pub(in crate::workspace::app::tui_runtime) const SWITCH: Icon = [" → ", " ← "];
 pub(in crate::workspace::app::tui_runtime) const LAYOUT: Icon = ["┌┬┐", "├┴┤"];
 pub(in crate::workspace::app::tui_runtime) const MOVE: Icon = [" ↑ ", "←·→"];
+pub(in crate::workspace::app::tui_runtime) const COPY: Icon = ["┌┬┐", "└┴┘"];
 
 const START: Icon = [" ▶ ", " ─ "];
 const STOP: Icon = [" ■ ", " ─ "];
@@ -38,7 +39,8 @@ const COMMAND: Icon = [" · ", " ─ "];
 /// Resolve a menu tile by its action, e.g. Set model uses a chip regardless of UI language.
 pub(super) fn for_menu(action: &MenuAction) -> Icon {
     match action {
-        MenuAction::Submenu { icon, .. } => *icon,
+        MenuAction::Submenu { icon, .. } | MenuAction::Unavailable { icon } => *icon,
+        MenuAction::CopyText(_) => COPY,
         MenuAction::Form(form) => match &form.submit {
             FormSubmit::AgentText { kind, .. } | FormSubmit::NmkText { kind, .. } => match kind {
                 AgentTextField::Model => ["┤M├", " ╵ "],
