@@ -91,6 +91,6 @@
 - `AsyncFormState<Values>`：已经是 `FormState` 上的薄层（`pub form: FormState<Values>`），只增加异步规则的防抖、派发和过期丢弃。
 - `FormPathState`：动态的 `FormValue` 树，支持 Form.List 下标路径、卸载保留、按路径的依赖。
 
-把强类型表单并入 `FormPathState` 需要把调用方模型序列化成 `FormValue`，会丢掉编译期类型检查，所以没有合并。真正重复的是问题的严重度排序，现已统一到 `FormIssue::severity`，`FormPathState` 与 `AsyncFormState` 共用。
+把强类型表单并入 `FormPathState` 需要把调用方模型序列化成 `FormValue`，会丢掉编译期类型检查，所以没有合并。真正重复的是问题的严重度排序，现已统一到 `FormIssue::severity`，三种状态共用：最严重的问题胜出，同级取先出现的。
 
-`FormState::validate_field` 的选取规则与另外两者不同：它取第一个 Error，否则取第一个非 Error 的问题，所以规则依次返回 Normal、Warning 时显示 Normal，而另外两者显示 Warning。本次保持原行为，没有改。
+行为变化：`FormState::validate_field` 以前取第一个 Error，否则取第一个非 Error 的问题，规则依次返回 Normal、Warning 时显示 Normal；现在与另外两者一致，显示 Warning。

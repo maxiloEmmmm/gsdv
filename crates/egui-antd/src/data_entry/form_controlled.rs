@@ -126,17 +126,22 @@ impl<Values: Clone> FormState<Values> {
     /// Run one field's rules. Example: a failed confirmation rule replaces earlier feedback.
     pub fn validate_field(&mut self, field: &FormField<'_, Values>) {
         let issues = field.rules.iter().filter_map(|rule| rule(&self.values));
-        let mut fallback = None;
+        // The first issue of the strongest severity wins: Normal then Warning shows the Warning.
+        let mut strongest: Option<FormIssue> = None;
         for issue in issues {
-            if issue.status == InputStatus::Error {
-                self.issues.insert(field.name.to_owned(), issue);
-                return;
-            }
-            if fallback.is_none() {
-                fallback = Some(issue);
+            if strongest
+                .as_ref()
+                .is_none_or(|kept| issue.severity() < kept.severity())
+            {
+                let error = issue.status == InputStatus::Error;
+                strongest = Some(issue);
+                // Nothing outranks an error, so later rules need not run.
+                if error {
+                    break;
+                }
             }
         }
-        if let Some(issue) = fallback {
+        if let Some(issue) = strongest {
             self.issues.insert(field.name.to_owned(), issue);
         } else {
             self.issues.remove(field.name);

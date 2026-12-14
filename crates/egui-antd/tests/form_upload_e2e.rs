@@ -13,12 +13,13 @@ use egui::{Color32, Id, Key, Rect, Role, Ui, vec2};
 use egui_antd::{
     AsyncFormField, AsyncFormState, Button, ComponentDefaults, ComponentTokens, ConfigProvider,
     ControlledForm, FormEvent, FormFeedback, FormField, FormIssue, FormItemOptions,
-    FormLabelTooltip, FormLayout, FormLayoutOptions, FormPresentation, FormRequiredMark,
-    FormRequiredTag, FormState, FormTrigger, FormValidationMode, FormValidationRequest, IconStyle,
-    InputStatus, InputVariant, OfficialIcon, PopupTrigger, Size, Theme, ThemeMetrics, Upload,
-    UploadAccept, UploadAcceptFilter, UploadAction, UploadFile, UploadFilePresentation,
-    UploadItemActions, UploadOptions, UploadPicture, UploadPictureLayout, UploadPresentation,
-    UploadRejectionReason, UploadStatus, UploadView, UploadViewOptions,
+    FormLabelTooltip, FormLayout, FormLayoutOptions, FormPathField, FormPathSegment, FormPathState,
+    FormPresentation, FormRequiredMark, FormRequiredTag, FormState, FormTrigger,
+    FormValidationMode, FormValidationRequest, FormValue, IconStyle, InputStatus, InputVariant,
+    OfficialIcon, PopupTrigger, Size, Theme, ThemeMetrics, Upload, UploadAccept,
+    UploadAcceptFilter, UploadAction, UploadFile, UploadFilePresentation, UploadItemActions,
+    UploadOptions, UploadPicture, UploadPictureLayout, UploadPresentation, UploadRejectionReason,
+    UploadStatus, UploadView, UploadViewOptions,
 };
 use egui_kittest::{
     Harness,
@@ -3600,4 +3601,114 @@ fn has_ink(image: &RgbaImage, rect: Rect) -> bool {
             red.min(green).min(blue) < 200
         })
     })
+}
+
+/// Rank feedback the same way in every form state: rules returning Normal then Warning show the Warning.
+/// Example: `[Normal "Looks fine", Warning "Consider a longer name"]` -> Warning for typed, path and async forms.
+#[test]
+fn form_states_rank_warning_over_earlier_normal() {
+    let normal = || FormIssue {
+        status: InputStatus::Normal,
+        message: "Looks fine".into(),
+    };
+    let warning = || FormIssue {
+        status: InputStatus::Warning,
+        message: "Consider a longer name".into(),
+    };
+
+    // Typed model: the warning from the second rule replaces the earlier neutral note.
+    let mut typed = FormState::new(Profile::default());
+    typed.validate_field(&FormField {
+        name: "name",
+        label: "Account",
+        required: false,
+        value: |profile: &mut Profile| &mut profile.name,
+        rules: &[
+            |_| {
+                Some(FormIssue {
+                    status: InputStatus::Normal,
+                    message: "Looks fine".into(),
+                })
+            },
+            |_| {
+                Some(FormIssue {
+                    status: InputStatus::Warning,
+                    message: "Consider a longer name".into(),
+                })
+            },
+        ],
+        trigger: FormTrigger::Change,
+        dependencies: &[],
+    });
+    assert_eq!(typed.issues.get("name"), Some(&warning()));
+
+    // Path model: the strongest issue comes first and all messages are kept.
+    let mut paths = FormPathState::new(FormValue::Object(Default::default()));
+    let field = FormPathField {
+        id: Id::unique("path-name"),
+        path: &[FormPathSegment::Key("name")],
+        label: "Account",
+        required: false,
+        rules: &[
+            |_, _, _| {
+                Some(FormIssue {
+                    status: InputStatus::Normal,
+                    message: "Looks fine".into(),
+                })
+            },
+            |_, _, _| {
+                Some(FormIssue {
+                    status: InputStatus::Warning,
+                    message: "Consider a longer name".into(),
+                })
+            },
+        ],
+        trigger: FormTrigger::Change,
+        dependencies: &[],
+        preserve: false,
+    };
+    assert_eq!(paths.validate_field(&field), Some(warning()));
+    assert_eq!(paths.issues(field.id), [warning(), normal()]);
+
+    // Async model: results keep rule order and the projected field issue is the warning.
+    let mut harness = Harness::builder()
+        .with_theme(egui::Theme::Light)
+        .with_size([600.0, 245.0])
+        .with_step_dt(0.01)
+        .build_ui_state(
+            draw_async_profile,
+            AsyncProfile {
+                context: egui::Context::default(),
+                form: AsyncFormState::new(Profile::default()),
+                requests: Vec::new(),
+                events: Vec::new(),
+                outdated: 0,
+                mode: FormValidationMode::All,
+            },
+        );
+    harness
+        .get_by_role_and_label(Role::TextInput, "Account")
+        .click();
+    harness.step();
+    harness
+        .get_by_role_and_label(Role::TextInput, "Account")
+        .type_text("A");
+    harness.run_steps(105);
+    let mut requests = std::mem::take(&mut harness.state_mut().requests);
+    assert_eq!(requests.len(), 2);
+    requests.sort_by_key(|request| request.rule);
+    let mut requests = requests.into_iter();
+    let first = requests.next().expect("first rule");
+    assert!(finish_profile_request(&mut harness, first, Some(normal())));
+    let second = requests.next().expect("second rule");
+    assert!(finish_profile_request(
+        &mut harness,
+        second,
+        Some(warning())
+    ));
+    harness.run_steps(3);
+    let form = &harness.state().form;
+    assert_eq!(form.form.issues.get("name"), Some(&warning()));
+    assert_eq!(form.messages("name"), [normal(), warning()]);
+    harness.get_by_label("Consider a longer name");
 }
