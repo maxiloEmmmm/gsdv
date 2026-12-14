@@ -72,6 +72,7 @@ fn root_router_restores_painted_workspace_pages() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     app.ctl.app_language = AppLanguage::English;
     app.ctl.workspace.slots[1].document.text = "unsaved right draft".to_owned();
@@ -137,6 +138,7 @@ fn nmk_workspace_restores_routes_and_keeps_agent_shortcuts_local() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     app.ctl.app_language = AppLanguage::English;
     app.ctl.workspace.slots[0].document.text = "left unsaved draft".into();

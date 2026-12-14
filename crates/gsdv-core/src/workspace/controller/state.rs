@@ -70,6 +70,9 @@ pub struct WorkspaceController {
     pub workspace_store_save_pending: bool,
     /// Earliest retry after a failed snapshot, e.g. ENOSPC -> retry in two seconds.
     pub workspace_store_retry_at: Option<Instant>,
+    /// Why the store file could not be read at start (path, line, column); set only by
+    /// `AppEvent::StoreUnreadable`, shown as a warning banner for the whole session.
+    pub store_unreadable: Option<String>,
     /// 当前 frame 之后是否还需要再绘制一个完整 frame：前端唯一的重绘信号。
     pub render_dirty: bool,
     /// 可见终端可能有新 PTY 输出（damage 提示）：只有终端内容真的变了才出帧。
@@ -113,6 +116,10 @@ impl WorkspaceController {
         workspace_events: AppEventSender,
         input_layers: LayerMask,
     ) -> Self {
+        // The banner reaches the UI state through the drain like every other notice.
+        if let Some(reason) = value.store_error {
+            let _ = workspace_events.send(AppEvent::StoreUnreadable(reason));
+        }
         let workspace = WorkspaceRuntime::new(
             value.workspaces,
             agent_launch.clone(),
@@ -165,6 +172,7 @@ impl WorkspaceController {
             workspace_store_writer: None,
             workspace_store_save_pending: false,
             workspace_store_retry_at: None,
+            store_unreadable: None,
             render_dirty: true,
             terminal_output_pending: false,
             rendering_frame: false,

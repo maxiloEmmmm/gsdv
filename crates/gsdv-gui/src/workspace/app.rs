@@ -195,6 +195,9 @@ mod app_workspace;
 #[path = "app_store.rs"]
 mod app_store;
 
+#[path = "app_store_banner.rs"]
+mod app_store_banner;
+
 #[path = "app_tasks.rs"]
 mod app_tasks;
 
@@ -246,11 +249,12 @@ pub fn new_app(cc: &eframe::CreationContext<'_>, samples: u32) -> Box<dyn eframe
         data::load_font_settings()
     } else {
         let font_settings = initial_font_settings(&system_fonts);
-        data::save_font_settings(&font_settings);
+        // An unreadable store refuses the write; the banner already says nothing is saved.
+        let _ = data::save_font_settings(&font_settings);
         font_settings
     };
     if normalize_font_settings(&mut font_settings, &system_fonts) {
-        data::save_font_settings(&font_settings);
+        let _ = data::save_font_settings(&font_settings);
     }
     theme::configure(&cc.egui_ctx);
     // 行内公式的占位字符（strut）由它出字形；Lowest 优先级，只认自己的字体族。
@@ -1066,6 +1070,8 @@ impl GsdvGuiApp {
         let paint_started_at = Instant::now();
         self.ctl.render_dirty = false;
         self.ctl.rendering_frame = true;
+        // Above every layout, for the whole session (spotlight included).
+        self.store_unreadable_banner(root);
 
         if self.ctl.router.current().spotlight {
             let mut exit_requested = false;

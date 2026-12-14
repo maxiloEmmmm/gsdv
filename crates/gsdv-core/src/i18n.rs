@@ -35,6 +35,9 @@ fn chinese_text(source: &'static str) -> &'static str {
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv 以你的身份提交已验收的变更：请先在 git 中设置 user.name 和 user.email（git config --global user.name …），再在 M 中确认恢复。"
         }
+        "Store unreadable (file kept, nothing will be saved): {reason}" => {
+            "store 无法读取（文件保持原样，本次不会保存任何内容）：{reason}"
+        }
         "Awaiting reply" => "待确认",
         "Confirm recovery" => "确认恢复",
         "Workspace paused" => "工作区已暂停",
@@ -771,6 +774,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         }
         "gsdv commits accepted changes as you: set user.name and user.email in git (git config --global user.name …), then confirm recovery in M." => {
             "gsdv は検収済みの変更をあなたとしてコミットします。git で user.name と user.email を設定し（git config --global user.name …）、M で復旧を確認してください。"
+        }
+        "Store unreadable (file kept, nothing will be saved): {reason}" => {
+            "store を読み込めません（ファイルはそのまま、今回は何も保存しません）：{reason}"
         }
         "Awaiting reply" => "返信待ち",
         "Confirm recovery" => "復旧を確認",

@@ -81,6 +81,7 @@ fn painted_overlay_stack_routes_escape_and_expires_only_the_old_toast() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -193,6 +194,7 @@ fn image_gallery_stack_owns_navigation_and_late_decodes() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -295,6 +297,7 @@ fn pomodoro_warning_and_rest_use_passive_layers() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -354,6 +357,7 @@ fn held_alt_actions_render_only_in_fullscreen_or_spotlight() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -414,6 +418,7 @@ fn settings_paints_about_and_close_without_browser_login() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -444,6 +449,7 @@ fn add_subagent_select_and_scroll_in_a_short_window() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);
@@ -567,6 +573,7 @@ fn shared_dialog_forms_edit_drafts_and_close_on_cancel() {
         focus_filter_enabled: false,
         spotlight_agents: BTreeMap::new(),
         spotlight_rank_mode: false,
+        store_error: None,
     });
     let ctx = egui::Context::default();
     theme::configure(&ctx);

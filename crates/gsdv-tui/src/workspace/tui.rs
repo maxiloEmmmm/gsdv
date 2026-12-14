@@ -61,6 +61,8 @@ use quick_actions::icons as quick_icons;
 mod render;
 #[path = "tui/settings.rs"]
 mod settings;
+#[path = "tui/store_banner.rs"]
+mod store_banner;
 #[path = "tui/workflow.rs"]
 mod workflow;
 
@@ -5758,6 +5760,12 @@ impl TuiState {
                     self.draw_auxiliary_bottom(&mut frame, app);
                 }
             }
+            store_banner::draw(
+                &mut frame,
+                app.ctl.store_unreadable.as_deref(),
+                app.ctl.app_language,
+                self.size.0,
+            );
             self.draw_live_panel(&mut frame, app);
             self.draw_layer(&mut frame, app);
         }
