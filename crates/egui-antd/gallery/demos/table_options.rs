@@ -4,9 +4,9 @@ use egui::{Align, Color32, Id, Layout, Ui};
 use egui_antd::{
     Button, ButtonColor, ButtonVariant, IconPlacement, IconStyle, Input, OfficialIcon,
     PaginationOptions, PaginationState, PresetColor, RadioButtonItem, RadioGroupOptions, Table,
-    TableColumn, TableExpansion, TableFilter, TableFilterAction, TableFilterPanel,
-    TableHeaderGroup, TablePaginationPlacement, TablePresentation, TableSelection, TableSpan,
-    TableState, TableTree, TableUtilityColumns, TableViewport, TableViewportExpansion,
+    TableBody, TableColumn, TableExpansion, TableFilter, TableFilterAction, TableFilterPanel,
+    TableHeaderGroup, TableOptions, TablePaginationPlacement, TablePresentation, TableSelection,
+    TableSpan, TableState, TableTree, TableUtilityColumns, TableViewport, TableViewportExpansion,
     TableViewportFeatures, TagOptions, TagPresentation, TagVariant, TextKind, checkbox, divider,
     pagination_with, radio_group, switch, table_cell_ellipsis, table_header_ellipsis,
     tag_presented, typography,
@@ -188,16 +188,21 @@ pub fn grouped_names(ui: &mut Ui, id: Id) {
             });
         }),
     ];
-    table(id, &PEOPLE, &columns).show_with_headers(
+    table(id, &PEOPLE, &columns).show_with(
         ui,
         &mut TableState::default(),
-        &TableSelection::default(),
-        &[TableHeaderGroup {
-            title: "Name",
-            columns: 0..2,
-            children: &[],
-        }],
-        None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Paged(TablePresentation {
+                headers: &[TableHeaderGroup {
+                    title: "Name",
+                    columns: 0..2,
+                    children: &[],
+                }],
+                summary: None,
+                ..Default::default()
+            }),
+        },
     );
     single_page(ui, id);
 }
@@ -231,18 +236,22 @@ pub fn ellipsis(ui: &mut Ui, id: Id) {
         column("Long Column Long Column", width, abbreviated),
         column("Long Column", width, abbreviated),
     ];
-    table(id, &rows, &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            row_dividers: true,
-            render_header: Some(|ui, label| {
-                table_header_ellipsis(ui, label, ui.min_rect().width());
-            }),
-            ..Default::default()
-        },
-    );
+    table(id, &rows, &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    row_dividers: true,
+                    render_header: Some(|ui, label| {
+                        table_header_ellipsis(ui, label, ui.min_rect().width());
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     single_page(ui, id);
 }
 
@@ -381,12 +390,16 @@ pub fn family_tree(ui: &mut Ui, id: Id) {
         expanded: &mut expanded,
         column: 0,
         indent: 15.0,
+        linked: !strictly,
     };
-    if strictly {
-        table.show_tree(ui, &mut state, &selection, tree);
-    } else {
-        table.show_tree_linked_selection(ui, &mut state, &selection, tree);
-    }
+    table.show_with(
+        ui,
+        &mut state,
+        TableOptions {
+            selection,
+            body: TableBody::Tree(tree),
+        },
+    );
     single_page(ui, id);
     ui.data_mut(|data| data.insert_temp(id, (strictly, state, expanded)));
 }
@@ -437,19 +450,23 @@ pub fn pagers(ui: &mut Ui, id: Id) {
             });
         }),
     ];
-    table(id.with("table"), &PEOPLE, &columns).show_with_presentation(
-        ui,
-        &mut state,
-        &TableSelection::default(),
-        TablePresentation {
-            row_dividers: true,
-            pagination: Some(TablePaginationPlacement {
-                top: position[top],
-                bottom: position[bottom],
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("table"), &PEOPLE, &columns)
+        .show_with(
+            ui,
+            &mut state,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    row_dividers: true,
+                    pagination: Some(TablePaginationPlacement {
+                        top: position[top],
+                        bottom: position[bottom],
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     ui.data_mut(|data| data.insert_temp(id, (top, bottom, state)));
 }
 
@@ -484,20 +501,24 @@ pub fn hidden(ui: &mut Ui, id: Id) {
             ..PEOPLE[1]
         },
     ];
-    table(id.with("table"), &rows, &columns).show_with_presentation(
-        ui,
-        &mut state,
-        &TableSelection::default(),
-        TablePresentation {
-            visible_columns: &visible,
-            row_dividers: true,
-            pagination: Some(TablePaginationPlacement {
-                bottom: Some(Align::Max),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("table"), &rows, &columns)
+        .show_with(
+            ui,
+            &mut state,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    visible_columns: &visible,
+                    row_dividers: true,
+                    pagination: Some(TablePaginationPlacement {
+                        bottom: Some(Align::Max),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     ui.data_mut(|data| data.insert_temp(id, (visible, state)));
 }
 
@@ -509,35 +530,39 @@ pub fn bordered(ui: &mut Ui, id: Id) {
         column("Cash Assets", width * 0.25, |_, _| {}),
         column("Address", width * 0.49, address),
     ];
-    table(id, &PEOPLE, &columns).show_with_presentation(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        TablePresentation {
-            bordered: true,
-            title: Some(|ui| {
-                typography(ui, TextKind::Body, "Header");
-            }),
-            footer: Some(|ui| {
-                typography(ui, TextKind::Body, "Footer");
-            }),
-            column_align_overrides: &[None, Some(Align::Max), None],
-            render_cell: Some(&mut |ui, index, row| {
-                if index != 1 {
-                    return false;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    typography(ui, TextKind::Body, row.cash);
-                });
-                true
-            }),
-            pagination: Some(TablePaginationPlacement {
-                bottom: Some(Align::Max),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    );
+    table(id, &PEOPLE, &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    bordered: true,
+                    title: Some(|ui| {
+                        typography(ui, TextKind::Body, "Header");
+                    }),
+                    footer: Some(|ui| {
+                        typography(ui, TextKind::Body, "Footer");
+                    }),
+                    column_align_overrides: &[None, Some(Align::Max), None],
+                    render_cell: Some(&mut |ui, index, row| {
+                        if index != 1 {
+                            return false;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            typography(ui, TextKind::Body, row.cash);
+                        });
+                        true
+                    }),
+                    pagination: Some(TablePaginationPlacement {
+                        bottom: Some(Align::Max),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
 }
 
 /// Expand and collapse every eligible detail in one operation.
@@ -567,20 +592,27 @@ pub fn expand_all(ui: &mut Ui, id: Id) {
         column("Age", width * 0.13, age),
         column("Address", width * 0.60, address),
     ];
-    table(id.with("table"), &rows, &columns).show_expandable(
-        ui,
-        &mut TableState::default(),
-        &TableSelection::default(),
-        &mut expanded,
-        TableExpansion {
-            render: &|ui, row| {
-                typography(ui, TextKind::Body, row.details);
+    table(id.with("table"), &rows, &columns)
+        .show_with(
+            ui,
+            &mut TableState::default(),
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Expandable {
+                    expanded: &mut expanded,
+                    expansion: TableExpansion {
+                        render: &|ui, row| {
+                            typography(ui, TextKind::Body, row.details);
+                        },
+                        row_expandable: Some(|row| row.key != 3),
+                        show_expand_all: true,
+                        column_width: None,
+                    },
+                    behavior: Default::default(),
+                },
             },
-            row_expandable: Some(|row| row.key != 3),
-            show_expand_all: true,
-            column_width: None,
-        },
-    );
+        )
+        .expansion_changed;
     single_page(ui, id);
     ui.data_mut(|data| data.insert_temp(id, expanded));
 }
@@ -625,38 +657,44 @@ pub fn ordered_utilities(ui: &mut Ui, id: Id) {
         selectable: true,
         ..table(id, &rows, &columns)
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut state,
-        &TableViewport {
-            height: 55.0 * (rows.len() + expanded.len()) as f32,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: None,
-            max_row_span: 1,
-            scroll_to_row: None,
-        },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            utility_columns: TableUtilityColumns {
-                expand_before: Some(1),
-                select_before: Some(2),
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 55.0 * (rows.len() + expanded.len()) as f32,
+                    row_height: 55.0,
+                    pins: &[],
+                    row_numbers: false,
+                    span: None,
+                    max_row_span: 1,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    utility_columns: TableUtilityColumns {
+                        expand_before: Some(1),
+                        select_before: Some(2),
+                    },
+                    expansion: Some(TableViewportExpansion {
+                        expanded: &mut expanded,
+                        options: TableExpansion::new(&|ui, row: &Person| {
+                            typography(ui, TextKind::Body, row.details);
+                        }),
+                        detail_height: 55.0,
+                    }),
+                    pagination: Some(TablePaginationPlacement {
+                        top: None,
+                        bottom: Some(Align::Max),
+                    }),
+                    ..Default::default()
+                },
+                tree: None,
             },
-            expansion: Some(TableViewportExpansion {
-                expanded: &mut expanded,
-                options: TableExpansion::new(&|ui, row: &Person| {
-                    typography(ui, TextKind::Body, row.details);
-                }),
-                detail_height: 55.0,
-            }),
-            pagination: Some(TablePaginationPlacement {
-                top: None,
-                bottom: Some(Align::Max),
-            }),
-            ..Default::default()
         },
-    );
+    )
+    .viewport;
     ui.data_mut(|data| data.insert_temp(id, (state, expanded)));
 }
 
@@ -778,29 +816,35 @@ pub fn merged_contacts(ui: &mut Ui, id: Id) {
         selectable: false,
         page_size: None,
     }
-    .show_viewport_features(
+    .show_with(
         ui,
         &mut TableState::default(),
-        &TableViewport {
-            height: 275.0,
-            row_height: 55.0,
-            pins: &[],
-            row_numbers: false,
-            span: Some(contact_span),
-            max_row_span: 2,
-            scroll_to_row: None,
+        TableOptions {
+            selection: TableSelection::default(),
+            body: TableBody::Virtual {
+                viewport: &TableViewport {
+                    height: 275.0,
+                    row_height: 55.0,
+                    pins: &[],
+                    row_numbers: false,
+                    span: Some(contact_span),
+                    max_row_span: 2,
+                    scroll_to_row: None,
+                },
+                features: TableViewportFeatures {
+                    bordered: true,
+                    header_spans: &[1, 1, 1, 2, 0, 1],
+                    pagination: Some(TablePaginationPlacement {
+                        top: None,
+                        bottom: Some(Align::Max),
+                    }),
+                    ..Default::default()
+                },
+                tree: None,
+            },
         },
-        &TableSelection::default(),
-        TableViewportFeatures {
-            bordered: true,
-            header_spans: &[1, 1, 1, 2, 0, 1],
-            pagination: Some(TablePaginationPlacement {
-                top: None,
-                bottom: Some(Align::Max),
-            }),
-            ..Default::default()
-        },
-    );
+    )
+    .viewport;
 }
 
 /// Draw a literal substring filter and highlight the last applied search column.
@@ -855,36 +899,40 @@ pub fn text_filter(ui: &mut Ui, id: Id) {
             ..column("Address", width * 0.495, address)
         },
     ];
-    table(id.with("table"), &rows, &columns).show_with_presentation(
-        ui,
-        &mut state,
-        &TableSelection::default(),
-        TablePresentation {
-            row_dividers: true,
-            render_cell: Some(&mut |ui, index, row| {
-                let value = match index {
-                    0 => row.name,
-                    1 => row.age,
-                    _ => row.address,
-                };
-                let query = highlighted
-                    .filter(|&column| column == index)
-                    .and_then(|column| applied.get(&column))
-                    .and_then(|keys| keys.first());
-                if let Some(query) = query {
-                    highlight(ui, value, query);
-                } else {
-                    typography(ui, TextKind::Body, value);
-                }
-                true
-            }),
-            pagination: Some(TablePaginationPlacement {
-                bottom: Some(Align::Max),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-    );
+    table(id.with("table"), &rows, &columns)
+        .show_with(
+            ui,
+            &mut state,
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    row_dividers: true,
+                    render_cell: Some(&mut |ui, index, row| {
+                        let value = match index {
+                            0 => row.name,
+                            1 => row.age,
+                            _ => row.address,
+                        };
+                        let query = highlighted
+                            .filter(|&column| column == index)
+                            .and_then(|column| applied.get(&column))
+                            .and_then(|keys| keys.first());
+                        if let Some(query) = query {
+                            highlight(ui, value, query);
+                        } else {
+                            typography(ui, TextKind::Body, value);
+                        }
+                        true
+                    }),
+                    pagination: Some(TablePaginationPlacement {
+                        bottom: Some(Align::Max),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            },
+        )
+        .row_move;
     if let Some(index) =
         (0..columns.len()).find(|index| applied.get(index) != state.filters.get(index))
     {

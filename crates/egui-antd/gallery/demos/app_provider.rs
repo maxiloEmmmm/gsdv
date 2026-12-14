@@ -6,11 +6,11 @@ use egui_antd::{
     FeedbackOptions, FormLayout, FormLayoutOptions, Input, NoticePlacement, NotificationOptions,
     OptionItem, PaginationOptions, PaginationState, PrimaryToken, RadioButtonItem,
     RadioButtonOptions, RegionalSettings, SearchOptions, SelectOptions, SelectPresentation, Size,
-    Status, Table, TableColumn, TablePresentation, TableSelection, TableState, TextKind, Theme,
-    ThemeMetrics, card_with, color_picker_controlled, date_picker, date_range_picker, divider,
-    form_field_with, form_with_layout, input_number, input_search_with, modal_confirm, modal_with,
-    pagination_with, radio_buttons, segmented, select_inline, switch, tabs, time_picker_with,
-    typography,
+    Status, Table, TableBody, TableColumn, TableOptions, TablePresentation, TableSelection,
+    TableState, TextKind, Theme, ThemeMetrics, card_with, color_picker_controlled, date_picker,
+    date_range_picker, divider, form_field_with, form_with_layout, input_number, input_search_with,
+    modal_confirm, modal_with, pagination_with, radio_buttons, segmented, select_inline, switch,
+    tabs, time_picker_with, typography,
 };
 
 /// State for the two separate App feedback hosts.
@@ -637,15 +637,18 @@ impl SizeMatrix {
             selectable: false,
             page_size: None,
         }
-        .show_with_presentation(
+        .show_with(
             ui,
             &mut self.table,
-            &TableSelection::default(),
-            TablePresentation {
-                row_dividers: true,
-                ..Default::default()
+            TableOptions {
+                selection: TableSelection::default(),
+                body: TableBody::Paged(TablePresentation {
+                    row_dividers: true,
+                    ..Default::default()
+                }),
             },
-        );
+        )
+        .row_move;
         ui.add_space(16.0);
         pagination_with(
             ui,

@@ -20,6 +20,9 @@ pub struct TableTree<'a, Row, Key> {
     pub column: usize,
     /// Indentation per level. Use 15 points for the Ant Design default.
     pub indent: f32,
+    /// Link enabled parents and descendants: one checked child marks its parent mixed.
+    /// A disabled node separates its descendants from its parent. Radio selection stays exclusive.
+    pub linked: bool,
 }
 
 /// A borrowed tree record in virtual display order.
@@ -143,43 +146,20 @@ impl<Row, Key: Copy + Ord + Hash> Table<'_, Row, Key> {
         runs.append(&rows[start..], parent, depth);
     }
 
-    /// Draw hierarchical data with independent selection and root pagination.
+    /// Draw hierarchical data with root pagination and a selection model shared by the
+    /// renderer and the page checkbox.
     ///
     /// Example: when the expanded set contains 1, the visible children follow
     /// root 1. Active sorters and filters apply to each sibling group.
-    pub fn show_tree(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        tree: TableTree<'_, Row, Key>,
-    ) {
-        self.show_tree_selection(ui, state, selection, tree, false);
-    }
-
-    /// Link enabled parents and descendants. Example: one checked child marks its parent mixed.
-    ///
-    /// A disabled node separates its descendants from its parent. Radio selection remains exclusive.
-    pub fn show_tree_linked_selection(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        selection: &TableSelection<Row>,
-        tree: TableTree<'_, Row, Key>,
-    ) {
-        self.show_tree_selection(ui, state, selection, tree, true);
-    }
-
-    /// Draw tree rows with a selection model shared by the renderer and the page checkbox.
-    fn show_tree_selection(
+    pub(super) fn show_tree(
         &self,
         ui: &mut Ui,
         state: &mut TableState<Key>,
         selection: &TableSelection<Row>,
         mut tree: TableTree<'_, Row, Key>,
-        linked: bool,
     ) {
-        let linked = linked && self.selectable && selection.mode == TableSelectionMode::Checkbox;
+        let linked =
+            tree.linked && self.selectable && selection.mode == TableSelectionMode::Checkbox;
         let mut mixed = BTreeSet::new();
         if linked {
             for row in self.rows {

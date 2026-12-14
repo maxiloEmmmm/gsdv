@@ -34,11 +34,12 @@ use egui::{Color32, Id, Key, Ui};
 use egui_antd::{
     Button, ControlledForm, FormEvent, FormField, FormIssue, FormLayout, FormLayoutOptions,
     FormList, FormListAction, FormListRow, FormState, FormTrigger, IncomingUpload, Input,
-    InputStatus, Size, Table, TableColumn, TableColumnPin, TableFilter, TableFilterAction,
-    TableFilterNode, TableFilterOption, TableFilterPanel, TableSelection, TableSelectionMode,
-    TableSpan, TableState, TableViewport, Transfer, TransferItem, TransferState, Upload,
-    UploadAction, UploadFile, UploadOptions, UploadPicture, UploadPictureLayout, UploadRejection,
-    UploadRejectionReason, UploadSelection, UploadStatus, UploadView, UploadViewOptions,
+    InputStatus, Size, Table, TableBody, TableColumn, TableColumnPin, TableFilter,
+    TableFilterAction, TableFilterNode, TableFilterOption, TableFilterPanel, TableOptions,
+    TableSelection, TableSelectionMode, TableSpan, TableState, TableViewport,
+    TableViewportFeatures, Transfer, TransferItem, TransferState, Upload, UploadAction, UploadFile,
+    UploadOptions, UploadPicture, UploadPictureLayout, UploadRejection, UploadRejectionReason,
+    UploadSelection, UploadStatus, UploadView, UploadViewOptions,
 };
 
 /// Route a gallery page to a data component. Example: `show(ui, "form") → true`.
@@ -644,16 +645,19 @@ pub fn table_demo(ui: &mut Ui, wrapping: &mut WrappingTable) {
         selectable: true,
         page_size: Some(3),
     }
-    .show_with_selection(
+    .show_with(
         ui,
         &mut state,
-        &TableSelection {
-            mode,
-            disabled: if disable {
-                Some(|person: &Person| person.id == 14)
-            } else {
-                None
+        TableOptions {
+            selection: TableSelection {
+                mode,
+                disabled: if disable {
+                    Some(|person: &Person| person.id == 14)
+                } else {
+                    None
+                },
             },
+            body: TableBody::default(),
         },
     );
     demo_text(ui, format!("{} rows selected", state.selected.len()), true);
@@ -784,21 +788,50 @@ fn virtual_table_demo(ui: &mut Ui, mode: TableSelectionMode, disable: bool) {
         },
     };
     let viewport = if show_details {
-        table.show_expandable_with_viewport(
-            ui,
-            &mut state,
-            &options,
-            &selection,
-            egui_antd::TableViewportExpansion {
-                expanded: &mut expanded,
-                options: egui_antd::TableExpansion::new(&|ui, record: &VirtualRecord| {
-                    demo_text(ui, format!("Project {:04} details", record.id), false);
-                }),
-                detail_height: 60.0,
-            },
-        )
+        table
+            .show_with(
+                ui,
+                &mut state,
+                TableOptions {
+                    selection: selection,
+                    body: TableBody::Virtual {
+                        viewport: &options,
+                        features: TableViewportFeatures {
+                            expansion: Some(egui_antd::TableViewportExpansion {
+                                expanded: &mut expanded,
+                                options: egui_antd::TableExpansion::new(
+                                    &|ui, record: &VirtualRecord| {
+                                        demo_text(
+                                            ui,
+                                            format!("Project {:04} details", record.id),
+                                            false,
+                                        );
+                                    },
+                                ),
+                                detail_height: 60.0,
+                            }),
+                            ..Default::default()
+                        },
+                        tree: None,
+                    },
+                },
+            )
+            .viewport
     } else {
-        table.show_with_viewport_selection(ui, &mut state, &options, &selection)
+        table
+            .show_with(
+                ui,
+                &mut state,
+                TableOptions {
+                    selection: selection,
+                    body: TableBody::Virtual {
+                        viewport: &options,
+                        features: Default::default(),
+                        tree: None,
+                    },
+                },
+            )
+            .viewport
     };
     demo_text(ui, format!("{} selected", state.selected.len()), false);
     demo_text(

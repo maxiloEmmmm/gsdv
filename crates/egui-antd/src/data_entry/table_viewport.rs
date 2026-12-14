@@ -182,6 +182,7 @@ pub struct TableUtilityColumns {
 }
 
 /// Bounds for the current table viewport after layout.
+#[derive(Clone, Debug, Default)]
 pub struct TableViewportOutput {
     /// Sorted zero-based indexes whose records or expanded details intersect the body viewport.
     pub visible_rows: Range<usize>,
@@ -662,207 +663,25 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         TableRowIndex::new(self.rows, self.row_key)
     }
 
-    /// Draw a table with a bounded scrolling body and a sticky header. Example: only visible rows render in a 400-point viewport.
-    pub fn show_with_viewport(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-    ) -> TableViewportOutput {
-        self.show_with_viewport_selection(ui, state, options, &TableSelection::default())
-    }
-
-    /// Draw a virtual table with selection options. Example: lock rows by record or use single selection.
-    pub fn show_with_viewport_selection(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-    ) -> TableViewportOutput {
-        self.show_viewport_features(
-            ui,
-            state,
-            options,
-            selection,
-            TableViewportFeatures::default(),
-        )
-    }
-
-    /// Render page totals beside the viewport. Example: a bottom summary remains visible during vertical scrolling.
-    pub fn show_viewport_with_summary(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        summary: &TableSummary<'_, Row>,
-    ) -> TableViewportOutput {
-        self.show_viewport_features(
-            ui,
-            state,
-            options,
-            selection,
-            TableViewportFeatures {
-                summary: Some(summary),
-                ..TableViewportFeatures::default()
-            },
-        )
-    }
-
-    /// Render details within the virtual viewport. Example: opening record 42 adds one 55-point detail panel.
-    ///
-    /// The detail panel stays anchored to the viewport's horizontal edges. A merged cell spanning
-    /// an opened record ends above the first expanded detail to keep both regions independently interactive.
-    pub fn show_expandable_with_viewport(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        expansion: TableViewportExpansion<'_, Row, Key>,
-    ) -> TableViewportOutput {
-        self.show_expandable_viewport_with_behavior(
-            ui,
-            state,
-            options,
-            selection,
-            expansion,
-            TableExpansionBehavior::default(),
-            None,
-        )
-    }
-
-    /// Render sparse expansion using a borrowed row index. Example: two expanded keys need two index lookups.
-    ///
-    /// The borrowed index must describe this table's row keys. If its row slice or key
-    /// callback differs, the table resolves expansion against its live rows.
-    pub fn show_indexed_expandable_with_viewport(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        expansion: TableViewportExpansion<'_, Row, Key>,
-        index: &TableRowIndex<'_, Row, Key>,
-    ) -> TableViewportOutput {
-        self.show_expandable_viewport_with_behavior(
-            ui,
-            state,
-            options,
-            selection,
-            expansion,
-            TableExpansionBehavior::default(),
-            Some(index),
-        )
-    }
-
-    /// Configure virtual row disclosure and optionally reuse a borrowed index.
-    ///
-    /// Example: hide the disclosure column and enable the full row as a keyboard and pointer target.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show_expandable_viewport_with_behavior(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        expansion: TableViewportExpansion<'_, Row, Key>,
-        behavior: TableExpansionBehavior,
-        index: Option<&TableRowIndex<'_, Row, Key>>,
-    ) -> TableViewportOutput {
-        self.show_viewport_features(
-            ui,
-            state,
-            options,
-            selection,
-            TableViewportFeatures {
-                expansion: Some(expansion),
-                expansion_behavior: behavior,
-                index,
-                ..TableViewportFeatures::default()
-            },
-        )
-    }
-
-    /// Render virtual rows with any combination of grouped headings, details, totals and navigation.
+    /// Render either the root page or its expanded tree rows using the same scroll projection.
     ///
     /// Example: pass `TableScrollTo::Key(key, TableScrollAlignment::Nearest)` for one frame
     /// to reveal a record while keeping the current offset when it is fully visible.
-    pub fn show_viewport_features(
+    /// A tree virtualizes expanded branches: pagination and `scroll_to_row` address root
+    /// records, the output range addresses the flattened rows, and tree disclosure replaces
+    /// detail rows. Expanded details stay anchored to the viewport's horizontal edges.
+    pub(super) fn show_viewport(
         &self,
         ui: &mut Ui,
         state: &mut TableState<Key>,
         options: &TableViewport<'_, Row>,
         selection: &TableSelection<Row>,
-        features: TableViewportFeatures<'_, Row, Key>,
-    ) -> TableViewportOutput {
-        self.show_viewport_impl(ui, state, options, selection, features, None)
-    }
-
-    /// Virtualize expanded branches with sticky columns and optional linked checkboxes.
-    ///
-    /// Example: a thousand expanded children only draw cells whose rows intersect the viewport.
-    /// Pagination and `scroll_to_row` address root records. The output range addresses
-    /// the flattened rows on the displayed page.
-    pub fn show_tree_with_viewport(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        tree: TableTree<'_, Row, Key>,
-        linked: bool,
-    ) -> TableViewportOutput {
-        self.show_tree_with_viewport_features(
-            ui,
-            state,
-            options,
-            selection,
-            tree,
-            linked,
-            TableViewportFeatures::default(),
-        )
-    }
-
-    /// Render a virtual tree with grouped headers, pinned totals, responsive columns and page actions.
-    ///
-    /// The summary receives the sorted, filtered root records on the current page.
-    /// Tree disclosure takes precedence over expanded detail rows.
-    /// Index and key scroll requests address root records, including roots on other pages.
-    /// Example: use a fixed top summary for root totals that stays visible while children scroll.
-    #[allow(clippy::too_many_arguments)]
-    pub fn show_tree_with_viewport_features(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        tree: TableTree<'_, Row, Key>,
-        linked: bool,
         mut features: TableViewportFeatures<'_, Row, Key>,
+        tree: Option<TableTree<'_, Row, Key>>,
     ) -> TableViewportOutput {
-        features.expansion = None;
-        self.show_viewport_impl(
-            ui,
-            state,
-            options,
-            selection,
-            features,
-            Some((tree, linked)),
-        )
-    }
-
-    /// Render either the root page or its expanded tree rows using the same scroll projection.
-    fn show_viewport_impl(
-        &self,
-        ui: &mut Ui,
-        state: &mut TableState<Key>,
-        options: &TableViewport<'_, Row>,
-        selection: &TableSelection<Row>,
-        features: TableViewportFeatures<'_, Row, Key>,
-        tree: Option<(TableTree<'_, Row, Key>, bool)>,
-    ) -> TableViewportOutput {
+        if tree.is_some() {
+            features.expansion = None;
+        }
         let TableViewportFeatures {
             show_header,
             header_height,
@@ -987,7 +806,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
         let mut mixed = BTreeSet::new();
         let mut tree_target = None;
         let mut tree = tree;
-        let mut tree = tree.as_mut().map(|(tree, linked)| {
+        let mut tree = tree.as_mut().map(|tree| {
             if !column_visible(
                 &visible_columns,
                 tree.column.min(self.columns.len().saturating_sub(1)),
@@ -996,7 +815,7 @@ impl<'a, Row, Key: Copy + Ord + Hash> Table<'a, Row, Key> {
                 tree.column = first;
             }
             let linked =
-                *linked && self.selectable && selection.mode == TableSelectionMode::Checkbox;
+                tree.linked && self.selectable && selection.mode == TableSelectionMode::Checkbox;
             if linked && !state.selected.is_empty() {
                 for row in self.rows {
                     self.normalize_tree_checks(
