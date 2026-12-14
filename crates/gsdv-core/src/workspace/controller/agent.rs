@@ -873,7 +873,14 @@ impl WorkspaceController {
         }
     }
     /// Restarts a specific workspace agent slot, optionally keeping its session id.
+    ///
+    /// Resume on a slot that never recorded a session starts a new one and says so.
+    /// Example: resume, session None -> "No session to resume — started a new session".
     pub fn restart_agent_slot(&mut self, index: usize, slot: AgentSlotId, resume: bool) {
+        let resumable = self
+            .agent_metadata_for_slot(index, &slot)
+            .and_then(|metadata| metadata.session_id)
+            .is_some_and(|session| !session.is_empty());
         self.clear_agent_slot_session(index, &slot, resume);
         self.persist_agent_slot_change(index, &slot);
 
@@ -886,14 +893,15 @@ impl WorkspaceController {
             hosts.agents.remove(&slot);
         }
         self.ensure_agent_terminal_host(index, &slot);
-        self.push_toast(
-            if resume {
-                i18n::text(self.app_language, "Agent restarted with resume")
-            } else {
-                i18n::text(self.app_language, "Agent restarted with a new session")
-            },
-            ToastLevel::Success,
-        );
+        let (message, level) = match (resume, resumable) {
+            (true, true) => ("Agent restarted with resume", ToastLevel::Success),
+            (true, false) => (
+                "No session to resume — started a new session",
+                ToastLevel::Warning,
+            ),
+            (false, _) => ("Agent restarted with a new session", ToastLevel::Success),
+        };
+        self.push_toast(i18n::text(self.app_language, message), level);
     }
     /// Switches a specific agent slot kind and starts a fresh session for it.
     pub fn switch_agent_slot_kind(

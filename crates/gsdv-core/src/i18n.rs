@@ -708,6 +708,7 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Agent will restart to apply the theme" => "Agent 将重启以应用主题",
         "Agent restarted with resume" => "Agent 已续接重启",
         "Agent restarted with a new session" => "Agent 已用新会话重启",
+        "No session to resume — started a new session" => "没有可续接的会话，已用新会话启动",
         "Agent resumed after theme switch" => "主题切换后 Agent 已恢复",
         "Restarted {count} terminal-backed session(s) for proxy changes" => {
             "已为代理变更重启 {count} 个终端后端会话"
@@ -1481,6 +1482,9 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Agent will restart to apply the theme" => "テーマ適用のため Agent を再起動します",
         "Agent restarted with resume" => "Agent を resume 付きで再起動しました",
         "Agent restarted with a new session" => "Agent を新しい session で再起動しました",
+        "No session to resume — started a new session" => {
+            "再開できる session がないため、新しい session で起動しました"
+        }
         "Agent resumed after theme switch" => "テーマ切替後に Agent を再開しました",
         "Restarted {count} terminal-backed session(s) for proxy changes" => {
             "プロキシ変更のため {count} 個のターミナル系セッションを再起動しました"
