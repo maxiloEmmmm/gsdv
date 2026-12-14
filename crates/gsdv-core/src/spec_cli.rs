@@ -292,7 +292,6 @@ async fn branch_read(
 /// 拿同一工作区 CLI 检出的排他锁（阻塞到拿到）；拿不到（目录不可写）时 None，照常继续。
 /// 例：两个 agent 同时 `gsdv spec graph` -> 后一个等前一个写完检出。
 fn lock_cli_checkouts(base: &Path) -> Option<std::fs::File> {
-    use std::os::fd::AsRawFd;
     std::fs::create_dir_all(base).ok()?;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -300,9 +299,9 @@ fn lock_cli_checkouts(base: &Path) -> Option<std::fs::File> {
         .write(true)
         .open(base.join(CLI_LOCK_FILE))
         .ok()?;
-    // SAFETY: flock 只作用于这个打开的文件描述符。
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0;
-    locked.then_some(file)
+    // std 的排他锁：Unix 上即 flock(LOCK_EX)，Windows 上即 LockFileEx；随 file 关闭释放。
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// 图的 JSON：`nodes`、`edges`、`problems`（未解析条目）、`lints`、`collisions`、`errors`、`skipped`。
