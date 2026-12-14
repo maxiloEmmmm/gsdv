@@ -22,8 +22,7 @@
 # (Ks of the step first, in-flight overlaps, paths named in the step body); development
 # dispatch must name `--to K` or `--new`; smoke is still dispatched by gsdv directly.
 # Round seven also checks: Enter typed while N's turn runs does not open a user turn; a flat
-# (format 1) settings ledger migrates to per-role settings and the K launches with its
-# migrated effort; M's `dispatch --provider` does not override the user's menu choice; spec
+# the K launches with its per-role effort; M's `dispatch --provider` does not override the user's menu choice; spec
 # lint skips legacy verification lines and rejects level-2 headings and IDs next to `.`.
 # Round yield (a separate gsdv first; NMK_PROTOCOL_ONLY=yield runs only it, O-47): held idle Ks
 # give their worktree to a K that needs a slot and get it back, rebuilt from their branch.
@@ -115,7 +114,7 @@ def click_on(text, target = 'nmk:0.0')
   tmux('send-keys', '-l', '-t', target, "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
 end
 
-# The NMK settings table shows the project rows (K with its migrated effort) and the
+# The NMK settings table shows the project rows (K with its own effort) and the
 # per-role global defaults, and its [Cancel] button closes it unsaved.
 def settings_table_renders
   target = 'nmk:0.0'
@@ -134,9 +133,9 @@ def settings_table_renders
   rows = table.lines
   abort "project K row lacks its effort: #{table}" unless rows.any? { |l| l.match?(/\bK\s+D ▾\s+D\s+medium ▾/) }
   %w[N M].each do |role|
-    abort "global #{role} defaults: #{table}" unless rows.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh ▾\s+opus-5\.5\s+high ▾/) }
+    abort "global #{role} defaults: #{table}" unless rows.any? { |l| l.match?(/\b#{role}\s+gpt-6\.2-astra\s+xhigh ▾\s+claude-opus-5-5\s+high ▾/) }
   end
-  abort "global K defaults: #{table}" unless rows.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high ▾\s+opus-5\.5\s+high ▾/) }
+  abort "global K defaults: #{table}" unless rows.any? { |l| l.match?(/\bK\s+gpt-6\.2-sol\s+high ▾\s+claude-opus-5-5\s+high ▾/) }
   click.call('[Cancel]')
   until_true('Cancel did not close the table') { !tmux('capture-pane', '-p', '-t', target).include?('Shared Codex provider') }
 end
@@ -164,8 +163,16 @@ def prefix(id)
 end
 
 # Journal rows of this workspace. Example: journal.select { |row| row['ev'] == 'stop' }.
+# The workspace's NMK folder of the current round's store, found once its journal exists.
+# Example: nmk_dir -> ".../store/nmk/3f2a…".
+def nmk_dir
+  @nmk_dir ||= until_true('journal folder missing') do
+    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  end
+end
+
 def journal
-  path = File.join(@nmk_dir, 'events.jsonl')
+  path = File.join(nmk_dir, 'events.jsonl')
   File.file?(path) ? File.readlines(path).map { |line| JSON.parse(line) } : []
 end
 
@@ -306,7 +313,7 @@ end
 
 # Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
 def tree_dirs
-  Dir.children(File.join(@nmk_dir, 'worktrees')).sort
+  Dir.children(File.join(nmk_dir, 'worktrees')).sort
 end
 
 # Run git in a directory as the user would, with the test HOME's global config.
@@ -498,10 +505,8 @@ def round7(tmp, binary)
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
-
-  @nmk_dir = until_true('journal folder missing') do
-    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
-  end
+  # Nothing is journaled until an agent starts; the folder is looked up on first use.
+  @nmk_dir = nil
 
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
     touch = "#{task_n}-eeeeee"
@@ -783,7 +788,7 @@ def round7(tmp, binary)
     git(worktree, 'commit', '-m', "Exercise #{flag}")
     cli(k, 'result', change, flag, '--plan', '0')
     until_true("the #{flag} gate was not classified") do
-      reports = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |file| JSON.parse(File.read(file)) }
+      reports = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).map { |file| JSON.parse(File.read(file)) }
       reports.any? { |report| expected.call(report['assessment']) }
     end
     git(worktree, 'rm', '--', flag)
@@ -791,8 +796,8 @@ def round7(tmp, binary)
   end
 
   # Wait at a real recipe boundary so early progress is required for the test to proceed.
-  FileUtils.rm_f(File.join(@nmk_dir, 'fixture-hold.pid'))
-  pause = File.join(@nmk_dir, 'pause-fixture-probe')
+  FileUtils.rm_f(File.join(nmk_dir, 'fixture-hold.pid'))
+  pause = File.join(nmk_dir, 'pause-fixture-probe')
   File.write(pause, '')
   args = [k.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'),
           @binary, 'nmk', 'run', change, '--plan', '0']
@@ -812,7 +817,7 @@ def round7(tmp, binary)
       evidence = progress_line.call(first_log, /Checking out/)[/\(evidence (.+)\)/, 1]
       runner = progress_line.call(first_log, /live case/)[/pid=(\d+)/, 1].to_i
       heartbeat = until_true('missing heartbeat PID') do
-        pid_file = File.join(@nmk_dir, 'fixture-hold.pid')
+        pid_file = File.join(nmk_dir, 'fixture-hold.pid')
         File.read(pid_file).to_i if File.size?(pid_file)
       end
       Open3.popen3(*args) do |_, second_out, second_log, second|
@@ -845,16 +850,16 @@ def round7(tmp, binary)
   probe = cli(k, 'run', change, '--plan', '0')
   abort "reused probe slot did not pass: #{probe}" unless probe['probe'] == 'passed' &&
     probe['candidate'] == git(worktree, 'rev-parse', 'HEAD').strip
-  probe_reports = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+  probe_reports = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
   statuses = probe_reports.select { |item| item['purpose'] == 'probe' }.map { |item| item.dig('assessment', 'verdict') }
   abort "unexpected probe attempts: #{statuses}" unless statuses.sort == %w[cancelled passed passed]
   abort 'probe completion woke K again' if digests(worker).any? { |digest| digest.include?("Suite probe #{change}") }
   puts 'PASS streamed probe progress, queue cancellation, lease handoff and evidence'
-  abort 'the second run slot was unused' if Dir.glob(File.join(@nmk_dir, 'runs', 'workspace-*', 'r2', '.git')).empty?
-  abort 'the lease was not released' if File.exist?(File.join(@nmk_dir, 'fixture-desktop-lease'))
+  abort 'the second run slot was unused' if Dir.glob(File.join(nmk_dir, 'runs', 'workspace-*', 'r2', '.git')).empty?
+  abort 'the lease was not released' if File.exist?(File.join(nmk_dir, 'fixture-desktop-lease'))
   # The gate is in the ledger before it runs: hold it before its lease, then check the
   # record, a repeat (duplicate) and another text (refused while the gate is in flight).
-  hold = File.join(@nmk_dir, 'hold-catalog')
+  hold = File.join(nmk_dir, 'hold-catalog')
   File.write(hold, '')
   begin
     result = cli(k, 'result', change, 'Shortcuts done', '--plan', '0')
@@ -873,7 +878,7 @@ def round7(tmp, binary)
   end
   delivery = received(keyboard, "delivery #{change} round 1")
   abort "missing Suite evidence: #{delivery}" unless delivery.include?('aaaaaa/k3f9: Passed')
-  runs = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).to_h { |f| [File.dirname(f), JSON.parse(File.read(f))] }
+  runs = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).to_h { |f| [File.dirname(f), JSON.parse(File.read(f))] }
   evidence = runs.values
   abort "missing gate and probe evidence: #{evidence}" unless evidence.count { |item| item['purpose'] == 'gate' } == 11 && evidence.count { |item| item.dig('assessment', 'verdict') == 'invalid' } == 4 && evidence.count { |item| item['purpose'] == 'probe' } == 3
   # The passed gate's evidence: each Suite's stdout and the project's files in its NMK_OUTPUT_DIR.
@@ -1080,7 +1085,7 @@ def round7(tmp, binary)
   until_true('landing badge did not clear') { tmux('capture-pane','-p','-t','nmk:0.0').lines.none? { |row| row.include?('Keyb') && row.match?(/Merge recheck|⟳/) } }
   git(@workspace, 'restore', '--staged', '--', 'notes.txt')
   File.delete(File.join(@workspace, 'notes.txt'))
-  evidence = Dir.glob(File.join(@nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
+  evidence = Dir.glob(File.join(nmk_dir, 'evidence', change, '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }
   abort 'moving trunk bypassed the landing Suite' unless evidence.any? { |item| item['purpose'] == 'land' }
 
   old_fragment = File.join(root, 'old.md')
@@ -1100,7 +1105,7 @@ def round7(tmp, binary)
   edit = prefix(keyboard) + '.audit-edit'
   # N's documents live in its repository's spec checkout (G1=a); the audit looks there.
   spec_doc = until_true('spec checkout of the task missing') do
-    Dir.glob(File.join(@nmk_dir, 'spec', '*', 'gsdv-spec', 'ps', 'p001.desktop', 't001.task-navigation.md')).first
+    Dir.glob(File.join(nmk_dir, 'spec', '*', 'gsdv-spec', 'ps', 'p001.desktop', 't001.task-navigation.md')).first
   end
   until_true('spec checkout did not follow the spec edit') { File.read(spec_doc).include?(former) }
   rows = journal.size
@@ -1118,14 +1123,14 @@ def round7(tmp, binary)
   File.write(spec_doc, git(@workspace, 'show', 'HEAD:gsdv-spec/ps/p001.desktop/t001.task-navigation.md'))
   puts 'PASS git-native dispatch, commit-required delivery, squash and staged edit preservation'
 
-  # The move runs once: an old-style change added afterwards stays where it is.
+  # No migration: an old-style `--node` change added to the store stays with its N.
   tmux('respawn-pane', '-k', '-t', 'nmk:0.0', '-c', @workspace, 'exec sleep 600')
   sleep 1.5
   data = JSON.parse(File.read(@store))
   data['workspaces'][0]['nmk']['changes']['c90'] = legacy.(mouse, 'development', pending)
   data['workspaces'][0]['nmk']['changes']['c2']['landed_at'] = ((Time.now.to_f - 8 * 24 * 60 * 60) * 1000).to_i
-  expired_dir = File.join(@nmk_dir, 'evidence', 'c2', 'expired')
-  live_dir = File.join(@nmk_dir, 'evidence', followup, 'live')
+  expired_dir = File.join(nmk_dir, 'evidence', 'c2', 'expired')
+  live_dir = File.join(nmk_dir, 'evidence', followup, 'live')
   FileUtils.mkdir_p([expired_dir, live_dir])
   File.write(File.join(expired_dir, 'meta.json'), '{}')
   File.write(File.join(live_dir, 'meta.json'), '{}')
@@ -1137,10 +1142,10 @@ def round7(tmp, binary)
     tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
   end
   sleep 1
-  abort "the move ran twice: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
+  abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
   until_true('expired evidence was not pruned') { !File.exist?(expired_dir) }
   abort 'evidence for an open change was pruned' unless File.exist?(live_dir)
-  puts 'PASS round 7: the move runs once per store'
+  puts 'PASS round 7: an old --node change stays with its N; expired evidence is pruned'
   tmux('kill-session', '-t', 'nmk')
 end
 
@@ -1262,11 +1267,11 @@ def round_blocks(tmp, binary)
          blocks: [{id: 8, action: {work: {agent: 'k3'}}, reason: 'waits for c1', since: 0}]},
   }
   # Every change was cut from the root repository's main lane.
-  lane = {repo: '', branch: 'main'}
-  changes.each_value { |change| change[:base] = lane }
+  main_lane = {repo: '', branch: 'main'}
+  changes.each_value { |change| change[:base] = main_lane }
   nmk = {enabled: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
-         changes: changes, lanes: [{key: lane, head: base}], land_queue: %w[c1 c2 c3 c4 c5 c6]}
+         changes: changes, lanes: [{key: main_lane, head: base}], land_queue: %w[c1 c2 c3 c4 c5 c6]}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
                                    {path: other, agent_kind: 'codex'}]}.to_json)
@@ -1326,7 +1331,7 @@ def round_blocks(tmp, binary)
   abort 'c2 did not land' unless File.read(File.join(@workspace, 'b.txt')) == "beta\n"
   t001_head = git(@workspace, 'show', "HEAD:gsdv-spec/ps/p001.desktop/t001.task-first.md")
   abort 'c3 was not checked off' unless t001_head.include?('## [x]bbbbbb Beta')
-  land_runs = Dir.glob(File.join(@nmk_dir, 'evidence', '*', '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }.select { |m| m['purpose'] == 'land' }
+  land_runs = Dir.glob(File.join(nmk_dir, 'evidence', '*', '*', 'meta.json')).map { |f| JSON.parse(File.read(f)) }.select { |m| m['purpose'] == 'land' }
   abort "c3's candidate changed in code but skipped its Suite" unless land_runs.any? { |m| m['change'] == 'c3' }
   abort "c4's candidate changed only in another step's document but ran its Suite" if land_runs.any? { |m| m['change'] == 'c4' }
   %w[c3 c4].each do |id|
@@ -1354,7 +1359,7 @@ def round_blocks(tmp, binary)
   trial = until_true('the lane did not rebuild its trial worktree') do
     lane['trial'] if lane.dig('trial', 'entries').to_a.any? { |entry| entry['change_id'] == 'c7' }
   end
-  abort "trial path #{trial['path']}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'ws-*', 'main-*'), trial['path']) &&
+  abort "trial path #{trial['path']}" unless File.fnmatch(File.join(nmk_dir, 'trial', 'ws-*', 'main-*'), trial['path']) &&
                                              File.exist?(File.join(trial['path'], 'g.txt'))
   puts 'PASS round blocks: gate record resumed; strict FIFO; held changes skipped; code-only vs document-only Suite; one advance per landing; deferred check-off'
 
@@ -1541,8 +1546,8 @@ def round_yield(tmp, binary)
   abort 'k4 queued although a held K could yield' if journal.drop(rows).any? { |row| row['ev'] == 'worktree_queued' }
   k4 = identity('k4')
   received('k4', 'Make the shared fix')
-  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(@nmk_dir, 'worktrees', 'k4')
-  k1_tree = File.join(@nmk_dir, 'worktrees', 'k1')
+  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(nmk_dir, 'worktrees', 'k4')
+  k1_tree = File.join(nmk_dir, 'worktrees', 'k1')
   until_true('k1 tree still on disk') { !File.exist?(k1_tree) }
   branch = registry.dig('changes', works[0], 'branches', 'k1')
   until_true("k1's work is not the wip commit on #{branch}") { git(@workspace, 'log', '-1', '--format=%s', branch).strip == 'wip (gsdv)' }
@@ -1982,7 +1987,7 @@ begin
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=codex'])
   tmux('new-session', '-d', '-x', '160', '-y', '48', '-c', @workspace, '-s', 'nmk', "exec #{command}")
   # Files of a worker's private tree. Example: tree_file('k3', 'b.txt').
-  tree_file = ->(worker, name) { File.join(@nmk_dir, 'worktrees', worker, name) }
+  tree_file = ->(worker, name) { File.join(nmk_dir, 'worktrees', worker, name) }
   # Integration status of one delivery, e.g. integrated.(c5, 'k3') -> {"files" => ["b.txt"]}.
   integrated = ->(change, worker) { registry.dig('changes', change, 'merges', worker).then { |s| s.is_a?(Hash) && s['integrated'] } }
   # Deliveries in the integration worktree, e.g. ["c2/k2", "c5/k3"].
@@ -2020,8 +2025,8 @@ begin
   abort "k1 resumed in #{k1['cwd']}, not its worktree #{k1_tree}" unless k1.fetch('cwd') == k1_tree
   abort 'k1 summary does not name its worktree' unless digests('k1').first.include?("Your private worktree: #{k1_tree}")
   @nmk_dir = File.dirname(File.dirname(k1_tree))
-  abort "k1 TMPDIR #{k1['TMPDIR']}" unless k1['TMPDIR'] == File.join(@nmk_dir, 'tmp', 'k1') && File.directory?(k1['TMPDIR'])
-  abort "m1 got a K TMPDIR: #{m1['TMPDIR']}" if m1['TMPDIR'].to_s.start_with?(@nmk_dir)
+  abort "k1 TMPDIR #{k1['TMPDIR']}" unless k1['TMPDIR'] == File.join(nmk_dir, 'tmp', 'k1') && File.directory?(k1['TMPDIR'])
+  abort "m1 got a K TMPDIR: #{m1['TMPDIR']}" if m1['TMPDIR'].to_s.start_with?(nmk_dir)
   abort "k1 process marker #{k1['GSDV_NMK_PROC']}" unless k1['GSDV_NMK_PROC'].to_s.include?('/k1/')
   same_bytes!(k1_tree, @workspace, @exact.keys, 'k1 worktree')
   # Codex sessions carry the workspace's provider and run no global hooks; a saved session
@@ -2090,7 +2095,7 @@ begin
   tree = until_true('k2 worktree not saved') { registry.dig('worktrees', 'k2', 'path') }
   abort "k2 did not start in its worktree: #{k2['cwd']} vs #{tree}" unless tree && k2.fetch('cwd') == tree
   abort 'K lost the project build environment' unless k2['CARGO_TARGET_DIR'] == 'project-defined'
-  abort 'NMK created a worker build directory' if File.exist?(File.join(@nmk_dir, 'build', 'k2'))
+  abort 'NMK created a worker build directory' if File.exist?(File.join(nmk_dir, 'build', 'k2'))
   until_true('k2 session provider not recorded') { registry.dig('session_providers', 'k2', 'codex') == 'fixtureprov' }
   received('k2', 'Implement feature A')
   abort 'await did not register' unless cli(m1, 'await', c2).fetch('awaiting')
@@ -2105,13 +2110,13 @@ begin
   # The result goes to the integration worktree, not to the shared checkout.
   until_true('integrated status missing') { integrated.(c2, 'k2') }
   @integration = lane.dig('trial', 'cwd')
-  abort "integration worktree at #{@integration}" unless File.fnmatch(File.join(@nmk_dir, 'trial', 'workspace-*', 'main-*'), @integration)
+  abort "integration worktree at #{@integration}" unless File.fnmatch(File.join(nmk_dir, 'trial', 'workspace-*', 'main-*'), @integration)
   abort 'feature.txt missing from the integration worktree' unless File.exist?(File.join(@integration, 'feature.txt'))
   abort 'feature.txt reached the shared checkout before acceptance' if File.exist?(File.join(@workspace, 'feature.txt'))
   same_bytes!(@integration, tree, %w[win.bat k2.bin feature.txt], 'integration worktree')
   same_bytes!(@integration, @workspace, @exact.keys - ['win.bat'], 'integration worktree')
   abort 'trial checkout copied ignored output' if File.exist?(File.join(@integration, 'target'))
-  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(@nmk_dir, 'runs', '**', 'target-r*')).empty?
+  abort 'NMK created a Suite build directory' unless Dir.glob(File.join(nmk_dir, 'runs', '**', 'target-r*')).empty?
   abort 'awaited change went to review' if registry.dig('changes', c2, 'reviews')
   # The desktop queue is gone: `--needs` is an unknown flag now.
   rejected(m1, 'unexpected arguments', 'dispatch', c2, 'x', '--plan', '0', '--needs', 'desktop')
@@ -2359,9 +2364,9 @@ begin
   # 13. k3 is free now: its tree, TMPDIR and detached runner go, and the oldest queued K (k4)
   # starts in the freed slot; k5 and k6 follow one by one, each adding its own file.
   k4 = identity('k4')
-  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(@nmk_dir, 'worktrees', 'k4')
+  abort "k4 not in its worktree: #{k4['cwd']}" unless k4.fetch('cwd') == File.join(nmk_dir, 'worktrees', 'k4')
   until_true("k3's detached runner survived its eviction", 10) { !alive?(k3_child) }
-  until_true('k3 tree or TMPDIR left behind') { !File.exist?(k3_tree) && !File.exist?(File.join(@nmk_dir, 'tmp', 'k3')) }
+  until_true('k3 tree or TMPDIR left behind') { !File.exist?(k3_tree) && !File.exist?(File.join(nmk_dir, 'tmp', 'k3')) }
   abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   abort 'k5 started before k4 delivered' if File.exist?(File.join(@log, Digest::SHA256.hexdigest('k5') + '.json'))
   %w[k4 k5 k6].each_cons(2).with_index(1) do |(current, following), index|
@@ -2374,7 +2379,7 @@ begin
     cli(identity(current), 'result', change, "#{current} done", '--plan', '0')
     received(leaf, "delivery #{change} round 1")
     verdict(n, 'accept', change, 1)
-    abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(@nmk_dir, 'worktrees', following)
+    abort "#{following} not in its worktree" unless identity(following).fetch('cwd') == File.join(nmk_dir, 'worktrees', following)
     abort "cap exceeded: #{tree_dirs}" if tree_dirs.size > 3
   end
   c5d = queued_changes.last
@@ -2601,7 +2606,7 @@ e
   puts 'PASS disk floor pauses the workspace and stops its agents'
 
   # 16. Timestamped journal and the log file next to the store.
-  journal = File.join(@nmk_dir, 'events.jsonl')
+  journal = File.join(nmk_dir, 'events.jsonl')
   wanted = %w[start stop mail digest delivered busy idle cmd worktree_prepare worktree_ready worktree_queued
               worktree_removed merge integration bounce landing land reaped breaker pause resume session_provider
               cancelled]
