@@ -3,6 +3,10 @@
 //! the wheel and from its edge arrows, and hides / shows from the keyboard without the Agent
 //! terminal receiving those keys.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

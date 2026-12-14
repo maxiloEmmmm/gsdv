@@ -1,6 +1,10 @@
 //! GUI E2E: without the `gsdv-typst` component a ```` ```typst ```` block shows a "Typst component
 //! not installed" notice above its source instead of a figure; the rest of the document renders.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

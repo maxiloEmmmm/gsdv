@@ -4,6 +4,10 @@
 //! `~/.gsdv/components/typst/<protocol>/` and used to draw a ```` ```typst ```` block. A tampered
 //! archive or a bad signature is rejected: nothing is installed and the block says "unavailable".
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

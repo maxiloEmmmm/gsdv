@@ -7,8 +7,11 @@
 
 use super::ack::EventAck;
 use crate::hook::{self, MAX_HOOK_PAYLOAD_LEN};
-use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;

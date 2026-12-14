@@ -3,6 +3,10 @@
 //! frame time (app `step` + wgpu `render`) is printed as `math-perf: …` for before/after
 //! comparison and kept under a loose ceiling.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

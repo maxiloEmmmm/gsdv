@@ -5,7 +5,7 @@ use egui::{Id, vec2};
 use egui_antd::{
     AlertLoopOptions, AlertOptions, BadgeContent, BadgeOptions, ConfigProvider, DividerOptions,
     FloatButtonOptions, FormItemOptions, FormLayoutOptions, HeadingLevel, ResultOptions,
-    StatisticOptions, Status, SwitchOptions, TextKind, Theme, ThemeMetrics, Upload, UploadOptions,
+    StatisticOptions, SwitchOptions, TextKind, Theme, ThemeMetrics, Upload, UploadOptions,
     alert_loop_banner, alert_with, badge_with, checkable_tag, divider, divider_with,
     float_button_with, form_input_item, result_with, statistic_with, switch_with, tag, typography,
 };

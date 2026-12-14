@@ -3,6 +3,10 @@
 //! workspace aggregate, and the start offer of a stopped N (O-52). Agents are offline stubs (no
 //! real Codex / Claude, no `gsdv nmk connect`).
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

@@ -2,6 +2,10 @@
 //! Computer Modern Type 1 outlines (texpaint) into textures and drawn in place. Rendered through
 //! wgpu, with eframe's system font fallback installed as in the real window.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

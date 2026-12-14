@@ -2,6 +2,10 @@
 //! names the version and keeps the Agents view; with a supported Git the canvas opens and its
 //! `NMK Settings` button opens the model settings dialog.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

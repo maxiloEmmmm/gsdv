@@ -2,6 +2,10 @@
 //! forces Dark through its theme effect); the sidebar back button restores the light theme.
 //! Rendered through wgpu, because the subject is what the frame looks like.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

@@ -3,6 +3,8 @@ use std::{env, fs, path::Path};
 use egui::{Color32, Key, Role, Ui};
 use egui_kittest::{Harness, kittest::Queryable};
 
+// The gallery module also holds helpers only the gallery calls (`select_example`).
+#[allow(dead_code)]
 #[path = "../gallery/demos/anchored_examples.rs"]
 mod examples;
 

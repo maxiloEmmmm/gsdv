@@ -8,14 +8,22 @@
 //! - 发送在独立线程，按 id 合并 `set`、截断 `append` 积压；socket 慢或不可用时丢弃，
 //!   绝不阻塞子进程输出。不在 gsdv 里时静默降级。
 
+#[cfg(unix)]
 use super::client::{self, PanelConnection, PanelHello};
-use super::protocol::{MARKER_PREFIX, PanelLayout, parse_events, parse_marker_line};
-use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use super::protocol::{MARKER_PREFIX, PanelLayout, parse_marker_line};
+use serde_json::Value;
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// 发送线程与 PTY 转发只在 Unix 上运行（见 `run_watch`）。
+#[cfg(unix)]
+use {
+    super::protocol::parse_events,
+    serde_json::json,
+    std::collections::{HashMap, VecDeque},
+    std::io::{Read, Write},
+    std::sync::{Arc, Condvar, Mutex},
+    std::time::Instant,
+};
 
 /// 默认面板日志块 id。
 pub const DEFAULT_LOG_ID: &str = "_log";
@@ -28,14 +36,19 @@ const MAX_MARKER_LINE: usize = 1024 * 1024;
 /// 日志单行最大字节数。
 const MAX_LOG_LINE: usize = 4096;
 /// 发送队列上限（事件数）：超出时丢弃最旧的 append。
+#[cfg(unix)]
 const MAX_PENDING_EVENTS: usize = 4096;
 /// 发送队列里 append 行数上限。
+#[cfg(unix)]
 const MAX_PENDING_LINES: usize = 20_000;
 /// 发送节奏：合并这段时间内的事件。
+#[cfg(unix)]
 const SEND_INTERVAL: Duration = Duration::from_millis(40);
 /// socket 写超时：超过就放弃面板（降级）。
+#[cfg(unix)]
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// 结束时等待发送线程的上限。
+#[cfg(unix)]
 const FINISH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 命令行选项。
@@ -300,11 +313,13 @@ fn log_line(bytes: &[u8]) -> String {
 }
 
 /// 发送端共享状态（producer 线程写，发送线程读）。
+#[cfg(unix)]
 struct Outbox {
     state: Mutex<OutboxState>,
     wake: Condvar,
 }
 
+#[cfg(unix)]
 struct OutboxState {
     /// 面板已打开（已发出首个事件）。
     opened: bool,
@@ -336,6 +351,7 @@ struct OutboxState {
     first_invalid: Option<String>,
 }
 
+#[cfg(unix)]
 impl Outbox {
     fn new(options: &WatchOptions, title: String, started: Instant) -> Self {
         Self {
@@ -433,6 +449,7 @@ impl Outbox {
     }
 }
 
+#[cfg(unix)]
 impl OutboxState {
     /// 发出打开事件：默认面板布局或只带标题的布局。
     fn open(&mut self) {
@@ -587,6 +604,7 @@ impl OutboxState {
     }
 }
 
+#[cfg(unix)]
 fn blocks_contain_id(blocks: &[Value], id: &str) -> bool {
     blocks.iter().any(|block| {
         block.get("id").and_then(Value::as_str) == Some(id)
@@ -598,6 +616,7 @@ fn blocks_contain_id(blocks: &[Value], id: &str) -> bool {
 }
 
 /// 发送线程：按节奏取出积压、懒连接、发送；失败即降级。
+#[cfg(unix)]
 fn run_sender(outbox: Arc<Outbox>, endpoint: Option<String>, hello: PanelHello) {
     let mut connection: Option<PanelConnection> = None;
     let mut failed = endpoint.is_none();
@@ -909,6 +928,7 @@ fn wait_readable(fd: i32, timeout: Duration) -> bool {
 }
 
 /// 旁路管道：每行一个 JSON 事件（对象或数组），空行忽略。
+#[cfg(unix)]
 fn read_side_channel(reader: impl Read, outbox: &Outbox) {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::new(reader);
@@ -948,6 +968,7 @@ mod tests;
 
 /// 合并两个 `set` 的字段：后来的字段覆盖先前的；steps 的 `patch` 按条目（下标或 id）合并，
 /// 否则连续的"上一步 done、这一步 doing"会只剩后一个。
+#[cfg(unix)]
 fn merge_set_fields(
     existing: &mut serde_json::Map<String, Value>,
     fields: serde_json::Map<String, Value>,

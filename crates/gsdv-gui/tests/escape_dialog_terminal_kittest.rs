@@ -3,6 +3,10 @@
 //! reporting, the wheel reaches it on both axes with modifiers, and press / drag / release arrive
 //! as exact SGR and normal-mode reports.
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;

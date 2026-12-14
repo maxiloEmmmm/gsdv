@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 fn feed_all(chunks: &[&[u8]]) -> FilterOutput {
     let mut filter = MarkerFilter::default();
@@ -83,6 +84,8 @@ fn watch_args_parse_flags_and_command() {
     assert!(parse_watch_args(["--panel"].map(OsString::from)).is_err());
 }
 
+// Outbox 是 Unix 上的发送端（见 `run_watch`）。
+#[cfg(unix)]
 fn outbox(panel: bool, delay: Option<Duration>) -> Outbox {
     let options = WatchOptions {
         id: None,
@@ -96,6 +99,7 @@ fn outbox(panel: bool, delay: Option<Duration>) -> Outbox {
     Outbox::new(&options, "x".into(), Instant::now())
 }
 
+#[cfg(unix)]
 #[test]
 fn without_panel_flag_log_lines_alone_never_open_a_panel() {
     let outbox = outbox(false, None);
@@ -108,6 +112,7 @@ fn without_panel_flag_log_lines_alone_never_open_a_panel() {
     assert!(state.pending.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn script_event_opens_panel_with_title_then_event() {
     let outbox = outbox(false, None);
@@ -123,6 +128,7 @@ fn script_event_opens_panel_with_title_then_event() {
     assert_eq!(pending[1]["op"], "set");
 }
 
+#[cfg(unix)]
 #[test]
 fn default_panel_replays_tail_when_opened_late() {
     let outbox = outbox(true, Some(Duration::from_secs(60)));
@@ -140,6 +146,7 @@ fn default_panel_replays_tail_when_opened_late() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn queued_sets_to_same_block_coalesce() {
     let outbox = outbox(false, None);
@@ -154,6 +161,7 @@ fn queued_sets_to_same_block_coalesce() {
     assert_eq!(pending[0]["label"], "x");
 }
 
+#[cfg(unix)]
 #[test]
 fn coalesced_step_patches_keep_every_item_change() {
     // "上一步 done、这一步 doing" 连着发：合并后两条都要在，不能只剩后一个 patch。
@@ -172,6 +180,7 @@ fn coalesced_step_patches_keep_every_item_change() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn backlog_drops_oldest_appends_but_keeps_structure() {
     let outbox = outbox(false, None);
@@ -188,6 +197,7 @@ fn backlog_drops_oldest_appends_but_keeps_structure() {
     assert_eq!(last["rows"][0]["i"], json!(MAX_PENDING_EVENTS + 9));
 }
 
+#[cfg(unix)]
 #[test]
 fn script_layout_without_default_blocks_stops_log_routing() {
     let outbox = outbox(true, None);
@@ -252,6 +262,7 @@ fn invalid_marker_json_passes_through_and_is_recorded() {
     assert!(out.invalid[0].contains("\"value\":.5"), "{:?}", out.invalid);
 }
 
+#[cfg(unix)]
 #[test]
 fn invalid_events_are_summarised_once_with_the_first_error() {
     let outbox = outbox(false, None);

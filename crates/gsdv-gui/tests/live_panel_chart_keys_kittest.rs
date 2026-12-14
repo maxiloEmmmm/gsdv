@@ -3,6 +3,10 @@
 //! mode, where arrows move a keyboard cursor that shows the hover tooltip, `+` zooms, and Esc leaves
 //! (none of them reaching the agent).
 
+// Unix-only: the `common` sandbox puts `/bin/sh` stub agents on a `:`-joined PATH
+// and talks to the app's Unix hook socket.
+#![cfg(unix)]
+
 mod common;
 
 use common::*;
