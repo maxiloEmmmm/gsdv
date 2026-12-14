@@ -30,8 +30,8 @@ impl WorkspaceRuntime {
     }
 
     /// Default branch of a repository, which is also its spec branch (G2=c+a), as the latest
-    /// workflow load resolved it (root.md `目标分支：` > the migrated old trunk > `origin/HEAD`);
-    /// Err tells the user what to do. Example: legacy {"": "main"} -> Ok("main").
+    /// workflow load resolved it (root.md `目标分支：` > `origin/HEAD`); Err tells the user what
+    /// to do. Example: origin/HEAD -> origin/main -> Ok("main").
     pub(super) fn nmk_spec_branch(&self, index: usize, repo: &Path) -> Result<String, String> {
         let facts = self.nmk_facts(index);
         facts.spec_branches.get(repo).cloned().ok_or_else(|| {

@@ -713,7 +713,7 @@ impl WorkspaceRuntime {
             } else {
                 StartupStep::Integration
             };
-            super::migrate::startup_progress(tx.clone(), path.clone(), step)
+            super::git_check::startup_progress(tx.clone(), path.clone(), step)
         });
         if let Some(report) = &startup {
             let item = match &job {

@@ -2,7 +2,7 @@
 //! has an intent (2.9), else `nmk/<change>`. The K commits there with the user's identity
 //! (D14); `result` checks the branch before anything uses it; an accepted change's branch is
 //! archived as a tag for 7 days once it is in its target branch.
-use super::nmk_git::{git, git_exit, git_input, git_input_exit};
+use super::nmk_git::{git, git_exit, git_input_exit};
 use super::nmk_model::NmkWorktree;
 use super::nmk_trunk::{self, HEADS, Merged};
 use anyhow::{Result, bail};
@@ -19,14 +19,11 @@ pub const SPEC_PREFIX: &str = "gsdv-spec/";
 /// How long an archive tag is kept, in seconds (D7: 7 days).
 pub const ARCHIVE_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// Older naming, kept for v1 migration and a further K of an older multi-K change: the first
-/// K gets `nmk/<change>`, a further K `nmk/<change>-<k>`. Example: ("c84", "k3", true) -> "nmk/c84-k3".
-pub fn legacy_name(change: &str, worker: &str, taken: bool) -> String {
-    if taken {
-        format!("{BRANCH_PREFIX}{change}-{worker}")
-    } else {
-        format!("{BRANCH_PREFIX}{change}")
-    }
+/// Branch of a further K on a change whose branch another K already holds (more than one K on
+/// a change): `nmk/<change>-<k>`, so the first K's branch stays its own.
+/// Example: ("c84", "k3") -> "nmk/c84-k3".
+pub fn further_worker_name(change: &str, worker: &str) -> String {
+    format!("{BRANCH_PREFIX}{change}-{worker}")
 }
 
 /// The release line of a target branch: its last segment (2.9).
@@ -85,7 +82,7 @@ pub fn valid_ref(name: &str) -> bool {
 /// right away must not delete the folder the new tree is being created in.
 static TREE_OPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Hold off tree operations while every tree is migrated, e.g. at the first v2 start.
+/// Hold off other tree operations while one runs, e.g. removing a tree before it is re-created.
 pub async fn lock_trees() -> tokio::sync::MutexGuard<'static, ()> {
     TREE_OPS.lock().await
 }
@@ -451,95 +448,4 @@ pub async fn prune_archives(repo: &Path, now_secs: u64) -> Result<Vec<String>> {
         }
     }
     Ok(removed)
-}
-
-/// Build a branch from a patch `base..head` on top of `parent` (a v1 delivery or tree, see
-/// `app_nmk_migrate`), dropping added files that `.gitignore` ignores now; `scratch` holds
-/// the throwaway index. Returns the commit and the dropped paths, or None when the patch
-/// does not apply on `parent`.
-/// Example: (trunk, S1, 62a9ac6, "c86 by k1 (migrated)") -> Some((3f2a…, ["acceptance/…"])).
-pub async fn from_patch(
-    repo: &Path,
-    scratch: &Path,
-    parent: &str,
-    base: &str,
-    head: &str,
-    message: &str,
-) -> Result<Option<(String, Vec<String>)>> {
-    tokio::fs::create_dir_all(scratch).await?;
-    let index = scratch.join(format!("migrate-{:016x}.index", rand::random::<u64>()));
-    let envs = [("GIT_INDEX_FILE", index.as_path())];
-    let built: Result<Option<(String, Vec<String>)>> = async {
-        git(repo, &["read-tree", parent], &envs).await?;
-        let diff = [
-            "diff-tree",
-            "-r",
-            "-p",
-            "--binary",
-            "--full-index",
-            "--no-textconv",
-            "--no-ext-diff",
-            base,
-            head,
-        ];
-        let patch = super::nmk_git::git_raw(repo, &diff, &[]).await?;
-        if !patch.is_empty() {
-            let apply = ["apply", "--cached", "--whitespace=nowarn", "-"];
-            if git_input(repo, &apply, &envs, patch).await.is_err() {
-                return Ok(None);
-            }
-        }
-        let added = git(
-            repo,
-            &[
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-                "--diff-filter=A",
-                parent,
-            ],
-            &envs,
-        )
-        .await?;
-        let dropped = if added.is_empty() {
-            Vec::new()
-        } else {
-            check_ignore(repo, added.into_bytes()).await?
-        };
-        if !dropped.is_empty() {
-            let mut input = Vec::new();
-            for path in &dropped {
-                input.extend_from_slice(path.as_bytes());
-                input.push(0);
-            }
-            let remove = ["update-index", "--force-remove", "-z", "--stdin"];
-            git_input(repo, &remove, &envs, input).await?;
-        }
-        let tree = git(repo, &["write-tree"], &envs).await?;
-        let commit = git(
-            repo,
-            &["commit-tree", &tree, "-p", parent, "-m", message],
-            &[],
-        )
-        .await?;
-        Ok(Some((commit, dropped)))
-    }
-    .await;
-    let _ = tokio::fs::remove_file(&index).await;
-    built
-}
-
-/// Point a branch at a commit, creating it, e.g. ("nmk/c86", "3f2a…").
-pub async fn set_branch(repo: &Path, branch: &str, commit: &str) -> Result<()> {
-    if !branch.starts_with(BRANCH_PREFIX) {
-        bail!("{branch} is not an NMK branch");
-    }
-    git(
-        repo,
-        &["update-ref", &format!("{HEADS}{branch}"), commit],
-        &[],
-    )
-    .await?;
-    Ok(())
 }

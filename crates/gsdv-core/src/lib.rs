@@ -36,7 +36,6 @@ pub mod nmk_snapshot_ref;
 pub mod nmk_socket;
 pub mod nmk_spec;
 pub mod nmk_startup;
-pub mod nmk_step_sources;
 pub mod nmk_suite_run;
 pub mod nmk_target;
 pub mod nmk_trunk;

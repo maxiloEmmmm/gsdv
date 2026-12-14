@@ -16,16 +16,10 @@ pub async fn collect(input: &Input) -> Facts {
         };
         let files: BTreeSet<String> = match source {
             FileSource::Listed(files) => files.iter().cloned().collect(),
-            FileSource::Commits { base, head } => {
-                let base = match base {
-                    Some(base) => Some(base.clone()),
-                    None => merge_base(&work.repo, &work.trunk, head).await,
-                };
-                match base {
-                    Some(base) => changed_between(&work.repo, &base, head).await,
-                    None => BTreeSet::new(),
-                }
-            }
+            FileSource::Commits { head } => match merge_base(&work.repo, &work.trunk, head).await {
+                Some(base) => changed_between(&work.repo, &base, head).await,
+                None => BTreeSet::new(),
+            },
             FileSource::Tree { path } => changed_in_tree(path, &work.trunk).await,
         };
         let files: BTreeSet<String> = files

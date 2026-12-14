@@ -39,9 +39,6 @@ impl WorkspaceController {
                     self.workspace.nmk_defaults_dirty = false;
                 }
                 self.workspace_store_retry_at = None;
-                if self.workspace.workspace_store_dirty_at.is_none() {
-                    self.workspace.nmk_finalize_saved_migrations();
-                }
                 if self.workspace.workspace_store_dirty_at.is_none()
                     && self.workspace.workspace_store_paused.send_replace(false)
                 {

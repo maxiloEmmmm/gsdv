@@ -8,7 +8,6 @@ use crate::{
 };
 mod environment;
 mod input;
-mod step_sources;
 mod terminal;
 mod workspace_n;
 pub use input::NmkInput;
@@ -106,14 +105,11 @@ pub struct WorkspaceNodes {
     pub(super) fetching: BTreeSet<crate::nmk_model::LaneKey>,
     /// The last fetch failure per lane, journaled once per new reason, e.g. "could not resolve host".
     pub(super) fetch_errors: BTreeMap<crate::nmk_model::LaneKey, String>,
-    /// The git check (and the one-time migration) of this workspace is running; agents and
-    /// the lane wait for it.
+    /// The git check of this workspace is running; agents and the lane wait for it.
     pub(super) git_checking: bool,
     /// Local terminal input awaiting a provider user-message confirmation per N.
     pub(super) draft_input: BTreeMap<String, super::draft::Input>,
-    /// Migration data is in memory and must be saved before the v1 refs are removed.
-    pub(super) migration_cleanup: bool,
-    /// The git check passed in this process: a repository on its trunk, migrated.
+    /// The git check passed in this process: git is new enough and has an identity.
     pub(super) git_ready: bool,
     /// A look at lane heads and repositories' uncommitted paths is running; it runs on demand
     /// (start, an N turn, continue), never on a timer.
@@ -132,7 +128,7 @@ pub struct WorkspaceNodes {
     /// Uncommitted paths per repository directory at the last probe, e.g. svc/a ->
     /// ["notes.md"]; Ks do not see them (E9).
     pub(super) repo_dirty: BTreeMap<PathBuf, Vec<String>>,
-    /// Startup work agents wait for, shown in the status area, e.g. migrating c70/k8 (3/7).
+    /// Startup work agents wait for, shown in the status area, e.g. landing c70 (3/7).
     pub startup: Option<crate::nmk_startup::StartupTask>,
     /// After a failed lane job, that lane's next try waits until then.
     pub(super) lane_retry_at: BTreeMap<crate::nmk_model::LaneKey, Instant>,
@@ -335,12 +331,11 @@ impl WorkspaceRuntime {
         {
             return;
         }
-        // NMK runs on git only: the check (and the one-time migration) comes before any M or
-        // K and re-enters here when it is done.
+        // NMK runs on git only: the check comes before any M or K and re-enters here when it
+        // is done.
         if !self.nmk_git_ready(index) {
             return;
         }
-        self.nmk_merge_managers(index);
         let slot = &self.slots[index];
         let state = &slot.data.nmk;
         // M's recovery summary lists every open change with its lane, which the first spec
@@ -642,7 +637,6 @@ impl WorkspaceRuntime {
             .map(|slot| &slot.data)
             .position(|w| w.path == path)
         {
-            self.nmk_move_changes_to_steps(index);
             self.nmk_drop_stale_handoffs(index);
             self.nmk_drop_stale_grants(index);
             // Spec commands that created a node answer once it is loaded (O-56).
@@ -946,47 +940,6 @@ impl WorkspaceRuntime {
         self.mark_render_dirty();
     }
 
-    /// Apply the one-time single-M conversion (2.13) before any M or K starts: other Ms' work
-    /// goes to m1, they are removed and journaled as `manager_deleted`. No-op with only m1.
-    /// Example: a ledger with m2 owning c4 -> c4 under m1, one `manager_deleted` row.
-    pub(super) fn nmk_merge_managers(&mut self, index: usize) {
-        let removed = self.slots[index].data.nmk.merge_managers();
-        if removed.is_empty() {
-            return;
-        }
-        let path = self.slots[index].data.path.clone();
-        if let Some(view) = self.nmk_view_mut(&path) {
-            for id in &removed {
-                view.live.remove(id);
-                view.statuses.remove(id);
-                view.mailboxes.remove(id);
-                view.digest_lines.remove(id);
-            }
-            if view
-                .active_manager
-                .as_ref()
-                .is_some_and(|id| removed.contains(id))
-            {
-                view.active_manager = None;
-            }
-            if view
-                .selected
-                .as_ref()
-                .is_some_and(|id| removed.contains(id))
-            {
-                view.selected = None;
-            }
-        }
-        for id in &removed {
-            crate::nmk_journal::record(
-                &path,
-                NmkEvent::ManagerDeleted,
-                serde_json::json!({"agent": id, "merged_into": crate::nmk_model::FIRST_MANAGER}),
-            );
-        }
-        self.mark_nmk_topology_dirty(index);
-    }
-
     /// Open the shared settings, e.g. from an individual Codex node's provider menu.
     pub(super) fn open_nmk_workspace_models(&mut self, path: &Path) {
         (self.present)(Presentation::Models(path.to_owned()));
@@ -1038,8 +991,8 @@ impl WorkspaceRuntime {
 
     /// The launch itself, e.g. k3 resumes its session in its worktree.
     fn launch_nmk_process(&mut self, index: usize, id: &str, resume: bool) -> Result<(), String> {
-        // M and K work on branches the git check (and migration) may still rebuild; they
-        // start afterwards.
+        // M and K work on branches, which need the git check to pass first; they start
+        // afterwards.
         if matches!(NmkRole::of(id), Some(NmkRole::M | NmkRole::K)) && !self.nmk_git_ready(index) {
             return Err("Waiting for the NMK git check".into());
         }

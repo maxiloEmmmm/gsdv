@@ -442,7 +442,6 @@ impl WorkspaceRuntime {
                 head,
                 tested_tree: None,
                 conflict: false,
-                legacy_base: None,
             },
         );
         let empty = files.is_empty();

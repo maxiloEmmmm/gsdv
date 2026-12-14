@@ -23,15 +23,13 @@ const MAX_CONFLICTS: usize = 4;
 pub const UNKNOWN: &str = "未知";
 
 /// 一次（变更, K）工作改过哪些文件的来源；路径都相对仓库根。
-/// Example: 已合入 -> Listed(["src/a.rs"])；已交付 -> Commits{base, head}。
+/// Example: 已合入 -> Listed(["src/a.rs"])；已交付 -> Commits{head}。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileSource {
     /// 台账已记下的文件。
     Listed(Vec<String>),
-    /// 两个提交之间的 diff。
+    /// 主干与交付头的共同祖先到交付头之间的 diff。
     Commits {
-        /// 旧交付起点，当前交付从主干与交付头计算共同祖先。
-        base: Option<String>,
         /// 终点提交。
         head: String,
     },

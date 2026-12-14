@@ -342,15 +342,8 @@ pub struct NmkChange {
     pub results: BTreeMap<String, String>,
     /// Summaries of consecutive failed Suite runs (gate and landing), cleared only when the
     /// change lands or a pending delivery is withdrawn; the third wakes M.
-    #[serde(
-        default,
-        alias = "gate_failures",
-        skip_serializing_if = "VecDeque::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub suite_failures: VecDeque<String>,
-    /// Older stores only: M's `block CHANGE BLOCKER`, turned into block items once at start.
-    #[serde(default, rename = "dependencies", skip_serializing)]
-    pub legacy_dependencies: BTreeMap<String, NmkDependency>,
     /// Held actions of this change, each with its reason, e.g. its landing (generic blocks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<crate::nmk_block::NmkBlock>,
@@ -361,7 +354,7 @@ pub struct NmkChange {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<NmkReview>,
     /// Step the work was about when an ancestor N submitted it with the removed `--node`,
-    /// e.g. `n-…-bbbbbb`; only in older stores (open ones move to the step's N at startup).
+    /// e.g. `n-…-bbbbbb`; only in older stores, where it outranks `source_n` as the target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// Integration outcome of each worker's current result, e.g. k2 -> integrated.
@@ -400,14 +393,6 @@ pub struct NmkChange {
     /// first worktree is prepared; a changed target applies from the next plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<LaneKey>,
-    /// v1 ledgers only: accepted and not yet written into the shared checkout. The one-time
-    /// migration moves it to `NmkState::land_queue`.
-    #[serde(
-        default,
-        rename = "landing",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
-    pub legacy_landing: bool,
 }
 
 /// Where a plan's spec is (O-54): the commit of the step's repository's spec branch that
@@ -478,10 +463,6 @@ pub struct NmkDelivery {
     /// message says why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflict: bool,
-    /// v1 ledgers only: snapshot the patch `base..head` was measured from, read once by the
-    /// migration to rebuild the delivery as a branch, then cleared.
-    #[serde(default, rename = "base", skip_serializing_if = "Option::is_none")]
-    pub legacy_base: Option<String>,
 }
 
 /// Where a worker's delivered branch stands: trial worktree, then trunk.
@@ -495,10 +476,7 @@ pub enum NmkMergeStatus {
         /// Paths the branch changes against the trunk, e.g. `["src/a.rs"]`.
         files: Vec<String>,
     },
-    /// Squashed into the trunk; lists the touched paths. (v1 ledgers wrote `merged` for a
-    /// change written into the shared checkout, which the migration's full commit put in
-    /// the trunk as well.)
-    #[serde(alias = "merged")]
+    /// Squashed into the trunk; lists the touched paths.
     Landed {
         /// Paths the squash commit changes, e.g. `["src/a.rs"]`.
         files: Vec<String>,
@@ -589,16 +567,6 @@ pub struct NmkLane {
     /// The lane's trial worktree, while deliveries await a verdict (G9=a: removed when none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<NmkIntegration>,
-}
-
-/// Older ledgers only: the single trunk NMK worked against (D3), converted once into the root
-/// repository's lane and `legacy_trunks`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NmkTrunk {
-    /// Branch name, e.g. "main".
-    pub branch: String,
-    /// Head gsdv last saw or advanced it to, e.g. "1b42a4e…".
-    pub head: String,
 }
 
 /// The workspace's trial worktree (the integration worktree of v1): the trunk head plus every
@@ -733,15 +701,6 @@ impl NmkChange {
         });
         held || gate
     }
-}
-
-/// An agent's work waiting for independently reviewed work in another requirement.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NmkDependency {
-    /// Change from the other requirement that must reach acceptance.
-    pub blocker: String,
-    /// Blocked change's plan when this link was recorded.
-    pub plan: u64,
 }
 
 /// Manager's delivery and the originating requirement's verdict for a single round.
@@ -1111,12 +1070,9 @@ pub const USER_ACTOR: &str = "user";
 pub const DISK_GUARD_ACTOR: &str = "disk guard";
 /// Reporter of a pause caused by failing to save the workspace store.
 pub const STORE_ACTOR: &str = "workspace store";
-/// Reporter of a pause because the shared checkout cannot run NMK yet (no git, no commit,
-/// no identity, uncommitted work before the migration); resuming re-runs the git check.
+/// Reporter of a pause because the shared checkout cannot run NMK yet (no git, no identity, a
+/// git older than 2.40); resuming re-runs the git check.
 pub const GIT_ACTOR: &str = "git check";
-/// Older ledgers only: reporter of the removed pause for a shared checkout that left the trunk;
-/// `convert_to_lanes` lifts such a pause (a repository directory's branch no longer matters).
-pub const TRUNK_ACTOR: &str = "git trunk";
 
 /// Which view a workspace shows. Only a view: the NMK runtime (ledger, lanes, running N, M
 /// and K) does not depend on it. Stored as the older `enabled` flag, e.g. `true` -> `Nmk`.
@@ -1204,12 +1160,7 @@ pub struct NmkState {
     /// "orbit-api#cmyr/qtqw" -> "n-ws", "orbit-api#085292" -> "n-orbit-api-cmyr-gy4g". The
     /// creator may hand the node over until it does or a change is submitted on the node or
     /// below it; then it belongs to its own N. The workspace N may also still edit its nodes.
-    /// Older ledgers list only the workspace N's nodes, as `ws_created`.
-    #[serde(
-        alias = "ws_created",
-        deserialize_with = "creators",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub created: BTreeMap<String, String>,
     /// Hashes of messages already delivered per agent, newest last, e.g. k1 -> [0xab…].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1229,39 +1180,16 @@ pub struct NmkState {
     /// Private checkouts of workers, keyed by worker ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, NmkWorktree>,
-    /// Older ledgers only: the single trial worktree, dropped by `convert_to_lanes` (each lane
-    /// rebuilds its own).
-    #[serde(rename = "integration", skip_serializing)]
-    pub legacy_integration: Option<NmkIntegration>,
-    /// Older ledgers only: the single trunk (D3), converted by `convert_to_lanes`.
-    #[serde(rename = "trunk", skip_serializing)]
-    pub legacy_trunk: Option<NmkTrunk>,
     /// Merge lanes gsdv has worked on: branch head last seen and trial worktree, per
     /// (repository, target branch).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<NmkLane>,
-    /// The old trunk branch of a migrated repository, which outranks `origin/HEAD` as its
-    /// default branch (migration 4.2), e.g. "" -> "main".
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub legacy_trunks: BTreeMap<PathBuf, String>,
-    /// The ledger was converted to lanes once (`trunk`/`integration` -> `lanes`); false in
-    /// older stores.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub multi_repo: bool,
     /// Accepted changes waiting to be squashed into the trunk, in acceptance order.
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub land_queue: VecDeque<String>,
     /// Last dispatch sequence handed out, ordering each K's queue.
     #[serde(skip_serializing_if = "is_zero")]
     pub dispatch_counter: u64,
-    /// The v1 ledger (snapshots, patches, work refs) was migrated to branches once; false
-    /// in older stores, e.g. -> migrated at the next start.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub git_native: bool,
-    /// Open changes submitted for a step by an ancestor N (the removed `--node`) were moved
-    /// to the step's N once; false in older stores, e.g. -> moved at the next workflow load.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub steps_own_changes: bool,
     /// Node-specific launch settings and explicit process stops.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agent_configs: BTreeMap<String, NmkAgentConfig>,
@@ -1314,15 +1242,9 @@ impl Default for NmkState {
             log: Default::default(),
             digest_seen: Default::default(),
             worktrees: Default::default(),
-            legacy_integration: None,
-            legacy_trunk: None,
             lanes: Vec::new(),
-            legacy_trunks: BTreeMap::new(),
-            multi_repo: false,
             land_queue: Default::default(),
             dispatch_counter: 0,
-            git_native: false,
-            steps_own_changes: false,
             agent_configs: Default::default(),
             providers: Default::default(),
             dispatch_providers: Default::default(),
@@ -1338,30 +1260,6 @@ impl Default for NmkState {
 /// Skip a zero counter when saving, e.g. a ledger without dispatches omits `dispatch_counter`.
 fn is_zero(value: &u64) -> bool {
     *value == 0
-}
-
-/// Read `NmkState::created` (O-65): the map of node -> creating N, or an older ledger's
-/// `ws_created` list, whose nodes are all the workspace N's.
-/// Example: ["orbit-api#cmyr/qtqw"] -> {"orbit-api#cmyr/qtqw": "n-ws"}.
-fn creators<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
-    /// The two ledger shapes of the created nodes.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Created {
-        /// Node -> creating N (current).
-        Map(BTreeMap<String, String>),
-        /// Nodes of the workspace N (older `ws_created`).
-        List(BTreeSet<String>),
-    }
-    Ok(match Created::deserialize(deserializer)? {
-        Created::Map(map) => map,
-        Created::List(list) => list
-            .into_iter()
-            .map(|node| (node, WORKSPACE_N.to_owned()))
-            .collect(),
-    })
 }
 
 /// Return the next unused ID in a domain, e.g. m1, m2 -> m3.
@@ -1386,19 +1284,6 @@ fn require_text(text: &str) -> Result<(), String> {
 }
 
 impl NmkState {
-    /// Branch of a K on a change in the older naming (v1 migration), assigned on first use:
-    /// `nmk/c84` for its first K, a further K gets `nmk/c84-k5`. None for an unknown change.
-    pub fn assign_legacy_branch(&mut self, change_id: &str, worker: &str) -> Option<String> {
-        let change = self.changes.get_mut(change_id)?;
-        if let Some(branch) = change.branches.get(worker) {
-            return Some(branch.clone());
-        }
-        let taken = !change.branches.is_empty();
-        let branch = super::nmk_branch::legacy_name(change_id, worker, taken);
-        change.branches.insert(worker.to_owned(), branch.clone());
-        Some(branch)
-    }
-
     /// The ledger record of a lane, e.g. (svc/a, main) -> head 1b42…; None before its first job.
     pub fn lane(&self, key: &LaneKey) -> Option<&NmkLane> {
         self.lanes.iter().find(|lane| &lane.key == key)
@@ -1419,117 +1304,6 @@ impl NmkState {
             }
         };
         &mut self.lanes[at]
-    }
-
-    /// Old trunk branches that rank as default branches, including the root repo's `trunk` of a
-    /// ledger not converted yet: a workflow load before the git check resolves the same spec
-    /// branch as one after [`Self::convert_to_lanes`].
-    /// Example: unconverted trunk main -> {"": "main"}; converted -> `legacy_trunks`.
-    pub fn legacy_defaults(&self) -> BTreeMap<PathBuf, String> {
-        let mut legacy = self.legacy_trunks.clone();
-        if let Some(trunk) = &self.legacy_trunk {
-            legacy
-                .entry(PathBuf::new())
-                .or_insert_with(|| trunk.branch.clone());
-        }
-        legacy
-    }
-
-    /// One-time conversion of an older single-repo ledger to lanes (migration 4.3): the trunk
-    /// becomes the root repo's lane and its legacy default branch, open changes get that lane
-    /// as their base, the old trial worktree is dropped (rebuilt per lane). Returns the old
-    /// trial worktree's path to remove; None when already converted or there was none.
-    /// Example: trunk main@1b42 + integration -> lanes [(., main)@1b42], legacy_trunks {"": main}.
-    pub fn convert_to_lanes(&mut self) -> Option<PathBuf> {
-        if self.multi_repo {
-            return None;
-        }
-        self.multi_repo = true;
-        let old_trial = self.legacy_integration.take().map(|trial| trial.path);
-        if self
-            .environment_pause
-            .as_ref()
-            .is_some_and(|pause| pause.reported_by == TRUNK_ACTOR)
-        {
-            self.environment_pause = None;
-        }
-        if let Some(trunk) = self.legacy_trunk.take() {
-            let key = LaneKey::new("", trunk.branch.clone());
-            self.legacy_trunks
-                .insert(PathBuf::new(), trunk.branch.clone());
-            self.lane_mut(&key).head = trunk.head;
-            let landing: BTreeSet<String> = self.land_queue.iter().cloned().collect();
-            for (id, change) in &mut self.changes {
-                if change.base.is_none() && (!change.accepted() || landing.contains(id)) {
-                    change.base = Some(key.clone());
-                }
-            }
-        }
-        old_trial
-    }
-
-    /// One-time conversion to a single manager (2.13, migration 4.3): every change, K,
-    /// question, decision and pause of another M goes to m1, and the other Ms are removed with
-    /// their sessions and settings (m1 keeps its own session). Returns the removed IDs for the
-    /// `manager_deleted` journal rows; empty when only m1 exists.
-    /// Example: {m1, m2}, c4 and k3 under m2 -> c4 and k3 under m1, returns ["m2"].
-    pub fn merge_managers(&mut self) -> Vec<String> {
-        let removed: Vec<String> = self
-            .managers
-            .keys()
-            .filter(|id| id.as_str() != FIRST_MANAGER)
-            .cloned()
-            .collect();
-        self.managers
-            .entry(FIRST_MANAGER.to_owned())
-            .or_insert_with(|| FIRST_MANAGER.to_uppercase());
-        if removed.is_empty() {
-            return removed;
-        }
-        let first = || FIRST_MANAGER.to_owned();
-        for change in self.changes.values_mut() {
-            change.manager = first();
-            // A hold on another M's own work is now a hold on m1's.
-            for block in &mut change.blocks {
-                if let crate::nmk_block::BlockedAction::Work { agent } = &mut block.action
-                    && removed.contains(agent)
-                {
-                    *agent = first();
-                }
-            }
-        }
-        for worker in self.workers.values_mut() {
-            worker.manager = first();
-        }
-        for decision in self.decisions.values_mut() {
-            decision.manager = first();
-        }
-        for question in self.manager_questions.values_mut() {
-            question.manager = first();
-        }
-        if let Some(pause) = self.environment_pause.as_mut() {
-            pause.manager = first();
-        }
-        for id in &removed {
-            self.managers.remove(id);
-            self.agent_configs.remove(id);
-            self.providers.remove(id);
-            self.dispatch_providers.remove(id);
-            self.sessions.remove(id);
-            self.session_providers.remove(id);
-            self.global_codex_providers.remove(id);
-            self.delivered.remove(id);
-            self.unhealthy.remove(id);
-            self.digest_seen.remove(id);
-            for sessions in self.inactive_codex_sessions.values_mut() {
-                sessions.remove(id);
-            }
-            self.rules_hashes.remove(id);
-            self.forget_resume_note(id);
-        }
-        self.inactive_codex_sessions
-            .retain(|_, sessions| !sessions.is_empty());
-        removed
     }
 
     /// Transfer a development branch between K assignments, e.g. c84/k3 -> c84/k5.
@@ -1657,40 +1431,6 @@ impl NmkState {
             return Err("Only unfinished work on the current plan can be blocked".into());
         }
         Ok(())
-    }
-
-    /// Turn M's `block CHANGE BLOCKER` links of an older store into block items once; links
-    /// whose prerequisite is already in the trunk or whose plan moved on are dropped.
-    /// Example: c1/k2 waits for open c4 -> c1 Work{k2} "waits for c4". True when it changed.
-    pub fn upgrade_dependencies(&mut self) -> bool {
-        let mut moved = Vec::new();
-        for (id, change) in &self.changes {
-            for (agent, dependency) in &change.legacy_dependencies {
-                let open = self
-                    .changes
-                    .get(&dependency.blocker)
-                    .is_some_and(|blocker| {
-                        !blocker.accepted() || self.landing(&dependency.blocker)
-                    });
-                if open && dependency.plan == change.plan_round() && !change.accepted() {
-                    moved.push((id.clone(), agent.clone(), dependency.blocker.clone()));
-                }
-            }
-        }
-        let mut changed = false;
-        for change in self.changes.values_mut() {
-            changed |= !std::mem::take(&mut change.legacy_dependencies).is_empty();
-        }
-        for (id, agent, blocker) in moved {
-            if let Some(change) = self.changes.get_mut(&id) {
-                change.blocks.hold(
-                    crate::nmk_block::BlockedAction::Work { agent },
-                    &format!("waits for {blocker}"),
-                    crate::file_sink::now_ms(),
-                );
-            }
-        }
-        changed
     }
 
     /// Block items of every change in change order, e.g. [(c4, Land item), (c9, Suite item)].
@@ -2131,7 +1871,6 @@ impl NmkState {
                 progress: Default::default(),
                 results: Default::default(),
                 suite_failures: Default::default(),
-                legacy_dependencies: Default::default(),
                 blocks: Vec::new(),
                 suite: None,
                 reviews: Vec::new(),
@@ -2145,7 +1884,6 @@ impl NmkState {
                 plan_specs: BTreeMap::new(),
                 plan_answers: BTreeMap::new(),
                 base: None,
-                legacy_landing: false,
             },
         );
         Ok(id)
