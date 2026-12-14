@@ -1474,11 +1474,21 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             loop_ctx.skip_frame();
             return;
         }
-        if let Err(error) = self.tui.draw(self.stdout, self.app) {
-            self.fail(error, loop_ctx);
+        match self.tui.draw(self.stdout, self.app) {
+            // 画面没变、没写终端：不占用帧时间片，后面真正变化的帧不被推迟。
+            Ok(false) => loop_ctx.skip_frame(),
+            Ok(true) => {}
+            Err(error) => self.fail(error, loop_ctx),
         }
         // Drawing may call ctl methods directly; their effects must not outlive the frame.
         self.app.apply_effects();
+        // 这一帧刚露出的图表（enter 等到第一次可见）现在开始动画，下一帧接着画；
+        // 不能等别的事件再跑一批，否则 enter 要等到下一次无关的唤醒。
+        self.tui.refresh_chart_animation();
+        if std::mem::take(&mut self.tui.dirty) {
+            self.app.ctl.render_dirty = true;
+            loop_ctx.mark_render_dirty();
+        }
         debug_assert!(
             !self.app.ctl.has_effects(),
             "core effects must not outlive the frame"
@@ -2093,6 +2103,8 @@ struct TuiState {
     renderer: termframe::Renderer,
     /// 跨帧复用的帧内存。
     frame: termframe::Frame,
+    /// 上一次写到终端的光标位置：画面与它都没变时不再写出。
+    presented_cursor: Option<(u16, u16)>,
     /// 强制下一帧输出。
     dirty: bool,
     /// 当前鼠标命中区。
@@ -2147,6 +2159,7 @@ impl TuiState {
                 synchronized: capabilities.synchronized_output,
             }),
             frame: termframe::Frame::default(),
+            presented_cursor: None,
             dirty: true,
             hit_regions: Vec::new(),
             panel_view: PanelView::default(),
@@ -5633,10 +5646,10 @@ impl TuiState {
         self.dirty = true;
     }
 
-    /// 构建并差量写出完整字符界面。
+    /// 构建并差量写出完整字符界面，返回是否写了终端。
     ///
-    /// 适用场景：dirty 且到达 FPS 时间片。示例：只写变化行。
-    fn draw(&mut self, stdout: &mut Stdout, app: &mut WorkspaceApp) -> Result<()> {
+    /// 适用场景：dirty 且到达 FPS 时间片。示例：只写变化行 -> true；画面与光标都没变 -> false（不写）。
+    fn draw(&mut self, stdout: &mut Stdout, app: &mut WorkspaceApp) -> Result<bool> {
         let started = Instant::now();
         self.hit_regions.clear();
         for item in self.markdown_workbenches.items.values_mut() {
@@ -5757,8 +5770,17 @@ impl TuiState {
         if let Some(text) = self.pending_clipboard_text.take() {
             queue!(stdout, Print(termframe::input::osc52_copy(&text)))?;
         }
+        // 重绘信号是粗粒度的（每个 workspace 事件都会标脏）：画面与光标都没变时不写终端，
+        // 离屏动画、后台事件不产生输出字节（远程带宽）。
+        if frame.lines() == self.renderer.previous() && cursor == self.presented_cursor {
+            std::io::Write::flush(stdout)?;
+            self.frame = frame;
+            self.dirty = false;
+            return Ok(false);
+        }
         let built = Instant::now();
         let stats = self.renderer.present(stdout, &mut frame, cursor)?;
+        self.presented_cursor = cursor;
         self.frame = frame;
         crate::workspace::perf_log::count("tui.frame");
         crate::workspace::perf_log::add("tui.frame.bytes", stats.bytes as u64);
@@ -5766,7 +5788,7 @@ impl TuiState {
         crate::workspace::perf_log::duration_us("tui.frame.encode_us", stats.encode_time);
         crate::workspace::perf_log::duration_us("tui.frame.write_us", stats.write_time);
         self.dirty = false;
-        Ok(())
+        Ok(true)
     }
 
     /// Report whether the current workspace can display a rail, e.g. a lone NMK canvas cannot.
