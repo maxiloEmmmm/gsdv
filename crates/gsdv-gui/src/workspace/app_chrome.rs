@@ -175,16 +175,16 @@ pub(super) fn agent_slot_context_menu(
         });
     }
     egui_antd::divider(ui, None);
-    if let Some(session_id) = current_session_id {
-        if egui_antd::menu_action(ui, i18n::text(language, "Copy session ID")).clicked() {
-            *action = Some(AgentTabAction::CopySessionId(session_id.to_string()));
-            ui.close();
-        }
-    } else {
-        ui.add_enabled_ui(false, |ui| {
-            egui_antd::menu_action(ui, i18n::text(language, "Copy session ID (after chat)"))
+    // gsdv-core decides label and enabled state, so the TUI menu shows the same entry.
+    let copy = gsdv_core::workspace::model::copy_session_entry(language, current_session_id);
+    let clicked = ui
+        .add_enabled_ui(copy.session_id.is_some(), |ui| {
+            egui_antd::menu_action(ui, copy.label).clicked()
         })
         .inner;
+    if clicked && let Some(session_id) = copy.session_id {
+        *action = Some(AgentTabAction::CopySessionId(session_id));
+        ui.close();
     }
     if egui_antd::menu_action(ui, i18n::text(language, "Restart agent")).clicked() {
         *action = Some(AgentTabAction::Restart(slot.clone()));

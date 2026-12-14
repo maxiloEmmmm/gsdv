@@ -255,7 +255,13 @@ impl QuickActions {
             } else {
                 (24, 33, 43)
             };
-            let ink = if i < self.footer {
+            let disabled = matches!(
+                tile.action,
+                Some(Action::Menu(MenuAction::Unavailable { .. }))
+            );
+            let ink = if disabled {
+                (100, 116, 139)
+            } else if i < self.footer {
                 (103, 215, 231)
             } else {
                 (179, 177, 240)
@@ -276,7 +282,11 @@ impl QuickActions {
                 frame,
                 rect.y + rect.height.saturating_sub(1).min(2),
                 label,
-                (230, 237, 243),
+                if disabled {
+                    (100, 116, 139)
+                } else {
+                    (230, 237, 243)
+                },
             );
         }
     }
@@ -387,6 +397,8 @@ impl TuiState {
             Some(Action::Menu(MenuAction::Submenu { items, .. })) => {
                 app.open_tui_layer(TuiLayer::Quick(QuickActions::from_menu(tile.label, items)));
             }
+            // A disabled tile keeps the palette open and does nothing.
+            Some(Action::Menu(MenuAction::Unavailable { .. })) => {}
             Some(Action::Menu(action @ (MenuAction::Form(_) | MenuAction::Confirm { .. }))) => {
                 self.apply_menu_action(action, app);
             }
