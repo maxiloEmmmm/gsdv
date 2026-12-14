@@ -21,8 +21,8 @@ pub struct GridLine {
 /// 支持的插件。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Plugins {
-    /// `minimap`（eguidiagram 浏览自带小地图；写了这个插件时总是显示）。
-    pub minimap: bool,
+    /// `minimap`：常显的整图缩略图与可拖动的可见区域遮罩（选项见 [`crate::minimap`]）。
+    pub minimap: Option<vizcomp::minimap_plugin::Plugin>,
     /// `tooltip`：悬停元素时显示 id 与数据字段。
     pub tooltip: bool,
     /// `legend`：按数据字段分组的图例（静态部分由 [`crate::parse`] 画进几何），值是交互的触发方式
@@ -169,7 +169,10 @@ pub(crate) fn of(top: &serde_json::Map<String, Value>) -> Interaction {
             match ty.as_str() {
                 // 静态插件（标题、轮廓）由 [`crate::parse`] 画进几何（`crate::plugins`）。
                 "title" | "hull" => {}
-                "minimap" => out.plugins.minimap = true,
+                "minimap" if get("enable").and_then(Value::as_bool) != Some(false) => {
+                    out.plugins.minimap = Some(crate::minimap::plugin(m));
+                }
+                "minimap" => {}
                 "tooltip" => out.plugins.tooltip = true,
                 // `enable: false` 的图例不画（[`crate::plugins`]），也不交互。
                 "legend" if get("enable").and_then(Value::as_bool) != Some(false) => {

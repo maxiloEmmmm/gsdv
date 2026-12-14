@@ -435,7 +435,7 @@ egui / 终端输入 ──画家映射 + 命中（节点 / 边 / combo / 画布�
 | 拖动 | 被拖的元素进拖动槽（vizgpu `ZOOM_MOVE_ALL`，字形也平移），每帧只写 176 B；松开时宿主按新坐标重建（`Network::with_centers`）。**限制**：拖动中相连的边停在旧位置，松开才跟上（G6 实时重算边）；`drag-element-force` 以当前坐标为初值重跑布局，被拖节点不固定 |
 | 状态外观 | 一份表（`eguidiagram::interact::looks`），GPU 槽样式与 CPU 降级路径都由它来。光晕画不出来：节点 active 用墨色描边（强调色在蓝色节点上看不出来）、selected 墨色加粗 4；边 active 强调色 2.5、selected 加粗 3；inactive 按 G6 的透明度 |
 | 命中 | `vizcomp::graph_index::GraphIndex`（GUI 与终端共用）：从几何推边的两端与 combo 成员，64 单位的网格；长边按线段走格子。**限制**：5000 节点 / 10000 边的图第一次显示时在 UI 线程建索引 62 ms（之后缓存） |
-| 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。legend 的交互见 §11.2 |
+| 插件 | minimap（大于 400 个节点时缩略图画成一张贴图，按几何与尺寸缓存；这是浏览自带的小地图，G6 `minimap` 插件见 §13）、tooltip（悬停元素的标签文字）、grid-line（`follow` 与否）、watermark。legend 的交互见 §11.2 |
 | mermaid 切到 GPU | 对照过关（下表），库里的切换点是 `eguidiagram::gpu::show_response`（与 `view::show` 同样的浏览，内容走 GPU、没就绪时 CPU）；gsdv 里换成它是集成阶段的事（不在本轮范围） |
 
 ### 10.2 GPU / CPU 对照
@@ -725,3 +725,61 @@ E2E：`tui_diagram_anim.sh`（`~/.cache/gsdv-work/anim/e2e-tui/anim/`）：流�
 - 集成：没有 GPU 时 GUI 里的 mermaid 只有循环动效、没有过渡；GPU 设备在首次显示后才到时 g6 的 enter 会重播一次；
   折叠后块高度立刻变成新尺寸，过渡中的子节点会被裁掉一截；TUI 宽度变化换档时不过渡（直接换静态画面），放得下的图
   按新图宽度居中，宽度一变旧画面在第一帧会整体横移；TUI 两次重写同时在后台跑时，起点取派发那一刻的画面（可能小跳）。
+
+## 13. minimap 插件（2026-12-14）
+
+之前 `plugins: [{type: "minimap"}]` 只解析成一个没人读的开关，图上只有浏览自带的小地图（图放不下时才出现、浏览后
+自动隐藏）。现在按 G6 v5 `plugins/minimap` 实现。
+
+### 13.1 行为（与 G6 一致）
+
+| 项 | G6 | 我们 |
+|---|---|---|
+| 显示 | 写了插件就常显 | 同；代替浏览自带的小地图（同一张图上只有一个） |
+| 容器 | `size`（240×160）、`position`（`parsePlacement`：`x = 比例 × (画布宽 − 宽)`）、`containerStyle`（白底、1px `#ddd`） | 同；CSS 只画 `background` / `backgroundColor` 与 `border` / `borderWidth` / `borderColor` / `borderStyle` |
+| 缩略图 | 复制每个元素的主图形（`shape: "key"`，边 → combo → 节点），相机按 `padding` 内缩后等比适应 `getBounds('elements')`，图心对容器中心 | 同一份 GPU 场景用缩略图的视图再画一次（`DiagramPaint::key_shapes_only`：不画文字、文字底色、循环动效的环；同一帧号，vizgpu 分到另一个视图槽）；没有 GPU 时画去掉文字的几何（按几何缓存）。适应的是整张几何（标题、图例在里面） |
+| 遮罩 | 主视图可见区域换到缩略图上，夹进容器；`maskStyle`（`rgba(0,0,0,0.1)`、1px `#ddd`） | 同 |
+| 拖遮罩 | 遮罩跟着指针、夹在容器里，主视图按遮罩实际移动 / 缩略图缩放平移（`translateBy`），不看 behaviors | 同（`vizcomp::minimap_plugin::Layout::drag` → `Nav::Scroll`，不经内容的行为过滤） |
+| 点 / 拖容器其余地方、在上面滚轮 | 容器是盖在画布上的 DOM，事件到不了画布：什么也不发生 | 同：容器与遮罩是图之上的两个 egui 区域（后登记的在上面），指针在上面时图不悬停、不点选、不缩放 |
+| `delay` | 节流缩略图重绘 | 接受、无效果（每帧取同一份场景，没有延迟） |
+
+分工：选项解析 `g6::minimap`（`Plugins.minimap: Option<Plugin>`）；布局与拖动是 `vizcomp::minimap_plugin`（容器、
+`k`、内容原点、夹过的遮罩；纯函数）；egui 的区域、输入与绘制在 `eguidiagram::view`（`Options::g6_minimap`、
+`Content::minimap_shapes`），`graph_view` 给出 GPU / CPU 内容；gsdv-gui 的 `configure` 把插件交给控件。AccessKit：容器
+`minimap`、遮罩 `minimap viewport`（kittest 按它们找）。
+
+### 13.2 有意偏离
+
+| 偏离 | 理由 |
+|---|---|
+| 视口装不下 `size` 时等比缩小 | G6 不缩、伸出画布；我们的视口是页面里的一块，伸出去会被裁掉、遮罩拖不到 |
+| 深色主题下没写样式时：容器用图的底色与稍亮的边，遮罩是白色 12% | G6 的白底 `#ddd` 是给浅色画布的，深色图上一块白板刺眼（标题插件同样处理） |
+| 容器 / 遮罩的边框画在框内 | CSS content-box 的边框在框外，贴边放时会被视口裁掉 |
+| `filter`、`shape` 不是 `key` 时警告并忽略 | 都是 JS 回调或子图形名；GPU 一帧只有一份元素状态，缩略图里单独隐藏元素要第二份状态 buffer |
+| 缩略图里的元素带当前交互状态（选中、拖动中的位置） | G6 在重绘时克隆当前样式，效果相同；我们每帧都是最新的 |
+
+### 13.3 终端
+
+字符格画得出缩略图（`termdiagram::view` 已有的格子小地图），所以终端不跳过这个插件：写了插件的块默认打开小地图
+（`m` 仍然切换），`termdiagram::view::g6_minimap_options` 把插件换成格子选项：一格按 10×20 px（G6 默认 240×160 正好
+是终端默认的 24×8 格），`position` 取最近的角，写明的 `containerStyle` 底色 / 边框色与 `maskStyle` 边框色换成小地图的
+底、边与可见区域色。点小地图只移动视图，不选中压在下面的元素（同 G6：容器盖在画布上）。跳过 / 不同的只有终端做不到或
+没有意义的部分：
+
+| 终端偏离 | 理由 |
+|---|---|
+| 图放得下视口时不画 | 终端的 g6 块放得下时视口就是整张图（没有缩放），缩略图只会盖住内容、重复一遍 |
+| 极端长宽比时是贴边的滚动条 | 等比缩略图细成一行看不出位置（同浏览小地图） |
+| 内容按格采样成 `▪` / `■`，不画元素的主图形 | 字符格没有像素 |
+| 没写样式时不用 G6 的颜色；带 alpha 的颜色按不透明用 | `#ddd` 的遮罩边在终端里几乎看不见；终端没有半透明 |
+| 按下 / 拖动缩略图任何地方都把可见区域移到那里（不只是拖遮罩） | 格子太粗，遮罩常常只有一两格，按准再拖不现实 |
+
+### 13.4 验证
+
+- kittest `gsdv-gui/tests/markdown_g6_minimap_kittest.rs`（wgpu）：Markdown 预览里一张 24 个节点、约 2900px 宽的图，
+  不浏览就有 240×160 的 `minimap`，遮罩在里面且比容器窄，像素里有白底与蓝色节点；拖遮罩 80px：遮罩跟着移动、缩略图
+  左边的图像素变了（主视图平移）；在容器上遮罩以外的地方拖：遮罩不动。默认走 GPU（标签不是 egui 文字），
+  `GSDV_CHART_GPU=0` 走 CPU，两条都过。
+- tmux `tests/e2e/third_party/tui_g6.sh`：没写插件的宽图默认没有小地图；写了插件（`maskStyle` 红边）的同一张图不按
+  `m` 就有，可见区域是红色；点它不选中元素；键盘模式下 `m` 关掉。
+

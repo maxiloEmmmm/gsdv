@@ -435,16 +435,21 @@ impl GpuScene {
     }
 
     /// 画进 pass：绑定视图槽、颜料，按绘制表逐条画（过渡场景的实例用动画 pipeline 与效果 buffer）。
-    /// `skip_glyphs` 时不画文字（小地图）。
+    /// `key_shapes_only` 时只画元素的主图形（G6 minimap）：跳过文字、文字底色与循环动效的环。
     ///
     /// 示例：`scene.draw(pass, slot, false)` -> 每条绘制命令一次 draw / draw_indexed。
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize, skip_glyphs: bool) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize, key_shapes_only: bool) {
         let (view_bind, _) = self.views.binds(slot);
         pass.set_bind_group(0, &view_bind, &[]);
         pass.set_bind_group(1, &self.paint, &[]);
         let mut current: Option<Kind> = None;
         for d in &self.draws {
-            if skip_glyphs && d.kind == Kind::Glyphs {
+            if key_shapes_only
+                && matches!(
+                    d.kind,
+                    Kind::Glyphs | Kind::LabelRects | Kind::PulseRects | Kind::PulsePoints
+                )
+            {
                 continue;
             }
             let Some(k) = d.kind.index() else {

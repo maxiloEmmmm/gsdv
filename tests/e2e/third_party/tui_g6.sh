@@ -6,8 +6,9 @@
 # category active, the other items dim; `trigger: click`: an item toggles its category selected,
 # also from the keyboard); clicking a graph never takes the keyboard, only the ` keys ` badge enters
 # keyboard mode (Tab / `c` / Esc); the inline error box with line:col; a graph wider than the
-# preview browsed in place; ```g6 file= (live reload, chart-check with positioned warnings); and a
-# Live Panel md block with a graph whose clicks leave the keys with the agent terminal.
+# preview browsed in place; the G6 minimap plugin turning the terminal minimap on; ```g6 file=
+# (live reload, chart-check with positioned warnings); and a Live Panel md block with a graph
+# whose clicks leave the keys with the agent terminal.
 # Example: bash tests/e2e/third_party/tui_g6.sh [binary] [capture-dir]
 set -euo pipefail
 source "$(dirname "$0")/../fixtures/tui_quick_action.sh"
@@ -236,6 +237,9 @@ EOF
   done
   printf ']}, "node": {"style": {"labelText": {"expr": "d.id"}}}, "layout": {"type": "grid", "rows": 1}, "width": 2600}\n%s\n' "$fence"
 } >"$workspace/wide.md"
+# The same wide graph with the G6 minimap plugin (red mask border).
+sed 's|"width": 2600}|"width": 2600, "plugins": [{"type": "minimap", "maskStyle": {"border": "1px solid #ff0000"}}]}|' \
+  "$workspace/wide.md" >"$workspace/minimap.md"
 cat >"$workspace/graphs/deps.json" <<'EOF'
 {"data": {"nodes": [{"id": "parser"}, {"id": "layout"}], "edges": [{"source": "parser", "target": "layout"}]},
  "node": {"style": {"labelText": {"expr": "d.id"}}}, "layout": {"type": "dagre", "rankdir": "LR"}}
@@ -416,6 +420,8 @@ sleep 0.3
 snapshot 09-wide
 expect 'drag · keys ↗'
 absent 'service-24'
+# Without the minimap plugin the terminal minimap is off until `m`.
+absent '▄'
 read -r col row < <(capture | locate 'service-01' 0)
 # A plain click does not take the keyboard: arrows do not browse.
 click "$col" "$row"
@@ -426,6 +432,30 @@ graph_keys "$col" "$row"
 for _ in $(seq 1 40); do key Right; done
 wait_for 'service-24'
 snapshot 10-wide-browsed
+key Escape
+wait_gone ' keys · Esc'
+
+# G6 `minimap` plugin: the terminal minimap is on without pressing `m` (a one-row graph gets its
+# scrollbar form), its visible-region mark in the maskStyle border color; `m` hides it.
+open_file 'minimap.md'
+wait_for 'service-01'
+wait_style '38;2;255;0;0'
+expect '▄'
+snapshot 10b-minimap
+# A click on the minimap only moves the view; it does not select the element under it.
+read -r col row < <(capture | locate '▄' 0)
+click "$col" "$row"
+sleep 0.4
+if capture_ansi | grep -F '48;2;219;234;254' >/dev/null; then
+  printf 'FAIL: a click on the minimap selected an element\n' >&2
+  capture >&2
+  exit 1
+fi
+read -r col row < <(capture | locate 'service-01' 0)
+graph_keys "$col" "$row"
+key m
+wait_no_style '38;2;255;0;0'
+absent '▄'
 key Escape
 wait_gone ' keys · Esc'
 

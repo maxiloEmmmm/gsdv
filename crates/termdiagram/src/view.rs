@@ -68,6 +68,46 @@ impl Default for Options {
     }
 }
 
+/// 终端里的 G6 `minimap` 插件：沿用格子小地图（`base`），按插件改尺寸、角与写明的颜色。
+///
+/// - 尺寸：一格按 10×20 px 换算（G6 默认 240×160 正好是终端默认的 24×8 格），至少 4×2 格。
+/// - 角：`position` 的横向比例 < 0.5 靠左、否则靠右，纵向同理（终端小地图只放四个角）。
+/// - 颜色：只用写明的 `containerStyle` 底色 / 边框色与 `maskStyle` 边框色（可见区域）；G6 的默认样式是给像素
+///   画的（`#ddd` 的遮罩边在终端里几乎看不见），没写时保留终端配色。终端没有半透明，带 alpha 的颜色按不透明用。
+///
+/// 示例：默认插件 -> 24×8 格、右下角、终端配色；`size [480, 160]`、`position "left-top"` -> 48×8 格、左上角。
+pub fn g6_minimap_options(
+    base: &minimap::Options,
+    p: &vizcomp::minimap_plugin::Plugin,
+) -> minimap::Options {
+    let (x, y) = p.placement;
+    let corner = match (x < 0.5, y < 0.5) {
+        (true, true) => minimap::Corner::TopLeft,
+        (true, false) => minimap::Corner::BottomLeft,
+        (false, true) => minimap::Corner::TopRight,
+        (false, false) => minimap::Corner::BottomRight,
+    };
+    let mut colors = base.colors;
+    if let Some(s) = p.container {
+        if let Some((c, _)) = s.background {
+            colors.background = c;
+        }
+        if let Some((_, (c, _))) = s.border {
+            colors.border = c;
+        }
+    }
+    if let Some((_, (c, _))) = p.mask.and_then(|s| s.border) {
+        colors.window = c;
+    }
+    minimap::Options {
+        max_w: (p.size.0 / 10.0).round().max(4.0),
+        max_h: (p.size.1 / 20.0).round().max(2.0),
+        corner,
+        colors,
+        ..*base
+    }
+}
+
 /// 终端按键（宿主从自己的终端库映射过来）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -177,6 +217,12 @@ impl Browse {
             _ => {}
         }
         changed
+    }
+
+    /// 这次按下按在小地图上（松开前）：宿主据此不把这次单击当成点图里的元素（小地图盖在图上，像 G6 的
+    /// minimap 那样，点它不到图）。示例：按在缩略图上 -> `true`；松开后 -> `false`。
+    pub fn pressed_on_minimap(&self) -> bool {
+        self.minimap_drag
     }
 
     /// 视口尺寸或画布变了：按模式重新夹住位置。

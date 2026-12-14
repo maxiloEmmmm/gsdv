@@ -4,6 +4,11 @@
 //! 秒内）时显示，随后淡出。极端长宽比时是细滚动条，画在视口右 / 下边留出的边槽里（[`bar_gutters`]），
 //! 不压在内容上。这样放大浏览时它不会盖住内容。
 //!
+//! G6 的 `minimap` 插件（[`Options::g6_minimap`]，`vizcomp::minimap_plugin`）换掉上面的浏览小地图：常显、固定尺寸，
+//! 画元素的主图形（[`Content::minimap_shapes`]），遮罩是主视图的可见区域。容器与遮罩是盖在图上的两个独立 egui
+//! 区域（像 G6 盖在画布上的 DOM）：指针在容器上时图收不到指针事件（不悬停、不点选、不缩放）；拖遮罩平移主视图，
+//! 点容器其余地方什么也不做。
+//!
 //! 分工（见 `docs/vizcomp-design.md`）：状态机在 `vizcomp::pan_zoom`（[`View`] 归宿主所有，`handle` 纯函数），
 //! 小地图布局在 `vizcomp::minimap`；这里只做 egui 输入映射（[`input`]）与绘制（[`paint_view_with`]），
 //! [`show`] 把两者串成一个控件。
@@ -46,6 +51,7 @@ use egui_kit::helper::keys_badge;
 use std::sync::Arc;
 use std::time::Instant;
 use vizcomp::minimap::{self, Minimap};
+use vizcomp::minimap_plugin;
 use vizcomp::pan_zoom::{self, Action, Frame, Nav, View};
 use vizshape::geom::{self as g, Geometry, Prim, Role};
 
@@ -76,6 +82,8 @@ pub struct Options {
     pub minimap_opacity: f32,
     /// 时序图：参与者行滚出顶部时钉在视口顶部。
     pub frozen_header: bool,
+    /// G6 `minimap` 插件：设了就代替浏览小地图（`minimap` 不再起作用）。
+    pub g6_minimap: Option<minimap_plugin::Plugin>,
     /// 有焦点时 Tab / Shift+Tab 留给内容（图控件用它们在节点间移光标），不让 egui 拿去切换焦点。
     pub lock_tab: bool,
     /// 图看得见（面板展开、窗口有焦点）。`false` 时循环动效（边流动、呼吸、涟漪）不推进、不要求下一帧；
@@ -106,6 +114,7 @@ impl Default for Options {
             minimap_near: 32.0,
             minimap_opacity: 0.7,
             frozen_header: true,
+            g6_minimap: None,
             lock_tab: false,
             visible: true,
         }
@@ -162,7 +171,7 @@ pub fn bar_gutters(
     view: &View,
     viewport: (f32, f32),
 ) -> (f32, f32) {
-    if !opts.minimap {
+    if !browse_minimap(opts) {
         return (0.0, 0.0);
     }
     let fr = frame(geom, style, opts, viewport);
@@ -176,6 +185,13 @@ pub fn bar_gutters(
     )
 }
 
+/// 浏览自带的小地图开着：`minimap` 打开且没有 G6 minimap 插件（插件代替它）。
+///
+/// 示例：默认选项 -> `true`；设了 `g6_minimap` -> `false`。
+fn browse_minimap(opts: &Options) -> bool {
+    opts.minimap && opts.g6_minimap.is_none()
+}
+
 /// 小地图布局（相对整个视口的左上角）：`fr` 是扣掉边槽 `gutters` 后的帧，滚动条按它算出后
 /// 挪进边槽（竖条右移 `gutters.0`、横条下移 `gutters.1`）；缩略图不动。
 ///
@@ -186,7 +202,7 @@ pub fn minimap_layout(
     opts: &Options,
     gutters: (f32, f32),
 ) -> Option<Minimap> {
-    if !opts.minimap {
+    if !browse_minimap(opts) {
         return None;
     }
     let (gx, gy) = (f64::from(gutters.0), f64::from(gutters.1));
@@ -204,6 +220,95 @@ pub fn minimap_layout(
         }
         m => m,
     })
+}
+
+/// G6 `minimap` 插件这一帧的布局（相对视口左上角）：缩略图适应图本身（不含留白）。没开插件或视口太小时 `None`。
+///
+/// 示例：图 2000×1000、留白 8、视口 800×600、默认插件 -> 容器 `(560, 440, 240, 160)`、`k = 0.11`。
+pub fn g6_minimap_layout(
+    geom: &Geometry,
+    opts: &Options,
+    view: &View,
+    fr: &Frame,
+) -> Option<minimap_plugin::Layout> {
+    let plugin = opts.g6_minimap.as_ref()?;
+    let pad = f64::from(opts.pad);
+    let bounds = g::Rect::new(pad, pad, geom.width, geom.height);
+    minimap_plugin::layout(view, fr, bounds, plugin)
+}
+
+/// 视口内的矩形 -> 屏幕矩形（视口左上角在 `origin`）。示例：`(10, 20, 30, 40)`、原点 `(100, 0)` -> `[110, 20] - [140, 60]`。
+fn screen_rect(origin: Pos2, r: g::Rect) -> Rect {
+    Rect::from_min_size(
+        origin + vec2(r.x as f32, r.y as f32),
+        vec2(r.w as f32, r.h as f32),
+    )
+}
+
+/// 底色是不是深色（按亮度）。示例：`#141414` -> `true`；白 -> `false`。
+pub(crate) fn is_dark(bg: Color32) -> bool {
+    0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b()) < 128.0
+}
+
+/// 带不透明度的颜色 -> egui。示例：`(黑, 0.1)` -> `rgba(0, 0, 0, 26)`。
+fn color32((c, a): minimap_plugin::Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.0, c.1, c.2, (a.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// 画 G6 minimap：容器底 → 内容的主图形（[`Content::minimap_shapes`]，裁剪到容器）→ 容器边框 → 遮罩。
+/// `origin` 是视口左上角在屏幕上的位置，`bg` 是图的底色（深色主题下没写样式时用它）。
+///
+/// 示例：默认插件、浅色 -> 白底 `#ddd` 边的 240×160 框，遮罩是 10% 黑的半透明框。
+fn paint_g6_minimap(
+    painter: &Painter,
+    origin: Pos2,
+    m: &minimap_plugin::Layout,
+    (plugin, pad, bg): (&minimap_plugin::Plugin, f64, Color32),
+    content: &mut dyn Content,
+) {
+    let dark = is_dark(bg);
+    let bg = vizshape::style::Rgb(bg.r(), bg.g(), bg.b());
+    let (cs, ms) = (
+        plugin.container_style(dark, bg),
+        plugin.mask_style(dark, bg),
+    );
+    let c = screen_rect(origin, m.rect);
+    if let Some(f) = cs.background {
+        painter.rect_filled(c, 0.0, color32(f));
+    }
+    let k = m.k as f32;
+    let tf = Transform {
+        origin: origin
+            + vec2(
+                (m.origin.0 + pad * m.k) as f32,
+                (m.origin.1 + pad * m.k) as f32,
+            ),
+        scale: k,
+    };
+    content.minimap_shapes(
+        &painter.with_clip_rect(c.intersect(painter.clip_rect())),
+        tf,
+    );
+    if let Some((w, col)) = cs.border {
+        painter.rect_stroke(
+            c,
+            0.0,
+            Stroke::new(w as f32, color32(col)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mask = screen_rect(origin, m.mask);
+    if let Some(f) = ms.background {
+        painter.rect_filled(mask, 0.0, color32(f));
+    }
+    if let Some((w, col)) = ms.border {
+        painter.rect_stroke(
+            mask,
+            0.0,
+            Stroke::new(w as f32, color32(col)),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 /// egui 输入 -> 浏览操作。`rect` 是视口在屏幕上的位置，`map` 是这一帧的小地图（有的话）。
@@ -368,6 +473,12 @@ pub trait Content {
         false
     }
 
+    /// G6 minimap 插件的缩略图内容：按 `tf`（内容坐标 → 缩略图；画家已裁剪到容器）画元素的主图形，不画标签。
+    /// 默认不画（只有图控件会开这个插件）。
+    fn minimap_shapes(&mut self, painter: &Painter, tf: Transform) {
+        let _ = (painter, tf);
+    }
+
     /// 这一帧的浏览操作（默认原样）：图交互在这里拦下按在元素上的拖动、加上画布平移等。
     fn navs(
         &mut self,
@@ -409,7 +520,7 @@ impl Content for CpuContent<'_> {
     }
 }
 
-/// 按视图画图：内容（由 `content` 画：CPU 形状或 GPU 回调）、冻结表头、小地图、焦点框。`rect` 是视口，
+/// 按视图画图：内容（由 `content` 画：CPU 形状或 GPU 回调）、冻结表头、G6 minimap 插件、小地图、焦点框。`rect` 是视口，
 /// 画家裁剪到它。
 ///
 /// 为什么冻结表头要单独画一遍：参与者框是普通图元，跟着内容滚走；滚过表头后在视口顶部铺一条底色，
@@ -472,6 +583,11 @@ pub fn paint_view_with(
         painter.extend(shapes(&painter.with_clip_rect(band), &head, tf, style));
     }
     let frame = frame(geom, style, opts, (rect.width(), rect.height()));
+    if let Some(m) = g6_minimap_layout(geom, opts, view, &frame)
+        && let Some(plugin) = &opts.g6_minimap
+    {
+        paint_g6_minimap(&painter, rect.min, &m, (plugin, pad, pal.bg), content);
+    }
     if minimap_alpha > 0.0
         && let Some(m) = minimap_layout(view, &frame, opts, gutters)
     {
@@ -644,6 +760,27 @@ pub fn show_with(
                 m.contains((f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y)))
             });
     }
+    // G6 minimap：容器与遮罩是图上面的两个区域（后登记的在上面：指针在它们上面时图收不到指针）。遮罩的拖动
+    // 直接平移主视图，不经内容的行为过滤（G6 的遮罩不看 behaviors）。
+    let mut mask_nav = None;
+    if let Some(m) = g6_minimap_layout(geom, opts, &view, &fr) {
+        let id = response.id.with("g6-minimap");
+        let container = ui.interact(screen_rect(rect.min, m.rect), id, Sense::click_and_drag());
+        container.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Figure, true, "minimap"));
+        let mask = ui.interact(
+            screen_rect(rect.min, m.mask),
+            id.with("mask"),
+            Sense::drag(),
+        );
+        mask.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "minimap viewport"));
+        if mask.hovered() || mask.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        }
+        if mask.dragged() {
+            let d = mask.drag_delta();
+            mask_nav = m.drag((f64::from(d.x), f64::from(d.y)), view.scale);
+        }
+    }
     let mut changed = false;
     let mut consumed_scroll = false;
     let navs = input(ui, &response, state, map.as_ref(), opts);
@@ -653,6 +790,9 @@ pub fn show_with(
             consumed_scroll = true;
         }
         changed |= view.apply(action);
+    }
+    if let Some(nav) = mask_nav {
+        changed |= view.apply(pan_zoom::handle(&view, &fr, nav));
     }
     if response.drag_stopped() {
         state.minimap_drag = false;
@@ -691,7 +831,7 @@ pub fn show_with(
     });
     // 指针在小地图上时不透明（点得准），否则半透明，下面的内容透得出来。
     let alpha = reveal * if on_map { 1.0 } else { opts.minimap_opacity };
-    if opts.minimap && opts.minimap_hide_after > 0.0 && reveal > 0.0 {
+    if browse_minimap(opts) && opts.minimap_hide_after > 0.0 && reveal > 0.0 {
         // 自动隐藏要靠时间推进：还没淡完就约下一帧（淡出时约 30fps，保持期约到淡出开始）。
         let since = (now - state.minimap_active_at.unwrap_or(now)) as f32;
         let wait = (opts.minimap_hide_after - since).max(1.0 / 30.0);
