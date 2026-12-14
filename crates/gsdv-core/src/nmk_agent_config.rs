@@ -143,157 +143,18 @@ pub struct RoleSetting {
     pub provider: String,
 }
 
-/// Current store format of [`NmkWorkspaceModels`]: 2 = per-role array.
-const MODELS_FORMAT: u8 = 2;
-
 /// Role settings for one NMK workspace. Example: M uses Codex and K uses Claude.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SavedModels")]
+/// Missing fields load as empty (inherit), unknown ones (e.g. an older `format_version` or
+/// flat `codex_k_effort`) are ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NmkWorkspaceModels {
-    /// Store format; older formats are migrated on load.
-    format_version: u8,
     /// Settings indexed by [`NmkRole::index`]: N, M, K.
     pub roles: [RoleSetting; 3],
     /// Shared Codex provider. Empty inherits the workspace launch setting.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model_provider: String,
 }
-
-impl Default for NmkWorkspaceModels {
-    /// Empty settings in the current format, e.g. every role inherits.
-    fn default() -> Self {
-        Self {
-            format_version: MODELS_FORMAT,
-            roles: Default::default(),
-            model_provider: String::new(),
-        }
-    }
-}
-
-/// Every format of the workspace settings as it appears on disk.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct SavedModels {
-    /// 0: built-in models materialized; 1: flat fields; 2: `roles`.
-    format_version: u8,
-    /// Format 2 role array.
-    roles: Option<[RoleSetting; 3]>,
-    /// Shared Codex provider (all formats).
-    model_provider: String,
-    /// Format 0/1 N agent.
-    agent_n: Option<AgentKind>,
-    /// Format 0/1 M agent.
-    agent_m: Option<AgentKind>,
-    /// Format 0/1 K agent.
-    agent_k: Option<AgentKind>,
-    /// Format 0/1 Codex N model.
-    codex_n: String,
-    /// Format 0/1 Codex M model.
-    codex_m: String,
-    /// Format 0/1 Codex K model.
-    codex_k: String,
-    /// Format 0/1 Claude N model.
-    claude_n: String,
-    /// Format 0/1 Claude M model.
-    claude_m: String,
-    /// Format 0/1 Claude K model.
-    claude_k: String,
-    /// Format 0/1 Codex N effort.
-    codex_n_effort: Option<String>,
-    /// Format 0/1 Codex M effort.
-    codex_m_effort: Option<String>,
-    /// Format 0/1 Codex K effort.
-    codex_k_effort: Option<String>,
-    /// Format 0/1 Claude N effort.
-    claude_n_effort: Option<String>,
-    /// Format 0/1 Claude M effort.
-    claude_m_effort: Option<String>,
-    /// Format 0/1 Claude K effort.
-    claude_k_effort: Option<String>,
-    /// Oldest shared Claude effort, applied to roles without their own.
-    claude_effort: Option<String>,
-    /// Format 0/1 Codex N provider.
-    codex_n_provider: String,
-    /// Format 0/1 Codex M provider.
-    codex_m_provider: String,
-    /// Format 0/1 Codex K provider.
-    codex_k_provider: String,
-}
-
-/// One role's format 0/1 fields: (role, agent, [Codex, Claude] model, effort, provider).
-type LegacyRole = (
-    NmkRole,
-    Option<AgentKind>,
-    [String; 2],
-    [Option<String>; 2],
-    String,
-);
-
-impl From<SavedModels> for NmkWorkspaceModels {
-    /// Migrate older formats, e.g. `codex_m_effort: "medium"` -> roles[M].codex.effort.
-    fn from(saved: SavedModels) -> Self {
-        if saved.format_version >= MODELS_FORMAT {
-            return Self {
-                format_version: MODELS_FORMAT,
-                roles: saved.roles.unwrap_or_default(),
-                model_provider: saved.model_provider,
-            };
-        }
-        let shared_claude = saved.claude_effort.as_deref().and_then(Effort::parse);
-        let rows: [LegacyRole; 3] = [
-            (
-                NmkRole::N,
-                saved.agent_n,
-                [saved.codex_n, saved.claude_n],
-                [saved.codex_n_effort, saved.claude_n_effort],
-                saved.codex_n_provider,
-            ),
-            (
-                NmkRole::M,
-                saved.agent_m,
-                [saved.codex_m, saved.claude_m],
-                [saved.codex_m_effort, saved.claude_m_effort],
-                saved.codex_m_provider,
-            ),
-            (
-                NmkRole::K,
-                saved.agent_k,
-                [saved.codex_k, saved.claude_k],
-                [saved.codex_k_effort, saved.claude_k_effort],
-                saved.codex_k_provider,
-            ),
-        ];
-        let mut models = Self {
-            model_provider: saved.model_provider,
-            ..Self::default()
-        };
-        for (role, agent, names, efforts, provider) in rows {
-            let setting = models.role_mut(role);
-            setting.agent = agent;
-            setting.provider = provider;
-            for ((kind, model), effort) in AgentKind::all().into_iter().zip(names).zip(efforts) {
-                let mut effort = effort.as_deref().and_then(Effort::parse);
-                if kind == AgentKind::Claude {
-                    effort = effort.or(shared_claude);
-                }
-                // Format 0 stored every built-in model; those mean "inherit".
-                // `opus-5.5` was the old built-in Claude name (not a CLI model id).
-                let builtin = saved.format_version == 0
-                    && (model == default_model(role, kind)
-                        || (kind == AgentKind::Claude && model == LEGACY_CLAUDE_DEFAULT));
-                *setting.models.get_mut(kind) = ModelSetting {
-                    model: if builtin { String::new() } else { model },
-                    effort,
-                };
-            }
-        }
-        models.normalized()
-    }
-}
-
-/// Built-in Claude model name stored by format-0 settings; the Claude CLI
-/// rejects it ("Model opus-5.5 isn't recognized"), so it only marks "inherit".
-const LEGACY_CLAUDE_DEFAULT: &str = "opus-5.5";
 
 /// Model used without an override, e.g. Codex K selects gpt-6.2-sol,
 /// Claude selects "claude-opus-5-5" (a full model id the Claude CLI accepts).

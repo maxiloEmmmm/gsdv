@@ -205,16 +205,14 @@ curl --fail --silent "http://127.0.0.1:$remote_port/api/workspace" | jq -e \
 for _ in $(seq 1 40); do
   if jq -e \
     '.spotlight_rank_mode == true
-     and .spotlight_agents["fixture-agent"] == 2
-     and ((.spotlight_agent_ids // []) | length == 0)' "$store" >/dev/null; then
+     and .spotlight_agents["fixture-agent"] == 2' "$store" >/dev/null; then
     break
   fi
   sleep 0.05
 done
 jq -e \
   '.spotlight_rank_mode == true
-   and .spotlight_agents["fixture-agent"] == 2
-   and ((.spotlight_agent_ids // []) | length == 0)' "$store" >/dev/null
+   and .spotlight_agents["fixture-agent"] == 2' "$store" >/dev/null
 
 jq -e '.hooks.PreModelRequest and .hooks.PostModelRequest' \
   "$test_home/.codex/hooks.json" >/dev/null

@@ -607,8 +607,6 @@ fn load_initial_gui_data_restores_persisted_workspace_state() {
                 "workspaces": [{{
                     "path": "{}",
                     "session_id": "session-123",
-                    "selected_file": "docs/plan.md",
-                    "center_mode": "preview",
                     "reviewer_mode": "gsd",
                     "markdown_outline_collapsed": true
                 }}]
@@ -629,7 +627,6 @@ fn load_initial_gui_data_restores_persisted_workspace_state() {
         workspace.selected_file.as_deref(),
         Some(Path::new("docs/plan.md"))
     );
-    assert_eq!(workspace.center_mode, CenterMode::Preview);
     assert_eq!(workspace.agent_kind, AgentKind::Codex);
     assert!(workspace.markdown_outline_collapsed);
 
@@ -1179,27 +1176,79 @@ fn stable_path_hash_keeps_existing_directory_names() {
     );
 }
 
-/// 旧 store 里的 `terminal` 中心视图按 Agent 载入（终端已不是中心视图）。
+/// 没迁移过的旧 store（旧字段都是空值）照常载入，得到与当年迁移相同的默认值，而不是解析失败、
+/// 被当成损坏的 store 备份重置：format 1 的空 models、`codex_nm` / `codex_k` / `claude` 分组的
+/// nmk_defaults、v1 形状的空台账、`terminal` 中心视图、`spotlight_agent_ids`、带 `columns: []`
+/// 的 subagent 侧车。
 #[test]
-fn terminal_center_mode_loads_as_agent() {
+fn unmigrated_old_store_loads_to_defaults() {
     let _guard = ENV_LOCK.lock().unwrap();
-    let root = test_root("terminal_center_mode");
+    let root = test_root("unmigrated_old_store");
     let workspace = root.join("ws");
-    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(workspace.join("docs")).unwrap();
+    fs::write(workspace.join("docs").join("plan.md"), "# Plan\n").unwrap();
     let store = root.join("store.json");
+    let group = serde_json::json!({"model": "", "effort": ""});
+    let models = serde_json::json!({
+        "format_version": 1, "model_provider": "",
+        "agent_n": null, "agent_m": null, "agent_k": null,
+        "codex_n": "", "codex_m": "", "codex_k": "",
+        "claude_n": "", "claude_m": "", "claude_k": "",
+        "codex_n_effort": null, "codex_m_effort": null, "codex_k_effort": null,
+        "claude_n_effort": null, "claude_m_effort": null, "claude_k_effort": null,
+        "claude_effort": null,
+        "codex_n_provider": "", "codex_m_provider": "", "codex_k_provider": ""
+    });
+    let ledger = serde_json::json!({
+        "enabled": true, "models": models, "managers": {"m1": "M1"},
+        "workers": {}, "changes": {}, "decisions": {}, "providers": {}, "sessions": {},
+        "ws_created": [], "multi_repo": false, "git_native": false,
+        "steps_own_changes": false, "legacy_trunks": {}, "trunk": null, "integration": null,
+        "land_queue": []
+    });
     let json = serde_json::json!({
+        "nmk_defaults": {"agent": null, "provider": "", "codex_nm": group, "codex_k": group, "claude": group},
         "active": 0,
-        "workspaces": [{"path": workspace, "center_mode": "terminal"}]
+        "spotlight_agent_ids": [],
+        "workspaces": [{
+            "path": workspace, "nmk": ledger,
+            "center_mode": "terminal", "selected_file": "docs/missing.md"
+        }]
     });
     fs::write(&store, json.to_string()).unwrap();
     unsafe {
         env::set_var("GSDV_STORE_PATH", &store);
     }
+    let sidecar = workspace_subagents_path(&workspace).unwrap();
+    fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    let file = serde_json::json!({"subagents": [], "columns": [], "rows": [], "focus": null});
+    fs::write(&sidecar, file.to_string()).unwrap();
 
     let data = load_initial_gui_data(AgentKind::Codex);
+    let defaults = load_nmk_defaults();
 
-    assert_eq!(data.workspaces[0].center_mode, CenterMode::Agent);
-    assert_eq!(data.workspaces[0].previous_center_mode, CenterMode::Agent);
+    assert_eq!(defaults, crate::nmk_model::NmkDefaults::default());
+    assert_eq!(data.workspaces.len(), 1);
+    let loaded = &data.workspaces[0];
+    assert_eq!(loaded.center_mode, CenterMode::Agent);
+    assert_eq!(loaded.previous_center_mode, CenterMode::Agent);
+    assert_eq!(
+        loaded.selected_file.as_deref(),
+        Some(Path::new("docs/plan.md"))
+    );
+    assert!(data.spotlight_agents.is_empty());
+    let nmk = &loaded.nmk;
+    assert!(nmk.mode.is_nmk());
+    assert_eq!(nmk.models, crate::nmk_model::NmkWorkspaceModels::default());
+    assert_eq!(nmk.managers.keys().collect::<Vec<_>>(), ["m1"]);
+    assert!(nmk.changes.is_empty() && nmk.lanes.is_empty() && nmk.created.is_empty());
+    // An empty sidecar layout is the default one: Main alone in one column.
+    assert_eq!(loaded.agent_rows.len(), 1);
+    assert_eq!(loaded.agent_rows[0].columns.len(), 1);
+    assert_eq!(
+        loaded.agent_rows[0].columns[0].tabs,
+        [AgentColumnSlot::Main]
+    );
     unsafe {
         env::remove_var("GSDV_STORE_PATH");
     }
