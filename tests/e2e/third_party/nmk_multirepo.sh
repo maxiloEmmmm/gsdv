@@ -1255,8 +1255,9 @@ begin
          'GSDV_NMK_CONNECT_TIMEOUT_SECS=3', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
   command = Shellwords.join([*env, @binary, 'tui', '--fps', '30', '--agent=claude'])
   tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', @workspace, '-s', 'nmk', "exec #{command}")
-  @nmk_dir = until_true('journal folder missing') do
-    Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
+  # 空台账启动时还没有事件可记：以规格检出目录找到工作区的 NMK 目录。
+  @nmk_dir = until_true('NMK folder missing') do
+    Dir.glob(File.join(File.dirname(@store), 'nmk', '*', 'spec')).map { |f| File.dirname(f) }.first
   end
 
   # 1. 非 git 顶层；有声明的 6 个仓库各有一份规格检出（只含 gsdv-spec），orbit-worker 没有。
