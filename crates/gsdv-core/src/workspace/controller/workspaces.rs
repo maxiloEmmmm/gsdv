@@ -314,21 +314,10 @@ impl WorkspaceController {
             self.persist_workspaces();
         }
     }
-    /// Adds a named subagent to a workspace and selects it.
-    pub fn add_subagent(
-        &mut self,
-        index: usize,
-        column_id: String,
-        name: String,
-        agent_kind: AgentKind,
-        agent_model: Option<String>,
-        agent_model_provider: Option<String>,
-        agent_effort: Option<String>,
-        agent_fast_mode: Option<bool>,
-        agent_work_dir: Option<PathBuf>,
-        helix_work_dir: Option<PathBuf>,
-        session_id: Option<String>,
-    ) {
+    /// Adds a named subagent to a workspace column and selects it.
+    ///
+    /// Example: `add_subagent(0, "col-1", NewAgentSpec::from_form("reviewer", ..))` -> new tab focused.
+    pub fn add_subagent(&mut self, index: usize, column_id: String, spec: NewAgentSpec) {
         let Some(workspace) = self
             .workspace
             .slots
@@ -339,15 +328,15 @@ impl WorkspaceController {
         };
         let subagent = data::new_subagent(
             &workspace.path,
-            name,
-            agent_kind,
-            agent_model,
-            agent_model_provider,
-            agent_effort,
-            agent_fast_mode,
-            agent_work_dir,
-            helix_work_dir,
-            session_id,
+            spec.name,
+            spec.kind,
+            spec.model,
+            spec.model_provider,
+            spec.effort,
+            spec.fast_mode,
+            spec.work_dir,
+            spec.helix_work_dir,
+            spec.session_id,
         );
         let slot = AgentSlotId::Subagent(subagent.id.clone());
         let column_slot = slot.to_column_slot();

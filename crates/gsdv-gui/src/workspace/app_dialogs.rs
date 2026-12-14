@@ -662,61 +662,20 @@ impl GsdvGuiApp {
                         }
                     });
                     if create_requested {
-                        let trimmed_agent_model = agent_model.trim();
-                        let agent_model = if trimmed_agent_model.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed_agent_model.to_string())
-                        };
-                        let trimmed_agent_model_provider = agent_model_provider.trim();
-                        let agent_model_provider = if agent_kind.supports_model_provider()
-                            && !trimmed_agent_model_provider.is_empty()
-                        {
-                            Some(trimmed_agent_model_provider.to_string())
-                        } else {
-                            None
-                        };
-                        let agent_effort = agent_kind
-                            .supports_effort(&agent_effort)
-                            .then(|| agent_effort.clone())
-                            .filter(|effort| !effort.is_empty());
-                        let trimmed_session_id = session_id.trim();
-                        let session_id = if trimmed_session_id.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed_session_id.to_string())
-                        };
-                        let trimmed_agent_work_dir = agent_work_dir.trim();
-                        let agent_work_dir = if trimmed_agent_work_dir.is_empty() {
-                            None
-                        } else {
-                            data::normalize_stored_agent_work_dir(Some(PathBuf::from(
-                                trimmed_agent_work_dir,
-                            )))
-                        };
-                        let trimmed_helix_work_dir = helix_work_dir.trim();
-                        let helix_work_dir = if trimmed_helix_work_dir.is_empty() {
-                            None
-                        } else {
-                            data::normalize_stored_helix_work_dir(Some(PathBuf::from(
-                                trimmed_helix_work_dir,
-                            )))
-                        };
                         command = Some(DialogCommand::AddAgent(
                             index,
                             column_id,
-                            name.trim().to_string(),
-                            agent_kind,
-                            agent_model,
-                            agent_model_provider,
-                            agent_effort,
-                            agent_kind
-                                .supports_fast_mode()
-                                .then_some(agent_fast_mode)
-                                .flatten(),
-                            agent_work_dir,
-                            helix_work_dir,
-                            session_id,
+                            shared::NewAgentSpec::from_form(
+                                &name,
+                                agent_kind,
+                                &agent_model,
+                                &agent_model_provider,
+                                &agent_effort,
+                                agent_fast_mode,
+                                &agent_work_dir,
+                                &helix_work_dir,
+                                &session_id,
+                            ),
                         ));
                         next_dialog = None;
                         return;
@@ -1293,19 +1252,7 @@ impl GsdvGuiApp {
             DialogCommand::CloseAgentRow(index, row_index) => {
                 self.ctl.remove_agent_row(index, row_index);
             }
-            DialogCommand::AddAgent(
-                index,
-                column_id,
-                name,
-                agent_kind,
-                agent_model,
-                agent_model_provider,
-                agent_effort,
-                agent_fast_mode,
-                agent_work_dir,
-                helix_work_dir,
-                session_id,
-            ) => {
+            DialogCommand::AddAgent(index, column_id, spec) => {
                 let workflow_binding = self
                     .ctl
                     .pending_workflow_agent_binding
@@ -1315,33 +1262,9 @@ impl GsdvGuiApp {
                     })
                     .map(|(_, binding)| binding);
                 if let Some(binding) = workflow_binding {
-                    self.ctl.add_workflow_agent(
-                        index,
-                        binding,
-                        name,
-                        agent_kind,
-                        agent_model,
-                        agent_model_provider,
-                        agent_effort,
-                        agent_fast_mode,
-                        agent_work_dir,
-                        helix_work_dir,
-                        session_id,
-                    );
+                    self.ctl.add_workflow_agent(index, binding, spec);
                 } else {
-                    self.ctl.add_subagent(
-                        index,
-                        column_id,
-                        name,
-                        agent_kind,
-                        agent_model,
-                        agent_model_provider,
-                        agent_effort,
-                        agent_fast_mode,
-                        agent_work_dir,
-                        helix_work_dir,
-                        session_id,
-                    );
+                    self.ctl.add_subagent(index, column_id, spec);
                 }
             }
             DialogCommand::RestartAgent(index, slot, resume) => {

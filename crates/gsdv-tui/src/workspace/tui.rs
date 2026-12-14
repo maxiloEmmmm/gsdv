@@ -112,6 +112,25 @@ pub(super) struct TuiAgentFormValue {
     pub session_id: String,
 }
 
+impl TuiAgentFormValue {
+    /// 表单原文按 core 的统一规则规范化。
+    ///
+    /// 适用场景：新增普通 Agent 与 Workflow Agent。示例：`model=""` -> `model: None`。
+    fn spec(&self) -> shared::NewAgentSpec {
+        shared::NewAgentSpec::from_form(
+            &self.name,
+            self.kind,
+            &self.model,
+            &self.model_provider,
+            &self.effort,
+            self.fast_mode,
+            &self.work_dir,
+            &self.helix_work_dir,
+            &self.session_id,
+        )
+    }
+}
+
 /// 鼠标事件要交给的嵌入终端。
 #[derive(Debug, Clone)]
 pub(super) enum TerminalSurface {
@@ -1224,37 +1243,7 @@ impl WorkspaceApp {
     ///
     /// 适用场景：TUI 表单提交。示例：空 model -> None。
     fn add_tui_agent(&mut self, index: usize, column_id: String, value: TuiAgentFormValue) {
-        let optional = |value: String| {
-            let value = value.trim().to_string();
-            (!value.is_empty()).then_some(value)
-        };
-        let work_dir = optional(value.work_dir)
-            .and_then(|path| data::normalize_stored_agent_work_dir(Some(PathBuf::from(path))));
-        let helix_work_dir = optional(value.helix_work_dir)
-            .and_then(|path| data::normalize_stored_helix_work_dir(Some(PathBuf::from(path))));
-        let effort =
-            optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
-        self.ctl.add_subagent(
-            index,
-            column_id,
-            value.name.trim().to_string(),
-            value.kind,
-            optional(value.model),
-            value
-                .kind
-                .supports_model_provider()
-                .then(|| optional(value.model_provider))
-                .flatten(),
-            effort,
-            value
-                .kind
-                .supports_fast_mode()
-                .then_some(value.fast_mode)
-                .flatten(),
-            work_dir,
-            helix_work_dir,
-            optional(value.session_id),
-        );
+        self.ctl.add_subagent(index, column_id, value.spec());
     }
 
     /// 规范化 TUI 表单并创建不进入普通布局的 Workflow Agent。
@@ -1266,37 +1255,7 @@ impl WorkspaceApp {
         binding: WorkflowAgentBinding,
         value: TuiAgentFormValue,
     ) {
-        let optional = |value: String| {
-            let value = value.trim().to_string();
-            (!value.is_empty()).then_some(value)
-        };
-        let work_dir = optional(value.work_dir)
-            .and_then(|path| data::normalize_stored_agent_work_dir(Some(PathBuf::from(path))));
-        let helix_work_dir = optional(value.helix_work_dir)
-            .and_then(|path| data::normalize_stored_helix_work_dir(Some(PathBuf::from(path))));
-        let effort =
-            optional(value.effort).filter(|effort| value.kind.supports_effort(effort.as_str()));
-        self.ctl.add_workflow_agent(
-            index,
-            binding,
-            value.name.trim().to_string(),
-            value.kind,
-            optional(value.model),
-            value
-                .kind
-                .supports_model_provider()
-                .then(|| optional(value.model_provider))
-                .flatten(),
-            effort,
-            value
-                .kind
-                .supports_fast_mode()
-                .then_some(value.fast_mode)
-                .flatten(),
-            work_dir,
-            helix_work_dir,
-            optional(value.session_id),
-        );
+        self.ctl.add_workflow_agent(index, binding, value.spec());
     }
 }
 
@@ -1304,14 +1263,7 @@ impl WorkspaceApp {
 ///
 /// 适用场景：SSH 后运行 `gsdv tui --fps 4`。示例：4 -> 每秒最多四次输出。
 pub fn run_tui(fps: u16) -> Result<()> {
-    let mut agent_launch = resolved_agent_launch_config();
-    if !agent_launch.kind_explicit {
-        agent_launch.kind = data::load_default_agent_kind().unwrap_or_else(|| {
-            let kind = default_agent_kind_from_available_commands();
-            data::save_default_agent_kind(kind);
-            kind
-        });
-    }
+    let agent_launch = AgentLaunchConfig::resolve();
     let data = data::load_initial_gui_data(agent_launch.kind);
     let mut app = WorkspaceApp::new(data, agent_launch);
     let ctx = FrontendWake::new(
@@ -1586,13 +1538,6 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
             loop_ctx.wake_at(at);
         }
     }
-}
-
-/// 解析 GUI/TUI 共用的 Agent 启动参数。
-///
-/// 适用场景：两种入口保持默认 Agent 一致。示例：`--agent claude -> Claude`。
-fn resolved_agent_launch_config() -> AgentLaunchConfig {
-    AgentLaunchConfig::from_env_args()
 }
 
 /// workspace 与 Agent 的稳定 TUI 路由键。

@@ -240,14 +240,7 @@ pub fn run() -> eframe::Result<()> {
 ///
 /// 示例：`new_app(cc, 0)` -> 带 store 里全部工作区、已接上后台服务的 `GsdvGuiApp`。
 pub fn new_app(cc: &eframe::CreationContext<'_>, samples: u32) -> Box<dyn eframe::App> {
-    let mut agent_launch = AgentLaunchConfig::from_env_args();
-    if !agent_launch.kind_explicit {
-        agent_launch.kind = data::load_default_agent_kind().unwrap_or_else(|| {
-            let agent_kind = default_agent_kind_from_available_commands();
-            data::save_default_agent_kind(agent_kind);
-            agent_kind
-        });
-    }
+    let agent_launch = AgentLaunchConfig::resolve();
     let system_fonts = scan_system_fonts();
     let mut font_settings = if data::has_saved_font_settings() {
         data::load_font_settings()
@@ -631,21 +624,12 @@ impl GsdvGuiApp {
     }
 
     fn new_with_font_settings(
-        mut value: InitialGuiData,
+        value: InitialGuiData,
         agent_launch: AgentLaunchConfig,
         mut font_settings: FontSettings,
         system_fonts: Vec<SystemFontEntry>,
     ) -> Self {
         normalize_font_settings(&mut font_settings, &system_fonts);
-        for workspace in &mut value.workspaces {
-            if workspace.center_mode == CenterMode::Terminal {
-                workspace.center_mode = CenterMode::Agent;
-            }
-            if workspace.previous_center_mode == CenterMode::Terminal {
-                workspace.previous_center_mode = CenterMode::Agent;
-            }
-        }
-
         let background_runtime = Arc::new(build_background_runtime());
         if !cfg!(test) {
             // Log and NMK journal lines queued since startup are written from here on.

@@ -217,6 +217,22 @@ impl AgentLaunchConfig {
         Self::from_args(env::args().skip(1))
     }
 
+    /// Startup Agent config shared by GUI and TUI: `--agent` wins; otherwise the saved default
+    /// kind; with neither, probe PATH once and save the result as the default.
+    ///
+    /// Example: no `--agent`, nothing saved, only `claude` on PATH -> `kind: Claude` (saved).
+    pub fn resolve() -> Self {
+        let mut config = Self::from_env_args();
+        if !config.kind_explicit {
+            config.kind = crate::data::load_default_agent_kind().unwrap_or_else(|| {
+                let kind = crate::workspace::model::default_agent_kind_from_available_commands();
+                crate::data::save_default_agent_kind(kind);
+                kind
+            });
+        }
+        config
+    }
+
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut config = Self::default();
         let mut args = args.into_iter();

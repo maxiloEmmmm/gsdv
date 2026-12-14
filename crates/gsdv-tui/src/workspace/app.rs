@@ -17,7 +17,7 @@ use shared::LayerKind;
 
 use crate::workspace::agent::{AgentKind, AgentLaunchConfig};
 use crate::workspace::data::{
-    self, AppLanguage, CenterMode, InitialGuiData, NetworkSettings, OutlineNode, WorkspaceActivity,
+    self, AppLanguage, InitialGuiData, NetworkSettings, OutlineNode, WorkspaceActivity,
     WorkspaceViewData,
 };
 use crate::workspace::i18n;
@@ -115,16 +115,7 @@ impl WorkspaceApp {
     }
 
     /// Restores saved workspaces into a terminal app, e.g. store data -> Agents page ready to attach.
-    fn new(mut value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
-        for workspace in &mut value.workspaces {
-            if workspace.center_mode == CenterMode::Terminal {
-                workspace.center_mode = CenterMode::Agent;
-            }
-            if workspace.previous_center_mode == CenterMode::Terminal {
-                workspace.previous_center_mode = CenterMode::Agent;
-            }
-        }
-
+    fn new(value: InitialGuiData, agent_launch: AgentLaunchConfig) -> Self {
         let background_runtime = Arc::new(build_background_runtime());
         if !cfg!(test) {
             // Log and NMK journal lines queued since startup are written from here on.
