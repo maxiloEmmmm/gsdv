@@ -10,22 +10,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
     let mut events = Vec::new();
     let layer_kind = request.input_layer.map(|(_, kind)| kind);
     let mut terminal_input_suppressed = !matches!(layer_kind, None | Some(LayerKind::Terminal));
-    let agent_escape_pressed = request.active_agent_busy
-        && request.terminal_input_target == Some(TerminalSurfaceKind::Agent)
-        && request.input.key_pressed(egui::Key::Escape);
-    let agent_escape_debug = std::env::var_os("GSDV_AGENT_ESC_DEBUG").is_some();
-    if agent_escape_debug && agent_escape_pressed {
-        eprintln!(
-            "[gsdv][agent-esc][input-snapshot] workspace={:?} slot={:?} wants_keyboard_input={} input_layer={:?} target={:?} kitty={}",
-            request.active_workspace,
-            request.active_agent_slot,
-            request.wants_keyboard_input,
-            request.input_layer,
-            request.terminal_input_target,
-            request.terminal_kitty_keyboard_protocol,
-        );
-    }
-
     if request.pomodoro_enabled
         && matches!(
             request.pomodoro_phase,
@@ -80,12 +64,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
     match input_runtime_keyboard_action(&request) {
         InputRuntimeKeyboardAction::Command(command) => {
             terminal_input_suppressed = true;
-            if agent_escape_debug && agent_escape_pressed {
-                eprintln!(
-                    "[gsdv][agent-esc][input-action] command={:?} suppress_terminal=true",
-                    command
-                );
-            }
             if matches!(command, UiCommand::CloseTopLayer)
                 && let Some((id, _)) = request.input_layer
             {
@@ -118,9 +96,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
         }
         InputRuntimeKeyboardAction::SuppressTerminalInput => {
             terminal_input_suppressed = true;
-            if agent_escape_debug && agent_escape_pressed {
-                eprintln!("[gsdv][agent-esc][input-action] suppress_terminal=true");
-            }
         }
         InputRuntimeKeyboardAction::None => {}
     }
@@ -139,21 +114,6 @@ pub(super) fn process_input_runtime_request(request: InputRuntimeRequest) -> Vec
             false,
         );
         if !bytes.is_empty() {
-            if target == TerminalSurfaceKind::Agent
-                && request.active_agent_busy
-                && bytes.contains(&0x1b)
-                && agent_escape_debug
-            {
-                eprintln!(
-                    "[gsdv][agent-esc][input-runtime] workspace={:?} slot={:?} target={:?} busy={} kitty={} bytes={:?}",
-                    request.active_workspace,
-                    request.active_agent_slot,
-                    target,
-                    request.active_agent_busy,
-                    request.terminal_kitty_keyboard_protocol,
-                    bytes
-                );
-            }
             events.push(AppEvent::Workspace(WorkspaceEvent::InputTerminalBytes {
                 ws: request.active_workspace,
                 target,

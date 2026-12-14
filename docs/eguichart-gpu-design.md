@@ -318,8 +318,7 @@ GPU 原语（pipeline、WGSL、实例格式、颜料表、交互状态格式、�
   确认后才算完成（跳帧安全）。
 - 数值标签的过渡文字（termchart `tween_text` 语义）在后台预排 galley；GPU 上是带进度窗口的字形段（`TextRun`），UI 线程不换 galley。
 - 效果组跟着动画：阴影 / 透明组按起点、终点各编译一遍，组员各用自己的槽（`member_marks`），图集每帧按插值重画。
-- 超过 storage 绑定上限或 `anim::ANIM_BYTE_BUDGET`（256 MiB）的动画不在 GPU 播放，直接换成终点。调试：`EGUICHART_ANIM_SLOW=<倍数>`、
-  `GSDV_CHART_ENTER=1`（预览图表第一次显示也播 enter）。
+- 超过 storage 绑定上限或 `anim::ANIM_BYTE_BUDGET`（256 MiB）的动画不在 GPU 播放，直接换成终点。调试：`EGUICHART_ANIM_SLOW=<倍数>`。
 
 #### 2.6.9 交互状态
 

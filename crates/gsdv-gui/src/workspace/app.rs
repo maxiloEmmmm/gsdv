@@ -951,8 +951,6 @@ struct InputRuntimeRequest {
     active_workspace: WorkspaceId,
     /// 输入快照对应的 active agent slot。
     active_agent_slot: AgentSlotId,
-    /// 当前 active Agent 是否处于 Busy 状态。
-    active_agent_busy: bool,
     /// 当前 workspace center mode。
     center_mode: CenterMode,
     /// app 是否处于 F11 全屏模式。
