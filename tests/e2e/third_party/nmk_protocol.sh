@@ -15,7 +15,7 @@
 # the real provider. A question withdrawn before N sees it leaves no message in its inbox.
 # Round seven (a separate gsdv first; NMK_PROTOCOL_ONLY=round7 stops after it): only a
 # step's N submits development and gets the delivery back; `--node` is refused; notify
-# reaches only running descendants; old `--node` changes move to their step's N once.
+# reaches only running descendants; a step N gets its open change and question on opening.
 # Round eight (inside the same separate gsdv): M reports a defect in another step to that
 # step's N, which gets it once on opening, submits its own fix and answers M.
 # Round nine (v2 batch 4, same gsdv): a development submit reaches M with a bounded K portrait
@@ -349,8 +349,8 @@ end
 
 # Round 7: a fresh gsdv with two projects and an old ledger. Only a step's N submits
 # development and gets its deliveries; `--node` is gone; a repo/project/task N's notify
-# reaches only its running descendants; old `--node` changes move to their step's N once.
-# Runs in the tmux session "nmk", which it removes again. Example: round7(tmp, binary).
+# reaches only its running descendants; a step N that was not running gets its open change
+# and question in its first digest. Runs in the tmux session "nmk", which it removes again. Example: round7(tmp, binary).
 def round7(tmp, binary)
   root = File.join(tmp, 'r7')
   @workspace = File.join(root, 'workspace')
@@ -468,22 +468,25 @@ def round7(tmp, binary)
   mouse = "#{task_n}-bbbbbb"
   nested = "#{task_n}-dddddd"
   server_n = "#{repo_n}-p002"
-  # The old ledger: the project N submitted c1 (pending review, an open and an answered
-  # question) and c2 (accepted) for steps with `--node`, and c3 for the task (not a step).
+  # The ledger: the keyboard step's N submitted c1 (pending review, an open and an answered
+  # question); an older ledger's project N submitted c2 (accepted) for a step with `--node`,
+  # and c3 for the task (not a step).
   pending = [{round: 1, summary: 'Keyboard done', results: {}, status: 'pending'}]
   legacy = ->(node, kind, reviews) { {source_n: project_n, node: node, manager: 'm1', kind: kind, text: "Legacy #{node}", workers: [], results: {}, reviews: reviews} }
+  own = {source_n: keyboard, manager: 'm1', kind: 'development', text: 'Keyboard', workers: [], results: {}, reviews: pending}
   nmk = {enabled: false, managers: {m1: 'M1'},
-         changes: {c1: legacy.(keyboard, 'development', pending),
+         changes: {c1: own,
                    c2: legacy.(mouse, 'development', [{round: 1, summary: 'Mouse done', results: {}, status: 'accepted'}]),
                    c3: legacy.(task_n, 'smoke', pending),
                    # An older gsdv projected `###` headings as nodes: c9 and a session of that N
                    # remain in the ledger and are ignored on loading.
                    c9: legacy.(nil, 'development', pending).merge(source_n: nested)},
-         decisions: {d1: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Which shortcut opens search?', answer: nil},
-                     d2: {source_n: project_n, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}},
+         decisions: {d1: {source_n: keyboard, manager: 'm1', change_id: 'c1', question: 'Which shortcut opens search?', answer: nil},
+                     d2: {source_n: keyboard, manager: 'm1', change_id: 'c1', question: 'Old question', answer: 'Settled'}},
          sessions: {nested => {codex: SecureRandom.uuid}},
-         # Format 1 settings: flat per (agent, role) fields, migrated to `roles` on load.
-         models: {format_version: 1, codex_k_effort: 'medium', claude_effort: 'medium'},
+         # Role settings: K's Codex and every role's Claude effort is medium.
+         models: {roles: [{claude: {effort: 'medium'}}, {claude: {effort: 'medium'}},
+                          {codex: {effort: 'medium'}, claude: {effort: 'medium'}}]},
          # The user picked Codex for k1 from its menu; M's dispatch --provider must not win.
          providers: {k1: 'codex'}}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
@@ -496,25 +499,9 @@ def round7(tmp, binary)
   shown('[Ctrl+Q]')
   tmux('send-keys', '-t', 'nmk:0.0', 'F8')
 
-  # Migration: c1 and its open question d1 belong to the keyboard step's N now, once.
-  until_true('old --node changes not moved') { registry['steps_own_changes'] }
-  changes = registry['changes']
-  abort "c1 not moved: #{changes['c1']}" unless changes.dig('c1', 'source_n') == keyboard && !changes['c1'].key?('node')
-  abort "accepted c2 moved: #{changes['c2']}" unless changes.dig('c2', 'source_n') == project_n && changes.dig('c2', 'node') == mouse
-  abort "task c3 moved: #{changes['c3']}" unless changes.dig('c3', 'source_n') == project_n && changes.dig('c3', 'node') == task_n
-  decisions = registry['decisions']
-  abort "open d1 not moved: #{decisions['d1']}" unless decisions.dig('d1', 'source_n') == keyboard
-  abort "answered d2 moved: #{decisions['d2']}" unless decisions.dig('d2', 'source_n') == project_n
   @nmk_dir = until_true('journal folder missing') do
     Dir.glob(File.join(File.dirname(@store), '**', 'events.jsonl')).map { |f| File.dirname(f) }.first
   end
-  moved = until_true('source_moved not journaled') { journal.find { |row| row['ev'] == 'source_moved' } }['moved']
-  until_true('flat settings were not migrated to roles') do
-    models = registry['models']
-    models['format_version'] == 2 && models.dig('roles', 2, 'codex', 'effort') == 'medium' &&
-      models.dig('roles', 0, 'claude', 'effort') == 'medium' && !models.key?('codex_k_effort')
-  end
-  abort "source_moved #{moved}" unless moved == [{'change' => 'c1', 'from' => project_n, 'to' => keyboard, 'decisions' => ['d1']}]
 
   if ENV['NMK_PROTOCOL_ONLY'] == 'step-starts'
     touch = "#{task_n}-eeeeee"
@@ -684,7 +671,7 @@ def round7(tmp, binary)
     plain = raw.map { |r| r.gsub(/\e\[[0-9;:]*m/, '') }
     %w[desktop navigation Keyboard].all? { |label| (at = plain.index { |r| r.include?(label) }) && raw[at].include?(label) }
   end
-  abort "step N lacks the moved question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
+  abort "step N lacks its open question: #{digest}" unless digest.include?('decision d1') && digest.include?('Which shortcut opens search?')
   node_menu('navigation', 'Start agent')
   tn = identity(task_n)
   node_menu('desktop', 'Start agent')
@@ -695,7 +682,7 @@ def round7(tmp, binary)
   abort "nodes lack kinds: #{view['nodes']}" unless view['nodes'].map { |n| n['kind'] }.sort == %w[project step step task]
   abort "a ### heading became a node: #{view['nodes']}" if view['nodes'].any? { |n| n['id'] == nested }
   abort "the ignored c9 changed: #{registry.dig('changes', 'c9')}" unless registry.dig('changes', 'c9', 'source_n') == nested
-  puts 'PASS round 7: old --node changes and their open questions moved to the step N, which gets them on opening'
+  puts 'PASS round 7: a step N that was not running gets its open change and question on opening'
 
   # Development comes only from a step's N, for its own step; the delivery returns there.
   rejected(tn, '开发变更由 step 的 N 提交', 'submit', 'development', 'Task-wide work')
@@ -732,7 +719,7 @@ def round7(tmp, binary)
   k = identity(worker)
   abort "M's --provider overrode the user's menu choice: #{registry['providers']}" unless worker == 'k1' &&
     registry.dig('providers', worker) == 'codex' && registry.dig('dispatch_providers', worker) == 'claude'
-  abort "k1 did not launch with its migrated effort: #{k['argv']}" unless JSON.parse(k['argv']).include?('model_reasoning_effort="medium"')
+  abort "k1 did not launch with its K effort: #{k['argv']}" unless JSON.parse(k['argv']).include?('model_reasoning_effort="medium"')
   abort 'K injected a Cargo directory' if k.key?('CARGO_TARGET_DIR')
   received(worker, 'Implement the shortcuts')
   worktree = registry.dig('worktrees', worker, 'path')
@@ -1186,7 +1173,7 @@ def round_blocks(tmp, binary)
   fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
   %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
   step = ->(id, title) { "## [ ]#{id} #{title}\n\n### 需要验证如下\n#### #{title} works case {##{id[0, 1]}001}\n\n" }
-  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n")
+  File.write(File.join(@workspace, 'gsdv-spec', 'r001.root.md'), "# Requirements\n\n目标分支：main\n")
   File.write(File.join(desktop, 'root.md'), "# Desktop\n")
   t001 = File.join(desktop, 't001.task-first.md')
   t002 = File.join(desktop, 't002.task-second.md')
@@ -1269,19 +1256,17 @@ def round_blocks(tmp, binary)
          suite_failures: ['an earlier gate failure'],
          suite: {purpose: 'gate', worker: 'k2', plan: 0, head: heads.fetch('c7'), branch: 'nmk/c7',
                  text: 'Gate ready', state: 'running', attempt: 7}},
-    # An older store's `block c8 c1 --worker k3`: a block item from the next start on.
+    # M's hold on k3's work until c1 lands: a block item only the user releases.
     c8: {source_n: "#{task}-hhhhhh", manager: 'm1', kind: 'development', text: 'c8 work', workers: ['k3'],
          dispatch_rounds: {k3: 0}, dispatch_seq: {k3: 2}, results: {},
-         dependencies: {k3: {blocker: 'c1', plan: 0}}},
+         blocks: [{id: 8, action: {work: {agent: 'k3'}}, reason: 'waits for c1', since: 0}]},
   }
-  nmk = {enabled: true, git_native: true, managers: {m1: 'M1'},
+  # Every change was cut from the root repository's main lane.
+  lane = {repo: '', branch: 'main'}
+  changes.each_value { |change| change[:base] = lane }
+  nmk = {enabled: true, managers: {m1: 'M1'},
          workers: {k1: {manager: 'm1', label: 'K1'}, k2: {manager: 'm1', label: 'K2'}, k3: {manager: 'm1', label: 'K3'}},
-         changes: changes, trunk: {branch: 'main', head: base}, land_queue: %w[c1 c2 c3 c4 c5 c6]}
-  # The old single trial worktree (`integration`): the conversion to lanes removes it, and
-  # each lane rebuilds its own under trial/<repo-key>/<branch>-<hash>.
-  old_trial = File.join(root, 'store', 'old-integration')
-  git(@workspace, 'worktree', 'add', '-q', '--detach', old_trial, base)
-  nmk[:integration] = {path: old_trial, cwd: old_trial, base: base, head: base, entries: []}
+         changes: changes, lanes: [{key: lane, head: base}], land_queue: %w[c1 c2 c3 c4 c5 c6]}
   File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                       workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk},
                                    {path: other, agent_kind: 'codex'}]}.to_json)
@@ -1300,28 +1285,6 @@ def round_blocks(tmp, binary)
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
 
-  # Single-repo migration changes nothing for the user: the ledger with `trunk` and
-  # `integration` becomes lanes once (the root repo on its old trunk branch, which stays its
-  # default branch although root.md declares none), open changes get that lane as their base,
-  # branch names stay nmk/<change> and the old trial worktree is gone.
-  until_true('the old ledger was not converted to lanes') { registry['multi_repo'] }
-  ledger = registry
-  abort "legacy_trunks #{ledger['legacy_trunks']}" unless ledger['legacy_trunks'] == {'' => 'main'}
-  abort "lanes #{ledger['lanes']}" unless ledger['lanes'].map { |item| item['key'] } == [{'repo' => '', 'branch' => 'main'}]
-  abort 'the ledger kept trunk/integration' if ledger.key?('trunk') || ledger.key?('integration')
-  %w[c1 c2 c3 c4 c5 c6 c7 c8].each do |id|
-    abort "#{id} base #{ledger.dig('changes', id, 'base')}" unless ledger.dig('changes', id, 'base') == {'repo' => '', 'branch' => 'main'}
-  end
-  %w[c1 c2 c3 c4 c5 c6].each do |id|
-    abort "#{id} branch renamed" unless ledger.dig('changes', id, 'branches', 'k1') == "nmk/#{id}"
-  end
-  migrated = until_true('the conversion was not journaled') { journal.find { |row| row['ev'] == 'migrated' } }
-  abort "migrated row #{migrated}" unless migrated['multi_repo'] && migrated['lanes'] == ['. · main'] &&
-                                         migrated['legacy_trunks'] == {'' => 'main'}
-  until_true('the old trial worktree was not removed') do
-    !File.exist?(old_trial) && !git(@workspace, 'worktree', 'list', '--porcelain').include?(old_trial)
-  end
-  puts 'PASS round blocks: the single-repo ledger converts to lanes once (legacy trunk, bases, branch names, old trial removed)'
   # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
   open_tab = lambda do |tab|
     frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
@@ -1354,10 +1317,6 @@ def round_blocks(tmp, binary)
   abort 'a repeated result started another gate' unless suite_rows.('c7').count { |row| row['state'] == 'running' } == 1
   sleep 1.5
   abort 'c2 landed while the queue head was in its Suite' if landed.('c2') || File.exist?(File.join(@workspace, 'b.txt'))
-  upgraded = registry.dig('changes', 'c8', 'blocks')
-  abort "the older hold was not turned into a block item: #{upgraded}" unless upgraded&.size == 1 &&
-    upgraded[0]['action'] == {'work' => {'agent' => 'k3'}} && upgraded[0]['reason'] == 'waits for c1' &&
-    !registry.dig('changes', 'c8').key?('dependencies')
   File.delete(hold)
 
   # c1 has no valid evidence: a block item; the rest of the queue lands behind it.

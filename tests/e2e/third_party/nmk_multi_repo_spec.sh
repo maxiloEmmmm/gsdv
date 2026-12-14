@@ -142,7 +142,7 @@ begin
   launch = lambda do |name|
     @store = File.join(root, "store-#{name}", 'store.json')
     FileUtils.mkdir_p(File.dirname(@store), mode: 0o700)
-    nmk = {enabled: true, git_native: true, managers: {m1: 'M1'}}
+    nmk = {enabled: true, managers: {m1: 'M1'}}
     File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
                         workspaces: [{path: @workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
     env = ['env', '-i', "HOME=#{home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
