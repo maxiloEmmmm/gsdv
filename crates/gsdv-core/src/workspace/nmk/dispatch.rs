@@ -198,8 +198,13 @@ impl WorkspaceRuntime {
                 self.nmk_execute_spec(job, journal, reply);
                 return;
             }
-            Handled::SpecDraft { job, actor, named } => {
-                self.nmk_draft_spec(job, &actor, &named, journal, reply);
+            Handled::SpecDraft {
+                job,
+                actor,
+                named,
+                earlier,
+            } => {
+                self.nmk_draft_spec(earlier, job, &actor, &named, journal, reply);
                 return;
             }
             Handled::Check(path, begin) => {
@@ -277,11 +282,12 @@ impl WorkspaceRuntime {
             Ok(super::prepare::Deferred::Draft(action)) => {
                 return Ok(Handled::Now(self.nmk_draft(index, actor, action)));
             }
-            Ok(super::prepare::Deferred::Spec(job, named)) => {
+            Ok(super::prepare::Deferred::Spec(job, named, earlier)) => {
                 return Ok(Handled::SpecDraft {
                     job,
                     actor: req.agent_id,
                     named,
+                    earlier,
                 });
             }
             Err(command) => command,
@@ -290,7 +296,7 @@ impl WorkspaceRuntime {
         let command = match super::prepare::spec_command(command) {
             Ok((named, edit)) => {
                 return self
-                    .nmk_spec_job(index, SpecActor::Node(actor), &named, edit)
+                    .nmk_spec_job(index, SpecActor::Node(actor), &named, edit, &[])
                     .map(Handled::Spec);
             }
             Err(command) => command,

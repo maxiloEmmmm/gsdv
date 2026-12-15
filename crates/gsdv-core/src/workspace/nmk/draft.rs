@@ -329,4 +329,74 @@ impl WorkspaceRuntime {
             .collect();
         self.nmk_done_start(index, actor, picked, results);
     }
+
+    /// The job of one spec draft of `actor`: the edit on its target, its new node under the ID
+    /// the draft took. `planned` are the nodes `actor`'s queued drafts will create; this
+    /// draft's own node is left out of them (that ID is its own, not taken).
+    /// Example: add-step drafted as e5f6a7 into a task an earlier draft creates -> a job adding
+    /// step e5f6a7 there.
+    pub(super) fn nmk_spec_draft_job(
+        &self,
+        index: usize,
+        actor: &str,
+        target: &str,
+        edit: &crate::nmk_spec::Edit,
+        created: Option<&crate::nmk_draft::Created>,
+        planned: &[crate::nmk_model::NmkRequirement],
+    ) -> Result<super::spec::Job, String> {
+        let own = created.map(|created| crate::nmk_model::child_n_id(target, &created.id));
+        let others: Vec<crate::nmk_model::NmkRequirement> = planned
+            .iter()
+            .filter(|node| Some(&node.id) != own.as_ref())
+            .cloned()
+            .collect();
+        Ok(self
+            .nmk_spec_job(
+                index,
+                super::spec::SpecActor::Node(actor),
+                target,
+                edit.clone(),
+                &others,
+            )?
+            .with_id(created.map(|created| created.id.clone())))
+    }
+
+    /// The jobs of `actor`'s queued spec drafts that write repository `rel`, in run order: a
+    /// new spec draft is checked on top of them. A queued draft that no longer resolves makes
+    /// the new one fail with its reason.
+    /// Example: n-ws queued add-task retry (c3d4) in orbit -> [that job]; a new add-step into
+    /// c3d4 is checked against the task file it writes.
+    pub(super) fn nmk_queued_spec_jobs(
+        &self,
+        index: usize,
+        actor: &str,
+        planned: &[crate::nmk_model::NmkRequirement],
+        rel: &Path,
+    ) -> Result<Vec<super::spec::Job>, String> {
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
+        let mut jobs = Vec::new();
+        for draft in crate::nmk_replies::drafts_of(state, actor) {
+            let Action::Spec {
+                target,
+                edit,
+                created,
+            } = &draft.action
+            else {
+                continue;
+            };
+            let job = self
+                .nmk_spec_draft_job(index, actor, target, edit, created.as_ref(), planned)
+                .map_err(|error| {
+                    format!(
+                        "an earlier pending draft ({}) no longer applies: {error}; discard or redraft it first",
+                        draft.headline(state, nodes)
+                    )
+                })?;
+            if job.rel() == rel {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
+    }
 }

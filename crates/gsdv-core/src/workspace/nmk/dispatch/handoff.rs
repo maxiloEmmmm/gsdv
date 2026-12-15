@@ -21,7 +21,7 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> Reply {
         let text = text.trim();
-        let target = self.nmk_handoff_target(index, actor, node, text)?;
+        let target = self.nmk_handoff_target(index, actor, node, text, &[])?;
         // The node's graph ID and readable path, so the workspace N can name it to the user,
         // e.g. ("webapp#k7p2/m4q9", "webapp / 协同改造 / …").
         let (spec_id, path) = self
@@ -68,17 +68,23 @@ impl WorkspaceRuntime {
     /// The N a handoff of `actor` goes to, with the command's checks: a note, a node with its
     /// own N other than the sender, and a sender that may hand it over (the workspace N, or
     /// the N that created it and still owns it). Also the check of an unattended N's handoff
-    /// draft. Example: n-ws, "zettos-task#a1b2/c3d4" -> Ok("n-…-c3d4"); a task N naming a
-    /// step it did not create -> Err.
+    /// draft, which may name a node its own queued drafts will create (`planned`: created by
+    /// it, so it may hand it over). Example: n-ws, "zettos-task#a1b2/c3d4" -> Ok("n-…-c3d4"); a
+    /// task N naming a step it did not create -> Err; n-ws naming the step its add-step draft
+    /// creates -> Ok(that step's future N ID).
     pub(in crate::workspace::nmk) fn nmk_handoff_target(
         &self,
         index: usize,
         actor: &str,
         node: &str,
         text: &str,
+        planned: &[crate::nmk_model::NmkRequirement],
     ) -> Result<String, String> {
         if text.trim().is_empty() {
             return Err("handoff needs the note for the next N".into());
+        }
+        if let Some(mine) = crate::nmk_draft::planned_named(planned, node) {
+            return Ok(mine.id.clone());
         }
         let target = self.nmk_node_target(index, node)?;
         if target == WORKSPACE_N {

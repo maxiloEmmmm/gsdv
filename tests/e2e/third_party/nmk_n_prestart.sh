@@ -34,6 +34,12 @@
 # 3       After the user opened that N: no prepare note; its spec edit commits at once.
 # stale   India's drafted spec edit no longer applies (the user changed that text): its one
 #         `done` stops at it with the reason; the answer drafted after it stays queued.
+# load    A workflow load held (fixture seam) across done: after the spec commit nothing runs
+#         while the loaded head is older (journal `done_load` older); the amend runs only after
+#         a load has the commit (`has`).
+# ws      The unattended workspace N drafts add-task, add-step into that new task, a handoff of
+#         the new step and its answer; one done runs them in order under the drafted IDs and
+#         the new step's N receives the handoff.
 # Example: sh tests/e2e/third_party/nmk_n_prestart.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -152,6 +158,9 @@ end
 # Open an N's reply pane from the reply list and wait until the pane shows `text`.
 # Example: open_reply('Foxtrot', 'Pending · type done to send').
 def open_reply(label, text)
+  # Start from the top of the list (an earlier open may have scrolled it).
+  list = screen.lines.index { |line| line.include?('Awaiting reply') }
+  10.times { tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<64;3;#{list + 3}M") } if list
   4.times do
     # The list shows one page of rows: wheel down over it until the row is on screen.
     frame = until_true("reply row #{label}") do
@@ -339,7 +348,9 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{[bin, *host_path].join(':')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
          'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600',
-         'GSDV_NMK_CONNECT_TIMEOUT_SECS=6', 'GSDV_NMK_PROVIDER_RETRY_SECS=1']
+         'GSDV_NMK_CONNECT_TIMEOUT_SECS=6', 'GSDV_NMK_PROVIDER_RETRY_SECS=1',
+         # While this file exists a workflow load is held before it installs (row load).
+         "GSDV_WORKFLOW_LOAD_HOLD_FILE=#{@load_hold = File.join(root, 'load-hold')}"]
   launch(env)
   m1 = identity('m1')
   node_menu('Alpha', 'Start agent')
@@ -517,13 +528,34 @@ begin
   view = ok!(foxtrot, ['show'], 'show')
   awaiting = view['awaiting_user'].select { |item| item['kind'] == 'draft' }.map { |item| item['description'] }
   abort "FAIL show drafts #{view['drafts']} / awaiting_user #{awaiting}, expected #{labels}" unless view['drafts'] == labels && awaiting == labels
+  # load: a workflow load reads the spec branch and is held before it installs (fixture seam),
+  # so the load that comes in after done's spec commit is older than it. The amend must wait
+  # for a load that has the commit, however late: plan snapshots come from the loaded heads.
+  File.write(@load_hold, '')
+  # A user commit to the project page makes gsdv reload (on focus), and that load is held.
+  File.write(project + '/root.md', "# Desktop\n\n桌面端。\n")
+  git(@workspace, 'commit', '-q', '-am', 'describe the desktop project')
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[I")
+  until_true('no workflow load held before done') { File.exist?(@load_hold + '.held') }
   from = journal.size
-  row = type_done(foxtrot)
+  tmux('send-keys', '-l', '-t', 'np:0.0', 'done')
+  tmux('send-keys', '-t', 'np:0.0', 'Enter')
+  until_true('the spec draft did not commit') { journal.drop(from).any? { |r| r['ev'] == 'spec' && r['agent'] == foxtrot } }
+  sleep 3
+  held = journal.drop(from)
+  abort "FAIL drafts after the spec edit ran before a load had it: #{held}" if held.any? { |r| (r['ev'] == 'mail' && r['agent'] == 'm1') || (r['ev'] == 'done' && r['agent'] == foxtrot) }
+  abort "FAIL no older-load verdict while held: #{held.select { |r| r['ev'] == 'done_load' }}" unless held.any? { |r| r['ev'] == 'done_load' && r['agent'] == foxtrot && r['verdict'] == 'older' }
+  File.delete(@load_hold)
+  row = until_true('Foxtrot did not run done') { journal.drop(from).find { |r| r['ev'] == 'done' && r['agent'] == foxtrot } }
   ran = journal.drop(from)
   spec_at = ran.index { |r| r['ev'] == 'spec' && r['agent'] == foxtrot } or abort "FAIL no spec commit by done: #{ran}"
   amend_at = ran.index { |r| r['ev'] == 'mail' && r['agent'] == 'm1' && r['head'].to_s.start_with?('amend c4 plan 1') } or abort "FAIL no amend mail: #{ran}"
   done_at = ran.index(row)
-  abort "FAIL order spec #{spec_at} amend #{amend_at} done #{done_at}" unless spec_at < amend_at && amend_at < done_at
+  verdicts = ran.each_index.select { |i| ran[i]['ev'] == 'done_load' && ran[i]['agent'] == foxtrot }
+  has_at = verdicts.find { |i| ran[i]['verdict'] == 'has' } or abort "FAIL no load had the commit: #{verdicts.map { |i| ran[i] }}"
+  abort "FAIL order spec #{spec_at} has #{has_at} amend #{amend_at} done #{done_at}" unless spec_at < has_at && has_at < amend_at && amend_at < done_at
+  abort "FAIL the has verdict names another commit: #{ran[has_at]}" unless ran[has_at]['commit'] == ran[spec_at]['commit']
+  puts "PASS load: with a load held, done stops after the spec commit (verdicts #{verdicts.map { |i| ran[i]['verdict'] }.join(' → ')}); the amend runs only after a load has #{ran[spec_at]['commit'][0, 8]}"
   abort "FAIL done items #{row['items']}" unless row['items'] == labels.map { |label| "已发出 #{label}" } && row['kept'].empty?
   commit = ran[spec_at]['commit']
   until_true("Foxtrot drafts left #{registry.dig('drafts', foxtrot)}") { registry.dig('drafts', foxtrot).to_a.empty? }
@@ -574,6 +606,70 @@ begin
   abort "FAIL receipt lacks what is still queued: #{receipt}" unless receipt.include?("仍待发出") && receipt.include?(answer)
   tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
   puts "PASS stale: done stopped at the spec edit (#{stopped}); kept: #{row['kept'].join('；')}"
+
+  # ws: Foxtrot proposes a new task to the workspace N, which gsdv starts to prepare. Unattended,
+  # it drafts the whole flow: add-task, add-step into that new task, handoff of the new step,
+  # and its answer; each later draft names the node an earlier one will create. One done runs
+  # them in order and the handoff reaches the new step's N.
+  ws = 'n-ws'
+  fx = identity(foxtrot)
+  proposal = cli(fx, 'request', ws, '新建 task：导出（带一个导出按钮的 step）').fetch('decision_id')
+  received(ws, proposal)
+  File.write(File.join(root, 'task-export.md'), "# export\n\n导出相关的工作。\n")
+  File.write(File.join(root, 'step-export.md'), "点导出按钮的行为。\n\n### 需要验证如下\n#### 导出按钮 case\n点导出按钮，得到一份 CSV。\n")
+  new_task = drafted!(ws, ['spec', 'add-task', 'n-root-r001-p001', '--name', 'export', '--file', File.join(root, 'task-export.md')], 'add-task')
+  abort "FAIL add-task draft #{new_task}" unless new_task['created'] && new_task['node'] && new_task['draft'] == '改规格 desktop：新增 task「export」'
+  new_step = drafted!(ws, ['spec', 'add-step', new_task['node'], '--title', '导出按钮', '--file', File.join(root, 'step-export.md')], 'add-step into the drafted task')
+  step_n = new_step['node'] or abort "FAIL add-step draft #{new_step}"
+  abort "FAIL add-step draft #{new_step}" unless step_n.start_with?(new_task['node'] + '-') && new_step['draft'] == '改规格 export：新增 step「导出按钮」'
+  note = '背景：Foxtrot 要导出；下一步和用户定导出按钮的验收'
+  handoff = drafted!(ws, ['handoff', step_n, note], 'handoff of the drafted step')
+  abort "FAIL handoff draft #{handoff}" unless handoff['draft'] == "交接 导出按钮：#{note}"
+  # A new item gives the workspace N another turn budget for its answer.
+  seen = digests(ws).size
+  second_proposal = cli(fx, 'request', ws, '顺便：导出的文件名带日期').fetch('decision_id')
+  received(ws, second_proposal, seen)
+  ok!(ws, ['answer', proposal, '已建 task export 和它的 step 导出按钮，并已交接'], 'answer draft')
+  abort 'FAIL the workspace N wrote the spec before done' if git(@workspace, 'ls-tree', '-r', '--name-only', 'main').include?('task-export')
+  open_reply('Workspace workspace', 'Pending · type done to send 4 items in this order')
+  identity(ws)
+  pane = screen
+  ws_rows = ['1. 改规格 desktop：新增 task「export」', '2. 改规格 export：新增 step「导出按钮」', '3. 交接 导出按钮：', "4. 回答 #{proposal}（Foxtrot 请求："]
+  at = ws_rows.map { |text| pane.lines.index { |line| line.include?(text) } or abort "FAIL pending row #{text.inspect} missing:\n#{pane}" }
+  abort "FAIL pending rows out of order #{at}:\n#{pane}" unless at == at.sort
+  from = journal.size
+  row = type_done(ws)
+  ran = journal.drop(from)
+  abort "FAIL ws done #{row}" unless row['items'].size == 4 && row['items'].all? { |item| item.start_with?('已发出 ') } && row['kept'].empty?
+  specs = ran.each_index.select { |i| ran[i]['ev'] == 'spec' && ran[i]['agent'] == ws }
+  handoff_at = ran.index { |r| r['ev'] == 'handoff' && r['agent'] == ws && r['node'] == step_n } or abort "FAIL no handoff to #{step_n}: #{ran}"
+  abort "FAIL order specs #{specs} handoff #{handoff_at}" unless specs.size == 2 && specs.last < handoff_at
+  abort "FAIL task ID changed: #{ran[specs.first]}" unless ran[specs.first]['node'] == new_task['created']
+  abort "FAIL step ID changed: #{ran[specs.last]}" unless ran[specs.last]['node'] == new_step['created']
+  until_true("the answer to #{proposal} was not sent") { registry.dig('decisions', proposal, 'answer') == '已建 task export 和它的 step 导出按钮，并已交接' }
+  until_true("no handoff waits for #{step_n}") { registry.dig('handoffs', step_n).to_a.any? { |h| h['text'] == note } }
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  # The user selects the new task in the tree and opens its new step's N.
+  frame = until_true('the new task is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/export >_/) } }
+  y = frame.lines.index { |line| line.match?(/export >_/) }
+  x = frame.lines[y].index('export') + 2
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
+  # Click the `>_` after the step's title; a CJK character takes two terminal cells.
+  frame = until_true('the new step is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/导出按钮[^│]*>_/) } }
+  y = frame.lines.index { |line| line.match?(/导出按钮[^│]*>_/) }
+  line = frame.lines[y]
+  at = line.index('>_', line.index('导出按钮'))
+  wide = ->(char) { char.ord.between?(0x2E80, 0xA4CF) || char.ord.between?(0xAC00, 0xD7A3) || char.ord.between?(0xFF00, 0xFF60) }
+  x = line[0...at].each_char.sum { |char| wide.(char) ? 2 : 1 } + 1
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;#{x};#{y + 1}M\e[<0;#{x};#{y + 1}m")
+  digest = received(step_n, note)
+  # Back to the flow task, whose steps the rows below use.
+  tmux('send-keys', '-t', 'np:0.0', screen.include?('Typing is paused') ? 'Escape' : 'F7')
+  frame = until_true('the flow task is not in the tree') { text = screen; text if text.lines.any? { |line| line.match?(/^flow >_/) } }
+  y = frame.lines.index { |line| line.match?(/^flow >_/) }
+  tmux('send-keys', '-l', '-t', 'np:0.0', "\e[<0;2;#{y + 1}M\e[<0;2;#{y + 1}m")
+  shown('Charlie')
+  puts "PASS ws: the unattended workspace N drafted add-task #{new_task['created']}, add-step #{new_step['created']} into it, the handoff and its answer; one done ran them in order and the new step's N received: #{digest.lines.grep(/背景/).first.to_s.strip}"
 
   # 5. Saving the NMK settings stops every agent, three of them preparing: Echo, waiting behind
   # them, starts.

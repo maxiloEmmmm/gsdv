@@ -108,6 +108,9 @@ pub enum RuntimeEvent {
     /// One step of a `done` that ran in the background (a spec commit, a development
     /// submit's case check) finished; the next draft of that `done` runs.
     DoneStep(Box<done::DoneStep>),
+    /// A `done` compared the loaded spec head with the spec commit it made (git ancestry);
+    /// its next draft runs only once the load has the commit.
+    DoneLoadChecked(Box<done::DoneLoadChecked>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// Something that decides prepare starts changed in this workspace (a node stopped, a
@@ -388,6 +391,7 @@ impl WorkspaceRuntime {
             RuntimeEvent::SpecCreated(created) => self.nmk_spec_created(*created),
             RuntimeEvent::SpecDrafted(drafted) => self.nmk_spec_drafted(*drafted),
             RuntimeEvent::DoneStep(step) => self.nmk_done_stepped(*step),
+            RuntimeEvent::DoneLoadChecked(checked) => self.nmk_done_load_checked(*checked),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)

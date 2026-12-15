@@ -106,6 +106,13 @@ impl CheckboxProgress {
     }
 }
 
+/// The N ID of node `local` below the node of N `parent`: the one rule for project, task and
+/// step Ns, also for a node an N's queued draft will create.
+/// Example: ("n-root-r001-p001", "t002") -> "n-root-r001-p001-t002".
+pub fn child_n_id(parent: &str, local: &str) -> String {
+    format!("{parent}-{local}")
+}
+
 /// Project the loaded workflow tree in display order, e.g. repo/project/task/step -> five
 /// requirements: the workspace N `n-ws` first, then the repo under it. `repos` names each
 /// repository's graph prefix (`spec_id`), which also names the repo level in labels and paths,
@@ -167,7 +174,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
             completed: false,
         });
         for project in workflow_projects_for_display(repo) {
-            let project_id = format!("{repo_id}-{}", project.id);
+            let project_id = child_n_id(&repo_id, &project.id);
             let project_path = format!("{repo_name} / {}", project.label);
             let project_index = out.len();
             let mut project_progress = CheckboxProgress::default();
@@ -186,7 +193,7 @@ pub fn nmk_requirements(tree: &WorkflowTree, repos: &Repos) -> Vec<NmkRequiremen
                 completed: false,
             });
             for task in workflow_tasks_for_display(project) {
-                let task_id = format!("{project_id}-{}", task.id);
+                let task_id = child_n_id(&project_id, &task.id);
                 let task_path = format!("{project_path} / {}", task.label);
                 let task_index = out.len();
                 out.push(NmkRequirement {
@@ -226,7 +233,7 @@ fn append_steps(
     for step in workflow_steps_for_display(steps) {
         let progress = CheckboxProgress::from_checkbox(step.checkable.then_some(step.checked));
         out.push(NmkRequirement {
-            id: format!("{}-{}", task.id, step.id),
+            id: child_n_id(&task.id, &step.id),
             label: step.title.clone(),
             kind: WorkflowAgentTargetKind::Step,
             parent: Some(task.id.clone()),

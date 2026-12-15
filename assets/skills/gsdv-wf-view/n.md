@@ -39,7 +39,7 @@
 
 ## 准备轮次
 
-digest 以 `[NMK prepare]` 开头时，用户还没打开你，是 gsdv 先启动你为待处理项做准备。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户来之前它们一律不生效，只进入待发出（回复带 `"pending": true`）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
+digest 以 `[NMK prepare]` 开头时，用户还没打开你，是 gsdv 先启动你为待处理项做准备。读相关文档，逐项分析，把你提议的全部改动照常用命令做出来：`spec edit` / `spec add-*`、`amend`、`answer`（含你自己的待确认问题）、`accept` / `return`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`、`discard`。用户来之前它们一律不生效，只进入待发出（回复带 `"pending": true`）；`spec edit` 先按规格分支的现状核对，片段对不上当场报错。新建节点的草稿（`spec add-task` / `add-step` / `add-project`）回复里有它将来的 `node`（N 的 ID）和 `spec_id`：后面的草稿直接用它（往新 task 里 `add-step`、`handoff` 新 step），`done` 按同一个 ID 建。用户输入一次 `done`，gsdv 按待发出列表的顺序执行：规格修改最先，其次 `amend`（新 plan 的规格快照因此包含刚改的规格），再发消息与结论；某一项失败就停在那一项，它和后面的留在待发出，`[NMK done]` 写明哪些执行了、哪些没有。
 
 最后按下一节请用户确认。一次 `done` 就够：不要让用户先输入别的（例如先回一句「同步」、再输入 done）。用户打开你或在你这里输入之后，命令恢复立即生效，digest 也不再带这个开头。
 

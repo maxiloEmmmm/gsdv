@@ -34,8 +34,9 @@ const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动
 pub(super) enum Deferred {
     /// A draft to queue now.
     Draft(Action),
-    /// An authorized spec edit to check, then draft; with the node as the N wrote it.
-    Spec(super::spec::Job, String),
+    /// An authorized spec edit to check, then draft; with the node as the N wrote it and the
+    /// jobs of its spec drafts queued before it in the same repository (checked on top of them).
+    Spec(super::spec::Job, String, Vec<super::spec::Job>),
 }
 
 /// A spec command as (the node it names, the edit), or the command back when it is not one.
@@ -249,14 +250,19 @@ impl WorkspaceRuntime {
         if attended {
             return Ok(Err(command));
         }
+        // Nodes its queued drafts will create may be named already (a step into a new task, a
+        // handoff of a new step).
+        let state = &self.slots[index].data.nmk;
+        let planned = crate::nmk_draft::planned(state, actor, self.nmk_requirements(index));
         let command = match spec_command(command) {
             Ok((named, edit)) => {
-                let job = self.nmk_spec_job(index, SpecActor::Node(actor), &named, edit)?;
-                return Ok(Ok(Deferred::Spec(job, named)));
+                let job =
+                    self.nmk_spec_job(index, SpecActor::Node(actor), &named, edit, &planned)?;
+                let earlier = self.nmk_queued_spec_jobs(index, actor, &planned, job.rel())?;
+                return Ok(Ok(Deferred::Spec(job, named, earlier)));
             }
             Err(command) => command,
         };
-        let state = &self.slots[index].data.nmk;
         let local = |id: &str| {
             state
                 .decisions
@@ -275,7 +281,7 @@ impl WorkspaceRuntime {
                 Action::Notify { text, to }
             }
             Command::Handoff { node, text } => Action::Handoff {
-                node: self.nmk_handoff_target(index, actor, &node, &text)?,
+                node: self.nmk_handoff_target(index, actor, &node, &text, &planned)?,
                 text,
             },
             Command::HandoffWithdraw { node } => Action::HandoffWithdraw {

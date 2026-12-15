@@ -85,6 +85,8 @@ pub enum Handled {
         actor: String,
         /// The node as the N wrote it (kept for `init`).
         named: String,
+        /// Jobs of its spec drafts queued before it in the same repository, checked first.
+        earlier: Vec<super::spec::Job>,
     },
     /// Verify the committed cases before creating a development change.
     Submit(super::spec::SubmitJob),

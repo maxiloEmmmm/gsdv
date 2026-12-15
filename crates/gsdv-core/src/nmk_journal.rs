@@ -113,6 +113,9 @@ pub enum NmkEvent {
     /// One target of a hold that waits for several was done; the hold stays with the rest
     /// (change, block, done, left).
     WaitDone,
+    /// A `done` checked whether the loaded workflow has the spec commit it just made, before
+    /// the drafts after it run (agent, commit, loaded head, verdict).
+    DoneLoad,
     /// A provider failed an agent's turn; its messages are re-delivered after a backoff (O-21).
     ProviderRetry,
     /// A provider failed an N's own turn (nothing of gsdv's in it): nothing is re-sent, the
@@ -201,6 +204,7 @@ impl NmkEvent {
             Self::Request => "request",
             Self::AutoContinue => "auto_continue",
             Self::WaitDone => "wait_done",
+            Self::DoneLoad => "done_load",
             Self::ProviderRetry => "provider_retry",
             Self::ProviderFailed => "provider_failed",
             Self::TurnCheck => "turn_check",
