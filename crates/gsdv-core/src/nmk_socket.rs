@@ -287,6 +287,18 @@ pub enum Command {
         #[serde(default)]
         user: bool,
     },
+    /// M: one of gsdv's own holds on its change (a held Suite run, landing, or a K that did not
+    /// connect) can only clear after other changes or decisions: gsdv redoes the held action
+    /// once they are all done; held again, it is the user's with the new reason.
+    BlockHold {
+        /// Change whose action gsdv holds, e.g. "c12".
+        change_id: String,
+        /// The held action: "suite", "land", "ready" or "ready:k3" (a change with several Ks
+        /// not ready), e.g. "suite".
+        hold: String,
+        /// `--wait`: changes or decisions it waits for, e.g. ["c2"]; replaces earlier ones.
+        waits: Vec<String>,
+    },
     /// M -> own K, or K -> peer K: a note copied to the ledger; M is not woken.
     Tell {
         /// Receiving K.
@@ -315,6 +327,15 @@ pub enum Command {
         change_id: String,
         /// Current assignment plan.
         plan: u64,
+    },
+    /// N: a pending decision addressed to it can only be answered after other changes or
+    /// decisions (e.g. it forwarded a request and waits for its answer): it leaves the user's
+    /// list until all are done, then comes back with their outcomes.
+    DependDecision {
+        /// The decision addressed to the caller, e.g. "d40".
+        decision_id: String,
+        /// Changes or decisions it waits for, e.g. ["d46"]; replaces earlier ones.
+        waits: Vec<String>,
     },
     /// K: run the current step Suites against the committed assignment branch.
     Run {
@@ -380,6 +401,10 @@ N (requirement):
   gsdv nmk request NODE TEXT                   ask the N of another document (仓库名#id | 仓库名 | N ID) to change
                                                it (n-ws: ask the workspace N to create a node);
                                                the answer comes back to you
+  gsdv nmk depend ID... --decision DECISION    a pending decision to you that can only be answered
+                                               after IDs (open changes / pending decisions): it leaves
+                                               the user's list and comes back with their outcomes once
+                                               all landed / were answered or withdrawn; again replaces
   gsdv nmk accept CHANGE ROUND
   gsdv nmk return CHANGE ROUND FEEDBACK
   gsdv nmk answer DECISION TEXT
@@ -409,6 +434,11 @@ M (manager):
                                                user releases it. One of them is required; REASON is for
                                                people only. A shared device or environment is a lease,
                                                not a block
+  gsdv nmk block CHANGE --hold suite|land|ready[:K] --wait ID...
+                                               gsdv's own hold on CHANGE (held Suite run, landing, K
+                                               not ready) that only clears after IDs: not the user's
+                                               until then; gsdv redoes it once when all are done, held
+                                               again it is the user's with the new reason
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
@@ -742,6 +772,22 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["await", change] => Command::Await {
             change_id: text(change),
         },
+        ["block", change, "--hold", hold, rest @ ..] => {
+            let (waits, other) = repeated(rest, "--wait");
+            if !other.is_empty() || waits.is_empty() {
+                bail!(
+                    "block CHANGE --hold ACTION takes one or more --wait ID and nothing else (got {rest:?})"
+                );
+            }
+            Command::BlockHold {
+                change_id: text(change),
+                hold: text(hold),
+                waits: waits.into_iter().map(text).collect(),
+            }
+        }
+        ["block", _, _, rest @ ..] if rest.contains(&"--hold") => bail!(
+            "block --hold takes no REASON: the held action keeps gsdv's reason. Use `block CHANGE --hold suite|land|ready[:K] --wait ID...`"
+        ),
         ["block", change, reason, rest @ ..] => {
             let (user, rest) = switch(rest, "--user");
             // `--wait` repeats, one change or decision each.
@@ -774,6 +820,33 @@ fn parse(args: &[&str]) -> Result<Command> {
             text: text(body),
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
+        ["depend", rest @ ..] if rest.contains(&"--decision") => {
+            let at = rest
+                .iter()
+                .position(|word| *word == "--decision")
+                .unwrap_or_default();
+            let decision = rest
+                .get(at + 1)
+                .filter(|word| !word.starts_with("--"))
+                .context("--decision DECISION is required")?;
+            let waits: Vec<String> = rest[..at]
+                .iter()
+                .chain(rest.get(at + 2..).unwrap_or_default())
+                .map(|word| text(word))
+                .collect();
+            if let Some(flag) = waits.iter().find(|word| word.starts_with("--")) {
+                bail!(
+                    "unexpected flag {flag}: depend ID... --decision DECISION takes no other flags"
+                );
+            }
+            if waits.is_empty() {
+                bail!("depend --decision needs at least one ID it waits for");
+            }
+            Command::DependDecision {
+                decision_id: text(decision),
+                waits,
+            }
+        }
         ["depend", fix, rest @ ..] => {
             let options = flags(rest, &["--change", "--plan"])?;
             Command::Depend {

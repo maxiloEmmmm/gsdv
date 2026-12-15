@@ -38,13 +38,18 @@ pub enum AwaitingItem<'a> {
 
 /// Every item awaiting the user, as (source N, item), in ledger order. Holds that wait for
 /// changes or decisions go on by themselves and are not here (their K card and tree row show
-/// the wait). Example: d3 to n-a, a `--user` hold on n-b's c5, `block --wait c2` on n-c's c6
-/// -> [("n-a", d3), ("n-b", c5 hold)].
+/// the wait); neither is a decision whose N waits for something before the user can answer it
+/// (`depend … --decision`) until all of that is done. Example: d3 to n-a, a `--user` hold on
+/// n-b's c5, `block --wait c2` on n-c's c6, d4 to n-a waiting for d5 -> [("n-a", d3), ("n-b",
+/// c5 hold)].
 pub fn awaiting_user(state: &NmkState) -> impl Iterator<Item = (&str, AwaitingItem<'_>)> {
     state
         .decisions
         .iter()
-        .filter(|(_, decision)| state.decision_pending(decision))
+        .filter(|(_, decision)| {
+            state.decision_pending(decision)
+                && crate::nmk_block::left(&decision.waits_for, state).is_empty()
+        })
         .map(|(id, decision)| {
             (
                 decision.source_n.as_str(),
@@ -192,7 +197,7 @@ impl<'a> AwaitingItem<'a> {
     /// question (it asked it). Example: Review("c4") -> Some("delivery c4 round 1 from m1 …").
     pub fn message(&self, state: &NmkState) -> Option<MailEntry> {
         match self {
-            Self::Decision(id, decision) => crate::nmk_digest::decision_entry(id, decision),
+            Self::Decision(id, decision) => crate::nmk_digest::decision_entry(id, decision, state),
             Self::Review(id, review) => {
                 let manager = state.changes.get(*id).map_or("", |c| c.manager.as_str());
                 Some(crate::nmk_digest::review_entry(

@@ -126,10 +126,11 @@ impl WorkspaceRuntime {
         let Some(run) = change.suite.clone() else {
             return;
         };
+        // A spent wait (all its targets done) is a redo in progress, also after a restart.
         if change
             .blocks
             .held(&BlockedAction::Suite)
-            .is_some_and(|block| !view.continuing.contains(&block.id))
+            .is_some_and(|block| !view.continuing.contains(&block.id) && !block.spent(state))
             || view.suites_live.contains(change_id)
         {
             return;

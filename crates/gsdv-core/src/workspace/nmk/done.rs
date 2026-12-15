@@ -247,6 +247,9 @@ impl WorkspaceRuntime {
                 .nmk_start_task_steps(index, actor, actor, parts)
                 .map(|_| ()),
             Action::Discard { target } => ignore(self.nmk_discard(index, actor, &target)),
+            Action::Depend { decision, waits } => {
+                ignore(self.nmk_depend_decision(index, actor, &decision, &waits))
+            }
             Action::Submit {
                 kind: NmkTaskKind::Development,
                 ..

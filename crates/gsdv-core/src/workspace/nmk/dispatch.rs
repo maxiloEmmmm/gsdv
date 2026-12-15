@@ -11,6 +11,7 @@ mod request;
 mod show;
 mod steps;
 mod target;
+pub(super) mod wait;
 
 use super::draft::Action;
 use super::result::Handled;
@@ -87,36 +88,7 @@ fn block_targets(
         }
         _ => {}
     }
-    let mut targets = Vec::new();
-    for id in waits {
-        if id == held {
-            return Err(format!(
-                "--wait {id}: a hold cannot wait for its own change. {HOW}"
-            ));
-        }
-        let target = match state.wait_target(id) {
-            Some(target) => target,
-            None if state.workers.contains_key(id) => {
-                let works = match state.active_assignment(id) {
-                    Some(change) => format!("its open change is {change} (--wait {change})"),
-                    None => "it has no open change".to_owned(),
-                };
-                return Err(format!(
-                    "--wait {id}: {id} is a K, not a change; {works}. {HOW}"
-                ));
-            }
-            None => {
-                return Err(format!(
-                    "--wait {id}: {}; nothing is left to wait for. {HOW}",
-                    state.wait_refusal(id)
-                ));
-            }
-        };
-        if !targets.contains(&target) {
-            targets.push(target);
-        }
-    }
-    Ok(targets)
+    wait::wait_targets(state, &WaitTarget::Change(held.to_owned()), waits, HOW)
 }
 
 impl WorkspaceRuntime {
@@ -534,6 +506,14 @@ impl WorkspaceRuntime {
                     json!({"change_id":change_id,"held":agent,"waits_for":waits,"user":user,"next":next}),
                 )
             }
+            Command::BlockHold {
+                change_id,
+                hold,
+                waits,
+            } => self.nmk_block_hold(index, actor, &change_id, &hold, &waits),
+            Command::DependDecision { decision_id, waits } => {
+                self.nmk_depend_decision(index, actor, &decision_id, &waits)
+            }
             Command::Tell {
                 to,
                 text,
@@ -573,6 +553,13 @@ impl WorkspaceRuntime {
                 let target = state
                     .wait_target(&fix)
                     .ok_or_else(|| state.wait_refusal(&fix))?;
+                // The one cycle check of the wait graph (a change waits for its holds' targets).
+                wait::cycle_refusal(
+                    state,
+                    &WaitTarget::Change(change_id.clone()),
+                    std::slice::from_ref(&target),
+                    "End this turn and ask M (`gsdv nmk ask`) how to break it.",
+                )?;
                 let action = crate::nmk_block::BlockedAction::Work {
                     agent: actor.to_owned(),
                 };
@@ -1391,7 +1378,8 @@ impl WorkspaceRuntime {
         let decision = &self.slots[index].data.nmk.decisions[id];
         let source = decision.source_n.clone();
         // Same text as N's catch-up digest, so a question reaches N exactly once.
-        if let Some(entry) = crate::nmk_digest::decision_entry(id, decision) {
+        let state = &self.slots[index].data.nmk;
+        if let Some(entry) = crate::nmk_digest::decision_entry(id, decision, state) {
             self.nmk_notify(index, &source, Some(actor), entry);
         }
         self.mark_nmk_topology_dirty(index);

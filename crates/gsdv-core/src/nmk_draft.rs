@@ -23,7 +23,7 @@ pub struct Draft {
 /// others are what an N the user has not come to yet does at once otherwise (spec writes,
 /// messages, withdrawals, starts, submits, discards): they wait here until the user's `done`.
 ///
-/// A new kind (e.g. an N's `depend … --decision dX`) is one variant here plus its arms in
+/// A new kind (e.g. `Depend`, an N's `depend … --decision dX`) is one variant here plus its arms in
 /// this file (`key`, `target`, `phase` — messages and verdicts by default — `headline` with
 /// one line function, `details`, `validate`), one arm in
 /// `WorkspaceRuntime::nmk_unattended_draft` (what the command becomes) and one in
@@ -121,6 +121,15 @@ pub enum Action {
     Discard {
         /// The target the N named, e.g. "c84".
         target: String,
+    },
+    /// `depend ID... --decision DECISION`: keep a decision addressed to the N out of the user's
+    /// list until the targets are done (it hides a question from the user, so it acts on the
+    /// user's behalf).
+    Depend {
+        /// The decision addressed to the N, e.g. "d40".
+        decision: String,
+        /// The changes or decisions it waits for, as the N gave them, e.g. ["d46"].
+        waits: Vec<String>,
     },
 }
 
@@ -249,6 +258,8 @@ pub enum Key<'a> {
     Submit(NmkTaskKind),
     /// Dropping one target's drafts.
     Discard(&'a str),
+    /// The waits attached to one decision (a later `depend --decision` replaces them).
+    Wait(&'a str),
 }
 
 /// An N's drafts in the order one `done` runs them: discards, spec writes, plan changes
@@ -464,6 +475,26 @@ fn submit_line(kind: NmkTaskKind, text: &str) -> String {
     format!("提交 {kind}：{}", first_line(text))
 }
 
+/// A wait attached to a decision, worded by gsdv from the ledger (which ID is a change).
+/// Example: ("d40", ["d46"]) -> "挂等待 d40：等 d46 答复"; ("d3", ["c1"]) -> "挂等待 d3：等 c1 合入".
+fn depend_line(state: &NmkState, decision: &str, waits: &[String]) -> String {
+    use crate::nmk_block::WaitTarget;
+    let targets: Vec<WaitTarget> = waits
+        .iter()
+        .map(|id| {
+            if state.changes.contains_key(id) {
+                WaitTarget::Change(id.clone())
+            } else {
+                WaitTarget::Decision(id.clone())
+            }
+        })
+        .collect();
+    format!(
+        "挂等待 {decision}：{}",
+        crate::nmk_block::wait_reason(&targets)
+    )
+}
+
 /// A discard. Example: "c84" -> "放弃 c84 的待发出项".
 fn discard_line(target: &str) -> String {
     format!("放弃 {target} 的待发出项")
@@ -483,6 +514,7 @@ impl Action {
             Self::StartSteps { .. } => Key::StartSteps,
             Self::Submit { kind, .. } => Key::Submit(*kind),
             Self::Discard { target } => Key::Discard(target),
+            Self::Depend { decision, .. } => Key::Wait(decision),
             Self::Spec { .. } | Self::Request { .. } | Self::Notify { .. } => return None,
         })
     }
@@ -492,7 +524,9 @@ impl Action {
     pub fn target(&self) -> &str {
         match self {
             Self::Review { change, .. } | Self::Amend { change, .. } => change,
-            Self::Answer { decision, .. } | Self::Withdraw { decision, .. } => decision,
+            Self::Answer { decision, .. }
+            | Self::Withdraw { decision, .. }
+            | Self::Depend { decision, .. } => decision,
             Self::Spec { target, .. } | Self::Discard { target } => target,
             Self::Request { node, .. }
             | Self::Handoff { node, .. }
@@ -535,6 +569,7 @@ impl Action {
             Self::StartSteps { parts } => start_steps_line(*parts),
             Self::Submit { kind, text } => submit_line(*kind, text),
             Self::Discard { target } => discard_line(target),
+            Self::Depend { decision, waits } => depend_line(state, decision, waits),
         }
     }
 
@@ -579,7 +614,8 @@ impl Action {
             Self::Review { feedback: None, .. }
             | Self::HandoffWithdraw { .. }
             | Self::StartSteps { .. }
-            | Self::Discard { .. } => String::new(),
+            | Self::Discard { .. }
+            | Self::Depend { .. } => String::new(),
         }
     }
 
@@ -661,6 +697,17 @@ impl Action {
                 let found = state.decisions.get(decision).ok_or("Unknown decision")?;
                 if !found.pending() || reason.trim().is_empty() {
                     return Err("withdraw needs your pending decision and a reason".into());
+                }
+            }
+            // Who may attach and whether it is still open; `done` checks the targets (open,
+            // not itself, no cycle) with the command itself.
+            Self::Depend { decision, waits } => {
+                let found = state.decisions.get(decision).ok_or("Unknown decision")?;
+                if found.source_n != actor || !state.decision_pending(found) || waits.is_empty() {
+                    return Err(
+                        "depend --decision needs a pending decision addressed to you and the IDs it waits for"
+                            .into(),
+                    );
                 }
             }
             Self::Request { text, .. }
