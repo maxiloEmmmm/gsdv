@@ -220,7 +220,11 @@ begin
   facts = JSON.parse(File.read(File.join(@providers, Digest::SHA256.hexdigest('n-ws') + '.json')))
   prompt = facts['argv'].to_s
   abort 'workspace N prompt lacks the repository list' unless prompt.include?('svc-c · svc-c · 无 spec') && prompt.include?('Scope: workspace')
-  abort 'workspace N prompt lacks its n.md section' unless prompt.include?('## 工作区 N') && !prompt.include?('## 验收')
+  # The workspace N gets n.md's workspace section, not the step N's 验收 section (a heading line;
+  # the same words may appear inside prose, e.g. an example heading like `## 验收范围`).
+  # The recorded argv escapes newlines (once or more): turn every `\\…n` back into a line break.
+  headings = facts['argv'].to_s.gsub(/\\+n/, "\n").lines.map(&:strip)
+  abort 'workspace N prompt lacks its n.md section' unless headings.include?('## 工作区 N') && !headings.include?('## 验收')
   task_n = 'n-root-r001-p001-t001'
   ok, reply = invoke('n-ws', 'handoff', 'orbitws#p001/t001', '背景：后端已在 svc-b 完成；下一步和用户定前端验收')
   abort "handoff failed: #{reply}" unless ok && reply['node'] == task_n && reply['delivered'] != 'now'
