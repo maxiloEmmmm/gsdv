@@ -18,12 +18,17 @@
 #     c2 合入时放行（单目标对照）。
 # r8  depend c1、depend c2、depend c1：一个列表两项；c1 后还剩 c2，c2 后放行。
 # r9  M 自己的阻塞（不带 --worker）等 c1、c2：两者都合入后放行 M。
-# r10 c1 合入后重启 gsdv：列表原样持久化（各剩一项）；重启后 c2 合入照常放行。
-# r11 手动出口：TUI 里等待项只在它的 N 还有别的待处理项、回复面板打开时列出，可单独点 [Continue] 放行（c4）。
+# r10 c1 合入后重启 gsdv：列表原样持久化（各剩一项）；重启后 c2 合入照常放行（c4 也在其中）。
+# r11 等用户的事项只有一个来源：合包 N 的回复面板（TUI 终端上方的阻塞列表）列出 --user 阻塞 c5 与 [Continue]，
+#     不列等 c2 的 c4（没有 [Continue]）；N 的 `show` 的 awaiting_user 恰好是回复列表里它的事项
+#     （决策 d1、d2，阻塞项 c5，草稿 amend c6；条数等于回复标签上的计数），不含 c4。
 # r12 --user 阻塞（c5）：在回复列表里，标签「c5 m1 需要你：…」，点 [Continue] 放行，M 收到用户放行。
 # r13 旧格式（waits_for 为单个对象）的 store：gsdv 报 store 不可读，不覆盖文件。
 # r14 N 改 step 时 spec edit 的 note：K 还被挡着时 d1 的答复「将随放行到 K」，放行后「已经到 K」。
 # r15 N 预备启动：没被打开过的 N 唯一的事项是等待项时不启动；同一个 N 有 --user 阻塞时 gsdv 为它预备启动。
+# r16 交付 c2 时，组件乙 N 的 `show` 的 awaiting_user 是它的待验收（review c2）。
+# r17 重启：gsdv 停着时台账里多了一条 --user 阻塞（入口 N 唯一的事项）；重启后 gsdv 为入口 N 预备启动，
+#     它的 digest 里恰好一次带这条阻塞的说明（与在线投递同一文本：标签 + 「It is in your pending list」）。
 # 台账只存给阻塞项的全部目标（waits_for 不缩短）；还剩哪些按台账算（脚本里的 left 同样算）。
 # NMK_BW_KEEP=1 失败时保留现场。示例：sh tests/e2e/third_party/nmk_block_wait.sh [gsdv 二进制]
 set -eu
@@ -50,11 +55,15 @@ EXPECT = {
   r8: {after_three: [{'change' => 'c1'}, {'change' => 'c2'}], after_c1: [{'change' => 'c2'}], released: true},
   r9: {left_after_c1: [{'change' => 'c2'}], released: true, m_note: true},
   r10: {persisted: true, released_after_restart: true},
-  r11: {listed_with_continue: true, released: true, journal_continue: true},
+  r11: {user_hold_listed_with_continue: true, waiting_hold_listed: false,
+        awaiting_kinds: %w[decision decision hold draft], awaiting_ids_start: %w[d1 d2], hold_change: 'c5',
+        waiting_in_awaiting: false, count_matches_reply_tab: true},
   r12: {in_reply_list: true, label: true, released: true, m_note: true},
   r13: {banner: true, file_kept: true},
   r14: {held_says_coming: true, released_says_arrived: true},
   r15: {waiting_only_prepared: false, user_block_prepared: true, waiting_still_held: true},
+  r16: {awaiting: [['review', 'c2']]},
+  r17: {prepared: true, notice_once: true, same_text_as_online: true},
 }.freeze
 
 # 打印屏幕并结束（NMK_BW_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -246,6 +255,18 @@ def reply_tab?(line, node)
   end
 end
 
+# 回复列表里这个节点的标签页上的计数（没有标签页时 nil）。示例：reply_count('合包') -> 4。
+def reply_count(node)
+  screen.lines.each do |line|
+    line.split('│').each do |cell|
+      title = cell.strip.sub(/\s+\d+\z/, '')
+      next if title == cell.strip
+      return cell.strip[/\d+\z/].to_i if title == node || title.end_with?(" / #{node}")
+    end
+  end
+  nil
+end
+
 # 回复列表里有没有这个节点的标签页。示例：in_reply_list?('入口') -> false。
 def in_reply_list?(node)
   screen.lines.any? { |line| reply_tab?(line, node) }
@@ -379,7 +400,8 @@ def launch
   until_true('git check still running') { !screen.include?('Checking git') }
 end
 
-# 用 Ctrl+Q 退出 gsdv（台账落盘），删掉旧的 agent 环境记录，再启动。示例：restart。
+# 用 Ctrl+Q 退出 gsdv（台账落盘），删掉旧的 agent 环境记录，再启动；带块时在 gsdv 停着的时候
+# 先执行它（例如改台账）。示例：restart；restart { edit_store }。
 def restart
   pid = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{pane_pid}').to_i
   tmux('send-keys', '-t', 'nmk:0.0', 'C-q')
@@ -391,6 +413,7 @@ def restart
   end
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
+  yield if block_given?
   launch
 end
 
@@ -529,19 +552,25 @@ begin
   sleep 1.5
   back = work_block('c10', 'm1')
 
-  # r11 / r12. c4 是等待项（不是待处理项），c5 是用户阻塞；合包 N 还有 d1 等待处理，回复面板列出它的全部阻塞项。
+  # r11 / r12. c4 是等待项（不是等用户的事项），c5 是用户阻塞；合包 N 另有 d1、d2 与一条草稿（amend c6）。
   cli(m1, 'block', 'c5', '请把测试设备接到构建机', '--user')
-  open_reply('合包') { |text| text.include?('c5 m1 需要你：请把测试设备接到构建机') && text.include?('c4 m1 等 c2 合入') }
+  drafted = cli(pack, 'amend', 'c6', '合包配置改为按平台分目录')
+  fail("amend c6 did not draft: #{drafted}") unless drafted['pending']
+  open_reply('合包') { |text| text.include?('c5 m1 需要你：请把测试设备接到构建机') && text.include?('Pending · type done to send') }
+  sleep 1
   pane = screen
-  rows = journal.size
-  click_continue('c4 m1 等 c2 合入')
-  until_true('c4 hold not released by [Continue]') { work_block('c4', 'm1').nil? }
-  continued = journal.drop(rows).select { |row| row['ev'] == 'continue' && row['change'] == 'c4' }
-  judge(:r11, {listed_with_continue: pane.lines.any? { |line| line.include?('c4 m1 等 c2 合入') && line.include?('[Continue]') },
-               released: work_block('c4', 'm1').nil?, journal_continue: !continued.empty?},
-        ['回复面板（合包 N 另有 d1、d2 与 c5 待处理时）:', *pane.lines.grep(/c4 m1|c5 m1|Blocked/).map { |line| "| #{line.rstrip}" },
-         "journal: #{continued.to_json}",
-         'TUI 只在该 N 有别的待处理项时打开回复面板（has_pending）；GUI 的 N 终端视图总是列出它的阻塞项与 [Continue]'])
+  awaiting = cli(pack, 'show').fetch('awaiting_user')
+  hold = awaiting.find { |item| item['kind'] == 'hold' }.to_h
+  judge(:r11, {user_hold_listed_with_continue: pane.lines.any? { |line| line.include?('c5 m1 需要你：') && line.include?('[Continue]') },
+               waiting_hold_listed: pane.include?('c4 m1'),
+               awaiting_kinds: awaiting.map { |item| item['kind'] }, awaiting_ids_start: awaiting.first(2).map { |item| item['id'] },
+               hold_change: hold['change'], waiting_in_awaiting: awaiting.any? { |item| item['change'] == 'c4' },
+               count_matches_reply_tab: reply_count('合包') == awaiting.size},
+        ['回复面板（合包 N）:', *pane.lines.grep(/c4 m1|c5 m1|Blocked|Pending|合包/).map { |line| "| #{line.rstrip}" },
+         "show awaiting_user: #{awaiting.to_json}", "reply tab count: #{reply_count('合包')}",
+         "c4 still held: #{work_block('c4', 'm1').to_json}"])
+  cli(pack, 'discard', 'c6')
+  until_true('the amend draft was not discarded') { registry.dig('drafts', pack_n).to_a.empty? }
   listed = in_reply_list?('合包')
   label_row = screen.lines.find { |line| line.include?('c5 m1 需要你：请把测试设备接到构建机') }
   click_continue('c5 m1 需要你：')
@@ -554,6 +583,10 @@ begin
   # 交付 c1、c2（c2 停在待验收，等重启之后再合入）。
   deliver(k['c1'], 'c1', 'alpha.txt', sources['alph01'])
   deliver(k['c2'], 'c2', 'beta.txt', sources['beta01'])
+  # r16：组件乙 N 唯一等用户的事项是 c2 的待验收。
+  beta_awaiting = cli(identity(sources['beta01']), 'show').fetch('awaiting_user')
+  judge(:r16, {awaiting: beta_awaiting.map { |item| [item['kind'], item['id']] }},
+        ["show awaiting_user of #{sources['beta01']}: #{beta_awaiting.to_json}"])
 
   # r2 / r5（前半）/ r8（前半）/ r9（前半）：c1 合入。
   watched = [ke, workers['c6'], workers['c7'], 'm1', entry_n]
@@ -606,13 +639,13 @@ begin
   user_opens('组件乙')
   drafted = cli(identity(beta_n), 'accept', 'c2', '1')
   fail("accept c2: #{drafted}") unless drafted['pending']
-  holds = %w[c3 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
+  holds = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
   holds_left = holds.transform_values { |b| b.to_a.map { |x| left(x) } }
   c7_after_c1 = left(work_block('c7', workers['c7']))
   c9_after_c1 = left(work_block('c9', 'm1'))
   c10_touched = journal.any? { |row| row['ev'] == 'wait_done' && row['change'] == 'c10' }
   restart
-  persisted = %w[c3 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
+  persisted = %w[c3 c4 c6 c7 c9 c10].to_h { |c| [c, registry.dig('changes', c, 'blocks')] }
   persisted_left = persisted.transform_values { |b| b.to_a.map { |x| left(x) } }
   m1 = identity('m1')
 
@@ -620,9 +653,9 @@ begin
   rows = journal.size
   confirm_done('组件乙', beta_n)
   until_true('c2 did not land', 60) { registry.dig('changes', 'c2', 'landed_at') }
-  until_true('holds waiting for c2 were not released', 60) { %w[c3 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
+  until_true('holds waiting for c2 were not released', 60) { %w[c3 c4 c6 c7 c9 c10].all? { |c| registry.dig('changes', c, 'blocks').to_a.empty? } }
   auto = journal.drop(rows).select { |row| row['ev'] == 'auto_continue' }
-  judge(:r10, {persisted: persisted == holds && persisted_left == holds_left && holds_left.values.flatten.uniq == [{'change' => 'c2'}], released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c6 c7 c9]},
+  judge(:r10, {persisted: persisted == holds && persisted_left == holds_left && holds_left.values.flatten.uniq == [{'change' => 'c2'}], released_after_restart: auto.map { |row| row['change'] }.sort == %w[c10 c3 c4 c6 c7 c9]},
         ["before restart: stored #{holds.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{holds_left.to_json}",
          "after restart:  stored #{persisted.transform_values { |b| b.to_a.map { |x| x['waits_for'] } }.to_json}, left #{persisted_left.to_json}",
          "auto_continue after c2 landed: #{auto.map { |row| row['change'] }.to_json}"])
@@ -660,6 +693,28 @@ begin
   m9 = received('m1', 'gsdv released the hold on c9', 60)
   judge(:r9, {left_after_c1: c9_after_c1, released: work_block('c9', 'm1').nil?, m_note: !m9.nil?},
         ["m1 note: #{m9.lines.grep(/c9/).first.to_s.strip}"])
+
+  # r17. gsdv 停着时台账里多了 m1 在 c3 上的一条 --user 阻塞：入口 N 唯一等用户的事项，
+  # 只在台账里（信箱随进程消失）。重启后它出现在入口 N 的启动补发里，gsdv 为它预备启动。
+  hold_reason = '重启后请确认入口图标'
+  rows_before = nil
+  restart do
+    data = JSON.parse(File.read(@store))
+    data['workspaces'][0]['nmk']['changes']['c3']['blocks'] = [
+      {'id' => 4242, 'action' => {'work' => {'agent' => 'm1'}}, 'reason' => hold_reason, 'since' => 0, 'user' => true}
+    ]
+    File.write(@store, data.to_json)
+    rows_before = journal.size
+  end
+  prepared17 = until_true('entry N was not prepared for the hold after the restart', 60) do
+    journal.drop(rows_before).find { |row| row['ev'] == 'prepare' && row['agent'] == entry_n && row['state'] == 'started' }
+  end
+  notice = received(entry_n, "c3 m1 需要你：#{hold_reason}", 60)
+  sleep 4
+  notices = digests(entry_n).sum { |digest| digest.scan("c3 m1 需要你：#{hold_reason}").size }
+  judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
+               same_text_as_online: notice.include?("c3 m1 需要你：#{hold_reason}\nIt is in your pending list: only the user can clear it")},
+        ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
 
   # r13. 旧格式的 store：waits_for 是单个对象。

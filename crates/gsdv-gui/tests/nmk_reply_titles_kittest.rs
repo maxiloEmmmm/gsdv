@@ -1,6 +1,8 @@
 //! GUI E2E (component): the NMK "Awaiting reply" list names each N by its node and only the
 //! ancestors that tell it apart from same-named Ns (two clones with the same project and task
-//! names), cuts a title that does not fit at its start, and shows the full path on hover.
+//! names), keeps a node label holding " / " whole, names the workspace N as the tree does
+//! ("Workspace <dir>", apart from a repo of the same name), cuts a title that does not fit at its
+//! start, and shows the full path on hover.
 
 use egui_kittest::Harness;
 use gsdv_core::data::{AppLanguage, WorkflowAgentTargetKind};
@@ -12,9 +14,13 @@ use std::path::PathBuf;
 
 /// A lone step whose name fits the wide list but not the narrow one.
 const LONG: &str = "regenerate-all-thumbnails-after-resume";
+/// A lone step whose label holds the path separator.
+const SLASHED: &str = "输入 / 输出格式";
 
-/// Wide list: lone step -> its name, the workspace N -> its label, the same step in two repos ->
-/// "repo / … / 解析配置", the same step in two tasks -> "task / 验收用例"; hovering an
+/// Wide list: lone step -> its name (a label "输入 / 输出格式" stays whole), the workspace N of
+/// a directory named like the repo "ws" -> "Workspace ws" and that repo N -> "ws", the same
+/// step in two repos -> "repo / … / 解析配置", the same step in two
+/// tasks -> "task / 验收用例"; hovering an
 /// abbreviated title (any step, it drops its ancestors) shows its full path, the workspace N's
 /// title shows none. Narrow list: the long lone title reads "…" plus its end
 /// and its hover shows the full path.
@@ -33,7 +39,9 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
             "d3": decision("n-z-p-api-s2", 3),
             "d4": decision("n-z-p-app-s3", 4),
             "d5": decision("n-t-p-api-s2", 5),
-            "d6": decision("n-ws", 6)
+            "d6": decision("n-ws", 6),
+            "d7": decision("n-w", 7),
+            "d8": decision("n-z-p-app-s4", 8)
         }
     }))
     .expect("ledger");
@@ -41,7 +49,8 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
     let facts = gsdv_core::workspace::nmk::SpecFacts::default();
     let build = |width: f32| {
         Harness::builder()
-            .with_size(egui::vec2(width, 900.0))
+            // Tall enough that all eight reply rows fit the list without scrolling.
+            .with_size(egui::vec2(width, 1400.0))
             .with_accessibility_check(false)
             // The default test fonts have no CJK glyphs; the laid-out text is what is checked.
             .allow_missing_glyphs()
@@ -71,7 +80,9 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
         "task-api / 验收用例",
         "task-app / 验收用例",
         LONG,
+        "Workspace ws",
         "ws",
+        SLASHED,
     ] {
         let row = format!("{title}  (1)");
         assert!(
@@ -95,11 +106,23 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
     wide.run_steps(4);
     let rows = painted_rows(&wide);
     assert!(rows.iter().any(|(text, _)| *text == long_full), "{rows:?}");
-    // The workspace N's title is its whole path: no tip.
-    wide.hover_at(row_rect(&rows, "ws  (1)").center());
+    // A label holding " / " is one segment: its tip is its ancestry plus the whole label.
+    let slashed_full = format!("zettos-task / task重构 / task-app / {SLASHED}");
+    wide.hover_at(row_rect(&rows, &format!("{SLASHED}  (1)")).center());
     wide.run_steps(4);
     let rows = painted_rows(&wide);
-    assert!(!rows.iter().any(|(text, _)| text == "ws"), "{rows:?}");
+    assert!(
+        rows.iter().any(|(text, _)| *text == slashed_full),
+        "{rows:?}"
+    );
+    // The workspace N's title is its whole name: no tip.
+    wide.hover_at(row_rect(&rows, "Workspace ws  (1)").center());
+    wide.run_steps(4);
+    let rows = painted_rows(&wide);
+    assert!(
+        !rows.iter().any(|(text, _)| text == "Workspace ws"),
+        "{rows:?}"
+    );
 
     let mut narrow = build(500.0);
     narrow.run_steps(3);
@@ -132,7 +155,11 @@ fn decision(source: &str, number: u32) -> serde_json::Value {
 /// `n-z-p-api-s1` has the path "zettos-task / task重构 / task-api / 解析配置".
 fn requirements() -> Vec<NmkRequirement> {
     use WorkflowAgentTargetKind::*;
-    let mut out = vec![node("n-ws", "ws", Workspace, None, "workspace")];
+    // The workspace directory is named like the repo "ws" (a repo N with no parts).
+    let mut out = vec![
+        node("n-ws", "ws", Workspace, None, "workspace"),
+        node("n-w", "ws", Repo, Some("n-ws"), "ws"),
+    ];
     for (repo, name, steps) in [
         (
             "n-z",
@@ -141,6 +168,7 @@ fn requirements() -> Vec<NmkRequirement> {
                 ("api", "s1", "解析配置"),
                 ("api", "s2", "验收用例"),
                 ("app", "s3", "验收用例"),
+                ("app", "s4", SLASHED),
             ],
         ),
         (
@@ -214,7 +242,7 @@ fn row_rect(rows: &[(String, egui::Rect)], text: &str) -> egui::Rect {
 
 /// Painted text rows of the last frame with their rects.
 ///
-/// Example: a reply -> `[("ws  (1)", rect), ("d6  Question 6?", rect)]`.
+/// Example: a reply -> `[("Workspace ws  (1)", rect), ("d6  Question 6?", rect)]`.
 fn painted_rows(harness: &Harness<'_>) -> Vec<(String, egui::Rect)> {
     let mut out = Vec::new();
     for clipped in &harness.output().shapes {

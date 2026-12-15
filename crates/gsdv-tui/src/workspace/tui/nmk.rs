@@ -381,7 +381,7 @@ impl NmkTui {
         self.block_resume.clear();
         let mut reply_body = pane_body(reply_area);
         if let Some(id) = self.reply.as_deref() {
-            let blocks = gsdv_core::nmk_replies::blocks_for(&ws.nmk, id);
+            let blocks = gsdv_core::nmk_replies::holds_of(&ws.nmk, id);
             let rows = nmk_replies::draw_blocks(
                 app.ctl.app_language,
                 frame,

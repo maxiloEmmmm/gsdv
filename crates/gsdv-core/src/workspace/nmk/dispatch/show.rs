@@ -212,6 +212,19 @@ impl WorkspaceRuntime {
             .collect()
     }
 
+    /// Everything awaiting the user in N `n`, exactly the items of its reply list, e.g. a
+    /// `--user` hold -> [{kind: "hold", id: "7313", change: "c5", description: "Blocked  c5 k2
+    /// 需要你：…"}]; a hold waiting for c2 is not there.
+    fn nmk_awaiting_user(state: &crate::nmk_model::NmkState, n: &str) -> Vec<Value> {
+        crate::nmk_replies::awaiting_user_of(state, n)
+            .iter()
+            .map(|item| {
+                json!({"kind":item.kind(),"id":item.id(),"change":item.change(),
+                    "description":item.description(crate::data::AppLanguage::English, state)})
+            })
+            .collect()
+    }
+
     /// N `n`'s pending items as the user sees them, stale amends marked (O-48), e.g. an answer
     /// drafted for d22 -> ["回答 d22：已建 …"].
     fn nmk_shown_drafts(state: &crate::nmk_model::NmkState, n: &str) -> Vec<String> {
@@ -258,16 +271,9 @@ impl WorkspaceRuntime {
             .into_iter()
             .filter(|(id, _)| !decisions.contains_key(id))
             .collect();
-        // Block items awaiting the user here (user holds, gsdv's own holds); holds that wait
-        // for changes or decisions go on by themselves and are left out.
-        let blocks: Vec<_> = crate::nmk_replies::blocks_for(state, requirement)
-            .into_iter()
-            .filter(|(_, block)| block.waits_for.is_empty())
-            .map(|(change, block)| json!({"change":change,"label":block.label(change, state)}))
-            .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,
-            "blocks":blocks,"nodes":nodes});
+            "awaiting_user":Self::nmk_awaiting_user(state, requirement),"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {
@@ -327,6 +333,7 @@ impl WorkspaceRuntime {
             "handoffs":state.handoffs,
             "pending_decisions":Self::nmk_pending_decisions(state, n),
             "drafts":Self::nmk_shown_drafts(state, n),
+            "awaiting_user":Self::nmk_awaiting_user(state, n),
             "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

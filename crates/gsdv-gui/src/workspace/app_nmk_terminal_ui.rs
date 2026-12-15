@@ -43,7 +43,7 @@ impl GsdvGuiApp {
                 RuntimeEvent::DiscardDraft(path.to_owned(), id.to_owned(), draft),
             )));
         }
-        // Block items of this N's changes: [Continue] redoes the held action once.
+        // The holds awaiting the user in this N: [Continue] redoes the held action once.
         let mut resume = None;
         if let Some(workspace) = self
             .ctl
@@ -53,12 +53,11 @@ impl GsdvGuiApp {
             .map(|slot| &slot.data)
             .find(|workspace| workspace.path == path)
         {
-            let blocks = gsdv_core::nmk_replies::blocks_for(&workspace.nmk, id);
+            let blocks = gsdv_core::nmk_replies::holds_of(&workspace.nmk, id);
             if !blocks.is_empty() {
-                // The heading says what `done` / [Continue] do for these items (waiting ones
-                // continue by themselves).
-                egui::CollapsingHeader::new(gsdv_core::nmk_replies::BlocksHeading::text(
-                    &blocks, language,
+                egui::CollapsingHeader::new(gsdv_core::nmk_replies::holds_heading(
+                    blocks.len(),
+                    language,
                 ))
                 .default_open(true)
                 .show(ui, |ui| {

@@ -84,12 +84,18 @@ impl WorkspaceRuntime {
         }
         let source = change.source_n.clone();
         let state = &self.slots[index].data.nmk;
-        let (label, id, waits, user) = state.changes[change_id]
+        // A hold that waits for nothing is an item awaiting the user: its notice is the one
+        // its startup backlog also carries.
+        let (label, notice, id, waits, user) = state.changes[change_id]
             .blocks
             .held(&action)
             .map(|block| {
                 let label = block.label(change_id, state);
-                (label, block.id, block.waits_for.clone(), block.user)
+                let notice = block
+                    .waits_for
+                    .is_empty()
+                    .then(|| crate::nmk_digest::hold_entry(change_id, block, state));
+                (label, notice, block.id, block.waits_for.clone(), block.user)
             })
             .unwrap_or_default();
         // A waiting hold turned into the user's is a new pending item for the N.
@@ -107,21 +113,19 @@ impl WorkspaceRuntime {
         self.mark_workspace_store_dirty();
         self.mark_nmk_topology_dirty(index);
         if tell {
-            let how = self.nmk_hold_settles(index, &source, &action, &waits, user);
-            self.nmk_notify(
-                index,
-                &source,
-                None,
-                MailEntry::new(None, format!("{label}\n{how}")),
-            );
+            let entry = notice.unwrap_or_else(|| {
+                let how = self.nmk_hold_settles(index, &source, &action, &waits);
+                MailEntry::new(None, format!("{label}\n{how}"))
+            });
+            self.nmk_notify(index, &source, None, entry);
         }
         fresh
     }
 
-    /// How the N of a held change tells the user to settle it (O-61). A hold on decisions is
-    /// answered where each decision lives (here, or the N it was requested from), one on changes
-    /// goes on once they land, by itself when the last one is done; [Continue] would let the K
-    /// go on without them. Anything else is the user's to deal with, then [Continue] / done.
+    /// How the N of a hold that waits for changes or decisions tells the user it is settled
+    /// (O-61); a hold that waits for nothing is told by [`crate::nmk_digest::hold_entry`]. A
+    /// hold on decisions is answered where each decision lives (here, or the N it was requested
+    /// from), one on changes goes on once they land, by itself when the last one is done.
     /// Example: [d28] requested from the bftc task N -> "等 d28：去 orbit-api / api / task-due
     /// （orbit-api#cmyr/bftc）的 N 答复 …"; [c11, c13] -> "等 c11、c13：c11 合入目标分支；c13 …".
     fn nmk_hold_settles(
@@ -130,22 +134,17 @@ impl WorkspaceRuntime {
         source: &str,
         action: &BlockedAction,
         waits: &[WaitTarget],
-        user: bool,
     ) -> String {
         let who = match action {
             BlockedAction::Work { agent } | BlockedAction::Ready { agent } => agent.as_str(),
             BlockedAction::Land | BlockedAction::Suite => "it",
         };
-        // A waiting hold is not a pending item and `done` passes over it; only its own
-        // [Continue] lets the K go on without what it waits for.
+        // A waiting hold is not an item awaiting the user: no [Continue], and `done` passes
+        // over it.
         let skip = format!(
-            "It is not in your pending list and `done` here does not touch it. Do not ask the user to click [Continue] on it: that lets {who} go on without it."
+            "It is not in your pending list, it has no [Continue], and `done` here does not touch it: {who} goes on by itself once that is done."
         );
         match waits {
-            [] if user => format!(
-                "It is in your pending list: only the user can clear it, the reason is what they must do. Tell the user exactly that; once it is done they click [Continue] there or type done here, and gsdv releases {who}."
-            ),
-            [] => "It is in your pending list. Tell the user; once they dealt with it they click [Continue] there or type done here, and gsdv tries it once more.".to_owned(),
             [WaitTarget::Decision(id)] => {
                 let place = self.nmk_decision_place(index, source, id);
                 format!(

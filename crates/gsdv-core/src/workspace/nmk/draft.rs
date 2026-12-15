@@ -172,23 +172,16 @@ impl WorkspaceRuntime {
                     input.line.clear();
                     input.uncertain = false;
                     let time = chrono::Utc::now();
-                    // Drafts are sent and this N's block items continued by the same done,
-                    // except holds that wait for a decision or change: gsdv releases those by
-                    // itself, and only their own [Continue] lets the K go on without it.
-                    let ids: Vec<u64> = state
-                        .drafts
-                        .get(actor)
+                    // The same done sends this N's drafts and continues its holds: the items
+                    // awaiting the user that the user settles here (holds waiting for a
+                    // decision or change are not among them; gsdv releases those by itself).
+                    let ids: Vec<u64> = crate::nmk_replies::awaiting_user_of(state, actor)
                         .into_iter()
-                        .flatten()
-                        .map(|draft| draft.id)
-                        .chain(
-                            state
-                                .blocks()
-                                .filter(|(_, change, block)| {
-                                    change.source_n == actor && block.waits_for.is_empty()
-                                })
-                                .map(|(_, _, block)| block.id),
-                        )
+                        .filter_map(|item| match item {
+                            crate::nmk_replies::AwaitingItem::Draft(draft) => Some(draft.id),
+                            crate::nmk_replies::AwaitingItem::Hold(_, block) => Some(block.id),
+                            _ => None,
+                        })
                         .collect();
                     if certain && at == last && !ids.is_empty() {
                         // gsdv runs it now; the provider never sees this line.

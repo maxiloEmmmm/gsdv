@@ -21,8 +21,9 @@ use std::path::Path;
 /// `Continue` in the pending list; clicking the workspace row lists `svc-b` / `svc-c` with
 /// `0/2` / `1/2` steps, `No spec`, `Default branch`, `No default branch`, `Coordination nodes`;
 /// opening the stopped fav N shows `Agent is stopped.` and `Start agent`, which starts it (O-52);
-/// the Delete button N's block list (c1 waits for nothing, c3 waits for c2) is headed `Blocked · 2
-/// items: Continue or type done retries those not waiting; …` (orbit round 7 leftover).
+/// the Delete button N's block list above its terminal holds exactly its hold awaiting the user
+/// (c1, which waits for nothing, with `Continue`), headed `Blocked · Continue or type done to
+/// retry 1 item`; c3, which waits for c2, is not there (it is no item awaiting the user).
 #[test]
 fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
     let sandbox = Sandbox::new("nmkws");
@@ -159,9 +160,8 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
         (nmk["agent_configs"][task_n]["stopped"] != true).then_some(())
     });
 
-    // 5. The Delete button N's reply row counts only c1 (a hold waiting for c2 is no pending
-    // item) and opens its terminal; the heading of its block list (both holds) says
-    // what done does for these items: c1 waits for nothing, c3 waits for c2.
+    // 5. The Delete button N's reply row counts only c1 (a hold waiting for c2 is no item
+    // awaiting the user) and opens its terminal; the block list above it lists exactly c1.
     let reply = wait_for(&mut gui, "the Delete button reply row", 30, |h| {
         texts(h)
             .into_iter()
@@ -169,12 +169,30 @@ fn nmk_canvas_restores_workspace_row_marks_single_m_and_aggregate() {
             .map(|(_, rect)| rect)
     });
     click(&mut gui, reply.center());
-    wait_for(&mut gui, "mixed block heading", 30, |h| {
-        find(h, "Blocked · 2 items: Continue or type done retries")
+    let heading = wait_for(&mut gui, "the hold list heading", 30, |h| {
+        find(h, "Blocked · Continue or type done to retry 1 item")
+    });
+    // The block list sits in the center pane, right of the canvas side panel.
+    let center = heading.left() - 1.0;
+    let listed = |h: &egui_kittest::Harness<'_, Gui>, needle: &str| {
+        texts(h)
+            .into_iter()
+            .any(|(text, rect)| text.contains(needle) && rect.left() >= center)
+    };
+    wait_for(&mut gui, "c1 listed with its Continue", 30, |h| {
+        let continues = h
+            .query_all_by_label("Continue")
+            .any(|node| node.rect().left() >= center && node.rect().top() > heading.top());
+        (listed(h, "c1 m1") && continues).then_some(())
     });
     assert!(
-        find(&gui, "Continue or type done to retry").is_none(),
-        "a block list with a waiting item is headed as if done retried everything"
+        !listed(&gui, "c3 m1"),
+        "the hold waiting for c2 is listed above the N terminal: {:?}",
+        texts(&gui)
+    );
+    assert!(
+        find(&gui, "Blocked · 2 items").is_none(),
+        "the block list counts the waiting hold"
     );
     close(gui);
 }
