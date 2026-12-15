@@ -14,8 +14,12 @@
 # 2. Moving the mouse onto an abbreviated title paints a box with the full path
 #    ("webapp / 重构 / 接口 / 读取设置"); moving it away removes the box; the
 #    workspace N, whose title is its whole name ("Workspace webapp-fork"), shows no box.
-# 3. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
+# 3. A full-width divider row, as wide as the rule above "Awaiting reply", parts the last reply
+#    row from the M tab row ("[○ M1 ›]"); clicking it opens nothing, clicking the last reply's
+#    detail row just above it opens that N, and the M1 tab's "›]" opens M1.
+# 4. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
 #    whole name.
+# 5. With nothing pending there is no reply list and no divider row above the M tab row.
 # Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -76,6 +80,26 @@ def hover(x, y)
   tmux('send-keys', '-l', '-t', 'rt:0.0', "\e[<35;#{x};#{y}M")
 end
 
+# One SGR left press and release. Example: click(3, 30).
+def click(x, y)
+  tmux('send-keys', '-l', '-t', 'rt:0.0', "\e[<0;#{x};#{y}M\e[<0;#{x};#{y}m")
+end
+
+# Left-column cells of a screen row (before the column divider). Example: left("ab  │x") -> "ab  ".
+def left(line)
+  line.to_s.chomp.split('│', 2).first.to_s
+end
+
+# Index of the M tab row ("[○ M1 ›]" in the left column). Example: m_tab_row(frame) -> 52.
+def m_tab_row(frame)
+  frame.lines.index { |line| left(line).match?(/\A\[\S M1 ›\]/) }
+end
+
+# Whether a left column is a full rule. Example: rule?("─────") -> true.
+def rule?(cells)
+  cells.length >= 20 && cells.delete('─').empty?
+end
+
 binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('grt', '/tmp')
@@ -134,7 +158,8 @@ begin
   env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
          "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
   command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
-  tmux('new-session', '-d', '-x', '200', '-y', '72', '-c', workspace, '-s', 'rt', "exec #{command}")
+  # 80 rows: the lower half fits all eight replies (rule, title, 16 rows, divider) unscrolled.
+  tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt', "exec #{command}")
   until_true('NMK view did not open') do
     text = screen
     tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !text.include?('Awaiting reply')
@@ -183,9 +208,45 @@ begin
   puts "PASS hover: \"#{expected[0]}\" shows a box with #{full.inspect}; it goes when the pointer leaves; " \
        'a lone step shows its path; the workspace N shows none'
 
-  # 3. Narrow terminal: keep the end of the long title.
+  # 3. Divider between the reply list and the M tabs.
   hover(150, 3)
-  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '72')
+  until_true('the tip stayed before the divider check') { !screen.include?("应用 / #{slashed}") }
+  frame = screen
+  lines = frame.lines
+  top = lines.index { |line| line.include?('Awaiting reply') } - 1
+  last = reply_rows(frame).map(&:first).max
+  tab = m_tab_row(frame) or fail('no M1 tab row')
+  divider = tab - 1
+  fail("the row above \"Awaiting reply\" is not the rule: #{left(lines[top]).inspect}") unless rule?(left(lines[top]))
+  fail("no full-width divider above the M tab row: #{left(lines[divider]).inspect}") unless
+    rule?(left(lines[divider])) && left(lines[divider]) == left(lines[top])
+  fail("the divider does not follow the last reply (title #{last}, divider #{divider})") unless
+    divider > last + 1 && ((last + 2)...divider).all? { |i| left(lines[i]).strip.empty? }
+  detail = left(lines[last + 1]).strip
+  fail("the last reply's detail row is empty: #{lines[last + 1].inspect}") if detail.empty?
+  # The divider row is no click target.
+  click(3, divider + 1)
+  sleep 1
+  fail('clicking the divider opened a pane') if screen.match?(/·\s+codex/)
+  click(3, last + 2)
+  until_true('clicking the last reply detail row did not open its N') do
+    text = screen
+    text.match?(/·\s+codex/) && text.scan(detail).size >= 2
+  end
+  tmux('send-keys', '-t', 'rt:0.0', 'F7')
+  until_true('F7 did not close the reply pane') { !screen.match?(/·\s+codex/) }
+  frame = screen
+  tab = m_tab_row(frame) or fail('no M1 tab row after closing the reply')
+  click(left(frame.lines[tab]).index('›]') + 1, tab + 1)
+  until_true('clicking the M1 tab did not open M1') { screen.match?(/M1\s+·\s+codex/) }
+  puts "PASS divider: rows #{top + 1} and #{divider + 1} are the same full-width rule, row #{divider + 1} " \
+       "sits between the last reply (#{detail.inspect}) and \"#{left(frame.lines[tab]).strip}\"; " \
+       'the divider takes no click, the reply row and the M1 tab open their panes'
+  tmux('send-keys', '-t', 'rt:0.0', 'F7')
+  until_true('F7 did not close the M1 pane') { !screen.match?(/M1\s+·\s+codex/) }
+
+  # 4. Narrow terminal: keep the end of the long title.
+  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '80')
   cut = until_true('long title not cut at its start') do
     found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
     found if found && found[1].length > 3
@@ -193,6 +254,31 @@ begin
   hover(3, cut[0] + 1)
   until_true('hovering the cut title did not show its whole name') { screen.include?("接口 / #{long}") }
   puts "PASS narrow: the long title reads #{cut[1].inspect} and its tip shows the whole name"
+
+  # 5. Nothing pending: no reply list and no divider above the M tab row (a fresh store).
+  tmux('kill-session', '-t', 'rt')
+  quiet = File.join(root, 'quiet', 'store.json')
+  FileUtils.mkdir_p(File.dirname(quiet), mode: 0o700)
+  File.write(quiet, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                     nmk_defaults: {agent: 'codex'},
+                     workspaces: [{path: workspace, agent_kind: 'codex',
+                                   nmk: {enabled: true, managers: {m1: 'M1'}, changes: changes}}]}.to_json)
+  quiet_env = env.map { |arg| arg.start_with?('GSDV_STORE_PATH=') ? "GSDV_STORE_PATH=#{quiet}" : arg }
+  tmux('new-session', '-d', '-x', '200', '-y', '80', '-c', workspace, '-s', 'rt',
+       "exec #{Shellwords.join([*quiet_env, binary, 'tui', '--fps', '30'])}")
+  until_true('NMK view without pending items did not open') do
+    text = screen
+    tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !m_tab_row(text)
+    sleep 0.5 unless m_tab_row(text)
+    m_tab_row(text)
+  end
+  sleep 1
+  frame = screen
+  tab = m_tab_row(frame) or fail('no M1 tab row with nothing pending')
+  fail('a reply list shows with nothing pending') if frame.include?('Awaiting reply')
+  above = frame.lines[0...tab].count { |line| rule?(left(line)) }
+  fail("#{above} rule rows above the M tab row with nothing pending") unless above.zero?
+  puts "PASS no pending: no reply list and no divider above \"#{left(frame.lines[tab]).strip}\" (row #{tab + 1})"
 ensure
   system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
   FileUtils.rm_rf(@tmp)

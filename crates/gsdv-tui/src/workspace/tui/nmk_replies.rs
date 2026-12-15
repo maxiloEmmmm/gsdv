@@ -162,8 +162,9 @@ pub(super) fn draw_drafts(
 }
 
 impl ReplyTabs {
-    /// Paint the full-width split and its tabs; startup progress replaces the title while it
-    /// runs. Example: four pending Ns fit in four list rows.
+    /// Paint the full-width split, its tabs and the full-width divider on the last row that
+    /// parts them from the manager tabs below; startup progress replaces the title while it
+    /// runs. Example: a 12-row area -> rule, title, four Ns (two rows each), divider.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -174,7 +175,8 @@ impl ReplyTabs {
         language: AppLanguage,
     ) {
         let width = area.width;
-        self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(1));
+        // The list sits between the top rule and the bottom divider, so neither takes a click.
+        self.rect = TuiRect::new(area.x, area.y + 1, width, area.height.saturating_sub(2));
         self.count = tabs.len();
         self.hits.clear();
         self.resume.clear();
@@ -183,13 +185,12 @@ impl ReplyTabs {
         let page = usize::from(self.rect.height.saturating_sub(1)) / 2;
         self.offset = self.offset.min(self.count.saturating_sub(page));
         termframe::frame::fill(frame, area, termframe::Style::new().bg(SURFACE));
-        draw_text(
-            frame,
-            area,
-            &"─".repeat(usize::from(area.width)),
-            MUTED,
-            SURFACE,
-        );
+        let rule = "─".repeat(usize::from(area.width));
+        draw_text(frame, area, &rule, MUTED, SURFACE);
+        if area.height > 1 {
+            let divider = TuiRect::new(area.x, area.bottom() - 1, width, 1);
+            draw_text(frame, divider, &rule, MUTED, SURFACE);
+        }
         // The reply list covers the manager tabs, so startup work agents wait for is named
         // here instead, e.g. "NMK startup · Checking git · agents wait".
         match startup {
