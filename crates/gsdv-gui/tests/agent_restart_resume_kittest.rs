@@ -47,25 +47,39 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     let restart_resume = |gui: &mut egui_kittest::Harness<'static, Gui>| {
         let tab = find_exact(gui, "main", 0.0..WINDOW.x).expect("main agent tab");
         click_with(gui, tab.center(), PointerButton::Secondary);
-        let item = wait_for(gui, "agent menu", 10, |h| find_exact(h, "Restart agent", 0.0..WINDOW.x));
+        let item = wait_for(gui, "agent menu", 10, |h| {
+            find_exact(h, "Restart agent", 0.0..WINDOW.x)
+        });
         click(gui, item.center());
-        let button = wait_for(gui, "restart dialog", 10, |h| find_exact(h, "Restart Resume", 0.0..WINDOW.x));
+        let button = wait_for(gui, "restart dialog", 10, |h| {
+            find_exact(h, "Restart Resume", 0.0..WINDOW.x)
+        });
         click(gui, button.center());
     };
 
     let mut gui = sandbox.launch();
     wait_for(&mut gui, "stub agent ready", 30, |h| find(h, "STUB READY"));
-    let first = wait_for(&mut gui, "first launch", 10, |_| launch_lines().into_iter().next());
-    assert!(first.1.split(' ').any(|arg| arg == "--no-daemon"), "{first:?}");
+    let first = wait_for(&mut gui, "first launch", 10, |_| {
+        launch_lines().into_iter().next()
+    });
+    assert!(
+        first.1.split(' ').any(|arg| arg == "--no-daemon"),
+        "{first:?}"
+    );
     assert!(!first.0.is_empty(), "the Agent got no GSDV_AGENT_LAUNCH");
 
     restart_resume(&mut gui);
     wait_for(&mut gui, "no-session toast", 10, |h| {
         find(h, "No session to resume — started a new session")
     });
-    let second = wait_for(&mut gui, "second launch", 10, |_| launch_lines().get(1).cloned());
+    let second = wait_for(&mut gui, "second launch", 10, |_| {
+        launch_lines().get(1).cloned()
+    });
     assert_ne!(second.0, first.0, "the restart kept the old launch id");
-    assert!(!second.1.split(' ').any(|arg| arg == "resume"), "{second:?}");
+    assert!(
+        !second.1.split(' ').any(|arg| arg == "resume"),
+        "{second:?}"
+    );
 
     // The current process reports its session; the replaced one reports another afterwards.
     let endpoint = sandbox.hook_endpoint();
@@ -89,8 +103,12 @@ fn resume_without_a_session_says_so_and_resume_follows_the_current_launch() {
     settle(&mut gui, 40);
 
     restart_resume(&mut gui);
-    wait_for(&mut gui, "resume toast", 10, |h| find(h, "Agent restarted with resume"));
-    let third = wait_for(&mut gui, "third launch", 10, |_| launch_lines().get(2).cloned());
+    wait_for(&mut gui, "resume toast", 10, |h| {
+        find(h, "Agent restarted with resume")
+    });
+    let third = wait_for(&mut gui, "third launch", 10, |_| {
+        launch_lines().get(2).cloned()
+    });
     assert!(
         third.1.contains("resume") && third.1.contains("s-live"),
         "Resume did not continue the current launch's session: {third:?}"
