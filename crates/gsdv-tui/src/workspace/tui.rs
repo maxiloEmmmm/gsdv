@@ -22,6 +22,8 @@ use std::path::PathBuf;
 use termframe::widgets::HitRegions as _;
 use unicode_width::UnicodeWidthChar;
 
+#[path = "tui/animation_clock.rs"]
+mod animation_clock;
 #[path = "tui/chart.rs"]
 mod chart;
 #[path = "tui/column_browser.rs"]
@@ -90,6 +92,8 @@ const TUI_MIN_PANE_HEIGHT: u16 = 4;
 const TUI_COLLAPSED_ROW_HEIGHT: u16 = 1;
 const TUI_COLLAPSED_COLUMN_WIDTH: u16 = 3;
 const TUI_BUSY_ANIMATION_INTERVAL: Duration = Duration::from_millis(250);
+/// NMK 标题流光每相位 100ms：24 相位一圈约 2.4s，不随 Busy 旋转变速。
+const TUI_SHIMMER_ANIMATION_INTERVAL: Duration = Duration::from_millis(100);
 
 /// TUI 表单提交时创建新 Agent 的字段。
 ///
@@ -1426,7 +1430,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
         tui.sync_live_panel(app);
         tui.refresh_chart_animation();
         tui.refresh_pomodoro_countdown(app);
-        tui.refresh_busy_animation(app);
+        tui.refresh_status_animations(app);
         // Sync passes above may call ctl methods directly; their effects land before the frame.
         app.apply_effects();
         // TUI 自有视图状态（滚动、选择、布局）并入唯一重绘信号 `ctl.render_dirty`。
@@ -1443,7 +1447,7 @@ impl uiloop::Handler<AppEvent> for TuiLoop<'_> {
             app.ctl
                 .next_update_delay()
                 .map(|delay| delay.max(frame_interval)),
-            tui.next_busy_animation_delay(app),
+            tui.next_status_animation_delay(app),
             tui.next_pomodoro_countdown_delay(app),
         ]
         .into_iter()
@@ -1504,6 +1508,10 @@ impl uiloop::App<AppEvent> for TuiLoop<'_> {
         }
         if let Some(at) = self.tui.next_live_panel_frame(self.app) {
             loop_ctx.wake_at(at);
+        }
+        // 流光标题由绘制发现：这一帧刚出现的流光立即排第一相位，不等下一次 Busy 唤醒。
+        if let Some(delay) = self.tui.next_status_animation_delay(self.app) {
+            loop_ctx.wake_after(delay);
         }
     }
 }
@@ -2092,10 +2100,10 @@ struct TuiState {
     size: (u16, u16),
     /// workspace rail 是否折叠为最小宽度。
     sidebar_collapsed: bool,
-    /// 可见 Busy 状态的旋转与颜色帧。
-    busy_frame: usize,
-    /// 上次推进 Busy 动画的时间；无可见 Busy 时为空。
-    last_busy_frame_at: Option<Instant>,
+    /// 可见 Busy 状态的旋转与颜色帧（250ms 一帧）。
+    busy: animation_clock::AnimationClock,
+    /// 可见 NMK 标题流光的相位（100ms 一相位）。
+    shimmer: animation_clock::AnimationClock,
     /// 上次绘制的番茄剩余分钟数，用于避免常驻 TUI 每秒输出。
     last_pomodoro_minute: Option<u64>,
     /// 当前 Agent 输出 hover token。
@@ -2161,8 +2169,8 @@ impl TuiState {
             terminal_output_notify: None,
             size,
             sidebar_collapsed: false,
-            busy_frame: 0,
-            last_busy_frame_at: None,
+            busy: animation_clock::AnimationClock::new(TUI_BUSY_ANIMATION_INTERVAL),
+            shimmer: animation_clock::AnimationClock::new(TUI_SHIMMER_ANIMATION_INTERVAL),
             last_pomodoro_minute: None,
             output_hover: None,
             panes: BTreeMap::new(),
@@ -2256,14 +2264,13 @@ impl TuiState {
         }))
     }
 
-    /// Busy 动画下一帧的时间；没有可见 Busy 时为空。
-    fn next_busy_animation_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
-        if !self.has_visible_busy_agent(app) {
-            return None;
-        }
-        Some(self.last_busy_frame_at.map_or(Duration::ZERO, |last| {
-            TUI_BUSY_ANIMATION_INTERVAL.saturating_sub(last.elapsed())
-        }))
+    /// Busy 旋转与标题流光中较早的下一帧时间；两者都不可见时为空。
+    ///
+    /// 适用场景：安排 uiloop 唤醒。示例：只有 Busy -> ≤250ms；上一帧画了流光标题 -> ≤100ms。
+    fn next_status_animation_delay(&self, app: &WorkspaceApp) -> Option<Duration> {
+        let busy = self.busy.next_delay(self.has_visible_busy_agent(app));
+        let shimmer = self.shimmer.next_delay(self.nmk.shimmering());
+        busy.into_iter().chain(shimmer).min()
     }
 
     /// 番茄倒计时可见时，按秒检查剩余分钟是否变化。
@@ -2512,7 +2519,7 @@ impl TuiState {
                     == WorkspaceActivity::Busy
             });
         if busy {
-            busy_animation_color(self.busy_frame)
+            busy_animation_color(self.busy.frame())
         } else {
             (34, 211, 238)
         }
@@ -3111,24 +3118,17 @@ impl TuiState {
         changed
     }
 
-    /// 仅在屏幕存在 Busy Agent 时低频推进状态动画。
+    /// 仅在屏幕存在 Busy Agent 或流光标题时推进各自的状态动画。
     ///
-    /// 适用场景：后台 Busy tab 没有 PTY damage。示例：切到 Idle tab -> Busy tab 仍旋转变色。
-    fn refresh_busy_animation(&mut self, app: &WorkspaceApp) {
-        if !self.has_visible_busy_agent(app) {
-            self.last_busy_frame_at = None;
-            return;
+    /// 适用场景：后台 Busy tab 没有 PTY damage。示例：切到 Idle tab -> Busy tab 仍旋转变色；
+    /// NMK 忙碌 Step 的标题每 100ms 流动一相位，旋转仍 250ms 一帧。
+    fn refresh_status_animations(&mut self, app: &WorkspaceApp) {
+        let busy = self.busy.advance(self.has_visible_busy_agent(app));
+        // 流光可见性来自上一帧绘制：标题滚出画面或离开 NMK 后即停表。
+        let shimmer = self.shimmer.advance(self.nmk.shimmering());
+        if busy || shimmer {
+            self.dirty = true;
         }
-        let now = Instant::now();
-        if self
-            .last_busy_frame_at
-            .is_some_and(|last| now.saturating_duration_since(last) < TUI_BUSY_ANIMATION_INTERVAL)
-        {
-            return;
-        }
-        self.last_busy_frame_at = Some(now);
-        self.busy_frame = self.busy_frame.wrapping_add(1);
-        self.dirty = true;
     }
 
     /// 判断当前 TUI 画面是否包含需要动画的 Busy 状态。
@@ -5684,6 +5684,7 @@ impl TuiState {
             item.charts.begin_frame();
         }
         self.panel_view.begin_frame();
+        self.nmk.begin_frame();
         self.splitter_regions.clear();
         self.cursor_position = None;
         // 复用上上帧的内存：Renderer 提交时与 self.frame 交换。
@@ -5718,7 +5719,8 @@ impl TuiState {
                             area,
                             app,
                             self.terminal_output_notify.as_ref(),
-                            self.busy_frame,
+                            self.busy.frame(),
+                            self.shimmer.frame(),
                         );
                         draw_markdown_workbench(
                             app.ctl.app_language,
@@ -5928,7 +5930,8 @@ impl TuiState {
                     slot: entry.slot.clone(),
                 };
                 let selected = key_target.as_ref() == Some(&target);
-                let status = status_marker(entry.activity, entry.manually_stopped, self.busy_frame);
+                let status =
+                    status_marker(entry.activity, entry.manually_stopped, self.busy.frame());
                 let prefix = if selected { "›" } else { " " };
                 draw_navigation_row(
                     frame,
@@ -5941,7 +5944,7 @@ impl TuiState {
                     entry.activity,
                     entry.manually_stopped,
                     selected,
-                    self.busy_frame,
+                    self.busy.frame(),
                 );
                 let context = AgentMenuContext {
                     target: target.clone(),
@@ -6010,14 +6013,14 @@ impl TuiState {
                     sidebar,
                     &format!(
                         "{prefix}{} {}{blocked}{}",
-                        status_marker(activity, false, self.busy_frame),
+                        status_marker(activity, false, self.busy.frame()),
                         workspace.name,
                         if workspace.focused { " ★" } else { "" }
                     ),
                     activity,
                     false,
                     selected,
-                    self.busy_frame,
+                    self.busy.frame(),
                 );
                 self.hit_regions.push(HitRegion {
                     rect: TuiRect {
@@ -6250,7 +6253,7 @@ impl TuiState {
                 };
                 let text = format!(
                     " {} {}{} ",
-                    status_marker(activity, stopped, self.busy_frame),
+                    status_marker(activity, stopped, self.busy.frame()),
                     label,
                     if star.is_empty() {
                         String::new()
@@ -6271,7 +6274,7 @@ impl TuiState {
                     activity,
                     stopped,
                     active,
-                    self.busy_frame,
+                    self.busy.frame(),
                 );
                 let context = AgentMenuContext {
                     target: target.clone(),

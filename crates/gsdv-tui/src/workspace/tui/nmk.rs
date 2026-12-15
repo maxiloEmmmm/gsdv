@@ -278,7 +278,18 @@ impl NmkTui {
         );
     }
 
+    /// Forget the last frame's shimmering titles before painting, e.g. leaving NMK stops the shimmer clock.
+    pub(super) fn begin_frame(&mut self) {
+        self.graph.begin_frame();
+    }
+
+    /// Whether the last frame painted a shimmering title, e.g. a busy Step's Task -> true.
+    pub(super) fn shimmering(&self) -> bool {
+        self.graph.shimmering()
+    }
+
     /// Draw the Workflow and, when there are pending replies, split the lower half across all columns.
+    /// `busy_frame` turns status spinners; `shimmer_frame` moves the active-title color wave.
     pub(super) fn draw(
         &mut self,
         frame: &mut [RenderLine],
@@ -286,6 +297,7 @@ impl NmkTui {
         app: &mut WorkspaceApp,
         notify: Option<&(tokio::runtime::Handle, uiloop::Coalescer<AppEvent>)>,
         busy_frame: usize,
+        shimmer_frame: usize,
     ) -> Option<(u16, u16)> {
         self.sync(app);
         let ws = app.ctl.current_workspace()?;
@@ -319,7 +331,7 @@ impl NmkTui {
                 .map(|node| node.id.as_str()),
             tabs.len(),
             app.ctl.app_language,
-            busy_frame,
+            shimmer_frame,
             &view.active_workflow_titles(&ws.nmk),
             &|id| app.ctl.workspace.nmk_node_stalled(&ws.path, id),
             |id| node_activity(app, id, busy_frame),

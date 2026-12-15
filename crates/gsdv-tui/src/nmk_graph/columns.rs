@@ -34,6 +34,8 @@ pub(super) struct Columns {
     pub(super) picker: Option<usize>,
     /// Column hit regions from the last frame, including empty space.
     painted: Vec<(TuiRect, usize)>,
+    /// Whether a frame painted an active title's color wave; the graph resets it per frame.
+    pub(super) shimmering: bool,
 }
 
 impl Columns {
@@ -136,7 +138,7 @@ impl Columns {
         active_agent: Option<&str>,
         cursor: usize,
         follow_cursor: bool,
-        busy_frame: usize,
+        shimmer_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
         not_ready: &dyn Fn(&str) -> bool,
         hits: &mut Vec<(TuiRect, Hit)>,
@@ -172,7 +174,8 @@ impl Columns {
             let text = text.as_str();
             let title_area = TuiRect::new(top.x, top.y, top.width.saturating_sub(5), 1);
             let width = if active_titles.contains(nodes[index].id.as_str()) {
-                active_title(frame, title_area, text, ACTIVE, false, busy_frame)
+                self.shimmering = true;
+                active_title(frame, title_area, text, ACTIVE, false, shimmer_frame)
             } else {
                 print(frame, title_area, text, TEXT, ACTIVE, false)
             };
@@ -243,6 +246,8 @@ impl Columns {
                 let rect = TuiRect::new(column.x, area.y + row as u16 + 2, column.width, 1);
                 let chosen = Some(index) == selected;
                 let focused = active_agent == Some(node.id.as_str()) || (chosen && index == cursor);
+                let title_active = active_titles.contains(node.id.as_str());
+                self.shimmering |= title_active;
                 let open = draw_row(
                     frame,
                     rect,
@@ -250,8 +255,8 @@ impl Columns {
                     chosen,
                     focused,
                     language,
-                    busy_frame,
-                    active_titles.contains(node.id.as_str()),
+                    shimmer_frame,
+                    title_active,
                     not_ready(&node.id),
                 );
                 hits.push((rect, Hit::Preview(index)));
@@ -348,7 +353,7 @@ fn draw_row(
     chosen: bool,
     focused: bool,
     language: AppLanguage,
-    busy_frame: usize,
+    shimmer_frame: usize,
     title_active: bool,
     not_ready: bool,
 ) -> Option<TuiRect> {
@@ -471,7 +476,14 @@ fn draw_row(
     });
     let badges = badges.map(|(show, text, ink)| (show && reserve(text), text, ink));
     let width = if title_active {
-        active_title(frame, title_area, row_label(node), bg, focused, busy_frame)
+        active_title(
+            frame,
+            title_area,
+            row_label(node),
+            bg,
+            focused,
+            shimmer_frame,
+        )
     } else {
         print(frame, title_area, row_label(node), TEXT, bg, focused)
     };
@@ -518,6 +530,7 @@ fn draw_row(
 }
 
 /// Paint a moving color wave across visible title cells, e.g. a folded Task during its Step's recheck.
+/// `tick` is the shimmer clock (one cell per tick, 24 ticks a cycle), e.g. tick 1 -> the wave moves one cell.
 fn active_title(
     frame: &mut [RenderLine],
     area: TuiRect,
