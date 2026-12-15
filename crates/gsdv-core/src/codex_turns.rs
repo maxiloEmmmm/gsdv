@@ -185,21 +185,27 @@ pub async fn prompts_since(session: &str, after: DateTime<Utc>) -> Vec<String> {
     Vec::new()
 }
 
-/// How the latest turn that ended at or after `after` finished; None when the rollout shows no
-/// ended turn there (the title flapped, or the session is not a Codex rollout). A failed turn
-/// carries what the user typed into it, which the provider did not act on (O-63).
-/// Example: task_complete with error "429 Too Many Requests" -> Some(Failed{"…429…", []}).
-pub async fn turn_end(session: &str, after: DateTime<Utc>) -> Option<TurnEnd> {
+/// How the latest turn that ended at or after `after` finished, with the time of its end
+/// record; None when the rollout shows no ended turn there (the title flapped, or the session
+/// is not a Codex rollout). A failed turn carries what the user typed into it, which the
+/// provider did not act on (O-63).
+/// Example: task_complete at 10:03:12.5 with error "429 Too Many Requests"
+/// -> Some((Failed{"…429…", []}, 10:03:12.5)).
+pub async fn turn_end(session: &str, after: DateTime<Utc>) -> Option<(TurnEnd, DateTime<Utc>)> {
     for read in 0..READS {
         let records = records_since(session, after).await;
         let end = records.iter().rev().find_map(|record| {
             let payload = &record["payload"];
+            let at = record["timestamp"]
+                .as_str()
+                .and_then(|time| DateTime::parse_from_rfc3339(time).ok())?
+                .with_timezone(&Utc);
             let message = match payload["type"].as_str()? {
-                "turn_aborted" => return Some(TurnEnd::Aborted),
+                "turn_aborted" => return Some((TurnEnd::Aborted, at)),
                 "task_complete" => match payload["error"]["message"].as_str() {
                     Some(message) => message.to_owned(),
                     None if !payload["error"].is_null() => payload["error"].to_string(),
-                    None => return Some(TurnEnd::Completed),
+                    None => return Some((TurnEnd::Completed, at)),
                 },
                 _ => return None,
             };
@@ -208,7 +214,7 @@ pub async fn turn_end(session: &str, after: DateTime<Utc>) -> Option<TurnEnd> {
                 .filter_map(user_prompt)
                 .filter(|text| !text.starts_with(ENVELOPE_START))
                 .collect();
-            Some(TurnEnd::Failed { message, typed })
+            Some((TurnEnd::Failed { message, typed }, at))
         });
         if end.is_some() || read + 1 == READS {
             return end;

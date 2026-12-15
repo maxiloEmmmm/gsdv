@@ -633,6 +633,10 @@ enum NodeTerminalInput {
 pub struct TerminalRuntimeState {
     /// 子进程通过 OSC title 事件请求的最近标题。
     pub terminal_title: Option<String>,
+    /// Codex run-state titles that began a run (Starting / Working / Thinking / Waiting after
+    /// any other title), counted by the drain in title order. A reader that samples the title
+    /// later still sees every turn that began and ended between two of its reads.
+    pub run_starts: u64,
     /// 终端 bell 闪烁效果持续到的时间。
     pub bell_flash_until: Option<Instant>,
     /// 子进程退出码。
@@ -880,13 +884,13 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
         }
         PtyEvent::Title(title) => {
             if let Ok(mut state) = drainer.runtime_state.lock() {
-                state.terminal_title = (!title.is_empty()).then_some(title);
+                set_terminal_title(&mut state, (!title.is_empty()).then_some(title));
             }
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
         PtyEvent::ResetTitle => {
             if let Ok(mut state) = drainer.runtime_state.lock() {
-                state.terminal_title = None;
+                set_terminal_title(&mut state, None);
             }
             emit_terminal_runtime_event(drainer, TerminalRuntimeEventKind::StateChanged);
         }
@@ -904,6 +908,20 @@ fn handle_terminal_runtime_event(drainer: &TerminalRuntimeDrainer, event: PtyEve
             record_unhandled_pty_event(pty_event_kind(&other));
         }
     }
+}
+
+/// Whether a title is a Codex run state, e.g. Some("Working") -> true, Some("Ready") -> false.
+fn codex_run_title(title: Option<&str>) -> bool {
+    matches!(title, Some("Starting" | "Working" | "Thinking" | "Waiting"))
+}
+
+/// Store the newest title and count a run that begins with it.
+/// Example: "Ready" -> "Working" -> run_starts + 1; "Working" -> "Thinking" -> unchanged.
+fn set_terminal_title(state: &mut TerminalRuntimeState, title: Option<String>) {
+    if !codex_run_title(state.terminal_title.as_deref()) && codex_run_title(title.as_deref()) {
+        state.run_starts += 1;
+    }
+    state.terminal_title = title;
 }
 
 /// 投递 terminal 粗粒度 UI 通知。
@@ -2447,7 +2465,6 @@ impl WorkspaceTerminalHost {
         self.backend.shutdown();
     }
 
-    /// Read the provider's OSC run-state on StateChanged. Example: Thinking -> true.
     /// The last non-empty visible line of the terminal, e.g. the error a CLI printed before
     /// it exited: "account/read failed: workspace routing discovery timed out (code -32603)".
     pub fn last_output_line(&self) -> Option<String> {
@@ -2459,11 +2476,13 @@ impl WorkspaceTerminalHost {
             .find(|line| !line.is_empty())
     }
 
-    pub fn codex_nmk_turn_running(&self) -> bool {
-        self.runtime_state.lock().ok().is_some_and(|state| {
-            matches!(
-                state.terminal_title.as_deref(),
-                Some("Starting" | "Working" | "Thinking" | "Waiting")
+    /// Read the provider's OSC run-state on StateChanged: runs begun so far and whether one
+    /// runs now, read together. Example: Working, Ready, Working -> (2, true).
+    pub fn codex_nmk_turns(&self) -> (u64, bool) {
+        self.runtime_state.lock().map_or((0, false), |state| {
+            (
+                state.run_starts,
+                codex_run_title(state.terminal_title.as_deref()),
             )
         })
     }
