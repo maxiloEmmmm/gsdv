@@ -1852,12 +1852,12 @@ begin
   below = cli(deploy_n, 'show').fetch('decisions_in_flight')
   fail("the step N below sees the proposal to n-ws: #{below}") if below.key?(asked)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7') if screen.include?('[F7 Back]')
-  until_true('the reply list lacks the workspace row with the proposal') do
-    screen.lines.each_cons(2).any? { |row, detail| row.start_with?('workspace') && detail.include?("#{asked}  新建 task：上传重试") }
+  until_true('the reply list lacks the workspace (mrws) row with the proposal') do
+    screen.lines.each_cons(2).any? { |row, detail| row.start_with?('mrws') && detail.include?("#{asked}  新建 task：上传重试") }
   end
   drafted = cli(nws, 'answer', asked, '已建 orbit-web 的 task upload-retry 并交接给它的 N')
   fail("answer did not draft: #{drafted}") unless drafted['pending']
-  confirm_done('workspace', 'n-ws')
+  confirm_done('mrws', 'n-ws')
   until_true('proposal not answered') { registry.dig('decisions', asked, 'answer') }
   received(task_n, "answer #{asked} to your request from n-ws")
   puts "PASS workspace N proposal: a task N's request n-ws (#{asked}) is the workspace N's pending item (proposal digest, show, reply row), not seen below; its answer returns to the task N"
