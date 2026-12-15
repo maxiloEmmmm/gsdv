@@ -69,7 +69,7 @@ EXPECT = {
   x2: {rejected: true, unchanged: true},
   o1: {released: true, redone: [], c5_waits: [{'change' => 'c1'}], c6_waits: [{'change' => 'c1'}], c6_landed: nil},
   o2: {redone_by_wait: [['c5', 'c1 landed'], ['c6', 'c1 landed']], c5_delivered: true, c6_landed: true},
-  u1: {drafted: true, label: true, before_done: {waits: nil, listed: true, awaiting: true},
+  u1: {drafted: true, label: true, before_done: {waits: [{'decision' => 'd2'}], listed: true, awaiting: true},
        after_waits: [{'change' => 'c1'}], after_listed: false, drafts_left: 0},
 }.freeze
 
@@ -624,7 +624,7 @@ begin
   before_done = {waits: registry.dig('decisions', d1, 'waits_for'), listed: in_reply_list?('甲方'),
                  awaiting: shown_u['awaiting_user'].any? { |item| item['id'] == d1 }}
   confirm_done('甲方', sources['alph01'])
-  until_true("#{d1} was not attached by done", 30) { registry.dig('decisions', d1, 'waits_for') }
+  until_true("#{d1} was not attached by done", 30) { registry.dig('decisions', d1, 'waits_for') == [{'change' => 'c1'}] }
   sleep 1.5
   judge(:u1, {drafted: unattended[0] && unattended[1]['pending'] == true,
               label: unattended[0] && unattended[1]['draft'].to_s.include?("挂等待 #{d1}：等 c1 合入"),
