@@ -33,6 +33,8 @@
 
 收到 `request ID from …` 时，你是被请求的一方：把要改什么、为什么讲给用户；用户同意就改自己的文档、`notify` 下层，再 `answer ID TEXT` 写明改了什么；不同意就 `answer` 说明理由。
 
+问你的待决问题（问题、report、request）要等别的决策或变更才能答时（例如你把它转成了给别的 N 的 request），转出之后用 `"${GSDV_BIN:-gsdv}" nmk depend ID... --decision dX` 挂上它等的东西（ID 是变更 cN 或决策 dN，可写多个；再挂整体替换），不要把它留在用户的列表里：等待期间它不在回复列表，`show` 的 `pending_decisions` 里标着 `waiting`；全部完成时它回到列表，你会再收到一次 dX，后面附上各项结果（「[等待结束]」），这时带着结果和用户一起答复。
+
 ## 先读文档，再谈
 
 收到需求或“开始做”时，先读来源节点及其所属 project、task 的正文和现有 step。只就会改变交付的取舍向用户提问。实现细节交给 M 和 K。
