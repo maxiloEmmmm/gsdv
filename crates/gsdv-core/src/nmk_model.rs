@@ -2729,6 +2729,23 @@ impl NmkState {
         }
     }
 
+    /// Whether `actor` may withdraw `decision_id`: a local question by its own N, any other
+    /// decision by its manager (the requesting N for a request) or by the K that asked it.
+    /// Example: ("m1", d1 escalated by m1) -> Ok; ("n-a", d2 asked by m1 of n-a) -> Err.
+    pub fn may_withdraw(&self, actor: &str, decision_id: &str) -> Result<(), String> {
+        let decision = self.decisions.get(decision_id).ok_or("Unknown decision")?;
+        if decision.kind == NmkDecisionKind::LocalQuestion {
+            if decision.source_n != actor {
+                return Err("Only its source N may withdraw a local question".into());
+            }
+        } else if decision.manager != actor
+            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(actor))
+        {
+            return Err("Only the decision's manager or asking worker may withdraw".into());
+        }
+        Ok(())
+    }
+
     /// Close an obsolete question and retain its explanation, e.g. m1 withdraws d1 after resolving it with K.
     pub fn withdraw_decision(
         &mut self,
@@ -2737,19 +2754,11 @@ impl NmkState {
         reason: &str,
     ) -> Result<Option<String>, String> {
         require_text(reason)?;
+        self.may_withdraw(manager, decision_id)?;
         let decision = self
             .decisions
             .get_mut(decision_id)
             .ok_or("Unknown decision")?;
-        if decision.kind == NmkDecisionKind::LocalQuestion {
-            if decision.source_n != manager {
-                return Err("Only its source N may withdraw a local question".into());
-            }
-        } else if decision.manager != manager
-            && !(decision.worker_plan.is_some() && decision.worker.as_deref() == Some(manager))
-        {
-            return Err("Only the decision's manager or asking worker may withdraw".into());
-        }
         if decision.withdrawal_reason.as_deref() == Some(reason) {
             return Ok(None);
         }

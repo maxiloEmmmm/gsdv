@@ -12,6 +12,7 @@ mod audit;
 mod block;
 pub mod coord;
 mod dispatch;
+mod done;
 mod draft;
 mod git_check;
 mod guard;
@@ -101,6 +102,12 @@ pub enum RuntimeEvent {
     /// A spec command created a node, e.g. `orbit-deploy#a1b2/c3d4`; its reply waits until a
     /// workflow load shows the node (O-56).
     SpecCreated(Box<spec::SpecCreated>),
+    /// The spec command of an N the user has not come to was checked against its spec
+    /// branch; the drain drafts it for the user's `done` or refuses it.
+    SpecDrafted(Box<spec::SpecDrafted>),
+    /// One step of a `done` that ran in the background (a spec commit, a development
+    /// submit's case check) finished; the next draft of that `done` runs.
+    DoneStep(Box<done::DoneStep>),
     /// A coalescing delay ended: hand this agent's mailbox over if it is idle.
     Flush(PathBuf, String),
     /// Something that decides prepare starts changed in this workspace (a node stopped, a
@@ -379,6 +386,8 @@ impl WorkspaceRuntime {
                 self.nmk_connect_check(&path, &id, generation)
             }
             RuntimeEvent::SpecCreated(created) => self.nmk_spec_created(*created),
+            RuntimeEvent::SpecDrafted(drafted) => self.nmk_spec_drafted(*drafted),
+            RuntimeEvent::DoneStep(step) => self.nmk_done_stepped(*step),
             RuntimeEvent::SessionProvider(path, id, generation, found, configured, reply) => {
                 if let Some(selection) =
                     self.nmk_session_provider(&path, &id, generation, found, configured)

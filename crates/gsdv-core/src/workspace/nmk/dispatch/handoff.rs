@@ -21,28 +21,14 @@ impl WorkspaceRuntime {
         text: &str,
     ) -> Reply {
         let text = text.trim();
-        if text.is_empty() {
-            return Err("handoff needs the note for the next N".into());
-        }
-        let target = self.nmk_node_target(index, node)?;
-        if target == WORKSPACE_N {
-            return Err("hand a node over to its own N, not to the workspace N".into());
-        }
-        if target == actor {
-            return Err("hand a node over to its own N, not to yourself".into());
-        }
+        let target = self.nmk_handoff_target(index, actor, node, text)?;
         // The node's graph ID and readable path, so the workspace N can name it to the user,
         // e.g. ("zettos-download#8din/0imm", "zettos-download / download-standalone / …").
         let (spec_id, path) = self
             .nmk_requirement(index, &target)
             .map(|node| (node.spec_id.clone(), node.path.clone()))
             .unwrap_or_default();
-        let creator = self.slots[index].data.nmk.creator(&spec_id);
-        // The workspace N hands over any node; another N only one it created and still owns.
-        if actor != WORKSPACE_N && creator != Some(actor) {
-            return Err(HANDOFF_SENDERS.into());
-        }
-        let created = creator == Some(actor);
+        let created = self.slots[index].data.nmk.creator(&spec_id) == Some(actor);
         let handoff = NmkHandoff {
             from: actor.to_owned(),
             text: text.to_owned(),
@@ -77,6 +63,39 @@ impl WorkspaceRuntime {
         self.mark_nmk_topology_dirty(index);
         Ok(json!({"node": target, "path": path,
             "delivered": if running { "now" } else { "when the user opens that N" }}))
+    }
+
+    /// The N a handoff of `actor` goes to, with the command's checks: a note, a node with its
+    /// own N other than the sender, and a sender that may hand it over (the workspace N, or
+    /// the N that created it and still owns it). Also the check of an unattended N's handoff
+    /// draft. Example: n-ws, "zettos-task#a1b2/c3d4" -> Ok("n-…-c3d4"); a task N naming a
+    /// step it did not create -> Err.
+    pub(in crate::workspace::nmk) fn nmk_handoff_target(
+        &self,
+        index: usize,
+        actor: &str,
+        node: &str,
+        text: &str,
+    ) -> Result<String, String> {
+        if text.trim().is_empty() {
+            return Err("handoff needs the note for the next N".into());
+        }
+        let target = self.nmk_node_target(index, node)?;
+        if target == WORKSPACE_N {
+            return Err("hand a node over to its own N, not to the workspace N".into());
+        }
+        if target == actor {
+            return Err("hand a node over to its own N, not to yourself".into());
+        }
+        let spec_id = self
+            .nmk_requirement(index, &target)
+            .map(|node| node.spec_id.clone())
+            .unwrap_or_default();
+        // The workspace N hands over any node; another N only one it created and still owns.
+        if actor != WORKSPACE_N && self.slots[index].data.nmk.creator(&spec_id) != Some(actor) {
+            return Err(HANDOFF_SENDERS.into());
+        }
+        Ok(target)
     }
 
     /// Withdraw the caller's own handoffs to a node that its N has not received yet (single

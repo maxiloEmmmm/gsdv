@@ -21,6 +21,38 @@ impl WorkspaceRuntime {
         text: &str,
         to: &[String],
     ) -> Reply {
+        let text = text.trim();
+        let targets = self.nmk_notify_targets(index, actor, text, to)?;
+        let (notified, idle): (Vec<String>, Vec<String>) = targets
+            .into_iter()
+            .partition(|id| self.nmk_host_running(index, id));
+        for id in &notified {
+            self.nmk_notify(
+                index,
+                id,
+                Some(actor),
+                MailEntry::new(None, format!("[文档变更 from {actor}] {text}")),
+            );
+        }
+        nmk_journal::record(
+            &self.slots[index].data.path,
+            NmkEvent::Notify,
+            json!({"agent": actor, "notified": notified, "not_running": idle, "text": text}),
+        );
+        Ok(json!({"notified": notified}))
+    }
+
+    /// The Ns a notify of `actor` reaches (running or not), with every check of the command:
+    /// a repo, project or task N, a non-empty text, `to` nodes it reaches. Also the check of
+    /// an unattended N's notify draft. Example: task N, to [] -> its step Ns and part Ns; a
+    /// step N -> Err.
+    pub(in crate::workspace::nmk) fn nmk_notify_targets(
+        &self,
+        index: usize,
+        actor: &str,
+        text: &str,
+        to: &[String],
+    ) -> Result<Vec<String>, String> {
         let requirements = self.nmk_requirements(index);
         let source = requirements
             .iter()
@@ -31,8 +63,7 @@ impl WorkspaceRuntime {
                 "A step's N has no Ns below it; notify is for repo, project and task Ns".into(),
             );
         }
-        let text = text.trim();
-        if text.is_empty() {
+        if text.trim().is_empty() {
             return Err("notify needs the change in the documents".into());
         }
         // The Ns below it, plus the Ns of its direct parts (2.7): a coordination document's
@@ -52,23 +83,7 @@ impl WorkspaceRuntime {
         if !to.is_empty() {
             targets = self.nmk_notify_chain(index, &targets, to)?;
         }
-        let (notified, idle): (Vec<String>, Vec<String>) = targets
-            .into_iter()
-            .partition(|id| self.nmk_host_running(index, id));
-        for id in &notified {
-            self.nmk_notify(
-                index,
-                id,
-                Some(actor),
-                MailEntry::new(None, format!("[文档变更 from {actor}] {text}")),
-            );
-        }
-        nmk_journal::record(
-            &self.slots[index].data.path,
-            NmkEvent::Notify,
-            json!({"agent": actor, "notified": notified, "not_running": idle, "text": text}),
-        );
-        Ok(json!({"notified": notified}))
+        Ok(targets)
     }
 
     /// Narrow `targets` (the Ns notify reaches) to the nodes `to` names and the Ns of `targets`

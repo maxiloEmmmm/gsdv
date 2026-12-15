@@ -4,6 +4,7 @@
 //! working tree: `commit_document` / `spec_source::commit_files` + `nmk_trunk::advance`, then the
 //! repository's spec checkout follows and the workflow tree reloads.
 
+use super::draft::Action;
 use super::*;
 use crate::nmk_model::{NmkRequirement, WORKSPACE_N};
 use crate::nmk_socket::Reply;
@@ -60,8 +61,28 @@ pub struct Job {
 /// Workflow loads a held creating-edit reply waits at most (O-56). The commit happens before
 /// it is held, so of the loads installed after that only one can have started before the
 /// commit (one load runs at a time; the edit's refresh starts or queues the next one): the
-/// second install has read the commit.
-const SPEC_REPLY_LOADS: u8 = 2;
+/// second install has read the commit. A `done` waits the same way before the drafts after a
+/// spec write run.
+pub(super) const SPEC_REPLY_LOADS: u8 = 2;
+
+/// The spec command of an N the user has not come to, checked against its spec branch in the
+/// background ([`preview`]) and handed to the drain, which drafts it or refuses it.
+pub struct SpecDrafted {
+    /// Workspace of the N.
+    workspace: PathBuf,
+    /// The N that gave the command.
+    actor: String,
+    /// The node `done` names: the checked node's N ID, or the repository name of `init`.
+    target: String,
+    /// The edit as given.
+    edit: nmk_spec::Edit,
+    /// What the check found: Ok, or why `done` could not apply it.
+    outcome: Result<(), String>,
+    /// The `cmd` journal row of the command: (workspace, agent, command).
+    journal: Option<(PathBuf, String, serde_json::Value)>,
+    /// The caller waiting for the reply.
+    reply: tokio::sync::oneshot::Sender<Reply>,
+}
 
 /// A creating spec edit that committed (Init / AddProject / AddTask / AddStep), handed to the
 /// drain so its reply waits for the node to be loaded (O-56).
@@ -209,84 +230,171 @@ async fn tree_paths(repo: &Path, commit: &str) -> anyhow::Result<BTreeSet<String
         .collect())
 }
 
+/// What an edit writes on top of one spec branch commit: checked (scope, IDs, references), not
+/// written yet.
+enum Composed {
+    /// The new text equals the document: nothing to write.
+    Unchanged {
+        /// The edited node's ID.
+        node: String,
+    },
+    /// New files of a creating edit (Init / AddProject / AddTask).
+    Files {
+        /// (repository-relative path, bytes) of each new file.
+        files: nmk_spec::SpecFiles,
+        /// The new node's ID.
+        node: String,
+        /// Commit message.
+        message: String,
+    },
+    /// One document's new text (Replace / AddStep).
+    Document {
+        /// Repository-relative document path.
+        document: PathBuf,
+        /// Its new text.
+        text: String,
+        /// The edited (or new step's) node ID.
+        node: String,
+        /// The edit unticked the step's checkbox (its cases changed).
+        unticked: bool,
+        /// Commit message.
+        message: String,
+    },
+}
+
+/// The head of the job's spec branch, e.g. "3f2a…"; an error names a branch with no commit.
+async fn spec_head(job: &Job) -> anyhow::Result<String> {
+    nmk_trunk::branch_head(&job.repo, &job.branch)
+        .await?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} 的规格分支 {} 还不存在（仓库没有提交？）",
+                job.repo_name,
+                job.branch
+            )
+        })
+}
+
+/// Apply the job's edit to spec branch commit `old` in memory, with every check a commit makes.
+/// Example: a Replace whose old text is not in the document -> Err; AddTask -> Files with the
+/// new task file.
+async fn compose(job: &Job, old: &str) -> anyhow::Result<Composed> {
+    let paths = tree_paths(&job.repo, old).await?;
+    if job.edit.creates() {
+        let parent = job.node.as_ref().map(|node| node.repo_document.as_path());
+        let (files, node) = nmk_spec::create(&job.edit, parent, &job.ids, &paths)?;
+        let body = match &job.edit {
+            nmk_spec::Edit::Init { body }
+            | nmk_spec::Edit::AddProject { body, .. }
+            | nmk_spec::Edit::AddTask { body, .. } => body.as_str(),
+            _ => "",
+        };
+        let level = match &job.edit {
+            nmk_spec::Edit::Init { .. } => Level::Repo,
+            nmk_spec::Edit::AddProject { .. } => Level::Project,
+            _ => Level::Task,
+        };
+        if let Err(problem) = check_refs(body, level, &job.facts) {
+            return Err(refs_error(job, problem).await);
+        }
+        let message = format!(
+            "spec({node}): {}",
+            job.edit.summary().chars().take(100).collect::<String>()
+        );
+        return Ok(Composed::Files {
+            files,
+            node,
+            message,
+        });
+    }
+    let target = job
+        .node
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("unknown requirement"))?;
+    let document = target.repo_document.clone();
+    let document_arg = document
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
+    let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[]).await?;
+    let text = String::from_utf8(raw)?;
+    let (next, node, unticked) =
+        nmk_spec::edit(&text, target, &job.edit, &job.ids, &paths, &job.repo_steps)?;
+    if next == text {
+        return Ok(Composed::Unchanged { node });
+    }
+    if let Some((scope, level)) = refs_scope(job, &next, &node)
+        && let Err(problem) = check_refs(scope, level, &job.facts)
+    {
+        return Err(refs_error(job, problem).await);
+    }
+    // The commit names the node by its title, not the fragment's first line (O-28); a new step
+    // is named by its own title, not its task's.
+    let subject = match &job.edit {
+        nmk_spec::Edit::AddStep { title, .. } => title.as_str(),
+        _ => target.label.as_str(),
+    };
+    let message = format!(
+        "spec({node}): {}",
+        subject.trim().chars().take(100).collect::<String>()
+    );
+    Ok(Composed::Document {
+        document,
+        text: next,
+        node,
+        unticked,
+        message,
+    })
+}
+
+/// Check a spec command against the head of its spec branch without writing it, as the draft
+/// of an N the user has not come to: `done` should not be surprised by what can be seen now.
+/// Example: old text not in the step -> Err("…"); the new text equals the document -> Err.
+pub(super) async fn preview(job: &Job) -> anyhow::Result<()> {
+    let old = spec_head(job).await?;
+    match compose(job, &old).await? {
+        Composed::Unchanged { .. } => {
+            anyhow::bail!("the new text is already the document's: nothing to change")
+        }
+        Composed::Files { .. } | Composed::Document { .. } => Ok(()),
+    }
+}
+
 /// Update one document (or create files) on the repository's spec branch, e.g. return the
 /// commit and the generated step ID. The repository directory may be on any branch.
 async fn commit(job: Job) -> anyhow::Result<serde_json::Value> {
     for _ in 0..4 {
-        let old = nmk_trunk::branch_head(&job.repo, &job.branch)
-            .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "{} 的规格分支 {} 还不存在（仓库没有提交？）",
-                    job.repo_name,
-                    job.branch
+        let old = spec_head(&job).await?;
+        let (new, node, unticked, created) = match compose(&job, &old).await? {
+            Composed::Unchanged { node } => return Ok(json!({"node": node, "changed": false})),
+            Composed::Files {
+                files,
+                node,
+                message,
+            } => {
+                let created = files
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect::<Vec<_>>();
+                let new = spec_source::commit_files(&job.repo, &old, &files, &message).await?;
+                (new, node, false, created)
+            }
+            Composed::Document {
+                document,
+                text,
+                node,
+                unticked,
+                message,
+            } => {
+                let new = nmk_trunk::commit_document(
+                    &job.repo,
+                    &old,
+                    &document,
+                    text.into_bytes(),
+                    &message,
                 )
-            })?;
-        let paths = tree_paths(&job.repo, &old).await?;
-        let message;
-        let (new, node, unticked, created) = if job.edit.creates() {
-            let parent = job.node.as_ref().map(|node| node.repo_document.as_path());
-            let (files, node) = nmk_spec::create(&job.edit, parent, &job.ids, &paths)?;
-            let body = match &job.edit {
-                nmk_spec::Edit::Init { body }
-                | nmk_spec::Edit::AddProject { body, .. }
-                | nmk_spec::Edit::AddTask { body, .. } => body.as_str(),
-                _ => "",
-            };
-            let level = match &job.edit {
-                nmk_spec::Edit::Init { .. } => Level::Repo,
-                nmk_spec::Edit::AddProject { .. } => Level::Project,
-                _ => Level::Task,
-            };
-            if let Err(problem) = check_refs(body, level, &job.facts) {
-                return Err(refs_error(&job, problem).await);
-            }
-            message = format!(
-                "spec({node}): {}",
-                job.edit.summary().chars().take(100).collect::<String>()
-            );
-            let created = files
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>();
-            let new = spec_source::commit_files(&job.repo, &old, &files, &message).await?;
-            (new, node, false, created)
-        } else {
-            let target = job
-                .node
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("unknown requirement"))?;
-            let document = target.repo_document.clone();
-            let document_arg = document
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
-            let raw = nmk_git::git_raw(&job.repo, &["show", &format!("{old}:{document_arg}")], &[])
                 .await?;
-            let text = String::from_utf8(raw)?;
-            let (next, node, unticked) =
-                nmk_spec::edit(&text, target, &job.edit, &job.ids, &paths, &job.repo_steps)?;
-            if next == text {
-                return Ok(json!({"node": node, "changed": false}));
+                (new, node, unticked, vec![document.display().to_string()])
             }
-            if let Some((scope, level)) = refs_scope(&job, &next, &node)
-                && let Err(problem) = check_refs(scope, level, &job.facts)
-            {
-                return Err(refs_error(&job, problem).await);
-            }
-            // The commit names the node by its title, not the fragment's first line (O-28); a
-            // new step is named by its own title, not its task's.
-            let subject = match &job.edit {
-                nmk_spec::Edit::AddStep { title, .. } => title.as_str(),
-                _ => target.label.as_str(),
-            };
-            message = format!(
-                "spec({node}): {}",
-                subject.trim().chars().take(100).collect::<String>()
-            );
-            let new =
-                nmk_trunk::commit_document(&job.repo, &old, &document, next.into_bytes(), &message)
-                    .await?;
-            (new, node, unticked, vec![document_arg.to_owned()])
         };
         match nmk_trunk::advance(&job.repo, &job.branch, &old, &new).await? {
             nmk_trunk::Advanced::Done => {
@@ -366,16 +474,20 @@ impl std::fmt::Debug for SubmitChecked {
 }
 
 /// Reject a step with no accepted case declarations before development is queued: read
-/// `refs/heads/<spec branch>:<repo_document>` in the step's repository.
-async fn check_submission(job: &SubmitJob) -> anyhow::Result<()> {
-    let name = job
-        .node
+/// `refs/heads/<branch>:<repo_document>` in the step's repository `repo`.
+/// Example: step marjie whose document has one `#### … case` -> Ok; none -> Err.
+pub(super) async fn check_cases(
+    repo: &Path,
+    branch: &str,
+    node: &NmkRequirement,
+) -> anyhow::Result<()> {
+    let name = node
         .repo_document
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("document path is not UTF-8"))?;
-    let tree = format!("refs/heads/{}:{name}", job.branch);
-    let text = String::from_utf8(nmk_git::git_raw(&job.repo, &["show", &tree], &[]).await?)?;
-    let step = job.node.id.rsplit('-').next().unwrap_or(&job.node.id);
+    let tree = format!("refs/heads/{branch}:{name}");
+    let text = String::from_utf8(nmk_git::git_raw(repo, &["show", &tree], &[]).await?)?;
+    let step = node.id.rsplit('-').next().unwrap_or(&node.id);
     if nmk_spec::cases(&text, step)?.is_empty() {
         anyhow::bail!("step {step} has no committed verification cases; add them with spec edit");
     }
@@ -647,6 +759,69 @@ impl WorkspaceRuntime {
         });
     }
 
+    /// The spec command of an N the user has not come to: check it against the spec branch
+    /// in the background ([`preview`]); the drain then stores it as the N's draft for `done`
+    /// ([`Self::nmk_spec_drafted`]). `named` is the node as the N wrote it, kept for `init`
+    /// (no node yet). Example: unattended n-f `spec edit ffffff` -> {"pending": true, "draft":
+    /// "改规格 Foxtrot：「…」→「…」"}, nothing committed.
+    pub(super) fn nmk_draft_spec(
+        &self,
+        job: Job,
+        actor: &str,
+        named: &str,
+        journal: Option<(PathBuf, String, serde_json::Value)>,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+    ) {
+        let tx = self.app_event_tx.clone();
+        let actor = actor.to_owned();
+        let target = job
+            .node
+            .as_ref()
+            .map_or_else(|| named.to_owned(), |node| node.id.clone());
+        crate::task::spawn_on(&self.background_runtime, async move {
+            let outcome = preview(&job).await.map_err(|error| format!("{error:#}"));
+            (tx)(RuntimeEvent::SpecDrafted(Box::new(SpecDrafted {
+                workspace: job.workspace,
+                actor,
+                target,
+                edit: job.edit,
+                outcome,
+                journal,
+                reply,
+            })));
+        });
+    }
+
+    /// A checked spec command of an unattended N: draft it (or say why `done` could not apply
+    /// it), journal the command and answer the N.
+    /// Example: old text found -> draft 「改规格 Foxtrot：…」; old text missing -> Err(…).
+    pub(super) fn nmk_spec_drafted(&mut self, drafted: SpecDrafted) {
+        let SpecDrafted {
+            workspace,
+            actor,
+            target,
+            edit,
+            outcome,
+            journal,
+            reply,
+        } = drafted;
+        let result = outcome.and_then(|()| {
+            let index = self
+                .slot_index_by_path(&workspace)
+                .ok_or("the workspace is closed")?;
+            self.nmk_draft(index, &actor, Action::Spec { target, edit })
+        });
+        if let Some((path, agent, command)) = journal {
+            crate::nmk_journal::record(
+                &path,
+                crate::nmk_journal::NmkEvent::Cmd,
+                json!({"agent": agent, "command": command, "ok": result.is_ok(),
+                    "reply": result.as_ref().ok(), "error": result.as_ref().err()}),
+            );
+        }
+        let _ = reply.send(result);
+    }
+
     /// A creating spec edit committed (O-56): record which N made the node (G14=b, O-65: the
     /// only writer of `NmkState::created`), then answer at once when the latest load already
     /// shows the node, else hold the reply until a load does
@@ -721,7 +896,7 @@ impl WorkspaceRuntime {
     ) {
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
-            let outcome = check_submission(&job)
+            let outcome = check_cases(&job.repo, &job.branch, &job.node)
                 .await
                 .map_err(|error| format!("{error:#}"));
             (tx)(RuntimeEvent::SubmitChecked(Box::new(SubmitChecked {
@@ -752,7 +927,13 @@ impl WorkspaceRuntime {
             }
             match &job.agent {
                 Some(_) => self.spec_agent_submit(index, &job.node, &job.text),
-                None => self.nmk_submit(index, &job.actor, NmkTaskKind::Development, &job.text),
+                None => self.nmk_submit(
+                    index,
+                    &job.actor,
+                    NmkTaskKind::Development,
+                    &job.text,
+                    false,
+                ),
             }
         });
         crate::nmk_journal::record(

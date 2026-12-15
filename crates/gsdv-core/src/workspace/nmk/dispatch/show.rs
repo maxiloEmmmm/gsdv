@@ -215,25 +215,27 @@ impl WorkspaceRuntime {
     /// Everything awaiting the user in N `n`, exactly the items of its reply list, e.g. a
     /// `--user` hold -> [{kind: "hold", id: "7313", change: "c5", description: "Blocked  c5 k2
     /// 需要你：…"}]; a hold waiting for c2 is not there.
-    fn nmk_awaiting_user(state: &crate::nmk_model::NmkState, n: &str) -> Vec<Value> {
+    fn nmk_awaiting_user(&self, index: usize, n: &str) -> Vec<Value> {
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
         crate::nmk_replies::awaiting_user_of(state, n)
             .iter()
             .map(|item| {
                 json!({"kind":item.kind(),"id":item.id(),"change":item.change(),
-                    "description":item.description(crate::data::AppLanguage::English, state)})
+                    "description":item.description(crate::data::AppLanguage::English, state, nodes)})
             })
             .collect()
     }
 
-    /// N `n`'s pending items as the user sees them, stale amends marked (O-48), e.g. an answer
-    /// drafted for d22 -> ["回答 d22：已建 …"].
-    fn nmk_shown_drafts(state: &crate::nmk_model::NmkState, n: &str) -> Vec<String> {
-        state
-            .drafts
-            .get(n)
+    /// N `n`'s pending items as the user sees them, in the order its `done` runs them, stale
+    /// amends marked (O-48), e.g. a spec edit and an answer drafted for d22 -> ["改规格 Flow：…",
+    /// "回答 d22（Bravo 请求：…）：已建 …"].
+    fn nmk_shown_drafts(&self, index: usize, n: &str) -> Vec<String> {
+        let state = &self.slots[index].data.nmk;
+        let nodes = self.nmk_requirements(index);
+        crate::nmk_replies::drafts_of(state, n)
             .into_iter()
-            .flatten()
-            .map(|draft| draft.shown_label(state))
+            .map(|draft| draft.headline(state, nodes))
             .collect()
     }
 
@@ -263,7 +265,7 @@ impl WorkspaceRuntime {
             )
             .map(|id| self.nmk_node_json(index, id))
             .collect();
-        let drafts = Self::nmk_shown_drafts(state, requirement);
+        let drafts = self.nmk_shown_drafts(index, requirement);
         // What is already asked elsewhere about this node (O-57): its own requests and the open
         // decisions of the nodes above it; the ones addressed to it are `pending_decisions`.
         let in_flight: BTreeMap<_, _> = self
@@ -273,7 +275,7 @@ impl WorkspaceRuntime {
             .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
             "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,
-            "awaiting_user":Self::nmk_awaiting_user(state, requirement),"nodes":nodes});
+            "awaiting_user":self.nmk_awaiting_user(index, requirement),"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {
@@ -332,8 +334,8 @@ impl WorkspaceRuntime {
             "manager":crate::nmk_model::FIRST_MANAGER,"workspace":summary,
             "handoffs":state.handoffs,
             "pending_decisions":Self::nmk_pending_decisions(state, n),
-            "drafts":Self::nmk_shown_drafts(state, n),
-            "awaiting_user":Self::nmk_awaiting_user(state, n),
+            "drafts":self.nmk_shown_drafts(index, n),
+            "awaiting_user":self.nmk_awaiting_user(index, n),
             "graph":"run `\"${GSDV_BIN:-gsdv}\" spec graph` for every node and reference"})
     }
 }

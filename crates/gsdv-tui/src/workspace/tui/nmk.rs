@@ -393,15 +393,21 @@ impl NmkTui {
             reply_body.y += rows;
             reply_body.height -= rows;
         }
-        if let Some(drafts) = self.reply.as_ref().and_then(|id| ws.nmk.drafts.get(id)) {
+        // The drafts in the order its `done` runs them.
+        if let Some(drafts) = self
+            .reply
+            .as_deref()
+            .map(|id| gsdv_core::nmk_replies::drafts_of(&ws.nmk, id))
+            .filter(|drafts| !drafts.is_empty())
+        {
             self.drafts_expanded
                 .retain(|id| drafts.iter().any(|draft| draft.id == *id));
             let rows = nmk_replies::draw_drafts(
                 app.ctl.app_language,
                 frame,
                 reply_body,
-                &ws.nmk,
-                drafts,
+                (&ws.nmk, requirements),
+                &drafts,
                 &self.drafts_expanded,
                 &mut self.drafts,
             );

@@ -168,7 +168,9 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     Ok(all.into_values().collect())
 }
 
-/// A scoped request to update a committed requirement document.
+/// A scoped request to update a committed requirement document; an unattended N's spec
+/// command waits as a draft holding it (`nmk_draft::Action::Spec`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Edit {
     /// Replace one unambiguous fragment within an N's own node.
     Replace {

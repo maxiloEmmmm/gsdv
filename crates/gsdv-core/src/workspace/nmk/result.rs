@@ -76,6 +76,16 @@ pub enum Handled {
     Check(PathBuf, ResultBegin),
     /// A spec edit is authorized and needs a background Git transaction.
     Spec(super::spec::Job),
+    /// The spec command of an N the user has not come to: checked against the spec branch in
+    /// the background, then drafted for the user's `done`.
+    SpecDraft {
+        /// The authorized edit.
+        job: super::spec::Job,
+        /// The N that gave it.
+        actor: String,
+        /// The node as the N wrote it (kept for `init`).
+        named: String,
+    },
     /// Verify the committed cases before creating a development change.
     Submit(super::spec::SubmitJob),
 }

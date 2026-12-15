@@ -32,7 +32,7 @@ Agents 与 N:M:K 只是两种视图。每个工作区的 NMK 运行时（台账�
 
 N、M、K 终端的按键、粘贴和右键快捷回复，在 GUI 和 TUI 里都只经一个入口：前端投递 `RuntimeEvent::Input`，由事件 drain 观察后再写进 PTY。drain 从原生编码（普通字节、kitty `CSI … u`、bracketed paste）还原 N 的输入行：
 
-- 输入行为 `done` 时按 Enter，记下当刻「待发出」的全部条目，等 provider 记录里出现同一条用户消息（10 秒内）再执行；只执行这些条目，之后新加的不算。
+- 输入行为 `done` 时按 Enter，记下当刻「待发出」的全部条目，等 provider 记录里出现同一条用户消息（10 秒内）再执行；只执行这些条目，之后新加的不算。执行顺序与失败即停见「投递与唤醒」里准备启动之后的说明。
 - `submit` 只接受用户开启的轮次：N 空闲时用户按 Enter 才算开启。轮次进行中的 Enter（审批对话框、排队消息）不算，所以 agent 不能借一次审批确认冒充用户发起提交。
 
 ## Workflow 树和调度标签
@@ -91,7 +91,11 @@ N 启动（或恢复会话）后，第一个空闲点收到一条 digest，列�
 
 所以 gsdv 重启、暂停恢复后无需恢复什么，重算即可；用户打开 N 从不受名额限制（journal `prepare` `opened`，`read` 表示它已做过准备）。准备过的 N 继续运行。
 
-用户没来的 N，每一轮都受限，每条 digest 都以 `[NMK prepare]` 开头（投递时按 `attended` 判定，重投也一样）：立即替用户生效的命令被拒——`spec edit` / `spec add-*` / `spec init`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`（step 已有提交授权时除外）、`answer` 自己的待确认问题（会立即结清）、`discard`（会删用户的草稿）；只生成草稿、等用户 `done` 的照常：`answer` 决策、`accept` / `return` / `amend`，以及 `ask-n`、`show`、读文档。
+用户没来的 N，每条 digest 都以 `[NMK prepare]` 开头（投递时按 `attended` 判定，重投也一样），而且它做的一切都不替用户立即生效：本会立即生效的命令——`spec edit` / `spec add-*` / `spec init`、`request`、`notify`、`handoff`（含撤回）、`withdraw`、`start-steps`、`submit`（step 已有提交授权时除外，那是用户给的）、`answer` 自己的待确认问题、`discard`——与 `answer` 决策、`accept` / `return` / `amend` 一样进入该 N 的待发出（`nmk_draft::Action`，台账 `drafts`），没有拒绝这条路。起草时尽量先核对，让 `done` 不出意外：spec 命令在后台按规格分支的现状把编辑算一遍（范围、片段唯一、ID、引用）但不提交；request / handoff / notify 解析目标节点和发送资格；withdraw 核对决策。草稿记下要执行的原样内容（spec 编辑是目标节点与 old / new 片段）。
+
+用户在这个 N 输入一次 `done`（N 已打开时同样），gsdv 按待发出列表的顺序逐项执行（`nmk_draft::in_order`，列表、`show` 与回复列表都按这个顺序）：先 `discard`，再规格写入（每一项提交后等一次工作流加载装入这个提交，后面的 amend 开启的新 plan 第一次派工时记下的规格快照因此是新规格），再 `amend`，最后是消息与结论（answer、accept / return、request、notify、handoff、withdraw、start-steps、submit），各项语义与命令本身相同（submit、start-steps 以这次 `done` 作为用户的授权）。某一项失败（例如文档变了、spec 片段对不上）就停在那一项：它和后面的都留在待发出，journal `done` 的 `items` 按执行顺序写「已发出 …」「未执行 …（原因）」，`kept` 列出仍待发出的项，N 收到同样内容的 `[NMK done]`。同一个 N 上一次 `done` 还在执行时，新的 `done` 只提示，不执行。
+
+每项待发出给用户看的一行由 gsdv 从草稿与它的目标生成（`Draft::headline`，每类一个函数，回复列表、`show` 的 `awaiting_user` / `drafts`、终端上方的待发出区、`[NMK done]` 共用）：回答为「回答 d21（m1 问：问题首行）：答复首行」，通过 / 退回为「通过 c84 第 1 轮（变更首行）」「退回 c84 第 1 轮（…）：意见首行」，修订为「修订 c15：首行」，规格为「改规格 节点：改动摘要」（按 old / new 片段的行差异：一处一行时「旧」→「新」，否则「N 处改动（删 a 行、加 b 行），首处…」；新增 step / task / project 写名字），request / notify / handoff 为「目标 + 首行」。终端上方的待发出区（TUI 与 GUI）默认展开，按执行顺序编号列出全部草稿，展开（TUI 点击、GUI 悬停）看全文或 spec 的 `-` / `+` 行。
 
 | 谁 | 会唤醒 | 不会唤醒 |
 |---|---|---|

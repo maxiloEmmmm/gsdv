@@ -23,13 +23,7 @@ impl WorkspaceRuntime {
         node: &str,
         text: &str,
     ) -> Reply {
-        if NmkRole::of(actor) != Some(NmkRole::N) || actor == WORKSPACE_N {
-            return Err("only a node's N may request a change to another document".into());
-        }
-        let target = self.nmk_node_target(index, node)?;
-        if target == actor {
-            return Err("this is your own node: change it with `spec edit`".into());
-        }
+        let target = self.nmk_request_target(index, actor, node)?;
         let (id, created) = self.slots[index].data.nmk.request(actor, &target, text)?;
         if !created {
             return Ok(json!({"decision_id": id, "source_n": target, "duplicate": true}));
@@ -49,5 +43,24 @@ impl WorkspaceRuntime {
             "已作为对方 N 的待确认项；对方和用户确认、改好文档后答复会回到你这里。结束本轮，不要自己改它的文档。"
         });
         Ok(reply)
+    }
+
+    /// The N a request of `actor` goes to, with the command's checks (a node's N asking
+    /// another node); also the check of an unattended N's request draft.
+    /// Example: step N, "orbit-api#cmyr" -> Ok("n-…-cmyr"); its own step ID -> Err.
+    pub(in crate::workspace::nmk) fn nmk_request_target(
+        &self,
+        index: usize,
+        actor: &str,
+        node: &str,
+    ) -> Result<String, String> {
+        if NmkRole::of(actor) != Some(NmkRole::N) || actor == WORKSPACE_N {
+            return Err("only a node's N may request a change to another document".into());
+        }
+        let target = self.nmk_node_target(index, node)?;
+        if target == actor {
+            return Err("this is your own node: change it with `spec edit`".into());
+        }
+        Ok(target)
     }
 }
