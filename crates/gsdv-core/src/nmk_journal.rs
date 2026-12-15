@@ -138,6 +138,10 @@ pub enum NmkEvent {
     /// A permission went without a submit: the user stopped that N, or the step was ticked or
     /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
     SubmitGrantRevoked,
+    /// An N's prepare start (gsdv started it for its pending items before the user opened it):
+    /// `queued`, `started`, `skipped`, `opened` (the user opened it) or `done` (its prepare
+    /// turn ended), e.g. {"agent":"n-…-ab12","state":"queued","waiting":2}.
+    Prepare,
 }
 
 impl NmkEvent {
@@ -202,6 +206,7 @@ impl NmkEvent {
             Self::SubmitGrant => "submit_grant",
             Self::SubmitGrantUsed => "submit_grant_used",
             Self::SubmitGrantRevoked => "submit_grant_revoked",
+            Self::Prepare => "prepare",
         }
     }
 }

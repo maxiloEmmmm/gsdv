@@ -19,6 +19,7 @@ mod lane;
 mod mailbox;
 mod nodes;
 mod plan_spec;
+mod prepare;
 mod probe;
 mod profile;
 mod queue;

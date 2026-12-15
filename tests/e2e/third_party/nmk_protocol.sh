@@ -231,6 +231,28 @@ rescue Errno::ESRCH, Errno::EPERM
   false
 end
 
+# A menu asked for "Start agent" that offers "Stop agent": gsdv already started this N to
+# prepare its pending items. Example: prepared_menu?('Start agent', "… Stop agent …") -> true.
+def prepared_menu?(item, text)
+  item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent')
+end
+
+# The user opens an N gsdv already started to prepare: close the menu, click its `>_` (which
+# ends the prepare mode: the user is here) and go back to the tree. Example: open_prepared('Mouse').
+def open_prepared(label)
+  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  until_true('quick actions did not close') { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('Quick actions') }
+  tree = /#{Regexp.escape(label)}[^│]*>_/
+  frame = until_true("no >_ for #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.match?(tree) }
+  row = frame.lines.index { |line| line.match?(tree) }
+  line = frame.lines[row]
+  x = column(line, line[line.index('>_', line.index(label))..]) + 1
+  tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+  until_true("#{label} terminal did not open") { tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('[F7 Back]') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  until_true("#{label} terminal did not close") { !tmux('capture-pane', '-p', '-t', 'nmk:0.0').include?('[F7 Back]') }
+end
+
 # Right-click a visible label and pick a menu item. Example: node_menu('Keyboard', 'Pause workspace').
 def node_menu(label, item)
   screen = until_true("missing #{label}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(label) }
@@ -242,7 +264,11 @@ def node_menu(label, item)
   # A stopped agent's terminal already reads "Agent is stopped. Right-click → Start agent"
   # (O-52); the menu entry is the occurrence that does not follow "→ ".
   entry = /(?<!→ )#{Regexp.escape(item)}/
-  menu = until_true("menu lacks #{item}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.match?(entry) }
+  menu = until_true("menu lacks #{item}") do
+    text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
+    text if text.match?(entry) || prepared_menu?(item, text)
+  end
+  return open_prepared(label) unless menu.match?(entry)
   row = menu.lines.index { |line| line.match?(entry) }
   x = menu.lines[row].index(entry) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
@@ -935,6 +961,14 @@ def round7(tmp, binary)
   abort 'the report reached the keyboard N' if digests(keyboard).any? { |d| d.include?("report #{report_id}") }
   puts 'PASS round 8: M reports a defect to another step N by step ID; duplicates and wrong targets are refused'
 
+  # The mouse N was not running: the report started it to prepare. The user stops it, so it is
+  # not running for the notify below.
+  until_true('the report did not prepare the mouse N') do
+    journal.any? { |r| r['ev'] == 'prepare' && r['agent'] == mouse && r['state'] == 'started' }
+  end
+  prepared_token = identity(mouse).fetch('GSDV_NMK_TOKEN')
+  node_menu('Mouse', 'Stop agent')
+  until_true('mouse N not stopped') { registry.dig('agent_configs', mouse, 'stopped') }
   # notify reaches the running descendants only (task N, keyboard N), not the stopped mouse
   # N nor the running repo and server Ns; a step N cannot notify.
   rows = journal.size
@@ -950,7 +984,7 @@ def round7(tmp, binary)
   abort "notify row #{row}" unless row['agent'] == project_n && row['not_running'] == [mouse]
   rejected(kb, 'notify is for repo, project and task Ns', 'notify', 'Step text')
   node_menu('Mouse', 'Start agent')
-  mn = identity(mouse)
+  mn = until_true('mouse N did not start again') { identity(mouse).then { |id| id if id['GSDV_NMK_TOKEN'] != prepared_token } }
   sleep 2
   abort 'the stopped N got the notify later' if digests(mouse).any? { |d| d.include?('文档变更') }
   puts 'PASS round 7: notify reaches running descendants only; a step N cannot notify'

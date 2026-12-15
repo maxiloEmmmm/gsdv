@@ -252,6 +252,8 @@ impl WorkspaceRuntime {
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }
+        // A stopped N gives back its prepare slot.
+        self.nmk_prepare_pump(index);
     }
 
     /// Stop a live node because its settings changed: the NMK settings save (O-63) and a
@@ -337,6 +339,10 @@ impl WorkspaceRuntime {
                 view.statuses.insert(id.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, id, &error);
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
+                // An N that failed to start gives back its prepare slot.
+                if let Some(index) = self.slot_index_by_path(path) {
+                    self.nmk_prepare_pump(index);
+                }
             }
         }
     }
@@ -433,6 +439,7 @@ impl WorkspaceRuntime {
             }
         }
         let mut failed_start = None;
+        let exited = node.host.as_ref().is_some_and(|h| h.has_exited());
         if let Some(status) = node.host.as_ref().and_then(|h| h.exited_status_label()) {
             busy = Some(false);
             // Exit can precede SessionStart, for example when directory trust is declined.
@@ -473,6 +480,10 @@ impl WorkspaceRuntime {
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
+        }
+        // An exited N gives back its prepare slot.
+        if exited && let Some(index) = self.slot_index_by_path(path) {
+            self.nmk_prepare_pump(index);
         }
     }
 

@@ -159,10 +159,28 @@ def node_menu(label, item)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x};#{row + 1}M\e[<2;#{x};#{row + 1}m")
   # A stopped agent's terminal reads "Right-click → Start agent" (O-52); skip that hint line.
   entry = ->(line) { line.include?(item) && !line.include?("→ #{item}") }
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) }
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.lines.any?(&entry) || prepared_menu?(item, text) }
+  return open_prepared(label) unless menu.lines.any?(&entry)
   row = menu.lines.index(&entry)
   x = column(menu.lines[row], item) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
+end
+
+# 「Start agent」的菜单却是「Stop agent」：gsdv 已因待处理项把这个 N 准备启动了。
+# 示例：prepared_menu?('Start agent', "… Stop agent …") -> true。
+def prepared_menu?(item, text)
+  item == 'Start agent' && text.include?('Quick actions') && text.include?('Stop agent')
+end
+
+# 用户打开一个 gsdv 已准备启动的 N：关掉菜单，点它的 `>_`（结束准备，用户来了），再回到树。
+# 示例：open_prepared('Delta 一')。
+def open_prepared(label)
+  tmux('send-keys', '-t', 'nmk:0.0', 'Escape')
+  until_true('quick actions did not close') { !screen.include?('Quick actions') }
+  open_terminal(label)
+  until_true("#{label} terminal did not open") { screen.include?('[F7 Back]') }
+  tmux('send-keys', '-t', 'nmk:0.0', 'F7')
+  until_true("#{label} terminal did not close") { !screen.include?('[F7 Back]') }
 end
 
 # 右键 K 卡片（标签所在行）并点菜单项。示例：k_card_menu('K3', 'Restart agent')。
@@ -429,7 +447,8 @@ end
 def row_menu(label, item)
   row, x, = tree_row(label)
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<2;#{x + 2};#{row + 1}M\e[<2;#{x + 2};#{row + 1}m")
-  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) }
+  menu = until_true("menu lacks #{item}") { text = screen; text if text.include?(item) || prepared_menu?(item, text) }
+  return open_prepared(label) unless menu.include?(item)
   at = menu.lines.index { |line| line.include?(item) }
   mx = column(menu.lines[at], item) + item.length / 2 + 1
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{mx};#{at + 1}M\e[<0;#{mx};#{at + 1}m")
@@ -1160,7 +1179,8 @@ begin
     # O-69 合入：squash 同样取 main 的文档，旧副本里的（e1）不会被带回 main。
     pick_repo('delta')
     browse('rwtask')
-    node_menu('Delta 二', 'Start agent') unless File.size?(prefix(s2n) + '.json')
+    # The user opens it (gsdv may have started it already to prepare for its delivery).
+    node_menu('Delta 二', 'Start agent')
     received(s2n, "delivery #{c2} round 1", 60)
     drafted = cli(identity(s2n), 'accept', c2, '1')
     fail("accept did not draft for #{c2}: #{drafted}") unless drafted['pending']

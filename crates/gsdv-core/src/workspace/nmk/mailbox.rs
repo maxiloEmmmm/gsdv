@@ -48,9 +48,22 @@ impl WorkspaceRuntime {
     ) {
         let path = self.slots[index].data.path.clone();
         let live = self.nmk_host_running(index, agent);
-        if NmkRole::of(agent) == Some(NmkRole::N) && !live {
-            // An unopened N reads pending decisions and reviews from its startup prompt.
-            return;
+        let requirement = NmkRole::of(agent) == Some(NmkRole::N);
+        // An N that is not running and has a pending item is started by gsdv to prepare (or
+        // waits for a prepare slot, keeping its mail); otherwise it reads its pending items
+        // from its startup backlog once the user opens it.
+        if requirement && !live {
+            if !self.nmk_prepare(index, agent) {
+                return;
+            }
+            // The startup backlog may hold this item already; the online text (e.g. a delivery
+            // with its remote note) replaces that copy.
+            if let Some(mailbox) = self
+                .nmk_view_mut(&path)
+                .and_then(|view| view.mailboxes.get_mut(agent))
+            {
+                mailbox.remove(&[entry.hash]);
+            }
         }
         let delivered = entry.dedupe
             && (self.slots[index].data.nmk.was_delivered(agent, entry.hash)
@@ -92,7 +105,9 @@ impl WorkspaceRuntime {
         let unhealthy = state.unhealthy.contains_key(agent);
         let treeless =
             NmkRole::of(agent) == Some(NmkRole::K) && !state.worktrees.contains_key(agent);
+        // An N is started by the prepare queue or by the user, never here.
         if !live
+            && !requirement
             && !pending_tree
             && !checking
             && !unhealthy
@@ -140,6 +155,7 @@ impl WorkspaceRuntime {
         if let Some(view) = self.nmk_view_mut(path) {
             view.flush_scheduled.remove(agent);
         }
+        let preparing = self.nmk_preparing(index, agent);
         // A pause holds M and K mail; an N keeps talking to the user and hears about it.
         if *self.workspace_store_paused.borrow()
             || (self.slots[index].data.nmk.environment_pause.is_some()
@@ -175,16 +191,21 @@ impl WorkspaceRuntime {
         let backing_off = mailbox.retry_at.is_some_and(|at| Instant::now() < at);
         // A node the provider refused (O-63, `stalled` after connecting) gets nothing until
         // the user fixes its settings: the same request would be refused again.
-        if !live.registered
+        let waiting = !live.registered
             || live.stalled
             || live.busy
             || settling
             || mailbox.in_flight
             || checking
             || backing_off
-            || pending_tree
-            || !mailbox.has_pending()
-        {
+            || pending_tree;
+        // A prepared N that connected with nothing to read gives its prepare slot back.
+        let first = live.delivered_at.is_none();
+        if !waiting && !mailbox.has_pending() && preparing && first {
+            self.nmk_prepare_finish(index, agent, "nothing");
+            return;
+        }
+        if waiting || !mailbox.has_pending() {
             return;
         }
         // A submit permission withdrawn before its N saw it (O-62: started, stopped before the
@@ -198,7 +219,7 @@ impl WorkspaceRuntime {
             None => Some(entry.hash) != revoked,
         });
         // A question withdrawn before the recipient saw it is dropped with its withdrawal.
-        let (entries, cancelled) = cancel_withdrawn(entries);
+        let (mut entries, cancelled) = cancel_withdrawn(entries);
         if !cancelled.is_empty() {
             nmk_journal::record(
                 path,
@@ -207,7 +228,13 @@ impl WorkspaceRuntime {
             );
         }
         if entries.is_empty() {
+            if preparing && first {
+                self.nmk_prepare_finish(index, agent, "nothing");
+            }
             return;
+        }
+        if preparing {
+            Self::nmk_prepare_note(&mut entries);
         }
         let (ledger, notes) = if role == NmkRole::M {
             let current = nmk_digest::manager_lines(state, agent);
@@ -516,6 +543,8 @@ impl WorkspaceRuntime {
         } else if !busy && was {
             // The agent that ran `halt` stops once this turn (with the halt result) is over.
             self.nmk_finish_halt(index, Some(id));
+            // An N's prepare turn is over: its slot goes to the next waiting N.
+            self.nmk_prepare_turn_ended(index, id);
             // A K whose change moved to a newer plan during this turn gets the latest shared
             // snapshot merged into its tree before the next digest (it waits for the tree).
             // (Switching to another change is the queue's job, right below.)

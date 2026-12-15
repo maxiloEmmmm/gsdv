@@ -24,9 +24,20 @@ impl WorkspaceRuntime {
         };
         let actor = request.agent_id.as_str();
         let probe = match &request.command {
-            Command::Submit { kind, .. } => self.nmk_steer_probe(index, actor, *kind),
             Command::AgentAddStep { .. } | Command::AgentSubmit { .. } => {
                 self.spec_agent_queued_probe(&request.workspace, actor)
+            }
+            // A step with a submit permission (O-46) needs no look at the provider's record.
+            Command::Submit { kind, .. }
+                if *kind == crate::nmk_model::NmkTaskKind::Development
+                    && self.slots[index].data.nmk.submit_grant(actor).is_some() =>
+            {
+                None
+            }
+            Command::Submit { .. } => self.nmk_steer_probe(index, actor),
+            // A prepare turn the user may have steered a message into (O-24).
+            command if self.nmk_prepare_guarded(index, actor, command) => {
+                self.nmk_steer_probe(index, actor)
             }
             _ => None,
         };
@@ -46,23 +57,20 @@ impl WorkspaceRuntime {
         None
     }
 
-    /// The Codex session and Enter time to look up for an N's submit that is not (yet) known
-    /// as user-opened, but the user pressed Enter during this turn after the last digest.
+    /// The Codex session and Enter time to look up for an N command that needs a user-opened
+    /// turn (a submit, a change in a prepare turn) that is not (yet) known as user-opened, but
+    /// the user pressed Enter during this turn after the last digest.
     /// Example: Enter at 12:49 during the 12:46 digest turn -> Some((thread, 12:49)).
     fn nmk_steer_probe(
         &self,
         index: usize,
         actor: &str,
-        kind: crate::nmk_model::NmkTaskKind,
     ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
         let live = self
             .nmk_view(&self.slots[index].data.path)?
             .live
             .get(actor)?;
-        // A step with a submit permission (O-46) needs no look at the provider's record.
-        let delegated = kind == crate::nmk_model::NmkTaskKind::Development
-            && self.slots[index].data.nmk.submit_grant(actor).is_some();
-        if delegated || self.nmk_user_turn(index, actor) || live.kind != AgentKind::Codex {
+        if self.nmk_user_turn(index, actor) || live.kind != AgentKind::Codex {
             return None;
         }
         let queued = live.queued_enter_at?;
@@ -93,7 +101,11 @@ impl WorkspaceRuntime {
     ) {
         let workspace = request.workspace.clone();
         let actor = request.agent_id.clone();
-        if matches!(request.command, Command::Submit { .. }) {
+        // An N's command (a submit, a change in a prepare turn); otherwise a plain agent's.
+        if !matches!(
+            request.command,
+            Command::AgentAddStep { .. } | Command::AgentSubmit { .. }
+        ) {
             if let Some(live) = self.nmk_live_mut(&workspace, &actor) {
                 live.queued_enter_at = None;
                 live.queued_enter_wall = None;

@@ -52,6 +52,10 @@ impl WorkspaceRuntime {
                 // An explicit user start is the only way to clear a tripped repeat breaker.
                 state.unhealthy.remove(id);
                 self.mark_workspace_store_dirty();
+                // The user starts an N: past the prepare queue, and its prepare mode ends.
+                if crate::nmk_model::NmkRole::of(id) == Some(crate::nmk_model::NmkRole::N) {
+                    self.nmk_prepare_user_opened(index, id);
+                }
                 if matches!(action, Restart { .. }) {
                     self.stop_nmk_node(index, id);
                 }
