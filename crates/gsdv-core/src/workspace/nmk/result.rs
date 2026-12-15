@@ -100,8 +100,14 @@ pub struct ResultBegin {
     others: Vec<(String, String)>,
     /// Gate job of a development result: where the step's cases are read.
     job: Option<nmk_runs::Job>,
-    /// `--case` verdicts as written, e.g. [("op01", passed)].
-    cases: Vec<(String, Reported)>,
+    /// `--case` verdicts by case full name, not yet checked against the step, e.g.
+    /// {"marjie/op01": passed}.
+    reported: BTreeMap<String, Reported>,
+}
+
+/// The step ID of a change target, e.g. "r001-p001-t001-marjie" -> "marjie".
+fn step_of(target: &str) -> &str {
+    target.rsplit('-').next().unwrap_or(target)
 }
 
 /// Resolve the committed branch and answer the original K once, e.g. c4 -> verdict and evidence.
@@ -136,7 +142,10 @@ impl ResultOutcome {
 impl WorkspaceRuntime {
     /// Check a K's `result` against the ledger; Ok(None) for a repeat of the recorded result.
     /// `cases` (`--case`) only goes with a development result; its names are checked later.
-    /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check.
+    /// A result is its text and its verdicts: the same text with other verdicts is a new
+    /// result, just like another text.
+    /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check; the recorded text
+    /// again with `--case op01=failed:x` instead of passed -> Check (not a repeat).
     pub(super) fn nmk_result(
         &mut self,
         index: usize,
@@ -157,19 +166,30 @@ impl WorkspaceRuntime {
                 "This assignment is held by M: {blocker}. Wait until the user continues it."
             ));
         }
+        let step = state
+            .changes
+            .get(change_id)
+            .map_or("", |change| step_of(change.target()));
+        let reported = Reported::by_full_name(step, cases)?;
         let duplicate = state.changes.get(change_id).is_some_and(|change| {
             change.plan_round() == plan
                 && change
                     .results
                     .get(actor)
                     .is_some_and(|stored| super::suite::same_result(stored, text))
+                && change
+                    .deliveries
+                    .get(actor)
+                    .map_or(reported.is_empty(), |delivery| {
+                        Reported::same(&delivery.reported, &reported)
+                    })
         });
         if duplicate {
             return Ok(None);
         }
-        // The gate of this result is recorded and queued or running: a repeat is the same
-        // result, another text waits for its verdict (G7). A held gate (block item) is not
-        // in flight; a new result replaces it.
+        // The gate of this result is recorded and queued or running: a repeat (same text and
+        // verdicts) is the same result, another text or other verdicts wait for its verdict
+        // (G7). A held gate (block item) is not in flight; a new result replaces it.
         if let Some((change, run)) = state.changes.get(change_id).and_then(|change| {
             let run = change.suite.as_ref().filter(|run| {
                 run.purpose == Purpose::Gate && run.worker == actor && run.plan == plan
@@ -177,7 +197,7 @@ impl WorkspaceRuntime {
             Some((change, run))
         }) && change.blocks.held(&BlockedAction::Suite).is_none()
         {
-            if run.text == text {
+            if run.text == text && Reported::same(&run.reported, &reported) {
                 return Ok(None);
             }
             return Err(format!(
@@ -209,7 +229,7 @@ impl WorkspaceRuntime {
         let job = if state.changes[change_id].kind == NmkTaskKind::Development {
             // The gate needs the step's committed cases; refuse early when it cannot run.
             Some(self.nmk_suite_job(index, change_id, Purpose::Gate)?)
-        } else if !cases.is_empty() {
+        } else if !reported.is_empty() {
             return Err(
                 "--case reports a development step's 实测 cases; this result has none".into(),
             );
@@ -226,7 +246,7 @@ impl WorkspaceRuntime {
             tree,
             trunk,
             job,
-            cases,
+            reported,
         }))
     }
 
@@ -255,7 +275,7 @@ impl WorkspaceRuntime {
             repo_key: self.nmk_repo_key(index, &node.repo),
             spec_branch: self.nmk_spec_branch(index, &node.repo)?,
             document: node.repo_document.clone(),
-            step: target.rsplit('-').next().unwrap_or(target).to_owned(),
+            step: step_of(target).to_owned(),
             change: change_id.to_owned(),
             purpose,
             reported: BTreeMap::new(),
@@ -290,8 +310,9 @@ impl WorkspaceRuntime {
     }
 
     /// Run the git check of a `result` in the background; the reply waits for it. `--case`
-    /// names are resolved against the step's committed 实测 cases first; a refused name
-    /// skips the git check. Example: ("op01", passed) on step marjie -> {"marjie/op01": passed}.
+    /// names are checked against the step's committed 实测 cases first, and each verdict
+    /// records the fingerprint of its case; a refused name skips the git check.
+    /// Example: {"marjie/op01": passed} -> {"marjie/op01": passed (op01's fingerprint)}.
     pub(super) fn nmk_result_spawn(
         &mut self,
         path: PathBuf,
@@ -302,11 +323,11 @@ impl WorkspaceRuntime {
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
             let reported = match &begin.job {
-                Some(job) if !begin.cases.is_empty() => nmk_runs::step_cases(job)
+                Some(job) if !begin.reported.is_empty() => nmk_runs::step_cases(job)
                     .await
                     .map_err(|error| format!("cannot read the step's cases: {error:#}"))
                     .and_then(|cases| {
-                        crate::nmk_contract::resolve_reported(&cases, &job.step, &begin.cases)
+                        crate::nmk_contract::resolve_reported(&cases, &job.step, begin.reported)
                     }),
                 _ => Ok(BTreeMap::new()),
             };

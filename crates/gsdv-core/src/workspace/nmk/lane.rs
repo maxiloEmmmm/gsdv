@@ -127,7 +127,7 @@ struct LandInput {
     /// The lane's branch is the repository's spec branch: the check-off goes in with the
     /// squash; otherwise it follows on the spec branch's own lane.
     tick_here: bool,
-    /// Tree of the last passing candidate, when the round has exactly one delivery.
+    /// Tree of the last passing candidate, when every landing delivery carries the same one.
     tested_tree: Option<String>,
 }
 
@@ -180,8 +180,14 @@ fn integration_entries(state: &NmkState, key: &LaneKey) -> Vec<Entry> {
     entries.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
-/// Branch heads of one change's accepted round, e.g. c4 round 2 -> [nmk/c4 at 3f2a].
-pub(super) fn landing_heads(state: &NmkState, change_id: &str) -> Vec<String> {
+/// The deliveries one change's accepted round lands: the last review's integrated ones. Their
+/// heads are squashed, their 实测 verdicts judge a landing Suite run and their tested trees
+/// tell whether the squash needs one.
+/// Example: c4 round 2, k2 integrated and k5 empty -> [(k2, delivery nmk/c4 at 3f2a)].
+pub(super) fn landing_deliveries<'a>(
+    state: &'a NmkState,
+    change_id: &str,
+) -> Vec<(&'a String, &'a crate::nmk_model::NmkDelivery)> {
     let Some(change) = state.changes.get(change_id) else {
         return Vec::new();
     };
@@ -197,7 +203,7 @@ pub(super) fn landing_heads(state: &NmkState, change_id: &str) -> Vec<String> {
                 Some(NmkMergeStatus::Integrated { .. })
             )
         })
-        .filter_map(|worker| Some(change.deliveries.get(worker)?.head.clone()))
+        .filter_map(|worker| change.deliveries.get_key_value(worker))
         .collect()
 }
 
@@ -376,7 +382,7 @@ impl WorkspaceRuntime {
     pub(super) fn nmk_queue_land(&mut self, index: usize, change_id: &str) -> bool {
         let path = self.slots[index].data.path.clone();
         let state = &mut self.slots[index].data.nmk;
-        if landing_heads(state, change_id).is_empty() {
+        if landing_deliveries(state, change_id).is_empty() {
             return false;
         }
         if !state.landing(change_id) {
@@ -431,19 +437,23 @@ impl WorkspaceRuntime {
     fn nmk_land_input(&self, index: usize, change_id: &str, tick_here: bool) -> LandInput {
         let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id);
-        let tested: Vec<Option<String>> = change
-            .map(|change| {
-                change
-                    .deliveries
-                    .values()
-                    .filter(|delivery| delivery.plan == change.plan_round() && !delivery.conflict)
-                    .map(|delivery| delivery.tested_tree.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let landing = landing_deliveries(state, change_id);
+        // The squash was tested when every landing delivery carries the same tested tree: one
+        // delivery's gate, or a landing run over all of them; several gates always re-run.
+        let tested_tree = landing
+            .first()
+            .and_then(|(_, first)| first.tested_tree.clone())
+            .filter(|tree| {
+                landing
+                    .iter()
+                    .all(|(_, delivery)| delivery.tested_tree.as_ref() == Some(tree))
+            });
         LandInput {
             change: change_id.to_owned(),
-            heads: landing_heads(state, change_id),
+            heads: landing
+                .iter()
+                .map(|(_, delivery)| delivery.head.clone())
+                .collect(),
             branches: change
                 .map(|c| c.branches.values().cloned().collect())
                 .unwrap_or_default(),
@@ -451,11 +461,7 @@ impl WorkspaceRuntime {
             spec: self.nmk_step_spec(index, change_id),
             snapshots: self.nmk_snapshot_repos(index, change_id),
             tick_here,
-            // One delivery is one tested candidate; several Ks (older stores) always re-run.
-            tested_tree: match tested.as_slice() {
-                [one] => one.clone(),
-                _ => None,
-            },
+            tested_tree,
         }
     }
 
@@ -1162,20 +1168,13 @@ impl WorkspaceRuntime {
                     return;
                 };
                 let plan = change.plan_round();
-                let Some((worker, delivery)) = change
-                    .deliveries
-                    .iter()
-                    .find(|(_, delivery)| delivery.plan == plan && !delivery.conflict)
+                // The run takes its heads and 实测 verdicts from the landing deliveries when
+                // it starts (nmk_suite_dispatch); the first one names it.
+                let Some((worker, delivery)) =
+                    landing_deliveries(state, change_id).into_iter().next()
                 else {
                     return;
                 };
-                // The 实测 verdicts that passed the gates of this plan's deliveries.
-                let reported = change
-                    .deliveries
-                    .values()
-                    .filter(|delivery| delivery.plan == plan && !delivery.conflict)
-                    .flat_map(|delivery| delivery.reported.clone())
-                    .collect();
                 let run = NmkSuiteRun {
                     purpose: Purpose::Land,
                     worker: worker.clone(),
@@ -1184,7 +1183,7 @@ impl WorkspaceRuntime {
                     branch: String::new(),
                     text: String::new(),
                     empty: false,
-                    reported,
+                    reported: BTreeMap::new(),
                     state: NmkSuiteState::Queued,
                     attempt: 0,
                 };
