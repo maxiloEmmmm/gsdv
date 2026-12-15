@@ -252,11 +252,11 @@ end
 def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
   screen = until_true("visible N #{label}") do
     frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-    frame if frame.lines.any? { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
+    frame if frame.lines.any? { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
   end
-  row = screen.lines.index { |line| reply_tab ? line.start_with?(label) : line.include?(label) }
+  row = screen.lines.index { |line| reply_tab ? reply_tab?(line, label) : line.include?(label) }
   line = screen.lines[row]
-  x = line.index(label)
+  x = reply_tab ? 2 : line.index(label)
   x = line.index('>_', x) || x unless reply_tab
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x + 1};#{row + 1}M\e[<0;#{x + 1};#{row + 1}m")
   input = prefix(id) + '.stdin'
@@ -268,18 +268,30 @@ def user_submit_turn(label, id, reply_tab: false, prompt: 'Submit the change')
   end
 end
 
+# The reply-list row of a node: its name, with the ancestors that tell it from same-named Ns
+# (`repo / … / node`), or only its end after "…" when cut, then the count.
+# The list may sit right of the expanded rail, so every `│` cell is tried.
+# Example: reply_tab?("Keyboard          2│…", 'Keyboard') -> true.
+def reply_tab?(line, node)
+  line.split('│').any? do |cell|
+    title = cell.strip.sub(/\s+\d+\z/, '')
+    next false if title == cell.strip
+    title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
+  end
+end
+
 # Open the named N in the native reply viewport.
 def focus_reply_tab(label)
   screen = until_true("reply tab missing for #{label}") do
     text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-    text if text.lines.any? { |line| line.start_with?(label) }
+    text if text.lines.any? { |line| reply_tab?(line, label) }
   end
-  row = screen.lines.index { |line| line.start_with?(label) }
+  row = screen.lines.index { |line| reply_tab?(line, label) }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
 end
 
 # Confirm drafts in the N's terminal and wait for them to be applied before leaving.
-# Example: confirm_drafts('navigation / Keyboard', keyboard).
+# Example: confirm_drafts('Keyboard', keyboard).
 def confirm_drafts(label, id, expect: nil)
   until_true("#{id} drafts were not persisted") { registry.dig('drafts', id).to_a.any? }
   focus_reply_tab(label)
@@ -308,7 +320,7 @@ end
 def verdict(n, action, change, round, *feedback)
   response = cli(n, action, change, round.to_s, *feedback)
   abort "#{action} did not draft a verdict for #{change}: #{response}" unless response['pending']
-  confirm_drafts('navigation / Keyboard', n.fetch('GSDV_AGENT_ID'))
+  confirm_drafts('Keyboard', n.fetch('GSDV_AGENT_ID'))
 end
 
 # Worktree folders on disk right now. Example: ["k1", "k2", "k3"].
@@ -701,13 +713,13 @@ def round7(tmp, binary)
   # An approval answers a provider dialog: the provider records no user message for it, so
   # the turn stays gsdv's (a message steered into the turn would count, see nmk_multirepo O-24).
   File.write(prefix(keyboard) + '.approval', '')
-  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
+  user_submit_turn('Keyboard', keyboard, reply_tab: true, prompt: 'Approve')
   rejected(kb, '不是由用户开启', 'submit', 'development', 'Typed during a turn')
   until_true('the keyboard turn did not end') { File.exist?(prefix(keyboard) + '.busy-done') }
   until_true('the keyboard N did not become idle') do
     journal.reverse.find { |row| row['agent'] == keyboard && %w[busy idle].include?(row['ev']) }&.fetch('ev') == 'idle'
   end
-  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true)
+  user_submit_turn('Keyboard', keyboard, reply_tab: true)
   submitted = cli(kb, 'submit', 'development', 'Keyboard shortcuts')
   change = submitted.fetch('change_id')
   abort "development source #{submitted}" unless submitted['source_n'] == keyboard
@@ -949,13 +961,13 @@ def round7(tmp, binary)
   abort "report digest #{first}" unless first.include?(defect) && first.include?("while working on #{change}") &&
                                          first.include?("#{change} will not carry the fix")
   abort "pending report #{cli(mn, 'show')['pending_decisions']}" unless cli(mn, 'show').dig('pending_decisions', report_id, 'kind') == 'report'
-  user_submit_turn('navigation / Mouse', mouse, reply_tab: true)
+  user_submit_turn('Mouse', mouse, reply_tab: true)
   fix = cli(mn, 'submit', 'development', 'Fix the double wheel scroll').fetch('change_id')
   fixes = [fix] + 6.times.map { |i| cli(mn, 'submit', 'development', "Mouse fix #{i + 2}").fetch('change_id') }
   drafted = cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
   abort 'answer skipped draft confirmation' unless drafted['pending']
   abort 'draft already sent the answer' if registry.dig('decisions', report_id, 'answer')
-  focus_reply_tab('navigation / Mouse')
+  focus_reply_tab('Mouse')
   shown('[×]')
   frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
   discard_row = frame.lines.index { |line| line.include?('[×]') }
@@ -963,7 +975,7 @@ def round7(tmp, binary)
   until_true('the draft discard control did not remove the draft') { registry.dig('drafts', mouse).to_a.empty? }
   abort 'discard applied the draft' if registry.dig('decisions', report_id, 'answer')
   cli(mn, 'answer', report_id, "Fix submitted as #{fix}")
-  confirm_drafts('navigation / Mouse', mouse)
+  confirm_drafts('Mouse', mouse)
   answer = received('m1', "answer #{report_id} about #{change} from #{mouse}")
   abort "answer to M #{answer}" unless answer.include?("Report: #{defect}") && answer.include?("Fix submitted as #{fix}")
   abort "fix source #{registry.dig('changes', fix)}" unless registry.dig('changes', fix, 'source_n') == mouse
@@ -1001,7 +1013,7 @@ def round7(tmp, binary)
   File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
   FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
   File.write(File.join(tree_of.('k3'), 'src', 'keys', 'wheel.rs'), "// wheel\n")
-  user_submit_turn('navigation / Keyboard', keyboard, reply_tab: true)
+  user_submit_turn('Keyboard', keyboard, reply_tab: true)
   followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
   portrait = digest[digest.index("K 画像（#{followup}")..]
@@ -1041,7 +1053,7 @@ def round7(tmp, binary)
   drafted = cli(kb, 'accept', change, '1')
   abort 'accept skipped draft confirmation' unless drafted['pending']
   abort 'draft landed before user confirmation' if File.exist?(File.join(@workspace, 'keys.txt'))
-  confirm_drafts('navigation / Keyboard', keyboard)
+  confirm_drafts('Keyboard', keyboard)
   until_true('invalid landing did not hold the change') do
     registry.dig('changes', change, 'blocks')&.any? { |block| block['action'] == 'suite' } &&
       registry.dig('changes', change, 'suite', 'purpose') == 'land'
@@ -1054,7 +1066,7 @@ def round7(tmp, binary)
   before = git(@workspace, 'rev-parse', 'HEAD').strip
   File.write(pause, '')
   advances = journal.count { |row| row['ev'] == 'trunk_advance' && row['change'] == change }
-  focus_reply_tab('navigation / Keyboard')
+  focus_reply_tab('Keyboard')
   click_on('[Continue]')
   begin
     # Show the Step column in the running terminal while the landing recipe holds its lease.
@@ -1139,7 +1151,7 @@ def round7(tmp, binary)
   shown('[Ctrl+Q]')
   # The project N's reply count includes c90 once the restarted gsdv projected the workflow.
   until_true('restarted gsdv did not load the workflow') do
-    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.include?('Root / desktop') && line.match?(/\s2│/) }
+    tmux('capture-pane', '-p', '-t', 'nmk:0.0').lines.any? { |line| line.match?(%r{(?:\A|[\s/])desktop\s+2│}) }
   end
   sleep 1
   abort "an old --node change moved: #{registry.dig('changes', 'c90')}" unless registry.dig('changes', 'c90', 'source_n') == project_n
@@ -1290,21 +1302,21 @@ def round_blocks(tmp, binary)
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
 
-  # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
+  # Open a reply tab by its node name (the rail shifts the list), e.g. open_tab.('Echo').
   open_tab = lambda do |tab|
-    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
-    row = frame.lines.index { |line| line.include?(tab) }
+    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.lines.any? { |line| reply_tab?(line, tab) } }
+    row = frame.lines.index { |line| reply_tab?(line, tab) }
     x = column(frame.lines[row], tab) + 2
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   end
-  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('first / Alpha').
+  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('Alpha').
   continue_tab = lambda do |tab|
     frame = until_true("[Continue] for #{tab}") do
       text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-      row = text.lines.index { |line| line.include?(tab) }
+      row = text.lines.index { |line| reply_tab?(line, tab) }
       text if row && text.lines[row + 1].to_s.include?('[Continue]')
     end
-    row = frame.lines.index { |line| line.include?(tab) } + 1
+    row = frame.lines.index { |line| reply_tab?(line, tab) } + 1
     x = column(frame.lines[row], '[Continue]') + 2
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   end
@@ -1379,7 +1391,7 @@ def round_blocks(tmp, binary)
   end
   until_true('the pending list lacks the block item') do
     frame = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-    frame.include?('first / Alpha') && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
+    frame.lines.any? { |line| reply_tab?(line, 'Alpha') } && frame.include?('Blocked  c1 Suite 被挡') && frame.include?('[Continue]')
   end
   puts 'PASS round blocks: steps, task, pending list and rail show the block items'
 
@@ -1401,7 +1413,7 @@ def round_blocks(tmp, binary)
   # deferred check-off of c6 go in now that its document is committed.
   first = registry.dig('changes', 'c1', 'blocks').find { |b| b['action'] == 'suite' }
   rows = journal.size
-  continue_tab.('first / Alpha')
+  continue_tab.('Alpha')
   until_true('continue did not redo the Suite once') do
     now = registry.dig('changes', 'c1', 'blocks')&.find { |b| b['action'] == 'suite' }
     now && now['id'] == first['id'] && now['reason'] != first['reason'] &&
@@ -1413,8 +1425,8 @@ def round_blocks(tmp, binary)
   # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
   git(@workspace, 'checkout', '--', 'e.txt')
   File.write(File.join(@workspace, 'e2.txt'), "another user edit\n")
-  open_tab.('second / Echo')
-  continue_tab.('second / Echo')
+  open_tab.('Echo')
+  continue_tab.('Echo')
   until_true('the still-refused landing kept its old reason') do
     now = registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' }
     now && now['id'] == c5['id'] && now['reason'].include?('e2.txt') && now['reason'] != c5['reason']
@@ -1451,7 +1463,7 @@ def round_blocks(tmp, binary)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
 
   # M's hold on c8: [Continue] releases it (gsdv cannot tell what it waited for).
-  continue_tab.('first / Hotel')
+  continue_tab.('Hotel')
   until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
   # The held K was not resumed at the start; it starts now and hears why.
   received('k3', 'The user released the hold on c8')
@@ -1747,7 +1759,7 @@ def round_decisions(tmp, binary)
   abort "amend did not draft: #{drafted}" unless drafted['pending']
   # Orbit round 7 leftover: both block items wait for d1, so the heading says they continue by
   # themselves instead of 「Continue or type done to retry」.
-  confirm_drafts('navigation / Keyboard', leaf,
+  confirm_drafts('Keyboard', leaf,
                  expect: 'Blocked · 2 items wait and continue by themselves when what they wait for is done')
   receipt = digests(leaf).select { |digest| digest.include?('[NMK done]') }.last
   abort "done receipt #{receipt}" unless receipt.include?('已发出') && !receipt.include?('已继续')
@@ -1847,7 +1859,7 @@ def round_decisions(tmp, binary)
   # The user sends the amend: plan 1 starts, and its first dispatch carries the new commit.
   drafted = cli(n, 'amend', works[0], '加 daily_window_end：数组末项日期')
   abort "amend did not draft: #{drafted}" unless drafted['pending']
-  confirm_drafts('navigation / Keyboard', leaf)
+  confirm_drafts('Keyboard', leaf)
   until_true("#{works[0]} not on plan 1") { registry.dig('changes', works[0], 'amendments').to_a.size == 1 }
   cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1', '--to', 'k1')
   specs = until_true('plan 1 snapshot not saved') { s = registry.dig('changes', works[0], 'plan_specs'); s if s&.key?('1') }
@@ -2258,7 +2270,7 @@ begin
   git(@workspace, 'commit', '-qm', 'Advance trunk after return')
   amended = cli(n, 'amend', ca, 'Also keep A short')
   abort "amend was not drafted: #{amended}" unless amended['pending']
-  confirm_drafts('navigation / Keyboard', leaf)
+  confirm_drafts('Keyboard', leaf)
   until_true('amend was not applied') { registry.dig('changes', ca, 'amendments') == ['Also keep A short'] }
   cli(m1, 'dispatch', ca, 'Plan 2 of W1', '--plan', '2', '--to', 'k1')
   received('k1', 'Plan 2 of W1')

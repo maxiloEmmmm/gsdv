@@ -342,12 +342,19 @@ def accept_change(repo, task, title, n_id, change, busy: false)
   drafted = cli(n, 'accept', change, '1')
   fail("accept did not draft for #{change}: #{drafted}") unless drafted['pending']
   until_true("#{n_id} drafts were not persisted") { registry.dig('drafts', n_id).to_a.any? }
-  # 「Awaiting reply」列表里点这个 N 的回复区（行首是 `task / step`），在里面输入 done。
-  confirm_done("#{task} / #{title}", n_id, busy: busy)
+  # 「Awaiting reply」列表里点这个 N 的回复区（标题是 step 名），在里面输入 done。
+  confirm_done(title, n_id, busy: busy)
 end
 
-# 在某个 N 的回复区（「Awaiting reply」列表里行首为 tab 的一行）输入 done，等它的待发出项执行。
-# 示例：confirm_done('api / fav-delete', 'n-…-daux')。
+# 「Awaiting reply」列表里某个节点的标题行：节点名，同名时前面带区分它的上级（`仓库 / … / 节点`），
+# 放不下时只留结尾（`…节点`），后面是计数。示例：reply_tab?("orbit-web / … / 收藏排序   2│…", '收藏排序') -> true。
+def reply_tab?(line, node)
+  title = line.split('│', 2).first.to_s.sub(/\s+\d+\s*\z/, '')
+  title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
+end
+
+# 在某个 N 的回复区（「Awaiting reply」列表里标题为该节点的一行）输入 done，等它的待发出项执行。
+# 示例：confirm_done('fav-delete', 'n-…-daux')。
 def confirm_done(tab, n_id, busy: false)
   # O-35：busy 时先让这个 N 进入一个长轮次，done 在轮次进行中输入。
   if busy
@@ -357,8 +364,8 @@ def confirm_done(tab, n_id, busy: false)
   end
   # 列表在重排时一次点击可能落空（或开了别的浮层）：Escape 后重点，最多 4 次。
   focused = 4.times.any? do
-    frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| line.start_with?(tab) } }
-    row = frame.lines.index { |line| line.start_with?(tab) }
+    frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| reply_tab?(line, tab) } }
+    row = frame.lines.index { |line| reply_tab?(line, tab) }
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
     hit = (Timeout.timeout(5) { sleep 0.1 until screen.include?('Pending · type done to send'); true } rescue false)
     tmux('send-keys', '-t', 'nmk:0.0', 'Escape') unless hit
@@ -1031,7 +1038,7 @@ begin
     drafted = cli(identity(s1n), 'accept', c1, '1')
     fail("accept did not draft for #{c1}: #{drafted}") unless drafted['pending']
     until_true("#{s1n} drafts were not persisted") { registry.dig('drafts', s1n).to_a.any? }
-    confirm_done('rwtask / Delta 一', s1n)
+    confirm_done('Delta 一', s1n)
     until_true("#{c1} did not land") { registry.dig('changes', c1, 'landed_at') }
     until_true("#{c1} snapshot refs stayed") { git(delta, 'for-each-ref', "refs/nmk/snap/#{c1}/").empty? }
     fail('the other change lost its snapshot ref') if git(delta, 'for-each-ref', "refs/nmk/snap/#{changes['ds0002']}/").empty?
@@ -1158,7 +1165,7 @@ begin
     drafted = cli(identity(s2n), 'accept', c2, '1')
     fail("accept did not draft for #{c2}: #{drafted}") unless drafted['pending']
     until_true("#{s2n} drafts were not persisted") { registry.dig('drafts', s2n).to_a.any? }
-    confirm_done('rwtask / Delta 二', s2n)
+    confirm_done('Delta 二', s2n)
     until_true("#{c2} did not land", 120) { registry.dig('changes', c2, 'landed_at') }
     landed_doc = git(delta, 'show', "main:#{task_doc}")
     fail("#{c2} not on main") unless git(delta, 'show', "main:#{c2}.txt") == "#{c2} work\n"
@@ -1595,9 +1602,9 @@ begin
   shown = cli(release_scope, 'show')
   fail("show lacks the stale draft: #{shown['drafts']}") unless shown['drafts'].to_a.any? { |label| label.start_with?('已过时（起草于 plan 0）修订') }
   # 回复区：这个 N 的待发出区里，草稿标「已过时（起草于 plan 0）」。
-  tab = 'tasks / 1.0 线'
-  frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| line.start_with?(tab) } }
-  row = frame.lines.index { |line| line.start_with?(tab) }
+  tab = '1.0 线：完成不存在的任务返回 404'
+  frame = until_true("reply tab #{tab}") { text = screen; text if text.lines.any? { |line| reply_tab?(line, tab) } }
+  row = frame.lines.index { |line| reply_tab?(line, tab) }
   tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;3;#{row + 1}M\e[<0;3;#{row + 1}m")
   until_true('the pending list does not mark the amend stale') { screen.include?('已过时（起草于 plan 0）修订') }
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
@@ -1875,7 +1882,7 @@ begin
   received(daux_n, "request #{decision} from #{sources['mbliyd']}")
   drafted = cli(daux, 'answer', decision, '已写进 task 流程：删除成功返回 204')
   fail("answer did not draft: #{drafted}") unless drafted['pending']
-  confirm_done('api / fav-delete', daux_n)
+  confirm_done('fav-delete', daux_n)
   until_true('request not answered') { registry.dig('decisions', decision, 'answer') }
   pick_repo('orbit-api')
   browse('fav-delete')

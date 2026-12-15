@@ -134,19 +134,27 @@ pub fn show<'s>(
                     .max_height(most)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for reply in replies {
+                        let shorts = gsdv_core::nmk_replies::short_titles(&replies);
+                        for (reply, short) in replies.iter().zip(shorts) {
                             let description = reply.description(view.language);
-                            let text = format!(
-                                "{}  ({})\n{}",
-                                reply.requirement.path, reply.count, description
+                            let count = format!("  ({})", reply.count);
+                            let font = egui::TextStyle::Button.resolve(ui.style());
+                            let room = ui.available_width()
+                                - 2.0 * ui.spacing().button_padding.x
+                                - text_width(ui, &count, &font);
+                            let (title, cut) = left_elide(ui, &short.text, &font, room);
+                            let text = format!("{title}{count}\n{description}");
+                            let row = ui.selectable_label(
+                                view.selected == Some(&reply.requirement.id),
+                                text,
                             );
-                            if ui
-                                .selectable_label(
-                                    view.selected == Some(&reply.requirement.id),
-                                    text,
-                                )
-                                .clicked()
-                            {
+                            // An abbreviated or cut title shows its full path on hover.
+                            let row = if short.abbreviated || cut {
+                                row.on_hover_text(&short.full)
+                            } else {
+                                row
+                            };
+                            if row.clicked() {
                                 action =
                                     Some(NmkCanvasAction::Select(reply.requirement.id.clone()));
                             }
@@ -175,6 +183,38 @@ pub fn show<'s>(
             }
         });
     action
+}
+
+/// Laid-out width of one line in `font`, e.g. "  (2)" in the button font -> about 30 px.
+fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
+/// Fit a title into `room` px keeping its end, since the node name is last: drop leading
+/// characters until "…" plus the rest fits; returns the text and whether it was cut. Example:
+/// ("zettos-task / … / 解析配置", narrow) -> ("…/ 解析配置", true).
+fn left_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> (String, bool) {
+    if text_width(ui, text, font) <= room {
+        return (text.to_owned(), false);
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+    if starts.len() < 2 {
+        return (text.to_owned(), false);
+    }
+    // Binary search the first start whose "…" + suffix fits; the last character always stays.
+    let (mut low, mut high) = (1, starts.len() - 1);
+    while low < high {
+        let middle = (low + high) / 2;
+        if text_width(ui, &format!("…{}", &text[starts[middle]..]), font) <= room {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    (format!("…{}", &text[starts[high]..]), true)
 }
 
 /// Draw the manager and worker group below any pending replies, e.g. M1 -> K1.

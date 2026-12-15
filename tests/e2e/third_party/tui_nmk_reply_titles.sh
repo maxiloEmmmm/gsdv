@@ -1,0 +1,185 @@
+#!/bin/sh
+# NMK reply titles in the TUI: two clones (repos/zettos-task, repos/thumb-assets) with the same
+# project and task names each have a pending decision on the same-named step "解析配置", another
+# pair differs only at the task (task-api / task-app), and one step is unique. Private tmux server,
+# stub providers (nmk_provider.rb), isolated HOME / GSDV_STORE_PATH.
+#
+# Proves (each prints PASS):
+# 1. The lone step shows just its node name; the pair across repos shows "repo / … / 解析配置";
+#    the pair across tasks shows "task-api / 验收用例" and "task-app / 验收用例".
+# 2. Moving the mouse onto an abbreviated title paints a box with the full path
+#    ("zettos-task / task重构 / task-api / 解析配置"); moving it away removes the box; the
+#    workspace N, whose title is its whole path ("ws"), shows no box.
+# 3. In a narrow terminal the long lone title keeps its end after "…", and hovering it shows the
+#    whole name.
+# Example: sh tests/e2e/third_party/tui_nmk_reply_titles.sh [gsdv binary]
+set -eu
+cd "$(dirname "$0")/../../.."
+exec ruby - "$@" <<'RUBY'
+require 'tmpdir'
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'timeout'
+require File.expand_path('tests/e2e/fixtures/xxh3.rb')
+
+# Print the screen and stop. Example: fail('x').
+def fail(message)
+  abort "FAIL: #{message}\nscreen:\n#{(screen rescue '')}"
+end
+
+# Poll until the block returns a value. Example: until_true('x') { File.exist?(path) }.
+def until_true(label, seconds = 40)
+  Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
+rescue Timeout::Error
+  fail("timed out: #{label}")
+end
+
+# Run against the private tmux server only. Example: tmux('send-keys', '-t', 'rt:0.0', 'F8').
+def tmux(*args)
+  out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
+  raise "tmux #{args.first}: #{err}" unless status.success?
+  out
+end
+
+# Visible terminal cells. Example: screen.include?('Awaiting reply').
+def screen
+  tmux('capture-pane', '-p', '-t', 'rt:0.0')
+end
+
+# Commit a directory with the test HOME's identity. Example: git(dir, 'init', '-q', '-b', 'main').
+def git(dir, *args)
+  _, err, status = Open3.capture3({'HOME' => @home, 'GIT_CONFIG_NOSYSTEM' => '1'}, 'git', '-C', dir, *args)
+  fail("git #{args.join(' ')} in #{dir}: #{err}") unless status.success?
+end
+
+# Reply rows below the "Awaiting reply" heading: [row index, title] with the count and the
+# column divider cut off. Example: [[30, "zettos-task / … / 解析配置"], …].
+def reply_rows(frame)
+  lines = frame.lines
+  head = lines.index { |line| line.include?('Awaiting reply') }
+  return [] unless head
+  lines.each_index.select { |i| i > head }.filter_map do |i|
+    left = lines[i].split('│', 2).first.to_s
+    title = left.sub(/\s+\d+\s*\z/, '')
+    [i, title.strip] if title != left
+  end
+end
+
+# Move the pointer without a button (SGR motion). Example: hover(3, 30).
+def hover(x, y)
+  tmux('send-keys', '-l', '-t', 'rt:0.0', "\e[<35;#{x};#{y}M")
+end
+
+binary = File.expand_path(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary.sh'], &:read).strip })
+fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
+@tmp = Dir.mktmpdir('grt', '/tmp')
+@socket = "gsdv-reply-titles-#{Process.pid}"
+begin
+  root = File.join(@tmp, 'r')
+  workspace = File.join(root, 'ws')
+  log = File.join(root, 'providers')
+  store = File.join(root, 'store', 'store.json')
+  @home = File.join(root, 'home')
+  bin = File.join(root, 'bin')
+  FileUtils.mkdir_p([workspace, log, File.dirname(store), @home, bin], mode: 0o700)
+  %w[codex claude].each { |name| File.symlink(fixture, File.join(bin, name)) }
+  File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = RT Fixture\n\temail = rt@example.test\n")
+  long = '断点续传校验并重新生成全部缩略图'
+  # One repository with project a1b2.task重构 and the given task files, committed on main.
+  # Example: spec_repo.('repos/zettos-task', 'zt01', {'c3d4.task-task-api.md' => text}).
+  spec_repo = lambda do |rel, root_id, tasks|
+    dir = File.join(workspace, rel)
+    project = File.join(dir, 'gsdv-spec', 'ps', 'a1b2.task重构')
+    FileUtils.mkdir_p(project)
+    File.write(File.join(dir, 'gsdv-spec', "#{root_id}.root.md"), "# #{File.basename(rel)}\n\n目标分支：main\n")
+    File.write(File.join(project, 'root.md'), "# task重构\n")
+    tasks.each { |file, text| File.write(File.join(project, file), text) }
+    git(dir, 'init', '-q', '-b', 'main')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-q', '-m', 'fixture')
+  end
+  spec_repo.('repos/zettos-task', 'zt01',
+             'c3d4.task-task-api.md' => "## [ ]aaaa01 解析配置\n说明。\n\n## [ ]aaaa02 验收用例\n说明。\n",
+             'e5f6.task-task-app.md' => "## [ ]aaaa03 验收用例\n说明。\n")
+  spec_repo.('repos/thumb-assets', 'ta01',
+             'c3d4.task-task-api.md' => "## [ ]bbbb01 解析配置\n说明。\n\n## [ ]bbbb02 #{long}\n说明。\n")
+  n = ->(rel, repo, task, step) { "n-#{Xxh3.hex(rel)}-#{repo}-a1b2-#{task}-#{step}" }
+  sources = {
+    'c1' => n.('repos/zettos-task', 'zt01', 'c3d4', 'aaaa01'),
+    'c2' => n.('repos/thumb-assets', 'ta01', 'c3d4', 'bbbb01'),
+    'c3' => n.('repos/zettos-task', 'zt01', 'c3d4', 'aaaa02'),
+    'c4' => n.('repos/zettos-task', 'zt01', 'e5f6', 'aaaa03'),
+    'c5' => n.('repos/thumb-assets', 'ta01', 'c3d4', 'bbbb02'),
+    'c6' => 'n-ws'
+  }
+  changes = sources.to_h do |id, source|
+    [id, {source_n: source, manager: 'm1', kind: 'development', text: "work #{id}", workers: [], results: {}, reviews: []}]
+  end
+  decisions = sources.each_with_index.to_h do |(id, source), index|
+    ["d#{index + 1}", {source_n: source, manager: 'm1', change_id: id, question: "Question #{index + 1}?", answer: nil}]
+  end
+  nmk = {enabled: true, managers: {m1: 'M1'}, changes: changes, decisions: decisions}
+  File.write(store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                     nmk_defaults: {agent: 'codex'}, workspaces: [{path: workspace, agent_kind: 'codex', nmk: nmk}]}.to_json)
+  env = ['env', '-i', "HOME=#{@home}", "PATH=#{bin}:#{ENV.fetch('PATH')}", "TMPDIR=#{root}",
+         "GSDV_STORE_PATH=#{store}", "NMK_FIXTURE_DIR=#{log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color']
+  command = Shellwords.join([*env, binary, 'tui', '--fps', '30'])
+  tmux('new-session', '-d', '-x', '200', '-y', '72', '-c', workspace, '-s', 'rt', "exec #{command}")
+  until_true('NMK view did not open') do
+    text = screen
+    tmux('send-keys', '-t', 'rt:0.0', 'F8') if text.include?('[Ctrl+Q]') && !text.include?('Awaiting reply')
+    sleep 0.5 unless text.include?('Awaiting reply')
+    text.include?('Awaiting reply')
+  end
+
+  # 1. Titles over all tabs.
+  expected = ['zettos-task / … / 解析配置', 'thumb-assets / … / 解析配置', 'task-api / 验收用例',
+              'task-app / 验收用例', long, 'ws']
+  rows = until_true('reply titles') do
+    found = reply_rows(screen)
+    found if expected.all? { |title| found.any? { |_, text| text == title } }
+  end
+  fail("old two-segment title still shown: #{rows}") if rows.any? { |_, text| text.include?('task-api / 解析配置') }
+  puts "PASS titles: lone -> #{long.inspect}; across repos -> \"zettos-task / … / 解析配置\" and " \
+       "\"thumb-assets / … / 解析配置\"; across tasks -> \"task-api / 验收用例\" and \"task-app / 验收用例\""
+
+  # 2. Hover tip.
+  full = 'zettos-task / task重构 / task-api / 解析配置'
+  fail("full path shown before hovering: #{full}") if screen.include?(full)
+  row, = rows.find { |_, text| text == expected[0] }
+  hover(3, row + 1)
+  tip = until_true('hover did not show the full path') { text = screen; text if text.include?(full) }
+  line = tip.lines.index { |l| l.include?(full) }
+  fail('the full path is not boxed') unless tip.lines[line].match?(/│ #{Regexp.escape(full)} │/) &&
+                                            tip.lines[line - 1].include?('┌') && tip.lines[line + 1].include?('└')
+  hover(150, 3)
+  until_true('the tip stayed after the pointer left') { !screen.include?(full) }
+  # A lone step drops its ancestors too: its tip tells where it lives.
+  lone_row, = rows.find { |_, text| text == long }
+  hover(3, lone_row + 1)
+  until_true('the lone step showed no full path') { screen.include?("thumb-assets / task重构 / task-api / #{long}") }
+  ws_row, = rows.find { |_, text| text == 'ws' }
+  hover(2, ws_row + 1)
+  until_true('the lone tip stayed') { !screen.include?("task-api / #{long}") }
+  sleep 1
+  fail('the workspace N, shown whole, showed a tip') if screen.lines.any? { |l| l.match?(/│ ws\s*│/) }
+  puts "PASS hover: \"#{expected[0]}\" shows a box with #{full.inspect}; it goes when the pointer leaves; " \
+       'a lone step shows its path; the workspace N shows none'
+
+  # 3. Narrow terminal: keep the end of the long title.
+  hover(150, 3)
+  tmux('resize-window', '-t', 'rt', '-x', '80', '-y', '72')
+  cut = until_true('long title not cut at its start') do
+    found = reply_rows(screen).find { |_, text| text.start_with?('…') && long.end_with?(text.delete_prefix('…')) }
+    found if found && found[1].length > 3
+  end
+  hover(3, cut[0] + 1)
+  until_true('hovering the cut title did not show its whole name') { screen.include?("task-api / #{long}") }
+  puts "PASS narrow: the long title reads #{cut[1].inspect} and its tip shows the whole name"
+ensure
+  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  FileUtils.rm_rf(@tmp)
+end
+RUBY

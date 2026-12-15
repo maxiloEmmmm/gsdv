@@ -96,6 +96,86 @@ pub fn pending_tabs<'a>(
         .collect()
 }
 
+/// The first line of a reply tab, e.g. "zettos-task / … / 解析配置" for a step whose name
+/// another pending N in `thumb-assets` shares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortTitle {
+    /// Shortest unambiguous title among the current tabs.
+    pub text: String,
+    /// The whole readable path, e.g. for a hover tip.
+    pub full: String,
+    /// True when `text` leaves out some segments of `full`.
+    pub abbreviated: bool,
+}
+
+/// Name each tab by its node and only the ancestors that tell it apart from same-named tabs,
+/// like editor tabs, over all current tabs (not just a visible page). Example: "a / p / t / s"
+/// and "b / p / t / s" -> "a / … / s" and "b / … / s"; a lone "a / p / t / x" -> "x"; the
+/// workspace N -> its label.
+pub fn short_titles(tabs: &[ReplyTab<'_>]) -> Vec<ShortTitle> {
+    let paths: Vec<Vec<&str>> = tabs
+        .iter()
+        .map(|tab| title_segments(tab.requirement))
+        .collect();
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, segments)| {
+            let last = segments.len() - 1;
+            // Same-named tabs not yet told apart, compared by ancestor distance from the node.
+            let mut rivals: Vec<&Vec<&str>> = paths
+                .iter()
+                .enumerate()
+                .filter(|(other, path)| *other != index && path.last() == segments.last())
+                .map(|(_, path)| path)
+                .collect();
+            let mut keep = vec![last];
+            for distance in 1..=last {
+                if rivals.is_empty() {
+                    break;
+                }
+                let mine = segments[last - distance];
+                let before = rivals.len();
+                // A shallower rival has no segment here, so it differs too.
+                rivals.retain(|path| {
+                    path.len() > distance && path[path.len() - 1 - distance] == mine
+                });
+                if rivals.len() < before {
+                    keep.push(last - distance);
+                }
+            }
+            keep.reverse();
+            let mut text = String::new();
+            for (position, &segment) in keep.iter().enumerate() {
+                if position > 0 {
+                    text.push_str(" / ");
+                    // Skipped ancestors between two kept segments read as "…".
+                    if segment > keep[position - 1] + 1 {
+                        text.push_str("… / ");
+                    }
+                }
+                text.push_str(segments[segment]);
+            }
+            ShortTitle {
+                text,
+                full: segments.join(" / "),
+                abbreviated: keep.len() < segments.len(),
+            }
+        })
+        .collect()
+}
+
+/// Path segments a title is made of, e.g. "a / p / t" -> ["a", "p", "t"]; the workspace N is
+/// its label alone (its path is the scope word "workspace").
+fn title_segments(requirement: &NmkRequirement) -> Vec<&str> {
+    if requirement.kind == crate::data::WorkflowAgentTargetKind::Workspace
+        && !requirement.label.is_empty()
+    {
+        return vec![requirement.label.as_str()];
+    }
+    requirement.path.split(" / ").collect()
+}
+
 /// Check a selected N before forwarding input, e.g. the final answer removes keyboard ownership.
 pub fn has_pending(state: &NmkState, id: &str) -> bool {
     pending_items(state).any(|(source, _)| source == id)
