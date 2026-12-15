@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 pub const VERIFICATION_TITLE: &str = "需要验证如下";
 /// Title prefix of a benchmark case, e.g. `benchmark 启动 case 需要达到 200ms`.
 const BENCHMARK_PREFIX: &str = "benchmark ";
+/// Title prefix of a 实测 case: no Suite script, the K verifies it by operating the running
+/// system and reports the verdict, e.g. `实测 打开与重开 case`.
+const REPORTED_PREFIX: &str = "实测 ";
 /// Separator between a benchmark case and its target.
 const TARGET_SEPARATOR: &str = " 需要达到 ";
 /// Title suffix of every case.
@@ -27,6 +30,8 @@ pub struct Case {
     pub name: String,
     /// Verbatim performance target when this is a benchmark.
     pub target: Option<String>,
+    /// A 实测 case: the verdict the K reports with `result --case` judges it, not a Suite.
+    pub reported: bool,
 }
 
 /// A step's body in a task document: after its heading, up to the next level-2 heading.
@@ -55,7 +60,7 @@ pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
 }
 
 /// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
-/// in step `marjie` -> case `marjie/k3f9`.
+/// in step `marjie` -> case `marjie/k3f9`; `实测 重开 case {#op01}` -> a reported case.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
@@ -95,7 +100,18 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
                 bail!("invalid case title: {title}");
             };
             let name = format!("{step}/{id}");
-            if all.insert(id, Case { name, target }).is_some() {
+            let reported = title.starts_with(REPORTED_PREFIX);
+            if all
+                .insert(
+                    id,
+                    Case {
+                        name,
+                        target,
+                        reported,
+                    },
+                )
+                .is_some()
+            {
                 bail!("duplicate case ID {id}");
             }
         }

@@ -1169,6 +1169,13 @@ impl WorkspaceRuntime {
                 else {
                     return;
                 };
+                // The 实测 verdicts that passed the gates of this plan's deliveries.
+                let reported = change
+                    .deliveries
+                    .values()
+                    .filter(|delivery| delivery.plan == plan && !delivery.conflict)
+                    .flat_map(|delivery| delivery.reported.clone())
+                    .collect();
                 let run = NmkSuiteRun {
                     purpose: Purpose::Land,
                     worker: worker.clone(),
@@ -1177,6 +1184,7 @@ impl WorkspaceRuntime {
                     branch: String::new(),
                     text: String::new(),
                     empty: false,
+                    reported,
                     state: NmkSuiteState::Queued,
                     attempt: 0,
                 };

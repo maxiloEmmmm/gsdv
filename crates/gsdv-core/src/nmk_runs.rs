@@ -42,6 +42,21 @@ pub struct Job {
     pub change: String,
     /// Why this run happens.
     pub purpose: Purpose,
+    /// The K's verdicts on the step's 实测 cases by full name (empty for a probe), e.g.
+    /// {"marjie/r4p2": passed}.
+    pub reported: BTreeMap<String, nmk_contract::Reported>,
+}
+
+/// The step's committed cases, read from the repository's spec branch (never the candidate).
+/// Example: job for step marjie on release/1.0.0 -> [marjie/r4p2 (实测), …].
+pub async fn step_cases(job: &Job) -> Result<Vec<nmk_spec::Case>> {
+    let document = job
+        .document
+        .to_str()
+        .context("step document path is not UTF-8")?;
+    let spec = format!("refs/heads/{}:{document}", job.spec_branch);
+    let document = String::from_utf8(nmk_git::git_raw(&job.repo, &["show", &spec], &[]).await?)?;
+    nmk_spec::cases(&document, &job.step)
 }
 
 /// The report and its evidence location.
@@ -192,7 +207,8 @@ impl Checkout {
 
 /// Run catalog and suites from the checked out source and evaluate the required cases.
 /// A Suite that must wait for a resource gives its slot back meanwhile, so runs that do not
-/// conflict go first; it checks out again once the resource is free.
+/// conflict go first; it checks out again once the resource is free. A step whose cases are
+/// all 实测 is judged from the K's verdicts alone: no checkout, no Makefile.
 async fn run_candidate(
     repo: &Path,
     candidate: &str,
@@ -201,6 +217,20 @@ async fn run_candidate(
     evidence: &Path,
     progress: &Progress,
 ) -> Result<nmk_contract::Report> {
+    let cases = step_cases(job).await?;
+    // Only the cases a Suite judges reach the Catalog; 实测 cases take the K's verdicts.
+    let suite_cases: Vec<_> = cases
+        .iter()
+        .filter(|case| !case.reported)
+        .cloned()
+        .collect();
+    if !cases.is_empty() && suite_cases.is_empty() {
+        tokio::fs::create_dir_all(evidence).await?;
+        progress.send(
+            "Every case is 实测: judging the K's reported verdicts, no Suite runs\n".as_bytes(),
+        );
+        return Ok(nmk_contract::judge(&cases, &[], &job.reported));
+    }
     let mut checkout = Checkout::take(repo, &job.repo_key, candidate, base, progress).await?;
     tokio::fs::create_dir_all(evidence).await?;
     progress.send(
@@ -218,19 +248,12 @@ async fn run_candidate(
         marker: &marker,
         progress,
     };
-    let document = job
-        .document
-        .to_str()
-        .context("step document path is not UTF-8")?;
-    let spec = format!("refs/heads/{}:{document}", job.spec_branch);
-    let document = String::from_utf8(nmk_git::git_raw(repo, &["show", &spec], &[]).await?)?;
-    let cases = nmk_spec::cases(&document, &job.step)?;
     let catalog = make.run(nmk_contract::CATALOG_TARGET, &[], None).await?;
     tokio::fs::write(evidence.join("catalog.json"), &catalog.stdout).await?;
     tokio::fs::write(evidence.join("catalog.stderr.log"), &catalog.stderr).await?;
     let stdout = completed(&catalog, nmk_contract::CATALOG_TARGET)?;
     let parsed: nmk_contract::Catalog = nmk_contract::decode_project(stdout, "catalog")?;
-    let suites = parsed.select(&cases)?;
+    let suites = parsed.select(&suite_cases)?;
     let tree = nmk_git::git(&cwd, &["rev-parse", "HEAD^{tree}"], &[]).await?;
     cache_catalog(base, &tree, stdout).await?;
     let mut results = Vec::new();
@@ -264,7 +287,7 @@ async fn run_candidate(
         drop(claims);
         results.push((suite, report?));
     }
-    Ok(nmk_contract::judge(&cases, &results))
+    Ok(nmk_contract::judge(&cases, &results, &job.reported))
 }
 
 /// The stdout of an entry that ran to the end, by its exit code: 2 (input rejected) fails the

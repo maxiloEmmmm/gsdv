@@ -1,6 +1,6 @@
 # NMK Suite 契约
 
-gsdv 用 step 所在仓库根 Makefile 的两个入口验收 step（多仓库工作区里每个仓库各自提供自己的 Makefile，互不相干）：`make nmk-catalog` 列出 Suite，`make nmk-run` 跑其中一个。gsdv 只调用入口，不理解项目怎么构建、怎么测；项目也不需要知道 gsdv 的内部。step 文档描述 case 和通过条件，K 用项目自己的工具实现 Suite，并通过这两个入口暴露出来。
+gsdv 用 step 所在仓库根 Makefile 的两个入口验收 step（多仓库工作区里每个仓库各自提供自己的 Makefile，互不相干）：`make nmk-catalog` 列出 Suite，`make nmk-run` 跑其中一个。gsdv 只调用入口，不理解项目怎么构建、怎么测；项目也不需要知道 gsdv 的内部。step 文档描述 case 和通过条件，K 用项目自己的工具实现 Suite，并通过这两个入口暴露出来。实测 case 例外：它没有 Suite 脚本，K 实际操作运行中的系统验证（方式不限），再用 `result --case` 报告结论（见[实测 case](#实测-case)）。
 
 实现：`crates/gsdv-core/src/nmk_contract.rs`（判别值与判定）、`crates/gsdv-core/src/nmk_runs.rs`（调用与证据）。
 
@@ -70,12 +70,28 @@ step 文档的验证段：
 …
 #### benchmark 搜索首屏 case 需要达到 p95 ≤ 300ms {#b7q0}
 …
+#### 实测 搜索框焦点 case {#f2m8}
+…
 ```
 
 - 每个 step 最多一个 `### 需要验证如下`；其中每个 `####` 是一个 case，标题以 `case` 结尾，末尾的 `{#xxxx}` 是 gsdv 写入的 4 位 case ID（小写字母和数字）。
 - case 全名是 `<step ID>/<case ID>`，例如 `aaaaaa/k3f9`。Catalog 的 `cases` 和结果的键都用这个名字。
 - 以 `benchmark ` 开头的 case 必须写 `需要达到 <目标>`。`需要达到 ` 之后、`{#` 之前的文字是目标原文，例如 `p95 ≤ 300ms`。
+- 以 `实测 ` 开头的是实测 case，不进 Catalog，见下节。
 - case 描述不写 Suite 的实现：不出现代码块、仓库里的文件路径或 `nmk-*` 目标。
+
+### 实测 case
+
+实测 case 没有 Suite 脚本：K 实际操作运行中的系统验证（方式不限），交付时逐个报告结论：
+
+```sh
+gsdv nmk result CHANGE TEXT --plan P --case aaaaaa/f2m8=passed --case b9x1=failed:原因
+```
+
+- `NAME` 是 case 全名或 case ID；只接受本 step 的实测 case，未知的、非实测的或重复的 case 让 `result` 直接被拒。
+- `--case` 只属于 `result`；自测 `run` 不接受，实测 case 在自测里总是 `missing`。
+- 用户验收后的复跑沿用门槛通过时报告的结论。
+- step 的 case 全是实测时，gsdv 不调用 `nmk-catalog` 和 `nmk-run`，仓库不需要 Makefile；混合 step 只跑非实测 case 的 Suite。
 
 ## 结果
 
@@ -103,6 +119,8 @@ step 文档的验证段：
 | 情况 | case 判定 |
 | --- | --- |
 | step 文档没有任何 case | 整体 `missing` |
+| 实测 case，K 报告了结论 | 报告的 `passed` / `failed`（原因作为说明） |
+| 实测 case，K 没有报告 | `missing` |
 | 没有 Suite 在 Catalog 里声明这个 case | `missing` |
 | 声明它的 Suite 结果里没有这个 case | `failed` |
 | benchmark 的 `target` 缺失或与文档不一致 | `failed: target mismatch`，防止实现悄悄放宽目标 |

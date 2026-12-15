@@ -87,9 +87,10 @@ pub async fn case_status(input: &Input) -> Option<super::nmk_profile::CaseStatus
     let document = spec_text(repo, &input.spec_branch, document).await?;
     let cases = super::nmk_spec::cases(&document, step).ok()?;
     let suites = catalog.select(&cases).ok()?;
+    // A 实测 case needs no Suite: the K verifies it and reports the verdict.
     let implemented = cases
         .iter()
-        .filter(|case| suites.iter().any(|suite| suite.cases.contains(&case.name)))
+        .filter(|case| case.reported || suites.iter().any(|suite| suite.cases.contains(&case.name)))
         .count();
     Some(super::nmk_profile::CaseStatus {
         implemented,

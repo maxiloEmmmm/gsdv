@@ -324,6 +324,10 @@ pub enum Command {
         text: String,
         /// Current plan.
         plan: u64,
+        /// Verdicts on the step's 实测 cases as written (`--case NAME=…`), e.g.
+        /// [("op01", passed)]; gsdv resolves the names against the step.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cases: Vec<(String, crate::nmk_contract::Reported)>,
     },
     /// K: ask M an execution question.
     Ask {
@@ -401,7 +405,9 @@ K (worker):
                                                decision dX (released with its answer, or on withdrawal)
   gsdv nmk run CHANGE --plan PLAN             self-check: follow Suite progress until its verdict (Ctrl-C cancels)
   gsdv nmk discard TARGET
-  gsdv nmk result CHANGE TEXT --plan PLAN
+  gsdv nmk result CHANGE TEXT --plan PLAN [--case NAME=passed|failed[:reason]]...
+                                               --case: your verdict on one 实测 case (NAME: STEP/CASE
+                                               or CASE), found by operating the running system; once per case
   gsdv nmk ask CHANGE QUESTION --plan PLAN
   gsdv nmk ask-n CHANGE QUESTION --plan PLAN
   gsdv nmk tell K TEXT [--change CHANGE]
@@ -416,7 +422,9 @@ Suites (run, result gate, landing) call two targets of the project's root Makefi
   make nmk-run                                 env NMK_SUITE, NMK_OUTPUT_DIR, NMK_LEASE (held lease IDs)
                                                stdout: {\"cases\":{\"STEP/CASE\":{\"status\":\"passed|failed\",\"detail\",\"target\"}}}
 Logs go to stderr. Exit 0 = ran (verdict in the JSON), 2 = input rejected (fails), other = no result
-(retried once, then held for the user). Full contract: gsdv docs/nmk-suite-contract.md.
+(retried once, then held for the user). A 实测 case (title `实测 … case`) has no Suite: the gate
+judges it by result --case (unreported = missing); a step of only 实测 cases calls no make target.
+Full contract: gsdv docs/nmk-suite-contract.md.
 ";
 
 /// CLI entry point. Example: gsdv nmk show prints the caller's slice of the ledger.
@@ -482,6 +490,24 @@ fn switch<'a>(args: &[&'a str], name: &str) -> (bool, Vec<&'a str>) {
         index += 2;
     }
     (found, rest)
+}
+
+/// `result` flag carrying a K's verdict on one 实测 case; repeatable.
+const CASE_FLAG: &str = "--case";
+
+/// Take every `name VALUE` pair out of `--flag value` pairs, e.g.
+/// (["--case","a=passed","--plan","0","--case","b=failed"], "--case") ->
+/// (["a=passed","b=failed"], ["--plan","0"]). A trailing `name` without value stays.
+fn repeated<'a>(args: &[&'a str], name: &str) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut values = Vec::new();
+    let mut rest = Vec::with_capacity(args.len());
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, value] if *flag == name => values.push(*value),
+            _ => rest.extend_from_slice(pair),
+        }
+    }
+    (values, rest)
 }
 
 /// Read a required `--plan`, e.g. {"--plan": "2"} -> 2.
@@ -736,11 +762,17 @@ fn parse(args: &[&str]) -> Result<Command> {
             plan: plan(&flags(rest, &["--plan"])?)?,
         },
         ["result", change, body, rest @ ..] => {
-            let flags = flags(rest, &["--plan"])?;
+            let (cases, rest) = repeated(rest, CASE_FLAG);
+            let flags = flags(&rest, &["--plan", CASE_FLAG])?;
             Command::Result {
                 change_id: text(change),
                 text: text(body),
                 plan: plan(&flags)?,
+                cases: cases
+                    .into_iter()
+                    .map(crate::nmk_contract::Reported::parse)
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(anyhow::Error::msg)?,
             }
         }
         ["ask", change, question, rest @ ..] => Command::Ask {

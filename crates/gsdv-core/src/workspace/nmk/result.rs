@@ -7,6 +7,7 @@
 use super::*;
 use crate::nmk_block::{BlockedAction, Blocks};
 use crate::nmk_branch::{self, Checked};
+use crate::nmk_contract::Reported;
 use crate::nmk_journal;
 use crate::nmk_journal::NmkEvent;
 use crate::nmk_model::{NmkDelivery, NmkMergeStatus, NmkTaskKind};
@@ -45,6 +46,8 @@ pub struct ResultCheck {
     branch: String,
     /// The command as journaled.
     command: Value,
+    /// The K's 实测 verdicts resolved against the step by full name, or why they were refused.
+    reported: Result<BTreeMap<String, Reported>, String>,
     /// The caller waiting for the reply.
     reply: Option<tokio::sync::oneshot::Sender<Reply>>,
     /// What the check found, once it ran.
@@ -95,6 +98,10 @@ pub struct ResultBegin {
     trunk: String,
     /// Other in-flight branches, e.g. [("c85", "nmk/c85")].
     others: Vec<(String, String)>,
+    /// Gate job of a development result: where the step's cases are read.
+    job: Option<nmk_runs::Job>,
+    /// `--case` verdicts as written, e.g. [("op01", passed)].
+    cases: Vec<(String, Reported)>,
 }
 
 /// Resolve the committed branch and answer the original K once, e.g. c4 -> verdict and evidence.
@@ -128,6 +135,7 @@ impl ResultOutcome {
 }
 impl WorkspaceRuntime {
     /// Check a K's `result` against the ledger; Ok(None) for a repeat of the recorded result.
+    /// `cases` (`--case`) only goes with a development result; its names are checked later.
     /// Example: k3 result c84 on plan 0 with its tree on nmk/c84 -> Check.
     pub(super) fn nmk_result(
         &mut self,
@@ -136,6 +144,7 @@ impl WorkspaceRuntime {
         change_id: &str,
         text: &str,
         plan: u64,
+        cases: Vec<(String, Reported)>,
     ) -> Result<Option<ResultBegin>, String> {
         let state = &self.slots[index].data.nmk;
         if let Some(blocker) = state
@@ -197,10 +206,16 @@ impl WorkspaceRuntime {
             .and_then(|change| change.base.as_ref())
             .map(|base| base.branch.clone())
             .ok_or("this assignment has no target branch yet; wait for its worktree")?;
-        if state.changes[change_id].kind == NmkTaskKind::Development {
+        let job = if state.changes[change_id].kind == NmkTaskKind::Development {
             // The gate needs the step's committed cases; refuse early when it cannot run.
-            self.nmk_suite_job(index, change_id, Purpose::Gate)?;
-        }
+            Some(self.nmk_suite_job(index, change_id, Purpose::Gate)?)
+        } else if !cases.is_empty() {
+            return Err(
+                "--case reports a development step's 实测 cases; this result has none".into(),
+            );
+        } else {
+            None
+        };
         Ok(Some(ResultBegin {
             actor: actor.to_owned(),
             change_id: change_id.to_owned(),
@@ -210,6 +225,8 @@ impl WorkspaceRuntime {
             branch,
             tree,
             trunk,
+            job,
+            cases,
         }))
     }
 
@@ -241,6 +258,7 @@ impl WorkspaceRuntime {
             step: target.rsplit('-').next().unwrap_or(target).to_owned(),
             change: change_id.to_owned(),
             purpose,
+            reported: BTreeMap::new(),
         })
     }
 
@@ -271,7 +289,9 @@ impl WorkspaceRuntime {
         Ok(Handled::Probe(job, branch))
     }
 
-    /// Run the git check of a `result` in the background; the reply waits for it.
+    /// Run the git check of a `result` in the background; the reply waits for it. `--case`
+    /// names are resolved against the step's committed 实测 cases first; a refused name
+    /// skips the git check. Example: ("op01", passed) on step marjie -> {"marjie/op01": passed}.
     pub(super) fn nmk_result_spawn(
         &mut self,
         path: PathBuf,
@@ -281,10 +301,28 @@ impl WorkspaceRuntime {
     ) {
         let tx = self.app_event_tx.clone();
         crate::task::spawn_on(&self.background_runtime, async move {
-            let outcome =
-                nmk_branch::check_result(&begin.tree, &begin.branch, &begin.trunk, &begin.others)
+            let reported = match &begin.job {
+                Some(job) if !begin.cases.is_empty() => nmk_runs::step_cases(job)
                     .await
-                    .map_err(|error| format!("{error:#}"));
+                    .map_err(|error| format!("cannot read the step's cases: {error:#}"))
+                    .and_then(|cases| {
+                        crate::nmk_contract::resolve_reported(&cases, &job.step, &begin.cases)
+                    }),
+                _ => Ok(BTreeMap::new()),
+            };
+            let outcome = match reported {
+                Ok(_) => Some(
+                    nmk_branch::check_result(
+                        &begin.tree,
+                        &begin.branch,
+                        &begin.trunk,
+                        &begin.others,
+                    )
+                    .await
+                    .map_err(|error| format!("{error:#}")),
+                ),
+                Err(_) => None,
+            };
             let check = ResultCheck {
                 path,
                 actor: begin.actor,
@@ -293,8 +331,9 @@ impl WorkspaceRuntime {
                 plan: begin.plan,
                 branch: begin.branch,
                 command,
+                reported,
                 reply: Some(reply),
-                outcome: Some(outcome),
+                outcome,
             };
             (tx)(RuntimeEvent::ResultChecked(Box::new(check)));
         });
@@ -312,6 +351,7 @@ impl WorkspaceRuntime {
             plan,
             branch,
             command,
+            reported,
             reply,
             outcome,
         } = check;
@@ -329,6 +369,7 @@ impl WorkspaceRuntime {
                 &text,
                 plan,
                 &branch,
+                reported,
                 outcome.unwrap_or_else(|| Err("not checked".into())),
             ),
         };
@@ -356,7 +397,8 @@ impl WorkspaceRuntime {
         }
     }
 
-    /// The drain half of [`Self::nmk_result_checked`] for a live workspace.
+    /// The drain half of [`Self::nmk_result_checked`] for a live workspace; refused `--case`
+    /// names refuse the result before the branch outcome counts.
     #[allow(clippy::too_many_arguments)]
     fn nmk_result_record(
         &mut self,
@@ -366,8 +408,10 @@ impl WorkspaceRuntime {
         text: &str,
         plan: u64,
         branch: &str,
+        reported: Result<BTreeMap<String, Reported>, String>,
         outcome: Result<Checked, String>,
     ) -> Reply {
+        let reported = reported?;
         let path = self.slots[index].data.path.clone();
         let journal = |outcome: ResultOutcome, files: usize| {
             nmk_journal::record(
@@ -423,6 +467,7 @@ impl WorkspaceRuntime {
                 branch: branch.to_owned(),
                 text: text.to_owned(),
                 empty: files.is_empty(),
+                reported,
                 state: NmkSuiteState::Queued,
                 attempt: 0,
             };
@@ -442,6 +487,7 @@ impl WorkspaceRuntime {
                 head,
                 tested_tree: None,
                 conflict: false,
+                reported: BTreeMap::new(),
             },
         );
         let empty = files.is_empty();

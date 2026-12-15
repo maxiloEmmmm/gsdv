@@ -1,7 +1,9 @@
 //! The ledger record of a Suite gate or landing run in flight: written before the run starts,
 //! so a restart resumes it and a late or repeated result is recognized.
+use crate::nmk_contract::Reported;
 use crate::nmk_runs::Purpose;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Journal and digest name of a purpose, e.g. Gate -> "gate".
 pub fn purpose_name(purpose: Purpose) -> &'static str {
@@ -42,6 +44,10 @@ pub struct NmkSuiteRun {
     /// Gate: the branch changes nothing against the trunk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty: bool,
+    /// The K's verdicts on the step's 实测 cases by full name: Gate from `result --case`,
+    /// Land from the accepted deliveries, e.g. {"marjie/r4p2": passed}.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reported: BTreeMap<String, Reported>,
     /// Queued or running.
     pub state: NmkSuiteState,
     /// Attempt identity; a finished run whose attempt no longer matches is dropped.

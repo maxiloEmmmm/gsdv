@@ -141,7 +141,13 @@ impl WorkspaceRuntime {
             Purpose::Land => super::lane::landing_heads(state, change_id),
             _ => vec![run.head.clone()],
         };
-        let job = self.nmk_suite_job(index, change_id, run.purpose);
+        // 实测 cases are judged by the verdicts the run carries.
+        let job = self
+            .nmk_suite_job(index, change_id, run.purpose)
+            .map(|job| nmk_runs::Job {
+                reported: run.reported.clone(),
+                ..job
+            });
         let attempt = rand::random::<u64>() >> 12;
         let view = self.slots[index].nmk.get_or_insert_default();
         view.suites_live.insert(change_id.to_owned());
@@ -444,6 +450,7 @@ impl WorkspaceRuntime {
                 head: run.head.clone(),
                 tested_tree: Some(tree),
                 conflict: false,
+                reported: run.reported.clone(),
             },
         );
         change.merges.insert(
