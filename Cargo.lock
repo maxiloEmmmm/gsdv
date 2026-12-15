@@ -2487,6 +2487,7 @@ dependencies = [
  "termchart",
  "termframe",
  "tokio",
+ "toml 0.8.23",
  "uiloop",
  "webbrowser",
  "xxhash-rust",

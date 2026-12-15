@@ -143,7 +143,7 @@ impl WorkspaceTerminalHost {
         let mut env = terminal_env(workspace, kind, network_settings);
         let check_input_mode = node.is_some();
         // A new Codex session that replaces one of another provider is told where the old
-        // record is: NMK nodes in their instructions, plain agents as their first prompt.
+        // record is (Claude resumes across providers, so it never needs one).
         let continue_note = (kind == TerminalSurfaceKind::Agent
             && workspace.agent_kind == AgentKind::Codex
             && agent_session_id.is_none())
@@ -154,17 +154,41 @@ impl WorkspaceTerminalHost {
             )
         })
         .flatten();
-        if node.is_none()
-            && let Some(note) = &continue_note
-        {
-            args.push(note.clone());
+        // The one place gsdv's developer instructions go, for NMK nodes and plain agents alike:
+        // the role prompt, then the continue note. Codex gets them after the user's own value
+        // (its `-c` replaces the config's); Claude appends them to its system prompt.
+        // Example: plain Codex after a switch -> `-c developer_instructions="<user>\n\n[gsdv] …"`.
+        let instructions = [
+            node.as_ref().map(|(role, _)| *role),
+            continue_note.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !instructions.is_empty() {
+            let instructions = instructions.join("\n\n");
+            match workspace.agent_kind {
+                AgentKind::Codex => args.extend([
+                    "-c".to_owned(),
+                    format!(
+                        "developer_instructions={}",
+                        serde_json::to_string(&crate::codex_config::with_user_instructions(
+                            agent_launch,
+                            &instructions,
+                        ))?
+                    ),
+                ]),
+                AgentKind::Claude => {
+                    args.extend(["--append-system-prompt".to_owned(), instructions])
+                }
+            }
         }
-        if let Some((role_prompt, node_env)) = node {
-            let role_prompt = match &continue_note {
-                Some(note) => format!("{role_prompt}\n\n{note}"),
-                None => role_prompt.to_owned(),
-            };
-            let role_prompt = role_prompt.as_str();
+        // Developer instructions alone start no turn: a plain agent gets a visible `goon` so it
+        // starts on the note now. NMK nodes start on their digest instead.
+        if node.is_none() && continue_note.is_some() {
+            args.push("goon".to_owned());
+        }
+        if let Some((_, node_env)) = node {
             env.extend(node_env);
             // Only the instance-owned registration hook binds this node. A globally installed
             // hook might belong to an older gsdv release, including during isolated runs.
@@ -185,11 +209,6 @@ impl WorkspaceTerminalHost {
                         );
                     }
                     args.extend([
-                        "-c".to_owned(),
-                        format!(
-                            "developer_instructions={}",
-                            serde_json::to_string(role_prompt)?
-                        ),
                         "-c".to_owned(),
                         r#"tui.terminal_title=["run-state"]"#.to_owned(),
                         // NMK Codex nodes take turn state from the title and the session from
@@ -241,12 +260,7 @@ impl WorkspaceTerminalHost {
                         }
                         _ => settings.to_string(),
                     };
-                    args.extend([
-                        "--settings".into(),
-                        settings,
-                        "--append-system-prompt".to_owned(),
-                        role_prompt.to_owned(),
-                    ])
+                    args.extend(["--settings".into(), settings])
                 }
             }
         }
