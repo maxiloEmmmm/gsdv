@@ -317,13 +317,12 @@ impl WorkspaceRuntime {
     ) -> Result<Handled, String> {
         let state = &self.slots[index].data.nmk;
         let change = state.changes.get(change_id).ok_or("unknown change")?;
-        if change.kind != NmkTaskKind::Development
-            || change.plan_round() != plan
-            || state.active_assignment(actor) != Some(change_id)
-        {
-            return Err(
-                "run requires the K's active development assignment and its current plan".into(),
-            );
+        if change.kind != NmkTaskKind::Development {
+            return Err("run requires a development assignment".into());
+        }
+        change.check_worker_plan(change_id, actor, Some(plan))?;
+        if state.active_assignment(actor) != Some(change_id) {
+            return Err("run requires the K's active assignment".into());
         }
         let branch = change
             .branches

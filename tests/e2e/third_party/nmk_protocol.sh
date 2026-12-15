@@ -1913,10 +1913,20 @@ def round_decisions(tmp, binary)
   abort "amend did not draft: #{drafted}" unless drafted['pending']
   confirm_drafts('Keyboard', leaf)
   until_true("#{works[0]} not on plan 1") { registry.dig('changes', works[0], 'amendments').to_a.size == 1 }
+  # k1 still works on plan 0 and M has not redispatched: no --plan value works, and the refusal
+  # says to stop and wait for the new assignment instead of retrying a plan number.
+  k1_scope = identity('k1')
+  stale = "#{works[0]} is now on plan 1 and M has not given you that assignment yet: stop work on #{works[0]} and end this turn"
+  rejected(k1_scope, stale, 'progress', works[0], '仍按 plan 0 在做', '--plan', '0')
+  rejected(k1_scope, stale, 'progress', works[0], '改报 plan 1', '--plan', '1')
+  rejected(k1_scope, stale, 'ask', works[0], '日界按哪个时区？', '--plan', '0')
+  puts "PASS stale plan: after the amend and before M's redispatch, k1's progress / ask on #{works[0]} are told to stop and wait for the new assignment"
   cli(m1, 'dispatch', works[0], '按 plan 1 加 daily_window_end', '--plan', '1', '--to', 'k1')
   specs = until_true('plan 1 snapshot not saved') { s = registry.dig('changes', works[0], 'plan_specs'); s if s&.key?('1') }
   abort "plan specs after the amend: #{specs}" unless specs.dig('0', 'commit') == plan0 && specs.dig('1', 'commit') == plan1
   received('k1', "Spec of plan 1: the step as of spec commit #{plan1}")
+  rejected(k1_scope, "#{works[0]} is on plan 1 for you; use --plan 1", 'progress', works[0], '旧的计划号', '--plan', '0')
+  puts "PASS stale plan: once k1 holds plan 1 of #{works[0]}, --plan 0 is told the plan number to use"
   shown_c1 = cli(identity('k1'), 'show', works[0])
   read = Open3.capture2(*Shellwords.split(shown_c1.dig('spec', 'read'))).first
   abort "plan 1 snapshot read: #{read}" unless shown_c1.dig('spec', 'plan') == 1 && read.include?('daily_window_end')
