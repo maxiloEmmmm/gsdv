@@ -360,7 +360,7 @@ impl ReplyTabs {
 }
 
 /// Fit a title into `width` columns keeping its end, since the node name is last; returns the
-/// text and whether it was cut. Example: ("zettos-task / … / 解析配置", 10) -> ("… 解析配置", true).
+/// text and whether it was cut. Example: ("webapp / … / 读取设置", 10) -> ("… 读取设置", true).
 fn tail_fit(text: &str, width: usize) -> (String, bool) {
     if termframe::text::display_width(text) <= width {
         return (text.to_owned(), false);

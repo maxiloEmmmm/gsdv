@@ -13,20 +13,20 @@ use serde_json::json;
 use std::path::PathBuf;
 
 /// A lone step whose name fits the wide list but not the narrow one.
-const LONG: &str = "regenerate-all-thumbnails-after-resume";
+const LONG: &str = "rebuild-all-search-indexes-after-resume";
 /// A lone step whose label holds the path separator.
 const SLASHED: &str = "输入 / 输出格式";
 
 /// Wide list: lone step -> its name (a label "输入 / 输出格式" stays whole), the workspace N of
 /// a directory named like the repo "ws" -> "Workspace ws" and that repo N -> "ws", the same
-/// step in two repos -> "repo / … / 解析配置", the same step in two
+/// step in two repos -> "repo / … / 读取设置", the same step in two
 /// tasks -> "task / 验收用例"; hovering an
 /// abbreviated title (any step, it drops its ancestors) shows its full path, the workspace N's
 /// title shows none. Narrow list: the long lone title reads "…" plus its end
 /// and its hover shows the full path.
 ///
-/// Example: rows `zettos-task / … / 解析配置  (1)` and, on hover,
-/// `zettos-task / task重构 / task-api / 解析配置`.
+/// Example: rows `webapp / … / 读取设置  (1)` and, on hover,
+/// `webapp / 重构 / 接口 / 读取设置`.
 #[test]
 fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
     let requirements = requirements();
@@ -34,14 +34,14 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
         "enabled": true,
         "managers": {"m1": "M1"},
         "decisions": {
-            "d1": decision("n-z-p-api-s1", 1),
-            "d2": decision("n-t-p-api-s1", 2),
-            "d3": decision("n-z-p-api-s2", 3),
-            "d4": decision("n-z-p-app-s3", 4),
-            "d5": decision("n-t-p-api-s2", 5),
+            "d1": decision("n-a-p-接口-s1", 1),
+            "d2": decision("n-f-p-接口-s1", 2),
+            "d3": decision("n-a-p-接口-s2", 3),
+            "d4": decision("n-a-p-应用-s3", 4),
+            "d5": decision("n-f-p-接口-s2", 5),
             "d6": decision("n-ws", 6),
             "d7": decision("n-w", 7),
-            "d8": decision("n-z-p-app-s4", 8)
+            "d8": decision("n-a-p-应用-s4", 8)
         }
     }))
     .expect("ledger");
@@ -75,10 +75,10 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
     wide.run_steps(3);
     let rows = painted_rows(&wide);
     for title in [
-        "zettos-task / … / 解析配置",
-        "thumb-assets / … / 解析配置",
-        "task-api / 验收用例",
-        "task-app / 验收用例",
+        "webapp / … / 读取设置",
+        "webapp-fork / … / 读取设置",
+        "接口 / 验收用例",
+        "应用 / 验收用例",
         LONG,
         "Workspace ws",
         "ws",
@@ -90,9 +90,9 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
             "no reply row {row:?}: {rows:?}"
         );
     }
-    let full = "zettos-task / task重构 / task-api / 解析配置";
+    let full = "webapp / 重构 / 接口 / 读取设置";
     assert!(!rows.iter().any(|(text, _)| text == full), "{rows:?}");
-    let abbreviated = row_rect(&rows, "zettos-task / … / 解析配置  (1)");
+    let abbreviated = row_rect(&rows, "webapp / … / 读取设置  (1)");
     wide.hover_at(abbreviated.center());
     wide.run_steps(4);
     let rows = painted_rows(&wide);
@@ -101,13 +101,13 @@ fn reply_titles_disambiguate_same_named_steps_and_show_full_path_on_hover() {
         "hover lacks the full path: {rows:?}"
     );
     // A lone step drops its ancestors too, so it tells where it lives.
-    let long_full = format!("thumb-assets / task重构 / task-api / {LONG}");
+    let long_full = format!("webapp-fork / 重构 / 接口 / {LONG}");
     wide.hover_at(row_rect(&rows, &format!("{LONG}  (1)")).center());
     wide.run_steps(4);
     let rows = painted_rows(&wide);
     assert!(rows.iter().any(|(text, _)| *text == long_full), "{rows:?}");
     // A label holding " / " is one segment: its tip is its ancestry plus the whole label.
-    let slashed_full = format!("zettos-task / task重构 / task-app / {SLASHED}");
+    let slashed_full = format!("webapp / 重构 / 应用 / {SLASHED}");
     wide.hover_at(row_rect(&rows, &format!("{SLASHED}  (1)")).center());
     wide.run_steps(4);
     let rows = painted_rows(&wide);
@@ -152,7 +152,7 @@ fn decision(source: &str, number: u32) -> serde_json::Value {
 }
 
 /// Two clones with the same project and task names under the workspace N. Example: the step
-/// `n-z-p-api-s1` has the path "zettos-task / task重构 / task-api / 解析配置".
+/// `n-a-p-接口-s1` has the path "webapp / 重构 / 接口 / 读取设置".
 fn requirements() -> Vec<NmkRequirement> {
     use WorkflowAgentTargetKind::*;
     // The workspace directory is named like the repo "ws" (a repo N with no parts).
@@ -162,38 +162,31 @@ fn requirements() -> Vec<NmkRequirement> {
     ];
     for (repo, name, steps) in [
         (
-            "n-z",
-            "zettos-task",
+            "n-a",
+            "webapp",
             vec![
-                ("api", "s1", "解析配置"),
-                ("api", "s2", "验收用例"),
-                ("app", "s3", "验收用例"),
-                ("app", "s4", SLASHED),
+                ("接口", "s1", "读取设置"),
+                ("接口", "s2", "验收用例"),
+                ("应用", "s3", "验收用例"),
+                ("应用", "s4", SLASHED),
             ],
         ),
         (
-            "n-t",
-            "thumb-assets",
-            vec![("api", "s1", "解析配置"), ("api", "s2", LONG)],
+            "n-f",
+            "webapp-fork",
+            vec![("接口", "s1", "读取设置"), ("接口", "s2", LONG)],
         ),
     ] {
         out.push(node(repo, name, Repo, Some("n-ws"), name));
         let project = format!("{repo}-p");
-        let project_path = format!("{name} / task重构");
-        out.push(node(
-            &project,
-            "task重构",
-            Project,
-            Some(repo),
-            &project_path,
-        ));
+        let project_path = format!("{name} / 重构");
+        out.push(node(&project, "重构", Project, Some(repo), &project_path));
         let mut tasks: Vec<&str> = steps.iter().map(|(task, _, _)| *task).collect();
         tasks.dedup();
         for task in tasks {
             let task_id = format!("{project}-{task}");
-            let label = format!("task-{task}");
-            let task_path = format!("{project_path} / {label}");
-            out.push(node(&task_id, &label, Task, Some(&project), &task_path));
+            let task_path = format!("{project_path} / {task}");
+            out.push(node(&task_id, task, Task, Some(&project), &task_path));
             for (_, step, title) in steps.iter().filter(|(owner, _, _)| *owner == task) {
                 out.push(node(
                     &format!("{task_id}-{step}"),
@@ -208,7 +201,7 @@ fn requirements() -> Vec<NmkRequirement> {
     out
 }
 
-/// One projected node. Example: node("n-z", "zettos-task", Repo, Some("n-ws"), "zettos-task").
+/// One projected node. Example: node("n-a", "webapp", Repo, Some("n-ws"), "webapp").
 fn node(
     id: &str,
     label: &str,

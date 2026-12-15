@@ -267,8 +267,8 @@ fn ancestry<'a>(
     labels
 }
 
-/// The first line of a reply tab, e.g. "zettos-task / … / 解析配置" for a step whose name
-/// another pending N in `thumb-assets` shares.
+/// The first line of a reply tab, e.g. "webapp / … / 读取设置" for a step whose name
+/// another pending N in `webapp-fork` shares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortTitle {
     /// Shortest unambiguous title among the current tabs.

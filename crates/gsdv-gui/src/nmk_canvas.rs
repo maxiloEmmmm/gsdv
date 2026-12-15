@@ -195,7 +195,7 @@ fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
 
 /// Fit a title into `room` px keeping its end, since the node name is last: drop leading
 /// characters until "…" plus the rest fits; returns the text and whether it was cut. Example:
-/// ("zettos-task / … / 解析配置", narrow) -> ("…/ 解析配置", true).
+/// ("webapp / … / 读取设置", narrow) -> ("…/ 读取设置", true).
 fn left_elide(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> (String, bool) {
     if text_width(ui, text, font) <= room {
         return (text.to_owned(), false);
