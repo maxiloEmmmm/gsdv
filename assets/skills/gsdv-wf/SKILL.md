@@ -104,6 +104,8 @@ Propose separate steps under the right tasks — siblings in the same task, neve
 
 Each new step gets its own scope, acceptance operations and shared dependencies, so independent steps can be built and accepted in parallel. Keep the original step's ID for the part it still covers.
 
+Every step is accepted on its own, before it lands. A case that can only be verified with other parts running together (they must be built, deployed or operated as one) is not that part's case: write it in a step under the coordination item that references those parts, and mark the parts as its prerequisites (`（前置：…）`), so it starts once they have landed. Each part keeps the cases it can verify alone, e.g. a page's behavior on a local development server, while the end-to-end flow across services is the coordination step's case.
+
 <route>
 <r.next>
   1. Find the first unchecked step across all project tasks, ordered by project name and task name.

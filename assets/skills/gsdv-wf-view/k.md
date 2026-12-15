@@ -49,11 +49,12 @@
 
 ## 独占资源
 
-在真实桌面或虚拟桌面上跑 GUI 或 E2E 时，必须持有对应的租约。Suite 经 gsdv 运行时，由 gsdv 按 Catalog 的 `exclusive` 持有租约，经 `NMK_LEASE` 传给 `nmk-run`。只用辅助功能定向、开独立窗口的场景也算：别人的场景随时会抢焦点、全屏或弹系统面板，证据因此失真。临时手动用桌面时，走项目的租约入口。
+使用任何共享的独占资源（真实或虚拟桌面、测试设备、共享环境）时，必须持有对应的租约。Suite 经 gsdv 运行时，由 gsdv 按 Catalog 的 `exclusive` 持有租约，经 `NMK_LEASE` 传给 `nmk-run`。只用辅助功能定向、开独立窗口的场景也算：别人的场景随时会抢焦点、全屏或弹系统面板，证据因此失真。临时手动用桌面时，走项目的租约入口。
 
 - 项目的测试入口自己会申请租约时，直接用测试入口。
 - 否则用项目根 Makefile 的 `lease-acquire` / `lease-hold` / `lease-release`（协议见 gsdv 的 docs/lease-protocol.md）。`lease-acquire KIND=…` 阻塞排队直到拿到，这段等待就是协议要的公平排队；`NOWAIT=1` 会跳过排队。拿到后，用你会话自己的后台任务机制运行 `lease-hold LEASE=…`，它随你的会话一起结束；同一条 shell 命令里的 `&` 会随那个 shell 退出而释放租约。用完立即 `lease-release LEASE=…`。
 - 一次只拿当前场景要的那一种。
+- 资源的先后由租约排队决定：不要用 `tell` 和别的 K 约定轮次，也不要请 M 用 `block` 替你等资源。项目没有这个资源的租约入口时，用 `ask` 告诉 M（它转给用户补上），不要自行排班。
 
 ## 环境故障
 
