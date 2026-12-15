@@ -5,6 +5,7 @@
 //! repository's spec checkout follows and the workflow tree reloads.
 
 use super::draft::Action;
+use super::load_check::{self, LoadChecked, LoadVerdict, LoadWaiter, Loaded};
 use super::*;
 use crate::nmk_model::{NmkRequirement, WORKSPACE_N};
 use crate::nmk_socket::Reply;
@@ -81,12 +82,6 @@ impl Job {
 /// add-task draft creates, which the add-step draft after it writes into.
 type Overlay = BTreeMap<String, Vec<u8>>;
 
-/// Workflow loads a held creating-edit reply waits at most (O-56). The commit happens before
-/// it is held, so of the loads installed after that only one can have started before the
-/// commit (one load runs at a time; the edit's refresh starts or queues the next one): the
-/// second install has read the commit.
-const SPEC_REPLY_LOADS: u8 = 2;
-
 /// The spec command of an N the user has not come to, checked against its spec branch in the
 /// background ([`preview`]) and handed to the drain, which drafts it or refuses it.
 pub struct SpecDrafted {
@@ -122,18 +117,24 @@ pub struct SpecCreated {
     reply: tokio::sync::oneshot::Sender<Reply>,
 }
 
-/// A held reply of a creating spec edit: sent once a workflow load shows the new node, or
-/// after [`SPEC_REPLY_LOADS`] loads with a note. Example: add-task bftc -> held until the
-/// reload that has `orbit-api#cmyr/bftc`, so the next `add-step orbit-api#cmyr/bftc` finds it.
+/// A held reply of a creating spec edit: sent once the installed load shows the new node, or
+/// once it has read the commit without showing it, or could not read the repository (then
+/// with a note naming why; [`load_check::loaded`] decides, as for `done`). Example: add-task
+/// bftc -> held until the reload that has `orbit-api#cmyr/bftc`, so the next `add-step
+/// orbit-api#cmyr/bftc` finds it.
 pub struct SpecReplyWait {
     /// Graph ID of the new node.
     spec_id: String,
-    /// The commit's reply to its caller.
+    /// The commit's reply to its caller (carries `repo_rel`, `repo`, `branch`, `commit`).
     value: serde_json::Value,
     /// The caller waiting for that reply.
     reply: tokio::sync::oneshot::Sender<Reply>,
-    /// Workflow loads installed since it was held.
-    loads: u8,
+    /// The repository written, workspace-relative, e.g. "svc/a".
+    repo: PathBuf,
+    /// The spec commit, e.g. "3f2a…".
+    commit: String,
+    /// A git check of the loaded head against the commit is running.
+    checking: bool,
 }
 
 /// Why the references of new text were refused.
@@ -144,6 +145,17 @@ enum RefsProblem {
     UnknownRepo(String),
     /// A part entry does not resolve (ambiguous step ID, missing node, duplicate repo name).
     Resolve(String),
+}
+
+/// The note of a reply whose committed node the load that has read the commit does not show
+/// (a genuine failure, never "retry"): `why` says what that load did, from its own facts.
+/// Example: ("a#wehg", {repo: "a", branch: "main", commit: "5f13…"}, "the latest load could
+/// not read a's spec branch: 规格检出同步失败：…") -> "a#wehg is committed on main (5f13…) but
+/// the latest load could not read a's spec branch: 规格检出同步失败：…".
+fn unloaded_note(spec_id: &str, value: &serde_json::Value, why: &str) -> String {
+    let branch = value["branch"].as_str().unwrap_or_default();
+    let commit = value["commit"].as_str().unwrap_or_default();
+    format!("{spec_id} is committed on {branch} ({commit}) but {why}")
 }
 
 /// Graph ID of the node a creating edit made, e.g. AddTask `c3d4` under `zettos-task#a1b2` ->
@@ -940,9 +952,10 @@ impl WorkspaceRuntime {
     }
 
     /// A creating spec edit committed (O-56): record which N made the node (G14=b, O-65: the
-    /// only writer of `NmkState::created`), then answer at once when the latest load already
-    /// shows the node, else hold the reply until a load does
-    /// ([`Self::nmk_release_spec_replies`]). No polling: loads are what wakes it.
+    /// only writer of `NmkState::created`), then hold the reply until the installed load has
+    /// the commit ([`Self::nmk_release_spec_replies`]): the same judgement as a `done` waiting
+    /// for its spec commit ([`load_check::loaded`]). No polling and no load counting: loads
+    /// are what wake it, and the commit's own refresh always brings one that read it.
     /// Example: n-ws add-task bftc at 00:17:11 -> reply sent with the reload that has bftc, so
     /// its add-step at 00:17:13 resolves `orbit-api#cmyr/bftc`.
     pub(super) fn nmk_spec_created(&mut self, created: SpecCreated) {
@@ -965,44 +978,135 @@ impl WorkspaceRuntime {
                 .insert(spec_id.clone(), creator);
             self.mark_workspace_store_dirty();
         }
+        let repo = PathBuf::from(value["repo_rel"].as_str().unwrap_or_default());
+        let commit = value["commit"].as_str().unwrap_or_default().to_owned();
         let Some(view) = self.nmk_view_entry(&workspace) else {
             let _ = reply.send(Ok(value));
             return;
         };
-        if view.shows_spec(&spec_id) {
-            let _ = reply.send(Ok(value));
-            return;
-        }
         view.spec_replies.push(SpecReplyWait {
             spec_id,
             value,
             reply,
-            loads: 0,
+            repo,
+            commit,
+            checking: false,
         });
+        self.nmk_release_spec_replies(&workspace);
     }
 
-    /// A workflow load was installed: send the held replies whose node it shows, and those
-    /// that waited [`SPEC_REPLY_LOADS`] loads (with a note: the node is still not loaded).
-    /// Example: add-task bftc held, the reload has bftc -> its reply goes out now.
+    /// Send the held replies the installed load answers: its node shows -> plain reply; the
+    /// load has the commit but not the node, could not read the repository, or does not list
+    /// it -> reply with a note naming why (and a WARN); an older head -> git tells
+    /// ([`load_check`], answer in [`Self::nmk_spec_reply_checked`]); no spec yet -> wait.
+    /// Called when a load is installed and when a reply is held.
+    /// Example: add-task bftc held, the reload has bftc -> its reply goes out now; the reload
+    /// could not sync -> the reply says 「…could not read …: 规格检出同步失败…」.
     pub(super) fn nmk_release_spec_replies(&mut self, path: &Path) {
+        let Some(index) = self.slot_index_by_path(path) else {
+            return;
+        };
         let Some(view) = self.nmk_view_mut(path) else {
             return;
         };
+        let facts = view.facts.clone();
+        let mut checks = Vec::new();
         for mut wait in std::mem::take(&mut view.spec_replies) {
-            wait.loads += 1;
-            let shown = view.shows_spec(&wait.spec_id);
-            if !shown && wait.loads < SPEC_REPLY_LOADS {
-                view.spec_replies.push(wait);
-                continue;
-            }
-            if !shown {
-                wait.value["note"] = json!(format!(
-                    "{} is committed but not in the loaded workflow yet; if the next command says there is no such node, retry it",
-                    wait.spec_id
-                ));
-            }
-            let _ = wait.reply.send(Ok(wait.value));
+            let why = if view.shows_spec(&wait.spec_id) {
+                None
+            } else {
+                let name = wait.repo.display().to_string();
+                match load_check::loaded(&facts, &wait.repo, &wait.commit) {
+                    Loaded::NotYet => {
+                        view.spec_replies.push(wait);
+                        continue;
+                    }
+                    Loaded::Compare(head) => {
+                        if !wait.checking {
+                            wait.checking = true;
+                            checks.push((
+                                wait.spec_id.clone(),
+                                wait.repo.clone(),
+                                wait.commit.clone(),
+                                head,
+                            ));
+                        }
+                        view.spec_replies.push(wait);
+                        continue;
+                    }
+                    Loaded::Has => Some(format!(
+                        "the latest load read {name} at {} without it",
+                        facts
+                            .spec_heads
+                            .get(&wait.repo)
+                            .map_or("its directory", String::as_str)
+                    )),
+                    Loaded::Unread(reason) => Some(format!(
+                        "the latest load could not read {name}'s spec branch: {reason}"
+                    )),
+                    Loaded::Missing => {
+                        Some(format!("the latest load does not list repository {name}"))
+                    }
+                }
+            };
+            send_held(path, wait, why);
         }
+        for (spec_id, repo, commit, head) in checks {
+            self.nmk_check_load(index, LoadWaiter::Reply(spec_id), &repo, commit, head);
+        }
+    }
+
+    /// A held reply's git check of the loaded head finished: the load has the commit (or the
+    /// branch was rewritten, or git could not tell) -> reply, with a note unless the node
+    /// shows; older -> judge the current load again when one came meanwhile, else wait.
+    /// Example: head c1 older than commit c2, no newer load yet -> keeps waiting.
+    pub(super) fn nmk_spec_reply_checked(&mut self, checked: LoadChecked) {
+        let LoadChecked {
+            workspace,
+            waiter,
+            commit,
+            head,
+            verdict,
+        } = checked;
+        let LoadWaiter::Reply(spec_id) = waiter else {
+            return;
+        };
+        let Some(view) = self.nmk_view_mut(&workspace) else {
+            return;
+        };
+        let Some(at) = view
+            .spec_replies
+            .iter()
+            .position(|wait| wait.spec_id == spec_id && wait.commit == commit)
+        else {
+            return;
+        };
+        view.spec_replies[at].checking = false;
+        let repo = view.spec_replies[at].repo.clone();
+        let why = match verdict {
+            Ok(LoadVerdict::Older) => {
+                if view.facts.spec_heads.get(&repo) != Some(&head) {
+                    self.nmk_release_spec_replies(&workspace);
+                }
+                return;
+            }
+            Ok(LoadVerdict::Has) => {
+                format!(
+                    "the latest load read {} at {head} without it",
+                    repo.display()
+                )
+            }
+            Ok(LoadVerdict::Rewritten) => format!(
+                "the loaded head {head} of {} does not contain it (the branch was rewritten after the commit)",
+                repo.display()
+            ),
+            Err(error) => {
+                format!("could not tell whether the loaded head {head} contains it: {error}")
+            }
+        };
+        let wait = view.spec_replies.remove(at);
+        let shown = view.shows_spec(&wait.spec_id);
+        send_held(&workspace, wait, (!shown).then_some(why));
     }
 
     /// Check the committed case declarations without blocking the workspace UI.
@@ -1061,4 +1165,16 @@ impl WorkspaceRuntime {
         );
         let _ = reply.send(result);
     }
+}
+
+/// Send a held reply; `why` (the load does not show the node) becomes its note and a WARN.
+/// Example: (w, add-task bftc, None) -> plain reply; Some("the latest load could not read …")
+/// -> reply with `note` "orbit-api#cmyr/bftc is committed on main (…) but the latest load …".
+fn send_held(path: &Path, mut wait: SpecReplyWait, why: Option<String>) {
+    if let Some(why) = why {
+        let note = unloaded_note(&wait.spec_id, &wait.value, &why);
+        log::warn!("spec reply {}: {note}", path.display());
+        wait.value["note"] = json!(note);
+    }
+    let _ = wait.reply.send(Ok(wait.value));
 }

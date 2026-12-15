@@ -95,6 +95,8 @@
 #    副本与之后的规格写入 / rebase 冲突时 gsdv 取 main 的文档，不撤回交付，已交付的 K 收到「交付照常」，合入不带回
 #    旧文档；O-71 rebase 之后 F7（NMK 视图切换）就识别改写；O-70 节点级 Set model 切断一轮时记 stop（settings /
 #    node）并重投被切断的批次；O-63 保存 NMK 设置时被切断的批次同样重投。
+# 新仓库首份规格（独立 gsdv，自建仓库，NMK_MR_ONLY=init 只跑这段）：工作区 N 对没有规格的仓库 init ->
+#    add-project -> 立即 add-task，每条一次成功、不带 note；本地独有分支的 fetch 记 `remote: none`，不是失败。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -531,7 +533,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts r8 xrepo].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main parts r8 xrepo init].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -645,7 +647,7 @@ begin
   #    不取车道（车道在有 worktree 时才有）。最多 2 个 worktree：alpha 的 as0001、as0002 先占满，beta 的
   #    bs0001 排队（有分支名、没有车道）。as0001 的 result 进门槛（以前把 bs0001 的同名分支在 alpha 里解析成
   #    as0001 自己的分支，报「contains commit … of <bs0001 的变更>」）；as0002 合进 as0001 的分支后被拒。
-  unless %w[main agent parts r8].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts r8 init].include?(ENV['NMK_MR_ONLY'])
     xroot = File.join(@tmp, 'x')
     xws = File.join(xroot, 'xws')
     @log = File.join(xroot, 'providers')
@@ -741,7 +743,7 @@ begin
   # 本 task 自己的 step 照旧；step 部分本身、task 部分的未完成直接 step 各记授权（来源 = task N）并拉起
   # 不在线的 N，由它们各自提交；project 部分进 skipped，解析不了的进 failed，已勾选的不动；再跑一次时
   # 已提交、已有授权的都在 active，不重复投递。
-  unless %w[main agent r8].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent r8 init].include?(ENV['NMK_MR_ONLY'])
     proot = File.join(@tmp, 'p')
     pws = File.join(proot, 'pws')
     @log = File.join(proot, 'providers')
@@ -890,12 +892,172 @@ begin
     exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
 
+  # 新仓库首份规格（独立 gsdv，NMK_MR_ONLY=init 只跑这段）：alpha 有规格；echo（没有远端）、juliet（嵌套在
+  # svc/ 下）、golf / hotel（有 origin，`dev` 只在本地，目录分别停在 main / dev）都没有规格。工作区 N 对每个
+  # 仓库 `spec init`（写 `目标分支：`）-> `add-project` -> 立即 `add-task 仓库#新 project`：每条一次成功，回复
+  # 不带 note，提交都在声明的分支上。打开 golf 新 task 的 N 时 fetch 它的车道：origin 没有 `dev` 记作
+  # `remote_fetch {ok: true, remote: "none"}`，不是失败。
+  unless %w[main agent parts r8 xrepo].include?(ENV['NMK_MR_ONLY'])
+    iroot = File.join(@tmp, 'i')
+    iws = File.join(iroot, 'iws')
+    @workspace = iws
+    @log = File.join(iroot, 'providers')
+    @store = File.join(iroot, 'store', 'store.json')
+    @home = File.join(iroot, 'home')
+    @binary = File.join(iroot, 'gsdv')
+    ibin = File.join(iroot, 'bin')
+    FileUtils.mkdir_p([iws, @log, File.dirname(@store), @home, ibin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(ibin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    # 一个只有 README 的仓库（main 上一个提交）。示例：irepo.('svc/juliet') -> /…/iws/svc/juliet。
+    irepo = lambda do |rel, files = {'README.md' => "#{File.basename(rel)}\n"}|
+      dir = File.join(iws, rel)
+      files.each do |path, text|
+        FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+        File.write(File.join(dir, path), text)
+      end
+      git(dir, 'init', '-q', '-b', 'main')
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture')
+      dir
+    end
+    irepo.('alpha', {'gsdv-spec/a1r1.root.md' => "# alpha\n\n目标分支：main\n"})
+    irepo.('echo')
+    irepo.('svc/juliet')
+    %w[golf hotel].each do |name|
+      dir = irepo.(name)
+      bare = File.join(iroot, "#{name}.git")
+      git(iroot, 'clone', '-q', '--bare', dir, bare)
+      git(dir, 'remote', 'add', 'origin', bare)
+      git(dir, 'fetch', '-q', 'origin')
+      git(dir, 'remote', 'set-head', 'origin', 'main')
+      git(dir, 'branch', 'dev')
+      git(dir, 'switch', '-q', 'dev') if name == 'hotel'
+    end
+    # kilo（真实现场的形状）：从本地 bare 远端 `--filter=blob:none` 克隆的部分克隆，开着 cone 模式的
+    # sparse-checkout（只要 src/），目录停在不相关的第三个分支 fix/one（没有规格），origin/HEAD ->
+    # origin/rel，本地另有 dev/two；规格分支 rel 的对象先取到本地，之后远端不可达。
+    kseed = File.join(iroot, 'kilo-seed')
+    FileUtils.mkdir_p(File.join(kseed, 'src'))
+    5.times { |n| File.write(File.join(kseed, 'src', "base#{n}.txt"), "base #{n}\n") }
+    git(kseed, 'init', '-q', '-b', 'rel')
+    git(kseed, 'add', '-A')
+    git(kseed, 'commit', '-q', '-m', 'base')
+    git(kseed, 'branch', 'fix/one')
+    git(kseed, 'branch', 'dev/two')
+    5.times { |n| File.write(File.join(kseed, 'src', "rel#{n}.txt"), "rel only #{n}\n") }
+    File.write(File.join(kseed, 'VERSION'), "1.15.0\n")
+    git(kseed, 'add', '-A')
+    git(kseed, 'commit', '-q', '-m', 'release work')
+    kbare = File.join(iroot, 'kilo.git')
+    git(iroot, 'clone', '-q', '--bare', kseed, kbare)
+    git(kbare, 'config', 'uploadpack.allowFilter', 'true')
+    git(kbare, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+    kilo = File.join(iws, 'kilo')
+    git(iroot, 'clone', '-q', '--filter=blob:none', '--no-checkout', "file://#{kbare}", kilo)
+    git(kilo, 'switch', '-q', 'rel')
+    git(kilo, 'switch', '-q', 'fix/one')
+    git(kilo, 'branch', 'dev/two', 'origin/dev/two')
+    git(kilo, 'sparse-checkout', 'set', 'src')
+    fail('kilo origin/HEAD') unless git(kilo, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip == 'refs/remotes/origin/rel'
+    File.rename(kbare, "#{kbare}.gone")
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: iws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+    ienv = ['env', '-i', "HOME=#{@home}", "PATH=#{ibin}:#{ENV.fetch('PATH')}", "TMPDIR=#{iroot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', iws, '-s', 'nmk',
+         "exec #{Shellwords.join([*ienv, @binary, 'tui', '--fps', '30', '--agent=codex'])}")
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
+    end
+    node_menu('Workspace iws', 'Start agent')
+    nws = identity('n-ws')
+    body = File.join(iroot, 'body.md')
+    # 工作区 N 的一条命令，只跑一次（不重试）：失败或回复带 note 即结束。示例：ws_once.('spec', 'init', 'echo', …)。
+    # 回复最多等 60 秒：等不到就杀掉这条命令并失败，不挂住整个脚本。示例：ws_reply.('spec', 'init', 'echo', …)。
+    ws_reply = lambda do |*args|
+      env = nws.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN')
+      Open3.popen3(env, @binary, 'nmk', *args) do |stdin, stdout, stderr, waiter|
+        stdin.close
+        unless waiter.join(60)
+          Process.kill('KILL', waiter.pid)
+          fail("n-ws #{args.join(' ')} got no reply within 60 s")
+        end
+        fail("nmk #{args.join(' ')}: #{stderr.read}") unless waiter.value.success?
+        JSON.parse(stdout.read)
+      end
+    end
+    ws_once = lambda do |*args|
+      reply = ws_reply.(*args)
+      fail("n-ws #{args.join(' ')} replied with a note: #{reply}") if reply['note']
+      reply
+    end
+    projects = {}
+    # (仓库, root.md 的 `目标分支：`（nil 不写）, 期望的规格分支)；kilo 不写声明，规格分支取 origin/HEAD。
+    [['echo', 'main', 'main'], ['juliet', 'main', 'main'], ['golf', 'dev', 'dev'], ['hotel', 'dev', 'dev'],
+     ['kilo', nil, 'rel']].each do |name, declared, branch|
+      dir = name == 'juliet' ? File.join(iws, 'svc', 'juliet') : File.join(iws, name)
+      File.write(body, declared ? "# #{name}\n\n目标分支：#{declared}\n" : "# #{name}\n\n首份规格。\n")
+      ws_once.('spec', 'init', name, '--file', body)
+      File.write(body, "# 运维\n\n部署运维。\n")
+      project = ws_once.('spec', 'add-project', name, '--name', 'ops', '--file', body).fetch('node')
+      projects[name] = project
+      File.write(body, "# 灰度\n\n分批灰度发布。\n")
+      task = ws_once.('spec', 'add-task', "#{name}##{project}", '--name', 'rollout', '--file', body)
+      fail("#{name} task on #{task['branch']}") unless task['branch'] == branch
+      files = git(dir, 'ls-tree', '-r', '--name-only', branch, '--', 'gsdv-spec').lines.map(&:strip)
+      fail("#{name} #{branch} lacks the task: #{files}") unless files.include?("gsdv-spec/ps/#{project}.ops/#{task['node']}.task-rollout.md")
+    end
+    fail('kilo directory left its branch') unless git(kilo, 'symbolic-ref', '--short', 'HEAD').strip == 'fix/one'
+    failed = journal.select { |row| row['ev'] == 'cmd' && !row['ok'] }
+    fail("workspace N commands failed: #{failed}") unless failed.empty?
+    puts 'PASS spec init: a repository without a spec (no remote, nested, origin with a local-only branch, a sparse partial clone on a third branch without a declaration) takes init, add-project and an immediate add-task into the new project, each answered once without a note'
+
+    # 加载读不到规格分支时要说出来：kilo 的检出记录指向一个不存在的提交（同步必然出错）。新 project 的回复
+    # 不挂住、不让重试，而是说明那次加载为什么读不到 kilo；日志有 WARN（仓库 + 原因），树里 kilo 仍是检出
+    # 停留的内容并标明不是分支头（它的节点不消失）。
+    kilo_head = Dir.glob(File.join(@nmk_dir, 'spec', 'kilo-*.head')).first || fail('kilo spec checkout missing')
+    File.write(kilo_head, "#{'0' * 40}\n")
+    File.write(body, "# 告警\n\n告警规则。\n")
+    broken = ws_reply.('spec', 'add-project', 'kilo', '--name', 'alerts', '--file', body)
+    note = broken['note'].to_s
+    fail("unreadable kilo reply: #{broken}") unless note.include?("kilo##{broken['node']} is committed on rel") &&
+                                                note.include?("could not read kilo's spec branch") &&
+                                                note.include?('规格检出同步失败')
+    log = File.read(File.join(File.dirname(@store), 'gsdv.log'))
+    warned = log.lines.find { |line| line.include?('WARN') && line.include?('kilo：规格检出同步失败') }
+    fail("no WARN for the unreadable kilo:\n#{log.lines.last(20).join}") unless warned&.include?("不是 rel 的最新提交")
+    # The ops project read before the failure is still a node: add-task into it resolves.
+    ws_reply.('spec', 'add-task', "kilo##{projects.fetch('kilo')}", '--name', 'probe', '--file', body)
+    puts "PASS unreadable spec branch: kilo's broken checkout gives the add-project reply a note with the load's reason (#{note[0, 80]}…), a WARN in the log, and keeps kilo's nodes"
+
+    # golf 的 `dev` 从没 push：打开它新 task 的 N 时 fetch 车道（golf, dev），远端没有这个分支不是失败。
+    pick_repo('golf')
+    browse('ops')
+    row_menu('rollout', 'Start agent')
+    lane = 'golf · dev'
+    row = until_true('opening the golf task N did not fetch its lane') do
+      journal.find { |r| r['ev'] == 'remote_fetch' && r['lane'] == lane }
+    end
+    fail("a local-only branch was journaled as a fetch failure: #{row}") unless row['ok'] && row['remote'] == 'none' &&
+                                                                             row['tracking'] == 'origin/dev'
+    puts "PASS remote fetch: #{lane} with dev only local is journaled ok with remote none (origin/dev), not as an error"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'init'
+  end
+
+
   # 第八轮（orbit 11:16–11:56，独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
   # O-65 task N 交接自己新建的 step；O-63 模型不可用不重试、输入显示未发送，保存 NMK 设置记 stop 并重投
   # 被打断的一轮；O-66 用户 `git pull --rebase` 改写 NMK 的规格提交后在途 K 被通知、交付不被拒、快照
   # 由 refs/nmk/snap 保活、合入后清掉；O-64 只读 fetch：远端有新提交时提示落后，pull 之后待验交付被告知
   # 重新试用、试用目录按新头重建。
-  unless %w[main agent parts].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts init].include?(ENV['NMK_MR_ONLY'])
     wroot = File.join(@tmp, 'w')
     wws = File.join(wroot, 'wws')
     @log = File.join(wroot, 'providers')

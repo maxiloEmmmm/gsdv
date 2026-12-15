@@ -103,8 +103,9 @@ pub struct WorkspaceNodes {
     pub(super) remotes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::RemoteStatus>,
     /// Lanes whose fetch is running; one fetch per lane at a time.
     pub(super) fetching: BTreeSet<crate::nmk_model::LaneKey>,
-    /// The last fetch failure per lane, journaled once per new reason, e.g. "could not resolve host".
-    pub(super) fetch_errors: BTreeMap<crate::nmk_model::LaneKey, String>,
+    /// The last fetch per lane that compared nothing — a failure or a remote without the branch —
+    /// journaled once per new outcome, e.g. Failed("could not resolve host"), NoBranch("origin/dev").
+    pub(super) fetch_outcomes: BTreeMap<crate::nmk_model::LaneKey, crate::nmk_remote::Fetched>,
     /// The git check of this workspace is running; agents and the lane wait for it.
     pub(super) git_checking: bool,
     /// Local terminal input awaiting a provider user-message confirmation per N.
