@@ -217,6 +217,47 @@ def click(label)
   tmux('send-keys','-l','-t',@target,"\e[<0;#{x};#{y+1}M\e[<0;#{x};#{y+1}m")
 end
 
+# Pair each visible character with its foreground SGR. Example: "\e[38;2;1;2;3mKe" -> [["38;2;1;2;3","K"],["38;2;1;2;3","e"]].
+def styled_cells(line)
+  fg = nil
+  line.scan(/\e\[([0-9;]*)m|([^\e])/).filter_map do |code, char|
+    next [fg, char] if char
+    color = code[/(?:^|;)(38;(?:2;\d+;\d+;\d+|5;\d+))/, 1]
+    reset = code.empty? || code.split(';').any? { |part| part == '0' || part == '39' }
+    fg = color || (reset ? nil : fg)
+    nil
+  end
+end
+
+# Time a busy N's animations while its terminal is open: the first letter of its tree title
+# (shimmer phase) and the spinner glyph in its terminal header. Returns seconds per step.
+# Example: busy_animation_periods('Keyboard', 1.6) -> [0.1, 0.25].
+def busy_animation_periods(title, seconds)
+  header = /([◐◓◑◒]) #{Regexp.escape(title)}  ·/
+  until_true("the busy #{title} header never showed a spinner") { screen[header] }
+  steps = { shimmer: [], spinner: [] }
+  clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+  deadline = clock.call + seconds
+  while (now = clock.call) < deadline
+    rows = tmux('capture-pane','-e','-p','-t',@target).lines
+    plain = rows.map { |row| row.gsub(/\e\[[0-9;]*m/, '') }
+    glyph = plain.join[header, 1]
+    # The tree column is left of the first divider; the header repeats the name to its right.
+    index = plain.index { |row| row.split('│').first.to_s.include?(title) }
+    color = if index
+      cells = styled_cells(rows[index])
+      cells[cells.map(&:last).join.index(title)]&.first
+    end
+    { shimmer: color, spinner: glyph }.each do |name, value|
+      steps[name] << [now, value] if value && steps[name].last&.last != value
+    end
+  end
+  # Average the gaps between observed changes; the first sample is a start, not a change.
+  steps.values_at(:shimmer, :spinner).map do |list|
+    list.size > 2 ? (list.last[0] - list[1][0]) / (list.size - 2) : Float::INFINITY
+  end
+end
+
 # Use raw colored terminal cells for a gallery capture. Example: a review card -> a PNG of the PTY.
 def capture(name)
   return unless @images
@@ -436,6 +477,11 @@ begin
     shown('Check local workspace animation')
     sleep 0.5
     key('Enter')
+    # The title shimmer has its own 100 ms clock; the header spinner keeps its 250 ms pace.
+    shimmer, spinner = busy_animation_periods('Keyboard', 1.6)
+    abort "title shimmer steps every #{(shimmer*1000).round} ms, want ~100" unless (0.07..0.14).cover?(shimmer)
+    abort "spinner steps every #{(spinner*1000).round} ms, want ~250" unless (0.2..0.32).cover?(spinner)
+    puts "busy N: title shimmer #{(shimmer*1000).round} ms/phase, spinner #{(spinner*1000).round} ms/glyph"
     key('F7')
     # A busy node's title cycles its colors; read the Keyboard row with its SGR sequences.
     styled_row = lambda do

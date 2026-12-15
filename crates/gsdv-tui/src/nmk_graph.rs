@@ -285,7 +285,7 @@ impl NmkGraph {
         preview: Option<&str>,
         pending: usize,
         language: AppLanguage,
-        busy_frame: usize,
+        shimmer_frame: usize,
         active_titles: &std::collections::BTreeSet<&str>,
         not_ready: &dyn Fn(&str) -> bool,
         activity: impl Fn(&str) -> Activity,
@@ -357,7 +357,7 @@ impl NmkGraph {
             selected,
             self.cursor,
             self.follow_cursor,
-            busy_frame,
+            shimmer_frame,
             active_titles,
             not_ready,
             &mut self.hits,
@@ -425,6 +425,16 @@ impl NmkGraph {
         }
         self.follow_cursor = false;
         work
+    }
+
+    /// Forget the last frame's shimmering titles, e.g. before a frame that may not paint the graph.
+    pub fn begin_frame(&mut self) {
+        self.columns.shimmering = false;
+    }
+
+    /// Whether the last frame painted a shimmering title, e.g. a busy Step's Task -> true.
+    pub fn shimmering(&self) -> bool {
+        self.columns.shimmering
     }
 
     /// Find a node caption without looking at filesystem or terminal output.
