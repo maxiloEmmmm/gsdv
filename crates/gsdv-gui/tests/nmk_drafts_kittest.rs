@@ -21,6 +21,9 @@ use std::path::Path;
 /// type done to send 3 items in this order", "1. 改规格 Export：「导出 CSV。」→「导出 CSV，带表头。」",
 /// "2. 修订 c1：表头随导出一起", "3. 回答 d1（m1 问：导出要带表头吗？）：要，第一行是列名", top to
 /// bottom; Import, holding only [amend c2, spec edit], shows "改规格 Import：…" in its reply row.
+/// Report holds spec edits whose lines are long: a change in the middle of a line is quoted
+/// by the part that differs ("「…returns 1, then…」→「…returns 0, then…」", the same for a CJK
+/// line), a pure insertion by the added line.
 #[test]
 fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     let sandbox = Sandbox::new("nmkdraft");
@@ -29,6 +32,8 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
     write_fixture(&workspace);
     let export = "n-root-r001-p001-t001-aaaaaa";
     let import = "n-root-r001-p001-t001-bbbbbb";
+    let report = "n-root-r001-p001-t001-cccccc";
+    let served = "`python3 server.py` 在 127.0.0.1:18766 启动，GET /count 第一次返回 1，之后每次请求加一并写入日志。\n";
     let change = |source: &str, text: &str| {
         json!({"source_n": source, "manager": "m1", "kind": "development", "text": text,
                "workers": [], "results": {}, "reviews": []})
@@ -52,6 +57,14 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
                 {"id": 21, "action": {"Amend": {"change": "c2", "plan": 0, "deliveries": 0,
                                                 "text": "导入也认表头"}}},
                 {"id": 22, "action": spec(import, "导入 CSV。\n", "导入 CSV，跳过表头。\n")}
+            ],
+            report: [
+                {"id": 31, "action": spec(report,
+                    "The server listens on 127.0.0.1:18766 and the first GET /count returns 1, then adds one per call.\n",
+                    "The server listens on 127.0.0.1:18766 and the first GET /count returns 0, then adds one per call.\n")},
+                {"id": 32, "action": spec(report, "导出报表。\n",
+                    "导出报表。\n文件名带上日期，例如 report-2026-12-16.csv。\n")},
+                {"id": 33, "action": spec(report, served, &served.replace("返回 1", "返回 0"))}
             ]
         }
     });
@@ -104,6 +117,26 @@ fn pending_area_lists_drafts_in_run_order_with_gsdv_labels() {
             "drafts not in run order below the heading: {rows:?} (heading {heading:?})"
         );
     }
+    // 3. Report's spec edits on long lines: each label shows what differs, one bounded line.
+    let reply = wait_for(&mut gui, "the Report reply row", 30, |h| {
+        texts(h)
+            .into_iter()
+            .find(|(text, _)| text.contains("Report") && text.contains("(3)"))
+            .map(|(_, rect)| rect)
+    });
+    click(&mut gui, reply.center());
+    let lines = [
+        "1. 改规格 Report：「…returns 1, then…」→「…returns 0, then…」",
+        "2. 改规格 Report：加「文件名带上日期，例如 report-2026-12-16.csv。」",
+        "3. 改规格 Report：「…第一次返回 1，之后每次请求加一并…」→「…第一次返回 0，之后每次请求加一并…」",
+    ];
+    wait_for(&mut gui, "Report's three spec drafts", 30, |h| {
+        let painted = texts(h);
+        lines
+            .iter()
+            .all(|line| painted.iter().any(|(text, _)| text == line))
+            .then_some(())
+    });
     close(gui);
 }
 
@@ -123,7 +156,7 @@ fn write_fixture(workspace: &Path) {
     write(&project.join("root.md"), "# Data\n");
     write(
         &project.join("t001.task-flow.md"),
-        "# Flow\n\n## [ ]aaaaaa Export\n导出 CSV。\n\n## [ ]bbbbbb Import\n导入 CSV。\n",
+        "# Flow\n\n## [ ]aaaaaa Export\n导出 CSV。\n\n## [ ]bbbbbb Import\n导入 CSV。\n\n## [ ]cccccc Report\n导出报表。\n",
     );
     commit_repo(workspace);
 }
