@@ -128,6 +128,19 @@ Dir.mktmpdir('gsdv-store-fault-', '/tmp') do |run|
     answers = cli(worker, 'show').dig('assignments', 'c1', 'answers')
     raise 'worker lost its answer' unless answers.any? { |row| row['answer'] == 'Use the isolated rollback fixture' }
     prior_worker_starts = File.readlines(peer_file('k1', '.pids')).size
+    # gsdv saves the answer's delivery mark (`delivered`) after its store debounce. Breaking the store
+    # before that save lands makes it the failing save: NMK pauses and stops k1 before its progress
+    # below ("Unknown live agent"). Wait until the store on disk holds the mark.
+    journal = Dir.glob(File.join(run, 'nmk', '*', 'events.jsonl')).first
+    answer_mail = wait_for('answer mail journaled') do
+      File.readlines(journal).map { |line| JSON.parse(line) }.find do |row|
+        row['agent'] == 'k1' && row['ev'] == 'mail' && row['head'].to_s.start_with?("answer #{question} ")
+      end
+    end
+    wait_for('answer delivery saved') do
+      delivered = JSON.parse(File.read(store)).fetch('workspaces').first.dig('nmk', 'delivered', 'k1').to_a
+      delivered.include?(answer_mail.fetch('hash').to_i(16))
+    end
 
     # Replace the store with a directory so the application cannot complete a save.
     # The writer may land a save between the two calls (e.g. k1's worktree after reopen); retry.
