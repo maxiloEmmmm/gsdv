@@ -127,9 +127,44 @@ pub struct Reported {
     /// The K's reason or note, e.g. "刷新后状态丢失".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// [`Case::fingerprint`] of the case the verdict judged, stamped by gsdv when it resolves
+    /// the name against the committed step; empty as the K sends it (and in older stores).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
 }
 
 impl Reported {
+    /// Whether two verdict sets say the same per case (status and detail; the fingerprint is
+    /// gsdv's, not the K's). Example: {a: passed} vs {a: passed "ok"} -> false.
+    pub fn same(left: &BTreeMap<String, Self>, right: &BTreeMap<String, Self>) -> bool {
+        left.len() == right.len()
+            && left.iter().zip(right).all(|((name, a), (other, b))| {
+                name == other && a.status == b.status && a.detail == b.detail
+            })
+    }
+
+    /// Key the K's `--case` verdicts by case full name: a bare case ID belongs to `step`.
+    /// Example: ("marjie", [("r4p2", passed), ("marjie/x1y2", failed)]) ->
+    /// {"marjie/r4p2": passed, "marjie/x1y2": failed}; the same case twice -> Err.
+    pub fn by_full_name(
+        step: &str,
+        raw: Vec<(String, Self)>,
+    ) -> Result<BTreeMap<String, Self>, String> {
+        let mut named = BTreeMap::new();
+        for (name, verdict) in raw {
+            let full = if name.contains('/') {
+                name
+            } else {
+                format!("{step}/{name}")
+            };
+            if named.contains_key(&full) {
+                return Err(format!("--case {full} is reported twice"));
+            }
+            named.insert(full, verdict);
+        }
+        Ok(named)
+    }
+
     /// Parse one `--case` value into (name as written, verdict).
     /// Example: "r4p2=failed:刷新后状态丢失" -> ("r4p2", Failed "刷新后状态丢失"); "r4p2=ok" -> Err.
     pub fn parse(value: &str) -> Result<(String, Self), String> {
@@ -152,19 +187,21 @@ impl Reported {
             Self {
                 status,
                 detail: detail.trim().to_owned(),
+                fingerprint: String::new(),
             },
         ))
     }
 }
 
-/// Map the K's `--case` names onto the step's 实测 cases: a name is the case full name
-/// `<step>/<id>` or its bare ID. Unknown, Suite-judged or repeated cases are refused.
-/// Example: step marjie with 实测 r4p2, [("r4p2", passed)] -> {"marjie/r4p2": passed};
-/// [("marjie/k3f9", passed)] for a Suite case -> Err("… is not a 实测 case …").
+/// Check the K's verdicts (by full name, [`Reported::by_full_name`]) against the step's 实测
+/// cases and stamp each with the fingerprint of the case it judges. Unknown or Suite-judged
+/// cases are refused.
+/// Example: step marjie with 实测 r4p2, {"marjie/r4p2": passed} -> {"marjie/r4p2": passed
+/// (fingerprint of r4p2)}; {"marjie/k3f9": passed} for a Suite case -> Err("… is not a 实测 case …").
 pub fn resolve_reported(
     cases: &[Case],
     step: &str,
-    raw: &[(String, Reported)],
+    reported: BTreeMap<String, Reported>,
 ) -> Result<BTreeMap<String, Reported>, String> {
     let expected = || {
         let names = cases
@@ -178,31 +215,36 @@ pub fn resolve_reported(
             format!("the step's 实测 cases: {}", names.join(", "))
         }
     };
-    let mut resolved = BTreeMap::new();
-    for (name, verdict) in raw {
-        let full = if name.contains('/') {
-            name.clone()
-        } else {
-            format!("{step}/{name}")
-        };
-        let case = cases.iter().find(|case| case.name == full).ok_or_else(|| {
-            format!(
-                "--case {name}: step {step} has no such case; {}",
-                expected()
-            )
-        })?;
+    let mut resolved = reported;
+    for (name, verdict) in &mut resolved {
+        let case = cases
+            .iter()
+            .find(|case| &case.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "--case {name}: step {step} has no such case; {}",
+                    expected()
+                )
+            })?;
         if !case.reported {
             return Err(format!(
-                "--case {name}: {} is not a 实测 case (its title does not start with `实测 `), so its Suite judges it; {}",
-                case.name,
+                "--case {name} is not a 实测 case (its title does not start with `实测` and a space), so its Suite judges it; {}",
                 expected()
             ));
         }
-        if resolved.insert(full, verdict.clone()).is_some() {
-            return Err(format!("--case {name}: {} is reported twice", case.name));
-        }
+        verdict.fingerprint = case.fingerprint.clone();
     }
     Ok(resolved)
+}
+
+/// The cases a Suite judges, in order: every case but the 实测 ones.
+/// Example: [a/k1, a/op01 (实测)] -> [a/k1].
+pub fn suite_cases(cases: &[Case]) -> Vec<Case> {
+    cases
+        .iter()
+        .filter(|case| !case.reported)
+        .cloned()
+        .collect()
 }
 
 /// A case, suite gate, or infrastructure verdict.
@@ -297,7 +339,8 @@ impl Catalog {
 /// Judge every step case: a 实测 case by the K's verdict in `reported` (keyed by full name),
 /// any other case against the results of the Suites that declare it.
 /// Example: a case no Suite declares -> Missing; a benchmark with another target -> Failed;
-/// a 实测 case reported `failed:x` -> Failed "x"; an unreported 实测 case -> Missing.
+/// a 实测 case reported `failed:x` -> Failed "x"; an unreported 实测 case, or one edited after
+/// its verdict -> Missing.
 pub fn judge(
     cases: &[Case],
     runs: &[(&Suite, RunResult)],
@@ -315,7 +358,7 @@ pub fn judge(
     }
     for case in cases {
         let assessment = if case.reported {
-            assess_reported(reported.get(&case.name))
+            assess_reported(case, reported.get(&case.name))
         } else {
             match runs
                 .iter()
@@ -337,9 +380,19 @@ pub fn judge(
     report
 }
 
-/// Judge a 实测 case by the K's verdict, e.g. Some(failed "x") -> Failed "x"; None -> Missing.
-fn assess_reported(verdict: Option<&Reported>) -> CaseReport {
+/// Judge a 实测 case by the K's verdict, e.g. Some(failed "x") -> Failed "x"; None -> Missing;
+/// a verdict on an older text of the case (fingerprint differs) -> Missing. A verdict without a
+/// fingerprint (older stores) counts for the current text.
+fn assess_reported(case: &Case, verdict: Option<&Reported>) -> CaseReport {
     match verdict {
+        Some(verdict)
+            if !verdict.fingerprint.is_empty() && verdict.fingerprint != case.fingerprint =>
+        {
+            CaseReport {
+                verdict: Verdict::Missing,
+                detail: "the case changed after the K verified it; it needs a new verdict".into(),
+            }
+        }
         Some(verdict) => CaseReport {
             verdict: match verdict.status {
                 Status::Passed => Verdict::Passed,

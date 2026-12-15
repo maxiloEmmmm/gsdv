@@ -42,8 +42,8 @@ pub struct Job {
     pub change: String,
     /// Why this run happens.
     pub purpose: Purpose,
-    /// The K's verdicts on the step's 实测 cases by full name (empty for a probe), e.g.
-    /// {"marjie/r4p2": passed}.
+    /// The K's verdicts on the step's 实测 cases by full name (empty for a probe), each with
+    /// the fingerprint of the case it judged, e.g. {"marjie/r4p2": passed}.
     pub reported: BTreeMap<String, nmk_contract::Reported>,
 }
 
@@ -219,11 +219,7 @@ async fn run_candidate(
 ) -> Result<nmk_contract::Report> {
     let cases = step_cases(job).await?;
     // Only the cases a Suite judges reach the Catalog; 实测 cases take the K's verdicts.
-    let suite_cases: Vec<_> = cases
-        .iter()
-        .filter(|case| !case.reported)
-        .cloned()
-        .collect();
+    let suite_cases = nmk_contract::suite_cases(&cases);
     if !cases.is_empty() && suite_cases.is_empty() {
         tokio::fs::create_dir_all(evidence).await?;
         progress.send(

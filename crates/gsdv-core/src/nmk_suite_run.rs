@@ -44,8 +44,8 @@ pub struct NmkSuiteRun {
     /// Gate: the branch changes nothing against the trunk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty: bool,
-    /// The K's verdicts on the step's 实测 cases by full name: Gate from `result --case`,
-    /// Land from the accepted deliveries, e.g. {"marjie/r4p2": passed}.
+    /// Gate: the K's verdicts on the step's 实测 cases by full name from `result --case`, e.g.
+    /// {"marjie/r4p2": passed}. Land: empty; the run reads them from the deliveries it lands.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reported: BTreeMap<String, Reported>,
     /// Queued or running.
