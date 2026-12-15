@@ -137,17 +137,27 @@ impl WorkspaceRuntime {
         let Some(trunk) = change.base.as_ref().map(|base| base.branch.clone()) else {
             return;
         };
-        let heads = match run.purpose {
-            Purpose::Land => super::lane::landing_heads(state, change_id),
-            _ => vec![run.head.clone()],
+        // 实测 cases are judged by the verdicts of what is tested: a gate's own, a landing's
+        // from exactly the deliveries whose heads it squashes.
+        let (heads, reported) = match run.purpose {
+            Purpose::Land => {
+                let deliveries = super::lane::landing_deliveries(state, change_id);
+                (
+                    deliveries
+                        .iter()
+                        .map(|(_, delivery)| delivery.head.clone())
+                        .collect(),
+                    deliveries
+                        .iter()
+                        .flat_map(|(_, delivery)| delivery.reported.clone())
+                        .collect(),
+                )
+            }
+            _ => (vec![run.head.clone()], run.reported.clone()),
         };
-        // 实测 cases are judged by the verdicts the run carries.
         let job = self
             .nmk_suite_job(index, change_id, run.purpose)
-            .map(|job| nmk_runs::Job {
-                reported: run.reported.clone(),
-                ..job
-            });
+            .map(|job| nmk_runs::Job { reported, ..job });
         let attempt = rand::random::<u64>() >> 12;
         let view = self.slots[index].nmk.get_or_insert_default();
         view.suites_live.insert(change_id.to_owned());
@@ -283,10 +293,15 @@ impl WorkspaceRuntime {
                 let tree = tree.unwrap_or_default();
                 match run.purpose {
                     Purpose::Land => {
+                        // The run tested the squash of exactly the landing deliveries.
+                        let landing: Vec<String> =
+                            super::lane::landing_deliveries(&self.slots[index].data.nmk, &change)
+                                .into_iter()
+                                .map(|(worker, _)| worker.clone())
+                                .collect();
                         if let Some(entry) = self.slots[index].data.nmk.changes.get_mut(&change) {
-                            let plan = entry.plan_round();
-                            for delivery in entry.deliveries.values_mut() {
-                                if delivery.plan == plan && !delivery.conflict {
+                            for worker in &landing {
+                                if let Some(delivery) = entry.deliveries.get_mut(worker) {
                                     delivery.tested_tree = Some(tree.clone());
                                 }
                             }

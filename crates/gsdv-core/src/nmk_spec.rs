@@ -8,8 +8,11 @@ pub const VERIFICATION_TITLE: &str = "需要验证如下";
 /// Title prefix of a benchmark case, e.g. `benchmark 启动 case 需要达到 200ms`.
 const BENCHMARK_PREFIX: &str = "benchmark ";
 /// Title prefix of a 实测 case: no Suite script, the K verifies it by operating the running
-/// system and reports the verdict, e.g. `实测 打开与重开 case`.
-const REPORTED_PREFIX: &str = "实测 ";
+/// system and reports the verdict, e.g. `实测 打开与重开 case`. A separator follows it.
+const REPORTED_PREFIX: &str = "实测";
+/// Separators after [`REPORTED_PREFIX`]: an ASCII or a full-width space, so `实测数据统计 case`
+/// stays an ordinary case.
+const REPORTED_SEPARATORS: [char; 2] = [' ', '\u{3000}'];
 /// Separator between a benchmark case and its target.
 const TARGET_SEPARATOR: &str = " 需要达到 ";
 /// Title suffix of every case.
@@ -32,6 +35,34 @@ pub struct Case {
     pub target: Option<String>,
     /// A 实测 case: the verdict the K reports with `result --case` judges it, not a Suite.
     pub reported: bool,
+    /// SHA-256 (hex) of the case's title and body as committed; a K's verdict records it, so a
+    /// case edited after the K verified it is told apart, e.g. "9f2c…".
+    pub fingerprint: String,
+}
+
+/// Whether a case title (without its ID) names a 实测 case: `实测`, then an ASCII or a
+/// full-width space. Example: "实测 重开 case" -> true; "实测\u{3000}重开 case" -> true;
+/// "实测数据统计 case" -> false.
+pub fn reported_title(title: &str) -> bool {
+    title
+        .strip_prefix(REPORTED_PREFIX)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|separator| REPORTED_SEPARATORS.contains(&separator))
+}
+
+/// Fingerprint of one case: SHA-256 (hex) of its title and its trimmed body lines.
+/// Example: ("实测 重开 case", ["关闭后再次打开。"]) -> 64 hex digits; another body -> others.
+fn fingerprint(title: &str, body: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(title.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(body.join("\n").trim().as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// A step's body in a task document: after its heading, up to the next level-2 heading.
@@ -61,13 +92,19 @@ pub fn step_body<'a>(text: &'a str, step: &str) -> Option<&'a str> {
 
 /// Read the declared cases from committed Markdown, e.g. heading `case {#k3f9}`
 /// in step `marjie` -> case `marjie/k3f9`; `实测 重开 case {#op01}` -> a reported case.
+/// A case's body is every line under its heading up to the next `###` or `####` heading.
 pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
     let body = step_body(text, step).context("step not found")?;
     let mut verification = false;
     let mut seen = false;
     let mut all = BTreeMap::new();
+    // Each case's title and body lines by ID, for its fingerprint.
+    let mut texts: BTreeMap<&str, (&str, Vec<&str>)> = BTreeMap::new();
+    // The case the next plain line belongs to.
+    let mut current = None;
     for line in body.lines() {
         if let Some(title) = line.strip_prefix("### ") {
+            current = None;
             verification = title.trim() == VERIFICATION_TITLE;
             if verification && std::mem::replace(&mut seen, true) {
                 bail!("step {step} has more than one verification section");
@@ -100,7 +137,7 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
                 bail!("invalid case title: {title}");
             };
             let name = format!("{step}/{id}");
-            let reported = title.starts_with(REPORTED_PREFIX);
+            let reported = reported_title(title);
             if all
                 .insert(
                     id,
@@ -108,12 +145,24 @@ pub fn cases(text: &str, step: &str) -> Result<Vec<Case>> {
                         name,
                         target,
                         reported,
+                        fingerprint: String::new(),
                     },
                 )
                 .is_some()
             {
                 bail!("duplicate case ID {id}");
             }
+            texts.insert(id, (title, Vec::new()));
+            current = Some(id);
+        } else if let Some(id) = current
+            && let Some((_, lines)) = texts.get_mut(id)
+        {
+            lines.push(line);
+        }
+    }
+    for (id, case) in &mut all {
+        if let Some((title, lines)) = texts.get(id) {
+            case.fingerprint = fingerprint(title, lines);
         }
     }
     Ok(all.into_values().collect())
