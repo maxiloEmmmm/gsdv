@@ -270,11 +270,14 @@ end
 
 # The reply-list row of a node: its name, with the ancestors that tell it from same-named Ns
 # (`repo / … / node`), or only its end after "…" when cut, then the count.
+# The list may sit right of the expanded rail, so every `│` cell is tried.
 # Example: reply_tab?("Keyboard          2│…", 'Keyboard') -> true.
 def reply_tab?(line, node)
-  title = line.split('│', 2).first.to_s.sub(/\s+\d+\s*\z/, '')
-  return false if title == line.split('│', 2).first.to_s
-  title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
+  line.split('│').any? do |cell|
+    title = cell.strip.sub(/\s+\d+\z/, '')
+    next false if title == cell.strip
+    title == node || title.end_with?(" / #{node}") || (title.start_with?('…') && node.end_with?(title.delete_prefix('…')))
+  end
 end
 
 # Open the named N in the native reply viewport.
@@ -1299,21 +1302,21 @@ def round_blocks(tmp, binary)
   end
   landed = ->(id) { registry.dig('changes', id, 'landed_at') }
 
-  # Open a reply tab by its title (the rail shifts the list), e.g. open_tab.('second / Echo').
+  # Open a reply tab by its node name (the rail shifts the list), e.g. open_tab.('Echo').
   open_tab = lambda do |tab|
-    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.include?(tab) }
-    row = frame.lines.index { |line| line.include?(tab) }
+    frame = until_true("reply tab #{tab}") { text = tmux('capture-pane', '-p', '-t', 'nmk:0.0'); text if text.lines.any? { |line| reply_tab?(line, tab) } }
+    row = frame.lines.index { |line| reply_tab?(line, tab) }
     x = column(frame.lines[row], tab) + 2
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   end
-  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('first / Alpha').
+  # Click the [Continue] of the reply tab led by a block item, e.g. continue_tab.('Alpha').
   continue_tab = lambda do |tab|
     frame = until_true("[Continue] for #{tab}") do
       text = tmux('capture-pane', '-p', '-t', 'nmk:0.0')
-      row = text.lines.index { |line| line.include?(tab) }
+      row = text.lines.index { |line| reply_tab?(line, tab) }
       text if row && text.lines[row + 1].to_s.include?('[Continue]')
     end
-    row = frame.lines.index { |line| line.include?(tab) } + 1
+    row = frame.lines.index { |line| reply_tab?(line, tab) } + 1
     x = column(frame.lines[row], '[Continue]') + 2
     tmux('send-keys', '-l', '-t', 'nmk:0.0', "\e[<0;#{x};#{row + 1}M\e[<0;#{x};#{row + 1}m")
   end
@@ -1410,7 +1413,7 @@ def round_blocks(tmp, binary)
   # deferred check-off of c6 go in now that its document is committed.
   first = registry.dig('changes', 'c1', 'blocks').find { |b| b['action'] == 'suite' }
   rows = journal.size
-  continue_tab.('first / Alpha')
+  continue_tab.('Alpha')
   until_true('continue did not redo the Suite once') do
     now = registry.dig('changes', 'c1', 'blocks')&.find { |b| b['action'] == 'suite' }
     now && now['id'] == first['id'] && now['reason'] != first['reason'] &&
@@ -1422,8 +1425,8 @@ def round_blocks(tmp, binary)
   # c5: the user reverts e.txt but edits e2.txt; continue -> still refused, reason updated.
   git(@workspace, 'checkout', '--', 'e.txt')
   File.write(File.join(@workspace, 'e2.txt'), "another user edit\n")
-  open_tab.('second / Echo')
-  continue_tab.('second / Echo')
+  open_tab.('Echo')
+  continue_tab.('Echo')
   until_true('the still-refused landing kept its old reason') do
     now = registry.dig('changes', 'c5', 'blocks')&.find { |b| b['action'] == 'land' }
     now && now['id'] == c5['id'] && now['reason'].include?('e2.txt') && now['reason'] != c5['reason']
@@ -1460,7 +1463,7 @@ def round_blocks(tmp, binary)
   tmux('send-keys', '-t', 'nmk:0.0', 'F7')
 
   # M's hold on c8: [Continue] releases it (gsdv cannot tell what it waited for).
-  continue_tab.('first / Hotel')
+  continue_tab.('Hotel')
   until_true('the hold on c8 was not released') { registry.dig('changes', 'c8', 'blocks').to_a.empty? }
   # The held K was not resumed at the start; it starts now and hears why.
   received('k3', 'The user released the hold on c8')
