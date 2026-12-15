@@ -458,7 +458,6 @@ impl WorkspaceRuntime {
         }
         let mut trip = None;
         if busy && !was {
-            live.turn_started_wall = Some(chrono::Utc::now());
             // A message the user queued during the previous turn starts this one, unless gsdv
             // handed a digest over after it (then the digest may be what runs).
             if let Some(queued) = live.queued_enter_at.take()
@@ -484,11 +483,10 @@ impl WorkspaceRuntime {
             live.digest_turn_ended |= live.delivered_at.is_some();
             view.idle_since.insert(id.to_owned(), Instant::now());
         }
-        // How a Codex turn ended is in its rollout: read it once, in the background (O-21).
+        // How a Codex turn ended is in its rollout: read it once, in the background (O-21),
+        // from the records after the last judged turn.
         let turn_check = (!busy && was && live.kind == crate::agent::AgentKind::Codex)
-            .then_some(live.turn_started_wall)
-            .flatten()
-            .map(|started| (live.generation, started));
+            .then_some((live.generation, live.rollout_from));
         if busy != was {
             self.nmk_audit_turn(index, id, busy);
         }
@@ -503,7 +501,7 @@ impl WorkspaceRuntime {
             // No rollout to read (Claude, or a Codex turn without a session): the turn is over.
             self.nmk_check_quiet_turn(index, id);
         }
-        if let Some((generation, started)) = turn_check
+        if let Some((generation, from)) = turn_check
             && let Some(session) = session
         {
             if let Some(mailbox) = self
@@ -515,7 +513,7 @@ impl WorkspaceRuntime {
             let tx = self.app_event_tx.clone();
             let (path, id) = (path.to_owned(), id.to_owned());
             crate::task::spawn_on(&self.background_runtime, async move {
-                let end = crate::codex_turns::turn_end(&session, started).await;
+                let end = crate::codex_turns::turn_end(&session, from).await;
                 (tx)(RuntimeEvent::TurnEnded(path, id, generation, end));
             });
         }

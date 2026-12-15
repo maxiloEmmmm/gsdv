@@ -174,6 +174,9 @@ pub struct LiveNode {
     pub(super) provider: String,
     /// Whether the native provider is processing a turn.
     pub(super) busy: bool,
+    /// Codex runs begun (the host's `run_starts`) that `busy` already went through, so a
+    /// turn that began and ended between two title reads still makes both edges.
+    pub(super) runs_seen: u64,
     /// The provider published its session, so digests can be handed over.
     pub(super) registered: bool,
     /// `show` calls in the current turn, capped to stop in-turn polling.
@@ -190,8 +193,12 @@ pub struct LiveNode {
     /// Wall-clock time of that Enter, to find the message in the provider's record when Codex
     /// steers it into the running turn instead of starting a new one (O-24).
     pub(super) queued_enter_wall: Option<chrono::DateTime<chrono::Utc>>,
-    /// Wall-clock start of the current (or last) turn, to read how it ended (O-21).
-    pub(super) turn_started_wall: Option<chrono::DateTime<chrono::Utc>>,
+    /// Where the rollout records of turns not judged yet begin, to read how a turn ended
+    /// (O-21): this process's launch, then just after the end record of the last judged turn.
+    /// It comes from the provider's record, not from when gsdv saw a title, so a turn seen
+    /// late is still found. Example: launch 10:00:00 -> a 429 ends at 10:03:12.5 ->
+    /// 10:03:12.500001.
+    pub(super) rollout_from: chrono::DateTime<chrono::Utc>,
     /// The one-shot connect check found no registered session: the provider is likely held by
     /// an interactive dialog; cleared when the session registers.
     pub(super) stalled: bool,
@@ -1346,6 +1353,8 @@ impl WorkspaceRuntime {
         let launch_path = path.clone();
         let probe_tx = self.app_event_tx.clone();
         let probe_configured = configured.clone();
+        // Before the launch task runs, so no record this process writes is older.
+        let launched = chrono::Utc::now();
         let launch = crate::task::spawn_on(&self.background_runtime, async move {
             if let Some(tmp) = &tmp_dir
                 && let Err(error) = tokio::fs::create_dir_all(tmp).await
@@ -1433,6 +1442,7 @@ impl WorkspaceRuntime {
                 effort,
                 provider,
                 busy: false,
+                runs_seen: 0,
                 registered: false,
                 show_calls: 0,
                 turns_without_input: 0,
@@ -1440,7 +1450,7 @@ impl WorkspaceRuntime {
                 user_enter_at: None,
                 queued_enter_at: None,
                 queued_enter_wall: None,
-                turn_started_wall: None,
+                rollout_from: launched,
                 stalled: false,
                 protocol_called: false,
                 turn_connected: false,

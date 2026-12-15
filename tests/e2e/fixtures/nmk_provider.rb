@@ -233,13 +233,14 @@ else
       end
       # A provider failure: <prefix>.fail-now (a queued message started this turn) or
       # <prefix>.fail-turn (a turn of its own, e.g. long work) holds the error; the turn
-      # ends with it in the rollout's task_complete, like a 429 or an account limit.
+      # ends with it in the rollout's task_complete, like a 429 or an account limit. Such a
+      # turn is over at once, like the real one: Working, the records and Ready follow without
+      # a pause, before gsdv can look at the title in between.
       failed = [prefix + '.fail-now', prefix + '.fail-turn'].find { |path| File.exist?(path) }
       if failed
         error = File.read(failed)
         File.delete(failed)
         print "\e]0;Working\a"
-        sleep 0.4
         File.open(rollout, 'a') do |file|
           file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {type: 'task_started'}}.to_json)
           file.puts({timestamp: Time.now.utc.iso8601(6), type: 'event_msg', payload: {
@@ -247,7 +248,6 @@ else
           }}.to_json)
         end
         File.write(prefix + '.failed', error)
-        sleep 0.2
         print "\e]0;Ready\a"
       end
       # A test drops <prefix>.busy-run holding a JSON argv: one turn starts (Working), waits

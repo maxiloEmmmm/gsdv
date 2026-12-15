@@ -106,9 +106,15 @@ pub enum RuntimeEvent {
     /// Something that decides prepare starts changed in this workspace (a node stopped, a
     /// turn ended, an item arrived): recompute which Ns gsdv starts to prepare.
     PrepareNs(PathBuf),
-    /// How an agent's turn ended, read from its Codex rollout (generation-tagged), e.g. a
-    /// 429 -> its last batch is re-delivered after a backoff (O-21).
-    TurnEnded(PathBuf, String, u128, Option<crate::codex_turns::TurnEnd>),
+    /// How an agent's turn ended and when its end record was written, read from its Codex
+    /// rollout (generation-tagged), e.g. a 429 -> its last batch is re-delivered after a
+    /// backoff (O-21).
+    TurnEnded(
+        PathBuf,
+        String,
+        u128,
+        Option<(crate::codex_turns::TurnEnd, chrono::DateTime<chrono::Utc>)>,
+    ),
     /// The provider's record of a turn the user may have opened by a queued or steered message
     /// (O-22 / O-24): the prompts typed after that Enter, then the request runs again.
     TurnChecked(

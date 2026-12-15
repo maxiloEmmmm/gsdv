@@ -439,10 +439,16 @@ impl WorkspaceRuntime {
             return;
         };
         let mut busy = None;
+        // A Codex run began since the last read, also when it is already over by now (a
+        // provider failure turn can begin and end between two reads).
+        let mut begun = false;
         if let Some(host) = node.host.as_mut() {
             host.flush_node_input();
             if node.kind == AgentKind::Codex {
-                busy = Some(host.codex_nmk_turn_running());
+                let (starts, running) = host.codex_nmk_turns();
+                begun = starts > node.runs_seen;
+                node.runs_seen = starts;
+                busy = Some(running);
             }
         }
         let mut failed_start = None;
@@ -484,6 +490,17 @@ impl WorkspaceRuntime {
             );
             self.push_toast(format!("{id}: {START_FAILED}：{last}"), ToastLevel::Warning);
             self.mark_nmk_topology_dirty(index);
+        }
+        // An idle node whose run began since the last read starts its turn even when the
+        // title already says Ready, so that turn still ends below (its rollout is read). Runs
+        // that began and ended between two reads make one turn, judged by its last end.
+        if begun
+            && self
+                .nmk_view(path)
+                .and_then(|view| view.live.get(id))
+                .is_some_and(|node| !node.busy)
+        {
+            self.nmk_set_busy(path, id, true);
         }
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);

@@ -77,13 +77,13 @@ impl WorkspaceRuntime {
     /// Any other end confirms the batch and clears an earlier refusal.
     /// Example: k4's digest turn ended with "429 Too Many Requests" -> re-delivered in 30 s;
     /// n-ws's turn ended with "The 'gpt-6.3' model is not supported…" -> not ready, the typed
-    /// line shown as not sent.
+    /// line shown as not sent. The next turn is read from the records after this end.
     pub(super) fn nmk_turn_ended(
         &mut self,
         path: &Path,
         agent: &str,
         generation: u128,
-        end: Option<TurnEnd>,
+        end: Option<(TurnEnd, chrono::DateTime<chrono::Utc>)>,
     ) {
         let Some(index) = self.slot_index_by_path(path) else {
             return;
@@ -109,6 +109,14 @@ impl WorkspaceRuntime {
         else {
             return;
         };
+        // This end is judged: the next turn's records come after it (records at its own
+        // instant belong to it, hence one microsecond on).
+        let end = end.map(|(end, at)| {
+            live.rollout_from = live
+                .rollout_from
+                .max(at + chrono::TimeDelta::microseconds(1));
+            end
+        });
         // A connected node marked stalled was refused by the provider (O-63).
         let refused = live.registered && live.stalled;
         let Some(TurnEnd::Failed { message, typed }) = end else {

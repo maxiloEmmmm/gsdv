@@ -74,7 +74,7 @@ Codex Provider 在单个节点的右键菜单中设置。留空时依次继承�
 - 投递前丢弃过期事件：所属变更已验收或 plan 已变。同一批里既有某个提问、又有它的撤回时，两条都不投（收件人没见过这个提问，无需回答也无需解释），台账事件 `cancelled` 记下被抵消的提问。
 - 同一 agent 的同一条消息（内容哈希）最多投递一次，已投递哈希持久化在台账（每 agent 最近 256 条）。同一消息重复超过 2 次、同一批投递失败超过 2 次、或 agent 在没有新输入时连续开始超过 3 轮（provider 复读），都会触发熔断：标记 `unhealthy`、停进程、通知 M。只有用户在节点菜单 Start/Restart 能解除。
 - 命令立即返回，不等 provider 确认（`queued: true`）。台账是唯一事实。
-- **provider 失败不丢消息**（Codex）：交给 provider 的一批消息在消费它的那一轮结束、且 rollout 的 `task_complete` 不带 `error` 之前，留作「待确认」（同哈希的新消息仍按重复处理）。轮次以 provider 错误结束（429、过载、账号并发上限、流中断）时，这批消息连同一句「上一轮被 provider 中断，先看台账与现状再继续」回到信箱最前；M、K 即使这一轮不是 digest 开启的也会收到这句。重投按退避（`GSDV_NMK_PROVIDER_RETRY_SECS`，默认 30 s 起翻倍，最长 10 min）只靠一次性定时，不轮询；节点状态显示「provider 繁忙 / provider 轮次失败，N 秒后重试（第 n 次）：原因」，journal `provider_retry`。用户中断（`turn_aborted`）和正常结束都算已处理。N 自己由用户开启的轮次失败时只显示状态，由用户重发。
+- **provider 失败不丢消息**（Codex）：交给 provider 的一批消息在消费它的那一轮结束、且 rollout 的 `task_complete` 不带 `error` 之前，留作「待确认」（同哈希的新消息仍按重复处理）。轮次以 provider 错误结束（429、过载、账号并发上限、流中断）时，这批消息连同一句「上一轮被 provider 中断，先看台账与现状再继续」回到信箱最前；M、K 即使这一轮不是 digest 开启的也会收到这句。重投按退避（`GSDV_NMK_PROVIDER_RETRY_SECS`，默认 30 s 起翻倍，最长 10 min）只靠一次性定时，不轮询；节点状态显示「provider 繁忙 / provider 轮次失败，N 秒后重试（第 n 次）：原因」，journal `provider_retry`。用户中断（`turn_aborted`）和正常结束都算已处理。N 自己由用户开启的轮次失败时只显示状态，由用户重发。轮次的起止看 Codex 标题：终端 drain 按标题顺序给每次进入运行态计数，gsdv 读标题再晚（例如 provider 失败的一轮瞬间开始又结束），也照样补上这一轮的开始与结束（两次读之间的多轮算一轮）；轮次怎么结束从 rollout 里上次判定的结束记录之后读（进程刚启动时从启动时刻读），不取决于 gsdv 何时看到标题。
 - **用户开启的轮次**：busy 时按下的 Enter，provider 可能排到下一轮，也可能并进当前这一轮（Codex 插话）。需要用户开启的命令（N 的 `submit`、普通 agent 的 `spec` 写命令）在输入路由判不出时，读一次 provider 记录：该 Enter 之后有用户输入（不是 gsdv 信封）就算用户开启 / 确认 ok（journal `turn_check`）。普通 agent 的忙闲只认轮次边界（UserPromptSubmit / Stop）：provider 重连中失败的模型请求不结束轮次，ok 在这一轮内一直有效。
 - `show` 每轮最多 3 次。轮次以 provider 的忙闲信号和每次 digest 投递为界。
 

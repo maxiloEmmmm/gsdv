@@ -849,6 +849,10 @@ def round7(tmp, binary)
   end
   settings_table_renders
   suite_limit(2, 1)
+  # Ctrl-C reaches a foreground CLI, whose SIGINT is not ignored. A script started with `&` by a
+  # non-interactive shell inherits SIGINT ignored, and so would these runs: install Ruby's
+  # handler so the runs spawned below start with the default action, as from a terminal.
+  trap('INT', 'DEFAULT')
   # Capture PIDs before Ctrl-C and verify both the recipe and the lease heartbeat exit.
   begin
     Open3.popen3(*args) do |_, _, first_log, first|
@@ -1047,6 +1051,13 @@ def round7(tmp, binary)
   File.write(File.join(tree_of.('k2'), 'keys.txt'), "k2 keys\n")
   FileUtils.mkdir_p(File.join(tree_of.('k3'), 'src', 'keys'))
   File.write(File.join(tree_of.('k3'), 'src', 'keys', 'wheel.rs'), "// wheel\n")
+  # The portrait reads k2's context from its rollout through the session gsdv registered; both
+  # come after k2 starts, so the submit waits until gsdv has the session and the rollout the usage.
+  until_true('k2 context not recorded') do
+    thread = registry.dig('sessions', 'k2', 'codex')
+    rollout = File.join(@home, '.codex', 'sessions', 'fixture', "rollout-#{thread}.jsonl")
+    thread && File.file?(rollout) && File.read(rollout).include?('token_count')
+  end
   user_submit_turn('Keyboard', keyboard, reply_tab: true)
   followup = cli(kb, 'submit', 'development', 'Keyboard follow-up').fetch('change_id')
   digest = received('m1', "submit #{followup} development plan 0")
@@ -2525,7 +2536,12 @@ k6 work
   until_true('m1 kept running after its halt turn') do
     Open3.capture3(m1.slice('GSDV_HOOK_ENDPOINT', 'GSDV_WORKSPACE_DIR', 'GSDV_AGENT_ID', 'GSDV_NMK_TOKEN'), @binary, 'nmk', 'show')[1].include?('Unknown live agent')
   end
-  rows = journal
+  # gsdv appends journal rows off its UI thread: m1 is gone from the socket's view before its
+  # stop row need be in the file, so wait for that row itself, then check the order.
+  rows = until_true('m1 stop not journaled') do
+    all = journal
+    all if all.drop(rows_before_halt).any? { |row| row['ev'] == 'stop' && row['agent'] == 'm1' }
+  end
   halted = rows.rindex { |row| row['ev'] == 'cmd' && row['agent'] == 'm1' && row.dig('command', 'op') == 'halt' }
   stopped = rows.rindex { |row| row['ev'] == 'stop' && row['agent'] == 'm1' }
   abort 'm1 was stopped before its halt returned' unless halted && stopped && stopped > halted
