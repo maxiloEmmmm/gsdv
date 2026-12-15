@@ -15,10 +15,11 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 
 # 打印屏幕并结束。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'pv:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'pv:0.0') rescue '')
   @keep = ENV['PV_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -36,11 +37,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('Workspace terminal')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'pv:0.0')
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -63,6 +59,7 @@ binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary
 fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 @tmp = Dir.mktmpdir('gpv', '/tmp')
 @socket = "gsdv-provider-switch-#{Process.pid}"
+@pane = 'pv:0.0'
 begin
   workspace = File.join(@tmp, 'ws')
   @log = File.join(@tmp, 'providers')
@@ -118,7 +115,8 @@ begin
   fail("current provider not marked: #{submenu}") unless submenu.include?('● frank')
   # Other...：自由输入，表单里是当前的 frank；底部只提示 Enter / Esc。Esc 取消，不重启。
   pick_item.(submenu, 'Other...')
-  form = until_true('provider form') { text = screen; text if text.include?('Value') && text.include?('frank') }
+  # Wait for the form's hint row (either hint) before asserting which one it is.
+  form = until_true('provider form') { text = screen; text if text.include?('Value') && text.include?('frank') && text.match?(/Enter: Submit|Tab: Next|↑↓: Choose/) }
   fail("free-text provider form hints ↑↓: #{form}") if form.include?('↑↓') || !form.include?('Enter: Submit  Esc: Cancel')
   tmux('send-keys', '-t', 'pv:0.0', 'Escape')
   until_true('provider form did not close') { !screen.include?('Enter: Submit  Esc: Cancel') }

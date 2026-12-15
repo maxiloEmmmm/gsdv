@@ -102,12 +102,13 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 打印屏幕并结束（NMK_MR_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_MR_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -125,19 +126,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本，只取画完的帧。gsdv 每帧包在同步输出（DEC 2026）里，tmux 收到一半时
-# synchronized_output_flag 为 1，此时的 capture-pane 是半帧（上半是新帧、下半是旧帧）；
-# 标志与截屏在同一条 tmux 命令里取，中间不会插进新的输出（见 tmux_sync_capture.sh；帧停住约 1 秒
-# tmux 会清掉标志，所以要断言某块内容时仍等到那块画出来）。示例：screen.include?('Repo')。
-def screen
-  loop do
-    flag, text = tmux('display-message', '-p', '-t', 'nmk:0.0', '#{synchronized_output_flag}', ';',
-                      'capture-pane', '-p', '-t', 'nmk:0.0').split("\n", 2)
-    return text.to_s if flag == '0'
-    sleep 0.01
-  end
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -496,6 +484,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multirepo-#{Process.pid}"
+@pane = 'nmk:0.0'
   # 通用 Suite 夹具：每个 step 一个 Suite `s<step>`，case 从规格分支（main）的文档读；候选里有
   # `suite-fail` 时失败。nmk-* 入口只用 exec（Suite 契约）。
   makefile = ".PHONY: nmk-catalog nmk-run\nnmk-catalog:\n\t@exec ruby suite.rb catalog\nnmk-run:\n\t@exec ruby suite.rb run\n"

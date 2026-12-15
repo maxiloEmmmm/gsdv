@@ -14,6 +14,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require 'digest'
 
 # Run only against the private tmux server. Example: capture the pane.
@@ -21,11 +22,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# Visible terminal cells. Example: screen.include?('协同').
-def screen
-  tmux('capture-pane', '-p', '-t', 'ws:0.0')
 end
 
 # Poll until the block returns a value. Example: wait for the workspace row.
@@ -99,6 +95,7 @@ end
 FileUtils.mkdir_p(@images) if @images
 fixture = File.realpath('tests/e2e/fixtures/nmk_provider.rb')
 @socket = "gsdv-nmk-ws-#{Process.pid}"
+@pane = 'ws:0.0'
 dir = Dir.mktmpdir('nmk-ws', '/tmp')
 begin
   tmp = File.realpath(dir)

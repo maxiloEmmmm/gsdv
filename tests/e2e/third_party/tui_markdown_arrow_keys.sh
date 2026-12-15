@@ -50,7 +50,7 @@ tmux -L "$socket_name" new-session -d -x 120 -y 40 -s "$session_name" \
   "cd '$workspace' && exec env HOME='$test_home' GSDV_STORE_PATH='$store' PATH='$test_home/bin:$PATH' '$binary' tui --fps 60"
 
 for _ in $(seq 1 300); do
-  if tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
+  if tmux_capture "$socket_name" "$target" | grep -F '[Ctrl+Q]' >/dev/null; then
     break
   fi
   sleep 0.02
@@ -59,25 +59,25 @@ done
 # Open Dir, select workspace root and README, then enter Edit mode.
 tui_quick_action "$socket_name" "$target" Dir
 for _ in $(seq 1 200); do
-  tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'Root' >/dev/null && break
+  tmux_capture "$socket_name" "$target" | grep -F 'Root' >/dev/null && break
   sleep 0.02
 done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;1;2m'
 for _ in $(seq 1 200); do
-  tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F 'README.md' >/dev/null && break
+  tmux_capture "$socket_name" "$target" | grep -F 'README.md' >/dev/null && break
   sleep 0.02
 done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;23;2m'
 for _ in $(seq 1 300); do
-  tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '0123456789' >/dev/null && break
+  tmux_capture "$socket_name" "$target" | grep -F '0123456789' >/dev/null && break
   sleep 0.02
 done
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;55;1m'
 for _ in $(seq 1 200); do
-  tmux -L "$socket_name" capture-pane -p -t "$target" | grep -F '[Edit]' >/dev/null && break
+  tmux_capture "$socket_name" "$target" | grep -F '[Edit]' >/dev/null && break
   sleep 0.02
 done
 
@@ -94,7 +94,7 @@ tmux -L "$socket_name" send-keys -t "$target" -l 'Z'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;64;1M'
 tmux -L "$socket_name" send-keys -t "$target" -l $'\033[<0;64;1m'
 for _ in $(seq 1 300); do
-  if ! tmux -L "$socket_name" capture-pane -p -t "$target" | grep '\*$' >/dev/null \
+  if ! tmux_capture "$socket_name" "$target" | grep '\*$' >/dev/null \
     && grep -F '短Y' "$document" >/dev/null; then
     break
   fi

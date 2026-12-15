@@ -18,6 +18,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
@@ -25,7 +26,7 @@ require 'digest'
 def until_true(label, seconds = 30)
   Timeout.timeout(seconds) { loop { result = yield; return result if result; sleep 0.1 } }
 rescue Timeout::Error
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   abort "timed out: #{label}\nscreen:\n#{screen}"
 end
 
@@ -34,11 +35,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('Repo')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
 end
 
 # 在仓库里跑 git（不读用户全局配置）。示例：git(dir, 'rev-parse', 'HEAD')。
@@ -108,6 +104,7 @@ binary = File.realpath(ARGV.fetch(0) { IO.popen(['tests/e2e/fixtures/gsdv_binary
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 tmp = Dir.mktmpdir('gmr', '/tmp')
 @socket = "gsdv-nmk-multi-repo-#{Process.pid}"
+@pane = 'nmk:0.0'
 begin
   root = File.join(tmp, 'm')
   @workspace = File.join(root, 'ws')

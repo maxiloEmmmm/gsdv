@@ -1,6 +1,6 @@
 #!/bin/sh
 # tmux 与应用的同步输出（DEC mode 2026）：tmux E2E 截屏（capture-pane）读的是 pane 的网格，字节到一半就是半帧。
-# 论证（nmk_multirepo.sh 的 screen 依赖这几条）：
+# 论证（tests/e2e/fixtures/tmux_capture.rb / tmux_capture.sh 依赖这几条）：
 # 1. 应用开了 2026、帧还没写完时，capture-pane 是半帧（上面是新行，下面是旧行），
 #    同一条 tmux 命令里取的 #{synchronized_output_flag} 为 1。
 # 2. 应用写完关掉 2026 后标志为 0，截屏是整帧。

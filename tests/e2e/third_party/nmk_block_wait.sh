@@ -40,6 +40,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/tmux_capture.rb')
 require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
@@ -69,7 +70,7 @@ EXPECT = {
 
 # 打印屏幕并结束（NMK_BW_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
 def fail(message)
-  screen = (Open3.capture2('tmux', '-L', @socket, 'capture-pane', '-p', '-t', 'nmk:0.0').first rescue '')
+  screen = (TmuxCapture.capture(@socket, 'nmk:0.0') rescue '')
   @keep = ENV['NMK_BW_KEEP'] == '1'
   warn "kept: socket #{@socket}, dir #{@tmp}" if @keep
   abort "FAIL: #{message}\nscreen:\n#{screen}"
@@ -97,11 +98,6 @@ def tmux(*args)
   out, err, status = Open3.capture3('tmux', '-L', @socket, *args)
   raise "tmux #{args.first}: #{err}" unless status.success?
   out
-end
-
-# 当前屏幕文本。示例：screen.include?('[ ▤ ]')。
-def screen
-  tmux('capture-pane', '-p', '-t', 'nmk:0.0')
 end
 
 # 一个字符串在终端里占的列数（宽字符 2 列）。示例：column('中a', 'a') -> 2。
@@ -423,6 +419,7 @@ fixture = File.expand_path('tests/e2e/fixtures/nmk_provider.rb')
 # 短路径：agent 的 Unix socket 路径有长度上限（SUN_LEN）。
 @tmp = Dir.mktmpdir('gbw', '/tmp')
 @socket = "gsdv-nmk-block-wait-#{Process.pid}"
+@pane = 'nmk:0.0'
 begin
   root = File.join(@tmp, 'r')
   @workspace = File.join(root, 'ws')
