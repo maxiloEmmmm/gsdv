@@ -170,8 +170,9 @@ begin
       abort "#{args.first} failed: #{err}" unless ok.success?
       JSON.parse(out)
     end
-    # M holds three changes with a reason: generic block items, shown on their own steps.
-    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Wait for c4 to land') }
+    # M holds three changes with a reason that names no change or decision: generic block
+    # items, shown on their own steps (a reason naming c4 would wait for c4 and end on its landing).
+    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Plug the test device in') }
     # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
     marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
     held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }
@@ -184,9 +185,11 @@ begin
     until_true('acceptance draft displayed') { screen.include?('type done') }
     tmux('send-keys','-l','-t','menu:0.0','done')
     tmux('send-keys','-t','menu:0.0','Enter')
+    # In the 21-cell Step column 「Keyboard」 keeps its 8 cells (O-56), so c4's mark is the short 「×c4」.
     until_true('accepted but not landed') do
+      text = screen
       registry.dig('changes','c4','blocks')&.any? { |b| b['action'] == 'land' && b['reason'].include?('Cargo.lock') } &&
-        held.(screen) && screen.include?('Blocked c4')
+        held.(text) && marked.(text, 'c4')
     end
     tmux('send-keys','-t','menu:0.0','Escape')
     question = 'Keep the local Cargo.lock edits?'
