@@ -273,9 +273,9 @@ impl WorkspaceRuntime {
             };
             self.nmk_notify_news(index, &id, format!("[NMK workspace resumed]\n{text}"));
         }
-        // Gate and landing runs recorded while paused start now, and Ns waiting to prepare.
+        // Gate and landing runs recorded while paused start now (the resume below also starts
+        // Ns waiting to prepare).
         self.nmk_suite_resume(index);
-        self.nmk_prepare_pump(index);
         self.mark_workspace_store_dirty();
         self.resume_nmk_workspace(index);
         Ok(())

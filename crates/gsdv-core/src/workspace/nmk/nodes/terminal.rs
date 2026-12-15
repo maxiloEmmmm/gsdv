@@ -252,8 +252,10 @@ impl WorkspaceRuntime {
             }
             view.statuses.insert(id.to_owned(), "Stopped".into());
         }
-        // A stopped N gives back its prepare slot.
-        self.nmk_prepare_pump(index);
+        // A stopped N no longer prepares; another may start.
+        if NmkRole::of(id) == Some(NmkRole::N) {
+            self.nmk_prepare_soon(index);
+        }
     }
 
     /// Stop a live node because its settings changed: the NMK settings save (O-63) and a
@@ -338,11 +340,9 @@ impl WorkspaceRuntime {
                 view.idle_since.remove(id);
                 view.statuses.insert(id.to_owned(), error.clone());
                 self.pause_nmk_for_delivery_failure(path, id, &error);
+                // No prepare pump here: the same start would fail again at once; a later
+                // event's pump tries it again.
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
-                // An N that failed to start gives back its prepare slot.
-                if let Some(index) = self.slot_index_by_path(path) {
-                    self.nmk_prepare_pump(index);
-                }
             }
         }
     }
@@ -378,6 +378,10 @@ impl WorkspaceRuntime {
             serde_json::json!({"agent": id, "after_secs": connect_timeout().as_secs()}),
         );
         self.push_toast(format!("{id}: {NOT_READY}"), ToastLevel::Warning);
+        // A stalled N does not count as preparing: another may start.
+        if NmkRole::of(id) == Some(NmkRole::N) {
+            self.nmk_prepare_soon(index);
+        }
         if NmkRole::of(id) == Some(NmkRole::K)
             && let Some(change) = self.slots[index]
                 .data
@@ -481,9 +485,12 @@ impl WorkspaceRuntime {
         if let Some(busy) = busy {
             self.nmk_set_busy(path, id, busy);
         }
-        // An exited N gives back its prepare slot.
-        if exited && let Some(index) = self.slot_index_by_path(path) {
-            self.nmk_prepare_pump(index);
+        // An exited N no longer prepares; another may start.
+        if exited
+            && NmkRole::of(id) == Some(NmkRole::N)
+            && let Some(index) = self.slot_index_by_path(path)
+        {
+            self.nmk_prepare_soon(index);
         }
     }
 
