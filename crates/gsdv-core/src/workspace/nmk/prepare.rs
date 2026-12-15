@@ -125,15 +125,26 @@ impl WorkspaceRuntime {
     }
 
     /// An N's start failed before a process ran (refused launch, PTY not opened): it keeps
-    /// its failed status and is not started to prepare again until the user opens it.
-    /// Example: n-c's PTY failed to open -> no retry on later pumps, no repeated notice.
-    pub(super) fn nmk_start_failed(&mut self, index: usize, id: &str) {
+    /// its failed status and is not started to prepare again until the user opens it
+    /// (journal `prepare failed` with the `error`).
+    /// Example: n-c's PTY failed to open ("No such file") -> no retry on later pumps, no
+    /// repeated notice.
+    pub(super) fn nmk_start_failed(&mut self, index: usize, id: &str, error: &str) {
         if NmkRole::of(id) != Some(NmkRole::N) {
             return;
         }
-        if let Some(view) = self.slots.get_mut(index).and_then(|slot| slot.nmk.as_mut()) {
-            view.start_failed.insert(id.to_owned());
-        }
+        let Some(slot) = self.slots.get_mut(index) else {
+            return;
+        };
+        slot.nmk
+            .get_or_insert_default()
+            .start_failed
+            .insert(id.to_owned());
+        nmk_journal::record(
+            &slot.data.path,
+            NmkEvent::Prepare,
+            json!({"agent": id, "state": "failed", "error": error}),
+        );
     }
 
     /// Whether gsdv may start `id` to prepare: an N with no process and no failed start (a
@@ -207,12 +218,7 @@ impl WorkspaceRuntime {
                     .statuses
                     .insert(id.clone(), error.clone());
                 self.push_toast(format!("{id}: {error}"), ToastLevel::Error);
-                self.nmk_start_failed(index, &id);
-                nmk_journal::record(
-                    &path,
-                    NmkEvent::Prepare,
-                    json!({"agent": id, "state": "failed", "error": error}),
-                );
+                self.nmk_start_failed(index, &id, &error);
                 continue;
             }
             nmk_journal::record(

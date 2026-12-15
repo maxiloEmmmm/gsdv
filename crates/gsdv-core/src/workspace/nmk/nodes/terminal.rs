@@ -344,7 +344,7 @@ impl WorkspaceRuntime {
                 // Like an N that exited by itself: not started to prepare again until the
                 // user opens it.
                 if let Some(index) = self.slot_index_by_path(path) {
-                    self.nmk_start_failed(index, id);
+                    self.nmk_start_failed(index, id, &error);
                 }
             }
         }
