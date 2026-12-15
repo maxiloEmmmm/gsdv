@@ -133,8 +133,10 @@ fn chinese_text(source: &'static str) -> &'static str {
         "Off" => "关",
         "On" => "开",
         "Open" => "打开",
-        "Pending · type done to send {count} items"
-        | "Pending · type done to send {count} item" => "待发出 · 输入 done 发出 {count} 项",
+        "Pending · type done to send {count} items in this order" => {
+            "待发出 · 输入 done 按此顺序执行 {count} 项"
+        }
+        "Pending · type done to send {count} item" => "待发出 · 输入 done 执行 {count} 项",
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {
             "已阻塞 · 点继续或输入 done 重试 {count} 项"
@@ -877,9 +879,11 @@ fn japanese_text(source: &'static str) -> &'static str {
         "Off" => "オフ",
         "On" => "オン",
         "Open" => "開く",
-        "Pending · type done to send {count} items"
-        | "Pending · type done to send {count} item" => {
-            "送信待ち · done を入力して {count} 件を送信"
+        "Pending · type done to send {count} items in this order" => {
+            "送信待ち · done を入力してこの順に {count} 件を実行"
+        }
+        "Pending · type done to send {count} item" => {
+            "送信待ち · done を入力して {count} 件を実行"
         }
         "Blocked · Continue or type done to retry {count} items"
         | "Blocked · Continue or type done to retry {count} item" => {
