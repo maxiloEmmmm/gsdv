@@ -22,6 +22,12 @@ pub struct Draft {
 /// An action awaiting the user's confirmation. The first three are drafts in every turn; the
 /// others are what an N the user has not come to yet does at once otherwise (spec writes,
 /// messages, withdrawals, starts, submits, discards): they wait here until the user's `done`.
+///
+/// A new kind (e.g. an N's `depend … --decision dX`) is one variant here plus its arms in
+/// this file (`key`, `target`, `phase` — messages and verdicts by default — `headline` with
+/// one line function, `details`, `validate`), one arm in
+/// `WorkspaceRuntime::nmk_unattended_draft` (what the command becomes) and one in
+/// `nmk_run_draft` (how `done` runs it with the command's own function).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Action {
     /// Accept or return one review.
