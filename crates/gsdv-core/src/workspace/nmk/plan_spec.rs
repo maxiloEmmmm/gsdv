@@ -254,7 +254,8 @@ impl WorkspaceRuntime {
     /// change is its own, else the change's N after a `notify`.
     /// Example: c34 of the api step, edited by the bftc task N, k3 has d28 -> "c34（orbit-api）
     /// 正由 k3 按 plan 0 的规格快照开发；d28 的答复已经到 K（plan 0 的规格依据）；文档里除这些答复
-    /// 之外的改动不会到 K；要 K 按它们做，告诉 c34 的 N（…）…".
+    /// 之外的改动不会到 K；要 K 按它们做，告诉 c34 的 N（…）…"; k3 held for d28 and c40 with d28
+    /// answered -> "…；d28 的答复将随放行到 K；…" (its hold is not released yet).
     fn nmk_spec_edit_line(
         &self,
         index: usize,
@@ -277,10 +278,38 @@ impl WorkspaceRuntime {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "工作区仓库".to_owned());
         let mut note = format!("{id}（{repo}）正由 {workers} 按 plan {plan} 的规格快照开发");
-        // Answers already in the plan basis, then those that come with a release.
+        // A decision a live hold waits for reaches its K only with that hold's release, even
+        // when it is already answered (and in the plan basis); the others in the basis already
+        // reached their K.
+        let held: Vec<&str> = change
+            .blocks
+            .iter()
+            .flat_map(|block| &block.waits_for)
+            .filter_map(|target| match target {
+                WaitTarget::Decision(decision)
+                    if state.decisions.get(decision).is_some_and(|decision| {
+                        decision.pending() || decision.answer.is_some()
+                    }) =>
+                {
+                    Some(decision.as_str())
+                }
+                _ => None,
+            })
+            .collect();
         let received: Vec<&str> = change
             .plan_basis_answers(plan)
             .into_iter()
+            .filter(|(_, answer)| {
+                // Its K's hold still waits for it: not released, so not received.
+                let hold = crate::nmk_block::BlockedAction::Work {
+                    agent: answer.worker.clone(),
+                };
+                let target = WaitTarget::Decision(answer.decision.clone());
+                !change
+                    .blocks
+                    .iter()
+                    .any(|block| block.action == hold && block.waits_for.contains(&target))
+            })
             .map(|(_, answer)| answer.decision.as_str())
             .collect();
         if !received.is_empty() {
@@ -289,21 +318,8 @@ impl WorkspaceRuntime {
                 received.join("、")
             ));
         }
-        let waiting: Vec<&str> = change
-            .blocks
-            .iter()
-            .filter_map(|block| match &block.waits_for {
-                Some(WaitTarget::Decision(decision))
-                    if state
-                        .decisions
-                        .get(decision)
-                        .is_some_and(|decision| decision.pending()) =>
-                {
-                    Some(decision.as_str())
-                }
-                _ => None,
-            })
-            .collect();
+        let mut waiting = held;
+        waiting.dedup();
         if !waiting.is_empty() {
             note.push_str(&format!("；{} 的答复将随放行到 K", waiting.join("、")));
         }

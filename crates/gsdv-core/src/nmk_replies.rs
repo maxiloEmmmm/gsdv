@@ -36,6 +36,8 @@ pub struct ReplyTab<'a> {
     first: ReplyItem<'a>,
     /// Total actionable items belonging to this N.
     pub count: usize,
+    /// The ledger the items are read from (a block's label reads what is done).
+    state: &'a NmkState,
 }
 
 /// Read the current actionable entries, e.g. accepting or returning a review removes that round.
@@ -54,9 +56,12 @@ fn pending_items(state: &NmkState) -> impl Iterator<Item = (&str, ReplyItem<'_>)
             let review = change.pending_review()?;
             Some((change.source_n.as_str(), ReplyItem::Review(id, review)))
         }))
+        // A hold that waits for changes or decisions goes on by itself: nothing for the user
+        // (its K card and tree row still show the wait).
         .chain(
             state
                 .blocks()
+                .filter(|(_, _, block)| block.waits_for.is_empty())
                 .map(|(id, change, block)| (change.source_n.as_str(), ReplyItem::Block(id, block))),
         )
         .chain(
@@ -91,6 +96,7 @@ pub fn pending_tabs<'a>(
                 requirement,
                 first,
                 count,
+                state,
             })
         })
         .collect()
@@ -182,8 +188,10 @@ pub fn has_pending(state: &NmkState, id: &str) -> bool {
 }
 
 /// Ns with an item awaiting the user that needs the N's analysis: a pending decision, a
-/// delivery to review or a block item. Drafts (the N's own replies waiting for `done`) do not
-/// count. Example: n-a with d3 pending, n-b with only a draft -> {"n-a"}.
+/// delivery to review or a block item the user releases. Drafts (the N's own replies waiting
+/// for `done`) and holds that wait for changes or decisions (they go on by themselves) do not
+/// count. Example: n-a with d3 pending, n-b with only a draft, n-c with only `block --wait c2`
+/// -> {"n-a"}; n-c with a `block --user` -> {"n-a", "n-c"}.
 pub fn awaiting_analysis(state: &NmkState) -> BTreeSet<&str> {
     pending_items(state)
         .filter(|(_, item)| !matches!(item, ReplyItem::Drafts(_)))
@@ -210,7 +218,7 @@ impl ReplyTab<'_> {
                     AppLanguage::Chinese => "阻塞",
                     AppLanguage::Japanese => "ブロック",
                 };
-                format!("{label}  {}", block.label(id))
+                format!("{label}  {}", block.label(id, self.state))
             }
             ReplyItem::Decision(id, decision) => {
                 let first_line = decision.question.lines().next().unwrap_or_default();
@@ -252,7 +260,7 @@ impl BlocksHeading {
     pub fn of(blocks: &[(&str, &NmkBlock)]) -> Self {
         let waiting = blocks
             .iter()
-            .filter(|(_, block)| block.waits_for.is_some())
+            .filter(|(_, block)| !block.waits_for.is_empty())
             .count();
         match waiting {
             0 => Self::Retry,

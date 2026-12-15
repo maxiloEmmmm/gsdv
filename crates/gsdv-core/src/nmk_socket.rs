@@ -274,11 +274,18 @@ pub enum Command {
     Block {
         /// Change containing the held work.
         change_id: String,
-        /// Why, in M's words, e.g. "wait for c4's API to land".
+        /// Why, in M's words, for people only, e.g. "the shell needs both components".
         reason: String,
         /// Blocked worker, or M's own work when omitted.
         #[serde(default)]
         worker: Option<String>,
+        /// `--wait`: changes or decisions it waits for, e.g. ["c11", "c13"]; gsdv releases it
+        /// once all of them landed or were settled.
+        #[serde(default)]
+        waits: Vec<String>,
+        /// `--user`: the reason is what the user must do; only the user releases it.
+        #[serde(default)]
+        user: bool,
     },
     /// M -> own K, or K -> peer K: a note copied to the ledger; M is not woken.
     Tell {
@@ -395,8 +402,13 @@ M (manager):
                                                step ID, N ID, 仓库名, 仓库名#id or the repository's relative
                                                path (infra/orbit-deploy[#id]); its N decides with the user
   gsdv nmk await CHANGE
-  gsdv nmk block CHANGE REASON [--worker K]    hold work; released by the user, or when the one change REASON
-                                               names lands / the one decision it names is answered or withdrawn
+  gsdv nmk block CHANGE REASON [--worker K] (--wait ID... | --user)
+                                               hold work. --wait (repeatable) an open change or pending
+                                               decision: released once all landed / were answered or
+                                               withdrawn. --user: REASON is what the user must do; the
+                                               user releases it. One of them is required; REASON is for
+                                               people only. A shared device or environment is a lease,
+                                               not a block
   gsdv nmk tell K TEXT [--change CHANGE]
 K (worker):
   gsdv nmk progress CHANGE TEXT --plan PLAN
@@ -730,11 +742,28 @@ fn parse(args: &[&str]) -> Result<Command> {
         ["await", change] => Command::Await {
             change_id: text(change),
         },
-        ["block", change, reason, rest @ ..] => Command::Block {
-            change_id: text(change),
-            reason: text(reason),
-            worker: flags(rest, &["--worker"])?.get("--worker").map(|v| text(v)),
-        },
+        ["block", change, reason, rest @ ..] => {
+            let (user, rest) = switch(rest, "--user");
+            // `--wait` repeats, one change or decision each.
+            let mut worker = None;
+            let mut waits = Vec::new();
+            for pair in rest.chunks(2) {
+                match pair {
+                    ["--wait", id] => waits.push(text(id)),
+                    ["--worker", agent] if worker.is_none() => worker = Some(text(agent)),
+                    _ => bail!(
+                        "unexpected arguments {pair:?}; allowed flags: --worker K, --wait ID (repeatable), --user"
+                    ),
+                }
+            }
+            Command::Block {
+                change_id: text(change),
+                reason: text(reason),
+                worker,
+                waits,
+                user,
+            }
+        }
         ["tell", to, body, rest @ ..] => Command::Tell {
             to: text(to),
             text: text(body),

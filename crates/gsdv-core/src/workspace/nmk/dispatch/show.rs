@@ -258,8 +258,16 @@ impl WorkspaceRuntime {
             .into_iter()
             .filter(|(id, _)| !decisions.contains_key(id))
             .collect();
+        // Block items awaiting the user here (user holds, gsdv's own holds); holds that wait
+        // for changes or decisions go on by themselves and are left out.
+        let blocks: Vec<_> = crate::nmk_replies::blocks_for(state, requirement)
+            .into_iter()
+            .filter(|(_, block)| block.waits_for.is_empty())
+            .map(|(change, block)| json!({"change":change,"label":block.label(change, state)}))
+            .collect();
         let mut view = json!({"role":"n","manager":state.manager_for(requirement),"changes":changes,
-            "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,"nodes":nodes});
+            "pending_decisions":decisions,"decisions_in_flight":in_flight,"drafts":drafts,
+            "blocks":blocks,"nodes":nodes});
         // A coordination node also sees its direct parts (2.7).
         let parts = self.nmk_parts(index, requirement);
         if !parts.is_empty() {

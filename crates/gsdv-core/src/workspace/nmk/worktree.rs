@@ -324,7 +324,7 @@ impl WorkspaceRuntime {
                 &self.slots[index].data.path,
                 NmkEvent::WorktreeYield,
                 json!({"agent": victim, "change": state.active_assignment(victim),
-                    "waits": nmk_scheduler::hold_subject(&holds), "for": worker}),
+                    "waits": nmk_scheduler::hold_subject(state, &holds), "for": worker}),
             );
         }
         self.nmk_remove_worktree(index, victim);

@@ -342,7 +342,7 @@ fn graph(
         while let Some(current) = row {
             let (ids, reasons) = blocked.entry(current).or_default();
             ids.insert(id);
-            reasons.push(block.label(id));
+            reasons.push(block.label(id, state));
             row = parents.get(current).copied();
         }
     }

@@ -16,7 +16,7 @@
 #    约 45 列的面板（终端 140 列）里展开的关系图每档都放不下：默认是仓库级概览（仓库 combo 折叠），双击仓库展开它的
 #    project / task / step；面板同样不横向溢出。
 # 第六轮（O-55）：另起一个只有已合入变更的台账：车道图的数值轴从 0 起（不是 -1 0 1）。
-# 第七轮（O-60 / O-56）：等决策 d9 的阻塞项在阻塞清单读「等 d9：…」、在途变更「等 d9，阻塞 1」，70 列面板
+# 第七轮（O-60 / O-56）：等决策 d9 的阻塞项在阻塞清单读「等 d9 答复：…」、在途变更「等 d9，阻塞 1」，70 列面板
 #    截断后 c7 行仍有「等 d9」；没人打开的交接列在「待打开的交接」表里。
 # 运行在私有 tmux server、隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_OV_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_overview.sh [gsdv 二进制] [截图目录]
@@ -240,7 +240,7 @@ begin
     c6: change(deploy_n, 'status 显示版本'),
     # 第七轮（O-60）：common 的第二个变更被 M 挡住，等 api task N 的决策 d9（M 写的原因不以「等 d9」开头）。
     c7: change(common_n, '标签大小写', blocks: [{id: 4242, action: {work: {agent: 'm1'}}, since: now - 600_000,
-                                               reason: '需要 api task 先定标签格式', waits_for: {decision: 'd9'}}])
+                                               reason: '需要 api task 先定标签格式', waits_for: [{decision: 'd9'}]}])
   }
   api_task_n = "n-#{Xxh3.hex('orbit-api')}-01zp-cmyr-qtqw"
   deploy_task_n = "n-#{Xxh3.hex('infra/orbit-deploy')}-fztu-x59z-zkbe"
@@ -328,10 +328,10 @@ begin
   # O-60（第七轮 00:26：窄面板里「k2 waits for decisio…」）：在等决策的阻塞项原因以「等 d9」开头，
   # 在途变更的「关注」列也以它开头。
   c7_row = attention.lines.find { |line| line.start_with?('| c7 |') }.to_s
-  fail("c7 block-list row: #{c7_row}") unless c7_row.include?('| 等 d9：需要 api task 先定标签格式 |')
+  fail("c7 block-list row: #{c7_row}") unless c7_row.include?('| 等 d9 答复：需要 api task 先定标签格式 |')
   open_rows = markdown[/#### 在途变更\n(.*?)(####|\z)/m, 1].to_s
   fail("c7 open-change flag: #{open_rows}") unless open_rows.lines.any? { |line| line.start_with?('| c7 |') && line.include?('| 等 d9，阻塞 1 |') }
-  puts 'PASS O-60: a hold waiting for d9 reads 「等 d9：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
+  puts 'PASS O-60: a hold waiting for d9 reads 「等 d9 答复：…」 in the block list and 「等 d9，阻塞 1」 in the open changes'
   # O-56（第三轮起没人打开的交接）：全局视图列出待打开的交接（需求路径、说明首行、时间）。
   handoffs = markdown[/#### 待打开的交接\n(.*)\z/m, 1].to_s
   fail("handoff table: #{handoffs}") unless handoffs.include?('| orbit-deploy / local / local | 先和用户定 status 的版本格式 | 2 小时前 |')
@@ -349,7 +349,7 @@ begin
   # 阻塞清单里 c6 的行（左侧待确认列表也会出现 c6，只认面板表格里的「c6  infra/orbit-deploy」）。
   row_c6 = /c6\s+orbit-deploy \/ local/
   fail('c6 already blocked') if screen.match?(row_c6)
-  reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境'))
+  reply = JSON.parse(run_as(m1, 'nmk', 'block', 'c6', '等部署环境', '--user'))
   fail("block failed: #{reply}") unless reply['held'] == 'm1'
   updated = until_true('the overview did not update in place') do
     t = screen

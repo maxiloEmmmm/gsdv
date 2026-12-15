@@ -58,8 +58,8 @@ pub struct Block {
     pub reason: String,
     /// 首次产生的时间（Unix 毫秒）。
     pub since: u64,
-    /// 在等的变更或决策号（`depend` / M 的 `block … 等 X`），例：`Some("d28")`。
-    pub waits: Option<String>,
+    /// 还没完成的变更或决策号（`depend` / M 的 `block --wait`，按台账算），例：`["c13"]`。
+    pub waits: Vec<String>,
 }
 
 /// 还没送达的一条交接（工作区 N 交给某节点的 N，2.12）：它的 N 还没打开过（O-56）。
@@ -191,7 +191,11 @@ impl Ledger {
                     .map(str::to_owned)
                     .collect(),
                 base: change.base.clone(),
-                blocks: change.blocks.iter().map(block).collect(),
+                blocks: change
+                    .blocks
+                    .iter()
+                    .map(|item| block(item, state))
+                    .collect(),
             })
             .collect();
         changes.sort_by_key(|change| crate::nmk_scheduler::serial(&change.id));
@@ -228,14 +232,18 @@ impl Ledger {
 }
 
 /// 一个阻塞项的摘要；在等变更 / 决策的以「等 X」开头（O-60）。
-/// 例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a", waits: None}`；
-/// `depend d28` -> `reason: "等 d28 答复", waits: Some("d28")`。
-fn block(item: &NmkBlock) -> Block {
+/// 例：Land "前置未完成：a\n…" -> `Block{action: Land, reason: "前置未完成：a", waits: []}`；
+/// `depend d28` -> `reason: "等 d28 答复", waits: ["d28"]`（`waits` 是还没完成的目标）。
+fn block(item: &NmkBlock, state: &NmkState) -> Block {
     Block {
         action: item.action.clone(),
-        reason: item.reason_line(),
+        reason: item.reason_line(state),
         since: item.since,
-        waits: item.waits_for.as_ref().map(|target| target.id().to_owned()),
+        waits: item
+            .left(state)
+            .iter()
+            .map(|target| target.id().to_owned())
+            .collect(),
     }
 }
 

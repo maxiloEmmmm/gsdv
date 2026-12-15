@@ -94,16 +94,16 @@ impl WorkspaceRuntime {
         }
         let holds = crate::nmk_scheduler::worker_holds(state, id)?;
         if !state.worktrees.contains_key(id) {
-            return Some(worktree_yielded_status(crate::nmk_scheduler::hold_subject(
-                &holds,
-            )));
+            return Some(worktree_yielded_status(
+                &crate::nmk_scheduler::hold_subject(state, &holds),
+            ));
         }
-        // Still on its tree: only a hold that names what it waits for says more than the
-        // block item in the change's pending list.
+        // Still on its tree: a hold that waits for changes or decisions is not in the change's
+        // pending list, so the card says what is left.
         holds
             .iter()
-            .find_map(|block| block.waits_for.as_ref())
-            .map(|target| hold_wait_status(target.id()))
+            .find(|block| !block.waits_for.is_empty())
+            .map(|block| hold_wait_status(&crate::nmk_block::wait_ids(&block.left(state))))
     }
 
     /// Return the runtime busy flag for a graph node, e.g. unopened K -> false.

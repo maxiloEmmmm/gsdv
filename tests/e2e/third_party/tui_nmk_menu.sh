@@ -170,9 +170,9 @@ begin
       abort "#{args.first} failed: #{err}" unless ok.success?
       JSON.parse(out)
     end
-    # M holds three changes with a reason that names no change or decision: generic block
-    # items, shown on their own steps (a reason naming c4 would wait for c4 and end on its landing).
-    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Plug the test device in') }
+    # M holds three changes for the user (--user): generic block items, shown on their own
+    # steps; only the user releases them, c4's landing does not.
+    %w[c1 c2 c3].each { |c| invoke.call('m1','block',c,'Plug the test device in','--user') }
     # The row mark is 「Blocked c1」, or 「×c1」 when the title keeps its 10 cells (O-56).
     marked = ->(text, c) { text.match?(/(Blocked |×)#{c}\b/) }
     held = ->(text) { %w[c1 c2 c3].all? { |c| marked.(text, c) } }

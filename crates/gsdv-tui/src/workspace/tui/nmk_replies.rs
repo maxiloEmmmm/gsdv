@@ -50,6 +50,7 @@ pub(super) fn draw_blocks(
     frame: &mut [RenderLine],
     area: TuiRect,
     blocks: &[(&str, &gsdv_core::nmk_block::NmkBlock)],
+    state: &gsdv_core::nmk_model::NmkState,
     resume: &mut Vec<(TuiRect, String, u64)>,
 ) -> u16 {
     if blocks.is_empty() || area.height < 3 {
@@ -69,7 +70,7 @@ pub(super) fn draw_blocks(
     let width = termframe::text::display_width(&button) as u16;
     for (offset, (change, block)) in blocks.iter().take(usize::from(rows - 1)).enumerate() {
         let y = area.y + 1 + offset as u16;
-        let label = block.label(change);
+        let label = block.label(change, state);
         let body = TuiRect::new(area.x, y, area.width.saturating_sub(width + 1), 1);
         draw_text(
             frame,

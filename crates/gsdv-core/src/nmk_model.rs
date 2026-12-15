@@ -2697,6 +2697,22 @@ impl NmkState {
             .map(|_| WaitTarget::Decision(id.to_owned()))
     }
 
+    /// Whether a hold's target is done (O-53): its change landed, or its decision was answered
+    /// or withdrawn; an ID no longer in the ledger counts as done. Example: Change("c7") landed
+    /// -> true; Decision("d24") pending -> false.
+    pub fn wait_done(&self, target: &crate::nmk_block::WaitTarget) -> bool {
+        use crate::nmk_block::WaitTarget;
+        match target {
+            WaitTarget::Change(id) => self
+                .changes
+                .get(id)
+                .is_none_or(|change| change.landed_at.is_some()),
+            WaitTarget::Decision(id) => self.decisions.get(id).is_none_or(|decision| {
+                decision.answer.is_some() || decision.withdrawal_reason.is_some()
+            }),
+        }
+    }
+
     /// Why `id` is nothing to wait for (the refusal of `depend`), e.g. "d24 is already answered:
     /// Asia/Shanghai" — the K continues with that answer instead.
     pub fn wait_refusal(&self, id: &str) -> String {

@@ -57,7 +57,7 @@ fn assignment_id(rest: &str) -> Option<&str> {
 
 /// One-line state of a change for M, with its lane once cut (2.13), e.g.
 /// "c4 development plan 1 · svc/a · main · k2 result in the trial worktree".
-pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
+pub fn change_line(state: &NmkState, id: &str, change: &NmkChange, landing: bool) -> String {
     let mut line = format!("{id} {} plan {}", change.kind, change.plan_round());
     if let Some(base) = &change.base {
         let _ = write!(line, " · {base}");
@@ -104,7 +104,7 @@ pub fn change_line(id: &str, change: &NmkChange, landing: bool) -> String {
         );
     }
     for block in &change.blocks {
-        let _ = write!(line, " · blocked: {}", block.label(id));
+        let _ = write!(line, " · blocked: {}", block.label(id, state));
     }
     line
 }
@@ -115,7 +115,12 @@ pub fn manager_lines(state: &NmkState, manager: &str) -> BTreeMap<String, String
         .changes
         .iter()
         .filter(|(_, change)| change.manager == manager)
-        .map(|(id, change)| (id.clone(), change_line(id, change, state.landing(id))))
+        .map(|(id, change)| {
+            (
+                id.clone(),
+                change_line(state, id, change, state.landing(id)),
+            )
+        })
         .collect()
 }
 
