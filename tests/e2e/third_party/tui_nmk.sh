@@ -599,7 +599,10 @@ begin
     until_true('switching back did not restore the original M1 session ID') do
       state=JSON.parse(File.read(@store)).fetch('workspaces').first.fetch('nmk')
       # The search N opened since then adds its own session; the earlier ones must be unchanged.
-      !state.dig('agent_configs','m1','model_provider') && state.fetch('sessions').slice(*sessions_before.keys) == sessions_before
+      # The reply N gsdv started at launch to prepare (its delivery was unread) was reopened by
+      # the user under the `next` provider, so its current session is a `next` one.
+      kept = sessions_before.keys - [@reply_node]
+      !state.dig('agent_configs','m1','model_provider') && state.fetch('sessions').slice(*kept) == sessions_before.slice(*kept)
     end
     until_true('manager did not audit after a slow resume of its saved session', 55) do
       File.readlines(recovery_log, chomp:true).count('m1') > recoveries

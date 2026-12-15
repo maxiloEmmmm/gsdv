@@ -2,7 +2,7 @@
 use crate::data::AppLanguage;
 use crate::nmk_block::NmkBlock;
 use crate::nmk_model::{NmkDecision, NmkRequirement, NmkReview, NmkState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 /// An actionable reply in an N's inbox, e.g. a decision or an open review round.
 #[derive(Clone, Copy)]
 enum ReplyItem<'a> {
@@ -179,6 +179,16 @@ fn title_segments(requirement: &NmkRequirement) -> Vec<&str> {
 /// Check a selected N before forwarding input, e.g. the final answer removes keyboard ownership.
 pub fn has_pending(state: &NmkState, id: &str) -> bool {
     pending_items(state).any(|(source, _)| source == id)
+}
+
+/// Ns with an item awaiting the user that needs the N's analysis: a pending decision, a
+/// delivery to review or a block item. Drafts (the N's own replies waiting for `done`) do not
+/// count. Example: n-a with d3 pending, n-b with only a draft -> {"n-a"}.
+pub fn awaiting_analysis(state: &NmkState) -> BTreeSet<&str> {
+    pending_items(state)
+        .filter(|(_, item)| !matches!(item, ReplyItem::Drafts(_)))
+        .map(|(source, _)| source)
+        .collect()
 }
 
 impl ReplyTab<'_> {

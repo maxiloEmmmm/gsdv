@@ -138,9 +138,12 @@ pub enum NmkEvent {
     /// A permission went without a submit: the user stopped that N, or the step was ticked or
     /// removed, e.g. {"step", "by", "why":"stopped by the user"}.
     SubmitGrantRevoked,
-    /// An N's prepare start (gsdv started it for its pending items before the user opened it):
-    /// `queued`, `started`, `skipped`, `opened` (the user opened it) or `done` (its prepare
-    /// turn ended), e.g. {"agent":"n-…-ab12","state":"queued","waiting":2}.
+    /// An N's prepare start: `started` (gsdv started it for unread items awaiting the user),
+    /// `failed` (an N's start failed before a process ran: launch refused or PTY not opened;
+    /// not retried until the user opens it, `error`) or
+    /// `opened` (the user came to an N process for the first time; `read`: gsdv had handed it
+    /// a digest before, i.e. it was prepared),
+    /// e.g. {"agent":"n-…-ab12","state":"started"}.
     Prepare,
 }
 

@@ -144,8 +144,11 @@ pub struct WorkspaceNodes {
     /// Replies of creating spec edits held until a workflow load shows the new node (O-56),
     /// so the caller's next command (add-step into a new task, handoff) finds it.
     pub(super) spec_replies: Vec<super::spec::SpecReplyWait>,
-    /// Ns gsdv started (or will start) to prepare for the user; written only by `prepare`.
-    pub(super) prepare: super::prepare::PrepareQueue,
+    /// Ns whose last start failed before a process ran (the launch was refused, or its PTY did
+    /// not open). Like an N that exited by itself, gsdv does not start them to prepare again
+    /// until the user opens one; written only by `prepare` (`nmk_start_failed`, `nmk_attend`),
+    /// e.g. {"n-…-cd34"}.
+    pub(super) start_failed: BTreeSet<String>,
 }
 
 /// A process and the capability bound to its lifetime.
@@ -206,6 +209,13 @@ pub struct LiveNode {
     pub(super) undelivered: Option<String>,
     /// Shared checkout snapshot for the current N turn.
     pub(super) audit: Option<super::audit::Turn>,
+    /// The user came to this N process (opened it, its menu, typed into it); until then its
+    /// turns may not act on the user's behalf. Written only by `nmk_attend`; ends with the
+    /// process, e.g. false for an N gsdv started to prepare.
+    pub(super) attended: bool,
+    /// A turn that began after a digest was handed over has ended (its first digest turn is
+    /// over, also when the provider failed it); written only at the turn edge in `nmk_set_busy`.
+    pub(super) digest_turn_ended: bool,
     /// Cancel asynchronous queue cleanup when this node is stopped.
     launch: tokio::task::JoinHandle<()>,
 }
@@ -326,6 +336,9 @@ impl WorkspaceRuntime {
         let Some(slot) = self.slots.get(index) else {
             return;
         };
+        // Ns with unread items awaiting the user are started to prepare (the pump checks the
+        // pause, the engine and the first load itself).
+        self.nmk_prepare_soon(index);
         if slot.nmk.as_ref().map(WorkspaceNodes::engine) != Some(EngineStage::Ready)
             || !self.nmk_socket_ready
             || *self.workspace_store_paused.borrow()
@@ -612,8 +625,22 @@ impl WorkspaceRuntime {
         };
         let ids: BTreeSet<&str> = requirements.iter().map(|n| n.id.as_str()).collect();
         view.expanded.retain(|id| ids.contains(id.as_str()));
-        view.live
-            .retain(|id, _| NmkRole::of(id) != Some(NmkRole::N) || ids.contains(id.as_str()));
+        // The N of a removed node stops with it (journaled like any stop).
+        let removed: Vec<String> = view
+            .live
+            .keys()
+            .filter(|id| NmkRole::of(id) == Some(NmkRole::N) && !ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in removed {
+            view.live.remove(&id);
+            view.idle_since.remove(&id);
+            crate::nmk_journal::record(
+                path,
+                NmkEvent::Stop,
+                serde_json::json!({"agent": id, "reason": "node removed"}),
+            );
+        }
         if view
             .selected
             .as_ref()
@@ -664,6 +691,9 @@ impl WorkspaceRuntime {
                     // So do recorded Suite runs (they read the step document and spec branch).
                     self.nmk_suite_resume(index);
                 }
+                // A removed node's N is gone (perhaps one preparing), a new one may await the
+                // user: the prepare starts are recomputed.
+                self.nmk_prepare_soon(index);
             }
         }
     }
@@ -972,13 +1002,13 @@ impl WorkspaceRuntime {
 
     /// Start or reuse a real provider, e.g. a second click on N reuses its live session.
     /// A new M or K generation gets one recovery summary instead of its old backlog. Every
-    /// start of an N through here is the user's (opening it, its menu): it bypasses the prepare
-    /// queue and ends a prepare mode, e.g. a queued n-e opened -> started now.
+    /// start of an N through here is the user's (opening it, its menu), never capped: the N
+    /// is attended from now on, e.g. n-e not running -> started and attended; n-a prepared by
+    /// gsdv -> the same process, now attended.
     pub fn start_nmk_node(&mut self, index: usize, id: &str) -> Result<(), String> {
-        if NmkRole::of(id) == Some(NmkRole::N) {
-            self.nmk_prepare_user_opened(index, id);
-        }
-        self.launch_nmk_node(index, id, true)
+        self.launch_nmk_node(index, id, true)?;
+        self.nmk_attend(index, id);
+        Ok(())
     }
 
     /// Launch on the selected backend, e.g. a fresh restart clears that backend’s own session
@@ -1417,6 +1447,8 @@ impl WorkspaceRuntime {
                 user_typed: false,
                 undelivered: None,
                 audit: None,
+                attended: false,
+                digest_turn_ended: false,
                 launch,
             },
         );
