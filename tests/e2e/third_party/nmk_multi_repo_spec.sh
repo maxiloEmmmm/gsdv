@@ -18,6 +18,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 轮询直到块返回真值；超时打印屏幕。示例：until_true('x') { File.exist?(path) }。
@@ -311,14 +312,7 @@ begin
   until_true('single-repo checkout did not follow main') { placed.(File.read(solo_doc), step) }
   puts 'PASS single repository: NMK loads from its checkout, node IDs keep scope root, add-step lands on main'
 ensure
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  Timeout.timeout(8) do
-    begin
-      FileUtils.remove_entry_secure(tmp) if File.exist?(tmp)
-    rescue Errno::ENOTEMPTY
-      sleep 0.1
-      retry
-    end
-  end
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(tmp)
 end
 RUBY

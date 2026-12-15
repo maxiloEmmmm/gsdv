@@ -40,6 +40,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 每一行的期望。键是该行观察到的事实。示例：EXPECT[:r1][:stored] -> [{'change'=>'c1'}, {'change'=>'c2'}]。
@@ -411,7 +412,7 @@ def restart
   rescue Errno::ESRCH
     true
   end
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  E2eCleanup.stop_tmux(@socket)
   Dir.glob(File.join(@log, '*.json')).each { |file| File.delete(file) }
   yield if block_given?
   launch
@@ -715,7 +716,7 @@ begin
   judge(:r17, {prepared: !prepared17.nil?, notice_once: notices == 1,
                same_text_as_online: notice.include?("c3 m1 需要你：#{hold_reason}\nIt is in your pending list: only the user can clear it")},
         ["prepare row: #{prepared17.to_json}", "digest: #{notice.gsub("\n", ' ⏎ ')[0, 400]}", "times seen: #{notices}"])
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+  E2eCleanup.stop_tmux(@socket)
 
   # r13. 旧格式的 store：waits_for 是单个对象。
   old = File.join(root, 'old-store', 'store.json')
@@ -737,15 +738,8 @@ begin
   puts 'PASS all rows'
 ensure
   unless @keep
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-    Timeout.timeout(8) do
-      begin
-        FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-      rescue Errno::ENOTEMPTY
-        sleep 0.1
-        retry
-      end
-    end
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
   end
 end
 RUBY

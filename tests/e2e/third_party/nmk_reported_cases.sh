@@ -32,6 +32,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 「打开页面」的三个实测 case。
@@ -738,15 +739,8 @@ begin
   puts 'PASS all points match FIXED'
 ensure
   unless @keep
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-    Timeout.timeout(8) do
-      begin
-        FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-      rescue Errno::ENOTEMPTY
-        sleep 0.1
-        retry
-      end
-    end
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
   end
 end
 RUBY

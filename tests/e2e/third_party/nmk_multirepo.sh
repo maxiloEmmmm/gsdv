@@ -102,6 +102,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 
 # 打印屏幕并结束（NMK_MR_KEEP=1 时保留 tmux 与临时目录）。示例：fail('x')。
@@ -642,7 +643,7 @@ begin
     fail("#{kid} restarted across the view switch") unless File.readlines(prefix(kid) + '.pids').map(&:to_i) == pids
     fail("#{kid} process gone") unless (Process.kill(0, pids.last) rescue false)
     puts "PASS view switch: entering and leaving N:M:K keeps #{kid} running; it still gets M's message in the Agents view"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'agent'
   end
@@ -796,7 +797,7 @@ begin
       fail("coord note for #{c}: #{line}") unless line.include?("#{asked} 的答复将随放行到 K") == (s == 'bs0001')
     end
     puts "PASS O-59: the coordination task's edit note lists #{submitted.values.join(', ')} in beta / gamma; #{bs}'s line says #{asked}'s answer comes with the release"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
@@ -1200,7 +1201,7 @@ begin
     fail("the landing brought the old document back: #{landed_doc}") unless landed_doc.include?('第八轮任务（e4）。') && !landed_doc.include?('（e1）')
     fail('a landing conflicted') if journal.drop(rows).any? { |row| row['ev'] == 'land' && row['outcome'] == 'conflict' }
     puts "PASS O-69: #{c2} lands on the rebased main; main keeps its own task document"
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    E2eCleanup.stop_tmux(@socket)
     @nmk_dir = nil
     @typed_after_done = nil
     exit if ENV['NMK_MR_ONLY'] == 'r8'
@@ -2201,15 +2202,8 @@ begin
   puts 'PASS O-50: Ctrl+Q with an N terminal holding the keyboard quits gsdv (the N never gets 0x11)'
 ensure
   unless @keep
-    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-    Timeout.timeout(8) do
-      begin
-        FileUtils.remove_entry_secure(@tmp) if File.exist?(@tmp)
-      rescue Errno::ENOTEMPTY
-        sleep 0.1
-        retry
-      end
-    end
+    E2eCleanup.stop_tmux(@socket)
+    E2eCleanup.remove_dir(@tmp)
   end
 end
 RUBY

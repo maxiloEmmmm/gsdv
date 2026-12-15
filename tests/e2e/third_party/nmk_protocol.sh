@@ -52,6 +52,7 @@ require 'json'
 require 'open3'
 require 'shellwords'
 require 'timeout'
+require File.expand_path('tests/e2e/fixtures/e2e_cleanup.rb')
 require 'digest'
 require 'securerandom'
 require 'time'
@@ -219,7 +220,7 @@ def detached_child(id)
   File.write(prefix + '.spawn', '')
   pid = until_true("#{id} did not spawn its runner") { File.size?(prefix + '.child') && File.read(prefix + '.child').to_i }
   abort "#{id} runner #{pid} is not running" unless alive?(pid)
-  @children << pid
+  @children.concat(E2eCleanup.claim([pid]))
   pid
 end
 
@@ -2691,15 +2692,8 @@ e
   abort "gsdv.log time is not local with offset: #{line}" unless line.split(' ').first.match?(stamp)
   puts 'PASS journal has timestamped events; gsdv.log uses local timestamps'
 ensure
-  (@children || []).each { |pid| Process.kill('KILL', pid) rescue nil }
-  system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
-  Timeout.timeout(8) do
-    begin
-      FileUtils.remove_entry_secure(dir) if File.exist?(dir)
-    rescue Errno::ENOTEMPTY
-      sleep 0.1
-      retry
-    end
-  end
+  E2eCleanup.kill_and_wait(@children || [])
+  E2eCleanup.stop_tmux(@socket)
+  E2eCleanup.remove_dir(dir)
 end
 RUBY
