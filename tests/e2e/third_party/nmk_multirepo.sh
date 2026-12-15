@@ -91,6 +91,8 @@
 #    副本与之后的规格写入 / rebase 冲突时 gsdv 取 main 的文档，不撤回交付，已交付的 K 收到「交付照常」，合入不带回
 #    旧文档；O-71 rebase 之后 F7（NMK 视图切换）就识别改写；O-70 节点级 Set model 切断一轮时记 stop（settings /
 #    node）并重投被切断的批次；O-63 保存 NMK 设置时被切断的批次同样重投。
+# 新仓库首份规格（独立 gsdv，自建仓库，NMK_MR_ONLY=init 只跑这段）：工作区 N 对没有规格的仓库 init ->
+#    add-project -> 立即 add-task，每条一次成功、不带 note；本地独有分支的 fetch 记 `remote: none`，不是失败。
 # 运行在私有 tmux server 与隔离 HOME / GSDV_STORE_PATH 下，结束时清理（NMK_MR_KEEP=1 失败时保留现场）。
 # 示例：sh tests/e2e/third_party/nmk_multirepo.sh target/debug/gsdv [orbit 目录]
 set -eu
@@ -529,7 +531,7 @@ begin
   #    不启动任何东西；普通 agent 没有 ok 时 submit 被拒；git 过旧时 submit 报「NMK 无法启动」、界面提示、
   #    视图仍是 Agents；换回可用 git 后同一轮 submit 成功，M 被按需拉起、派工启动 K；进出 N:M:K
   #    视图不停止在跑的 K，回到 Agents 后 K 仍收到消息。
-  unless %w[main parts r8].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main parts r8 init].include?(ENV['NMK_MR_ONLY'])
     aroot = File.join(@tmp, 'a')
     aws = File.join(aroot, 'aws')
     @log = File.join(aroot, 'providers')
@@ -644,7 +646,7 @@ begin
   # 本 task 自己的 step 照旧；step 部分本身、task 部分的未完成直接 step 各记授权（来源 = task N）并拉起
   # 不在线的 N，由它们各自提交；project 部分进 skipped，解析不了的进 failed，已勾选的不动；再跑一次时
   # 已提交、已有授权的都在 active，不重复投递。
-  unless %w[main agent r8].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent r8 init].include?(ENV['NMK_MR_ONLY'])
     proot = File.join(@tmp, 'p')
     pws = File.join(proot, 'pws')
     @log = File.join(proot, 'providers')
@@ -793,12 +795,109 @@ begin
     exit if ENV['NMK_MR_ONLY'] == 'parts'
   end
 
+  # 新仓库首份规格（独立 gsdv，NMK_MR_ONLY=init 只跑这段）：alpha 有规格；echo（没有远端）、juliet（嵌套在
+  # svc/ 下）、golf / hotel（有 origin，`dev` 只在本地，目录分别停在 main / dev）都没有规格。工作区 N 对每个
+  # 仓库 `spec init`（写 `目标分支：`）-> `add-project` -> 立即 `add-task 仓库#新 project`：每条一次成功，回复
+  # 不带 note，提交都在声明的分支上。打开 golf 新 task 的 N 时 fetch 它的车道：origin 没有 `dev` 记作
+  # `remote_fetch {ok: true, remote: "none"}`，不是失败。
+  unless %w[main agent parts r8].include?(ENV['NMK_MR_ONLY'])
+    iroot = File.join(@tmp, 'i')
+    iws = File.join(iroot, 'iws')
+    @workspace = iws
+    @log = File.join(iroot, 'providers')
+    @store = File.join(iroot, 'store', 'store.json')
+    @home = File.join(iroot, 'home')
+    @binary = File.join(iroot, 'gsdv')
+    ibin = File.join(iroot, 'bin')
+    FileUtils.mkdir_p([iws, @log, File.dirname(@store), @home, ibin], mode: 0o700)
+    abort 'could not clone binary' unless system('cp', '-c', binary, @binary)
+    system('codesign', '--force', '--sign', '-', @binary, out: File::NULL, err: File::NULL) if RUBY_PLATFORM.include?('darwin')
+    %w[codex claude].each { |name| File.symlink(fixture, File.join(ibin, name)) }
+    File.write(File.join(@home, '.gitconfig'), "[user]\n\tname = MR Fixture\n\temail = mr@example.test\n")
+    # 一个只有 README 的仓库（main 上一个提交）。示例：irepo.('svc/juliet') -> /…/iws/svc/juliet。
+    irepo = lambda do |rel, files = {'README.md' => "#{File.basename(rel)}\n"}|
+      dir = File.join(iws, rel)
+      files.each do |path, text|
+        FileUtils.mkdir_p(File.dirname(File.join(dir, path)))
+        File.write(File.join(dir, path), text)
+      end
+      git(dir, 'init', '-q', '-b', 'main')
+      git(dir, 'add', '-A')
+      git(dir, 'commit', '-q', '-m', 'fixture')
+      dir
+    end
+    irepo.('alpha', {'gsdv-spec/a1r1.root.md' => "# alpha\n\n目标分支：main\n"})
+    irepo.('echo')
+    irepo.('svc/juliet')
+    %w[golf hotel].each do |name|
+      dir = irepo.(name)
+      bare = File.join(iroot, "#{name}.git")
+      git(iroot, 'clone', '-q', '--bare', dir, bare)
+      git(dir, 'remote', 'add', 'origin', bare)
+      git(dir, 'fetch', '-q', 'origin')
+      git(dir, 'remote', 'set-head', 'origin', 'main')
+      git(dir, 'branch', 'dev')
+      git(dir, 'switch', '-q', 'dev') if name == 'hotel'
+    end
+    File.write(@store, {active: 0, language: 'english', runtime_settings: {remote_server_enabled: false},
+                        nmk_defaults: {agent: 'codex'},
+                        workspaces: [{path: iws, agent_kind: 'codex', nmk: {enabled: true, managers: {m1: 'M1'}}}]}.to_json)
+    ienv = ['env', '-i', "HOME=#{@home}", "PATH=#{ibin}:#{ENV.fetch('PATH')}", "TMPDIR=#{iroot}",
+            "GSDV_STORE_PATH=#{@store}", "NMK_FIXTURE_DIR=#{@log}", 'LANG=en_US.UTF-8', 'TERM=xterm-256color',
+            'GSDV_NMK_TICK_MS=200', 'GSDV_NMK_MIN_FREE_MB=1', 'GSDV_NMK_PARK_AFTER_SECS=600']
+    tmux('new-session', '-d', '-x', '200', '-y', '50', '-c', iws, '-s', 'nmk',
+         "exec #{Shellwords.join([*ienv, @binary, 'tui', '--fps', '30', '--agent=codex'])}")
+    @nmk_dir = until_true('journal folder missing') do
+      Dir.glob(File.join(File.dirname(@store), '**', 'spec')).map { |f| File.dirname(f) }.first
+    end
+    node_menu('Workspace iws', 'Start agent')
+    nws = identity('n-ws')
+    body = File.join(iroot, 'body.md')
+    # 工作区 N 的一条命令，只跑一次（不重试）：失败或回复带 note 即结束。示例：ws_once.('spec', 'init', 'echo', …)。
+    ws_once = lambda do |*args|
+      reply = cli(nws, *args)
+      fail("n-ws #{args.join(' ')} replied with a note: #{reply}") if reply['note']
+      reply
+    end
+    {'echo' => 'main', 'juliet' => 'main', 'golf' => 'dev', 'hotel' => 'dev'}.each do |name, branch|
+      dir = name == 'juliet' ? File.join(iws, 'svc', 'juliet') : File.join(iws, name)
+      File.write(body, "# #{name}\n\n目标分支：#{branch}\n")
+      ws_once.('spec', 'init', name, '--file', body)
+      File.write(body, "# 运维\n\n部署运维。\n")
+      project = ws_once.('spec', 'add-project', name, '--name', 'ops', '--file', body).fetch('node')
+      File.write(body, "# 灰度\n\n分批灰度发布。\n")
+      task = ws_once.('spec', 'add-task', "#{name}##{project}", '--name', 'rollout', '--file', body)
+      fail("#{name} task on #{task['branch']}") unless task['branch'] == branch
+      files = git(dir, 'ls-tree', '-r', '--name-only', branch, '--', 'gsdv-spec').lines.map(&:strip)
+      fail("#{name} #{branch} lacks the task: #{files}") unless files.include?("gsdv-spec/ps/#{project}.ops/#{task['node']}.task-rollout.md")
+    end
+    failed = journal.select { |row| row['ev'] == 'cmd' && !row['ok'] }
+    fail("workspace N commands failed: #{failed}") unless failed.empty?
+    puts 'PASS spec init: a repository without a spec (no remote, nested, origin with a local-only branch) takes init, add-project and an immediate add-task into the new project, each answered once without a note'
+
+    # golf 的 `dev` 从没 push：打开它新 task 的 N 时 fetch 车道（golf, dev），远端没有这个分支不是失败。
+    pick_repo('golf')
+    browse('ops')
+    row_menu('rollout', 'Start agent')
+    lane = 'golf · dev'
+    row = until_true('opening the golf task N did not fetch its lane') do
+      journal.find { |r| r['ev'] == 'remote_fetch' && r['lane'] == lane }
+    end
+    fail("a local-only branch was journaled as a fetch failure: #{row}") unless row['ok'] && row['remote'] == 'none' &&
+                                                                             row['tracking'] == 'origin/dev'
+    puts "PASS remote fetch: #{lane} with dev only local is journaled ok with remote none (origin/dev), not as an error"
+    system('tmux', '-L', @socket, 'kill-server', out: File::NULL, err: File::NULL)
+    @nmk_dir = nil
+    exit if ENV['NMK_MR_ONLY'] == 'init'
+  end
+
+
   # 第八轮（orbit 11:16–11:56，独立 gsdv，自建 delta 仓库 + 本地 bare 远端 + 同事克隆，NMK_MR_ONLY=r8 只跑这段）：
   # O-65 task N 交接自己新建的 step；O-63 模型不可用不重试、输入显示未发送，保存 NMK 设置记 stop 并重投
   # 被打断的一轮；O-66 用户 `git pull --rebase` 改写 NMK 的规格提交后在途 K 被通知、交付不被拒、快照
   # 由 refs/nmk/snap 保活、合入后清掉；O-64 只读 fetch：远端有新提交时提示落后，pull 之后待验交付被告知
   # 重新试用、试用目录按新头重建。
-  unless %w[main agent parts].include?(ENV['NMK_MR_ONLY'])
+  unless %w[main agent parts init].include?(ENV['NMK_MR_ONLY'])
     wroot = File.join(@tmp, 'w')
     wws = File.join(wroot, 'wws')
     @log = File.join(wroot, 'providers')
