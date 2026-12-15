@@ -791,6 +791,11 @@ pub struct NmkDecision {
     /// Question on the N's own change, or a defect report from another change.
     #[serde(default, skip_serializing_if = "NmkDecisionKind::is_question")]
     pub kind: NmkDecisionKind,
+    /// What its N waits for before the user can answer (`depend … --decision`), e.g.
+    /// [Decision("d46")]; while one is not done the decision is not awaiting the user. Replaced
+    /// wholly by the next `depend`; done ones are read from the ledger, never removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<crate::nmk_block::WaitTarget>,
 }
 
 impl NmkDecision {
@@ -2542,6 +2547,7 @@ impl NmkState {
                 answer: None,
                 withdrawal_reason: None,
                 kind,
+                waits_for: Vec::new(),
             },
         );
         id
@@ -2589,6 +2595,7 @@ impl NmkState {
                 answer: None,
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Report,
+                waits_for: Vec::new(),
             },
         );
         Ok((id, true))
@@ -2626,6 +2633,7 @@ impl NmkState {
                 answer: None,
                 withdrawal_reason: None,
                 kind: NmkDecisionKind::Request,
+                waits_for: Vec::new(),
             },
         );
         Ok((id, true))

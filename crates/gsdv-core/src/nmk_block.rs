@@ -9,6 +9,11 @@
 //! them landed, or was answered or withdrawn (O-53). M's `block` is one or the other: it
 //! waits for targets given as arguments, or it is `--user` and its reason is what the user
 //! must do. The reason is text for people; gsdv never reads IDs out of it.
+//!
+//! One wait mechanism serves three kinds of items: a K's or M's held work, gsdv's own holds
+//! (M attaches waits with `block CHANGE --hold …`; gsdv redoes the action once all are done)
+//! and an N's pending decision (`depend … --decision dX`). [`left`] and [`wait_line`] read
+//! from the ledger what is done for all of them.
 use crate::nmk_model::NmkState;
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +127,27 @@ impl Blocks for Vec<NmkBlock> {
     }
 }
 
+/// The targets not done yet, read from the ledger (a change not landed, a decision neither
+/// answered nor withdrawn). Example: [c11, c13] with c11 landed -> [c13]; [] -> [].
+pub fn left(targets: &[WaitTarget], state: &NmkState) -> Vec<WaitTarget> {
+    targets
+        .iter()
+        .filter(|target| !state.wait_done(target))
+        .cloned()
+        .collect()
+}
+
+/// What an item waiting for `targets` shows, with 「（还剩 Y）」 while some are done and others
+/// not. Example: [c11, c13] with c11 landed -> "等 c11、c13 合入（还剩 c13）"; [d46] -> "等 d46 答复".
+pub fn wait_line(targets: &[WaitTarget], state: &NmkState) -> String {
+    let mut text = wait_reason(targets);
+    let left = left(targets, state);
+    if !left.is_empty() && left.len() < targets.len() {
+        text.push_str(&format!("（还剩 {}）", wait_ids(&left)));
+    }
+    text
+}
+
 /// The IDs of `targets` joined for labels. Example: [c11, c13] -> "c11、c13".
 pub fn wait_ids(targets: &[WaitTarget]) -> String {
     targets
@@ -151,22 +177,33 @@ impl NmkBlock {
     /// The targets not done yet, read from the ledger (a change not landed, a decision neither
     /// answered nor withdrawn). Example: [c11, c13] with c11 landed -> [c13]; a user hold -> [].
     pub fn left(&self, state: &NmkState) -> Vec<WaitTarget> {
-        self.waits_for
-            .iter()
-            .filter(|target| !state.wait_done(target))
-            .cloned()
-            .collect()
+        left(&self.waits_for, state)
+    }
+
+    /// gsdv's own hold (Land / Suite) whose waits are all done: gsdv redoes its action (the
+    /// release did, or the next resume after a restart does) and the hold no longer stops it;
+    /// held again, it becomes the user's. Example: Suite waiting for [c2], c2 landed -> true;
+    /// c2 still open, or no waits -> false.
+    pub fn spent(&self, state: &NmkState) -> bool {
+        !self.waits_for.is_empty() && self.left(state).is_empty()
     }
 
     /// One-line label for pending lists, trees and cards. Examples: Land -> "c84 合入被挡：
     /// uncommitted edits touch src/a.rs"; k5 waiting for [c11, c13] after c11 landed -> "c15 k5
-    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备".
+    /// 等 c11、c13 合入（还剩 c13）：外壳已完成"; k5 held with `--user` -> "c15 k5 需要你：接上测试设备";
+    /// a Suite hold waiting for c2 -> "c12 Suite 等 c2 合入：gate Suite produced no valid …".
     pub fn label(&self, change: &str, state: &NmkState) -> String {
+        // A wait or the user's action already says what holds it.
+        if self.user || !self.waits_for.is_empty() {
+            let what = match &self.action {
+                BlockedAction::Work { agent } => agent.clone(),
+                BlockedAction::Land => "合入".to_owned(),
+                BlockedAction::Suite => "Suite".to_owned(),
+                BlockedAction::Ready { agent } => format!("{agent} 就绪"),
+            };
+            return format!("{change} {what} {}", self.reason_line(state));
+        }
         let what = match &self.action {
-            // A wait or the user's action already says what holds it.
-            BlockedAction::Work { agent } if self.user || !self.waits_for.is_empty() => {
-                return format!("{change} {agent} {}", self.reason_line(state));
-            }
             BlockedAction::Land => format!("{change} 合入被挡"),
             BlockedAction::Suite => format!("{change} Suite 被挡"),
             BlockedAction::Work { agent } => format!("{change} {agent} 的工作被挡"),
@@ -188,11 +225,7 @@ impl NmkBlock {
         if self.waits_for.is_empty() {
             return line.to_owned();
         }
-        let mut text = wait_reason(&self.waits_for);
-        let left = self.left(state);
-        if !left.is_empty() && left.len() < self.waits_for.len() {
-            text.push_str(&format!("（还剩 {}）", wait_ids(&left)));
-        }
+        let mut text = wait_line(&self.waits_for, state);
         if !line.is_empty() {
             text.push('：');
             text.push_str(line);

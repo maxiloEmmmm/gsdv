@@ -415,10 +415,61 @@ fn integration_note(state: &NmkState, change_id: &str) -> String {
     }
 }
 
-/// The event N receives for an open question, shared by the online and catch-up paths.
-/// Example: d3 from k2 -> "decision d3 about c4 from k2; reply_to=k2 …"; a request d22 to
-/// n-ws -> "proposal d22 from n-…-daux; reply_to=n-…-daux …".
-pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
+/// The event N receives for an open question, shared by the online and catch-up paths. Once
+/// everything its N waited for (`depend … --decision`) is done, the outcomes follow the
+/// question in a new text, so the N reads it once more with them (its own local question
+/// then gets only the outcomes). Example: d3 from k2 -> "decision d3 about c4 from k2;
+/// reply_to=k2 …"; a request d22 to n-ws -> "proposal d22 from n-…-daux; reply_to=n-…-daux …";
+/// d40 after d46 was answered -> "report d40 …\n\n[等待结束] d40 等的都已完成：\n- d46 已答复…".
+pub fn decision_entry(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<MailEntry> {
+    let asked = decision_question(id, decision);
+    let text = match (asked, wait_outcomes(id, decision, state)) {
+        (Some(asked), Some(outcomes)) => format!("{asked}\n\n{outcomes}"),
+        (asked, outcomes) => asked.or(outcomes)?,
+    };
+    Some(MailEntry::new(None, text).about(Question::Asked(id.to_owned())))
+}
+
+/// The outcomes of everything a decision's N waited for, once all are done: each change landed
+/// (or gone), each decision answered or withdrawn. None without waits or while one is open.
+/// Example: d40 waited for d46 answered by n-ws "加 catalog" -> Some("[等待结束] d40 等的都已完成：
+/// \n- d46 已答复（n-ws）：加 catalog\nd40 回到你的待处理项：…").
+fn wait_outcomes(id: &str, decision: &NmkDecision, state: &NmkState) -> Option<String> {
+    use crate::nmk_block::WaitTarget;
+    if decision.waits_for.is_empty()
+        || !crate::nmk_block::left(&decision.waits_for, state).is_empty()
+    {
+        return None;
+    }
+    let lines: Vec<String> = decision
+        .waits_for
+        .iter()
+        .map(|target| match target {
+            WaitTarget::Change(change) => match state.changes.get(change) {
+                Some(entry) if entry.landed_at.is_some() => format!("- {change} 已合入目标分支"),
+                _ => format!("- {change} 已不在台账"),
+            },
+            WaitTarget::Decision(other) => match state.decisions.get(other) {
+                Some(settled) => match (&settled.answer, &settled.withdrawal_reason) {
+                    (Some(answer), _) => {
+                        format!("- {other} 已答复（{}）：{answer}", settled.source_n)
+                    }
+                    (None, Some(reason)) => format!("- {other} 已撤回：{reason}"),
+                    (None, None) => format!("- {other} 已结束"),
+                },
+                None => format!("- {other} 已不在台账"),
+            },
+        })
+        .collect();
+    Some(format!(
+        "[等待结束] {id} 等的都已完成：\n{}\n{id} 回到你的待处理项：带着这些结果和用户一起答复它（`gsdv nmk answer {id} TEXT`）；还要等别的就再 `gsdv nmk depend … --decision {id}`。",
+        lines.join("\n")
+    ))
+}
+
+/// The question of an open decision as its N first reads it; None for the N's own local
+/// question (it asked it). Example: d3 from k2 -> Some("decision d3 about c4 from k2; …").
+fn decision_question(id: &str, decision: &NmkDecision) -> Option<String> {
     let from = decision.asked_by();
     let text = match decision.kind {
         NmkDecisionKind::LocalQuestion => return None,
@@ -445,7 +496,7 @@ pub fn decision_entry(id: &str, decision: &NmkDecision) -> Option<MailEntry> {
             decision.question
         ),
     };
-    Some(MailEntry::new(None, text).about(Question::Asked(id.to_owned())))
+    Some(text)
 }
 
 /// The event a requesting N receives when its document change request was answered, the same

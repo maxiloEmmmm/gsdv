@@ -23,10 +23,10 @@ use serde_json::json;
 const MAX_PREPARING: usize = 3;
 
 /// What gsdv answers a command that would take effect on the user's behalf before the user came.
-const UNATTENDED_REFUSAL: &str = "用户还没来到这个 N（这一轮不是用户开启的，gsdv 先启动你做准备）：不能替用户做立即生效的改动（spec 编辑 / add-* / init、request、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 草稿）。只读文档、分析待处理项、起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），打算改的写进给用户的消息，等用户来了再做。";
+const UNATTENDED_REFUSAL: &str = "用户还没来到这个 N（这一轮不是用户开启的，gsdv 先启动你做准备）：不能替用户做立即生效的改动（spec 编辑 / add-* / init、request、depend --decision、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 草稿）。只读文档、分析待处理项、起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），打算改的写进给用户的消息，等用户来了再做。";
 
 /// The head of every digest to an N the user has not come to yet.
-const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动你，为待处理项做准备。读相关文档，逐项分析，起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），最后用一条简短消息说明在等什么、你的建议。用户来之前不做立即生效的改动（spec 编辑、request、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 都会被拒）。";
+const PREPARE_NOTE: &str = "[NMK prepare] 用户还没打开你：gsdv 先启动你，为待处理项做准备。读相关文档，逐项分析，起草答复（`answer` 决策、`accept` / `return` / `amend` 进入待发出），最后用一条简短消息说明在等什么、你的建议。用户来之前不做立即生效的改动（spec 编辑、request、depend --decision、notify、handoff、withdraw、start-steps、submit、answer 自己的待确认问题、discard 都会被拒）。";
 
 /// Whether `command` of an N takes effect at once on the user's behalf (an unattended N may
 /// not run it); a command that only drafts for the user's `done` does not.
@@ -46,6 +46,7 @@ fn immediate(state: &crate::nmk_model::NmkState, command: &Command) -> bool {
                 | Command::SpecAddProject { .. }
                 | Command::SpecAddTask { .. }
                 | Command::Request { .. }
+                | Command::DependDecision { .. }
                 | Command::Notify { .. }
                 | Command::Handoff { .. }
                 | Command::HandoffWithdraw { .. }

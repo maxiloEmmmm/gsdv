@@ -199,7 +199,9 @@ impl WorkspaceRuntime {
     }
 
     /// Open decisions addressed to N `n`, e.g. "n-ws" with proposal d22 ->
-    /// {"d22": {kind: "request", question: "新建 task：…", from: "n-…-daux"}}.
+    /// {"d22": {kind: "request", question: "新建 task：…", from: "n-…-daux"}}; one the N made
+    /// wait (`depend … --decision`) also says for what while it waits, e.g. d40 -> {…,
+    /// waiting: "d40 等 d46 答复", waits_for: [{decision: "d46"}]}.
     fn nmk_pending_decisions<'a>(
         state: &'a crate::nmk_model::NmkState,
         n: &str,
@@ -208,7 +210,15 @@ impl WorkspaceRuntime {
             .decisions
             .iter()
             .filter(|(_, d)| d.source_n == n && state.decision_pending(d))
-            .map(|(id, d)| (id, json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()})))
+            .map(|(id, d)| {
+                let mut entry = json!({"kind":d.kind,"change_id":d.change_id,"question":d.question,"from":d.asked_by()});
+                if !crate::nmk_block::left(&d.waits_for, state).is_empty() {
+                    entry["waiting"] =
+                        json!(format!("{id} {}", crate::nmk_block::wait_line(&d.waits_for, state)));
+                    entry["waits_for"] = json!(d.waits_for);
+                }
+                (id, entry)
+            })
             .collect()
     }
 

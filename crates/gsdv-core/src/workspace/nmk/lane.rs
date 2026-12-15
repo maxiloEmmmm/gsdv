@@ -604,9 +604,11 @@ impl WorkspaceRuntime {
         for id in queue {
             let state = &self.slots[index].data.nmk;
             let change = &state.changes[&id];
+            // A spent wait (all its targets done) is a redo in progress, also after a restart.
             let held = change.blocks.iter().any(|block| {
                 matches!(block.action, BlockedAction::Land | BlockedAction::Suite)
                     && !continuing.contains(&block.id)
+                    && !block.spent(state)
             });
             if held {
                 continue;
