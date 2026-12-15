@@ -446,6 +446,8 @@ begin
 
   # A prepare start that fails (Charlie quits before connecting) is reported once and kept:
   # later recomputes do not start it again; the user opening it starts it.
+  # The settings save restarted m1 too.
+  m1 = identity('m1', m1.fetch('GSDV_NMK_TOKEN'))
   old_charlie = identity(charlie).fetch('GSDV_NMK_TOKEN')
   failing = File.join(@log, 'fail-start-cccccc')
   File.write(failing, 'account/read failed: fixture start failure')
